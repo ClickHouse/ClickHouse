@@ -9,6 +9,7 @@
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
+#include <Planner/PlannerJoinTree.h>
 #include <Planner/Utils.h>
 
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
@@ -221,6 +222,7 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 if (child)
                     nodes_to_visit.push_back(child.get());
         }
+        disableCustomKeyParallelReplicas(query_tree, context);
 
         auto options = SelectQueryOptions(QueryProcessingStage::Complete, scope.subquery_depth, true /*is_subquery*/);
         options.only_analyze = only_analyze_subquery;

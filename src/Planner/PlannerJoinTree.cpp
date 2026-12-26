@@ -2033,14 +2033,15 @@ bool allowParallelReplicasForJoinTree(
 /// query: the kill switch has to reach the context of every nested `QueryNode`/`UnionNode` as well.
 /// The materialized CTE subquery is a child of its `TableNode` and the correlated subquery is a child of
 /// the expression that uses it, so a full traversal of the query tree covers all the carriers.
-void disableParallelReplicasForSubqueries(const QueryTreeNodePtr & node)
+void disableParallelReplicasForSubqueries(
+    const QueryTreeNodePtr & node, const SettingsChanges & changes = {{"enable_parallel_replicas", Field{0}}})
 {
-    traverseQueryTree(node, Everything{}, [](const QueryTreeNodePtr & current_node)
+    traverseQueryTree(node, Everything{}, [&](const QueryTreeNodePtr & current_node)
     {
         if (auto * query_node = current_node->as<QueryNode>())
-            query_node->getMutableContext()->setSetting("enable_parallel_replicas", Field{0});
+            query_node->getMutableContext()->applySettingsChanges(changes);
         else if (auto * union_node = current_node->as<UnionNode>())
-            union_node->getMutableContext()->setSetting("enable_parallel_replicas", Field{0});
+            union_node->getMutableContext()->applySettingsChanges(changes);
     });
 }
 
@@ -2048,8 +2049,12 @@ void disableParallelReplicasForSubqueries(const QueryTreeNodePtr & node)
 
 void disableCustomKeyParallelReplicas(const QueryTreeNodePtr & node, const ContextPtr & context)
 {
-    if (context->canUseParallelReplicasCustomKey())
-        disableParallelReplicasForSubqueries(node);
+    if (!context->canUseParallelReplicasCustomKey())
+        return;
+
+    /// The query of a view is analyzed later and its own `SETTINGS` can enable parallel replicas: it must not inherit the key then.
+    disableParallelReplicasForSubqueries(node,
+        {{"enable_parallel_replicas", Field{0}}, {"parallel_replicas_mode", "read_tasks"}, {"parallel_replicas_custom_key", ""}});
 }
 
 bool canAnswerWholeTableAggregateFromMetadata(

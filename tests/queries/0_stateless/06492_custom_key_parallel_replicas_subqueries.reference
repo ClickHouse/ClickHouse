@@ -13,6 +13,11 @@ aggregation in an IN subquery
 aggregation in a JOIN subquery
 1	44
 2	44
+view whose query enables parallel replicas
+999
+999
+999
+999
 materialized CTE in IN, the main table is a view
 132
 materialized CTE with its own setting is still split

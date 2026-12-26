@@ -1,6 +1,7 @@
 -- Parallel replicas with a custom key split the rows of the main table only. A subquery outside of `FROM`
 -- must be read in full, whether its table has the key column (`x`) or not (`y`).
 
+DROP TABLE IF EXISTS vm;
 DROP TABLE IF EXISTS vx;
 DROP TABLE IF EXISTS xe;
 DROP TABLE IF EXISTS x;
@@ -11,6 +12,7 @@ CREATE TABLE x (k UInt32, v Int64) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE y (k UInt32) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE o (k UInt32, v Int64) ENGINE = MergeTree ORDER BY k;
 CREATE VIEW vx AS SELECT k, v FROM x;
+CREATE VIEW vm SQL SECURITY INVOKER AS SELECT max(v) AS m FROM x SETTINGS enable_parallel_replicas = 1;
 INSERT INTO x SELECT number % 23, number FROM numbers(1000);
 INSERT INTO y VALUES (1), (2);
 
@@ -38,6 +40,14 @@ SELECT number FROM numbers(1000) WHERE number IN (SELECT max(v) FROM x);
 
 SELECT 'aggregation in a JOIN subquery';
 SELECT a.k, b.c FROM y AS a JOIN (SELECT k, count() AS c FROM x GROUP BY k) AS b ON a.k = b.k ORDER BY a.k;
+
+SELECT 'view whose query enables parallel replicas';
+SELECT number FROM numbers(1000) WHERE number IN (SELECT m FROM vm);
+SELECT number FROM numbers(1000) WHERE number IN (SELECT * FROM view(SELECT max(v) FROM x SETTINGS enable_parallel_replicas = 1));
+SELECT number FROM numbers(1000) JOIN vm ON number = m;
+SELECT (SELECT m FROM vm);
+SELECT number FROM numbers(1000) WHERE number IN (SELECT * FROM view(
+    SELECT max(v) FROM x SETTINGS enable_parallel_replicas = 1, parallel_replicas_mode = 'custom_key_sampling')); -- { serverError BAD_ARGUMENTS }
 
 SELECT 'materialized CTE in IN, the main table is a view';
 WITH c AS MATERIALIZED (SELECT k FROM y) SELECT count() FROM (SELECT k FROM vx WHERE k IN c OR k + 1 IN c) SETTINGS enable_materialized_cte = 1;
@@ -75,6 +85,7 @@ CREATE ROW POLICY p ON x USING k IN (SELECT k FROM {CLICKHOUSE_DATABASE:Identifi
 SELECT count() FROM (SELECT k FROM x);
 DROP ROW POLICY p ON x;
 
+DROP TABLE vm;
 DROP TABLE vx;
 DROP TABLE o;
 DROP TABLE y;
