@@ -139,3 +139,18 @@ echo "view with a renamed inner column $($CLICKHOUSE_CLIENT -q "RESTORE TABLE t_
 $CLICKHOUSE_CLIENT -q "RESTORE TABLE t_mv_drop, TABLE t_mv_readd FROM $backup_mv2" > /dev/null
 $CLICKHOUSE_CLIENT -q "SELECT 'view with a dropped inner column', count(), sum(x), sum(z) FROM t_mv_drop"
 $CLICKHOUSE_CLIENT -q "SELECT 'view with a renamed and re-added inner column', count(), sum(x) FROM t_mv_readd"
+
+$CLICKHOUSE_CLIENT -m -q "
+DROP TABLE t_mv;
+DROP TABLE IF EXISTS t_mv_rename;
+DROP TABLE t_mv_drop;
+DROP TABLE t_mv_readd;
+DROP TABLE t_mv_src;
+DROP TABLE t_mv_src2;
+DROP TABLE t_rename;
+DROP TABLE t_drop;
+DROP TABLE t_backup;
+DROP TABLE t_restored;
+DROP TABLE t_backup_alter;
+DROP TABLE t_backup_modify;
+"
