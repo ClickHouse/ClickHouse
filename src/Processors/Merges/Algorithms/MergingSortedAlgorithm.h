@@ -93,6 +93,9 @@ private:
     /// Chunks currently being merged.
     Inputs current_inputs;
 
+    /// Per source, `MergedData::extraBytesPerRow` of its chunk (batch queue only), refreshed whenever a chunk arrives.
+    VectorWithMemoryTracking<std::optional<size_t>> source_extra_bytes_per_row;
+
     SortingQueueStrategy sorting_queue_strategy;
 
     SortCursorImpls cursors;
@@ -104,6 +107,8 @@ private:
 
     template <typename TSortingQueue>
     Status mergeBatchImpl(TSortingQueue & queue);
+
+    void updateExtraBytesPerRow(size_t source_num);
 
     void initializeDefaultQueue();
     void pushToDefaultQueue(size_t source_num);
