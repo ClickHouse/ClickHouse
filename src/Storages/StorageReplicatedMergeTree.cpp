@@ -7930,6 +7930,10 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
 
     LOG_INFO(log, "Moved all parts to detached/");
 
+    /// The parts come back through `attachPartitionImpl`, which resets their levels to zero. So no active part
+    /// has a level of a previous engine from now on.
+    storeNoActivePartsOfPreviousEngines();
+
     /// The parts get new names from the reset block number counters, possibly the names and paths of other parts,
     /// so the caches keyed by them must not serve the data of those parts.
     getContext()->clearCaches();

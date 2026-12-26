@@ -1,0 +1,6 @@
+engine	MergeTree
+engine	SummingMergeTree
+1	20
+2	10
+engine	ReplacingMergeTree
+1	20
