@@ -33,4 +33,8 @@ ${CLICKHOUSE_CLIENT} --user "${user}" --query "
     SELECT * FROM url('http://127.0.0.1:8123/', TSV, 'x UInt8', body(SELECT q FROM ${CLICKHOUSE_DATABASE}.source FORMAT TSVRaw))
     SETTINGS enable_analyzer = 1" 2>&1 | grep -o -m1 'ACCESS_DENIED'
 
-${CLICKHOUSE_CLIENT} --query "DROP USER ${user}"
+${CLICKHOUSE_CLIENT} --multiquery "
+DROP USER ${user};
+DROP TABLE definer_view;
+DROP TABLE source;
+"

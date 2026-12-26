@@ -30,3 +30,8 @@ $CLICKHOUSE_CLIENT --query "
     SELECT count(), uniqExact(query) FROM system.query_log
     WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '${LOG_COMMENT}' AND type = 'QueryFinish';
 "
+
+$CLICKHOUSE_CLIENT --query "
+    DROP TABLE dist;
+    DROP TABLE t;
+"
