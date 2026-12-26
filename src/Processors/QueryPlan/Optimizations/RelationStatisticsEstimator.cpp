@@ -15,6 +15,7 @@
 #include <Processors/QueryPlan/ExtremesStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Processors/QueryPlan/IntersectOrExceptStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
@@ -31,6 +32,7 @@
 #include <Storages/StorageValues.h>
 #include <Storages/IStorage.h>
 #include <Processors/QueryPlan/StreamInQueryResultCacheStep.h>
+#include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <QueryPipeline/StreamLocalLimits.h>
@@ -44,6 +46,7 @@
 #include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
+#include <base/arithmeticOverflow.h>
 
 namespace DB
 {
@@ -824,6 +827,85 @@ std::optional<RelationStats> estimateDirectRelationStats(
     return std::nullopt;
 }
 
+RelationStats estimateRelationStatsUnderFilter(
+    QueryPlan::Node & node, const ActionsDAG::Node * filter, bool filter_over_expressions, RelationStatsOptions options);
+
+UInt64 addSaturating(UInt64 left, UInt64 right)
+{
+    UInt64 sum = 0;
+    return common::addOverflow(left, right, sum) ? std::numeric_limits<UInt64>::max() : sum;
+}
+
+/// The statistics of a `UNION ALL`. The inputs can have the same values or different ones, so the sum of the distinct
+/// counts is an upper limit. A column without statistics in one of the inputs gets none.
+RelationStats estimateUnionStats(QueryPlan::Node & node, const UnionStep & union_step, RelationStatsOptions options)
+{
+    RelationStats result;
+    result.estimated_rows = 0;
+    result.rows_exact = true;
+    result.source = RowEstimateSource::Statistics;
+    const Block & output_header = *union_step.getOutputHeader();
+    const auto & input_headers = union_step.getInputHeaders();
+    for (size_t input_index = 0; input_index < node.children.size(); ++input_index)
+    {
+        auto input_stats = estimateRelationStatsUnderFilter(
+            *node.children[input_index], /*filter=*/nullptr, /*filter_over_expressions=*/false, options);
+        if (!input_stats.estimated_rows)
+            return {};
+        result.estimated_rows = addSaturating(*result.estimated_rows, *input_stats.estimated_rows);
+        result.imprecise_estimate |= input_stats.imprecise_estimate;
+        result.rows_exact &= input_stats.rows_exact;
+        result.estimate_assumes_unique_key |= input_stats.estimate_assumes_unique_key;
+        /// One input without statistics makes the whole estimate one without statistics.
+        if (input_stats.source != RowEstimateSource::Statistics && !isMissingStatisticsSource(result.source))
+            result.source = input_stats.source;
+
+        for (size_t position = 0; position < output_header.columns(); ++position)
+        {
+            const String & output_name = output_header.getByPosition(position).name;
+            auto input_column = input_stats.column_stats.find(input_headers.at(input_index)->getByPosition(position).name);
+            if (input_column == input_stats.column_stats.end())
+                result.column_stats.erase(output_name);
+            else if (input_index == 0)
+                result.column_stats.emplace(output_name, input_column->second);
+            else if (auto output_column = result.column_stats.find(output_name); output_column != result.column_stats.end())
+                output_column->second.num_distinct_values = addSaturating(
+                    output_column->second.num_distinct_values, input_column->second.num_distinct_values);
+        }
+    }
+    result.addTransformation(Unmodeled);
+    keepOnlyEnclosingValueRanges(result.column_stats);
+    return result;
+}
+
+/// The statistics of an `INTERSECT` or `EXCEPT`. The output has a part of the rows of the first input, and that of an
+/// `INTERSECT` is not larger than any input.
+RelationStats estimateIntersectOrExceptStats(QueryPlan::Node & node, const IntersectOrExceptStep & step, RelationStatsOptions options)
+{
+    auto result = estimateRelationStatsUnderFilter(
+        *node.children.front(), /*filter=*/nullptr, /*filter_over_expressions=*/false, options);
+    if (!result.estimated_rows)
+        return {};
+
+    const auto set_operator = step.getOperator();
+    if (set_operator == IntersectOrExceptStep::Operator::INTERSECT_ALL
+        || set_operator == IntersectOrExceptStep::Operator::INTERSECT_DISTINCT)
+    {
+        for (size_t input_index = 1; input_index < node.children.size(); ++input_index)
+        {
+            const auto input_stats = estimateRelationStatsUnderFilter(
+                *node.children[input_index], /*filter=*/nullptr, /*filter_over_expressions=*/false, options);
+            if (input_stats.estimated_rows)
+                result.estimated_rows = std::min(*result.estimated_rows, *input_stats.estimated_rows);
+        }
+    }
+    result.imprecise_estimate = true;
+    result.rows_exact = false;
+    result.addTransformation(Unmodeled);
+    keepOnlyEnclosingValueRanges(result.column_stats);
+    return result;
+}
+
 /// The statistics of the subtree rooted at `node` under `filter`, the predicate of a `FilterStep` above it, which the
 /// estimate of a read or of a sub-join accounts for. The row estimate ignores a predicate that prunes nothing at plan
 /// time (see `prunesNothingAtPlanTime`). The `FilterStep` itself records the row subset in the column statistics.
@@ -839,13 +921,27 @@ RelationStats estimateRelationStatsUnderFilter(
         return estimateRelationStatsUnderFilter(
             *reference->getSubplanReferenceRoot(), filter, /*filter_over_expressions=*/false, options);
 
+    /// A filter that prunes rows and is still above a union or a set operation could not be pushed to the inputs, so the
+    /// number of rows it keeps is unknown.
+    if (!node.children.empty() && (!filter || prunesNothingAtPlanTime(filter)))
+    {
+        if (const auto * union_step = typeid_cast<const UnionStep *>(node.step.get()))
+            return estimateUnionStats(node, *union_step, options);
+        if (const auto * intersect_or_except_step = typeid_cast<const IntersectOrExceptStep *>(node.step.get()))
+            return estimateIntersectOrExceptStats(node, *intersect_or_except_step, options);
+    }
+
     const auto kind = classifyUnaryStepStats(*node.step);
     /// Unsupported steps must stop before their children are visited: the result is unknown anyway.
     if (node.children.size() != 1 || kind == UnaryStepStatsKind::Unsupported)
         return {};
 
     /// A filter above an array join can read its output, which the statistics of the input do not describe.
-    const ActionsDAG::Node * child_filter = kind == UnaryStepStatsKind::ArrayJoin ? nullptr : filter;
+    /// A filter above an aggregation (`HAVING`) drops groups, not input rows, so the estimate stays the number of groups.
+    /// The transport of runtime filters takes the estimate as a hard limit, so there it stays unknown.
+    const bool is_filtered_aggregation = !options.for_runtime_filter_transport && filter && !prunesNothingAtPlanTime(filter)
+        && (kind == UnaryStepStatsKind::Aggregating || kind == UnaryStepStatsKind::MergingAggregated);
+    const ActionsDAG::Node * child_filter = kind == UnaryStepStatsKind::ArrayJoin || is_filtered_aggregation ? nullptr : filter;
     bool child_filter_over_expressions = filter_over_expressions && kind == UnaryStepStatsKind::Expression;
     if (const auto * filter_step = typeid_cast<const FilterStep *>(node.step.get()))
     {
@@ -861,6 +957,13 @@ RelationStats estimateRelationStatsUnderFilter(
     auto stats = estimateUnaryStepStats(*node.step, std::move(input_stats));
     if (stats && kind == UnaryStepStatsKind::ArrayJoin && filter)
         forgetFilteredArrayJoinRows(*stats);
+    if (stats && is_filtered_aggregation)
+    {
+        /// Without statistics the number of groups is the number of input rows, which is too far from the result.
+        if (isMissingStatisticsSource(stats->source))
+            return {};
+        stats->imprecise_estimate = true;
+    }
     return std::move(stats).value_or(RelationStats{});
 }
 

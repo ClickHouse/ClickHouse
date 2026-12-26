@@ -649,7 +649,7 @@ TEST(ColumnStatsProvenance, FilterAboveArrayJoinIsNotPushedBelowIt)
     }
 }
 
-TEST(ColumnStatsProvenance, DistinctFillingAndUnionAreUnsupportedBoundaries)
+TEST(ColumnStatsProvenance, DistinctAndFillingAreUnsupportedBoundaries)
 {
     const auto header = makeHeader();
 
@@ -659,7 +659,11 @@ TEST(ColumnStatsProvenance, DistinctFillingAndUnionAreUnsupportedBoundaries)
     auto fill_sort = sortByKey();
     fill_sort.front().with_fill = true;
     expectUnsupportedUnaryStepStopsBeforeChild(std::make_unique<FillingStep>(header, std::move(fill_sort), nullptr, false), header);
+}
 
+TEST(ColumnStatsProvenance, UnionWithAnInputWithoutEstimateIsUnknown)
+{
+    const auto header = makeHeader();
     size_t left_visits = 0;
     size_t right_visits = 0;
     QueryPlan::Node left;
@@ -673,7 +677,7 @@ TEST(ColumnStatsProvenance, DistinctFillingAndUnionAreUnsupportedBoundaries)
     const auto union_result = estimateReadRowsCount(union_node);
     EXPECT_FALSE(union_result.estimated_rows.has_value());
     EXPECT_TRUE(union_result.column_stats.empty());
-    EXPECT_EQ(left_visits, 0);
+    EXPECT_GT(left_visits, 0);
     EXPECT_EQ(right_visits, 0);
 }
 
