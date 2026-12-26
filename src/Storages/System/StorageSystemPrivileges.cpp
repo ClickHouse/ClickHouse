@@ -77,20 +77,20 @@ ColumnsDescription StorageSystemPrivileges::getColumnsDescription()
 {
     return ColumnsDescription{
         {"privilege",
-         std::make_shared<DataTypeEnum16>(getAccessTypeEnumValues()),
+         make_intrusive<DataTypeEnum16>(getAccessTypeEnumValues()),
          "Name of a privilege which can be used in the GRANT command."},
         {"aliases",
-         std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+         make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
          "List of aliases which can be used instead of the name of the privilege."},
         {"level",
-         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeEnum8>(getLevelEnumValues())),
+         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeEnum8>(getLevelEnumValues())),
          "Level of the privilege. GLOBAL privileges can be granted only globally (`ON *.*`), DATABASE privileges can be granted "
          "on a specific database (`ON <database>.*`) or globally (`ON *.*`), TABLE privileges can be granted either on a specific table or "
          "on a specific database or globally, and COLUMN privileges can be granted like TABLE privileges but also allow to specify columns."},
-        {"parent_group", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeEnum16>(getAccessTypeEnumValues())),
+        {"parent_group", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeEnum16>(getAccessTypeEnumValues())),
          "Parent privilege - if the parent privilege is granted then all its children privileges are considered as granted too."
         },
-        {"is_obsolete", std::make_shared<DataTypeUInt8>(),
+        {"is_obsolete", make_intrusive<DataTypeUInt8>(),
          "Shows whether the privilege is obsolete. Granting it has no effect."
         },
     };

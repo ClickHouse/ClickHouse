@@ -1,6 +1,5 @@
 ---
 sidebarTitle: 'Tableau Online'
-slug: /integrations/tableau-online
 keywords: ['clickhouse', 'tableau', 'online', 'mysql', 'connect', 'integrate', 'ui']
 description: 'Tableau Online streamlines the power of data to make people faster and more confident decision makers from anywhere.'
 title: 'Tableau Online'
@@ -63,6 +62,16 @@ Specify your connection details gathered during the ClickHouse setup.
 <br/>
 
 Tableau Online will introspect the database and provide a list of available tables. Drag the desired table to the canvas on the right. Additionally, you can click "Update Now" to preview the data, as well as fine-tune the introspected field types or names.
+
+<Note>
+Tableau uses `INFORMATION_SCHEMA` while discovering available tables. In ClickHouse, `information_schema` and `INFORMATION_SCHEMA` are separate databases. For a least-privilege MySQL user, grant `SELECT` on both databases and on `system.parts`, in addition to the tables that the user needs to query:
+
+```sql
+GRANT SELECT ON information_schema.* TO mysql4<subdomain>_tableau;
+GRANT SELECT ON INFORMATION_SCHEMA.* TO mysql4<subdomain>_tableau;
+GRANT SELECT ON system.parts TO mysql4<subdomain>_tableau;
+```
+</Note>
 
 <div className="ch-image-md">
 

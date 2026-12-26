@@ -520,8 +520,10 @@ bool Reader::hasBadBloomFilters() const
 
 const DateLUTImpl & RowReader::getWriterTimezone(const Proto::StripeFooter & stripe_footer) const
 {
+    /// The name is the one that the writer of the file knows the zone by, and the writer is usually not
+    /// ClickHouse: no aliases here.
     if (stripe_footer.writer_timezone)
-        return DateLUT::instance(*stripe_footer.writer_timezone);
+        return DateLUT::instanceByCanonicalName(*stripe_footer.writer_timezone);
     /// The reference implementation uses the local time zone of the reader if the file does not specify it.
     return DateLUT::serverTimezoneInstance();
 }
@@ -615,7 +617,10 @@ void RowReader::pickRowGroups()
                 it->first, it->second.entry.size(), groups, current_stripe);
     }
 
-    if (!has_leaf_index)
+    const bool has_filter_index = options.row_group_filter
+        && std::ranges::any_of(row_indexes, [&](const auto & column_index) { return column_index.second.entry.size() >= groups; });
+
+    if (!has_leaf_index && !has_filter_index)
     {
         /// Without the row indexes all row groups are read.
         next_skipped_rows.clear();
@@ -626,6 +631,8 @@ void RowReader::pickRowGroups()
     VectorWithMemoryTracking<TruthValue> values(leaves.size(), TruthValue::YES_NO_NULL);
     const UInt32 writer_version = reader.getPostScript().writer_version;
     const Proto::ColumnStatistics empty_statistics;
+    const bool timestamps_comparable = options.row_group_filter && writer_version >= WRITER_VERSION_ORC_135
+        && !areTimestampsShifted(stripe_streams->getWriterTimezone());
 
     UInt64 next_skipped_group = groups;
     for (UInt64 group = groups; group > 0;)
@@ -653,6 +660,14 @@ void RowReader::pickRowGroups()
         }
 
         bool needed = isNeeded(options.search_argument->evaluate(values));
+        if (needed && options.row_group_filter)
+            needed = options.row_group_filter([&](UInt64 column) -> const Proto::ColumnStatistics *
+            {
+                auto it = row_indexes.find(column);
+                if (it == row_indexes.end() || group >= it->second.entry.size() || !it->second.entry[group].statistics)
+                    return nullptr;
+                return &*it->second.entry[group].statistics;
+            }, timestamps_comparable);
         if (!needed)
         {
             next_skipped_rows[group] = 0;

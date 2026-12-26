@@ -127,6 +127,22 @@ private:
 class FunctionSQLJSONHelpers
 {
 public:
+    template <class JSONParser>
+    static bool parseJSON(
+        JSONParser & parser, std::string_view json, const ColumnString * strings, size_t row, typename JSONParser::Element & document)
+    {
+        if constexpr (requires { parser.parse(json, size_t{}, document); })
+        {
+            if (strings)
+            {
+                /// Only initialized bytes after this row count; allocated capacity and column padding do not.
+                const size_t readable_bytes_after = strings->getChars().size() - strings->getOffsets()[row];
+                return parser.parse(json, readable_bytes_after, document);
+            }
+        }
+        return parser.parse(json, document);
+    }
+
     /// Single-path executor: parses one JSONPath, applies Impl per row.
     template <typename Name, typename Impl, class JSONParser>
     class Executor
@@ -193,10 +209,11 @@ public:
             /// Parse JSON for every row
             Impl impl;
             GeneratorJSONPath<JSONParser> generator_json_path(res);
+            const auto * json_strings = checkAndGetColumn<ColumnString>(json_column.column.get());
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 std::string_view json = json_column.column->getDataAt(i);
-                document_ok = json_parser.parse(json, document);
+                document_ok = parseJSON(json_parser, json, json_strings, i, document);
 
                 bool added_to_column = false;
                 if (document_ok)
@@ -261,11 +278,12 @@ public:
             JSONParser json_parser;
             Element document;
             Impl impl;
+            const auto * json_strings = checkAndGetColumn<ColumnString>(json_column.column.get());
 
             for (size_t i = 0; i < input_rows_count; ++i)
             {
                 std::string_view json = json_column.column->getDataAt(i);
-                bool document_ok = json_parser.parse(json, document);
+                bool document_ok = parseJSON(json_parser, json, json_strings, i, document);
 
                 size_t gen_idx = 0;
                 executePlan(plan, document, generators, gen_idx, document_ok, impl, function_json_value_return_type_allow_complex);
@@ -340,7 +358,7 @@ public:
                 const auto & array_path = assert_cast<const ColumnArray &>(path_data);
                 auto & dest_array = assert_cast<ColumnArray &>(dest);
 
-                size_t offset = index == 0 ? 0 : array_path.getOffsets()[index - 1];
+                size_t offset = index == 0 ? 0 : array_path.getOffsets()[static_cast<ssize_t>(index) - 1];
                 size_t array_size = array_path.getOffsets()[index] - offset;
 
                 PlanNode node;
@@ -435,12 +453,12 @@ public:
             for (const auto & elem : tuple_type->getElements())
                 element_types.push_back(buildReturnType(elem, leaf_type));
             if (tuple_type->hasExplicitNames())
-                return std::make_shared<DataTypeTuple>(element_types, tuple_type->getElementNames());
-            return std::make_shared<DataTypeTuple>(element_types);
+                return make_intrusive<DataTypeTuple>(element_types, tuple_type->getElementNames());
+            return make_intrusive<DataTypeTuple>(element_types);
         }
 
         if (const auto * array_type = checkAndGetDataType<DataTypeArray>(path_type.get()))
-            return std::make_shared<DataTypeArray>(buildReturnType(array_type->getNestedType(), leaf_type));
+            return make_intrusive<DataTypeArray>(buildReturnType(array_type->getNestedType(), leaf_type));
 
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "JSONPath structure must contain only String, Tuple, or Array elements, got {}",
@@ -585,9 +603,9 @@ public:
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Function JSON_EXISTS requires at least 2 arguments");
 
         if (FunctionSQLJSONHelpers::isMultiPathType(arguments[1].type))
-            return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, std::make_shared<DataTypeUInt8>());
+            return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, make_intrusive<DataTypeUInt8>());
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     static DataTypePtr getReturnTypeForDynamic(const DataTypes & arguments, bool)
@@ -596,10 +614,10 @@ public:
         {
             auto path = FunctionSQLJSONHelpers::normalizeDynamicPathArgument(arguments[1]);
             if (FunctionSQLJSONHelpers::isMultiPathType(path))
-                return FunctionSQLJSONHelpers::buildReturnType(path, std::make_shared<DataTypeUInt8>());
+                return FunctionSQLJSONHelpers::buildReturnType(path, make_intrusive<DataTypeUInt8>());
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -661,7 +679,7 @@ public:
 
         if (FunctionSQLJSONHelpers::isMultiPathType(arguments[1].type))
         {
-            DataTypePtr leaf_type = std::make_shared<DataTypeString>();
+            DataTypePtr leaf_type = make_intrusive<DataTypeString>();
             if (function_json_value_return_type_allow_nullable)
                 leaf_type = makeNullable(leaf_type);
             return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, leaf_type);
@@ -669,11 +687,11 @@ public:
 
         if (function_json_value_return_type_allow_nullable)
         {
-            DataTypePtr string_type = std::make_shared<DataTypeString>();
-            return std::make_shared<DataTypeNullable>(string_type);
+            DataTypePtr string_type = make_intrusive<DataTypeString>();
+            return make_intrusive<DataTypeNullable>(string_type);
         }
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static DataTypePtr getReturnTypeForDynamic(const DataTypes & arguments, bool function_json_value_return_type_allow_nullable)
@@ -683,14 +701,14 @@ public:
             auto path = FunctionSQLJSONHelpers::normalizeDynamicPathArgument(arguments[1]);
             if (FunctionSQLJSONHelpers::isMultiPathType(path))
             {
-                DataTypePtr leaf_type = std::make_shared<DataTypeString>();
+                DataTypePtr leaf_type = make_intrusive<DataTypeString>();
                 if (function_json_value_return_type_allow_nullable)
                     leaf_type = makeNullable(leaf_type);
                 return FunctionSQLJSONHelpers::buildReturnType(path, leaf_type);
             }
         }
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }
@@ -779,9 +797,9 @@ public:
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Function JSON_QUERY requires at least 2 arguments");
 
         if (FunctionSQLJSONHelpers::isMultiPathType(arguments[1].type))
-            return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, std::make_shared<DataTypeString>());
+            return FunctionSQLJSONHelpers::buildReturnType(arguments[1].type, make_intrusive<DataTypeString>());
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static DataTypePtr getReturnTypeForDynamic(const DataTypes & arguments, bool)
@@ -790,10 +808,10 @@ public:
         {
             auto path = FunctionSQLJSONHelpers::normalizeDynamicPathArgument(arguments[1]);
             if (FunctionSQLJSONHelpers::isMultiPathType(path))
-                return FunctionSQLJSONHelpers::buildReturnType(path, std::make_shared<DataTypeString>());
+                return FunctionSQLJSONHelpers::buildReturnType(path, make_intrusive<DataTypeString>());
         }
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static size_t getNumberOfIndexArguments(const ColumnsWithTypeAndName & arguments) { return arguments.size() - 1; }

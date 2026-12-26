@@ -1,6 +1,8 @@
 # pylint: disable=unused-argument
 # pylint: disable=redefined-outer-name
 
+import uuid
+
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -121,8 +123,9 @@ def test_recreated_on_rotation(start_cluster):
     # a user and is never replaced, see `test_preexisting_user_table_is_preserved` and
     # `test_preexisting_proxy_table_is_preserved`.
     node3.query("DROP TABLE system.all_query_log SYNC")
+    # A full `ATTACH` keeps the table function; a new `CREATE` stores a `Merge` table instead.
     node3.query(
-        "CREATE TABLE system.all_query_log (dummy UInt8) AS merge('system', '^one$') "
+        f"ATTACH TABLE system.all_query_log UUID '{uuid.uuid4()}' (dummy UInt8) AS merge('system', '^one$') "
         "COMMENT 'Obsolete.\\n\\nIt is safe to drop this table at any time: it will be recreated automatically.'"
     )
     node3.query("SYSTEM FLUSH LOGS query_log")
@@ -222,8 +225,9 @@ def test_preexisting_proxy_table_is_preserved(start_cluster):
     # only the tables carrying the ownership marker in the comment are replaced.
     node3.query("SYSTEM FLUSH LOGS query_log")
     node3.query("DROP TABLE IF EXISTS system.all_query_log SYNC")
+    # A full `ATTACH` keeps the table function; a new `CREATE` stores a `Merge` table instead.
     node3.query(
-        "CREATE TABLE system.all_query_log (dummy UInt8) AS merge('system', '^one$') COMMENT 'my proxy'"
+        f"ATTACH TABLE system.all_query_log UUID '{uuid.uuid4()}' (dummy UInt8) AS merge('system', '^one$') COMMENT 'my proxy'"
     )
 
     # Trigger a rotation, so that the union table is checked in the most aggressive way.
@@ -291,9 +295,10 @@ def test_stable_with_non_default_create_settings(start_cluster):
     node5.query("SYSTEM FLUSH LOGS query_log")
 
     # Neither the log table nor its union table is rotated and recreated on every check.
+    # Only the rotated versions (`query_log_0`, ...) are counted.
     assert (
         node5.query(
-            "SELECT count() FROM system.tables WHERE database = 'system' AND name LIKE 'query\\_log\\_%'"
+            "SELECT count() FROM system.tables WHERE database = 'system' AND match(name, '^query_log_[0-9]+$')"
         ).strip()
         == "0"
     )

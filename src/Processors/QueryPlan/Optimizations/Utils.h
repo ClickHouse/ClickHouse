@@ -6,8 +6,10 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
+#include <optional>
 #include <type_traits>
 #include <unordered_map>
+#include <Common/LoggingFormatStringHelpers.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
@@ -15,6 +17,7 @@ namespace DB
 
 class ActionsDAG;
 class ReadFromMergeTree;
+class SourceStepWithFilter;
 
 struct IDescriptionHolder
 {
@@ -80,9 +83,27 @@ enum class FilterResult
 /// True if the subtree can produce totals, also through a remote server, the query result cache or a nested plan.
 [[nodiscard]] bool canProduceTotals(QueryPlan::Node & root);
 
+/// True if the subtree reads an exchange. Its producers wait until it is read, so it must not be dropped.
+[[nodiscard]] bool readsExchange(const QueryPlan::Node & root);
+
+/// True for a step that sends or receives the data of an exchange of a distributed plan.
+[[nodiscard]] bool isExchangeEndpointStep(const IQueryPlanStep & step);
+
+/// The reason `make_distributed_plan` cannot distribute the plan, or nullopt.
+[[nodiscard]] std::optional<PreformattedMessage>
+getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
+
 [[nodiscard]] bool dagContainsNonReadySet(const ActionsDAG & dag);
 
 [[nodiscard]] bool dagContainsNonDeterministicFunction(const ActionsDAG & dag);
+
+/// Whether every server that runs the expression over the same rows gets the same values. Stricter than
+/// `!dagContainsNonDeterministicFunction`: `queryID` or `randConstant` with a column has one value in a server, but another
+/// server creates the function again from the plan and gets another value.
+[[nodiscard]] bool dagGivesSameValuesOnEachServer(const ActionsDAG & dag);
+
+/// Whether each run of the read over the same parts gives the same rows, so more than one task can run it, each for itself.
+[[nodiscard]] bool givesSameRowsInEachRun(const SourceStepWithFilter & read);
 
 [[nodiscard]] bool dagReadsUnspecifiedValueUnderNull(const ActionsDAG & dag);
 
@@ -114,6 +135,20 @@ using ConstantColumns = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, 
     ActionsDAG pre_actions_dag,
     const ActionsDAG & filter_dag,
     const String & filter_column_name);
+
+/// Whether the side of a join is a `Join` or key-value storage that the join looks rows up in. Such a storage
+/// is validated against the kind and strictness of the join when the join is built.
+[[nodiscard]] bool isPreparedJoinStorage(const QueryPlan::Node & side_node);
+
+/// Whether no two rows that `node` outputs agree on all of `columns`; with no columns, whether it outputs at most one row.
+/// Once no columns are left, the walk stops at a node of `at_most_one_row`, whose answer it holds.
+[[nodiscard]] bool isUniqueByColumns(
+    const QueryPlan::Node & node, NameSet columns,
+    const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, bool> * at_most_one_row = nullptr);
+
+/// Whether a row of the other side matches at most one row of `side`, whose input is `side_node`: the key
+/// equalities of the join determine columns that this input is unique by.
+[[nodiscard]] bool matchesAtMostOneRow(const JoinStepLogical & join, const QueryPlan::Node & side_node, JoinTableSide side);
 
 /// move `node` below the `ExpressionStep`s that only pass the sort keys through and rename the keys to the inputs,
 /// false if a step computes a key, has `arrayJoin` or depends on the number of evaluated rows

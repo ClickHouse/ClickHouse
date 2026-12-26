@@ -246,6 +246,10 @@ public:
     /// This is distinct from `isExternal`, which classifies whether the engine supports ClickHouse internal table types.
     virtual bool isRemoteDatabase() const { return false; }
 
+    /// False for a database that only exposes the tables of other databases, such as `Overlay`:
+    /// listing its tables lists the tables of its sources, and the storages it returns are not the source tables themselves.
+    virtual bool ownsTables() const { return true; }
+
     /// Load a set of existing tables.
     /// You can call only once, right after the object is created.
     virtual void loadStoredObjects( /// NOLINT
@@ -300,6 +304,15 @@ public:
 
     /// Waits for specific table to be started up, i.e. task returned by `startupTableAsync()` is done
     virtual void waitTableStarted(const String & /*name*/) const {}
+
+    /// The stored definition of a table that has no storage because its loading at startup failed or was canceled, or nullptr.
+    virtual ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & /*name*/) const { return nullptr; }
+
+    /// Drops a table for which `tryGetCreateQueryOfTableFailedToLoad` returns its definition.
+    virtual void dropTableFailedToLoad(ContextPtr context, const String & name, bool sync);
+
+    /// Detaches a table for which `tryGetCreateQueryOfTableFailedToLoad` returns its definition.
+    virtual void detachTableFailedToLoad(ContextPtr context, const String & name, bool permanently);
 
     /// Waits for the database to be started up, i.e. task returned by `startupDatabaseAsync()` is done
     virtual void waitDatabaseStarted() const {}

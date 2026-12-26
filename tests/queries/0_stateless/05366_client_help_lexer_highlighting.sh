@@ -63,7 +63,10 @@ def helped(word):
             break
         out += chunk
     os.close(master)
-    os.waitpid(pid, 0)
+    _, status = os.waitpid(pid, 0)
+    # A client that prints the blocks and then fails must not pass, so a failed run adds a line to the output.
+    if status != 0:
+        print('help ' + word + ': the client failed, wait status', status)
     return out.decode('utf-8', 'replace').replace('\r', '')
 
 def code_blocks(text):
@@ -102,6 +105,8 @@ for syntax in code_blocks(notlike):
     if any(ESCAPE.sub('', line).startswith('notLike(') for line in syntax):
         for line in syntax:
             print(marked(line))
+        # The `Signature` block at the end of the page also starts with the name of the function, but it is not SQL.
+        break
 
 # Every token class of the lexer-based highlighter, as seen in the blocks that it provably highlighted.
 # Asserted as presence, so that editing the documentation of these entities cannot change the result.

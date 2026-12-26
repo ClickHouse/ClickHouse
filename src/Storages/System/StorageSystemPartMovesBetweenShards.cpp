@@ -26,24 +26,24 @@ ColumnsDescription StorageSystemPartMovesBetweenShards::getColumnsDescription()
     return ColumnsDescription
     {
         /// Table properties.
-        { "database",                std::make_shared<DataTypeString>(), "The name of the database where move is performed."},
-        { "table",                   std::make_shared<DataTypeString>(), "The name of the table where move is performed."},
+        { "database",                make_intrusive<DataTypeString>(), "The name of the database where move is performed."},
+        { "table",                   make_intrusive<DataTypeString>(), "The name of the table where move is performed."},
 
         /// Constant element properties.
-        { "task_name",               std::make_shared<DataTypeString>(), "The name of the moving task."},
-        { "task_uuid",               std::make_shared<DataTypeUUID>(), "The identifier of the moving task."},
-        { "create_time",             std::make_shared<DataTypeDateTime>(), "The time when the task was created."},
-        { "part_name",               std::make_shared<DataTypeString>(), "The name of the part which is in a process of moving."},
-        { "part_uuid",               std::make_shared<DataTypeUUID>(), "The UUID of the part which is in a process of moving."},
-        { "to_shard",                std::make_shared<DataTypeString>(), "The name of the destination shard."},
-        { "dst_part_name",           std::make_shared<DataTypeString>(), "The result part name."},
+        { "task_name",               make_intrusive<DataTypeString>(), "The name of the moving task."},
+        { "task_uuid",               make_intrusive<DataTypeUUID>(), "The identifier of the moving task."},
+        { "create_time",             make_intrusive<DataTypeDateTime>(), "The time when the task was created."},
+        { "part_name",               make_intrusive<DataTypeString>(), "The name of the part which is in a process of moving."},
+        { "part_uuid",               make_intrusive<DataTypeUUID>(), "The UUID of the part which is in a process of moving."},
+        { "to_shard",                make_intrusive<DataTypeString>(), "The name of the destination shard."},
+        { "dst_part_name",           make_intrusive<DataTypeString>(), "The result part name."},
 
         /// Processing status of item.
-        { "update_time",             std::make_shared<DataTypeDateTime>(), "The last time update was performed."},
-        { "state",                   std::make_shared<DataTypeString>(), "The current state of the move."},
-        { "rollback",                std::make_shared<DataTypeUInt8>(), "The flag which indicated whether the operation was rolled back."},
-        { "num_tries",               std::make_shared<DataTypeUInt32>(), "The number of tries to complete the operation."},
-        { "last_exception",          std::make_shared<DataTypeString>(), "The last exception name if any."},
+        { "update_time",             make_intrusive<DataTypeDateTime>(), "The last time update was performed."},
+        { "state",                   make_intrusive<DataTypeString>(), "The current state of the move."},
+        { "rollback",                make_intrusive<DataTypeUInt8>(), "The flag which indicated whether the operation was rolled back."},
+        { "num_tries",               make_intrusive<DataTypeUInt32>(), "The number of tries to complete the operation."},
+        { "last_exception",          make_intrusive<DataTypeString>(), "The last exception name if any."},
     };
 }
 
@@ -51,8 +51,8 @@ ColumnsDescription StorageSystemPartMovesBetweenShards::getColumnsDescription()
 Block StorageSystemPartMovesBetweenShards::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "database" },
-        { {}, std::make_shared<DataTypeString>(), "table" },
+        { {}, make_intrusive<DataTypeString>(), "database" },
+        { {}, make_intrusive<DataTypeString>(), "table" },
     };
 }
 
@@ -110,8 +110,8 @@ void StorageSystemPartMovesBetweenShards::fillData(MutableColumns & res_columns,
     {
         Block filtered_block
         {
-            { col_database_to_filter, std::make_shared<DataTypeString>(), "database" },
-            { col_table_to_filter, std::make_shared<DataTypeString>(), "table" },
+            { col_database_to_filter, make_intrusive<DataTypeString>(), "database" },
+            { col_table_to_filter, make_intrusive<DataTypeString>(), "table" },
         };
 
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context);

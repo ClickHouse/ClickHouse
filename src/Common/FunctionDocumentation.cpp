@@ -82,6 +82,8 @@ String mapTypesToTypesWithLinks(const std::vector<std::string> & types, const Fu
             result += "`](/reference/data-types/map)";
         else if (type.starts_with("Variant")) /// "Variant(T1, T2, ...)", "Variant(UInt8, String)", ...
             result += "`](/reference/data-types/variant)";
+        else if (type == "GeometryCollection")
+            result += "`](/reference/data-types/geo#geometrycollection)";
         else if (type.starts_with("Geometry"))
             result += "`](/reference/data-types/geo)";
         else if (type.starts_with("LowCardinality")) /// "LowCardinality(T)", "LowCardinality(UInt8)", "LowCardinality(String)", ...
@@ -278,7 +280,8 @@ String FunctionDocumentation::categoryAsString() const
         {Category::Internal, "Internal"},
 
         {Category::AggregateFunction, "Aggregate Functions"},
-        {Category::TableFunction, "Table Functions"}
+        {Category::TableFunction, "Table Functions"},
+        {Category::WindowFunction, "Window Functions"}
     };
 
     if (auto it = category_to_string.find(category); it != category_to_string.end())

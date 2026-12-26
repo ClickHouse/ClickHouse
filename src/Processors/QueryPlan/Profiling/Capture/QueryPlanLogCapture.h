@@ -9,17 +9,32 @@ namespace DB
 {
 
 class QueryPipeline;
+struct Settings;
 class StepProfiler;
 using StepProfilerPtr = std::shared_ptr<StepProfiler>;
 
 class QueryPlanLogCapture
 {
 public:
-    /// Whether this query should have its plan captured.
-    static bool canCapturePlan(const ContextPtr & context, const ASTPtr & ast, bool internal);
+    explicit QueryPlanLogCapture(CollectedStatistics collected_)
+        : collected(collected_)
+    {
+    }
+
+    ~QueryPlanLogCapture();
+
+    /// Whether this query should have its plan captured. `query` is the text of the query as the
+    /// client sent it, before `query_masking_rules` were applied.
+    static bool canCapturePlan(const ContextPtr & context, const ASTPtr & ast, std::string_view query, bool internal);
+
+    /// What the settings of a logged query ask its plan to collect beyond the default statistics.
+    static CollectedStatistics collectedStatisticsFromSettings(const Settings & settings);
 
     /// Reports why a query that asked for its plan is not going to get one.
     static void declineCapture(const ContextPtr & context, const char * reason);
+
+    /// Hashes the plan. Called before the pipeline is built, which moves the `ActionsDAG` out of the steps.
+    void captureShapeHash(const QueryPlan & plan);
 
     /// Records the shape of the plan as values. Called once the pipeline has been built, which is
     /// both the first moment the index analysis and the lazily built child plans exist, and the
@@ -31,7 +46,7 @@ public:
 
     /// Forgets the captured plan, so that a query whose profiling could not be set up logs no
     /// plan at all rather than one that can never be given its statistics.
-    void dropCapturedPlan() { captured.reset(); }
+    void dropCapturedPlan();
 
     /// Records what the pipeline measured. Does not keep the pipeline object, but extracts
     /// the statistics out of it.
@@ -41,9 +56,17 @@ public:
     /// and only the places that write a plan out decide in what form.
     [[nodiscard]] const std::optional<CapturedPlan> & getCapturedPlan() const { return captured; }
 
+    /// What the query was asked to collect beyond the default statistics.
+    [[nodiscard]] const CollectedStatistics & getCollected() const { return collected; }
+
 private:
+    const CollectedStatistics collected;
+
     /// The plan, as values. Taken when the structure is captured and valid from then on, so the
     /// plan itself is not kept: it belongs to the interpreter and dies whenever that does.
     std::optional<CapturedPlan> captured;
+
+    /// Set by `captureShapeHash`, copied into `captured`.
+    std::optional<UInt64> shape_hash;
 };
 }

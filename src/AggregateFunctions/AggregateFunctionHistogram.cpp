@@ -26,6 +26,7 @@
 #include <queue>
 #include <cmath>
 #include <cstddef>
+#include <base/sanitizer_defs.h>
 
 
 namespace DB
@@ -117,6 +118,7 @@ private:
     /**
      * Repeatedly fuse most close values until max_bins bins left
      */
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     void compress(UInt32 max_bins)
     {
         auto cmp = [](const WeightedValue & a, const WeightedValue & b){ return a.mean < b.mean; };
@@ -299,17 +301,29 @@ public:
 
     void write(WriteBuffer & buf) const
     {
-        writeBinary(lower_bound, buf);
-        writeBinary(upper_bound, buf);
+        /// The numbers are little-endian in the state.
+        writeBinaryLittleEndian(lower_bound, buf);
+        writeBinaryLittleEndian(upper_bound, buf);
 
         writeVarUInt(size, buf);
-        buf.write(reinterpret_cast<const char *>(points), size * sizeof(WeightedValue));
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            buf.write(reinterpret_cast<const char *>(points), size * sizeof(WeightedValue));
+        }
+        else
+        {
+            for (size_t i = 0; i < size; ++i)
+            {
+                writeBinaryLittleEndian(points[i].mean, buf);
+                writeBinaryLittleEndian(points[i].weight, buf);
+            }
+        }
     }
 
     void read(ReadBuffer & buf, UInt32 max_bins)
     {
-        readBinary(lower_bound, buf);
-        readBinary(upper_bound, buf);
+        readBinaryLittleEndian(lower_bound, buf);
+        readBinaryLittleEndian(upper_bound, buf);
 
         readVarUInt(size, buf);
         if (size > max_bins * 2)
@@ -320,6 +334,14 @@ public:
                             "Too large array size in histogram (maximum: {})", max_size);
 
         buf.readStrict(reinterpret_cast<char *>(points), size * sizeof(WeightedValue));
+        if constexpr (std::endian::native != std::endian::little)
+        {
+            for (size_t i = 0; i < size; ++i)
+            {
+                transformEndianness<std::endian::native, std::endian::little>(points[i].mean);
+                transformEndianness<std::endian::native, std::endian::little>(points[i].weight);
+            }
+        }
         sorted_prefix = 0;
         last_inserted = std::numeric_limits<Mean>::lowest();
     }
@@ -347,8 +369,8 @@ public:
     static DataTypePtr createResultType()
     {
         DataTypes types;
-        auto mean = std::make_shared<DataTypeNumber<Data::Mean>>();
-        auto weight = std::make_shared<DataTypeNumber<Data::Weight>>();
+        auto mean = make_intrusive<DataTypeNumber<Data::Mean>>();
+        auto weight = make_intrusive<DataTypeNumber<Data::Weight>>();
 
         // lower bound
         types.emplace_back(mean);
@@ -357,8 +379,8 @@ public:
         // weight
         types.emplace_back(weight);
 
-        auto tuple = std::make_shared<DataTypeTuple>(types);
-        return std::make_shared<DataTypeArray>(tuple);
+        auto tuple = make_intrusive<DataTypeTuple>(types);
+        return make_intrusive<DataTypeArray>(tuple);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

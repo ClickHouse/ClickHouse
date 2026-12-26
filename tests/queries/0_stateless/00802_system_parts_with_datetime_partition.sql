@@ -62,7 +62,7 @@ CREATE TABLE datetime_table
     ORDER BY (t, name)
         PARTITION BY (name, toUInt32(toUnixTimestamp(t)/(60*60*24)) );
 
--- We are using a daily aggregation that is independant of the timezone, add data also
+-- We are using a daily aggregation that is independent of the timezone, add data also
 
 INSERT INTO datetime_table VALUES (1451606400,'name1',2);
 INSERT INTO datetime_table VALUES (1451613600,'name1',3);

@@ -8,6 +8,9 @@
 #include <Functions/JSONPath/Generator/VisitorStatus.h>
 
 #include <Functions/JSONPath/ASTs/ASTJSONPath.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <variant>
 
 
 namespace DB
@@ -39,19 +42,19 @@ public:
         {
             if (typeid_cast<ASTJSONPathRoot *>(child_ast.get()))
             {
-                visitors.push_back(std::make_shared<VisitorJSONPathRoot<JSONParser>>(child_ast));
+                visitors.emplace_back(std::in_place_type<VisitorJSONPathRoot<JSONParser>>, child_ast);
             }
             else if (typeid_cast<ASTJSONPathMemberAccess *>(child_ast.get()))
             {
-                visitors.push_back(std::make_shared<VisitorJSONPathMemberAccess<JSONParser>>(child_ast));
+                visitors.emplace_back(std::in_place_type<VisitorJSONPathMemberAccess<JSONParser>>, child_ast);
             }
             else if (typeid_cast<ASTJSONPathRange *>(child_ast.get()))
             {
-                visitors.push_back(std::make_shared<VisitorJSONPathRange<JSONParser>>(child_ast));
+                visitors.emplace_back(std::in_place_type<VisitorJSONPathRange<JSONParser>>, child_ast);
             }
             else if (typeid_cast<ASTJSONPathStar *>(child_ast.get()))
             {
-                visitors.push_back(std::make_shared<VisitorJSONPathStar<JSONParser>>(child_ast));
+                visitors.emplace_back(std::in_place_type<VisitorJSONPathStar<JSONParser>>, child_ast);
             }
         }
     }
@@ -69,7 +72,7 @@ public:
      * @param element root of JSON document
      * @return is the generator exhausted
      */
-    VisitorStatus getNextItem(typename JSONParser::Element & element) override
+    ALWAYS_INLINE VisitorStatus getNextItem(typename JSONParser::Element & element) override
     {
         while (true)
         {
@@ -82,13 +85,13 @@ public:
 
             for (int i = 0; i < current_visitor; ++i)
             {
-                visitors[i]->apply(current);
+                callVisitor(visitors[i], [&](auto & visitor) { return visitor.apply(current); });
             }
 
             VisitorStatus status = VisitorStatus::Error;
             for (size_t i = current_visitor; i < visitors.size(); ++i)
             {
-                status = visitors[i]->visit(current);
+                status = callVisitor(visitors[i], [&](auto & visitor) { return visitor.visit(current); });
                 current_visitor = static_cast<int>(i);
                 if (status == VisitorStatus::Error || status == VisitorStatus::Ignore)
                 {
@@ -109,30 +112,55 @@ public:
     {
         while (current_visitor >= 0)
         {
-            visitors[current_visitor]->reinitialize();
+            callVisitor(visitors[current_visitor], [](auto & visitor) { visitor.reinitialize(); });
             current_visitor--;
         }
         current_visitor = 0;
     }
 
 private:
+    using Visitor = std::variant<
+        VisitorJSONPathRoot<JSONParser>,
+        VisitorJSONPathMemberAccess<JSONParser>,
+        VisitorJSONPathRange<JSONParser>,
+        VisitorJSONPathStar<JSONParser>>;
+    static_assert(std::variant_size_v<Visitor> == 4);
+
+    template <typename F>
+    ALWAYS_INLINE static decltype(auto) callVisitor(Visitor & visitor, F && f)
+    {
+        switch (visitor.index())
+        {
+            case 0:
+                return f(*std::get_if<0>(&visitor));
+            case 1:
+                return f(*std::get_if<1>(&visitor));
+            case 2:
+                return f(*std::get_if<2>(&visitor));
+            case 3:
+                return f(*std::get_if<3>(&visitor));
+            default:
+                UNREACHABLE();
+        }
+    }
+
     bool updateVisitorsForNextRun()
     {
-        while (current_visitor >= 0 && visitors[current_visitor]->isExhausted())
+        while (current_visitor >= 0 && callVisitor(visitors[current_visitor], [](auto & visitor) { return visitor.isExhausted(); }))
         {
-            visitors[current_visitor]->reinitialize();
+            callVisitor(visitors[current_visitor], [](auto & visitor) { visitor.reinitialize(); });
             current_visitor--;
         }
         if (current_visitor >= 0)
         {
-            visitors[current_visitor]->updateState();
+            callVisitor(visitors[current_visitor], [](auto & visitor) { visitor.updateState(); });
         }
         return current_visitor >= 0;
     }
 
     int current_visitor = 0;
     ASTPtr query_ptr;
-    VisitorList<JSONParser> visitors;
+    VectorWithMemoryTracking<Visitor> visitors;
 };
 
 }

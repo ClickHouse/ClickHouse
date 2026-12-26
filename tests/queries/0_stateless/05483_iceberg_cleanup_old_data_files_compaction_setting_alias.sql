@@ -5,6 +5,7 @@
 -- The table setting `enable_cleanup_old_data_files_compaction` was named `allow_experimental_cleanup_old_data_files_compaction`
 -- before. The table definitions written with the previous name still load, and both names can be modified.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1;
 SET use_iceberg_metadata_files_cache = 0;
 SET iceberg_delete_data_on_drop = 1;

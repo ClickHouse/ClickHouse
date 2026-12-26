@@ -5,14 +5,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-settings=(
-    # It does not work (fixme)
-    --min_bytes_to_use_direct_io='1Gi'
-    # ui_uring local_fs_method does not work here (fixme)
-    --local_filesystem_read_method='pread'
-)
-
-$CLICKHOUSE_CLIENT "${settings[@]}" -nm -q "
+$CLICKHOUSE_CLIENT -nm -q "
     DROP TABLE IF EXISTS test;
 
     CREATE TABLE test (a Int32, b String)

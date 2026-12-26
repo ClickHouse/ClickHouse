@@ -1,4 +1,5 @@
 #include <Formats/ProtobufWriter.h>
+#include <base/sanitizer_defs.h>
 
 #if USE_PROTOBUF
 #   include <IO/WriteHelpers.h>
@@ -39,7 +40,7 @@ namespace
     void writeVarint(UInt64 value, PODArray<UInt8> & buf)
     {
         size_t old_size = buf.size();
-        buf.reserve(old_size + MAX_VARINT_SIZE);
+        buf.resize(old_size + MAX_VARINT_SIZE);
         UInt8 * ptr = buf.data() + old_size;
         ptr = writeVarint(value, ptr);
         buf.resize_assume_reserved(ptr - buf.data());
@@ -105,6 +106,7 @@ void ProtobufWriter::startNestedMessage()
     num_bytes_skipped = NESTED_MESSAGE_PADDING;
 }
 
+NO_SANITIZE_UNSIGNED_OVERFLOW
 void ProtobufWriter::endNestedMessage(int field_number, bool is_group, bool skip_if_empty)
 {
     const auto & nested_info = nested_infos.back();
@@ -149,7 +151,7 @@ void ProtobufWriter::writeUInt(int field_number, UInt64 value)
         return;
     }
     size_t old_size = buffer.size();
-    buffer.reserve(old_size + 2 * MAX_VARINT_SIZE);
+    buffer.resize(old_size + 2 * MAX_VARINT_SIZE);
     UInt8 * ptr = buffer.data() + old_size;
     ptr = writeFieldNumber(field_number, VARINT, ptr);
     ptr = writeVarint(value, ptr);
@@ -179,7 +181,7 @@ void ProtobufWriter::writeFixed(int field_number, T value)
     }
     constexpr WireType wire_type = (sizeof(T) == 4) ? BITS32 : BITS64;
     size_t old_size = buffer.size();
-    buffer.reserve(old_size + MAX_VARINT_SIZE + sizeof(T));
+    buffer.resize(old_size + MAX_VARINT_SIZE + sizeof(T));
     UInt8 * ptr = buffer.data() + old_size;
     ptr = writeFieldNumber(field_number, wire_type, ptr);
     memcpy(ptr, &value, sizeof(T));
@@ -198,7 +200,7 @@ void ProtobufWriter::writeString(int field_number, std::string_view str)
 {
     size_t length = str.length();
     size_t old_size = buffer.size();
-    buffer.reserve(old_size + 2 * MAX_VARINT_SIZE + length);
+    buffer.resize(old_size + 2 * MAX_VARINT_SIZE + length);
     UInt8 * ptr = buffer.data() + old_size;
     ptr = writeFieldNumber(field_number, LENGTH_DELIMITED, ptr);
     ptr = writeVarint(length, ptr);
