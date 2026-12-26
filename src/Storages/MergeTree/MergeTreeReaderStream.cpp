@@ -203,6 +203,9 @@ void MergeTreeReaderStream::init()
     announceReadRequestMap();
 
     initialized = true;
+
+    if (deferred_right_mark)
+        adjustRightMark(*std::exchange(deferred_right_mark, std::nullopt));
 }
 
 void MergeTreeReaderStream::updateReadRequestMap(MarkRangesPtr request_map_)
@@ -397,6 +400,14 @@ void MergeTreeReaderStream::adjustRightMark(size_t right_mark)
         last_right_offset = right_offset;
         data_buffer->setReadUntilPosition(right_offset);
     }
+}
+
+void MergeTreeReaderStream::deferRightMark(size_t right_mark)
+{
+    if (initialized)
+        adjustRightMark(right_mark);
+    else
+        deferred_right_mark = right_mark;
 }
 
 void MergeTreeReaderStream::initAndSeek()

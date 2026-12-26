@@ -4,8 +4,10 @@
 #include <Storages/MergeTree/IMergeTreeReader.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
+#include <Storages/MergeTree/MergeTreeIndexPrefetch.h>
 #include <Storages/MergeTree/MergeTreePrefetchedReadPool.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
+#include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/FailPoint.h>
@@ -13,6 +15,7 @@
 #include <Common/logger_useful.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 
@@ -179,6 +182,7 @@ MergeTreePrefetchedReadPool::MergeTreePrefetchedReadPool(
     , log(getLogger(
           "MergeTreePrefetchedReadPool("
           + (parts_ranges.empty() ? "" : parts_ranges.front().data_part->storage.getStorageID().getNameForLogs()) + ")"))
+    , index_look_ahead_runner(prefetch_threadpool, ThreadName::PREFETCH_READER)
 {
     /// Tasks creation might also create a lost of readers - check they do not
     /// do any time consuming operations in ctor.
@@ -202,6 +206,83 @@ std::function<void()> MergeTreePrefetchedReadPool::createPrefetchedTask(IMergeTr
         PrefetchIncrement watch(context->getAsyncReadCounters());
         reader->prefetchBeginOfRange(priority);
     };
+}
+
+void MergeTreePrefetchedReadPool::fillIndexLookAhead()
+{
+    if (!index_build_context || !index_build_context->prefetch_budget)
+        return;
+
+    /// The parts of each thread with their first tasks, in the order the thread takes them.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<const ThreadTask *>> parts_of_threads;
+    for (const auto & [_, thread_tasks] : per_thread_tasks)
+    {
+        auto & parts = parts_of_threads.emplace_back();
+        for (const auto & task : thread_tasks)
+        {
+            if (parts.empty() || parts.back()->read_info->part_index_in_query != task->read_info->part_index_in_query)
+                parts.push_back(task.get());
+        }
+    }
+
+    /// The threads go through their parts at about the same pace: the first part of each thread, then the second ones.
+    for (size_t i = 0; ; ++i)
+    {
+        bool has_more = false;
+        for (const auto & parts : parts_of_threads)
+        {
+            if (i >= parts.size())
+                continue;
+
+            has_more = true;
+            const auto * task = parts[i];
+            /// A part split between threads is started once, for the thread that comes first.
+            if (index_look_ahead_states.emplace(task->read_info->part_index_in_query, IndexLookAheadState::Queued).second)
+                index_look_ahead_queue.push_back({task->read_info, task->priority});
+        }
+
+        if (!has_more)
+            break;
+    }
+
+    /// A part started ahead takes at least one prefetch: up to half of the limit, the other half is for the analysis in progress.
+    const size_t limit = reader_settings.filesystem_prefetches_limit;
+    index_look_ahead_limit = limit ? std::max<size_t>(1, limit / INDEX_LOOK_AHEAD_PREFETCH_SHARE) : index_look_ahead_queue.size();
+}
+
+void MergeTreePrefetchedReadPool::continueIndexLookAhead(std::optional<size_t> taken_part_index)
+{
+    if (taken_part_index)
+    {
+        if (auto it = index_look_ahead_states.find(*taken_part_index); it != index_look_ahead_states.end())
+        {
+            if (it->second == IndexLookAheadState::Started)
+                --index_look_ahead_started;
+            it->second = IndexLookAheadState::Taken;
+        }
+    }
+
+    while (index_look_ahead_started < index_look_ahead_limit && !index_look_ahead_queue.empty())
+    {
+        auto part = std::move(index_look_ahead_queue.front());
+        index_look_ahead_queue.pop_front();
+
+        auto & state = index_look_ahead_states.at(part.read_info->part_index_in_query);
+        if (state != IndexLookAheadState::Queued)
+            continue;
+
+        state = IndexLookAheadState::Started;
+        ++index_look_ahead_started;
+
+        /// Captured by value: the job owns all it uses.
+        index_look_ahead_runner.enqueueAndKeepTrack(
+            [build_context = index_build_context, read_info = std::move(part.read_info), metadata = storage_snapshot->metadata,
+             priority = part.priority, context = getContext()]
+            {
+                PrefetchIncrement watch(context->getAsyncReadCounters());
+                build_context->prefetchIndexReadResult(*read_info, metadata, priority);
+            });
+    }
 }
 
 void MergeTreePrefetchedReadPool::createPrefetchedReadersForTask(ThreadTask & task)
@@ -230,6 +311,10 @@ void MergeTreePrefetchedReadPool::createPrefetchedReadersForTask(ThreadTask & ta
 void MergeTreePrefetchedReadPool::startPrefetches()
 {
     OpenTelemetry::SpanHolder span("MergeTreePrefetchedReadPool::startPrefetches");
+
+    /// First: the analysis of a part on data read comes before the reading of its columns.
+    fillIndexLookAhead();
+    continueIndexLookAhead(/*taken_part_index=*/ std::nullopt);
 
     if (prefetch_queue.empty())
         return;
@@ -296,6 +381,8 @@ MergeTreeReadTaskPtr MergeTreePrefetchedReadPool::getTask(size_t task_idx, Merge
                 if (thread_tasks.empty())
                     per_thread_tasks.erase(it);
             }
+
+            continueIndexLookAhead(thread_task->read_info->part_index_in_query);
         }
 
         /// Resolve the task outside of the mutex: waiting for the prefetch job and creating

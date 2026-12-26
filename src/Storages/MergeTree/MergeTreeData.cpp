@@ -5823,7 +5823,7 @@ void MergeTreeData::prewarmVectorSimilarityIndexCache(ThreadPool & pool, const C
         auto part_info = std::make_shared<LoadedMergeTreeDataPartInfoForReader>(part, std::make_shared<AlterConversions>());
         MergeTreeIndexReader reader(
             index, part_info, marks, MarkRanges{{0, marks}}, mark_cache.get(), uncompressed_cache.get(),
-            cache.get(), reader_settings, /*interruptible_marks_read=*/ true);
+            cache.get(), reader_settings, /*interruptible_marks_read=*/ true, /*prefetch_budget=*/ nullptr);
 
         for (size_t mark = 0; mark < marks; ++mark)
         {

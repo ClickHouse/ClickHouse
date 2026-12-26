@@ -2,6 +2,7 @@
 
 #include <Storages/MergeTree/IMergeTreeReadPool.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeIndexPrefetch.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeSelectAlgorithms.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
@@ -140,13 +141,20 @@ struct MergeTreeIndexBuildContext
     /// zero for a part, its cached index can be released to free resources.
     const PartRemainingMarks part_remaining_marks;
 
+    /// Bounds the index prefetches of the read step; null without `use_skip_indexes_prefetch`.
+    const IndexPrefetchBudgetPtr prefetch_budget;
+
     MergeTreeIndexBuildContext(
         RangesByIndex read_ranges_,
         ProjectionRangesByIndex projection_read_ranges_,
         MergeTreeIndexReadResultPoolPtr index_reader_pool_,
-        PartRemainingMarks part_remaining_marks_);
+        PartRemainingMarks part_remaining_marks_,
+        IndexPrefetchBudgetPtr prefetch_budget_);
 
     [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
+
+    /// The look-ahead of the read pool for a task that is not started yet, see `MergeTreeIndexReadResultPool::prefetch`.
+    void prefetchIndexReadResult(const MergeTreeReadTaskInfo & info, const StorageMetadataPtr & metadata_snapshot, Priority priority) const;
 
     /// Decides before the read that the tasks of `parts` evaluate the indexes over their own ranges, for the parts in
     /// `parts_evaluated_per_task` no task has decided for yet.

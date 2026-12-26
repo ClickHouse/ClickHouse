@@ -2544,6 +2544,19 @@ Possible values:
 )", 0, \
         {"26.1", false, true, "Default enable"}, \
         {"25.9", false, false, "New setting"}) \
+    DECLARE(Bool, use_skip_indexes_prefetch, true, R"(
+Prefetch the data of skip indexes evaluated during data reading (see `use_skip_indexes_on_data_read`).
+
+When enabled, the read pool starts reading the first skip index of a part ahead of its analysis, and the analysis of an index of type `text` reads its dictionary blocks, posting lists and positions directories several at a time (see `text_index_max_parallel_token_reads`). The prefetches of a read step that are in flight are limited by `filesystem_prefetches_limit`.
+
+Prefetching is used only for parts read asynchronously with prefetch: `remote_filesystem_read_method = 'threadpool'` with `remote_filesystem_read_prefetch` for remote disks, and `local_filesystem_read_prefetch` for local disks.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to prefetch the data of skip indexes evaluated during data reading."}) \
     DECLARE(Bool, parallel_replicas_evaluate_skip_indexes_per_task, true, R"(
 In reads with parallel replicas, lets the read tasks evaluate the skip indexes applied at data reading time (`use_skip_indexes_on_data_read`) over the marks they read, instead of one thread evaluating them over the whole part while the other threads that read the part wait. Has no effect on reads with `FINAL` or with `use_indexes_refiner_in_read_pools`, and queries that prune by top-K, runtime filters, a text index or a projection index. If disabled, the skip indexes are evaluated once per part.
 )", 0, \
@@ -12468,6 +12481,10 @@ Using the text index postings cache can significantly reduce latency and increas
 Text index files that are read out of file order (dictionary, postings, positions) are, by default, read through the userspace page cache with a lookahead of one block, so that the remote connection can be reused after each read. Enable this setting to make those files use `page_cache_lookahead_blocks` like other files instead.
 )", 0, \
         {"26.11", false, false, "New setting"}) \
+    DECLARE(UInt64, text_index_max_parallel_token_reads, 8, R"(
+The number of dictionary blocks, posting lists and positions directories of a text index that the analysis of a part reads at the same time, in the order of the tokens. Requires `use_skip_indexes_prefetch`. The values 0 and 1 mean that they are read one by one.
+)", 0, \
+        {"27.1", 8, 8, "New setting"}) \
     DECLARE(TextIndexPostingListApplyMode, text_index_posting_list_apply_mode, TextIndexPostingListApplyMode::Lazy, R"(
 Controls how posting lists are applied during text index queries.
 'materialize' eagerly decodes posting lists into Roaring Bitmaps.

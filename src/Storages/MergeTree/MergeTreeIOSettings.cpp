@@ -36,6 +36,7 @@ namespace Setting
     extern const SettingsBool merge_tree_prefetch_json_shared_data_substreams;
     extern const SettingsUInt64 object_shared_data_max_sub_object_paths_to_read_separately;
     extern const SettingsUInt64 filesystem_prefetches_limit;
+    extern const SettingsUInt64 text_index_max_parallel_token_reads;
     extern const SettingsBool secondary_indexes_enable_bulk_filtering;
     extern const SettingsUInt64 merge_tree_min_bytes_for_seek;
     extern const SettingsUInt64 merge_tree_min_rows_for_seek;
@@ -196,6 +197,7 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createFromContext(const Context
     result.merge_tree_coarse_index_granularity = settings[Setting::merge_tree_coarse_index_granularity];
     result.merge_tree_generic_exclusion_search_max_steps = settings[Setting::merge_tree_generic_exclusion_search_max_steps];
     result.filesystem_prefetches_limit = settings[Setting::filesystem_prefetches_limit];
+    result.text_index_max_parallel_token_reads = settings[Setting::text_index_max_parallel_token_reads];
     result.load_marks_asynchronously = settings[Setting::load_marks_asynchronously];
     result.use_streaming_marks_compression = settings[Setting::use_streaming_marks_compression];
     result.collect_predicate_statistics = settings[Setting::predicate_statistics_sample_rate] > 0;

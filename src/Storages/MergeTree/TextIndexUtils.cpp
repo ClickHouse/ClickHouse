@@ -1783,7 +1783,7 @@ static std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStreamImpl(
 
     /// Use reader stream that doesn't read marks,
     /// because text index always has one mark.
-    return std::make_unique<MergeTreeReaderStreamSingleColumnWholePart>(
+    auto stream = std::make_unique<MergeTreeReaderStreamSingleColumnWholePart>(
         data_part_storage,
         actual_stream_name,
         extension,
@@ -1795,6 +1795,12 @@ static std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStreamImpl(
         /*marks_loader=*/ nullptr,
         ReadBufferFromFileBase::ProfileCallback{},
         CLOCK_MONOTONIC_COARSE);
+
+    /// Bounds the reads at the end of the file, as `MergeTreeIndexReader` does for the other skip indexes.
+    /// Unbounded, a remote read buffer opens a new request on every forward seek instead of reading on.
+    /// Deferred, because a stream whose data is all in the caches must not open its file.
+    stream->deferRightMark(marks_count);
+    return stream;
 }
 
 std::unique_ptr<MergeTreeReaderStream> makeTextIndexInputStream(

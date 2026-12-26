@@ -26,6 +26,7 @@ class KeyCondition;
 class MergeTreeIndexReader;
 class VectorSimilarityIndexCache;
 struct ProjectionDescription;
+class IndexPrefetchBudget;
 using ProjectionDescriptionRawPtr = const ProjectionDescription *;
 
 /** Executes SELECT queries on data from the merge tree.
@@ -179,9 +180,23 @@ public:
         PartialDisjunctionResult & partial_disjunction_result,
         const QueryStatusPtr & query_status,
         LoggerPtr log,
+        IndexPrefetchBudget * prefetch_budget,
+        /// The reader that `createSkipIndexReader` made for the same `ranges`, if any. Not together with `kept_reader`.
+        MergeTreeIndexReader * prefetched_reader,
         /// A reader of the index kept between calls over ranges of the same part: created over `ranges` when null and
         /// left null when the part has no file of the index, extended to the end of `ranges` otherwise.
         std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr);
+
+    /// The reader of the index over `ranges` that `filterMarksUsingIndex` uses.
+    static std::unique_ptr<MergeTreeIndexReader> createSkipIndexReader(
+        MergeTreeIndexPtr index_helper,
+        const MergeTreeDataPartInfoForReaderPtr & part_info,
+        const MarkRanges & ranges,
+        const MergeTreeReaderSettings & reader_settings,
+        MarkCache * mark_cache,
+        UncompressedCache * uncompressed_cache,
+        VectorSimilarityIndexCache * vector_similarity_index_cache,
+        IndexPrefetchBudget * prefetch_budget);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
