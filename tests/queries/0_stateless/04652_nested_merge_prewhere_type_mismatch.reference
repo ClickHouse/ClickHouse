@@ -64,6 +64,7 @@
 2	3
 3	4
 -- a destination ALIAS twin is rejected for PREWHERE, not forwarded --
+9
 -- a MATERIALIZED twin is physical in the destination and stays supported --
 5
 5

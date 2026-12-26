@@ -183,9 +183,9 @@ INSERT INTO buf_alias_dst (x) SELECT number FROM numbers(10);
 
 SELECT '-- a destination ALIAS twin is rejected for PREWHERE, not forwarded --';
 SELECT count() FROM buf_alias PREWHERE y != 0; -- { serverError ILLEGAL_PREWHERE }
--- Reading it through the Buffer does not work regardless; the policy must not turn that into a push.
+-- The policy must not turn that into a push either: it filters the calculated ALIAS above the read.
 CREATE ROW POLICY rp_04652_alias ON buf_alias FOR SELECT USING y != 0 TO CURRENT_USER;
-SELECT count() FROM buf_alias; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
+SELECT count() FROM buf_alias;
 DROP ROW POLICY rp_04652_alias ON buf_alias;
 
 SELECT '-- a MATERIALIZED twin is physical in the destination and stays supported --';
