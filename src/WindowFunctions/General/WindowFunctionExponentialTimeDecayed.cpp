@@ -420,6 +420,27 @@ private:
                 state.previous_count = count;
                 state.previous_time = back_time;
                 avg = sum / count;
+                /// Rows much later than the last one can weigh so much that the totals overflow: average relative to the latest time.
+                /// Values below sqrt(max) overflow the sum only if the count is above it.
+                if (!std::isfinite(count) || (!std::isfinite(sum) && count > std::sqrt(std::numeric_limits<Float64>::max())))
+                {
+                    TimeArgument::Time latest_time = back_time;
+                    for (Int64 row = start; row < end; ++row)
+                    {
+                        const TimeArgument::Time time = time_argument.at<is_ticks>(arguments, row);
+                        if (std::isfinite(time.seconds) && time_argument.difference<is_ticks>(time, latest_time) / decay_length > 0)
+                            latest_time = time;
+                    }
+                    sum = 0;
+                    count = 0;
+                    for (Int64 row = start; row < end; ++row)
+                    {
+                        const Float64 decay = std::exp(time_argument.difference<is_ticks>(arguments, row, latest_time) / decay_length);
+                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
+                        count += decay;
+                    }
+                    avg = sum / count;
+                }
             }
             state.covered_start = start;
             state.covered_end = end;
