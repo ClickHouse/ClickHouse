@@ -139,7 +139,7 @@ function wait_for_blocked_on_lock()
         watches=$($CLICKHOUSE_CLIENT --query "
             SYSTEM FLUSH LOGS zookeeper_log;
             SELECT count() FROM system.zookeeper_log
-            WHERE type = 'Request' AND has_watch AND query_id = '$query_id'
+            WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND has_watch AND query_id = '$query_id'
               AND path LIKE '%/lightweight_updates%'
         ")
 
@@ -362,7 +362,7 @@ function run_watch()
             ) AS waiter,
             (
                 SELECT count() FROM system.zookeeper_log
-                WHERE type = 'Request' AND has_watch AND query_id = waiter.1
+                WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND has_watch AND query_id = waiter.1
                   AND path LIKE '%/lightweight_updates/in_progress/%'
             ) AS watches
         SELECT 'watch spanned ' || if(waiter.2 >= 3 * 3000 * 1000, 'true', 'false')
