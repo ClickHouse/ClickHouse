@@ -907,6 +907,42 @@ bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & ty
     return !containsBool(type);
 }
 
+/// Whether an `Array` of `element_type` has the layout of a `Map`: its elements are key-value tuples.
+bool isKeyValueTuple(const IDataType & element_type)
+{
+    const DataTypePtr bare_type = removeNullable(element_type.getPtr());
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(bare_type.get());
+    return tuple && tuple->getElements().size() == 2;
+}
+
+/// Whether a `Map` was converted to an `Array` or the other way around, at any depth.
+bool changesMapOrArray(const Field & src, const Field & converted)
+{
+    const auto get_elements = [](const Field & field) -> const FieldVector *
+    {
+        if (field.getType() == Field::Types::Array)
+            return &field.safeGet<Array>();
+        if (field.getType() == Field::Types::Map)
+            return &field.safeGet<Map>();
+        if (field.getType() == Field::Types::Tuple)
+            return &field.safeGet<Tuple>();
+        return nullptr;
+    };
+
+    const auto * src_elements = get_elements(src);
+    const auto * converted_elements = get_elements(converted);
+    if (!src_elements || !converted_elements)
+        return false;
+    if (src.getType() != converted.getType())
+        return src.getType() == Field::Types::Map || converted.getType() == Field::Types::Map;
+
+    const size_t size = std::min(src_elements->size(), converted_elements->size());
+    for (size_t i = 0; i < size; ++i)
+        if (changesMapOrArray((*src_elements)[i], (*converted_elements)[i]))
+            return true;
+    return false;
+}
+
 /// Whether `src` is a string that the text of a `Variant` reads as NULL, such as 'NULL'.
 bool isNullText(const Field & src)
 {
@@ -1373,6 +1409,11 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return {};
         return DecimalField<Time64>(result, time64_type.getScale());
     }
+
+    /// Only a caller that stores the value converts between the two, like `CAST`: an exact one drops most source types of the
+    /// elements (see `elementHint`). If there is a source type, it must name them, which a `Variant` does not do.
+    const bool convert_between_map_and_array = !strict && convert_inexact_floats;
+
     if (type.isValueRepresentedByNumber() && src.getType() != Field::Types::String)
     {
         /// Bool is not represented in which_type, so we need to handle it separately.
@@ -1650,12 +1691,27 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     }
     else if (const DataTypeArray * type_array = typeid_cast<const DataTypeArray *>(&type))
     {
+        const auto & element_type = *(type_array->getNestedType());
+
+        /// A `Map` is stored as `[(key1, value1), ...]`, so it also reads as an array of key-value tuples.
+        const FieldVector * src_elements = nullptr;
         if (src.getType() == Field::Types::Array)
+            src_elements = &src.safeGet<Array>();
+        else if (src.getType() == Field::Types::Map && convert_between_map_and_array && isKeyValueTuple(element_type))
         {
-            const Array & src_arr = src.safeGet<Array>();
+            const auto * map_hint = compositeSourceHint<DataTypeMap>(from_type_hint, strict, convert_inexact_floats);
+            if (map_hint || !from_type_hint)
+            {
+                src_elements = &src.safeGet<Map>();
+                from_type_hint = map_hint ? map_hint->getNestedType().get() : nullptr;
+            }
+        }
+
+        if (src_elements)
+        {
+            const auto & src_arr = *src_elements;
             size_t src_arr_size = src_arr.size();
 
-            const auto & element_type = *(type_array->getNestedType());
             const auto * array_hint = compositeSourceHint<DataTypeArray>(from_type_hint, strict, convert_inexact_floats);
             const IDataType * element_hint = array_hint
                 ? array_hint->getNestedType().get()
@@ -1916,12 +1972,26 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     }
     else if (const DataTypeMap * type_map = typeid_cast<const DataTypeMap *>(&type))
     {
+        const FieldVector * src_entries = nullptr;
+        const DataTypeTuple * entry_hint = nullptr;
         if (src.getType() == Field::Types::Map)
+            src_entries = &src.safeGet<Map>();
+        else if (src.getType() == Field::Types::Array && convert_between_map_and_array)
+        {
+            const auto * array_hint = compositeSourceHint<DataTypeArray>(from_type_hint, strict, convert_inexact_floats);
+            if (array_hint)
+                entry_hint = compositeSourceHint<DataTypeTuple>(array_hint->getNestedType().get(), strict, convert_inexact_floats);
+            /// The type of `[]` is `Array(Nothing)`.
+            if (entry_hint || !from_type_hint || (array_hint && isNothing(array_hint->getNestedType())))
+                src_entries = &src.safeGet<Array>();
+        }
+
+        if (src_entries)
         {
             const auto & key_type = *type_map->getKeyType();
             const auto & value_type = *type_map->getValueType();
 
-            const auto & map = src.safeGet<Map>();
+            const auto & map = *src_entries;
             size_t map_size = map.size();
 
             const auto * map_hint = compositeSourceHint<DataTypeMap>(from_type_hint, strict, convert_inexact_floats);
@@ -1938,6 +2008,11 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 if (!value_hint)
                     value_hint = elementHint(from_type_map->getValueType(), type_map->getValueType());
             }
+            if (entry_hint && entry_hint->getElements().size() == 2)
+            {
+                key_hint = entry_hint->getElement(0).get();
+                value_hint = entry_hint->getElement(1).get();
+            }
 
             Map res(map_size);
 
@@ -1945,6 +2020,13 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
             for (size_t i = 0; i < map_size; ++i)
             {
+                if (map[i].getType() != Field::Types::Tuple || map[i].safeGet<Tuple>().size() != 2)
+                    throw Exception(
+                        ErrorCodes::TYPE_MISMATCH,
+                        "Cannot convert {} to {}: a map entry must be a tuple of 2 elements",
+                        src.getTypeName(),
+                        type.getName());
+
                 const auto & map_entry = map[i].safeGet<Tuple>();
 
                 const auto & key = map_entry[0];
@@ -2047,7 +2129,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             for (const auto & variant : type_variant->getVariants())
             {
                 auto res = tryConvertFieldToType(src, *variant, from_type_hint, format_settings, /*strict=*/false, convert_inexact_floats);
-                if (!res.isNull())
+                /// `CAST` to a `Variant` does not convert a `Map` to an `Array` or the other way around either.
+                if (!res.isNull() && !changesMapOrArray(src, res))
                     return res;
             }
         }

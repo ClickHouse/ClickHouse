@@ -714,11 +714,25 @@ namespace
             value = Null();
         if (num_slots == 2)
             return make_intrusive<DataTypeMap>(merged[0], merged[1]);
+        if (value.getType() == Field::Types::Map)
+        {
+            const auto & entries = value.safeGet<Map>();
+            value = Array(entries.begin(), entries.end());
+        }
         return make_intrusive<DataTypeArray>(merged[0]);
     }
 
+    /// The elements of an `Array` value, or the key-value tuples of a `Map` value, which is stored as an array of them.
+    FieldVector & getArrayElements(Field & value)
+    {
+        if (value.getType() == Field::Types::Map)
+            return value.safeGet<Map>();
+        return value.safeGet<Array>();
+    }
+
     /// Replaces the NULL elements of a composite value that cannot be stored in its target type with the default value,
-    /// for `input_format_null_as_default`. Returns the type of the value afterwards, see
+    /// for `input_format_null_as_default`. A `Map` and an `Array` of key-value tuples convert to each other, so a value
+    /// of one of them is processed as the `Array` when the target is the other. Returns the type of the value afterwards, see
     /// `replaceNullElementsWithDefaultValues`.
     DataTypePtr replaceNullFieldsInComplexTypesWithDefaultValues(
         Field & value, const DataTypePtr & data_type, const DataTypePtr & source_type, const FormatSettings & format_settings, bool & merge_failed)
@@ -755,7 +769,7 @@ namespace
 
             return replaceNullElementsWithDefaultValues(value, elements, source_tuple != nullptr, /*per_element_types=*/true, data_type, source_type, format_settings, merge_failed);
         }
-        else if (type.isArray() && value.getType() == Field::Types::Array)
+        else if (type.isArray() && (value.getType() == Field::Types::Array || value.getType() == Field::Types::Map))
         {
             const DataTypeArray & type_array = static_cast<const DataTypeArray &>(*data_type);
             const auto & element_type = type_array.getNestedType();
@@ -763,10 +777,11 @@ namespace
             if (element_type->isNullable())
                 return source_type;
 
-            const auto * source_array = typeid_cast<const DataTypeArray *>(source);
+            const auto * source_map = typeid_cast<const DataTypeMap *>(source);
+            const auto * source_array = typeid_cast<const DataTypeArray *>(source_map ? source_map->getNestedType().get() : source);
             DataTypePtr element_source_type = source_array ? source_array->getNestedType() : nullptr;
 
-            Array & array_value = value.safeGet<Array>();
+            FieldVector & array_value = getArrayElements(value);
             VectorWithMemoryTracking<CompositeElement> elements;
             elements.reserve(array_value.size());
             for (auto & element : array_value)
@@ -796,6 +811,11 @@ namespace
             }
 
             return replaceNullElementsWithDefaultValues(value, elements, source_map != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
+        }
+        else if (type.isMap() && value.getType() == Field::Types::Array)
+        {
+            const DataTypeMap & type_map = static_cast<const DataTypeMap &>(*data_type);
+            return replaceNullFieldsInComplexTypesWithDefaultValues(value, type_map.getNestedType(), source_type, format_settings, merge_failed);
         }
 
         return source_type;
@@ -834,7 +854,7 @@ namespace
                 replaceNullFieldsWithDefaultValuesKeepingTypes(tuple_value[i], element_type);
             }
         }
-        else if (type.isArray() && value.getType() == Field::Types::Array)
+        else if (type.isArray() && (value.getType() == Field::Types::Array || value.getType() == Field::Types::Map))
         {
             const DataTypeArray & type_array = static_cast<const DataTypeArray &>(data_type);
             const auto & element_type = *(type_array.getNestedType());
@@ -842,7 +862,7 @@ namespace
             if (element_type.isNullable())
                 return;
 
-            for (auto & element : value.safeGet<Array>())
+            for (auto & element : getArrayElements(value))
             {
                 if (element.isNull())
                     element = element_type.getDefault();
@@ -874,6 +894,10 @@ namespace
 
                 replaceNullFieldsWithDefaultValuesKeepingTypes(entry_value, value_type);
             }
+        }
+        else if (type.isMap() && value.getType() == Field::Types::Array)
+        {
+            replaceNullFieldsWithDefaultValuesKeepingTypes(value, *static_cast<const DataTypeMap &>(data_type).getNestedType());
         }
     }
 
