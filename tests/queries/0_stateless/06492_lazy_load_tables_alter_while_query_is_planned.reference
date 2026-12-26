@@ -1,11 +1,6 @@
 not loaded	4
-modify_string	old	0
-modify_string	altered during the query	1
-modify_number	6	0
-modify_number	altered during the query	1
-rename_column	old	0
-rename_column	altered during the query	1
-drop_column	old	0
-drop_column	altered during the query	1
-ordinary	old	0
-ordinary	altered during the query	1
+modify_string	String	old	1
+modify_number	UInt8	6	1
+rename_column	String	old	1
+drop_column	String	old	1
+ordinary	String	old	1

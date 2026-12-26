@@ -12,10 +12,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DB_LAZY="${CLICKHOUSE_DATABASE}_lazy"
 OUT="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+ALTERED="${CLICKHOUSE_TEST_UNIQUE_NAME}.altered"
 
 cleanup() {
-    ${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS \`${DB_LAZY}\` SYNC" 2>/dev/null
-    rm -f "${OUT}".*
+    ${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS \`${DB_LAZY}\` SYNC; DROP TABLE IF EXISTS ordinary" 2>/dev/null
+    rm -f "${OUT}".* "${USER_FILES_PATH}/${ALTERED}".*
 }
 trap cleanup EXIT
 cleanup
@@ -41,10 +42,16 @@ check() {
     local database=$1 table=$2 expression=$3 alter=$4
     local query_id="${CLICKHOUSE_DATABASE}_${table}"
 
-    # The scalar subquery runs during the analysis, after the table has been resolved.
+    # The scalar subquery runs during the analysis, after the table has been resolved. It waits until the script creates a file
+    # after the `ALTER`, and returns 0 if the file is still missing after 600 checks.
+    # `materialize` keeps `file` from being calculated once in advance. `toTypeName` shows the type before the `ALTER`.
     ${CLICKHOUSE_CLIENT} --query_id "${query_id}" -q "
-        SELECT '${table}', ${expression}, (SELECT max(sleepEachRow(1)) FROM numbers(3)) FROM \`${database}\`.${table}
-        SETTINGS enable_shared_storage_snapshot_in_query = 0" > "${OUT}.${table}" 2>&1 &
+        SELECT '${table}', toTypeName(any(x)), ${expression},
+            (SELECT count() FROM (
+                SELECT 1 FROM numbers(600)
+                WHERE sleepEachRow(0.1) < length(file(materialize('${ALTERED}.${table}'), '')) LIMIT 1))
+        FROM \`${database}\`.${table}
+        SETTINGS enable_shared_storage_snapshot_in_query = 0, max_block_size = 1, max_threads = 1" > "${OUT}.${table}" 2>&1 &
     local reader=$!
 
     # `read_rows` counts the rows of the subquery now: the query has its snapshot, but has not read the table yet.
@@ -57,10 +64,8 @@ check() {
 
     # `alter_sync = 0`: returns when the metadata is changed, without waiting for the mutation.
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "ALTER TABLE \`${database}\`.${table} ${alter} SETTINGS alter_sync = 0"
-    local still_running
-    still_running=$(${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT count() FROM system.processes WHERE query_id = '${query_id}'")
+    echo 'altered' > "${USER_FILES_PATH}/${ALTERED}.${table}"
     wait "${reader}"
-    printf '%s\taltered during the query\t%s\n' "${table}" "${still_running}" >> "${OUT}.${table}"
 }
 
 # `toStringCutToZero` gives the same result for either type.
