@@ -18,7 +18,8 @@ SELECT name, extractAll(create_table_query, 'index_granularity = \\w+')
 FROM system.tables WHERE database = currentDatabase() AND name LIKE '%_default' ORDER BY name;
 
 -- A new definition still cannot repeat the setting.
-CREATE TABLE dup_default (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192, index_granularity = DEFAULT; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE dup_default (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192, index_granularity = 4096; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE dup_default (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = DEFAULT, index_granularity = DEFAULT; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE src_default;
 DROP TABLE plain_default;

@@ -1553,17 +1553,24 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     if (is_fresh_definition && !is_system_log_table && create.storage && create.storage->engine
         && create.storage->engine->name.ends_with("MergeTree") && create.storage->settings)
     {
-        UnorderedSetWithMemoryTracking<std::string_view> names;
-        auto check_setting = [&](std::string_view name)
+        /// A `name = DEFAULT` is not compared with the assignments of values: the settings of a `MergeTree` table are
+        /// loaded from the assignments only, so a reset next to a value has no effect. ClickHouse produces such pairs
+        /// itself: `MergeTreeSettings::loadFromQuery` stores the value of an immutable setting (`index_granularity`)
+        /// next to its reset, and a refreshable materialized view, `RESTORE` and the inner tables of `TimeSeries`
+        /// pass the stored or normalized definition here.
+        auto check_duplicates = [](const auto & names_list, auto get_name)
         {
-            if (!names.emplace(MergeTreeSettings::resolveName(name)).second)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate setting name {}", backQuote(name));
+            UnorderedSetWithMemoryTracking<std::string_view> names;
+            for (const auto & element : names_list)
+            {
+                std::string_view name = get_name(element);
+                if (!names.emplace(MergeTreeSettings::resolveName(name)).second)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate setting name {}", backQuote(name));
+            }
         };
 
-        for (const auto & change : create.storage->settings->changes)
-            check_setting(change.name);
-        for (const auto & name : create.storage->settings->default_settings)
-            check_setting(name);
+        check_duplicates(create.storage->settings->changes, [](const SettingChange & change) -> std::string_view { return change.name; });
+        check_duplicates(create.storage->settings->default_settings, [](const String & name) -> std::string_view { return name; });
     }
 
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
