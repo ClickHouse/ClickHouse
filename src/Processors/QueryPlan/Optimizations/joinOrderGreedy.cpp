@@ -30,6 +30,7 @@ namespace
 /// them comes from an `ON` clause with another equality between the two sides of that join that waits for a relation that
 /// is not joined yet, as `b.y = c.y` in `a JOIN b ON a.x = b.x JOIN c ON a.x = c.x AND b.y = c.y` for `b` and `c`.
 /// An equality does not wait when its equivalence class already connects `left` and `right`.
+/// A part that covers the sorting key of a table is likely unique in it, so it counts as a key of its own.
 bool joinsByPartOfKey(
     const QueryGraph & query_graph, const VectorWithMemoryTracking<JoinActionRef *> & edges, const BitSet & left, const BitSet & right)
 {
@@ -62,6 +63,10 @@ bool joinsByPartOfKey(
     };
 
     const BitSet joined = left | right;
+    const auto left_relation = left.getSingleBit();
+    const auto right_relation = right.getSingleBit();
+    NameSet left_columns;
+    NameSet right_columns;
     bool has_part_of_key = false;
     for (const auto * edge : edges)
     {
@@ -83,8 +88,26 @@ bool joinsByPartOfKey(
         if (!is_part)
             return false;
         has_part_of_key = true;
+
+        auto predicate = edge->asBinaryPredicate();
+        for (const auto & argument : {std::get<1>(predicate), std::get<2>(predicate)})
+        {
+            const auto column = argument.resolveAliases();
+            const auto relation = column.getSourceRelations().getSingleBit();
+            if (relation && relation == left_relation)
+                left_columns.insert(column.getColumnName());
+            else if (relation && relation == right_relation)
+                right_columns.insert(column.getColumnName());
+        }
     }
-    return has_part_of_key;
+    if (!has_part_of_key)
+        return false;
+
+    auto covers_sorting_key = [&](const auto & relation, const NameSet & columns)
+    {
+        return relation && !columns.empty() && query_graph.covers_sorting_key && query_graph.covers_sorting_key(*relation, columns);
+    };
+    return !covers_sorting_key(left_relation, left_columns) && !covers_sorting_key(right_relation, right_columns);
 }
 
 /// The rows of a join by a part of a key without column statistics. An equi-join without NDV is estimated at its larger

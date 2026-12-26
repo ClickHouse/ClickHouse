@@ -6,6 +6,8 @@ x ⋈ q2 ⋈ q3
 q2 ⋈ q3 ⋈ x
 -- a much smaller table joined by a part of a condition is still joined first: it filters `b`
 a ⋈ (b ⋈ c)
+-- the part of a condition covers the sorting key of `d`, so it is likely unique there: `d` filters `b` first
+a ⋈ (b ⋈ d)
 -- the row counts come from the hash tables of the previous run: the columns have no statistics, `x` and `q2` are joined first
 340
 x ⋈ q2 ⋈ q3

@@ -35,6 +35,7 @@ DROP TABLE IF EXISTS t_q3;
 DROP TABLE IF EXISTS t_a;
 DROP TABLE IF EXISTS t_b;
 DROP TABLE IF EXISTS t_c;
+DROP TABLE IF EXISTS t_d;
 
 CREATE TABLE t_x (c1 Int32, c2 Nullable(Int32)) ENGINE = MergeTree ORDER BY c1 SETTINGS auto_statistics_types = '';
 CREATE TABLE t_q2 (c1 Int32, c2 Int32) ENGINE = MergeTree ORDER BY c1 SETTINGS auto_statistics_types = '';
@@ -42,7 +43,8 @@ CREATE TABLE t_q3 (c1 Int32, c2 Int32) ENGINE = MergeTree ORDER BY c1 SETTINGS a
 
 CREATE TABLE t_a (k UInt32, g UInt32) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
 CREATE TABLE t_b (k UInt32, id UInt32) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
-CREATE TABLE t_c (id UInt32, g UInt32) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
+CREATE TABLE t_c (id UInt32, g UInt32) ENGINE = MergeTree ORDER BY g SETTINGS auto_statistics_types = '';
+CREATE TABLE t_d (id UInt32, g UInt32) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = '';
 
 INSERT INTO t_x SELECT number % 2800, (number % 2800) % 3 + 1 FROM numbers(20000);
 INSERT INTO t_q2 SELECT number, number % 3 + 1 FROM numbers(2800);
@@ -50,6 +52,7 @@ INSERT INTO t_q3 SELECT number, number % 40 + 1 FROM numbers(2000);
 INSERT INTO t_a SELECT number % 100, (number % 100) % 3 FROM numbers(200000);
 INSERT INTO t_b SELECT number % 100, number FROM numbers(20000);
 INSERT INTO t_c SELECT number, number % 3 FROM numbers(100);
+INSERT INTO t_d SELECT number, number % 3 FROM numbers(2000);
 
 SELECT '-- a part of the condition of the second join connects the two small tables: `x` and `q2` are joined first';
 SELECT replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
@@ -98,6 +101,17 @@ FROM
 )
 WHERE explain LIKE '%⋈%' LIMIT 1;
 
+SELECT '-- the part of a condition covers the sorting key of `d`, so it is likely unique there: `d` filters `b` first';
+SELECT replaceRegexpAll(replaceRegexpAll(explain, '^[^a-z(]+', ''), '\\[[^\\]]*\\]', '')
+FROM
+(
+    EXPLAIN SELECT count()
+    FROM t_a AS a
+    INNER JOIN t_b AS b ON a.k = b.k
+    INNER JOIN (SELECT id AS i, g FROM t_d) AS d ON b.id = d.i AND a.g = d.g
+)
+WHERE explain LIKE '%⋈%' LIMIT 1;
+
 SELECT '-- the row counts come from the hash tables of the previous run: the columns have no statistics, `x` and `q2` are joined first';
 SELECT count()
 FROM t_x AS x
@@ -129,3 +143,4 @@ DROP TABLE t_q3;
 DROP TABLE t_a;
 DROP TABLE t_b;
 DROP TABLE t_c;
+DROP TABLE t_d;
