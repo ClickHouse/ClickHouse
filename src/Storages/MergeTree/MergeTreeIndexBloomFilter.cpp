@@ -928,6 +928,15 @@ bool MergeTreeIndexConditionBloomFilter::traverseFunction(const RPNBuilderTreeNo
         else if (lhs_argument.tryGetConstant(const_value, const_type) &&
             (function_name == "equals" || function_name == "has" || function_name == "hasAny"))
         {
+            /// `has(constant, column)` compares the whole column value. An index on array elements
+            /// or map keys cannot treat the constant as a single element or key.
+            if (function_name == "has")
+            {
+                const WhichDataType needle_type(rhs_argument.getDAGNode()->result_type);
+                if (needle_type.isArray() || needle_type.isMap())
+                    return false;
+            }
+
             if (traverseTreeEquals(function_name, rhs_argument, const_type, const_value, out, parent))
                 return true;
         }
