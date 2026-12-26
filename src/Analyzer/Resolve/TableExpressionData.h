@@ -3,10 +3,15 @@
 #include <IO/Operators.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/Identifier.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <DataTypes/NestedUtils.h>
 
 namespace DB
 {
+
+struct StorageSnapshot;
+using StorageSnapshotPtr = std::shared_ptr<StorageSnapshot>;
 
 struct StringTransparentHash
 {
@@ -40,43 +45,26 @@ struct AnalysisTableExpressionData
     bool should_qualify_columns = true;
     bool supports_subcolumns = false;
     NamesAndTypes column_names_and_types;
-    /// Set of regular (non-subcolumn) column names. Lazily populated by
-    /// `ensureColumnMembershipSetsArePopulated()`. Used for membership checks that don't need
-    /// a `ColumnNode` (e.g. `hasFullIdentifierName`). For wide tables (~100 columns) building
-    /// this set during `initializeTableExpressionData` is itself non-trivial; trivial queries
-    /// like `SELECT count() FROM t` never consult it.
-    mutable std::unordered_set<std::string, StringTransparentHash, std::equal_to<>> column_names;
-    std::unordered_set<std::string> subcolumn_names; /// Subset columns that are subcolumns of other columns
-    /// Set of `Identifier(name).at(0)` for every column. Used to test whether the first part
-    /// of a compound identifier could refer to a column in this table. Populated together
-    /// with `column_names` by `ensureColumnMembershipSetsArePopulated()`.
-    mutable std::unordered_set<std::string, StringTransparentHash, std::equal_to<>> column_identifier_first_parts;
-    mutable bool column_membership_sets_populated = false;
     /// Names of the ALIAS columns whose expressions are being resolved, outermost first.
     std::vector<std::string> alias_columns_in_resolution;
 
-    void ensureColumnMembershipSetsArePopulated() const;
-
-    /// Returns the `name -> ColumnNode` map, building it on first call. Many queries
-    /// (e.g. `SELECT count() FROM t`) never resolve any column identifier from a table and
-    /// therefore never need this map; building 100+ `ColumnNode`s up front for such queries
-    /// is the dominant cost of `initializeTableExpressionData` for wide tables.
+    /// Returns the `name -> ColumnNode` map of all columns, building the nodes that were not requested yet.
     /// The expressions of ALIAS columns in this map may be not resolved yet, so use it only for
     /// the names and the types of the columns, and use `tryGetColumnNode` to get a column for a query.
     const ColumnNameToColumnNodeMap & getColumnNodeMap() const;
 
     /// Returns the column with the given name, or nullptr if there is no such column.
-    /// The expression of an ALIAS column is resolved on the first request of that column, because
-    /// a table can have thousands of ALIAS columns (e.g. `system.metric_log`) while a query uses a few.
+    /// The node of a table column is built, and the expression of an ALIAS column is resolved, on the first request
+    /// of that column, because a table can have thousands of columns (e.g. `system.metric_log`) while a query uses a few.
     ColumnNodePtr tryGetColumnNode(std::string_view column_name) const;
 
-    /// Install a populator that materialises the map on first `getColumnNodeMap()`, and a resolver
-    /// of the expression of an ALIAS column, called on the first `tryGetColumnNode` of this column.
-    /// The populator receives the (initially empty) map by reference and inserts every column into it,
-    /// ALIAS columns with not yet resolved expressions; it returns the names of the ALIAS columns.
-    using ColumnNodeMapPopulator = std::function<std::vector<std::string>(ColumnNameToColumnNodeMap &)>;
+    bool hasColumn(std::string_view column_name) const;
+
+    bool isSubcolumnName(std::string_view column_name) const;
+
+    /// For a table or a table function: the source of the column nodes, and the resolver of ALIAS column expressions.
     using AliasColumnResolver = std::function<void(const ColumnNodePtr &)>;
-    void setColumnNodeMapPopulator(ColumnNodeMapPopulator populator, AliasColumnResolver alias_column_resolver);
+    void setTableColumnsSource(TableExpressionNodePtr column_source_, StorageSnapshotPtr storage_snapshot_, AliasColumnResolver alias_column_resolver);
 
     /// Eagerly emplace an empty map and return a mutable reference for callers that fill
     /// it inline (used for subquery / union projection lists, which are typically small).
@@ -84,14 +72,12 @@ struct AnalysisTableExpressionData
 
     bool hasFullIdentifierName(IdentifierView identifier_view) const
     {
-        ensureColumnMembershipSetsArePopulated();
-        return column_names.contains(identifier_view.getFullName());
+        return hasColumn(identifier_view.getFullName());
     }
 
     bool canBindIdentifier(IdentifierView identifier_view) const
     {
-        ensureColumnMembershipSetsArePopulated();
-        return column_identifier_first_parts.contains(identifier_view.at(0)) || column_names.contains(identifier_view.at(0))
+        return hasColumn(identifier_view.at(0)) || isFirstPartOfCompoundColumnName(identifier_view.at(0))
             || tryGetSubcolumnInfo(identifier_view.getFullName());
     }
 
@@ -140,30 +126,27 @@ struct AnalysisTableExpressionData
         DataTypePtr subcolumn_type;
     };
 
-    std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const
-    {
-        ensureColumnMembershipSetsArePopulated();
-        for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(full_identifier_name))
-        {
-            /// Use `column_names` as a fast existence check before forcing the
-            /// `column_name_to_column_node` map to be built.
-            if (!column_names.contains(column_name))
-                continue;
-            const auto & node_map = getColumnNodeMap();
-            auto it = node_map.find(column_name);
-            if (it == node_map.end())
-                continue;
-            /// The type is checked first: `tryGetColumnNode` resolves an ALIAS column, and this lookup is only a probe.
-            if (auto subcolumn_type = it->second->getResultType()->tryGetSubcolumnType(subcolumn_name))
-                return SubcolumnInfo{tryGetColumnNode(column_name), subcolumn_name, subcolumn_type};
-        }
-
-        return std::nullopt;
-    }
+    std::optional<SubcolumnInfo> tryGetSubcolumnInfo(std::string_view full_identifier_name) const;
 
 private:
-    mutable std::optional<ColumnNameToColumnNodeMap> column_name_to_column_node;
-    ColumnNodeMapPopulator populate_column_node_map;
+    void ensureColumnIndexIsBuilt() const;
+    const NameAndTypePair * tryGetColumnNameAndType(std::string_view column_name) const;
+    bool isFirstPartOfCompoundColumnName(std::string_view name) const;
+    ColumnNodePtr addColumnNode(const NameAndTypePair & column) const;
+
+    /// The position of the first column with this name in `column_names_and_types`.
+    mutable UnorderedMapWithMemoryTracking<std::string, size_t, StringTransparentHash, std::equal_to<>> column_name_to_position;
+    /// `Identifier(name).at(0)` of the column names with a dot; for a name without a dot it is the name, which `hasColumn` answers.
+    mutable UnorderedSetWithMemoryTracking<std::string, StringTransparentHash, std::equal_to<>> compound_column_name_first_parts;
+    mutable bool column_index_built = false;
+    mutable std::optional<UnorderedSetWithMemoryTracking<std::string, StringTransparentHash, std::equal_to<>>> subcolumn_names;
+
+    /// Set for a table or a table function.
+    TableExpressionNodePtr column_source;
+    StorageSnapshotPtr storage_snapshot;
+
+    mutable ColumnNameToColumnNodeMap column_name_to_column_node;
+    mutable bool column_node_map_complete = false;
     AliasColumnResolver resolve_alias_column;
     /// Names of ALIAS columns, which were not requested from this object yet.
     mutable std::unordered_set<std::string, StringTransparentHash, std::equal_to<>> unresolved_alias_columns;
