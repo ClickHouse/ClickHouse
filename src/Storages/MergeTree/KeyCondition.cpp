@@ -64,6 +64,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <base/itoa.h>
@@ -1933,7 +1934,8 @@ KeyCondition::KeyCondition(
         key_subexpr_names.erase(name);
     }
 
-    const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure];
+    const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure]
+        || usesOtherImplicitTimeZone(key_expr_->getActionsDAG());
     auto info = BuildInfo {
         .key_expr = key_expr_,
         .key_subexpr_names = std::move(key_subexpr_names),

@@ -1,0 +1,38 @@
+Africa/Juba
+partition key	24	2580
+partition key, implicit projection	24
+partition key, GROUP BY	30	24	24
+partition key, GROUP BY each partition	30	24	24
+sorting key	24
+sorting key by name	24
+sorting key of a number	60
+read in order	977
+i_minmax	24
+i_set	24
+i_bloom	24
+projection	30
+projection with a filter	10530
+in the time zone of the server
+sorting key	24
+i_minmax	24
+i_set	24
+i_bloom	24
+Asia/Kathmandu
+partition key	24	2580
+partition key, implicit projection	24
+partition key, GROUP BY	30	24	24
+partition key, GROUP BY each partition	30	24	24
+sorting key	24
+sorting key by name	24
+sorting key of a number	60
+read in order	977
+i_minmax	24
+i_set	24
+i_bloom	24
+projection	30
+projection with a filter	10530
+in the time zone of the server
+sorting key	24
+i_minmax	24
+i_set	24
+i_bloom	24

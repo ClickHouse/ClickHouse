@@ -305,7 +305,8 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
     auto matches = [&](const FunctionCall & other)
     {
         if (other.state_hash != call.state_hash || other.argument_names != call.argument_names || other.arguments.size() != call.arguments.size()
-            || !isSameType(*remove_wrappers(other.result_type), *remove_wrappers(call.result_type)))
+            || !isSameType(*remove_wrappers(other.result_type), *remove_wrappers(call.result_type))
+            || !haveSameImplicitTimeZones(*other.result_type, *call.result_type))
             return false;
 
         bool same_types = isSameType(*other.result_type, *call.result_type);
