@@ -140,6 +140,11 @@ namespace
             auto parse_json_document = [](const ColumnString & column, TrackedDocument & document, size_t i)
             {
                 auto str_ref = column.getDataAt(i);
+
+                /// RapidJSON treats '\0' as end-of-stream and would silently ignore a suffix.
+                if (str_ref.contains('\0'))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Wrong JSON string to merge: embedded NULL byte");
+
                 document.Parse(std::string{str_ref}.c_str());
 
                 if (document.HasParseError())
