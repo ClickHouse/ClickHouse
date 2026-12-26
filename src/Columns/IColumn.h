@@ -45,6 +45,15 @@ using IColumnPermutationView = PaddedSpan<const size_t>;
 using IColumnFilterView = PaddedSpan<const UInt8>;
 class WriteBufferFromOwnString;
 
+/// Type trait to indicate if a column type requires endian conversion during serialization.
+/// Default is false. Specialize this for column types that need endian conversion.
+template <typename T>
+struct HasEndianSerialization : std::false_type {};
+
+/// Concept to check if a type supports endian serialization
+template <typename T>
+concept EndianSerialization = HasEndianSerialization<T>::value;
+
 /// A range of column values between row indexes `from` and `to`. The name "equal range" is due to table sorting as its main use case: With
 /// a PRIMARY KEY (c_pk1, c_pk2, ...), the first PK column is fully sorted. The second PK column is sorted within equal-value runs of the
 /// first PK column, and so on. The number of runs (ranges) per column increases from one primary key column to the next. An "equal range"
@@ -522,6 +531,18 @@ public:
     /// column and must not be this column. Is used in `if` and to fill the non-joined rows of a `JOIN`.
     virtual void insertFromEither(
         const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, FilterView condition);
+
+    /// A range of rows of a column, for `insertRangesFrom`.
+    struct SourceRange
+    {
+        const IColumn * column = nullptr;
+        size_t start = 0;
+        size_t length = 0;
+    };
+
+    /// Appends the rows of each range, in order. The columns must have the type of this column and must not be this
+    /// column. Is used in the merge of sorted streams.
+    virtual void insertRangesFrom(std::span<const SourceRange> ranges);
 
     /// Permutes elements using specified permutation. Is used in sorting.
     /// limit - if it isn't 0, puts only first limit elements in the result.
@@ -1040,10 +1061,17 @@ public:
 
     virtual bool hasStatistics() const { return false; }
 
+    /// Settings of the statistics a column takes or calculates from source columns.
+    struct CalculateStatisticsSettings
+    {
+        /// The limit on the number of shared data paths in the statistics of Object; the limits of the sources if not set.
+        std::optional<size_t> object_shared_data_max_paths;
+    };
+
     /// Merges/takes statistics from source columns. For multiple sources, computes merged statistics.
     /// For ColumnObject/ColumnDynamic, must be called AFTER `chooseDynamicStructureForMerge` or `takeExactDynamicStructureFrom`,
     /// because statistics placement depends on the dynamic structure (e.g. which paths are dynamic vs shared).
-    virtual void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<Ptr> & /*source_columns*/) {}
+    virtual void takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<Ptr> & /*source_columns*/, const CalculateStatisticsSettings & /*settings*/) {}
 
 protected:
     template <typename Compare, typename Sort, typename PartialSort>
@@ -1169,6 +1197,9 @@ private:
         const IColumn & src_false,
         bool src_false_is_const,
         IColumn::FilterView condition) override;
+
+    /// Devirtualize insertFrom.
+    void insertRangesFrom(std::span<const IColumn::SourceRange> ranges) override;
 
     /// Devirtualize compareAt.
     void compareColumn(

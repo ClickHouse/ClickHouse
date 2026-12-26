@@ -1,0 +1,14 @@
+refreshable materialized view
+refused
+materialized view with a join
+refused
+dictionary over a view whose own name has a dot
+created
+dictionary
+1	0
+refused
+restore
+BACKUP_CREATED
+RESTORED
+2
+1
