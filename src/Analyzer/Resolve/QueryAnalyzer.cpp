@@ -6721,6 +6721,29 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     auto & table_function_arguments = table_function_node_typed.getArguments().getNodes();
     size_t table_function_arguments_size = table_function_arguments.size();
 
+    auto resolve_identifier_argument = [&](const IdentifierNode & identifier_node) -> QueryTreeNodePtr
+    {
+        auto resolved = tryResolveIdentifier({identifier_node.getIdentifier(), IdentifierLookupContext::EXPRESSION}, scope,
+            { .allow_to_resolve_niladic_functions = false }).resolved_identifier;
+        if (resolved && resolved->getNodeType() == QueryTreeNodeType::CONSTANT)
+            return resolved;
+        return nullptr;
+    };
+
+    /// A table function detects a named collection by an identifier first argument, so an alias of a constant is resolved first.
+    if (table_function_arguments_size > 0 && !std::ranges::contains(skip_analysis_arguments_indexes, size_t{0}))
+    {
+        if (const auto * first_identifier = table_function_arguments.front()->as<IdentifierNode>())
+        {
+            if (auto resolved_first_argument = resolve_identifier_argument(*first_identifier))
+            {
+                auto positional_call = table_function_node->clone();
+                positional_call->as<TableFunctionNode &>().getArguments().getNodes().front() = std::move(resolved_first_argument);
+                skip_analysis_arguments_indexes = table_function_ptr->skipAnalysisForArguments(positional_call, scope_context);
+            }
+        }
+    }
+
     for (size_t table_function_argument_index = 0; table_function_argument_index < table_function_arguments_size; ++table_function_argument_index)
     {
         auto & table_function_argument = table_function_arguments[table_function_argument_index];
@@ -6746,11 +6769,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
 
         if (auto * identifier_node = table_function_argument->as<IdentifierNode>())
         {
-            const auto & unresolved_identifier = identifier_node->getIdentifier();
-            auto identifier_resolve_result = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::EXPRESSION}, scope, { .allow_to_resolve_niladic_functions = false });
-            auto resolved_identifier = std::move(identifier_resolve_result.resolved_identifier);
-
-            if (resolved_identifier && resolved_identifier->getNodeType() == QueryTreeNodeType::CONSTANT)
+            if (auto resolved_identifier = resolve_identifier_argument(*identifier_node))
                 result_table_function_arguments.push_back(std::move(resolved_identifier));
             else
                 result_table_function_arguments.push_back(table_function_argument);
