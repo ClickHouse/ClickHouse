@@ -52,6 +52,29 @@ WHERE match(line, '^(With |marks:|rows:|verdict:)');
 SELECT 'real: ' || toString(marks) || ' marks, ' || toString(rows) || ' rows'
 FROM (EXPLAIN ESTIMATE SELECT a FROM t_fixed_real WHERE k = 100500);
 
+-- the part of an aggregate projection ends with the final mark too
+DROP TABLE IF EXISTS t_aggregate;
+DROP TABLE IF EXISTS t_aggregate_real;
+CREATE TABLE t_aggregate AS t_adaptive;
+CREATE TABLE t_aggregate_real AS t_adaptive;
+ALTER TABLE t_aggregate_real ADD PROJECTION p (SELECT k, count() GROUP BY k);
+SYSTEM STOP MERGES t_aggregate;
+SYSTEM STOP MERGES t_aggregate_real;
+INSERT INTO t_aggregate SELECT number, number FROM numbers(1000);
+INSERT INTO t_aggregate SELECT number + 100000, number + 100000 FROM numbers(1000);
+INSERT INTO t_aggregate_real SELECT number, number FROM numbers(1000);
+INSERT INTO t_aggregate_real SELECT number + 100000, number + 100000 FROM numbers(1000);
+CREATE HYPOTHETICAL PROJECTION p ON t_aggregate (SELECT k, count() GROUP BY k);
+
+SELECT '-- adaptive marks, aggregate projection';
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ') AS line
+FROM (EXPLAIN WHATIF SELECT k, count() FROM t_aggregate WHERE k = 100500 GROUP BY k)
+WHERE match(line, '^(With |marks:|rows:|verdict:)');
+SELECT 'real: ' || toString(marks) || ' marks, ' || toString(rows) || ' rows'
+FROM (EXPLAIN ESTIMATE SELECT k, count() FROM t_aggregate_real WHERE k = 100500 GROUP BY k);
+
+DROP TABLE t_aggregate;
+DROP TABLE t_aggregate_real;
 DROP TABLE t_adaptive;
 DROP TABLE t_adaptive_real;
 DROP TABLE t_fixed;
