@@ -1,3 +1,4 @@
+#include <AggregateFunctions/TimeSeries/KahanBabuskaNeumaierSum.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
@@ -15,7 +16,6 @@
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
 
-#include <algorithm>
 #include <numeric>
 #include <pdqsort.h>
 #include <Common/iota.h>
@@ -144,15 +144,20 @@ private:
     {
         static constexpr Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
 
-        /// NaN has no place in the sort orders below.
-        if (std::any_of(array2.begin(), array2.end(), [](T2 x) { return isNaN(x); }))
-            return {nan, nan, nan};
+        /// Preserve small labels when large values of opposite signs cancel.
+        KahanBabuskaNeumaierSum label_sum;
+        for (const auto & label : array2)
+        {
+            if (isNaN(label))
+                return {nan, nan, nan};
+            label_sum.add(static_cast<Float64>(label));
+        }
+        const Float64 total_sum = label_sum.get();
 
         bool has_nan_prediction = false;
         for (size_t i = 0; i < array_size; ++i)
             has_nan_prediction |= isNaN(array1[offset + i]);
 
-        Float64 total_sum = std::accumulate(array2.begin(), array2.end(), 0.0);
         Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
 
         Float64 pred_gini = nan;
