@@ -47,7 +47,7 @@ public:
     virtual void setExceptionCallback(std::function<void()> callback) = 0;
 
     /// The CPU lease that `executeUntil` runs on, or nullptr. A caller parks it while it waits between two calls.
-    virtual ISlotLease * getCPULease() const = 0;
+    [[nodiscard]] virtual ISlotLease * getCPULease() const = 0;
 };
 
 using ExecutorPtr = std::shared_ptr<IExecutor>;
