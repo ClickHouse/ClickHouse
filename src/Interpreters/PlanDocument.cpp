@@ -69,7 +69,8 @@ public:
     UInt64 getUInt64(const String & name)
     {
         const auto value = get(name);
-        if (!value.isInteger() || value.convert<Int64>() < 0)
+        /// The parser gives an unsigned number only for a value that `Int64` cannot hold.
+        if (!value.isInteger() || (value.isSigned() && value.convert<Int64>() < 0))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be a non-negative integer", name, what);
         return value.convert<UInt64>();
     }

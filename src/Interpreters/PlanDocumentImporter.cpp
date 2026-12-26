@@ -77,6 +77,7 @@
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageSnapshot.h>
 
+#include <limits>
 #include <ranges>
 
 #include <Poco/String.h>
@@ -1195,7 +1196,9 @@ private:
         auto plan = importInput(index);
         const auto header = plan.getCurrentHeader();
         const auto order = orderOfColumns(node, *header);
-        const UInt64 rows_to_keep = node.limit ? *node.limit + node.offset : 0;
+        /// The step keeps all rows for `0`, also when the sum is not a `UInt64`: otherwise it would drop rows of the result.
+        const bool has_last_row = node.limit && *node.limit <= std::numeric_limits<UInt64>::max() - node.offset;
+        const UInt64 rows_to_keep = has_last_row ? *node.limit + node.offset : 0;
         const SortingStep::Settings settings(context->getSettingsRef());
 
         std::unique_ptr<SortingStep> step;
