@@ -29,16 +29,13 @@ namespace Setting
     extern const SettingsUInt64 max_expanded_ast_elements;
 }
 
-namespace
-{
-
 /// A name is looked up in an enclosing scope only while `enable_global_with_statement` holds in the
 /// subquery's own context, so a CTE name that a subquery does not see is a table name there.
 /// The clause is clamped rather than rejected, so a subquery cannot widen the reader's constraints,
 /// and it is applied to a copy, so the AST keeps the clause as written. This mirrors
 /// `applyQueryLevelSettings` in `QueryTreeBuilder`, including `SETTINGS name = DEFAULT`, which is
 /// parsed into `default_settings` rather than `changes`.
-ContextPtr getSubqueryContext(const ASTPtr & settings_ast, const ContextPtr & context)
+ContextPtr ApplyWithSubqueryVisitor::getSubqueryContext(const ASTPtr & settings_ast, const ContextPtr & context)
 {
     if (!settings_ast)
         return context;
@@ -53,7 +50,7 @@ ContextPtr getSubqueryContext(const ASTPtr & settings_ast, const ContextPtr & co
 /// to every operand, not only to the last one, where `ParserSelectQuery` leaves it. This mirrors
 /// `QueryTreeBuilder::buildSelectWithUnionExpression`, so an element is substituted into an operand
 /// exactly when the analyzer resolves the name there as that element.
-ContextPtr getSetOperationContext(const ASTs & operands, const ASTPtr & settings_ast, const ContextPtr & context)
+ContextPtr ApplyWithSubqueryVisitor::getSetOperationContext(const ASTs & operands, const ASTPtr & settings_ast, const ContextPtr & context)
 {
     ContextPtr result = getSubqueryContext(settings_ast, context);
     /// The clause may be nested into `INTERSECT` / `EXCEPT` nodes as the last operand of each, but not into
@@ -62,6 +59,9 @@ ContextPtr getSetOperationContext(const ASTs & operands, const ASTPtr & settings
         result = getSubqueryContext(ASTSelectIntersectExceptQuery::getTrailingSettings(operands.back()), result);
     return result;
 }
+
+namespace
+{
 
 /// Whether `name` is one of the two tables that the recursive members of the common table expression
 /// `keyed_cte_name` with `USING KEY` read: the working table and the accumulated state.
