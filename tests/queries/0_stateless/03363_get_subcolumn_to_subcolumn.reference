@@ -10,8 +10,14 @@ FROM default.t_get_subcolumn AS __table1
 aaa
 SELECT __table1.`t.b.d` AS `getSubcolumn(t, \'b.d\')`
 FROM default.t_get_subcolumn AS __table1
+aaa
+SELECT __table1.`t.b.d` AS `getSubcolumn(t.b, \'d\')`
+FROM default.t_get_subcolumn AS __table1
 1
 SELECT __table1.`a.size0` AS `getSubcolumn(a, \'size0\')`
+FROM default.t_get_subcolumn AS __table1
+0
+SELECT __table1.`n.null` AS `getSubcolumn(n, \'null\')`
 FROM default.t_get_subcolumn AS __table1
 b
 SELECT __table1.`j.a` AS `getSubcolumn(j, \'a\')`
@@ -22,3 +28,45 @@ FROM default.t_get_subcolumn AS __table1
 [1,2,3]
 SELECT __table1.`j.c.e` AS `getSubcolumn(j, \'c.e\')`
 FROM default.t_get_subcolumn AS __table1
+-- Elements of a tuple expanded by a matcher
+1	(1,'aaa')	5
+SELECT
+    __table1.`t.a` AS `t.a`,
+    __table1.`t.b` AS `t.b`,
+    __table1.`t.n` AS `t.n`
+FROM default.t_get_subcolumn AS __table1
+-- Not rewritten: the whole column is read as well
+1	(1,(1,'aaa'),5)
+SELECT
+    getSubcolumn(__table1.t, \'a\') AS `getSubcolumn(t, \'a\')`,
+    __table1.t AS t
+FROM default.t_get_subcolumn AS __table1
+-- Not rewritten: a subcolumn of an ALIAS column
+1
+SELECT getSubcolumn(__table1.al, \'a\') AS `al.a`
+FROM default.t_get_subcolumn AS __table1
+-- Not rewritten: the name of the subcolumn belongs to another column or to another element
+2
+SELECT getSubcolumn(__table1.m, \'key_a\') AS `getSubcolumn(m, \'key_a\')`
+FROM default.t_get_subcolumn AS __table1
+3
+SELECT getSubcolumn(__table1.`f.x`, \'size\') AS `getSubcolumn(f.x, \'size\')`
+FROM default.t_get_subcolumn AS __table1
+-- Outer join: an element is rewritten, a null map is not, because its default is not the null map of NULL
+1	1
+2	0
+1	0
+2	1
+1	0
+2	1
+`t.a` AS
+getSubcolumn(__table1.t, \'n.null\') AS
+-- Not only MergeTree
+1
+SELECT __table1.`t.a` AS `getSubcolumn(t, \'a\')`
+FROM default.t_get_subcolumn_log AS __table1
+-- Not rewritten: the column is used in an index
+y
+SELECT getSubcolumn(__table1.t, \'b\') AS `getSubcolumn(t, \'b\')`
+FROM default.t_get_subcolumn_keys AS __table1
+WHERE getSubcolumn(__table1.t, \'a\') = 2
