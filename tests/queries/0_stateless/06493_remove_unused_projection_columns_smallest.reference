@@ -7,5 +7,7 @@ a computed column has a smaller type but needs s
 256
 1000
 2000
+256
+256
 a column of the outer query
 1000

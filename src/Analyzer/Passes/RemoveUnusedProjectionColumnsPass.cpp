@@ -7,6 +7,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 
@@ -18,6 +19,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Storages/IStorage.h>
 
 namespace DB
 {
@@ -119,7 +121,12 @@ bool isTableColumn(const QueryTreeNodePtr & query_or_union_node, size_t index)
     /// the kept column must not be a column of an outer query
     const auto & query_node = query_or_union_node->as<const QueryNode &>();
     const auto * column_node = query_node.getProjection().getNodes().at(index)->as<ColumnNode>();
-    return column_node && !query_node.isCorrelated() && !column_node->hasExpression() && !isQueryOrUnionNode(column_node->getColumnSource());
+    if (!column_node || query_node.isCorrelated() || column_node->hasExpression())
+        return false;
+
+    const auto source = column_node->getColumnSource();
+    const auto * table_node = source->as<TableNode>();
+    return table_node && !table_node->getStorage()->isView();
 }
 
 /// a computed column with a small type can need a wide one, so only table columns replace the first column
@@ -127,16 +134,14 @@ size_t getProjectionIndexToKeep(const QueryTreeNodePtr & query_or_union_node)
 {
     const auto * query_node = query_or_union_node->as<QueryNode>();
     const auto projection_columns = query_node ? query_node->getProjectionColumns() : query_or_union_node->as<UnionNode &>().computeProjectionColumns();
-    if (projection_columns.empty())
-        return 0;
 
-    NamesAndTypesList candidates{projection_columns.front()};
+    size_t result = 0;
     for (size_t i = 1; i < projection_columns.size(); ++i)
-        if (isTableColumn(query_or_union_node, i))
-            candidates.push_back(projection_columns[i]);
+        if (isTableColumn(query_or_union_node, i)
+            && ExpressionActions::getSmallestColumn({projection_columns[result], projection_columns[i]}, /*skip_subcolumns=*/ false) != projection_columns[result])
+            result = i;
 
-    const auto smallest = ExpressionActions::getSmallestColumn(candidates, /*skip_subcolumns=*/ false);
-    return std::ranges::find(projection_columns, smallest) - projection_columns.begin();
+    return result;
 }
 
 void setIsRemovalOfUnusedColumnsDeferred(IQueryTreeNode & query_or_union_node, bool value)
