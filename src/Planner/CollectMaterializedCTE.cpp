@@ -23,11 +23,80 @@ namespace
 
 struct MaterializedCteWithLevel
 {
-    QueryTreeNodePtr table_node;
+    QueryTreeNodePtr subquery;
     size_t level;
 };
 
 using CTEToLevelMap = std::unordered_map<MaterializedCTEPtr, MaterializedCteWithLevel>;
+
+/// The deepest level wins: that is the level whose gate dominates every shallower reader. A null
+/// `subquery` is upgraded by any occurrence carrying a body, since only a body can build a writer.
+void registerMaterializedCTE(
+    CTEToLevelMap & materialized_ctes,
+    const MaterializedCTEPtr & cte,
+    const QueryTreeNodePtr & subquery,
+    size_t level)
+{
+    auto [it, inserted] = materialized_ctes.emplace(cte, MaterializedCteWithLevel{subquery, level});
+    if (inserted)
+        return;
+
+    if (!it->second.subquery)
+        it->second.subquery = subquery;
+    it->second.level = std::max(it->second.level, level);
+}
+
+/// Places every CTE below all the CTEs that read it, including the ones reachable only through
+/// `dependencies`: a by-name reference carries no body for the tree walk to visit. Topological order
+/// (Kahn's algorithm), readers first, so a CTE's level is final before it is passed to its dependencies.
+void assignLevelsInTopologicalOrder(CTEToLevelMap & materialized_ctes)
+{
+    std::unordered_map<MaterializedCTEPtr, size_t> readers_count;
+    std::vector<MaterializedCTEPtr> to_visit;
+    for (const auto & [cte, _] : materialized_ctes)
+    {
+        readers_count.emplace(cte, 0);
+        to_visit.push_back(cte);
+    }
+
+    while (!to_visit.empty())
+    {
+        auto cte = std::move(to_visit.back());
+        to_visit.pop_back();
+        for (const auto & dependency : cte->dependencies)
+        {
+            auto [it, inserted] = readers_count.emplace(dependency, 0);
+            ++it->second;
+            if (inserted)
+                to_visit.push_back(dependency);
+        }
+    }
+
+    std::vector<MaterializedCTEPtr> ready;
+    for (const auto & [cte, count] : readers_count)
+        if (count == 0)
+            ready.push_back(cte);
+
+    size_t ordered = 0;
+    while (!ready.empty())
+    {
+        auto cte = std::move(ready.back());
+        ready.pop_back();
+        ++ordered;
+
+        const size_t level = materialized_ctes.at(cte).level;
+        for (const auto & dependency : cte->dependencies)
+        {
+            registerMaterializedCTE(materialized_ctes, dependency, nullptr, level + 1);
+            if (--readers_count.at(dependency) == 0)
+                ready.push_back(dependency);
+        }
+    }
+
+    if (ordered != readers_count.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Dependencies of materialized CTEs form a cycle, their materialization cannot be ordered");
+}
 
 }
 
@@ -39,8 +108,7 @@ OrderedMaterializedCTEs collectMaterializedCTEs(const QueryTreeNodePtr & node, c
     CTEToLevelMap materialized_ctes;
     OrderedMaterializedCTEs ctes_by_level;
 
-    size_t level = 0;
-    size_t max_level = 0;
+    std::vector<MaterializedCTEPtr> enclosing;
     traverseQueryTree(node, Everything{},
     [&](const QueryTreeNodePtr & current_node)
     {
@@ -54,34 +122,38 @@ OrderedMaterializedCTEs collectMaterializedCTEs(const QueryTreeNodePtr & node, c
             if (cte && (table_node->isMaterializedCTE() || cte->hasPlanOrBuilt()
                         || select_query_options.force_materialize_cte))
             {
-                auto [it, _] = materialized_ctes.emplace(cte, MaterializedCteWithLevel{current_node, level});
-
-                it->second.level = std::max(it->second.level, level);
-                max_level = std::max(max_level, level);
-
-                ++level;
+                registerMaterializedCTE(materialized_ctes, cte, table_node->getMaterializedCTESubquery(), enclosing.size());
+                if (!enclosing.empty() && enclosing.back() != cte)
+                    enclosing.back()->dependencies.insert(cte);
+                enclosing.push_back(cte);
             }
         }
     },
-    [&level, &select_query_options](const QueryTreeNodePtr & current_node)
+    [&enclosing, &select_query_options](const QueryTreeNodePtr & current_node)
     {
         if (auto * table_node = current_node->as<TableNode>())
         {
             const auto & cte = table_node->getMaterializedCTE();
             if (cte && (table_node->isMaterializedCTE() || cte->hasPlanOrBuilt()
                         || select_query_options.force_materialize_cte))
-                --level;
+                enclosing.pop_back();
         }
     });
 
     if (materialized_ctes.empty())
         return ctes_by_level;
 
+    assignLevelsInTopologicalOrder(materialized_ctes);
+
+    size_t max_level = 0;
+    for (const auto & [_, entry] : materialized_ctes)
+        max_level = std::max(max_level, entry.level);
+
     ctes_by_level.resize(max_level + 1);
-    for (const auto & [_, future_table] : materialized_ctes)
+    for (const auto & [cte, entry] : materialized_ctes)
     {
         /// Deepest materialized CTEs should be executed first, because CTEs with lower levels depend on them.
-        ctes_by_level[future_table.level].push_back(future_table.table_node);
+        ctes_by_level[entry.level].push_back(CollectedMaterializedCTE{cte, entry.subquery});
     }
 
     return ctes_by_level;
@@ -153,13 +225,12 @@ void addBuildSubqueriesForMaterializedCTEsIfNeeded(
         VectorWithMemoryTracking<MaterializedCTEPtr> ctes;
         ctes.reserve(cte_level.size());
 
-        for (const auto & cte_node : cte_level)
+        for (const auto & collected_cte : cte_level)
         {
-            auto * cte_table_node = cte_node->as<TableNode>();
-            auto materialized_cte = cte_table_node->getMaterializedCTE();
+            const auto & materialized_cte = collected_cte.cte;
             if (!materialized_cte->hasPlanOrBuilt())
             {
-                auto cte_subquery = cte_table_node->getMaterializedCTESubquery();
+                const auto & cte_subquery = collected_cte.subquery;
                 /// A by-name reference carries no subquery, but a standalone pipeline still needs a
                 /// gate for it, and the handle alone is enough to build one. The writer stays with
                 /// whoever holds the subquery.
