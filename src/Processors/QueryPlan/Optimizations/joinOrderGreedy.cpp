@@ -93,12 +93,18 @@ DPJoinEntryPtr GreedyJoinOrderOptimizer::solve()
     }
 
     /// Relations whose joins are estimated without column statistics: the estimates cannot tell a join by a part of
-    /// a written condition from a join by the whole of it.
+    /// a written condition from a join by the whole of it. Empty when a relation has no row count: the cost of its
+    /// joins does not follow the equi-join estimate, and all the pairs are then compared by cost only.
     BitSet relations_without_statistics;
     for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
     {
         const auto & rel = query_graph.relation_stats[i];
-        if (!rel.estimated_rows || isMissingStatisticsSource(rel.source))
+        if (!rel.estimated_rows)
+        {
+            relations_without_statistics = {};
+            break;
+        }
+        if (isMissingStatisticsSource(rel.source))
             relations_without_statistics.set(i);
     }
 
