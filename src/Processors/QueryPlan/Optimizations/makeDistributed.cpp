@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <Columns/ColumnConst.h>
 #include <Core/Block.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/Settings.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -30,6 +31,7 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
+#include <Processors/QueryPlan/MergeRuntimeFiltersStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
@@ -191,6 +193,30 @@ bool planContainsLogicalExchange(const QueryPlan::Node & root)
         const auto * node = stack.back();
         stack.pop_back();
         if (dynamic_cast<const LogicalExchangeStep *>(node->step.get()))
+            return true;
+        for (const auto * child : node->children)
+            stack.push_back(child);
+    }
+    return false;
+}
+
+bool planContainsDistributedPlanTaskStep(const QueryPlan::Node & root);
+
+/// True if any step in the plan is one that only a task of a distributed plan can execute: it needs the
+/// exchanges or the task parameters of that task.
+bool planContainsDistributedPlanTaskStep(const QueryPlan::Node & root)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack = {&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        const auto * step = node->step.get();
+        if (isExchangeEndpointStep(*step) || typeid_cast<const MergeRuntimeFiltersStep *>(step))
+            return true;
+        if (const auto * build = typeid_cast<const BuildRuntimeFilterStep *>(step); build && build->hasFilterExchanges())
+            return true;
+        if (const auto * read = typeid_cast<const ReadFromMergeTree *>(step); read && read->getDistributedReadBucketCount() > 0)
             return true;
         for (const auto * child : node->children)
             stack.push_back(child);
@@ -1642,6 +1668,8 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     size_t exchange_id = 0;
 
     DistributedQueryPlan distributed_plan;
+    distributed_plan.formats_version = resolveDistributedExecutionFormatsVersion(optimization_settings.distributed_execution_formats_version);
+    const DistributedExecutionFormatsVersion formats = getDistributedExecutionFormats(distributed_plan.formats_version);
     DistributedQueryTask main_task;
 
     QueryPlan plan_fragment;
@@ -1929,7 +1957,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                 {
                     /// Ship each bucket's authoritative marks (and FINAL borders + index) the same way the
                     /// replica path does, so the worker reads exactly its slice and does FINAL per-lane.
-                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets();
+                    VectorWithMemoryTracking<String> read_buckets = read_merge_tree->serializeDistributedReadBuckets(formats);
                     String read_bucket_param_name = read_merge_tree->getDistributedReadParamName();
 
                     auto worker_step = ReadFromMergeTreeAtWorker::createFrom(*read_merge_tree);
@@ -1951,7 +1979,7 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
                     String read_bucket_param_name;
                     if (auto * read_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get()))
                     {
-                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets();
+                        read_buckets = read_merge_tree_step->serializeDistributedReadBuckets(formats);
                         read_bucket_param_name = read_merge_tree_step->getDistributedReadParamName();
                     }
 

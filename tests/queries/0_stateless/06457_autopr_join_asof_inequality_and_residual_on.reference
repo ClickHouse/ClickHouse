@@ -1,0 +1,29 @@
+asof_ge	1	20	200
+asof_ge	2	20	200
+asof_gt	1	10	100
+asof_gt	2	20	200
+left_on	3	6
+inner_on	2	3
+2
+2
+2
+2
+2
+2
+3
+3
+4
+4
+k_asof_ge_1	0	0	0
+k_asof_ge_2	0	0	0
+k_asof_ge_3	0	0	1
+k_asof_gt_1	0	0	0
+k_asof_gt_2	0	0	0
+k_asof_gt_3	0	0	1
+k_res_a_1	1	0	0
+k_res_a_2	0	1	0
+k_res_b_1	1	0	0
+k_res_b_2	0	1	0
+asof_gt_no_autopr	1	10	100
+asof_gt_no_autopr	2	20	200
+left_on_no_autopr	3	6
