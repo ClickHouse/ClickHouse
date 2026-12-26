@@ -230,12 +230,7 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     }
     else if (s_proctime.ignore(pos, expected))
     {
-        TimeSettings time_settings{ .proctime = true, };
-
-        if (!parseIdleTimeoutClause(pos, expected, time_settings))
-            return false;
-
-        stream_settings->setTime(std::make_shared<TimeSettings>(std::move(time_settings)));
+        stream_settings->setTime(std::make_shared<TimeSettings>(TimeSettings{ .proctime = true, }));
     }
 
     /// TUMBLE | HOP

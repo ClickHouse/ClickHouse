@@ -11,14 +11,13 @@
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/Streaming/StreamColumns.h>
-#include <Core/Streaming/Time/TimeUnits.h>
+#include <Core/Streaming/Time/Clock.h>
 
 #include <DataTypes/IDataType.h>
 
 #include <Columns/ColumnConst.h>
 
 #include <algorithm>
-#include <chrono>
 #include <queue>
 #include <utility>
 
@@ -49,12 +48,6 @@ SharedHeader buildOutputHeader(const Block & input_header, const DataTypePtr & t
     header.insert(ColumnWithTypeAndName(time_attribute_type->createColumn(), time_attribute_type, getStreamColumnName(StreamColumn::TimeAttribute)));
 
     return std::make_shared<const Block>(std::move(header));
-}
-
-Field getSystemTime(const IDataType & time_attribute_type)
-{
-    const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
-    return fromTimeUnits(since_epoch / getTimeUnit(time_attribute_type), time_attribute_type);
 }
 
 class StampProcessingTimeTransform final : public IInflatingTransform

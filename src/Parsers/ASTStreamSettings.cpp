@@ -262,9 +262,8 @@ void ASTStreamSettings::writeJSON(WriteBuffer & out) const
         {
             w.writeString("watermark_column", time->event_time_column);
             w.writeChild("watermark_expression", time->watermark_expression);
+            w.writeInt("watermark_idle_timeout_ms", static_cast<Int64>(time->idle_timeout.count()));
         }
-
-        w.writeInt("watermark_idle_timeout_ms", static_cast<Int64>(time->idle_timeout.count()));
     }
 
     if (window)
@@ -328,43 +327,41 @@ void ASTStreamSettings::readJSON(const Poco::JSON::Object & json)
         setCursor(buildCursorTree(map));
     }
 
-    if (r.has("proctime") && (r.has("watermark_column") || r.has("watermark_expression")))
+    if (r.has("proctime") && (r.has("watermark_column") || r.has("watermark_expression") || r.has("watermark_idle_timeout_ms")))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "`StreamSettings` 'proctime' cannot be set together with 'watermark_column' or 'watermark_expression' during AST JSON deserialization");
+            "`StreamSettings` 'proctime' cannot be set together with 'watermark_column', 'watermark_expression' or 'watermark_idle_timeout_ms' during AST JSON deserialization");
 
-    if (!r.has("watermark_column") && !r.has("proctime") && (r.has("watermark_expression") || r.has("watermark_idle_timeout_ms")))
+    if (!r.has("watermark_column") && (r.has("watermark_expression") || r.has("watermark_idle_timeout_ms")))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "`StreamSettings` 'watermark_expression' and 'watermark_idle_timeout_ms' require 'watermark_column' or 'proctime' during AST JSON deserialization");
+            "`StreamSettings` 'watermark_expression' and 'watermark_idle_timeout_ms' require 'watermark_column' during AST JSON deserialization");
 
-    if (r.has("watermark_column") || r.has("proctime"))
+    if (r.has("proctime"))
     {
         auto new_time_settings = std::make_shared<TimeSettings>();
+        new_time_settings->proctime = true;
+        setTime(std::move(new_time_settings));
+    }
 
-        if (r.has("proctime"))
-        {
-            new_time_settings->proctime = true;
-        }
-        else
-        {
-            auto column = r.getString("watermark_column");
-            if (column.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "`StreamSettings` 'watermark_column' must be a non-empty string during AST JSON deserialization");
+    if (r.has("watermark_column"))
+    {
+        auto column = r.getString("watermark_column");
+        if (column.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`StreamSettings` 'watermark_column' must be a non-empty string during AST JSON deserialization");
 
-            auto expression = r.readChild("watermark_expression");
-            if (!expression)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "`StreamSettings` 'watermark_expression' must be present when 'watermark_column' is set during AST JSON deserialization");
-
-            new_time_settings->event_time_column = std::move(column);
-            new_time_settings->watermark_expression = std::move(expression);
-        }
+        auto expression = r.readChild("watermark_expression");
+        if (!expression)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`StreamSettings` 'watermark_expression' must be present when 'watermark_column' is set during AST JSON deserialization");
 
         auto idle_timeout_ms = r.getInt("watermark_idle_timeout_ms");
         if (idle_timeout_ms < 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "`StreamSettings` 'watermark_idle_timeout_ms' must be non-negative during AST JSON deserialization");
 
+        auto new_time_settings = std::make_shared<TimeSettings>();
+        new_time_settings->event_time_column = std::move(column);
+        new_time_settings->watermark_expression = std::move(expression);
         new_time_settings->idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
         setTime(std::move(new_time_settings));
     }

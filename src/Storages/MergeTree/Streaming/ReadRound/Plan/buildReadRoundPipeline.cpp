@@ -36,6 +36,7 @@
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
 #include <Core/Streaming/StreamColumns.h>
+#include <Core/Streaming/Time/Clock.h>
 
 #include <algorithm>
 #include <memory>
@@ -238,12 +239,26 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
 
     if (stream_settings.time)
     {
-        for (const auto & partition_id : partitions.caught_up_partitions)
-            pipes.emplace_back(makePlaceholderPipe(output_header, state.getPartitionWatermark(partition_id), /*is_idle=*/false));
+        /// Caught-up partitions have nothing to read but are active, so they hold the watermark of the source.
+        if (stream_settings.time->proctime)
+        {
+            if (!partitions.caught_up_partitions.empty())
+            {
+                const auto now = getSystemTime(*output_header->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type);
+                pipes.emplace_back(makePlaceholderPipe(output_header, now, /*is_idle=*/false));
+            }
+        }
+        else
+        {
+            for (const auto & partition_id : partitions.caught_up_partitions)
+                pipes.emplace_back(makePlaceholderPipe(output_header, state.getPartitionWatermark(partition_id), /*is_idle=*/false));
+        }
 
+        /// Idle partitions are left out of the watermark.
         for (const auto & partition_id : partitions.idle_partitions)
             pipes.emplace_back(makePlaceholderPipe(output_header, state.getPartitionWatermark(partition_id), /*is_idle=*/true));
 
+        /// A source with no partitions is idle, so it does not hold the sources that have some.
         const bool is_global_idle = partitions.pending_partitions.empty() && partitions.caught_up_partitions.empty() && partitions.idle_partitions.empty();
         if (is_global_idle)
             pipes.emplace_back(makePlaceholderPipe(output_header, Field{}, /*is_idle=*/true));

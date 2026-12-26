@@ -201,7 +201,7 @@ IProcessor::Status MergeTreeUnboundedStream::prepare()
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
-    const bool has_work = subscription_updated && read_state.hasWork(classification);
+    const bool has_work = subscription_updated && read_state.hasWork(classification, stream_settings);
     return handleReconfiguration(has_work);
 }
 
@@ -220,7 +220,7 @@ void MergeTreeUnboundedStream::work()
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
-    const bool has_work = subscription_updated && read_state.hasWork(classification);
+    const bool has_work = subscription_updated && read_state.hasWork(classification, stream_settings);
     if (!has_work)
         return;
 
@@ -234,7 +234,8 @@ void MergeTreeUnboundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
-    Int64 timeout_ms = read_state.calculateTimeToNextIdle(stream_settings);
+    const bool is_proctime = stream_settings.time && stream_settings.time->proctime;
+    Int64 timeout_ms = is_proctime ? read_state.calculateTimeToNextClockStep(stream_settings) : read_state.calculateTimeToNextIdle(stream_settings);
 
     if (read_budget.hasLimits())
     {

@@ -31,8 +31,9 @@ public:
     void updateGlobalWatermark(const Field & watermark);
     void updatePartitionSet(const ClassifiedPartitions & partitions);
 
-    [[nodiscard]] bool hasWork(const ClassifiedPartitions & partitions) const;
+    [[nodiscard]] bool hasWork(const ClassifiedPartitions & partitions, const StreamSettings & stream_settings) const;
     [[nodiscard]] int64_t calculateTimeToNextIdle(const StreamSettings & stream_settings) const;
+    [[nodiscard]] int64_t calculateTimeToNextClockStep(const StreamSettings & stream_settings) const;
     [[nodiscard]] bool isSourceIdle() const;
 
     [[nodiscard]] PartitionCursor getPartitionCursor(const std::string & partition) const;
@@ -45,13 +46,14 @@ private:
     /// Read position.
     std::map<std::string, PartitionCursor> partition_cursors;
 
-    /// Watermarks
+    /// Watermarks.
     std::map<std::string, Field> partition_watermarks;
     Field last_emitted_watermark;
 
-    /// Idle
+    /// Time.
     std::map<std::string, std::chrono::steady_clock::time_point> partition_last_read_time;
     std::optional<std::set<std::string>> last_round_active_partitions;
+    std::chrono::steady_clock::time_point last_round_start_time;
 };
 
 }

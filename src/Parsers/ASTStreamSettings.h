@@ -11,7 +11,7 @@ namespace DB
 ///   FROM t STREAM [BOUNDED]
 ///                 [UNORDERED]
 ///                 [CURSOR '{...}' | TAIL]
-///                 [(WATERMARK FOR <col> AS <expr> | PROCTIME) [IDLE TIMEOUT <interval>]]
+///                 [WATERMARK FOR <col> AS <expr> [IDLE TIMEOUT <interval>] | PROCTIME]
 ///                 [TUMBLE <interval> | HOP <interval> EVERY <interval>]
 ///
 struct ASTStreamSettings : public IAST

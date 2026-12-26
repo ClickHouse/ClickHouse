@@ -20,6 +20,7 @@ void ReadState::startReadRound(const ClassifiedPartitions & partitions)
 {
     const auto now = std::chrono::steady_clock::now();
 
+    last_round_start_time = now;
     last_round_active_partitions = partitions.pending_partitions;
     last_round_active_partitions->insert_range(partitions.caught_up_partitions);
 
@@ -73,9 +74,11 @@ void ReadState::updatePartitionSet(const ClassifiedPartitions & partitions)
     }
 }
 
-bool ReadState::hasWork(const ClassifiedPartitions & partitions) const
+bool ReadState::hasWork(const ClassifiedPartitions & partitions, const StreamSettings & stream_settings) const
 {
-    return !partitions.pending_partitions.empty() || partitions.caught_up_partitions != last_round_active_partitions;
+    return !partitions.pending_partitions.empty()
+        || partitions.caught_up_partitions != last_round_active_partitions
+        || calculateTimeToNextClockStep(stream_settings) == 0;
 }
 
 int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_settings) const
@@ -102,6 +105,21 @@ int64_t ReadState::calculateTimeToNextIdle(const StreamSettings & stream_setting
 
     const auto time_to_idle = std::chrono::ceil<std::chrono::milliseconds>(*next_idle_time - now);
     return std::max<int64_t>(0, time_to_idle.count());
+}
+
+int64_t ReadState::calculateTimeToNextClockStep(const StreamSettings & stream_settings) const
+{
+    static constexpr std::chrono::seconds clock_step{1};
+
+    const auto & time_settings = stream_settings.time;
+    const auto now = std::chrono::steady_clock::now();
+
+    const bool has_active_partitions = last_round_active_partitions && !last_round_active_partitions->empty();
+    if (!time_settings || !time_settings->proctime || !has_active_partitions)
+        return -1;
+
+    const auto time_to_step = std::chrono::ceil<std::chrono::milliseconds>(last_round_start_time + clock_step - now);
+    return std::max<int64_t>(0, time_to_step.count());
 }
 
 bool ReadState::isSourceIdle() const
