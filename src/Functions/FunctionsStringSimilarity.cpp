@@ -569,26 +569,38 @@ For case-insensitive search or/and in UTF8 format use functions [`ngramDistanceC
     FunctionDocumentation documentation_ngram_distance = {description_ngram_distance, syntax_ngram_distance, arguments_ngram_distance, {}, returned_value_ngram_distance, examples_ngram_distance, introduced_in_ngram_distance, category_ngram_distance};
 
     FunctionDocumentation::Description description_ngram_search = R"(
-Like [`ngramDistance`](#ngramDistance), but calculates the non-symmetric difference between a `needle` string and a `haystack` string: the result is the share of the 4-grams of the needle that are also present in the haystack.
-The bigger the returned value, the more likely it is that the needle is in the haystack.
-This function is useful for fuzzy string search.
+Estimates the fraction of overlapping 4-byte sequences (4-grams) in `needle` that also occur in `haystack`.
+For example, `'abcde'` has two 4-grams, `'abcd'` and `'bcde'`. Only the first occurs in `'abcd'`, so `ngramSearch('abcd', 'abcde')` returns `0.5`.
+Each occurrence in `haystack` can match at most one occurrence in `needle`.
+The function compares 16-bit hashes, so different 4-grams can count as a match.
 
-For case-insensitive search or/and in UTF8 format use functions `ngramSearchCaseInsensitive`, `ngramSearchUTF8`, `ngramSearchCaseInsensitiveUTF8`.
+For inputs of at most 32,768 bytes each, a `needle` shorter than 4 bytes contains no 4-grams.
+In this case the function returns `1` even if the strings have nothing in common.
+If only `haystack` is shorter than 4 bytes, the result is `0`.
+Use [`position`](#position) to check for an exact substring.
+
+[`ngramSearchCaseInsensitive`](#ngramSearchCaseInsensitive) also uses 4-byte sequences.
+[`ngramSearchUTF8`](#ngramSearchUTF8) and [`ngramSearchCaseInsensitiveUTF8`](#ngramSearchCaseInsensitiveUTF8) use sequences of 3 Unicode code points.
     )";
     FunctionDocumentation::Syntax syntax_ngram_search = "ngramSearch(haystack, needle)";
     FunctionDocumentation::Arguments arguments_ngram_search = {
         {"haystack", "String for comparison.", {"String"}},
         {"needle", "String for comparison.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_ngram_search = {"Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack.", {"Float32"}};
+    FunctionDocumentation::ReturnedValue returned_value_ngram_search = {"Returns a `Float32` similarity score between `0` and `1`.", {"Float32"}};
     FunctionDocumentation::Examples examples_ngram_search = {
     {
-        "Search using 4-grams",
-        "SELECT ngramSearch('ClickHouse', 'Click')",
+        "Short strings and a partial match",
         R"(
-┌─ngramSearch('ClickHouse', 'Click')─┐
-│                                  1 │
-└────────────────────────────────────┘
+SELECT
+    ngramSearch('abcd', 'xyz') AS short_needle,
+    ngramSearch('abc', 'abcd') AS short_haystack,
+    ngramSearch('abcd', 'abcde') AS partial_match
+        )",
+        R"(
+┌─short_needle─┬─short_haystack─┬─partial_match─┐
+│            1 │              0 │           0.5 │
+└──────────────┴────────────────┴───────────────┘
         )"
     }
     };
@@ -678,15 +690,14 @@ The smaller the returned value, the more similar the strings are.
 
     FunctionDocumentation::Description description_ngram_search_case_insensitive = R"(
 Provides a case-insensitive variant of [`ngramSearch`](#ngramSearch).
-Calculates the non-symmetric difference between a needle string and a haystack string, ignoring case: the result is the share of the 4-grams of the needle that are also present in the haystack.
-The bigger the returned value, the more likely it is that the needle is in the haystack.
+It uses the same 4-byte sequences and the same rules for short strings.
     )";
     FunctionDocumentation::Syntax syntax_ngram_search_case_insensitive = "ngramSearchCaseInsensitive(haystack, needle)";
     FunctionDocumentation::Arguments arguments_ngram_search_case_insensitive = {
         {"haystack", "String for comparison.", {"String"}},
         {"needle", "String for comparison.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_ngram_search_case_insensitive = {"Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack.", {"Float32"}};
+    FunctionDocumentation::ReturnedValue returned_value_ngram_search_case_insensitive = {"Returns a `Float32` similarity score between `0` and `1`.", {"Float32"}};
     FunctionDocumentation::Examples examples_ngram_search_case_insensitive = {
     {
         "Case-insensitive search using 4-grams",
@@ -703,17 +714,17 @@ The bigger the returned value, the more likely it is that the needle is in the h
     FunctionDocumentation documentation_ngram_search_case_insensitive = {description_ngram_search_case_insensitive, syntax_ngram_search_case_insensitive, arguments_ngram_search_case_insensitive, {}, returned_value_ngram_search_case_insensitive, examples_ngram_search_case_insensitive, introduced_in_ngram_search_case_insensitive, category_ngram_search_case_insensitive};
 
     FunctionDocumentation::Description description_ngram_search_utf8 = R"(
-Provides a UTF-8 variant of `ngramSearch`.
-Assumes `haystack` and `needle` to be UTF-8 strings.
-Calculates the share of the 3-grams of the needle that are also present in the haystack.
-The bigger the returned value, the more likely it is that the needle is in the haystack.
+Estimates the fraction of overlapping 3-grams in `needle` that also occur in `haystack`, as in [`ngramSearch`](#ngramSearch).
+Each 3-gram consists of three Unicode code points. Both arguments must be valid UTF-8.
+
+For inputs of at most 32,768 bytes each, the result is `1` if `needle` has fewer than three code points and `0` if only `haystack` does.
     )";
     FunctionDocumentation::Syntax syntax_ngram_search_utf8 = "ngramSearchUTF8(haystack, needle)";
     FunctionDocumentation::Arguments arguments_ngram_search_utf8 = {
         {"haystack", "UTF-8 string for comparison.", {"String"}},
         {"needle", "UTF-8 string for comparison.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_ngram_search_utf8 = {"Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack.", {"Float32"}};
+    FunctionDocumentation::ReturnedValue returned_value_ngram_search_utf8 = {"Returns a `Float32` similarity score between `0` and `1`.", {"Float32"}};
     FunctionDocumentation::Examples examples_ngram_search_utf8 = {
     {
         "UTF-8 search using 3-grams",
@@ -730,10 +741,8 @@ The bigger the returned value, the more likely it is that the needle is in the h
     FunctionDocumentation documentation_ngram_search_utf8 = {description_ngram_search_utf8, syntax_ngram_search_utf8, arguments_ngram_search_utf8, {}, returned_value_ngram_search_utf8, examples_ngram_search_utf8, introduced_in_ngram_search_utf8, category_ngram_search_utf8};
 
     FunctionDocumentation::Description description_ngram_search_case_insensitive_utf8 = R"(
-Provides a case-insensitive UTF-8 variant of [`ngramSearch`](#ngramSearch).
-Assumes `haystack` and `needle` to be UTF-8 strings and ignores case.
-Calculates the share of the 3-grams of the needle that are also present in the haystack.
-The bigger the returned value, the more likely it is that the needle is in the haystack.
+Provides a case-insensitive variant of [`ngramSearchUTF8`](#ngramSearchUTF8).
+It uses the same sequences of three Unicode code points and the same rules for short strings.
 
 The case folding of non-ASCII characters is approximate: it works for most Cyrillic letters, but, for example, `ё` and `Ё` are treated as different letters.
     )";
@@ -742,7 +751,7 @@ The case folding of non-ASCII characters is approximate: it works for most Cyril
         {"haystack", "UTF-8 string for comparison.", {"String"}},
         {"needle", "UTF-8 string for comparison.", {"String"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_ngram_search_case_insensitive_utf8 = {"Returns a `Float32` number between `0` and `1`. The bigger the returned value, the more likely it is that the needle is in the haystack.", {"Float32"}};
+    FunctionDocumentation::ReturnedValue returned_value_ngram_search_case_insensitive_utf8 = {"Returns a `Float32` similarity score between `0` and `1`.", {"Float32"}};
     FunctionDocumentation::Examples examples_ngram_search_case_insensitive_utf8 = {
     {
         "Case-insensitive UTF-8 search using 3-grams",
