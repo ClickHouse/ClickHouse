@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# Tag no-fasttest: `sha256_password` needs OpenSSL, which the fast test build does not have.
+# Tag no-fasttest: needs the `mysql` client, which the image of the fast test does not have.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

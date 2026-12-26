@@ -1,5 +1,4 @@
--- Tags: no-fasttest, no-openssl-fips
--- The function HMAC requires openssl library disabled in fasttest builds.
+-- Tags: no-openssl-fips
 
 -- HMAC basic function, test it's case insensitivity and correctness with known values
 SELECT
