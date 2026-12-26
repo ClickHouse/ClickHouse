@@ -8,7 +8,6 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Storages/System/StorageSystemZooKeeperInfo.h>
-#include <Common/ZooKeeper/ZooKeeperIO.h>
 #include <Poco/NumberParser.h>
 #include <Common/logger_useful.h>
 #include <base/find_symbols.h>
@@ -456,12 +455,7 @@ std::expected<String,String> StorageSystemZooKeeperInfo::sendFourLetterCommand(c
         auto in = std::make_shared<ReadBufferFromPocoSocket>(socket);
         auto out = std::make_shared<AutoCanceledWriteBuffer<WriteBufferFromPocoSocket>>(socket);
 
-        int32_t res = 0;
-        std::memcpy(&res, command.data(), sizeof(int32_t));
-        /// keep consistent with Coordination::read method by changing big endian to little endian.
-        int32_t cmd_int = std::byteswap(res);
-
-        Coordination::write(cmd_int,*out);
+        out->write(command.data(), command.size());
         out->next();
 
         readStringUntilEOF(response,*in);
