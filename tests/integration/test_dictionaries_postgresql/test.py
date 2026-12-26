@@ -24,6 +24,12 @@ node1 = cluster.add_instance(
     with_postgres=True,
     with_postgres_cluster=True,
 )
+node2 = cluster.add_instance(
+    "node2",
+    main_configs=["configs/bg_reconnect.xml"],
+    user_configs=["configs/users.xml", "configs/pool_size.xml"],
+    with_postgres=True,
+)
 
 
 def create_postgres_db(conn, name):
@@ -927,6 +933,81 @@ def test_background_dictionary_reconnect(started_cluster):
             )
             > 0
         )
+
+
+def test_background_dictionary_reconnect_returns_connection(started_cluster):
+    postgres_conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        database=True,
+        port=started_cluster.postgres_port,
+    )
+
+    postgres_conn.cursor().execute("DROP TABLE IF EXISTS dict_pool")
+    postgres_conn.cursor().execute(
+        """
+    CREATE TABLE dict_pool (
+    id integer NOT NULL, value text NOT NULL, PRIMARY KEY (id))
+    """
+    )
+
+    postgres_conn.cursor().execute("INSERT INTO dict_pool VALUES (1, 'Value_1')")
+
+    port_forward = PortForward()
+    port = port_forward.start(
+        (started_cluster.postgres_ip, started_cluster.postgres_port),
+        started_cluster.port_pool.get_port(),
+    )
+
+    try:
+        node2.query(
+            f"""
+        DROP DICTIONARY IF EXISTS dict;
+        CREATE DICTIONARY dict
+        (
+            id UInt64,
+            value String
+        )
+        PRIMARY KEY id
+        LAYOUT(DIRECT())
+        SOURCE(POSTGRESQL(
+            USER 'postgres'
+            PASSWORD '{pg_pass}'
+            DB 'postgres_database'
+            QUERY $doc$SELECT * FROM dict_pool;$doc$
+            BACKGROUND_RECONNECT 'true'
+            REPLICA(HOST '{socket.gethostbyname(socket.gethostname())}' PORT {port} PRIORITY 1)))
+        """
+        )
+
+        assert node2.query("SELECT value FROM dict WHERE id = 1") == "Value_1\n"
+
+        node2.query("TRUNCATE TABLE IF EXISTS system.text_log")
+
+        port_forward.stop(force=True)
+
+        for _ in range(5):
+            try:
+                node2.query("SELECT value FROM dict WHERE id = 1")
+            except Exception:
+                pass
+
+        port_forward.start((started_cluster.postgres_ip, started_cluster.postgres_port), port)
+
+        # The pool has a single connection, so the lookups work again only if the background reconnect returned it.
+        assert_eq_with_retry(node2, "SELECT value FROM dict WHERE id = 1", "Value_1\n")
+
+        node2.query("SYSTEM FLUSH LOGS")
+
+        assert (
+            int(
+                node2.query(
+                    "SELECT count() FROM system.text_log WHERE message like 'Reestablishing connection to % has succeeded.'"
+                )
+            )
+            > 0
+        )
+    finally:
+        port_forward.stop(True)
 
 
 if __name__ == "__main__":
