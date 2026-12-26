@@ -34,8 +34,8 @@ SET allow_suspicious_aggregate_function_version_0 = 1;
 CREATE TABLE t_v0 (k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_v0 SELECT 1, sumMapState([1::UInt8], [2::UInt8]);
 ALTER TABLE t MODIFY COLUMN s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8));
-CREATE TABLE tf AS file(currentDatabase() || '_05628.rb', RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
-CREATE TABLE tf_default AS file(currentDatabase() || '_05628_default.rb', RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8)) DEFAULT CAST(unhex(''00''), ''AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))'')');
+CREATE TABLE tf (s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))) AS file(currentDatabase() || '_05628.rb', RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
+CREATE TABLE tf_default (s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8)) DEFAULT CAST(unhex('00'), 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')) AS file(currentDatabase() || '_05628_default.rb', RowBinary, 's AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8)) DEFAULT CAST(unhex(''00''), ''AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))'')');
 -- Unlike `file`, `redis` parses its structure along with its other arguments.
 CREATE TABLE tr AS redis('127.0.0.1:1', 'k', 'k UInt8, s AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))');
 CREATE TABLE t_expr (s String, INDEX i arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2)) TYPE minmax, PROJECTION p (SELECT arraySum(tupleElement(finalizeAggregation(CAST(s, 'AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))')), 2)) AS e, count() GROUP BY e))

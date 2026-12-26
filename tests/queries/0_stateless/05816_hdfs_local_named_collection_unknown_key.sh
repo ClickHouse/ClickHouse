@@ -70,5 +70,5 @@ ${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 
 ${CLICKHOUSE_CLIENT} --send_logs_level=error --compatibility 26.9 -q "DESCRIBE TABLE icebergLocal(${NC}_local, foo_bar = 'x')"
 
 echo "-- a stored definition keeps loading with such a key, also from a table function"
-${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 --ast_fuzzer_any_query 0 -q "CREATE TABLE t_as AS hdfs(${NC}_hdfs, foo_bar = 'x')"
+${CLICKHOUSE_CLIENT} --send_logs_level=error --throw_on_unknown_storage_setting 0 --ast_fuzzer_any_query 0 -q "CREATE TABLE t_as (x UInt32) AS hdfs(${NC}_hdfs, foo_bar = 'x')"
 ${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query 0 -q "DETACH TABLE t_as; ATTACH TABLE t_as; DESCRIBE TABLE t_as"

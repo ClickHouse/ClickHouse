@@ -27,7 +27,7 @@ touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH}/${DATA_DIR}"/a.parquet
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS t_05353"
 # A table over a table function has a UUID, and its reads take the format settings of the query
 # (a `File` table fixes them at `CREATE`).
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_05353 AS file('${DATA_DIR}/a.parquet', Parquet, 'k UInt64')"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_05353 (k UInt64) AS file('${DATA_DIR}/a.parquet', Parquet, 'k UInt64')"
 
 SETTINGS="use_query_condition_cache = 1, use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization = 1000, input_format_parquet_allow_missing_columns = 1"
 
