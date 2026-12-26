@@ -2,6 +2,7 @@
 
 #include <Access/EnabledRowPolicies.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadGroupSwitcher.h>
@@ -299,6 +300,19 @@ String resolveAggregateAlias(const String & name)
     return AggregateFunctionFactory::instance().getAliasToOrName(name);
 }
 
+/// A state serializes as written, e.g. the hash set of `-Distinct` in its cell order, which depends on the
+/// order of the rows: equal states can differ as text.
+bool returnsAggregateState(String name)
+{
+    while (const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name))
+    {
+        if (combinator->getName() == "State")
+            return true;
+        name.resize(name.size() - combinator->getName().size());
+    }
+    return false;
+}
+
 /// True if `name`, after removing zero or more combinator suffixes, names an
 /// entry of `nonDeterministicFunctions` (matched case-insensitively).
 /// Membership must be tested at EVERY stripping stage, not only at the
@@ -318,9 +332,13 @@ bool namesUnsafeFunctionAfterStripping(String name)
 }
 
 /// As above, but a name is also unsafe when the aggregate function it is an
-/// alias of is, or when it names an aggregate registered as order-dependent.
+/// alias of is, when it names an aggregate registered as order-dependent,
+/// or when it returns an aggregate function state.
 bool isOracleUnsafeFunctionName(String name)
 {
+    if (returnsAggregateState(name))
+        return true;
+
     /// Window functions are registered as order-dependent too; their order comes from `OVER`.
     if (const auto properties = AggregateFunctionFactory::instance().tryGetProperties(name, NullsAction::EMPTY);
         properties && properties->is_order_dependent && !properties->is_window_function)
