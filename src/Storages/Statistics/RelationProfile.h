@@ -40,6 +40,10 @@ struct ColumnStats
     /// Records `transformation` for both facts.
     void addTransformation(ColumnStatsTransformation transformation);
 
+    /// Whether `num_distinct_values` is measured or trusted as if measured (`SyntheticOverride`), rather than guessed
+    /// (`SyntheticFallback`) or a default (`Unknown`). Unlike `distinctCount`, it ignores the transformations recorded
+    /// since: they can make the count inaccurate, but not a guess.
+    [[nodiscard]] bool hasMeasuredDistinctCount() const;
     /// `num_distinct_values` if it gives `guarantee`.
     [[nodiscard]] std::optional<UInt64> distinctCount(DistinctCountGuarantee guarantee) const;
     /// The value range and NULL fraction if they give `guarantee`.

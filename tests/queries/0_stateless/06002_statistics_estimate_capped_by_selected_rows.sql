@@ -20,8 +20,8 @@ DROP TABLE IF EXISTS t_cap_one_part;
 DROP TABLE IF EXISTS t_cap_four_parts;
 DROP TABLE IF EXISTS t_cap_dim;
 
--- Granules of 64 rows. `k` has no `uniq` statistics, so its distinct count is the guess of 10% of the rows, which the
--- join order uses as it is; a measured distinct count close to the rows would be taken as the rows.
+-- Granules of 64 rows. `k` has no `uniq` statistics, and its 1000 values are sparse, so that the span of its bounds is
+-- above the rows: its distinct count is the guess of 10% of the rows.
 CREATE TABLE t_cap_one_part
 (
     id UInt64 STATISTICS(basic, uniq_v2),
@@ -31,7 +31,7 @@ CREATE TABLE t_cap_one_part
 ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 64, index_granularity_bytes = '10Mi', auto_statistics_types = '';
 
-INSERT INTO t_cap_one_part SELECT number, number % 1000, number % 1000 FROM numbers(100000);
+INSERT INTO t_cap_one_part SELECT number, number % 1000, number % 1000 * 1000 FROM numbers(100000);
 OPTIMIZE TABLE t_cap_one_part FINAL;
 
 -- Four parts with ids across the whole range: the part `j` holds the ids `4 * n + j`.
@@ -90,16 +90,21 @@ SELECT trimLeft(explain) FROM
 )
 WHERE explain LIKE '%Join:%';
 
--- The 1000 distinct values that the statistics estimate for `k` after the filter are capped at the 64 rows too. With the
--- 100 distinct values of `d.k`, the join keeps 64 * 1000 / max(64, 100) = 640 rows; without the cap of the distinct
--- count it would be 64 * 1000 / max(1000, 100) = 64.
-SELECT '-- the distinct count of the join key is capped with the rows';
+-- The 1000 distinct values that the statistics estimate for `k` after the filter (the guess, capped at the estimated
+-- rows) are capped at the 64 rows too. An aggregation by `k` over the join with `d`, which keeps 64 * 1000 / 100 = 640
+-- rows, estimates its groups by them: 64; without the cap of the distinct count they would be 640, the 1000 capped at
+-- the rows of the join. The join order does not take the guess as a distinct count of a join key.
+SELECT '-- the distinct count of a column is capped with the rows';
 SELECT trimLeft(explain) FROM
 (
     EXPLAIN keep_logical_steps = 1, actions = 1
-    SELECT * FROM t_cap_one_part AS f JOIN t_cap_dim AS d ON f.k = d.k WHERE intDiv(f.id, 10) = 5
+    SELECT * FROM
+    (
+        SELECT f.k AS k, count() AS c FROM t_cap_one_part AS f JOIN t_cap_dim AS d ON f.x = d.k WHERE intDiv(f.id, 10) = 5
+        GROUP BY f.k
+    ) AS g JOIN t_cap_dim AS d2 ON g.k = d2.k
 )
-WHERE explain LIKE '%Join:%' OR explain LIKE '%ResultRows%';
+WHERE explain LIKE '%Join:%';
 
 SELECT '-- without statistics: the selected rows';
 SELECT trimLeft(explain) FROM
