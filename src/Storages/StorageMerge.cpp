@@ -8,12 +8,14 @@
 #include <Access/ContextAccess.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/JoinNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/QueryNode.h>
@@ -95,7 +97,6 @@
 #include <Storages/removeGroupingFunctionSpecializations.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageAlias.h>
-#include <Storages/StorageDistributed.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMerge.h>
@@ -1773,9 +1774,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             ///    directly into the cloned AST, so sharing it across tables is incorrect;
             ///  - tables with row policies (they extend real_column_names differently);
             ///  - storages whose read uses the query tree (`readRequiresAnalyzedQuery`: Merge,
-            ///    remote storages and wrappers over either) and views (they interpret
-            ///    table_expression for query routing and nested plan building, so sharing a
-            ///    representative's table_expression would route reads to the wrong table);
+            ///    remote and external database storages, wrappers over them) and views: the
+            ///    shared query tree references the representative table;
             ///  - when processed_stage > FetchColumns, because createPlanForTable will
             ///    either convert query_tree->toAST() (analyzer path, referencing the wrong
             ///    table) or call replaceDatabaseAndTable on the shared AST (non-analyzer
@@ -2019,6 +2019,37 @@ private:
     TableExpressionNodePtr replacement_table_expression;
 };
 
+/// Whether a filter on `table_expression` may run before the joins of `join_tree_node` above it, by the rules of
+/// `tryPushDownOverJoinStep`. Empty if `table_expression` is not under `join_tree_node`.
+std::optional<bool> isFilterPushDownToTableExpressionSafe(const QueryTreeNodePtr & join_tree_node, const QueryTreeNodePtr & table_expression)
+{
+    if (join_tree_node == table_expression)
+        return true;
+
+    if (const auto * join_node = join_tree_node->as<JoinNode>())
+    {
+        auto kind = join_node->getKind();
+        if (auto safe = isFilterPushDownToTableExpressionSafe(join_node->getLeftTableExpressionNode(), table_expression))
+            return *safe && !isFull(kind) && !isPaste(kind) && !isRight(kind);
+        if (auto safe = isFilterPushDownToTableExpressionSafe(join_node->getRightTableExpressionNode(), table_expression))
+            return *safe && !isFull(kind) && !isPaste(kind) && !isLeft(kind) && join_node->getStrictness() != JoinStrictness::Asof;
+        return {};
+    }
+
+    if (const auto * cross_join_node = join_tree_node->as<CrossJoinNode>())
+    {
+        for (const auto & child : cross_join_node->getTableExpressions())
+            if (auto safe = isFilterPushDownToTableExpressionSafe(child, table_expression))
+                return safe;
+        return {};
+    }
+
+    if (const auto * array_join_node = join_tree_node->as<ArrayJoinNode>())
+        return isFilterPushDownToTableExpressionSafe(array_join_node->getTableExpressionNode(), table_expression);
+
+    return {};
+}
+
 QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
     QueryTreeNodePtr query,
     TableExpressionNodePtr original_table_expression,
@@ -2038,6 +2069,8 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
     // unless only the required columns must be selected.
     if (is_single_table && !select_only_required_columns)
         return modified_query;
+
+    bool keep_where = isFilterPushDownToTableExpressionSafe(query_node->getJoinTreeNode(), original_table_expression).value_or(false);
 
     // JOIN needs to be removed because StorageMerge should produce not joined data.
     // GROUP BY should be removed as well.
@@ -2071,11 +2104,12 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
 
         query_node = modified_query->as<QueryNode>();
 
-        // For backward compatibility we need to leave all filters related to this table.
-        // It may lead to some incorrect result.
+        /// Keep the filters over this table only, and the `WHERE` ones only where they may run before the joins.
         if (query_node->hasPrewhere())
             removeExpressionsThatDoNotDependOnTableIdentifiers(query_node->getPrewhere(), replacement_table_expression, context);
-        if (query_node->hasWhere())
+        if (query_node->hasWhere() && !keep_where)
+            query_node->getWhere() = {};
+        else if (query_node->hasWhere())
             removeExpressionsThatDoNotDependOnTableIdentifiers(query_node->getWhere(), replacement_table_expression, context);
     }
 
