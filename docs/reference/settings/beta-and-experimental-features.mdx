@@ -2,7 +2,6 @@
 sidebarTitle: 'Beta and experimental features'
 title: 'Beta and experimental features'
 description: 'ClickHouse has beta and experimental features. This documentation page discusses definition.'
-slug: /beta-and-experimental-features
 doc_type: 'reference'
 ---
 
@@ -71,6 +70,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [use_columns_cache](/reference/settings/session-settings/use#use_columns_cache) | `0` |
 | [enable_reads_from_columns_cache](/reference/settings/session-settings/enable#enable_reads_from_columns_cache) | `1` |
 | [enable_writes_to_columns_cache](/reference/settings/session-settings/enable#enable_writes_to_columns_cache) | `1` |
+| [columns_cache_wait_for_concurrent_fills](/reference/settings/session-settings/columns-cache#columns_cache_wait_for_concurrent_fills) | `1` |
 | [columns_cache_max_estimated_bytes_to_write_to_cache](/reference/settings/session-settings/columns-cache#columns_cache_max_estimated_bytes_to_write_to_cache) | `0` |
 | [columns_cache_max_bytes_to_write_to_cache](/reference/settings/session-settings/columns-cache#columns_cache_max_bytes_to_write_to_cache) | `0` |
 | [framing_output_format](/reference/settings/session-settings/other#framing_output_format) | `None` |
@@ -248,11 +248,13 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [distributed_plan_exchange_compression_method](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_compression_method) | `LZ4` |
 | [distributed_plan_exchange_zstd_compression_level](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_zstd_compression_level) | `1` |
 | [distributed_plan_exchange_max_packet_bytes](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_max_packet_bytes) | `268435456` |
+| [distributed_execution_formats_version](/reference/settings/session-settings/distributed#distributed_execution_formats_version) | `0` |
 | [distributed_plan_exchange_max_held_state_packet_bytes](/reference/settings/session-settings/distributed-plan#distributed_plan_exchange_max_held_state_packet_bytes) | `65536` |
 | [distributed_plan_max_rows_to_broadcast](/reference/settings/session-settings/distributed-plan#distributed_plan_max_rows_to_broadcast) | `20000` |
 | [distributed_plan_worker_query_lease_ms](/reference/settings/session-settings/distributed-plan#distributed_plan_worker_query_lease_ms) | `10000` |
 | [distributed_plan_read_in_order](/reference/settings/session-settings/distributed-plan#distributed_plan_read_in_order) | `0` |
 | [distributed_plan_join_runtime_filters](/reference/settings/session-settings/distributed-plan#distributed_plan_join_runtime_filters) | `0` |
+| [distributed_plan_forward_worker_query_log](/reference/settings/session-settings/distributed-plan#distributed_plan_forward_worker_query_log) | `0` |
 | [distributed_plan_max_buffered_log_rows](/reference/settings/session-settings/distributed-plan#distributed_plan_max_buffered_log_rows) | `100000` |
 | [enable_mssql](/reference/settings/session-settings/enable#enable_mssql) | `0` |
 | [enable_oracle](/reference/settings/session-settings/enable#enable_oracle) | `0` |
@@ -274,6 +276,7 @@ Please note: no additional experimental features are allowed to be enabled in Cl
 | [webassembly_udf_input_split_memory_ratio](/reference/settings/session-settings/webassembly-udf#webassembly_udf_input_split_memory_ratio) | `0.5` |
 | [webassembly_udf_max_instances](/reference/settings/session-settings/webassembly-udf#webassembly_udf_max_instances) | `32` |
 | [enable_eval_table_function](/reference/settings/session-settings/enable#enable_eval_table_function) | `0` |
+| [enable_delta_lake_native_metadata_reader](/reference/settings/session-settings/enable#enable_delta_lake_native_metadata_reader) | `0` |
 | [enable_substrait](/reference/settings/session-settings/enable#enable_substrait) | `0` |
 | [allow_experimental_gpu_aggregation](/reference/settings/session-settings/allow-experimental#allow_experimental_gpu_aggregation) | `0` |
 | [gpu_aggregation_batch_bytes](/reference/settings/session-settings/gpu-aggregation#gpu_aggregation_batch_bytes) | `268435456` |

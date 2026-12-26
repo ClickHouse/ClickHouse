@@ -23,6 +23,8 @@
 #include <algorithm>
 #include <concepts>
 #include <limits>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <math.h>
 #include <string.h>
@@ -1217,6 +1219,9 @@ public:
     using value_type = typename Cell::value_type;
     using cell_type = Cell;
 
+    /// All keys have the same representation. Tables with several submaps have one key class per submap.
+    using CellsByKeyClass = std::tuple<Cell>;
+
     using LookupResult = Cell *;
     using ConstLookupResult = const Cell *;
 
@@ -1987,6 +1992,23 @@ public:
         if (ptr->isZero(*this))
             return 0;
         return ptr - buf + 1;
+    }
+
+    /// Calls `func(key_class, cell, hash)` in iteration order. The key class is a compile-time index
+    /// into `CellsByKeyClass`.
+    template <typename Func>
+    void ALWAYS_INLINE forEachCellWithHash(Func && func)
+    {
+        for (auto it = begin(), last = end(); it != last; ++it)
+            func(std::integral_constant<size_t, 0>{}, *it, it.getHash());
+    }
+
+    /// Returns the stored key for `emplaceIteratedKey`. The public key can have a different type.
+    /// For example, a map can expose a `PackedStringRef` as a `std::string_view`.
+    template <size_t key_class>
+    static decltype(auto) ALWAYS_INLINE iteratedKey(const std::tuple_element_t<key_class, CellsByKeyClass> & cell)
+    {
+        return Cell::getKey(cell.getValue());
     }
 
     /// Calls `func(cell)` for each occupied cell whose `offsetInternal` is in `[begin, end)`, in iteration order.

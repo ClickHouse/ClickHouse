@@ -34,6 +34,7 @@
 
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
+#include <Core/Streaming/StreamColumns.h>
 
 #include <algorithm>
 #include <memory>
@@ -112,6 +113,25 @@ QueryPlanPtr buildPartitionCommitOrderReadPlan(
     return plan;
 }
 
+ActionsDAG makeOutputActions(const Block & header, const Block & output_header, const StreamSettings & stream_settings, const ContextPtr & context)
+{
+    ActionsDAG actions(header.getColumnsWithTypeAndName());
+
+    if (stream_settings.watermark)
+    {
+        const auto & time_attribute = actions.findInOutputs(stream_settings.watermark->time_attribute_column);
+        actions.getOutputs().push_back(&actions.addAlias(time_attribute, getStreamColumnName(StreamColumn::TimeAttribute)));
+    }
+
+    auto convert = ActionsDAG::makeConvertingActions(
+        actions.getResultColumns(),
+        output_header.getColumnsWithTypeAndName(),
+        ActionsDAG::MatchColumnsMode::Name,
+        context);
+
+    return ActionsDAG::merge(std::move(actions), std::move(convert));
+}
+
 Pipe buildPartitionReadingPipeline(
     const ReadRoundContext & reading_context,
     const ReadState & state,
@@ -156,12 +176,8 @@ Pipe buildPartitionReadingPipeline(
     }
 
     /// Add projection to required header.
-    auto convert = ActionsDAG::makeConvertingActions(
-        plan->getCurrentHeader()->getColumnsWithTypeAndName(),
-        output_header->getColumnsWithTypeAndName(),
-        ActionsDAG::MatchColumnsMode::Name,
-        context);
-    plan->addStep(std::make_unique<ExpressionStep>(plan->getCurrentHeader(), std::move(convert)));
+    auto output_actions = makeOutputActions(*plan->getCurrentHeader(), *output_header, stream_settings, context);
+    plan->addStep(std::make_unique<ExpressionStep>(plan->getCurrentHeader(), std::move(output_actions)));
 
     auto builder = plan->buildQueryPipeline(opt_settings, BuildQueryPipelineSettings(context));
     return QueryPipelineBuilder::getPipe(std::move(*builder), resources);
