@@ -1,6 +1,7 @@
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersBackup.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/DefinerDependencies.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromMemory.h>
 #include <Backups/BackupPathUtils.h>
@@ -352,9 +353,12 @@ void restoreSQLDefinedHandlers(RestorerFromBackup & restorer, const String & dat
     if (replaces_handlers)
         context->checkAccess(AccessType::ALTER_HANDLER);
 
+    /// A handler is stored before it is registered as a dependent of its definer, as in `CREATE HANDLER`.
+    DefinerHolds definer_holds;
+    definer_holds.keep();
     for (auto & handler_to_restore : handlers_to_restore)
         InterpreterCreateHandlerQuery::checkAccessAndPrepareToStore(
-            handler_to_restore.create_query->as<ASTCreateHandlerQuery &>(), context, LoadingStrictnessLevel::RESTORE);
+            handler_to_restore.create_query->as<ASTCreateHandlerQuery &>(), context, LoadingStrictnessLevel::RESTORE, definer_holds);
 
     for (auto & [ast, replace_existing] : handlers_to_restore)
     {

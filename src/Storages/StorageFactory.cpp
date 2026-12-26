@@ -1,5 +1,6 @@
 #include <Storages/StorageFactory.h>
 #include <Access/Common/AccessRightsElement.h>
+#include <Access/DefinerDependencies.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Functions/FunctionFactory.h>
@@ -42,6 +43,7 @@
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/StorageID.h>
+#include <base/scope_guard.h>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -805,6 +807,12 @@ StoragePtr StorageFactory::get(
 
     chassert(arguments.getContext() == arguments.getContext()->getGlobalContext());
 
+    /// A new storage that fails here is never dropped, so the dependency on its definer is removed here.
+    /// A full-definition `ATTACH` builds a new storage too: no other table uses its UUID.
+    scope_guard cancel_definer_dependency;
+    if ((isFreshDefinition(mode) || !expectsExistingState(mode)) && arguments.table_id.uuid != UUIDHelpers::Nil)
+        cancel_definer_dependency = scope_guard([uuid = arguments.table_id.uuid] { DefinerDependencies::instance().cancelDependency(uuid); });
+
     /// The storage object and its metadata outlive the query, so route them to the table-lifetime arena instead
     /// of fragmenting the per-CPU query arenas. They stay charged to the query until it ends and are settled then, see
     /// `MemoryTracker::settleDriftOnQueryEnd`, like the data inserted into `Memory`, `Set` and `Join` tables.
@@ -836,6 +844,7 @@ StoragePtr StorageFactory::get(
     if (local_context->hasQueryContext() && local_context->getSettingsRef()[Setting::log_queries])
         local_context->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Storage, name);
 
+    cancel_definer_dependency.release();
     return res;
 }
 

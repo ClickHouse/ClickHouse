@@ -6,6 +6,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Access/ContextAccess.h>
+#include <Access/DefinerDependencies.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
@@ -876,6 +877,7 @@ BlockIO InterpreterAlterQuery::execute()
 
 BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 {
+    DefinerHolds definer_holds;
     ASTSelectWithUnionQuery * modify_query = nullptr;
 
     for (auto & child : alter.command_list->children)
@@ -927,7 +929,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             if (auto streaming_table = castStorage<IStreamingStorage>(table, DeferredTable::Load))
                 streaming_table->checkDefinerNotFromNamedCollection(sql_security);
         }
-        InterpreterCreateQuery::processSQLSecurityOption(getContext(), sql_security);
+        InterpreterCreateQuery::processSQLSecurityOption(getContext(), sql_security, definer_holds);
     }
 
     if (!alter.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
@@ -996,6 +998,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 checkModifiedQueryPermissions(captured_alter, table, default_database, context);
             }
         };
+        definer_holds.keep();
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
 
@@ -1040,6 +1043,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
+        definer_holds.keep();
         /// The access check above covers the statement, but not what its execution resolves and evaluates after the entries
         /// queued before it, e.g. the targets of an `Alias` or a partition value with a scalar subquery. So the replica the
         /// query is submitted to executes its own copy as the user, and the other replicas execute only the entries that
@@ -1052,6 +1056,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 #if CLICKHOUSE_CLOUD
     if (SharedDatabaseCatalog::shouldReplicateQuery(getContext(), query_ptr))
     {
+        definer_holds.keep();
         return SharedDatabaseCatalog::instance().tryExecuteDDLQuery(query_ptr, getContext());
     }
 #endif

@@ -160,6 +160,8 @@ void StorageInMemoryMetadata::addDefinerDependency(const StorageID & table_id) c
 
 void StorageInMemoryMetadata::updateDefinerDependency(const StorageID & table_id) const
 {
+    if (definer && (sql_security_type != SQLSecurityType::DEFINER || table_id.uuid == UUIDHelpers::Nil))
+        DefinerDependencies::instance().addUntrackedDependency(*definer);
     if (sql_security_type == SQLSecurityType::DEFINER)
         addDefinerDependency(table_id);
     else
