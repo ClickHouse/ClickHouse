@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <Formats/FormatFactory.h>
+#include <Formats/RowSegmentation.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/registerWithNamesAndTypes.h>
 #include <Formats/verbosePrintString.h>
@@ -44,7 +45,7 @@ TabSeparatedRowInputFormat::TabSeparatedRowInputFormat(
     bool with_types_,
     bool is_raw_,
     const FormatSettings & format_settings_)
-    : TabSeparatedRowInputFormat(header_, std::make_unique<PeekableReadBuffer>(in_), params_, with_names_, with_types_, is_raw_, format_settings_)
+    : TabSeparatedRowInputFormat(std::move(header_), std::make_unique<PeekableReadBuffer>(in_), params_, with_names_, with_types_, is_raw_, format_settings_)
 {
 }
 
@@ -57,7 +58,7 @@ TabSeparatedRowInputFormat::TabSeparatedRowInputFormat(
     bool is_raw,
     const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes(
-        header_,
+        std::move(header_),
         *in_,
         params_,
         false,
@@ -490,7 +491,7 @@ TabSeparatedSchemaReader::TabSeparatedSchemaReader(
 
 std::optional<std::pair<VectorWithMemoryTracking<String>, DataTypes>> TabSeparatedSchemaReader::readRowAndGetFieldsAndDataTypes()
 {
-    if (buf.eof())
+    if (reader.checkForSuffix())
         return {};
 
     auto fields = reader.readRow();
@@ -1232,12 +1233,19 @@ static std::pair<bool, size_t> fileSegmentationEngineTabSeparatedImpl(ReadBuffer
     if (max_rows && (max_rows < min_rows))
         max_rows = min_rows;
 
+    RowSkipper row_skipper;
     while (loadAtPosition(in, memory, pos) && need_more_data)
     {
         if (is_raw)
+        {
+            row_skipper.skip<'\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
             pos = find_first_symbols<'\r', '\n'>(pos, in.buffer().end());
+        }
         else
+        {
+            row_skipper.skip<'\\', '\r'>(in, memory, pos, number_of_rows, min_bytes, min_rows, max_rows);
             pos = find_first_symbols<'\\', '\r', '\n'>(pos, in.buffer().end());
+        }
 
         if (pos > in.buffer().end())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Position in buffer is out of bounds. There must be a bug.");

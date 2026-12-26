@@ -1,0 +1,37 @@
+-- many values in the states: a shuffle of the states
+GatherExchange
+  Expression ((Project names + Projection))
+    MergingAggregated
+      ShuffleExchange
+        Aggregating
+          Expression ((Before GROUP BY + Change column names to column identifiers))
+            ReadFromMergeTree (ParallelRead default.t_uniq_states)
+-- the aggregation below the join: a shuffle of the states
+GatherExchange
+  Expression ((Project names + Projection))
+    Aggregating
+      ShuffleExchange
+        JoinLogical (Broadcast HashJoin  swapped swapped)
+          Aggregating
+            Expression (Change column names to column identifiers)
+              ReadFromMergeTree (ParallelRead default.t_uniq_states)
+          Expression (Change column names to column identifiers)
+            ReadFromMergeTree (ReplicatedRead default.t_uniq_states_dim)
+-- few values in the states: the states go to one node
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + Change column names to column identifiers))
+          ReadFromMergeTree (ParallelRead default.t_uniq_states)
+-- the results
+0	429
+1	429
+2	429
+3	429
+4	428
+5	428
+6	428
+0	240
+1	180
+2	180
