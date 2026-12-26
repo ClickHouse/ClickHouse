@@ -1896,10 +1896,17 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
                 }
             }
 
-            /// So far we only support the case of two arguments.
+            /// So far we only support the case of two unsigned integer arguments narrower than `UInt64`.
+            /// `hilbertEncode` also takes floating-point coordinates and scales them into a bounding box:
+            /// the analysis treats the ranges of the arguments as ranges of curve coordinates, so it must skip them.
+            const auto is_supported_argument_type = [](const DataTypePtr & type)
+            {
+                const WhichDataType which(removeNullable(removeLowCardinality(type)));
+                return which.isNativeUInt() && !which.isUInt64();
+            };
             if (2 == curve.arguments.size()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[0].type))).isUInt64()
-                && !WhichDataType(removeNullable(removeLowCardinality(curve.arguments[1].type))).isUInt64())
+                && is_supported_argument_type(curve.arguments[0].type)
+                && is_supported_argument_type(curve.arguments[1].type))
                 key_space_filling_curves.push_back(std::move(curve));
         }
     }
