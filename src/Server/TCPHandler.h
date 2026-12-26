@@ -112,6 +112,11 @@ struct QueryState
     /// Streams of blocks, that are processing the query.
     BlockIO io;
 
+    /// Until it is set, the query may be waiting for workload admission: see `receivePacketsBeforeExecution`.
+    bool execution_started = false;
+    /// The empty block that ends the external tables was received.
+    bool received_all_external_tables = false;
+
     /// Is request cancelled
     bool allow_partial_result_on_first_cancel = false;
     bool stop_read_return_partial_result = false;
@@ -333,6 +338,7 @@ private:
     void processClusterNameAndSalt();
 
     void readTemporaryTables(QueryState & state) TSA_REQUIRES(callback_mutex);
+    void receivePacketsBeforeExecution(QueryState & state) TSA_REQUIRES(callback_mutex);
     void skipData(QueryState & state) TSA_REQUIRES(callback_mutex);
     bool skipDataPacket(QueryState & state) TSA_REQUIRES(callback_mutex);
 

@@ -723,6 +723,10 @@ void TCPHandler::runImpl()
 
                     checkIfQueryCanceled(*query_state);
 
+                    query_state->execution_started = true;
+                    if (query_state->received_all_external_tables)
+                        return;
+
                     try
                     {
                         /// Get blocks of temporary tables
@@ -970,6 +974,12 @@ void TCPHandler::runImpl()
                         try
                         {
                             std::lock_guard lock(*callback_mutex);
+
+                            if (!query_state->execution_started)
+                            {
+                                receivePacketsBeforeExecution(*query_state);
+                                return false;
+                            }
 
                             if (!query_state->need_receive_data_for_input && !query_state->need_receive_data_for_insert)
                                 receivePacketsExpectCancel(*query_state);
@@ -1506,6 +1516,56 @@ void TCPHandler::readTemporaryTables(QueryState & state)
         sendLogs(state);
         sendInsertProfileEvents(state);
         out->sync();
+    }
+}
+
+
+/// Detects a cancelled query or a closed connection while the query waits for workload admission.
+/// The client may have already sent external tables, a query plan or the data of an `INSERT`. They stay unread until the
+/// query is admitted, because a waiting query must not hold its input in memory. So only the small packets which precede a
+/// `Cancel` of a query without such input are read: the empty block that ends the external tables, and the shard scalars of
+/// a distributed query. A `Cancel` sent after other input is seen once the query is admitted.
+/// Nothing is sent to the client: it may not expect progress before the execution.
+void TCPHandler::receivePacketsBeforeExecution(QueryState & state)
+{
+    /// The query has nothing to return partially.
+    auto off_setting_guard = TurnOffBoolSettingTemporary(state.allow_partial_result_on_first_cancel);
+
+    try
+    {
+        while (in->poll(0))
+        {
+            if (in->isCanceled() || in->eof())
+                throw NetException(ErrorCodes::ABORTED, "Client has dropped the connection, cancel the query.");
+
+            const std::string_view input(in->position(), in->available());
+            auto next_packet_is = [&](UInt8 packet_type, std::string_view name)
+            {
+                return input.size() >= 2 + name.size() && static_cast<UInt8>(input[0]) == packet_type
+                    && static_cast<UInt8>(input[1]) == name.size() && input.substr(2, name.size()) == name;
+            };
+
+            const bool is_end_of_external_tables = !state.received_all_external_tables && next_packet_is(Protocol::Client::Data, "");
+            if (static_cast<UInt8>(input[0]) != Protocol::Client::Cancel && !is_end_of_external_tables
+                && !next_packet_is(Protocol::Client::Scalar, "_shard_num") && !next_packet_is(Protocol::Client::Scalar, "_shard_count"))
+                return;
+
+            const bool has_data = receivePacketsExpectData(state);
+            if (is_end_of_external_tables)
+            {
+                if (has_data)
+                    throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Received a block of an external table without a name");
+                state.received_all_external_tables = true;
+                /// The same as after `readTemporaryTables`.
+                state.block_in.reset();
+                state.maybe_compressed_in.reset();
+            }
+        }
+    }
+    catch (...)
+    {
+        state.stop_query = true;
+        throw;
     }
 }
 

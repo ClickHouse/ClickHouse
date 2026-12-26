@@ -582,7 +582,7 @@ protected:
     QueryAmount getQueryKindAmount(const IAST::QueryKind & query_kind) const;
 
     /// Waits for the query slot and the memory reservation of `query`, if its workload needs them.
-    static void admit(QueryStatus & query, ContextMutablePtr query_context, const Settings & settings);
+    static void admit(QueryStatus & query, ContextPtr query_context, const Settings & settings);
 
     /// WARNING: for non-internal queries only. The increase throws if `max_waiting_queries_amount`
     /// is reached, in which case the query does not become a waiter and must not be decreased.

@@ -497,7 +497,7 @@ ProcessList::EntryPtr ProcessList::insert(
 }
 
 
-void ProcessList::admit(QueryStatus & query, ContextMutablePtr query_context, const Settings & settings)
+void ProcessList::admit(QueryStatus & query, ContextPtr query_context, const Settings & settings)
 {
     /// One deadline shared by the query slot and the memory reservation (acquired sequentially below), so the whole admission
     /// wait is bounded by a single `workload_admission_timeout_ms` budget. `saturatedMilliseconds` caps the wait at ~1 year (a
@@ -517,18 +517,16 @@ void ProcessList::admit(QueryStatus & query, ContextMutablePtr query_context, co
     if (query_resource_name.empty() && memory_reservation_resource_name.empty())
         return;
 
-    /// The thread waiting for admission is the one serving the client, so nobody else reads the connection: check it here
-    /// as it is checked during execution. `TCPHandler` reports a `Cancel` packet or a closed connection by an exception;
-    /// `HTTPHandler` sets `client_connected` only for queries that `cancel_http_readonly_queries_on_client_close` applies to.
+    /// The thread waiting for admission is the one serving the client, so nobody else reads the connection: check it here.
+    /// `TCPHandler` reports a `Cancel` packet or a closed connection by an exception; `HTTPHandler` sets `client_connected`
+    /// only for queries that `cancel_http_readonly_queries_on_client_close` applies to.
     auto interactive_cancel = query_context->getInteractiveCancelCallback();
     auto client_connected = query_context->getClientConnectedCallback();
-    const UInt64 interactive_delay_us = settings[Setting::interactive_delay];
-    if ((interactive_cancel || client_connected) && interactive_delay_us)
+    if (interactive_cancel || client_connected)
     {
-        /// The client sends the external tables right after the query. Read them first, as they are read before any other
-        /// call of `interactive_cancel`: it takes every packet it finds for a `Cancel` packet.
-        if (interactive_cancel)
-            query_context->initializeExternalTablesIfSet();
+        /// Zero is allowed and means "as often as possible".
+        const std::chrono::milliseconds check_period
+            = std::max<std::chrono::milliseconds>(saturatedMilliseconds(settings[Setting::interactive_delay] / 1000), std::chrono::milliseconds(10));
 
         query.admission_cancellation.setPeriodicCheck(
             [interactive_cancel, client_connected, &query]
@@ -539,7 +537,7 @@ void ProcessList::admit(QueryStatus & query, ContextMutablePtr query_context, co
                 if (client_connected && !client_connected())
                     query.cancelQuery(CancelReason::CANCELLED_BY_USER);
             },
-            std::chrono::microseconds(interactive_delay_us));
+            check_period);
     }
 
     query.admission_wait_start_ns.store(clock_gettime_ns(CLOCK_MONOTONIC), std::memory_order_relaxed);

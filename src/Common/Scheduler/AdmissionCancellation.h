@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -99,27 +100,11 @@ private:
 
         auto next_check = std::chrono::steady_clock::now() + period;
         std::unique_lock lock(mutex_);
-        while (true)
+        while (!cv.wait_until(lock, check ? std::min(deadline, next_check) : deadline, [&] { return done() || isCancelled(); }))
         {
-            if (done())
-                return WaitResult::Done;
-            if (isCancelled())
-                return WaitResult::Cancelled;
-            auto now = std::chrono::steady_clock::now();
+            const auto now = std::chrono::steady_clock::now();
             if (now >= deadline)
                 return WaitResult::TimedOut;
-
-            if (!check)
-            {
-                cv.wait_until(lock, deadline);
-                continue;
-            }
-
-            if (now < next_check)
-            {
-                cv.wait_until(lock, std::min(deadline, next_check));
-                continue;
-            }
 
             next_check = now + period;
             lock.unlock();
@@ -133,6 +118,7 @@ private:
             }
             lock.lock();
         }
+        return done() ? WaitResult::Done : WaitResult::Cancelled;
     }
 
     void attach(std::mutex & mutex_, std::condition_variable & cv)

@@ -71,7 +71,7 @@ MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, Reso
     if (reserved_size > 0)
     {
         bool admitted = false;
-        AdmissionCancellation::WaitResult result;
+        auto result = AdmissionCancellation::WaitResult::Done;
         {
             auto admit_timer = CurrentThread::getProfileEvents().timer(ProfileEvents::MemoryReservationAdmitMicroseconds);
             auto admitted_pred = [this] { return kill_reason || fail_reason || actual_size <= allocated_size; };

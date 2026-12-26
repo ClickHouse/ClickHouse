@@ -18,7 +18,12 @@ passed
 --- a waiting query does not preempt running queries of a lower priority
 1	0
 --- client cancel over TCP
-QUERY_WAS_CANCELLED_BY_CLIENT
+--- client cancel over TCP without a delay between the checks
 --- client cancel over HTTP
-QUERY_WAS_CANCELLED
+http_cancel	QUERY_WAS_CANCELLED
+tcp_cancel	QUERY_WAS_CANCELLED_BY_CLIENT
+tcp_cancel_no_delay	QUERY_WAS_CANCELLED_BY_CLIENT
+--- external tables stay unread until the query is admitted
+WaitingForQuerySlot	1
 --- holders
+2000001000000

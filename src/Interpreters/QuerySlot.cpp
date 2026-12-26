@@ -36,7 +36,7 @@ QuerySlot::QuerySlot(
     // In that case the allocation is not linked into the queue, so it is safe to throw from the constructor.
     queue.insertAllocation(*this, 1);
 
-    AdmissionCancellation::WaitResult result;
+    auto result = AdmissionCancellation::WaitResult::Done;
     bool admitted = false;
     std::exception_ptr reason;
     {
