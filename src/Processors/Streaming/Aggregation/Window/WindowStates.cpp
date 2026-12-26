@@ -21,10 +21,25 @@ std::pair<std::optional<ClosedWindow>, Int64> tryCloseOldestTumbleWindow(const P
     return {std::nullopt, firstWindowStart(grid, watermark)};
 }
 
-void closePanes(Int64 watermark, PaneStates & pane_states, ClosedPanes & closed_panes)
+size_t countKeys(const StreamingAggregationParams & params, const Chunks & chunks)
+{
+    if (params.keys.empty())
+        return 0;
+
+    size_t keys = 0;
+    for (const auto & chunk : chunks)
+        keys += chunk.getNumRows();
+
+    return keys;
+}
+
+void closePanes(const StreamingAggregationParams & params, Int64 watermark, PaneStates & pane_states, ClosedPanes & closed_panes, KeysCounter & keys_counter)
 {
     while (auto closed_pane = pane_states.tryCloseOldestPane(watermark))
+    {
+        keys_counter.incrementAndCheck(countKeys(params, closed_pane->chunks));
         closed_panes[closed_pane->pane].append_range(closed_pane->chunks | std::views::as_rvalue);
+    }
 }
 
 std::optional<Int64> tryGetOldestClosedWindowStart(const PaneGrid & grid, Int64 watermark, const ClosedPanes & closed_panes, Int64 min_window_start)
@@ -57,22 +72,37 @@ Chunks mergePanesBefore(const StreamingAggregationParams & params, const ClosedP
     return window_table.convertToChunks();
 }
 
+void erasePanesBefore(const StreamingAggregationParams & params, Int64 window_start, ClosedPanes & closed_panes, KeysCounter & keys_counter)
+{
+    auto pane = closed_panes.begin();
+    for (; pane != closed_panes.end(); ++pane)
+    {
+        if (pane->first >= window_start)
+            break;
+
+        keys_counter.decrement(countKeys(params, pane->second));
+    }
+
+    closed_panes.erase(closed_panes.begin(), pane);
+}
+
 std::pair<std::optional<ClosedWindow>, Int64> tryCloseOldestHopWindow(
     const StreamingAggregationParams & params,
     const PaneGrid & grid,
     Int64 watermark,
     PaneStates & pane_states,
     ClosedPanes & closed_panes,
+    KeysCounter & keys_counter,
     Int64 min_window_start)
 {
-    closePanes(watermark, pane_states, closed_panes);
+    closePanes(params, watermark, pane_states, closed_panes, keys_counter);
 
     if (const auto window_start = tryGetOldestClosedWindowStart(grid, watermark, closed_panes, min_window_start))
     {
         ClosedWindow closed_window{*window_start, mergePanesBefore(params, closed_panes, windowEnd(grid, *window_start))};
 
         const Int64 next_window_start = nextWindowStart(grid, *window_start);
-        closed_panes.erase(closed_panes.begin(), closed_panes.lower_bound(next_window_start));
+        erasePanesBefore(params, next_window_start, closed_panes, keys_counter);
 
         return {std::move(closed_window), next_window_start};
     }
@@ -85,6 +115,7 @@ std::pair<std::optional<ClosedWindow>, Int64> tryCloseOldestHopWindow(
 WindowStates::WindowStates(const StreamingAggregationParams & params_, const PaneGrid & grid_, const KeysCounterPtr & keys_counter_)
     : params(params_)
     , grid(grid_)
+    , keys_counter(keys_counter_)
     , pane_states(params_, grid_, keys_counter_)
 {
 }
@@ -102,7 +133,7 @@ std::optional<ClosedWindow> WindowStates::tryCloseOldestWindow(Int64 watermark)
     if (grid.pane == grid.size)
         std::tie(closed_window, next_window_start) = tryCloseOldestTumbleWindow(grid, watermark, pane_states);
     else
-        std::tie(closed_window, next_window_start) = tryCloseOldestHopWindow(params, grid, watermark, pane_states, closed_panes, next_window_start);
+        std::tie(closed_window, next_window_start) = tryCloseOldestHopWindow(params, grid, watermark, pane_states, closed_panes, *keys_counter, next_window_start);
 
     return closed_window;
 }

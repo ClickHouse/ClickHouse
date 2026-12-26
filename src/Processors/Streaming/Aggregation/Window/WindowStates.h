@@ -31,6 +31,7 @@ public:
 private:
     const StreamingAggregationParams params;
     const PaneGrid grid;
+    const KeysCounterPtr keys_counter;
 
     PaneStates pane_states;
     MapWithMemoryTracking<Int64, Chunks> closed_panes;
