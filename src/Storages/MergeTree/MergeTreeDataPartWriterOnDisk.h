@@ -120,6 +120,9 @@ protected:
     /// set of streams.
     void prepareBlockForWriting(Block & block);
 
+    /// Members of a Nested group that share the stream of the top-level sizes must have equal sizes.
+    void assertEqualSharedNestedSizes(const Block & block) const;
+
     /// Initialize all streams for all columns. Should be called after first prepareBlockForWriting when block sample is initialized.
     void initStreamsIfNeeded();
 
