@@ -131,7 +131,7 @@ function loadOtherPage(html) {
         window: { PasswordCredential: PasswordCredentialStub },
         PasswordCredential: PasswordCredentialStub,
         navigator: navigatorStub(stored),
-        isSameOriginTarget: () => true,
+        isOwnServerTarget: () => true,
         console: { warn() {} },
     };
     vm.runInNewContext(
@@ -179,15 +179,16 @@ function loadPasswordManager(js, { password_credential = true } = {}) {
             matches(selector) { return selector === ':autofill' && this.autofilled; },
         },
         navigator: navigatorStub(stored),
-        docs_icon: {},
+        docs_icon: { removeAttribute(name) { delete this[name]; } },
         terminalIcon: { setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; } },
         effectiveConnectionUser: (server_address, user) => user,
+        isOwnServerTarget: () => true,
     };
     if (password_credential) context.PasswordCredential = PasswordCredentialStub;
     vm.runInNewContext(
         js.slice(placeholder_start, placeholder_end + 3) +
         js.slice(start, end + 3) +
-        functionSource(js, 'storeCredentials') +
+        ['storeCredentials', 'stripURLCredentials', 'isHTTPEndpoint', 'docsURL'].map(name => functionSource(js, name)).join('') +
         ['updateDocsURL', 'getTerminalURL', 'updateTerminalHref'].map(name => functionSource(js, name, '    ')).join('') +
         '\nthis.api = { IMPLICIT_USER_LOGIN, rememberAuthenticationOutcome, dropAutofilledStalePassword, storeCredentials,' +
         ' updateDocsURL, updateTerminalHref };',
