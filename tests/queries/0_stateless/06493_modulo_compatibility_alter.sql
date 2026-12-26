@@ -11,6 +11,9 @@ SETTINGS use_pre_26_9_modulo_for_sorting_key = 1;
 
 INSERT INTO modulo_compat_ddl VALUES (1);
 ALTER TABLE modulo_compat_ddl COMMENT COLUMN n 'updated';
+-- Relaxed type checks rebuild the keys in the stricter mode used on reload.
+ALTER TABLE modulo_compat_ddl COMMENT COLUMN n 'variant' SETTINGS variant_throw_on_type_mismatch = 0;
+ALTER TABLE modulo_compat_ddl COMMENT COLUMN n 'dynamic' SETTINGS dynamic_throw_on_type_mismatch = 0;
 ALTER TABLE modulo_compat_ddl MODIFY SETTING use_pre_26_9_modulo_for_sorting_key = 1;
 DETACH TABLE modulo_compat_ddl SYNC;
 ATTACH TABLE modulo_compat_ddl;

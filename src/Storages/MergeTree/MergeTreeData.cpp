@@ -7260,7 +7260,7 @@ void checkKeysIndicesAndProjectionsBuildAsLoaded(const StorageInMemoryMetadata &
     for (const auto * key : {&metadata.partition_key, &metadata.sorting_key, &metadata.sampling_key, &metadata.unique_key})
     {
         if (key->definition_ast)
-            KeyDescription::getKeyFromAST(key->definition_ast, columns, virtuals, context);
+            KeyDescription::getKeyFromAST(key->definition_ast, columns, virtuals, context, {}, {}, key->use_pre_26_9_modulo);
     }
     if (metadata.primary_key.definition_ast)
         KeyDescription::getPrimaryKeyFromAST(metadata.primary_key.definition_ast, metadata.sorting_key, columns, virtuals, context);
