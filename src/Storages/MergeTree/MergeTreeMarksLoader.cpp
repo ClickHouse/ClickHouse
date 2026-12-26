@@ -49,6 +49,7 @@ namespace ErrorCodes
     extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
     extern const int ASYNC_LOAD_CANCELED;
+    extern const int NO_FILE_IN_DATA_PART;
 }
 
 namespace FailPoints
@@ -220,7 +221,26 @@ MergeTreeMarksLoader::OpenedMarks MergeTreeMarksLoader::openMarksReader()
             .retained_marks = nullptr};
     }
 
-    size_t file_size = data_part_storage->getFileSize(mrk_path);
+    auto throw_if_marks_file_missing = [&]
+    {
+        throwIfMarksFileMissing(
+            *data_part_storage,
+            data_part_reader->getChecksums(),
+            data_part_reader->getPartName(),
+            mrk_path);
+    };
+
+    size_t file_size = 0;
+    try
+    {
+        file_size = data_part_storage->getFileSize(mrk_path);
+    }
+    catch (...)
+    {
+        throw_if_marks_file_missing();
+        throw;
+    }
+
     size_t mark_size = index_granularity_info.getMarkSizeInBytes(num_columns_in_mark);
     size_t expected_uncompressed_size = mark_size * marks_count;
     size_t total_marks = marks_count * num_columns_in_mark;
@@ -245,7 +265,17 @@ MergeTreeMarksLoader::OpenedMarks MergeTreeMarksLoader::openMarksReader()
         && index_granularity_info.mark_type.compressed
         && file_size <= total_marks * max_retained_compressed_bytes_per_mark;
 
-    auto buffer = data_part_storage->readFile(mrk_path, read_settings.adjustBufferSize(file_size), file_size);
+    std::unique_ptr<ReadBufferFromFileBase> buffer;
+    try
+    {
+        buffer = data_part_storage->readFile(mrk_path, read_settings.adjustBufferSize(file_size), file_size);
+    }
+    catch (...)
+    {
+        throw_if_marks_file_missing();
+        throw;
+    }
+
     if (retain_compressed_file)
     {
         PODArray<char, 4096, JemallocCacheAllocator> content(file_size);
@@ -526,6 +556,25 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
         },
         *load_marks_threadpool,
         ThreadName::LOAD_MARKS);
+}
+
+void throwIfMarksFileMissing(
+    const IDataPartStorage & data_part_storage,
+    const MergeTreeDataPartChecksums & checksums,
+    const String & part_name,
+    const String & mrk_path)
+{
+    if (data_part_storage.existsFile(mrk_path))
+        return;
+
+    /// No listing of the part's columns or files: the message can reach a user who may see only some of the columns.
+    throw Exception(
+        ErrorCodes::NO_FILE_IN_DATA_PART,
+        "Marks file '{}' does not exist on disk in part '{}' at '{}'. The file is {} in the part's checksums.",
+        mrk_path,
+        part_name,
+        data_part_storage.getFullPath(),
+        checksums.files.contains(mrk_path) ? "listed" : "NOT listed");
 }
 
 void addMarksToCache(const IMergeTreeDataPart & part, const PlainMarksByName & cached_marks, MarkCache * mark_cache)
