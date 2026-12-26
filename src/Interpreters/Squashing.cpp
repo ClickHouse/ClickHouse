@@ -3,6 +3,7 @@
 #include <Interpreters/Squashing.h>
 #include <Interpreters/InsertDeduplication.h>
 #include <Core/Block.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Common/CurrentThread.h>
 #include <Common/Logger.h>
@@ -335,7 +336,14 @@ Chunk Squashing::squash(ChunksWithOffsetsAndLengths && input_data)
         }
 
         for (auto & column : columns)
-            mutable_columns.push_back(IColumn::mutate(std::move(column)));
+        {
+            /// `mutate` copies a nested column that other columns share whole.
+            MutableColumnPtr copy;
+            const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get());
+            if (replicated && (column->use_count() > 1 || replicated->getNestedColumn()->use_count() > 1))
+                copy = replicated->cloneReferencedRowsIfFew();
+            mutable_columns.push_back(copy ? std::move(copy) : IColumn::mutate(std::move(column)));
+        }
     }
 
     size_t num_columns = mutable_columns.size();

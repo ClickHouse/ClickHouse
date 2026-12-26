@@ -300,9 +300,15 @@ void insertStringsFromEither(
 void ColumnString::insertRangesFrom(std::span<const SourceRange> ranges)
 {
     size_t num_rows = 0;
+    size_t num_chars = 0;
     for (const auto & range : ranges)
+    {
+        const ColumnString & src = assert_cast<const ColumnString &>(*range.column);
         num_rows += range.length;
+        num_chars += src.offsetAt(range.start + range.length) - src.offsetAt(range.start);
+    }
     offsets.reserve(offsets.size() + num_rows);
+    chars.reserve(chars.size() + num_chars);
 
     for (const auto & range : ranges)
     {
