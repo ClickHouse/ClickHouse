@@ -219,11 +219,11 @@ TEST(TypesOnlyReturnTypePath, IfNullAndDecimalArithmeticUseTheirAuthoritativeRes
     }
 }
 
-/// `JSONOverloadResolver` builds its result type from `Impl::getReturnType`, which accepts shapes
-/// the advertised (documentation-only) signature does not describe: a `Dynamic` JSON argument, and
-/// a `Nullable` input whose wrapper the resolver adds itself. Both return-type entry points must
-/// therefore route through that same logic, so that a direct `getReturnType` call cannot disagree
-/// with the function the analyzer actually builds.
+/// `JSONOverloadResolver` builds its result type itself: it adds the `Nullable` wrapper of a nullable
+/// input, and a `Dynamic` or `Variant` document takes the type of its adaptor, neither of which the
+/// advertised (documentation-only) signature describes. Both return-type entry points must therefore
+/// route through that same logic, so that a direct `getReturnType` call cannot disagree with the
+/// function the analyzer actually builds.
 TEST(TypesOnlyReturnTypePath, JSONResolverReturnTypeAgreesWithBuild)
 {
     tryRegisterFunctions();
@@ -250,7 +250,11 @@ TEST(TypesOnlyReturnTypePath, JSONResolverReturnTypeAgreesWithBuild)
              {"JSONHas", {"Nullable(String)", "String"}, {"", "a"}, "Nullable(UInt8)"},
              {"JSONLength", {"Nullable(String)"}, {}, "Nullable(UInt64)"},
              /// The signature does not describe a `Dynamic` JSON argument at all.
-             {"JSONHas", {"Dynamic", "String"}, {"", "a"}, "UInt8"},
+             {"JSONHas", {"Dynamic", "String"}, {"", "a"}, "Nullable(UInt8)"},
+             {"JSONHas", {"Variant(String, UInt64)", "String"}, {"", "a"}, "Nullable(UInt8)"},
+             {"JSONExtract", {"Dynamic", "String", "String"}, {"", "a", "UInt64"}, "Dynamic"},
+             {"JSONExtract", {"Variant(String, UInt64)", "String", "String"}, {"", "a", "UInt64"}, "Nullable(UInt64)"},
+             {"JSONExtractLeafValues", {"Dynamic"}, {}, "Array(String)"},
              {"JSONExtract", {"String", "String"}, {"", "UInt64"}, "UInt64"},
              {"JSONExtract", {"Nullable(String)", "String"}, {"", "UInt64"}, "Nullable(UInt64)"}})
     {
