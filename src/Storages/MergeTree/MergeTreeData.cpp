@@ -5753,10 +5753,17 @@ Names MergeTreeData::collectPartsToKeepOnSharedStorage(const NameSet & stale_act
     auto parts_lock = lockParts();
 
     /// Under the lock of the parts no query can take a part, and a query never takes an outdated one, so an
-    /// outdated part that nothing holds now will not be held later either.
+    /// outdated part that nothing holds now will not be held later either. The few places that do take outdated
+    /// parts (`CHECK TABLE ... PART`, the tables `system.parts` and alike) skip the parts marked here: the flag is set
+    /// under the exclusive lock and they take the parts under the lock, so they either hold the part now, and it is
+    /// kept, or see the flag.
     for (const auto & part : getDataPartsStateRange(DataPartState::Outdated))
+    {
         if (!isSharedPtrUnique(part))
             parts_to_keep.push_back(part->name);
+        else
+            part->released_to_leader_cleanup.store(true, std::memory_order_relaxed);
+    }
 
     for (const auto & part : getDataPartsStateRange(DataPartState::Active))
         if (part->info.isPatch() && !stale_active_parts.contains(part->name) && (!stale_active_parts.empty() || !isSharedPtrUnique(part)))

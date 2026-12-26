@@ -7364,6 +7364,11 @@ IStorage::DataValidationTasksPtr StorageMergeTree::getCheckTaskList(
         if (!part)
             throw Exception(ErrorCodes::NO_SUCH_DATA_PART, "No such data part '{}' to check in table '{}'",
                             *part_name, getStorageID().getFullTableName());
+        /// The leader may remove the files of this outdated part at any time, see `released_to_leader_cleanup`.
+        if (part->getState() != MergeTreeDataPartState::Active && part->released_to_leader_cleanup.load(std::memory_order_relaxed))
+            throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
+                            "The data part '{}' of table '{}' is outdated and its files are being removed by the leader",
+                            *part_name, getStorageID().getFullTableName());
         data_parts.emplace_back(std::move(part));
     }
     else

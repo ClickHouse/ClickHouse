@@ -9,6 +9,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/Transactions/Preconditions.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PlainRewritable/UndoWithRetries.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <filesystem>
@@ -509,8 +510,12 @@ private:
     bool move_tried = false;
     bool marker_written = false;
 
+    /// The blobs that the leftovers list as kept (the files left out of the lists of `getFileListsWithoutKeptBlobs`).
+    UnorderedSetWithMemoryTracking<std::string> kept_blob_keys;
+
     /// The file lists of the directories of the subtree without the files whose blobs stay, see the constructor.
-    [[nodiscard]] UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> getFileListsWithoutKeptBlobs() const;
+    /// Records the blobs that stay in `kept_blob_keys`.
+    [[nodiscard]] UnorderedMapWithMemoryTracking<std::string, DirectoryRemoteInfo> getFileListsWithoutKeptBlobs();
 
 public:
     /// The removal keeps the blobs that are linked from the files outside of the subtree. What it leaves on the object
