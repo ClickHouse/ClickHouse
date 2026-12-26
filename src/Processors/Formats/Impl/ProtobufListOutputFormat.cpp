@@ -18,7 +18,7 @@ ProtobufListOutputFormat::ProtobufListOutputFormat(
     const String & google_protos_path)
     : IRowOutputFormat(header_, out_)
     , writer(std::make_unique<ProtobufWriter>(out))
-    , descriptor_holder(ProtobufSchemas::instance().getMessageTypeForFormatSchema(
+    , descriptor_holder(ProtobufSchemas::getMessageTypeForFormatSchema(
           schema_info_.getSchemaInfo(), ProtobufSchemas::WithEnvelope::Yes, google_protos_path))
     , serializer(ProtobufSerializer::create(
           header_->getNames(),
