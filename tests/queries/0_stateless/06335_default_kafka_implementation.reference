@@ -1,0 +1,6 @@
+kafka_default	Kafka2	Kafka2
+kafka_explicit_one	Kafka1	Kafka1
+kafka_explicit_two	Kafka2	Kafka2
+kafka_legacy	Kafka1	Kafka
+kafka_override	Kafka1	Kafka1
+default_kafka_implementation must be 1 or 2

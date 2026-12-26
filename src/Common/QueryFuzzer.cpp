@@ -1791,9 +1791,9 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
     }
 
     /// A Keeper path from the statement makes the copy share the original's state; a suffix puts it beside the original, not under it
+    const bool is_kafka = engine_name == "Kafka" || engine_name == "Kafka2";
     if (storage.settings)
     {
-        const bool is_kafka = engine_name == "Kafka";
         const bool is_queue = engine_name == "S3Queue" || engine_name == "AzureQueue";
         const bool is_paimon = startsWith(engine_name, "Paimon");
         for (auto & change : storage.settings->changes)
@@ -1831,7 +1831,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
 
     /// A named collection can give a `Kafka` copy the original's Keeper path and replica. An empty path
     /// makes the engine refuse a Keeper-backed copy and leaves a copy without Keeper offsets as it is
-    if (engine_name == "Kafka" && storage.engine->arguments && !storage.engine->arguments->children.empty()
+    if (is_kafka && storage.engine->arguments && !storage.engine->arguments->children.empty()
         && storage.engine->arguments->children.front()->as<ASTIdentifier>()
         && !(storage.settings && storage.settings->changes.tryGet("kafka_keeper_path")))
     {

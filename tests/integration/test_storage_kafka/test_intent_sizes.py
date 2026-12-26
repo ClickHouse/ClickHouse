@@ -280,8 +280,7 @@ def test_intent_replay_of_message_unreadable_alone(kafka_cluster):
                          kafka_handle_error_mode = 'stream',
                          kafka_max_block_size = 4,
                          kafka_poll_max_batch_size = 2,
-                         format_binary_max_string_size = 0
-                SETTINGS allow_kafka_offsets_storage_in_keeper = 1;
+                         format_binary_max_string_size = 0;
 
                 CREATE MATERIALIZED VIEW test.kafka_mv TO test.dst AS
                 SELECT key, value, position(_error, 'memory limit exceeded') > 0 AS memory_error

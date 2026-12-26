@@ -52,13 +52,13 @@ $CLICKHOUSE_CLIENT -q "
         kafka_broker_list = '${broker}', kafka_topic_list = 'topic', kafka_group_name = '${name}', kafka_format = 'JSONEachRow',
         \`kafka.message_timeout_ms\` = '60000'"
 
-# $1: case name, $2: statement that shuts the table down, $3: extra CREATE clause, $4: extra client settings for CREATE, $5: named collection
+# $1: case name, $2: statement that shuts the table down, $3: extra CREATE clause, $4: engine, $5: named collection
 insert_and_shut_down()
 {
     local table="${name}_$1"
     local query_id="${name}_$1_insert"
 
-    $CLICKHOUSE_CLIENT $4 -q "CREATE TABLE ${table} (x UInt64) ENGINE = Kafka(${5:-$name}) $3"
+    $CLICKHOUSE_CLIENT -q "CREATE TABLE ${table} (x UInt64) ENGINE = ${4:-Kafka1}(${5:-$name}) $3"
     $CLICKHOUSE_CLIENT --query_id "$query_id" -q "INSERT INTO ${table} SETTINGS async_insert = 0 VALUES (1), (2)" > "${CLICKHOUSE_TMP}/${table}.out" 2>&1 &
     for _ in {1..300}; do
         [ "$($CLICKHOUSE_CLIENT -q "SELECT ProfileEvents['KafkaMessagesProduced'] >= 1 FROM system.processes WHERE query_id = '$query_id'")" = 1 ] && break
@@ -72,5 +72,5 @@ insert_and_shut_down()
 insert_and_shut_down drop DROP
 insert_and_shut_down detach DETACH
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE ${name}_detach"
-insert_and_shut_down keeper DROP "SETTINGS kafka_keeper_path = '/clickhouse/test/${name}', kafka_replica_name = 'r1'" "--allow_kafka_offsets_storage_in_keeper 1"
+insert_and_shut_down keeper DROP "SETTINGS kafka_keeper_path = '/clickhouse/test/${name}', kafka_replica_name = 'r1'" Kafka2
 insert_and_shut_down down DROP "" "" "${name}_down"

@@ -41,7 +41,7 @@ DEFERRABLE_STORAGE_CLASSES = (
     "StorageArrowFlight",
     "StorageYTsaurus",
     "StorageBigQuery",
-    "StorageKafka",
+    "StorageKafka1",
     "StorageKafka2",
     "StorageFileLog",
     "StorageRabbitMQ",

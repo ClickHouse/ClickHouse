@@ -37,7 +37,7 @@ rpk topic create $KAFKA_TOPIC -p 1 --brokers $KAFKA_BROKER > /dev/null 2>&1 && e
 # Create a Kafka table for producing (INSERT)
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${CLICKHOUSE_TEST_UNIQUE_NAME}_producer (key UInt64, value String)
-    ENGINE = Kafka
+    ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER',
              kafka_topic_list = '$KAFKA_TOPIC',
              kafka_group_name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_producer_group',
@@ -53,7 +53,7 @@ $CLICKHOUSE_CLIENT -q "
 # Create a Kafka table for consuming (SELECT)
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${CLICKHOUSE_TEST_UNIQUE_NAME}_consumer (key UInt64, value String)
-    ENGINE = Kafka
+    ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER',
              kafka_topic_list = '$KAFKA_TOPIC',
              kafka_group_name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_consumer_group',

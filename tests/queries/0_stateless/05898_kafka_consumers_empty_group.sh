@@ -34,9 +34,9 @@ trap 'exit 143' TERM
 
 rpk topic create "$topic" -p 1 --brokers "$broker" > /dev/null 2>&1
 
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${name}_dst (id UInt64) ENGINE = Null;
-    CREATE TABLE ${name}_kafka (id UInt64) ENGINE = Kafka('${broker}', '${topic}', '') SETTINGS kafka_format = 'TSV';
+    CREATE TABLE ${name}_kafka (id UInt64) ENGINE = Kafka1('${broker}', '${topic}', '') SETTINGS kafka_format = 'TSV';
     CREATE TABLE ${name}_kafka2 (id UInt64) ENGINE = Kafka('${broker}', '${topic}', '')
         SETTINGS kafka_format = 'TSV', kafka_keeper_path = '/clickhouse/test/${name}', kafka_replica_name = 'r1';
     CREATE MATERIALIZED VIEW ${name}_mv TO ${name}_dst AS SELECT id FROM ${name}_kafka;

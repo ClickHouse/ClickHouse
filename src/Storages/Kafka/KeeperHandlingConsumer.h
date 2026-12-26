@@ -115,7 +115,7 @@ public:
     /// 2: By polling `KafkaConsumer2` directly the user (StorageKafka2) should report back the intent size in order to
     /// be able to save it before pushing the block. Yes, the current solution does not solve this (in
     /// MessageSinkFunction KeeperHandlingConsumer has no control over the blocks) completely, but I think it is a good
-    /// compromise. In the future we might add a similar class than `KafkaSource` to handle the conversion of messages
+    /// compromise. In the future we might add a similar class than `Kafka1Source` to handle the conversion of messages
     /// to rows, but right now this is not the priority.
     /// 3: There are several reasons why KeeperHandlingConsumer might not be able to poll messages:
     ///   - Keeper session has ended

@@ -54,12 +54,12 @@ $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${name}_kill AS
         kafka_broker_list = '127.0.0.1:1', kafka_topic_list = 'topic', kafka_group_name = '${name}', kafka_format = 'JSONEachRow',
         \`kafka.message_timeout_ms\` = '120000', \`kafka.linger_ms\` = '60000';
-    CREATE TABLE ${name}_missing_topic (x UInt64) ENGINE = Kafka(${name}_missing_topic);
-    CREATE TABLE ${name}_no_broker (x UInt64) ENGINE = Kafka(${name}_no_broker);
-    CREATE TABLE ${name}_small_batches (x UInt64) ENGINE = Kafka(${name}_small_batches);
-    CREATE TABLE ${name}_select_error (x UInt64) ENGINE = Kafka(${name}_select_error);
-    CREATE TABLE ${name}_kill (x UInt64) ENGINE = Kafka(${name}_kill);"
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+    CREATE TABLE ${name}_missing_topic (x UInt64) ENGINE = Kafka1(${name}_missing_topic);
+    CREATE TABLE ${name}_no_broker (x UInt64) ENGINE = Kafka1(${name}_no_broker);
+    CREATE TABLE ${name}_small_batches (x UInt64) ENGINE = Kafka1(${name}_small_batches);
+    CREATE TABLE ${name}_select_error (x UInt64) ENGINE = Kafka1(${name}_select_error);
+    CREATE TABLE ${name}_kill (x UInt64) ENGINE = Kafka1(${name}_kill);"
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${name}_no_broker_keeper (x UInt64) ENGINE = Kafka(${name}_no_broker)
         SETTINGS kafka_keeper_path = '/clickhouse/test/${name}', kafka_replica_name = 'r1'"
 

@@ -129,14 +129,14 @@ $CLICKHOUSE_CLIENT -q "
         kafka_format = 'JSONEachRow',
         \`kafka.topic_blacklist\` = '-secret\$';
 
-    CREATE TABLE ${name}_kafka (id UInt64) ENGINE = Kafka(${name})
+    CREATE TABLE ${name}_kafka (id UInt64) ENGINE = Kafka1(${name})
     SETTINGS kafka_max_block_size = 100, kafka_flush_interval_ms = 500;
 
     CREATE TABLE ${name}_dst (id UInt64) ENGINE = MergeTree ORDER BY id;
 
     CREATE MATERIALIZED VIEW ${name}_mv TO ${name}_dst AS SELECT * FROM ${name}_kafka;
 
-    CREATE TABLE ${name}_out (id UInt64) ENGINE = Kafka(${name}_out);
+    CREATE TABLE ${name}_out (id UInt64) ENGINE = Kafka1(${name}_out);
 "
 
 # The ids of the excluded topic were there before the table, so they would be read together with

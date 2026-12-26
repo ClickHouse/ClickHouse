@@ -445,7 +445,7 @@ def test_kafka_consumer_hang(kafka_cluster):
         DROP TABLE IF EXISTS test.{kafka_table}_consumer;
 
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic_name}',
                      kafka_group_name = '{topic_name}',
@@ -570,7 +570,7 @@ def test_kafka_read_consumers_in_parallel(kafka_cluster):
         DROP TABLE IF EXISTS test.{kafka_table}_consumer;
 
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic_name}',
                      kafka_group_name = '{topic_name}',

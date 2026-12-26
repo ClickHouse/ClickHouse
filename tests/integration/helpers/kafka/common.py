@@ -442,7 +442,7 @@ def generate_old_create_table_query(
     settings=None,
 ):
     settings_string = create_settings_string(settings)
-    query = f"""CREATE TABLE {database}.{table_name} ({columns_def}) ENGINE = Kafka('{brokers}', '{topic_list}', '{consumer_group}', '{format}', '{row_delimiter}')
+    query = f"""CREATE TABLE {database}.{table_name} ({columns_def}) ENGINE = Kafka1('{brokers}', '{topic_list}', '{consumer_group}', '{format}', '{row_delimiter}')
 {settings_string}"""
     logging.debug(f"Generated old create query: {query}")
     return query
@@ -470,9 +470,8 @@ def generate_new_create_table_query(
     settings["kafka_keeper_path"] = keeper_path
     settings["kafka_replica_name"] = replica_name
     settings_string = create_settings_string(settings)
-    query = f"""CREATE TABLE {database}.{table_name} ({columns_def}) ENGINE = Kafka('{brokers}', '{topic_list}', '{consumer_group}', '{format}', '{row_delimiter}')
-{settings_string}
-SETTINGS allow_kafka_offsets_storage_in_keeper=1"""
+    query = f"""CREATE TABLE {database}.{table_name} ({columns_def}) ENGINE = Kafka2('{brokers}', '{topic_list}', '{consumer_group}', '{format}', '{row_delimiter}')
+{settings_string}"""
     logging.debug(f"Generated new create query: {query}")
     return query
 

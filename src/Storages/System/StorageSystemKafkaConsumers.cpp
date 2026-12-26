@@ -18,7 +18,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Storages/Kafka/StorageKafka.h>
+#include <Storages/Kafka/StorageKafka1.h>
 #include <Storages/Kafka/StorageKafka2.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
@@ -38,7 +38,7 @@ ColumnsDescription StorageSystemKafkaConsumers::getColumnsDescription()
         {"assignments.topic", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Kafka topic."},
         {"assignments.partition_id", make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt32>()), "Kafka partition id. Note, that only one consumer can be assigned to a partition."},
         {"assignments.current_offset", make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt64>()), "Current offset."},
-        {"assignments.intent_size", make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>())), "The number of pushed, but not yet committed messages in new StorageKafka."},
+        {"assignments.intent_size", make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>())), "The number of pushed, but not yet committed messages in Kafka2."},
         {"exceptions.time", make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "Timestamp when the 10 most recent exceptions were generated."},
         {"exceptions.text", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Text of 10 most recent exceptions."},
         {"last_poll_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent poll."},
@@ -278,7 +278,7 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
         for (auto it = db.second->getTablesIterator(context); it->isValid(); it->next())
         {
             StoragePtr storage = it->table();
-            if (auto kafka_table = castStorage<StorageKafka>(storage, DeferredTable::Skip))
+            if (auto kafka_table = castStorage<StorageKafka1>(storage, DeferredTable::Skip))
                 handle_table(it, *kafka_table);
             else if (auto kafka_2_table = castStorage<StorageKafka2>(storage, DeferredTable::Skip))
                 handle_table(it, *kafka_2_table);

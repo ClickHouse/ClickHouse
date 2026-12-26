@@ -4,7 +4,7 @@
 #include <Core/StreamingHandleErrorMode.h>
 #include <Storages/IStorage.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
-#include <Storages/Kafka/KafkaConsumer.h>
+#include <Storages/Kafka/KafkaConsumer1.h>
 #include <Storages/Kafka/Kafka_fwd.h>
 #include <Storages/IStreamingStorage.h>
 #include <Common/Macros.h>
@@ -23,17 +23,17 @@ namespace DB
 namespace AWSMSKIAMAuth { struct OAuthBearerTokenRefreshContext; }
 
 struct KafkaSettings;
-class ReadFromStorageKafka;
+class ReadFromStorageKafka1;
 
-using KafkaConsumerPtr = std::shared_ptr<KafkaConsumer>;
+using KafkaConsumer1Ptr = std::shared_ptr<KafkaConsumer1>;
 
 /** Implements a Kafka queue table engine that can be used as a persistent queue / buffer,
   * or as a basic building block for creating pipelines with a continuous insertion / ETL.
   */
-class StorageKafka final : public IStreamingStorage, WithContext
+class StorageKafka1 final : public IStreamingStorage, WithContext
 {
 public:
-    StorageKafka(
+    StorageKafka1(
         const StorageID & table_id_,
         ContextPtr context_,
         const ColumnsDescription & columns_,
@@ -41,9 +41,9 @@ public:
         std::unique_ptr<KafkaSettings> kafka_settings_,
         const String & collection_name_);
 
-    ~StorageKafka() override;
+    ~StorageKafka1() override;
 
-    std::string getName() const override { return Kafka::TABLE_ENGINE_NAME; }
+    std::string getName() const override { return "Kafka1"; }
 
     bool isMessageQueue() const override { return true; }
 
@@ -74,8 +74,8 @@ public:
     /// We want to control the number of rows in a chunk inserted into Kafka
     bool prefersLargeBlocks() const override { return false; }
 
-    void pushConsumer(KafkaConsumerPtr consumer);
-    KafkaConsumerPtr popConsumer(std::chrono::milliseconds timeout);
+    void pushConsumer(KafkaConsumer1Ptr consumer);
+    KafkaConsumer1Ptr popConsumer(std::chrono::milliseconds timeout);
 
     const auto & getFormatName() const { return format_name; }
 
@@ -85,7 +85,7 @@ public:
     {
         std::shared_ptr<IStorage> storage_ptr;
         std::unique_lock<std::mutex> lock;
-        std::vector<KafkaConsumerPtr> & consumers;
+        std::vector<KafkaConsumer1Ptr> & consumers;
     };
 
     SafeConsumers getSafeConsumers() { return {shared_from_this(), std::unique_lock(mutex), consumers};  }
@@ -106,7 +106,7 @@ public:
     }
 
 private:
-    friend class ReadFromStorageKafka;
+    friend class ReadFromStorageKafka1;
 
     // Configuration and state
     std::unique_ptr<KafkaSettings> kafka_settings;
@@ -126,7 +126,7 @@ private:
     mutable std::mutex oauth_context_mutex;
     std::shared_ptr<AWSMSKIAMAuth::OAuthBearerTokenRefreshContext> oauth_context TSA_GUARDED_BY(oauth_context_mutex);
 
-    std::vector<KafkaConsumerPtr> consumers;
+    std::vector<KafkaConsumer1Ptr> consumers;
 
     std::mutex mutex;
     std::condition_variable cv;
@@ -156,8 +156,8 @@ private:
     /// the table must not lose their sessions meanwhile.
     std::vector<BackgroundSchedulePoolTaskHolder> heartbeat_tasks;
 
-    /// Creates KafkaConsumer object without real consumer (`Kafka::GroupConsumer`)
-    KafkaConsumerPtr createKafkaConsumer(size_t consumer_number);
+    /// Creates KafkaConsumer1 object without real consumer (`Kafka::GroupConsumer`)
+    KafkaConsumer1Ptr createKafkaConsumer(size_t consumer_number);
     /// Returns full consumer related configuration, also the configuration
     /// contains global kafka properties.
     KafkaConfigLoader::ConsumerConfiguration getConsumerConfiguration(size_t consumer_number);
@@ -185,7 +185,7 @@ private:
     /// Makes the consumers that wait for a broker look at the flags of the table, see `Kafka::Net::InterruptionScope`.
     void notifyConsumers();
     /// Makes the detached consumers leave the consumer group. Must be called without `mutex`.
-    void closeConsumers(std::vector<KafkaConsumer::GroupConsumerPtr> & consumers_to_close);
+    void closeConsumers(std::vector<KafkaConsumer1::GroupConsumerPtr> & consumers_to_close);
 };
 
 }

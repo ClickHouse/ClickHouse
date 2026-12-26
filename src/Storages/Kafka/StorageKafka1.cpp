@@ -1,4 +1,4 @@
-#include <Storages/Kafka/StorageKafka.h>
+#include <Storages/Kafka/StorageKafka1.h>
 
 #include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
@@ -21,7 +21,7 @@
 #include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaProducer.h>
 #include <Storages/Kafka/KafkaSettings.h>
-#include <Storages/Kafka/KafkaSource.h>
+#include <Storages/Kafka/Kafka1Source.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <Storages/MessageQueueSink.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -109,10 +109,10 @@ namespace ErrorCodes
     extern const int ABORTED;
 }
 
-class ReadFromStorageKafka final : public ReadFromStreamLikeEngine
+class ReadFromStorageKafka1 final : public ReadFromStreamLikeEngine
 {
 public:
-    ReadFromStorageKafka(
+    ReadFromStorageKafka1(
         const Names & column_names_,
         StoragePtr storage_,
         const StorageSnapshotPtr & storage_snapshot_,
@@ -125,17 +125,17 @@ public:
     {
     }
 
-    [[nodiscard]] String getName() const override { return "ReadFromStorageKafka"; }
+    [[nodiscard]] String getName() const override { return "ReadFromStorageKafka1"; }
 
 private:
     Pipe makePipe() final
     {
-        auto & kafka_storage = storage->as<StorageKafka &>();
+        auto & kafka_storage = storage->as<StorageKafka1 &>();
         if (kafka_storage.shutdown_called)
             throw Exception(ErrorCodes::ABORTED, "Table is detached");
 
         if (!DatabaseCatalog::instance().getDependentViews(kafka_storage.getStorageID()).empty())
-            throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot read from StorageKafka with attached materialized views");
+            throw Exception(ErrorCodes::QUERY_NOT_ALLOWED, "Cannot read from StorageKafka1 with attached materialized views");
 
         ProfileEvents::increment(ProfileEvents::KafkaDirectReads);
 
@@ -151,7 +151,7 @@ private:
             /// Use block size of 1, otherwise LIMIT won't work properly as it will buffer excess messages in the last block
             /// TODO: probably that leads to awful performance.
             /// FIXME: seems that doesn't help with extra reading and committing unprocessed messages.
-            pipes.emplace_back(std::make_shared<KafkaSource>(
+            pipes.emplace_back(std::make_shared<Kafka1Source>(
                 kafka_storage,
                 storage_snapshot,
                 modified_context,
@@ -170,7 +170,7 @@ private:
     StorageSnapshotPtr storage_snapshot;
 };
 
-StorageKafka::StorageKafka(
+StorageKafka1::StorageKafka1(
     const StorageID & table_id_,
     ContextPtr context_,
     const ColumnsDescription & columns_,
@@ -193,7 +193,7 @@ StorageKafka::StorageKafka(
     , max_rows_per_message((*kafka_settings)[KafkaSetting::kafka_max_rows_per_message].value)
     , schema_name(getContext()->getMacros()->expand((*kafka_settings)[KafkaSetting::kafka_schema].value, macros_info))
     , num_consumers((*kafka_settings)[KafkaSetting::kafka_num_consumers].value)
-    , log(getLogger("StorageKafka (" + table_id_.getFullTableName() + ")"))
+    , log(getLogger("StorageKafka1 (" + table_id_.getFullTableName() + ")"))
     , intermediate_commit((*kafka_settings)[KafkaSetting::kafka_commit_every_batch].value)
     , settings_adjustments(StorageKafkaUtils::createSettingsAdjustments(*kafka_settings, schema_name))
     , thread_per_consumer((*kafka_settings)[KafkaSetting::kafka_thread_per_consumer].value)
@@ -248,13 +248,13 @@ StorageKafka::StorageKafka(
     });
 }
 
-StorageKafka::~StorageKafka()
+StorageKafka1::~StorageKafka1()
 {
     if (!shutdown_called)
         shutdown(false);
 }
 
-void StorageKafka::read(
+void StorageKafka1::read(
     QueryPlan & query_plan,
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
@@ -264,12 +264,12 @@ void StorageKafka::read(
     size_t /* max_block_size */,
     size_t /* num_streams */)
 {
-    query_plan.addStep(std::make_unique<ReadFromStorageKafka>(
+    query_plan.addStep(std::make_unique<ReadFromStorageKafka1>(
         column_names, shared_from_this(), storage_snapshot, query_info, std::move(query_context)));
 }
 
 
-SinkToStoragePtr StorageKafka::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
+SinkToStoragePtr StorageKafka1::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
     auto modified_context = Context::createCopy(local_context);
     modified_context->applySettingsChanges(settings_adjustments);
@@ -308,7 +308,7 @@ SinkToStoragePtr StorageKafka::write(const ASTPtr &, const StorageMetadataPtr & 
 }
 
 
-void StorageKafka::startup()
+void StorageKafka1::startup()
 {
     /// Consumers are also created by direct reads from the table, which do not depend on streaming to views.
     for (auto & task : heartbeat_tasks)
@@ -327,14 +327,14 @@ void StorageKafka::startup()
     }
 }
 
-void StorageKafka::scheduleStreamingTasksImpl()
+void StorageKafka1::scheduleStreamingTasksImpl()
 {
     for (auto & task : tasks)
         task->holder->schedule();
 }
 
 
-void StorageKafka::shutdown(bool)
+void StorageKafka1::shutdown(bool)
 {
     // Interrupt streaming, inform consumers to stop
     for (auto & task : tasks)
@@ -345,7 +345,7 @@ void StorageKafka::shutdown(bool)
 
     /// A stream can be inside a poll that waits for a broker, for as long as the timeouts of the client
     /// allow (a broker that takes connections and does not answer is waited for much longer than the timeout
-    /// of the poll). It ends the poll when it sees the flag, see `KafkaConsumer::doPoll`.
+    /// of the poll). It ends the poll when it sees the flag, see `KafkaConsumer1::doPoll`.
     notifyConsumers();
 
     {
@@ -382,7 +382,7 @@ void StorageKafka::shutdown(bool)
         task->deactivate();
 }
 
-void StorageKafka::stopBackgroundWrites()
+void StorageKafka1::stopBackgroundWrites()
 {
     for (auto & task : tasks)
         task->stream_cancelled = true;
@@ -392,11 +392,11 @@ void StorageKafka::stopBackgroundWrites()
         task->holder->deactivate();
 }
 
-void StorageKafka::cleanConsumers()
+void StorageKafka1::cleanConsumers()
 {
     /// The consumers leave the consumer group when they are closed, which is a request to a broker:
     /// it is done without the lock.
-    std::vector<KafkaConsumer::GroupConsumerPtr> consumers_to_close;
+    std::vector<KafkaConsumer1::GroupConsumerPtr> consumers_to_close;
 
     {
         std::unique_lock lock(mutex);
@@ -439,7 +439,7 @@ void StorageKafka::cleanConsumers()
     }
 }
 
-void StorageKafka::notifyConsumers()
+void StorageKafka1::notifyConsumers()
 {
     std::lock_guard lock(mutex);
     for (const auto & consumer : consumers)
@@ -447,7 +447,7 @@ void StorageKafka::notifyConsumers()
             group_consumer->notify();
 }
 
-void StorageKafka::closeConsumers(std::vector<KafkaConsumer::GroupConsumerPtr> & consumers_to_close)
+void StorageKafka1::closeConsumers(std::vector<KafkaConsumer1::GroupConsumerPtr> & consumers_to_close)
 {
     /// One budget for all of them: when the coordinator does not answer, it does not answer to anyone,
     /// and the group removes the members by itself when their sessions time out.
@@ -470,7 +470,7 @@ void StorageKafka::closeConsumers(std::vector<KafkaConsumer::GroupConsumerPtr> &
     consumers_to_close.clear();
 }
 
-void StorageKafka::pushConsumer(KafkaConsumerPtr consumer)
+void StorageKafka1::pushConsumer(KafkaConsumer1Ptr consumer)
 {
     std::lock_guard lock(mutex);
     consumer->notInUse();
@@ -478,14 +478,14 @@ void StorageKafka::pushConsumer(KafkaConsumerPtr consumer)
     CurrentMetrics::sub(CurrentMetrics::KafkaConsumersInUse, 1);
 }
 
-KafkaConsumerPtr StorageKafka::popConsumer(std::chrono::milliseconds timeout)
+KafkaConsumer1Ptr StorageKafka1::popConsumer(std::chrono::milliseconds timeout)
 {
     std::unique_lock lock(mutex);
 
     if (shutdown_called)
         throw Exception(ErrorCodes::ABORTED, "Table is detached");
 
-    KafkaConsumerPtr ret_consumer_ptr;
+    KafkaConsumer1Ptr ret_consumer_ptr;
     std::optional<size_t> closed_consumer_index;
     for (size_t i = 0; i < consumers.size(); ++i)
     {
@@ -551,17 +551,17 @@ KafkaConsumerPtr StorageKafka::popConsumer(std::chrono::milliseconds timeout)
     return ret_consumer_ptr;
 }
 
-StreamingHandleErrorMode StorageKafka::getStreamingHandleErrorMode() const
+StreamingHandleErrorMode StorageKafka1::getStreamingHandleErrorMode() const
 {
     return (*kafka_settings)[KafkaSetting::kafka_handle_error_mode];
 }
 
-KafkaConsumerPtr StorageKafka::createKafkaConsumer(size_t consumer_number)
+KafkaConsumer1Ptr StorageKafka1::createKafkaConsumer(size_t consumer_number)
 {
     /// NOTE: we pass |stream_cancelled| by reference here, so the buffers should not outlive the storage.
     auto & stream_cancelled = thread_per_consumer ? tasks[consumer_number]->stream_cancelled : tasks.back()->stream_cancelled;
 
-    KafkaConsumerPtr kafka_consumer_ptr = std::make_shared<KafkaConsumer>(
+    KafkaConsumer1Ptr kafka_consumer_ptr = std::make_shared<KafkaConsumer1>(
         log,
         getPollMaxBatchSize(),
         getPollTimeoutMillisecond(),
@@ -572,7 +572,7 @@ KafkaConsumerPtr StorageKafka::createKafkaConsumer(size_t consumer_number)
     return kafka_consumer_ptr;
 }
 
-KafkaConfigLoader::ConsumerConfiguration StorageKafka::getConsumerConfiguration(size_t consumer_number)
+KafkaConfigLoader::ConsumerConfiguration StorageKafka1::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
         {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
@@ -585,7 +585,7 @@ KafkaConfigLoader::ConsumerConfiguration StorageKafka::getConsumerConfiguration(
     return KafkaConfigLoader::getConsumerConfiguration(*this, params);
 }
 
-KafkaConfigLoader::ProducerConfiguration StorageKafka::getProducerConfiguration()
+KafkaConfigLoader::ProducerConfiguration StorageKafka1::getProducerConfiguration()
 {
     KafkaConfigLoader::ProducerConfigParams params{
         {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
@@ -594,7 +594,7 @@ KafkaConfigLoader::ProducerConfiguration StorageKafka::getProducerConfiguration(
     return KafkaConfigLoader::getProducerConfiguration(*this, params);
 }
 
-void StorageKafka::cleanConsumersByTTL()
+void StorageKafka1::cleanConsumersByTTL()
 {
     UInt64 ttl_usec = (*kafka_settings)[KafkaSetting::kafka_consumers_pool_ttl_ms] * 1'000;
 
@@ -603,7 +603,7 @@ void StorageKafka::cleanConsumersByTTL()
     while (!cleanup_cv.wait_for(lock, timeout, [this]() { return shutdown_called == true; }))
     {
         /// Copy consumers for closing to a new vector to close them without a lock
-        std::vector<KafkaConsumer::GroupConsumerPtr> consumers_to_close;
+        std::vector<KafkaConsumer1::GroupConsumerPtr> consumers_to_close;
 
         UInt64 now_usec = timeInMicroseconds(std::chrono::system_clock::now());
         {
@@ -646,7 +646,7 @@ void StorageKafka::cleanConsumersByTTL()
     LOG_TRACE(log, "Consumers cleanup thread finished");
 }
 
-void StorageKafka::heartbeatFunc(size_t consumer_index)
+void StorageKafka1::heartbeatFunc(size_t consumer_index)
 {
     /// How soon a consumer that has just joined its group gets its first heartbeat, at the latest.
     static constexpr std::chrono::milliseconds max_delay{1000};
@@ -654,7 +654,7 @@ void StorageKafka::heartbeatFunc(size_t consumer_index)
 
     try
     {
-        KafkaConsumer::GroupConsumerPtr group_consumer;
+        KafkaConsumer1::GroupConsumerPtr group_consumer;
         {
             std::lock_guard lock(mutex);
             /// There are no consumers anymore when the table is shut down.
@@ -680,13 +680,13 @@ void StorageKafka::heartbeatFunc(size_t consumer_index)
     heartbeat_tasks[consumer_index]->scheduleAfter(std::max<Int64>(1, delay.count()));
 }
 
-size_t StorageKafka::getMaxBlockSize() const
+size_t StorageKafka1::getMaxBlockSize() const
 {
     return (*kafka_settings)[KafkaSetting::kafka_max_block_size].changed ? (*kafka_settings)[KafkaSetting::kafka_max_block_size].value
                                                         : (getContext()->getSettingsRef()[Setting::max_insert_block_size].value / num_consumers);
 }
 
-size_t StorageKafka::getPollMaxBatchSize() const
+size_t StorageKafka1::getPollMaxBatchSize() const
 {
     size_t batch_size = (*kafka_settings)[KafkaSetting::kafka_poll_max_batch_size].changed ? (*kafka_settings)[KafkaSetting::kafka_poll_max_batch_size].value
                                                                           : getContext()->getSettingsRef()[Setting::max_block_size].value;
@@ -694,18 +694,18 @@ size_t StorageKafka::getPollMaxBatchSize() const
     return std::min(batch_size,getMaxBlockSize());
 }
 
-size_t StorageKafka::getPollTimeoutMillisecond() const
+size_t StorageKafka1::getPollTimeoutMillisecond() const
 {
     return (*kafka_settings)[KafkaSetting::kafka_poll_timeout_ms].changed ? (*kafka_settings)[KafkaSetting::kafka_poll_timeout_ms].totalMilliseconds()
                                                          : getContext()->getSettingsRef()[Setting::stream_poll_timeout_ms].totalMilliseconds();
 }
 
-size_t StorageKafka::getSchemaRegistrySkipBytes() const
+size_t StorageKafka1::getSchemaRegistrySkipBytes() const
 {
     return (*kafka_settings)[KafkaSetting::kafka_schema_registry_skip_bytes].value;
 }
 
-void StorageKafka::threadFunc(size_t idx)
+void StorageKafka1::threadFunc(size_t idx)
 {
     chassert(idx < tasks.size());
     auto task = tasks[idx];
@@ -785,7 +785,7 @@ void StorageKafka::threadFunc(size_t idx)
 }
 
 
-bool StorageKafka::streamToViews(UInt64 cycle_epoch)
+bool StorageKafka1::streamToViews(UInt64 cycle_epoch)
 {
     Stopwatch watch;
 
@@ -826,7 +826,7 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
     auto parsing_context = makeParsingContext(kafka_context, *metadata_snapshot);
 
     // Create a stream for each consumer and join them in a union stream
-    std::vector<std::shared_ptr<KafkaSource>> sources;
+    std::vector<std::shared_ptr<Kafka1Source>> sources;
     Pipes pipes;
 
     auto stream_count = thread_per_consumer ? 1 : num_consumers;
@@ -834,7 +834,7 @@ bool StorageKafka::streamToViews(UInt64 cycle_epoch)
     pipes.reserve(stream_count);
     for (size_t i = 0; i < stream_count; ++i)
     {
-        auto source = std::make_shared<KafkaSource>(
+        auto source = std::make_shared<Kafka1Source>(
             *this, storage_snapshot, parsing_context, block_io.pipeline.getHeader().getNames(), log, block_size, false, cycle_epoch, format_settings);
         sources.emplace_back(source);
         pipes.emplace_back(source);

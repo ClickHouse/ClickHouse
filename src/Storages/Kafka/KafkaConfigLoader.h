@@ -90,7 +90,7 @@ struct KafkaConfigLoader
         size_t message_max_bytes = 1'000'000;
     };
 
-    /// `TKafkaStorage` is `StorageKafka` or `StorageKafka2`: the source of the table settings and
+    /// `TKafkaStorage` is `StorageKafka1` or `StorageKafka2`: the source of the table settings and
     /// the owner of the context of AWS MSK IAM authentication.
     template <typename TKafkaStorage>
     static ConsumerConfiguration getConsumerConfiguration(TKafkaStorage & storage, const ConsumerConfigParams & params);

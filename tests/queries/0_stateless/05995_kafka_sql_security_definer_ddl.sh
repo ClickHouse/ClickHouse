@@ -92,7 +92,7 @@ $CLICKHOUSE_CLIENT -q "SELECT position(create_table_query, 'SQL SECURITY INVOKER
 $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def2" && echo "dropped"
 
 echo "-- offsets in Keeper"
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE k2 (x String) ENGINE = Kafka
     SETTINGS $kafka_settings,
              kafka_keeper_path = '/clickhouse/${CLICKHOUSE_DATABASE}/${CLICKHOUSE_TEST_UNIQUE_NAME}',
@@ -118,7 +118,7 @@ $CLICKHOUSE_CLIENT -q "DROP USER ${u}_def5" && echo "dropped"
 # The definer of an ephemeral user is stored as a copy, which is removed when no table uses it any more.
 $CLICKHOUSE_CLIENT -q "CREATE USER ${u}_eph IN memory"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE k3 (x String) ENGINE = Kafka SETTINGS $kafka_settings DEFINER = ${u}_eph SQL SECURITY DEFINER"
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE k4 (x String) ENGINE = Kafka
     SETTINGS $kafka_settings,
              kafka_keeper_path = '/clickhouse/${CLICKHOUSE_DATABASE}/${CLICKHOUSE_TEST_UNIQUE_NAME}_k4',

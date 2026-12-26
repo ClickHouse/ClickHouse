@@ -61,7 +61,7 @@ def kafka_setup_teardown():
 
 def setup_consuming_table(table, topic, keeper=False):
     # `keeper=True` stores offsets in Keeper, which selects the separate `StorageKafka2`
-    # implementation (its own background task and abort path) instead of `StorageKafka`.
+    # implementation (its own background task and abort path) instead of `StorageKafka1`.
     keeper_settings = (
         f", kafka_keeper_path = '/clickhouse/kafka2/{table}', kafka_replica_name = 'r1'"
         if keeper
@@ -70,7 +70,7 @@ def setup_consuming_table(table, topic, keeper=False):
     instance.query(
         f"""
         CREATE TABLE test.{table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka{2 if keeper else 1}
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic}',
                      kafka_group_name = '{topic}',
@@ -83,9 +83,6 @@ def setup_consuming_table(table, topic, keeper=False):
         CREATE MATERIALIZED VIEW test.{table}_mv TO test.{table}_dst AS
             SELECT key, value FROM test.{table};
         """,
-        settings=(
-            {"allow_kafka_offsets_storage_in_keeper": 1} if keeper else {}
-        ),
     )
 
 
@@ -167,7 +164,7 @@ def read_direct(table, expected, timeout=60):
     return total
 
 
-# The per-table verbs are parametrized over `keeper`: keeper=False exercises `StorageKafka`, keeper=True
+# The per-table verbs are parametrized over `keeper`: keeper=False exercises `StorageKafka1`, keeper=True
 # exercises `StorageKafka2`. May parts of code are shared, so one parametrized body covers both engines.
 @pytest.mark.parametrize("keeper", [False, True], ids=["v1", "v2"])
 def test_system_stop_start_consuming(kafka_cluster, keeper):
@@ -284,7 +281,7 @@ def test_stop_aborts_inflight_block_pause_commits_it(kafka_cluster):
             instance.query(
                 f"""
                 CREATE TABLE test.{table} (key UInt64, value UInt64)
-                    ENGINE = Kafka
+                    ENGINE = Kafka1
                     SETTINGS kafka_broker_list = 'kafka1:19092',
                              kafka_topic_list = '{table}',
                              kafka_group_name = '{table}',
@@ -342,7 +339,6 @@ def test_kafka2_stop_aborts_inflight_block_pause_commits_it(kafka_cluster):
                 CREATE MATERIALIZED VIEW test.{table}_mv TO test.{table}_dst AS
                     SELECT key, value FROM test.{table};
                 """,
-                settings={"allow_kafka_offsets_storage_in_keeper": 1},
             )
 
             # Pre-load the topic while halted, then resume and wait for a fresh cycle to start streaming
@@ -421,7 +417,7 @@ def test_stop_during_insert_does_not_duplicate(kafka_cluster, keeper):
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka{2 if keeper else 1}
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -433,9 +429,6 @@ def test_stop_during_insert_does_not_duplicate(kafka_cluster, keeper):
             CREATE MATERIALIZED VIEW test.{table}_mv TO test.{table}_dst AS
                 SELECT key, value FROM test.{table} WHERE sleepEachRow(0.4) = 0;
             """,
-            settings=(
-                {"allow_kafka_offsets_storage_in_keeper": 1} if keeper else {}
-            ),
         )
 
         # Halt, pre-load exactly one block, then resume: the source polls all n rows at once
@@ -473,7 +466,7 @@ def test_cancel_during_insert_does_not_duplicate(kafka_cluster, keeper):
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka{2 if keeper else 1}
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -485,9 +478,6 @@ def test_cancel_during_insert_does_not_duplicate(kafka_cluster, keeper):
             CREATE MATERIALIZED VIEW test.{table}_mv TO test.{table}_dst AS
                 SELECT key, value FROM test.{table} WHERE sleepEachRow(0.4) = 0;
             """,
-            settings=(
-                {"allow_kafka_offsets_storage_in_keeper": 1} if keeper else {}
-            ),
         )
 
         # Halt, pre-load exactly one block, then resume: the source polls all n rows at once
@@ -513,7 +503,7 @@ def test_stop_with_commit_every_batch_does_not_lose_rows(kafka_cluster):
     #
     # kafka_poll_max_batch_size = 1 commits after every row; kafka_max_block_size = 1000 keeps the
     # block open for ~kafka_flush_interval_ms so STOP lands while the rows are committed but not inserted.
-    # v1 only: `kafka_commit_every_batch` is a `StorageKafka`/`KafkaConsumer` setting; v2 does not use it.
+    # v1 only: `kafka_commit_every_batch` is a `StorageKafka1`/`KafkaConsumer1` setting; v2 does not use it.
     admin_client = k.get_admin_client(kafka_cluster)
     table = f"kafka_cebatch_{k.random_string(6)}"
     n = 10
@@ -521,7 +511,7 @@ def test_stop_with_commit_every_batch_does_not_lose_rows(kafka_cluster):
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -673,7 +663,7 @@ def test_pause_after_refresh_while_running(kafka_cluster):
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -718,7 +708,7 @@ def test_direct_select_not_poisoned_by_stop_or_cancel(kafka_cluster, verb):
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -746,7 +736,7 @@ def test_multi_consumer_stop_aborts_all_inflight_blocks(kafka_cluster):
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -791,7 +781,7 @@ def test_multi_consumer_refresh_while_stopped_covers_all(kafka_cluster):
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -853,7 +843,7 @@ def test_cancel_during_direct_select_does_not_drop_messages(kafka_cluster, keepe
     # A direct SELECT with kafka_commit_on_select = 1 commits the offsets of the rows it returns. A
     # SYSTEM CANCEL that aborts an in-flight direct read must not advance the committed offset past
     # messages that were polled but discarded (never returned to the client) -- otherwise the next
-    # read starts after them and they are silently lost. StorageKafka rewinds to the last committed
+    # read starts after them and they are silently lost. StorageKafka1 rewinds to the last committed
     # offset before the suffix commit; StorageKafka2 drops the offset guard so the suffix commit is a
     # no-op. We hammer SYSTEM CANCEL while draining via repeated direct SELECTs, then drain the
     # remainder with no cancels in flight; every produced key must surface in some SELECT result.
@@ -869,7 +859,7 @@ def test_cancel_during_direct_select_does_not_drop_messages(kafka_cluster, keepe
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka{2 if keeper else 1}
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -877,11 +867,6 @@ def test_cancel_during_direct_select_does_not_drop_messages(kafka_cluster, keepe
                          kafka_commit_on_select = 1,
                          kafka_flush_interval_ms = 500{keeper_settings};
             """,
-            settings=(
-                {"allow_kafka_offsets_storage_in_keeper": 1}
-                if keeper
-                else {}
-            ),
         )
 
         produce(kafka_cluster, table, 0, n)
@@ -947,7 +932,7 @@ def test_direct_select_blocked_while_stopped_with_attached_view(kafka_cluster):
             settings={"stream_like_engine_allow_direct_select": 1},
             timeout=60,
         )
-        assert "Cannot read from StorageKafka with attached materialized views" in err
+        assert "Cannot read from StorageKafka1 with attached materialized views" in err
 
         # START drains the backlog, proving the messages were retained.
         instance.query(f"SYSTEM START test.{table}")
@@ -960,7 +945,7 @@ def test_direct_select_rejected_when_view_attached_while_stopped(kafka_cluster, 
     # table rejects a direct SELECT immediately, with no wait for a background tick.
     admin_client = k.get_admin_client(kafka_cluster)
     table = f"kafka_stopped_attach_{k.random_string(6)}"
-    engine = "StorageKafka2" if keeper else "StorageKafka"
+    engine = "StorageKafka2" if keeper else "StorageKafka1"
     keeper_settings = (
         f", kafka_keeper_path = '/clickhouse/kafka2/{table}', kafka_replica_name = 'r1'"
         if keeper
@@ -970,7 +955,7 @@ def test_direct_select_rejected_when_view_attached_while_stopped(kafka_cluster, 
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka{2 if keeper else 1}
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -980,9 +965,6 @@ def test_direct_select_rejected_when_view_attached_while_stopped(kafka_cluster, 
             CREATE TABLE test.{table}_dst (key UInt64, value UInt64)
                 ENGINE = MergeTree ORDER BY key;
             """,
-            settings=(
-                {"allow_kafka_offsets_storage_in_keeper": 1} if keeper else {}
-            ),
         )
 
         # Stop before any view is attached, then attach the view while stopped.
@@ -1016,7 +998,7 @@ def test_two_queued_refreshes_run_two_cycles(kafka_cluster):
         instance.query(
             f"""
             CREATE TABLE test.{table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka1
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{table}',
                          kafka_group_name = '{table}',
@@ -1069,7 +1051,6 @@ def test_refresh_survives_active_direct_reader(kafka_cluster):
                          kafka_replica_name = 'r1';
             CREATE TABLE test.{table}_dst (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key;
             """,
-            settings={"allow_kafka_offsets_storage_in_keeper": 1},
         )
         produce(kafka_cluster, table, 0, n)
 

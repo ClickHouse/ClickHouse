@@ -1,4 +1,4 @@
-#include <Storages/Kafka/KafkaSource.h>
+#include <Storages/Kafka/Kafka1Source.h>
 
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
@@ -10,7 +10,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
 #include <Storages/Kafka/Clients/Error.h>
-#include <Storages/Kafka/KafkaConsumer.h>
+#include <Storages/Kafka/KafkaConsumer1.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
 
@@ -40,8 +40,8 @@ extern const int LOGICAL_ERROR;
 // when selecting from empty topic
 const auto MAX_FAILED_POLL_ATTEMPTS = 10;
 
-KafkaSource::KafkaSource(
-    StorageKafka & storage_,
+Kafka1Source::Kafka1Source(
+    StorageKafka1 & storage_,
     const StorageSnapshotPtr & storage_snapshot_,
     const ContextPtr & context_,
     const Names & columns,
@@ -66,7 +66,7 @@ KafkaSource::KafkaSource(
 {
 }
 
-KafkaSource::~KafkaSource()
+Kafka1Source::~Kafka1Source()
 {
     if (!consumer)
         return;
@@ -77,7 +77,7 @@ KafkaSource::~KafkaSource()
     storage.pushConsumer(consumer);
 }
 
-bool KafkaSource::checkTimeLimit() const
+bool Kafka1Source::checkTimeLimit() const
 {
     if (max_execution_time != 0)
     {
@@ -91,7 +91,7 @@ bool KafkaSource::checkTimeLimit() const
     return true;
 }
 
-Chunk KafkaSource::generateImpl()
+Chunk Kafka1Source::generateImpl()
 {
     if (is_finished)
         return {};
@@ -220,10 +220,10 @@ Chunk KafkaSource::generateImpl()
 
         if (new_rows || is_dead_letter)
         {
-            // In read_kafka_message(), KafkaConsumer::nextImpl()
+            // In read_kafka_message(), KafkaConsumer1::nextImpl()
             // will be called, that may make something unusable, i.e. clean
-            // KafkaConsumer::messages, which is accessed from
-            // KafkaConsumer::currentTopic() (and other helpers).
+            // KafkaConsumer1::messages, which is accessed from
+            // KafkaConsumer1::currentTopic() (and other helpers).
             if (consumer->isStalled())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Polled messages became unusable");
 
@@ -395,7 +395,7 @@ Chunk KafkaSource::generateImpl()
     return Chunk(result_block.getColumns(), result_block.rows());
 }
 
-Chunk KafkaSource::generate()
+Chunk Kafka1Source::generate()
 {
     auto chunk = generateImpl();
     if (!chunk && commit_in_suffix)
@@ -404,7 +404,7 @@ Chunk KafkaSource::generate()
     return chunk;
 }
 
-void KafkaSource::commit()
+void Kafka1Source::commit()
 {
     if (!consumer)
         return;
