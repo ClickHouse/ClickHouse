@@ -3,6 +3,9 @@
     CREATE TABLE test (a UInt64, b UInt64) ENGINE = MergeTree() ORDER BY () AS SELECT number, intDiv(number, 10) FROM numbers_mt(5e7);
   </create_query>
 
+  <!-- One merged part on both servers: the background merges stop at a different point on each, and a merged part is cheaper to read. -->
+  <fill_query>OPTIMIZE TABLE test FINAL SETTINGS optimize_throw_if_noop = 1</fill_query>
+
   <substitutions>
     <substitution>
         <name>threads</name>
