@@ -56,6 +56,7 @@
 #include <Storages/PartitionCommands.h>
 #include <Storages/SelectQueryDescription.h>
 #include <Storages/ExecuteCommands.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ConstraintsDescription.h>
@@ -292,6 +293,7 @@ void addRequiredSelectForSamplingKey(
     const String & database,
     const String & table,
     const StoragePtr & storage,
+    const ColumnsDescription * stand_in_columns,
     const ContextPtr & context)
 {
     RequiredSourceColumnsVisitor::Data data;
@@ -300,13 +302,15 @@ void addRequiredSelectForSamplingKey(
     if (names.empty())
         return;
 
+    /// Without the storage, the columns of the stand-in of a lazily loaded table, which are the columns of the table.
     StorageMetadataHandle metadata;
     if (storage)
         metadata = storage->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+    const ColumnsDescription * table_columns = metadata ? &metadata->getColumns() : stand_in_columns;
 
     Names columns(names.begin(), names.end());
-    const bool bound = metadata && std::ranges::all_of(columns, [&](const String & name)
-        { return metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
+    const bool bound = table_columns && std::ranges::all_of(columns, [&](const String & name)
+        { return table_columns->tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
     if (!bound)
     {
         required_access.emplace_back(AccessType::SELECT, database, table);
@@ -316,7 +320,7 @@ void addRequiredSelectForSamplingKey(
     std::ranges::sort(columns);
     required_access.emplace_back(
         AccessType::SELECT, database, table,
-        metadata->getColumns().getColumnNamesForSelectAccessCheck(columns, context, StorageID(database, table)));
+        table_columns->getColumnNamesForSelectAccessCheck(columns, context, StorageID(database, table)));
 }
 
 void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
@@ -901,12 +905,58 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     auto table_id = getContext()->tryResolveStorageID(alter);
     StoragePtr table;
 
+    /// The checks that do not need the storage, done before a lazily loaded table is loaded.
+    auto check_access_before_loading = [&](const StoragePtr & storage)
+    {
+        if (!storage || skip_access_check)
+            return;
+        /// Loading a lazily loaded table constructs and starts it, so a user without the rights to alter it
+        /// must not be able to trigger that. Without the storage the requirement is the one checked for
+        /// a table that is not on this host, which the precise check below can only make stricter.
+        /// The exception is `_row_exists = 0`: for an unknown kind it requires both `ALTER DELETE` and
+        /// `ALTER UPDATE`, while the loaded storage may recognize its lightweight-delete marker and require
+        /// only `ALTER DELETE`. The stand-in knows its physical columns, and a physical `_row_exists` is always
+        /// an ordinary column, so otherwise the precheck assumes the marker, which requires the least.
+        if (!isStorageLoaded(storage))
+        {
+            const auto stand_in_metadata = storage->getInMemoryMetadataPtr(getContext(), false);
+            const bool has_physical_row_exists = stand_in_metadata->getColumns().has(RowExistsColumn::name);
+            /// The stand-in columns bind the sampling key of `MODIFY SAMPLE BY` and the columns read by the expressions
+            /// of the commands as the loaded storage does, so that they require `SELECT` only on the columns they read.
+            /// The stand-in knows its engine, so that a setting that sends the data elsewhere requires the grants of
+            /// this engine, and not those of every engine that has such a setting.
+            getContext()->checkAccess(getRequiredAccess(
+                nullptr, has_physical_row_exists ? RowExistsColumnKind::Regular : RowExistsColumnKind::LightweightDeleteMarker,
+                &stand_in_metadata, storage->getName()));
+        }
+        /// An `Alias` asks its target whether the commands are possible, which loads a lazily loaded target, and
+        /// checks `ALTER` on the target only after that, when it alters or mutates it. The alias itself needs only
+        /// the rights of the commands, which the precise check below verifies; before loading, any of them is enough.
+        if (storage->as<StorageAlias>())
+        {
+            const auto & alter_query = query_ptr->as<ASTAlterQuery &>();
+            AccessFlags alias_access;
+            for (const auto & child : alter_query.command_list->children)
+                for (const auto & element : getRequiredAccessForCommand(
+                         child->as<ASTAlterCommand &>(), alter_query.getDatabase(), alter_query.getTable(),
+                         RowExistsColumnKind::Unknown, /*context_=*/ nullptr, storage->getName()))
+                    if (element.database == alter_query.getDatabase() && element.table == alter_query.getTable())
+                        alias_access |= element.access_flags;
+            /// `SELECT` alone does not let the user alter the alias.
+            alias_access -= AccessType::SELECT;
+            checkAccessBeforeLoadingLazyTable(
+                storage, table_id, getContext(), {AccessType::ALTER}, LazyTableThroughAlias::Check, alias_access.toAccessTypes());
+        }
+    };
+
     if (table_id)
     {
         query_ptr->as<ASTAlterQuery &>().setDatabase(table_id.database_name);
         /// Resolve once here so every branch below validates against the real structure instead of
         /// the columns-only metadata a lazily loaded table reports.
-        table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
+        table = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
+        check_access_before_loading(table);
+        table = resolveStorageProxyLoading(table);
     }
 
     /// A streaming table refuses the clause before `processSQLSecurityOption` checks the grants of `NONE` and stores
@@ -1065,6 +1115,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         auto table_by_name = database->tryGetTable(table_id.table_name, getContext());
         if (!skip_access_check)
         {
+            /// A concurrent `EXCHANGE` can put another table under this name, and it can be a lazily loaded one
+            /// that is not loaded yet, so it gets the same checks before it is loaded.
+            check_access_before_loading(table_by_name);
             const auto resolved_table = resolveStorageProxyLoading(table_by_name);
             if (resolved_table && resolved_table != table)
                 getContext()->checkAccess(getRequiredAccess(resolved_table));
@@ -1338,11 +1391,13 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
     }
 }
 
-AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
+AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
+    const StoragePtr & storage, std::optional<RowExistsColumnKind> row_exists_column_kind_override,
+    const StorageMetadataHandle * stand_in_metadata, const String & stand_in_engine) const
 {
     AccessRightsElements required_access;
     const auto & alter = query_ptr->as<ASTAlterQuery &>();
-    const auto row_exists_column_kind = getRowExistsColumnKind(storage, getContext());
+    const auto row_exists_column_kind = row_exists_column_kind_override.value_or(getRowExistsColumnKind(storage, getContext()));
     /// Session temporary tables are not visible on the hosts of `ON CLUSTER`, so the source of
     /// `REPLACE PARTITION ... FROM` is resolved only for a local query. For `ON CLUSTER` its database
     /// must stay empty: `executeDDLQueryOnCluster` then substitutes the default database both into
@@ -1359,10 +1414,12 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
     /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
     /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
-    /// have other columns than this host, so its table is not consulted then.
-    const StorageMetadataHandle metadata = storage && alter.cluster.empty()
-        ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
-        : StorageMetadataHandle{};
+    /// have other columns than this host, so its table is not consulted then. Without the storage, the stand-in of a
+    /// lazily loaded table knows the columns of the table.
+    StorageMetadataHandle metadata;
+    if (alter.cluster.empty())
+        metadata = storage ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+                           : (stand_in_metadata ? *stand_in_metadata : StorageMetadataHandle{});
     NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {
@@ -1375,7 +1432,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         else
             required_access.append_range(getRequiredAccessForCommand(
                 command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
-                storage && alter.cluster.empty() ? storage->getName() : ""));
+                alter.cluster.empty() ? (storage ? storage->getName() : stand_in_engine) : ""));
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
@@ -1384,7 +1441,9 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         {
             /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
             if (alter.cluster.empty())
-                addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage, getContext());
+                addRequiredSelectForSamplingKey(
+                    required_access, command, alter.getDatabase(), alter.getTable(), storage,
+                    stand_in_metadata ? &(*stand_in_metadata)->getColumns() : nullptr, getContext());
             else
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }

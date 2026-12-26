@@ -4,6 +4,8 @@
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -11,6 +13,7 @@ namespace DB
 class AccessRightsElements;
 class ASTAlterCommand;
 class ASTAlterQuery;
+class StorageMetadataHandle;
 
 
 /** Allows you add or remove a column in the table.
@@ -64,7 +67,12 @@ public:
     void setSkipAccessCheck(bool skip) { skip_access_check = skip; }
 
 private:
-    [[nodiscard]] AccessRightsElements getRequiredAccess(const StoragePtr & storage) const;
+    /// `row_exists_column_kind` overrides the kind derived from `storage`. Without `storage`, `stand_in_metadata`
+    /// (the metadata of an unloaded lazily loaded table) binds the column names the access depends on, and
+    /// `stand_in_engine` (its engine) selects the engine-specific grants of the settings.
+    [[nodiscard]] AccessRightsElements getRequiredAccess(
+        const StoragePtr & storage, std::optional<RowExistsColumnKind> row_exists_column_kind = {},
+        const StorageMetadataHandle * stand_in_metadata = nullptr, const String & stand_in_engine = {}) const;
 
     /// Adds the grants `processSQLSecurityOption` demands for the view's stored SQL security, so replacing the
     /// body of a `DEFINER` or `NONE` view takes the same authority as declaring that security in the first place.

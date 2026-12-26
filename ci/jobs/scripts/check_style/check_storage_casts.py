@@ -10,7 +10,8 @@ import re
 import subprocess
 
 # Storage classes whose tables can be deferred behind `StorageTableProxy`, which means a pointer
-# taken from `DatabaseCatalog` may be the proxy rather than the engine.
+# taken from `DatabaseCatalog` may be the proxy rather than the engine. Keep in sync with the
+# engines registered with `supports_deferred_load`.
 DEFERRABLE_STORAGE_CLASSES = (
     "MergeTreeData",
     "StorageMergeTree",

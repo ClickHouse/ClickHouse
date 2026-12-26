@@ -1,0 +1,7 @@
+SHOW COLUMNS with rights on the target only
+0
+SHOW INDEXES with rights on the target only
+0
+SHOW COLUMNS with rights on the alias
+x	UInt64
+1

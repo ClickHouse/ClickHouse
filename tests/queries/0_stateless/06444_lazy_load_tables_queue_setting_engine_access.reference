@@ -1,0 +1,5 @@
+without WRITE ON S3
+grant WRITE ON S3
+0
+with WRITE ON S3
+1

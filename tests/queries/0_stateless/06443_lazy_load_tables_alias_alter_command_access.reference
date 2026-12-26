@@ -1,0 +1,11 @@
+ALTER without rights on the alias
+ACCESS_DENIED
+0
+ALTER with the rights of the command
+1
+UPDATE without rights on the alias
+ACCESS_DENIED
+0
+UPDATE with the rights of the command
+1
+1	1
