@@ -5,6 +5,7 @@
 #include <Common/Geometry/PointInGeometry.h>
 #include <Common/Geometry/SphericalTraverseStrategies.h>
 #include <Common/Geometry/TraverseStrategies.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <cmath>
 #include <cstring>
@@ -67,8 +68,8 @@ template <typename CS>
 class PointInPolygons
 {
 public:
-    PointInPolygons(const ArealGeometry & geometry_, Scratch & scratch_, bool many_points)
-        : geometry(geometry_), scratch(scratch_), use_bounds(many_points)
+    PointInPolygons(const ArealGeometry & geometry_, Scratch & scratch_, bool many_points, CancellationBudget * cancellation_)
+        : geometry(geometry_), scratch(scratch_), cancellation(cancellation_), use_bounds(many_points)
     {
     }
 
@@ -134,15 +135,19 @@ private:
 
     const ArealGeometry & geometry;
     Scratch & scratch;
+    CancellationBudget * const cancellation;
     /// The bounds cost a pass over the rings, like one answer: they are worth it from the second question on.
     const bool use_bounds;
     Bounds * bounds = nullptr;
 
     [[nodiscard]] int pointInRing(const Point & point, const Probe & probe, size_t position) const
     {
+        charge(cancellation, 1);
         if (use_bounds && PointInRing<CS>::certainlyOutside(bounds[position], probe))
             return -1;
-        return PointInRing<CS>::apply(point, geometry.ring(position).points);
+        const PointsView ring = geometry.ring(position).points;
+        charge(cancellation, ring.size());
+        return PointInRing<CS>::apply(point, ring);
     }
 };
 
@@ -239,8 +244,8 @@ template <typename CS>
 class ParentSearch
 {
 public:
-    ParentSearch(RingEntry * entries_, size_t entry_count_, Scratch & scratch)
-        : entries(entries_), entry_count(entry_count_)
+    ParentSearch(RingEntry * entries_, size_t entry_count_, Scratch & scratch, CancellationBudget * cancellation_)
+        : entries(entries_), entry_count(entry_count_), cancellation(cancellation_)
     {
         real_areas = scratch.allocate<Float64>(entry_count);
         absolute_areas = scratch.allocate<Float64>(entry_count);
@@ -282,6 +287,7 @@ private:
 
     RingEntry * entries;
     size_t entry_count;
+    CancellationBudget * const cancellation;
     Float64 * real_areas;
     Float64 * absolute_areas;
     /// The boxes of the rings: among a few rings, only the boxes of the rings that can be parents are needed.
@@ -319,18 +325,25 @@ private:
 
     /// The first point of the inner ring is inside the outer ring or on it. If it is on the ring,
     /// the next points of the inner ring are tried until one is not on the outer ring.
-    static bool isRingCoveredByRing(const RingEntry & inner_entry, PointsView outer)
+    [[nodiscard]] bool isRingCoveredByRing(const RingEntry & inner_entry, PointsView outer) const
     {
         PointsView inner = inner_entry.points;
+        auto locate = [&](const Point & point)
+        {
+            charge(cancellation, outer.size());
+            return PointInRing<CS>::apply(point, outer);
+        };
         const bool is_known = inner_entry.containing_ring.data() == outer.data() && inner_entry.containing_ring.size() == outer.size();
-        int result = is_known ? inner_entry.containing_ring_result : PointInRing<CS>::apply(inner[0], outer);
+        int result = is_known ? inner_entry.containing_ring_result : locate(inner[0]);
         for (size_t i = 1; result == 0 && i < inner.size(); ++i)
-            result = PointInRing<CS>::apply(inner[i], outer);
+            result = locate(inner[i]);
         return result >= 0;
     }
 
     void visit(UInt32 outer, UInt32 inner)
     {
+        charge(cancellation, 1);
+
         /// The larger ring can be the parent; of two rings of the same area, the first one.
         if (absolute_areas[outer] < absolute_areas[inner])
             std::swap(outer, inner);
@@ -527,7 +540,7 @@ private:
 
 /// Finds for every ring of a negative area (a hole) the ring that it is a hole of.
 template <typename CS>
-void assignParents(OverlayType type, RingEntry * entries, size_t entry_count, Scratch & scratch)
+void assignParents(OverlayType type, RingEntry * entries, size_t entry_count, Scratch & scratch, CancellationBudget * cancellation)
 {
     size_t count_positive = 0;
     size_t index_positive = 0;
@@ -554,7 +567,7 @@ void assignParents(OverlayType type, RingEntry * entries, size_t entry_count, Sc
         return;
     }
 
-    ParentSearch<CS> search(entries, entry_count, scratch);
+    ParentSearch<CS> search(entries, entry_count, scratch, cancellation);
     search.run();
 }
 
@@ -571,7 +584,8 @@ void assembleRings(
     std::span<const size_t> traversed_ring_ends,
     size_t staging_begin,
     Scratch & scratch,
-    FlatMultiPolygon & output)
+    FlatMultiPolygon & output,
+    CancellationBudget * cancellation)
 {
     /// The rings in the order that decides the order of the result: the rings of the first geometry,
     /// of the second one, and the rings of the traversal.
@@ -589,8 +603,8 @@ void assembleRings(
             return count;
         };
 
-        PointInPolygons<CS> in_geometry1(geometry1, scratch, count_candidates(geometry2, ring_flags2) > 1);
-        PointInPolygons<CS> in_geometry2(geometry2, scratch, count_candidates(geometry1, ring_flags1) > 1);
+        PointInPolygons<CS> in_geometry1(geometry1, scratch, count_candidates(geometry2, ring_flags2) > 1, cancellation);
+        PointInPolygons<CS> in_geometry2(geometry2, scratch, count_candidates(geometry1, ring_flags1) > 1, cancellation);
         selectRings<CS>(type, 0, geometry1, ring_flags1, in_geometry2, entries, entry_count);
         selectRings<CS>(type, 1, geometry2, ring_flags2, in_geometry1, entries, entry_count);
     }
@@ -606,7 +620,7 @@ void assembleRings(
         }
     }
 
-    assignParents<CS>(type, entries, entry_count, scratch);
+    assignParents<CS>(type, entries, entry_count, scratch, cancellation);
 
     /// The holes of every ring, in the order of the rings.
     Int32 * first_child = scratch.allocateFilled<Int32>(entry_count, -1);
@@ -757,8 +771,8 @@ void assembleRings(
 }
 
 template void assembleRings<Cartesian>(
-    OverlayType, const ArealGeometry &, const ArealGeometry &, const UInt8 *, const UInt8 *, std::span<const size_t>, size_t, Scratch &, FlatMultiPolygon &);
+    OverlayType, const ArealGeometry &, const ArealGeometry &, const UInt8 *, const UInt8 *, std::span<const size_t>, size_t, Scratch &, FlatMultiPolygon &, CancellationBudget *);
 template void assembleRings<Spherical>(
-    OverlayType, const ArealGeometry &, const ArealGeometry &, const UInt8 *, const UInt8 *, std::span<const size_t>, size_t, Scratch &, FlatMultiPolygon &);
+    OverlayType, const ArealGeometry &, const ArealGeometry &, const UInt8 *, const UInt8 *, std::span<const size_t>, size_t, Scratch &, FlatMultiPolygon &, CancellationBudget *);
 
 }

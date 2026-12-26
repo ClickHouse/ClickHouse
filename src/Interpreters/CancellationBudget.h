@@ -48,6 +48,12 @@ private:
     size_t units_left = units_per_check;
 };
 
+inline void charge(CancellationBudget * cancellation, size_t units)
+{
+    if (cancellation)
+        cancellation->chargeUnits(units);
+}
+
 /// Observes the running query's elapsed-time limit and killed flag, and throws when either is reached.
 /// Empty when there is no query to observe. Out of line so that including this header does not pull in
 /// `ProcessList`.
