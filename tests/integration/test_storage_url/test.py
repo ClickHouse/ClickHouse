@@ -2040,7 +2040,7 @@ def test_stored_url_wildcard_tables_with_forbidden_header_on_restart():
 
         for name in without_format:
             error = node1.query_and_get_error(f"SELECT sum(x) FROM {name}")
-            assert f"Run DETACH TABLE default.{name} and ATTACH TABLE default.{name}" in error, error
+            assert f"run DETACH TABLE default.{name} and ATTACH TABLE default.{name}" in error, error
 
         for name in tables:
             node1.query(f"DETACH TABLE {name}")
