@@ -3544,6 +3544,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     ProjectionNames result_projection_names;
     ProjectionNames node_projection_names;
 
+    auto * query_scope = scope.getNearestQueryScope();
+
     /** The matched columns before the transformers replaced them, in the same order as `result_projection_names`.
       * A transformer turns the matched column into an arbitrary expression over it (`APPLY`) or into an unrelated
       * expression (`REPLACE`), but the projection name of the result is usually still derived from the matched column, so
@@ -3567,6 +3569,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         matched_columns_before_transformers.push_back({node, result_projection_names.back(), /*projection_name_derived_from_column=*/ true});
 
         String apply_column_name_prefix;
+        bool projection_name_from_prefix = false;
         /// Prefix the projection name: it carries the qualifier (`f_t2.a`) that tells same-named columns apart.
         String apply_prefixed_projection_name = result_projection_names.back();
         /// Whether the name the next transformer sees for its argument depends on the matched column. It can differ from
@@ -3788,6 +3791,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                             node_to_projection_name.emplace(node_list_nodes[i], element_projection_name);
 
+                            if (execute_apply_transformer && !apply_column_name_prefix.empty() && query_scope)
+                                query_scope->apply_prefixed_names.push_back({element_projection_name, node_list_nodes[i]});
+
                             /// Push all but the last element now; the last stays in `node` so
                             /// the loop tail pushes it, keeping the node/name counts in sync.
                             if (i + 1 < node_list_nodes_size)
@@ -3795,6 +3801,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                         }
                         node = node_list_nodes.back();
                         node_projection_names.clear();
+                        projection_name_from_prefix = false;
                         break;
                     }
 
@@ -3823,9 +3830,17 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     /// transformer, so chained prefixes accumulate: `q_` + `p_` + `a`.
                     apply_prefixed_projection_name = apply_column_name_prefix + apply_prefixed_projection_name;
                     result_projection_names.back() = apply_prefixed_projection_name;
+                    projection_name_from_prefix = true;
                 }
                 else
                 {
+                    if (projection_name_from_prefix && natural_projection_name != projection_name_before_transformer)
+                    {
+                        /// The prefixed name is now nested (`toString(f_a)`), as in `toString(* APPLY (x -> x, 'f_'))`.
+                        if (query_scope && projectionNameMayContainColumnName(natural_projection_name, projection_name_before_transformer))
+                            query_scope->apply_prefixed_names.push_back({projection_name_before_transformer, node});
+                        projection_name_from_prefix = false;
+                    }
                     result_projection_names.back() = natural_projection_name;
                     apply_prefixed_projection_name = natural_projection_name;
                 }
@@ -3906,6 +3921,8 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
         if (node)
         {
             list->getNodes().push_back(node);
+            if (projection_name_from_prefix && query_scope)
+                query_scope->apply_prefixed_names.push_back({result_projection_names.back(), node});
         }
         else
         {
@@ -3981,7 +3998,6 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     /// A matcher in a lambda body is resolved in a child scope and does not change the outer query.
     if (!replace_transformer_mappings.empty())
     {
-        auto * query_scope = scope.getNearestQueryScope();
         if (query_scope == &scope && query_scope->scope_node)
         {
             auto * query_node = query_scope->scope_node->as<QueryNode>();
@@ -8817,11 +8833,13 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
         /// after registration. Re-resolving in place would keep the subqueries, which resolveQuery skips as resolved.
         auto unresolved_projection = query_node_typed.getProjectionNode()->clone();
         auto saved_subquery_counter = subquery_counter;
+        const size_t saved_apply_prefixed_names_size = scope.apply_prefixed_names.size();
         resolveProjectionExpressionNodeList(query_node_typed.getProjectionNode(), scope);
         expandGroupByAll(query_node_typed);
         query_node_typed.getProjectionNode() = std::move(unresolved_projection);
         /// The discarded resolution must not consume _subquery_N projection names.
         subquery_counter = saved_subquery_counter;
+        scope.apply_prefixed_names.resize(saved_apply_prefixed_names_size);
     }
 
     if (auto & prewhere_node = query_node_typed.getPrewhere())
@@ -9006,6 +9024,35 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// see the renaming of colliding projection columns below.
     bool has_unused_duplicated_aliases = false;
 
+    /// Resolving an alias clone below can re-enter `resolveMatcher`, so iterate a snapshot.
+    auto apply_prefixed_names = std::move(scope.apply_prefixed_names);
+    scope.apply_prefixed_names.clear();
+
+    /// A prefixed name is a projection alias when its node is the projection node under that name.
+    std::vector<char> is_projection_column(apply_prefixed_names.size());
+    std::unordered_map<std::string_view, QueryTreeNodes> projection_name_to_nodes;
+    if (!apply_prefixed_names.empty())
+    {
+        const auto & projection_nodes = query_node_typed.getProjection().getNodes();
+        for (size_t i = 0; i < projection_nodes.size() && i < projection_columns.size(); ++i)
+            projection_name_to_nodes[projection_columns[i].name].push_back(projection_nodes[i]);
+
+        for (size_t i = 0; i < apply_prefixed_names.size(); ++i)
+        {
+            const auto & prefixed = apply_prefixed_names[i];
+            auto it = projection_name_to_nodes.find(prefixed.name);
+            if (it == projection_name_to_nodes.end())
+                continue;
+
+            for (const auto & projection_node : it->second)
+                if (projection_node == prefixed.node)
+                    is_projection_column[i] = true;
+
+            if (is_projection_column[i])
+                projection_alias_names.insert(prefixed.name);
+        }
+    }
+
     for (const auto & node_with_duplicated_alias : scope.aliases.nodes_with_duplicated_aliases)
     {
         auto node = node_with_duplicated_alias;
@@ -9092,6 +9139,97 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
         node->removeAlias();
     }
 
+    /// Compared like the duplicated aliases above, except the root alias: a prefixed name is not an alias.
+    /// The column sources are compared by identity: in `FROM t, t` the two instances of `t` give different columns.
+    auto is_equal_without_root_alias = [&](const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
+    {
+        if (lhs->getAlias() == rhs->getAlias())
+            return lhs->isEqualLocal(*rhs);
+
+        auto lhs_without_alias = lhs->clone();
+        lhs_without_alias->removeAlias();
+        auto rhs_without_alias = rhs->clone();
+        rhs_without_alias->removeAlias();
+        return lhs_without_alias->isEqualLocal(*rhs_without_alias);
+    };
+
+    auto is_same_expression = [&](const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
+    {
+        if (is_equal_without_root_alias(lhs, rhs))
+            return true;
+
+        const auto * lhs_constant = lhs->as<ConstantNode>();
+        const auto * rhs_constant = rhs->as<ConstantNode>();
+        if (lhs_constant && lhs_constant->getSourceExpression() && is_equal_without_root_alias(lhs_constant->getSourceExpression(), rhs))
+            return true;
+        return rhs_constant && rhs_constant->getSourceExpression() && is_equal_without_root_alias(rhs_constant->getSourceExpression(), lhs);
+    };
+
+    /// With `group_by_use_nulls` a key expression becomes Nullable as a whole, but a matcher converts the columns it
+    /// matched before its transformers, so compare the expressions as written.
+    auto is_same_as_written = [&](const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
+    {
+        if (is_same_expression(lhs, rhs))
+            return true;
+        if (scope.nullable_group_by_keys.empty())
+            return false;
+
+        auto lhs_restored = lhs->clone();
+        auto rhs_restored = rhs->clone();
+        RestoreNullableGroupByKeysState lhs_state;
+        RestoreNullableGroupByKeysState rhs_state;
+        const bool lhs_changed = restoreNullableGroupByKeys(lhs_restored, scope.nullable_group_by_keys, scope.context, lhs_state);
+        const bool rhs_changed = restoreNullableGroupByKeys(rhs_restored, scope.nullable_group_by_keys, scope.context, rhs_state);
+        return (lhs_changed || rhs_changed) && is_same_expression(lhs_restored, rhs_restored);
+    };
+
+    auto check_same_expression = [&](const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs, const std::string & name)
+    {
+        if (!is_same_as_written(lhs, rhs))
+            throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
+                "Multiple expressions {} and {} for alias {}. In scope {}",
+                rhs->formatASTForErrorMessage(),
+                lhs->formatASTForErrorMessage(),
+                name,
+                scope.scope_node->formatASTForErrorMessage());
+    };
+
+    std::unordered_set<std::string_view> checked_projection_names;
+    for (size_t i = 0; i < apply_prefixed_names.size(); ++i)
+    {
+        /// A prefixed name inside an expression names no result column: like an unused duplicated alias, it is allowed.
+        /// It can repeat an alias of a lambda body, which is not in this scope, so always allow renaming.
+        if (!is_projection_column[i])
+        {
+            has_unused_duplicated_aliases = true;
+            continue;
+        }
+
+        const auto & prefixed = apply_prefixed_names[i];
+        auto expression_alias_it = scope.aliases.alias_name_to_expression_node.find(prefixed.name);
+        auto lambda_alias_it = scope.aliases.alias_name_to_lambda_node.find(prefixed.name);
+        const bool has_explicit_alias = expression_alias_it != scope.aliases.alias_name_to_expression_node.end()
+            || lambda_alias_it != scope.aliases.alias_name_to_lambda_node.end();
+
+        if (has_explicit_alias)
+        {
+            /// An explicit alias definition is an unresolved clone (see QueryExpressionsAliasVisitor).
+            auto original_node = expression_alias_it != scope.aliases.alias_name_to_expression_node.end()
+                ? expression_alias_it->second
+                : lambda_alias_it->second;
+            resolveExpressionNode(original_node, scope, true /*allow_lambda_expression*/, true /*allow_table_expression*/);
+            check_same_expression(original_node, prefixed.node, prefixed.name);
+        }
+
+        if (!checked_projection_names.insert(prefixed.name).second)
+            continue;
+
+        /// All result columns of this name must be the same expression, whatever gave them the name.
+        const auto & same_name_nodes = projection_name_to_nodes.at(prefixed.name);
+        for (size_t j = 1; j < same_name_nodes.size(); ++j)
+            check_same_expression(same_name_nodes.front(), same_name_nodes[j], prefixed.name);
+    }
+
     const bool was_group_by_all = query_node_typed.isGroupByAll();
     expandGroupByAll(query_node_typed);
 
@@ -9174,6 +9312,13 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             for (const auto & projection_column : projection_columns)
                 projection_column_names.insert(projection_column.name);
 
+            /// A column under another name is an expression folded to it, e.g. `f(x)` for `WITH x -> x AS f`.
+            auto is_plain_column = [&](size_t position)
+            {
+                const auto * column = projection_nodes[position]->as<ColumnNode>();
+                return column && column->getColumnName() == projection_columns[position].name;
+            };
+
             for (size_t i = 0; i < projection_columns.size(); ++i)
             {
                 auto [it, inserted] = name_to_first_position.emplace(projection_columns[i].name, i);
@@ -9190,8 +9335,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     need_rename = !projection_columns[i].type->equals(*first_column.type)
                         || first_constant->getValue() != current_constant->getValue();
                 }
-                else if (projection_nodes[it->second]->getNodeType() != QueryTreeNodeType::COLUMN
-                    || projection_nodes[i]->getNodeType() != QueryTreeNodeType::COLUMN)
+                else if (!is_plain_column(it->second) || !is_plain_column(i))
                 {
                     /// Unequal non-constant expressions can also collide on the column name when the name
                     /// is built from repeated element names, e.g. SELECT tuple(a AS x), tuple(b AS x).
@@ -9199,7 +9343,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     /// columns are constant), and columns with identical names must have identical structure
                     /// in a Block. Collisions between two plain columns (e.g. same-named columns of joined
                     /// tables) keep the historical behavior and are not renamed.
-                    need_rename = !projection_nodes[it->second]->isEqual(
+                    need_rename = !projection_nodes[it->second]->isEqualLocal(
                         *projection_nodes[i], IQueryTreeNode::CompareOptions{.compare_aliases = false});
                 }
 
