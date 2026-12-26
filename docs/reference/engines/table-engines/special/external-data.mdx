@@ -11,6 +11,8 @@ For example, you can upload a file of user IDs and use `IN` to filter rows by th
 
 The command-line client uploads the data with each `SELECT`, `DESCRIBE`, `INSERT INTO … SELECT` or `CREATE TABLE … AS SELECT`. `EXPLAIN` uses the same external data as the statement it explains. If several queries need the same large file, consider loading it into a table once.
 
+The external data exists only on the server that receives the query. A `CREATE TABLE … AS SELECT` in a `Replicated` database or with `ON CLUSTER` is executed by the DDL worker of each replica, which does not see it: create the table first and fill it with `INSERT INTO … SELECT`.
+
 In interactive mode, other statements such as `SET`, `INSERT INTO … VALUES` and `DROP TABLE` run without reading or uploading the file. In non-interactive mode, the client rejects these statements if you specify `--external`.
 
 If an external table has the same name as an unqualified `INSERT` destination or a `CREATE TEMPORARY TABLE` destination, the interactive client skips that external table for the statement. The non-interactive client reports an error. To read from an external table named `users` and write to the ordinary table of the same name, qualify the destination with its database, for example `INSERT INTO default.users SELECT id FROM users`.
