@@ -129,7 +129,7 @@ ConfigProcessor::ConfigProcessor(
     , throw_on_bad_incl(throw_on_bad_incl_)
     , throw_on_bad_include_from(throw_on_bad_include_from_)
     , substitutions(substitutions_)
-    /// We need larger name pool to allow to support vast amount of users in users.xml files for ClickHouse.
+    /// Share a large name pool across XML and YAML files to support configurations with many users.
     /// Size is prime because Poco::XML::NamePool uses bad (inefficient, low quality)
     ///  hash function internally, and its size was prime by default.
     , name_pool(new Poco::XML::NamePool(65521))
@@ -728,7 +728,7 @@ void ConfigProcessor::doIncludesRecursive(
                     /// identifies this as a structural substitution rather than a leaf value.
                     /// `DummyYAMLParser::parseString` reports that YAML parsing is unavailable in
                     /// builds without `yaml-cpp`, instead of silently treating the subtree as text.
-                    zk_document = YAMLParser::parseString(String(znode.contents));
+                    zk_document = YAMLParser::parseString(String(znode.contents), &config->namePool());
                 }
                 else
                 {
@@ -847,7 +847,8 @@ static XMLDocumentPtr parseXMLFile(const std::string & config_path, Poco::XML::D
     return dom_parser.parse(&source);
 }
 
-XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poco::XML::DOMParser & dom_parser)
+XMLDocumentPtr ConfigProcessor::parseConfig(
+    const std::string & config_path, Poco::XML::DOMParser & dom_parser, Poco::XML::NamePool * name_pool)
 {
     fs::path p = pathFromString(config_path);
     std::string extension = pathToString(p.extension());
@@ -858,7 +859,7 @@ XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poc
     if (extension == ".xml")
         return parseXMLFile(config_path, dom_parser);
     if (extension == ".yaml" || extension == ".yml")
-        return YAMLParser::parse(config_path);
+        return YAMLParser::parse(config_path, name_pool);
 
     /// Suppose non regular file parsed as XML, such as pipe: /dev/fd/X (regardless it has .xml extension or not)
     if (!fs::is_regular_file(p))
@@ -887,7 +888,7 @@ XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poc
     }
     if (maybe_xml)
         return parseXMLFile(config_path, dom_parser);
-    return YAMLParser::parse(config_path);
+    return YAMLParser::parse(config_path, name_pool);
 }
 
 XMLDocumentPtr ConfigProcessor::processConfig(
@@ -903,7 +904,7 @@ XMLDocumentPtr ConfigProcessor::processConfig(
 
     if (fs::exists(pathFromString(path)))
     {
-        config = parseConfig(path, dom_parser);
+        config = parseConfig(path, dom_parser, name_pool);
     }
     else
     {
@@ -935,7 +936,7 @@ XMLDocumentPtr ConfigProcessor::processConfig(
                 LOG_DEBUG(log, "Merging configuration file '{}'.", merge_file);
 
             XMLDocumentPtr with;
-            with = parseConfig(merge_file, dom_parser);
+            with = parseConfig(merge_file, dom_parser, name_pool);
             if (!merge(config, with))
             {
                 LOG_DEBUG(
@@ -1050,7 +1051,7 @@ void ConfigProcessor::processIncludes(
     {
         LOG_DEBUG(log, "Including configuration file '{}'.", include_from_path);
 
-        include_from = parseConfig(include_from_path, dom_parser);
+        include_from = parseConfig(include_from_path, dom_parser, &config->namePool());
         if (contributing_files)
             contributing_files->push_back(include_from_path);
     }

@@ -15,11 +15,11 @@ namespace DB
 class YAMLParserImpl
 {
 public:
-    static Poco::AutoPtr<Poco::XML::Document> parse(const String& path);
+    static Poco::AutoPtr<Poco::XML::Document> parse(const String & path, Poco::XML::NamePool * name_pool = nullptr);
 
     /// Parse YAML directly from a string (for example, the contents of a ZooKeeper node referenced
     /// by a structural `<include from_zk=.../>`).
-    static Poco::AutoPtr<Poco::XML::Document> parseString(const String & yaml);
+    static Poco::AutoPtr<Poco::XML::Document> parseString(const String & yaml, Poco::XML::NamePool * name_pool = nullptr);
 
 };
 
@@ -36,8 +36,8 @@ namespace DB
 class DummyYAMLParser
 {
 public:
-    static Poco::AutoPtr<Poco::XML::Document> parse(const String & path);
-    static Poco::AutoPtr<Poco::XML::Document> parseString(const String & yaml);
+    static Poco::AutoPtr<Poco::XML::Document> parse(const String & path, Poco::XML::NamePool * name_pool = nullptr);
+    static Poco::AutoPtr<Poco::XML::Document> parseString(const String & yaml, Poco::XML::NamePool * name_pool = nullptr);
 };
 
 using YAMLParser = DummyYAMLParser;
