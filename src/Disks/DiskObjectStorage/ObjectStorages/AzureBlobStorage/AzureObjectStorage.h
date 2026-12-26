@@ -126,6 +126,15 @@ public:
         const WriteSettings & write_settings,
         std::optional<ObjectAttributes> object_to_attributes = {}) override;
 
+    /// Copies to another Azure storage with `copyAzureBlobStorageFile` instead of a single read-write stream.
+    void copyObjectToAnotherObjectStorage( /// NOLINT
+        const StoredObject & object_from,
+        const StoredObject & object_to,
+        const ReadSettings & read_settings,
+        const WriteSettings & write_settings,
+        IObjectStorage & object_storage_to,
+        std::optional<ObjectAttributes> object_to_attributes = {}) override;
+
     void shutdown() override {}
 
     void startup() override {}

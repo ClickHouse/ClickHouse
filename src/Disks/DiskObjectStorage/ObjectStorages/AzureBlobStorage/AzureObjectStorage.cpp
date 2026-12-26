@@ -871,6 +871,60 @@ void AzureObjectStorage::copyObject( /// NOLINT
         blob_storage_log);
 }
 
+void AzureObjectStorage::copyObjectToAnotherObjectStorage( /// NOLINT
+    const StoredObject & object_from,
+    const StoredObject & object_to,
+    const ReadSettings & read_settings,
+    const WriteSettings & write_settings,
+    IObjectStorage & object_storage_to,
+    std::optional<ObjectAttributes> object_to_attributes)
+{
+    auto * dest_azure = dynamic_cast<AzureObjectStorage *>(&object_storage_to);
+
+    /// `copyAzureBlobStorageFile` copies the current version of a block blob to a block blob without conditions.
+    const bool can_copy_between_clients = dest_azure != nullptr
+        && dest_azure != this
+        && blob_version_id.empty()
+        && dest_azure->supportsAtomicWrite()
+        && write_settings.object_storage_write_if_none_match.empty()
+        && write_settings.object_storage_write_if_match.empty();
+
+    if (!can_copy_between_clients)
+    {
+        IObjectStorage::copyObjectToAnotherObjectStorage(
+            object_from, object_to, read_settings, write_settings, object_storage_to, object_to_attributes);
+        return;
+    }
+
+    dest_azure->throwIfReadsBlobVersion("copy");
+
+    /// The destination settings size the upload; the native copy needs both storages to allow it.
+    auto copy_settings = std::make_shared<AzureBlobStorage::RequestSettings>(*dest_azure->settings.get());
+    copy_settings->use_native_copy = copy_settings->use_native_copy && settings.get()->use_native_copy;
+
+    auto object_metadata = getObjectMetadata(object_from.remote_path, /* with_tags */ false);
+
+    auto scheduler = threadPoolCallbackRunnerUnsafe<void>(getThreadPoolWriter(), ThreadName::AZURE_COPY_POOL);
+
+    auto blob_storage_log = BlobStorageLogWriter::create(dest_azure->name);
+    if (blob_storage_log)
+        blob_storage_log->local_path = object_to.local_path;
+
+    copyAzureBlobStorageFile(
+        client.get(),
+        dest_azure->client.get(),
+        connection_params.get()->getContainer(),
+        object_from.remote_path,
+        object_metadata.size_bytes,
+        dest_azure->connection_params.get()->getContainer(),
+        object_to.remote_path,
+        copy_settings,
+        patchSettings(read_settings),
+        object_to_attributes,
+        scheduler,
+        blob_storage_log);
+}
+
 void AzureObjectStorage::applyNewSettings(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
