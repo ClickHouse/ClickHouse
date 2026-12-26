@@ -249,7 +249,7 @@ MapWithMemoryTracking<String, Documentation> ParserStreamSettings::getDocumentat
 Streaming queries are an experimental feature. Enable them with the setting [`enable_streaming_queries`](/reference/settings/session-settings/enable#enable_streaming_queries).
 </Note>
 
-A streaming query reads a table as a stream of rows. It returns the rows that the table has, then waits for new rows and returns them as they are inserted. This page describes how to start such a query, how to tell it about the time of the rows, and how to aggregate the rows by windows of time.
+A streaming query reads a table as a stream of rows. It returns the rows that the table has, then waits for new rows and returns them as they are inserted.
 
 ## Syntax {#syntax}
 
@@ -257,7 +257,10 @@ A streaming query reads a table as a stream of rows. It returns the rows that th
 
 ```sql
 SELECT ...
-FROM table STREAM [BOUNDED] [UNORDERED] [CURSOR {...} | TAIL]
+FROM table STREAM
+    [BOUNDED]
+    [UNORDERED]
+    [CURSOR {...} | TAIL]
     [WATERMARK FOR column AS expression [IDLE TIMEOUT INTERVAL n unit]]
     [TUMBLE INTERVAL n unit | HOP INTERVAL n unit EVERY INTERVAL n unit]
 ```
@@ -358,9 +361,9 @@ A [`GROUP BY`](/reference/statements/select/group-by), or an aggregate function 
 
 - A window without rows returns nothing.
 - The last window stays open until a later row moves the watermark past its end.
-- A row that arrives after the watermark has passed the end of a window is not counted in that window. With `HOP` it is still counted in the windows that cover its time and are not returned yet.
+- A row is late for a window when it arrives after the watermark has passed the end of the window. It is not counted in that window.
 
-### Example {#window-aggregation-example}
+The examples below read these rows:
 
 ```sql
 INSERT INTO events VALUES
@@ -369,7 +372,35 @@ INSERT INTO events VALUES
     ('2020-01-01 00:00:05', 4),
     ('2020-01-01 00:00:09', 8),
     ('2030-01-01 00:00:00', 0);
+```
 
+The row at `2030-01-01` moves the watermark far ahead: the windows before it are complete and are returned, and its own windows stay open.
+
+### Tumble windows {#tumble-windows}
+
+With `TUMBLE INTERVAL size` the windows follow each other without a gap. Every row belongs to one window and is counted once, so a late row is not counted at all.
+
+```sql
+SELECT windowStart(), windowEnd(), count(), sum(x)
+FROM events STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 4 SECOND
+LIMIT 3;
+```
+
+```text
+┌───────windowStart()─┬─────────windowEnd()─┬─count()─┬─sum(x)─┐
+│ 2020-01-01 00:00:00 │ 2020-01-01 00:00:04 │       2 │      3 │
+│ 2020-01-01 00:00:04 │ 2020-01-01 00:00:08 │       1 │      4 │
+│ 2020-01-01 00:00:08 │ 2020-01-01 00:00:12 │       1 │      8 │
+└─────────────────────┴─────────────────────┴─────────┴────────┘
+```
+
+The windows are four seconds long. The first two rows fall into one window, and the next two rows have a window each.
+
+### Hop windows {#hop-windows}
+
+With `HOP INTERVAL size EVERY INTERVAL slide` a window of the length `size` starts every `slide`. When `slide` is less than `size` the windows overlap: a row belongs to every window that covers its time and is counted in each of them. A late row is still counted in the windows that cover its time and are not returned yet. With `slide` equal to `size` the windows are the same as with `TUMBLE`.
+
+```sql
 SELECT windowStart(), windowEnd(), count(), sum(x)
 FROM events STREAM WATERMARK FOR ts AS ts HOP INTERVAL 4 SECOND EVERY INTERVAL 2 SECOND
 LIMIT 6;
@@ -386,7 +417,51 @@ LIMIT 6;
 └─────────────────────┴─────────────────────┴─────────┴────────┘
 ```
 
-The windows are four seconds long and start every two seconds, so each row is counted in two of them. The row at `2030-01-01` moves the watermark far ahead: the windows before it are complete and are returned, and its own windows stay open.
+The windows are four seconds long and start every two seconds, so each row is counted in two of them.
+
+## Aggregation without a window {#aggregation-without-a-window}
+
+A [`GROUP BY`](/reference/statements/select/group-by), or an aggregate function without it, over a stream without windows aggregates all rows of the stream. Such a result is never complete, so the query returns updates: every time new rows of a group are read, it returns one row with the current values of the group, computed over all rows of the group so far.
+
+- Rows of a group that are read together give one result row.
+- A group that gets no new rows returns nothing.
+- An earlier row of a group is not taken back. The latest row of a group has its current values.
+- A query that reads the result as a subquery takes every result row as a new row.
+- A row is counted as soon as it is read. The query does not wait for the watermark, and a row that comes out of order is counted like any other.
+- With a watermark, the [`timeAttribute`](/reference/functions/regular-functions/other-functions#timeAttribute) function returns the largest event time among the rows of the group so far.
+- [`HAVING`](/reference/statements/select/having) is checked for every result row, and [`LIMIT`](/reference/statements/select/limit) counts the result rows, not the groups.
+- The groups are kept until the query ends. The setting [`max_rows_to_group_by`](/reference/settings/session-settings/max-rows#max_rows_to_group_by) limits their number.
+
+With `STREAM BOUNDED` the query has an end, so it returns every group once, like a query over a table.
+
+### Example {#aggregation-without-a-window-example}
+
+With the same rows:
+
+```sql
+SELECT x % 2 AS odd, count(), sum(x)
+FROM events STREAM
+GROUP BY odd;
+```
+
+```text
+┌─odd─┬─count()─┬─sum(x)─┐
+│   1 │       1 │      1 │
+│   0 │       4 │     14 │
+└─────┴─────────┴────────┘
+```
+
+The query keeps running. After one more row is inserted, it returns the new values of the group of that row:
+
+```sql
+INSERT INTO events VALUES ('2030-01-01 00:00:01', 3);
+```
+
+```text
+┌─odd─┬─count()─┬─sum(x)─┐
+│   1 │       2 │      4 │
+└─────┴─────────┴────────┘
+```
 
 ## Limitations {#limitations}
 
@@ -395,14 +470,16 @@ The following restrictions apply to unbounded streams:
 - `JOIN` and `ARRAY JOIN` are not supported.
 - `ORDER BY` and window functions are not supported.
 - `WITH TOTALS`, `ROLLUP`, `CUBE` and `GROUPING SETS` are not supported.
-- Aggregation requires a `TUMBLE` or `HOP` window.
 
 These restrictions do not apply to `STREAM BOUNDED`.
 However, `TUMBLE` and `HOP` are supported only on unbounded streams.
 )DOCS_MD",
         .syntax = R"(
 SELECT ...
-FROM table STREAM [BOUNDED] [UNORDERED] [CURSOR {...} | TAIL]
+FROM table STREAM
+    [BOUNDED]
+    [UNORDERED]
+    [CURSOR {...} | TAIL]
     [WATERMARK FOR column AS expression [IDLE TIMEOUT INTERVAL n unit]]
     [TUMBLE INTERVAL n unit | HOP INTERVAL n unit EVERY INTERVAL n unit]
 )",
