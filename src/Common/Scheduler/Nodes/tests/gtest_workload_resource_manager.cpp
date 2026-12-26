@@ -5659,6 +5659,7 @@ struct WaitingQuery
 {
     std::atomic<bool> admitted{false};
     std::atomic<bool> failed{false};
+    String failure; /// Written before `failed` is set
     std::promise<void> release;
     std::thread thread;
 
@@ -5673,6 +5674,7 @@ struct WaitingQuery
             }
             catch (...)
             {
+                failure = getCurrentExceptionMessage(/* with_stacktrace = */ false);
                 failed = true;
             }
         })
@@ -5688,7 +5690,7 @@ struct WaitingQuery
     {
         while (!admitted && !failed)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        EXPECT_FALSE(failed);
+        EXPECT_FALSE(failed) << failure;
     }
 };
 
