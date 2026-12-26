@@ -343,10 +343,22 @@ BlockIO InterpreterDropQuery::executeToTableImpl(
 
     if (database && table)
     {
-        if (query.if_empty)
-            checkTableIsEmpty(table, table_id.table_name, query.kind == ASTDropQuery::Kind::Truncate, getContext());
-
         AccessFlags drop_storage = getDropAccessType(*table);
+
+        if (query.if_empty)
+        {
+            /// Authorize first, otherwise `TABLE_NOT_EMPTY` tells a user without the grant whether the table has rows.
+            if (query.no_access_check)
+            {
+                /// Authorized by the caller.
+            }
+            else if (query.kind == ASTDropQuery::Kind::Truncate)
+                context_->checkAccess(AccessType::TRUNCATE, table_id);
+            else
+                context_->checkAccess(drop_storage, table_id);
+
+            checkTableIsEmpty(table, table_id.table_name, query.kind == ASTDropQuery::Kind::Truncate, getContext());
+        }
 
         /// Authorize before asking whether the table supports transactions: for a lazily loaded table
         /// (see the `lazy_load_tables` database setting) that loads the table and reveals its engine.
