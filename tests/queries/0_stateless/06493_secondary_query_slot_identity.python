@@ -91,9 +91,14 @@ def main():
             + var_uint(2) + string("") + empty_block
         )
 
-        # The first packet is the header of the result, or an exception
-        packet = reader.var_uint()
-        print("Code " + str(struct.unpack("<i", reader.exact(4))[0]) if packet == 2 else "Executed")
+        # The first packet other than the progress is the header of the result, or an exception
+        while (packet := reader.var_uint()) == 3:
+            for _ in range(5):
+                reader.var_uint()
+        if packet == 2:
+            print("Code " + str(struct.unpack("<i", reader.exact(4))[0]))
+        else:
+            print("Executed" if packet == 1 else f"Unexpected packet {packet}")
 
 
 main()

@@ -3152,14 +3152,14 @@ QuerySchedulingGroupPtr Context::getSchedulingGroup() const
             const bool has_id = !id.initial_query_id.empty() && id.initial_query_start_time_microseconds != 0;
 
             if (is_secondary_query && has_id)
-                scheduling_group = QuerySchedulingGroup::find(id, client_info.current_user);
+                scheduling_group = QuerySchedulingGroup::find(id, user_id, client_info.current_user);
             if (!scheduling_group)
             {
                 scheduling_group = std::make_shared<QuerySchedulingGroup>(getResourceManager()->acquire(workload, settings));
                 if (has_id)
                 {
                     auto registered = QuerySchedulingGroup::registerGroup(
-                        id, client_info.current_user, scheduling_group, client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
+                        id, user_id, scheduling_group, client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY);
                     /// Another secondary query may have registered its group meanwhile.
                     if (is_secondary_query)
                         scheduling_group = std::move(registered);

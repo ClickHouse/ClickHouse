@@ -7,6 +7,9 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <base/defines.h>
 
+#include <algorithm>
+#include <vector>
+
 namespace ProfileEvents
 {
     extern const Event ConcurrentQuerySlotsJoined;
@@ -23,36 +26,32 @@ namespace ErrorCodes
 namespace
 {
 
-struct RegistryKey
+struct DistributedQueryIDHash
 {
-    QuerySchedulingGroup::DistributedQueryID id;
-    String user;
-
-    bool operator==(const RegistryKey &) const = default;
-};
-
-struct RegistryKeyHash
-{
-    size_t operator()(const RegistryKey & key) const
+    size_t operator()(const QuerySchedulingGroup::DistributedQueryID & id) const
     {
         SipHash hash;
-        hash.update(key.id.initial_query_id);
-        hash.update(key.id.initial_query_start_time_microseconds);
-        hash.update(key.user);
+        hash.update(id.initial_query_id);
+        hash.update(id.initial_query_start_time_microseconds);
         return hash.get64();
     }
+};
+
+struct RegisteredGroup
+{
+    std::weak_ptr<QuerySchedulingGroup> group;
+    std::optional<UUID> user_id;
+    bool is_initial_query = false;
+    std::vector<String> remote_users;
 };
 
 struct Registry
 {
     std::mutex mutex;
-    UnorderedMapWithMemoryTracking<RegistryKey, std::weak_ptr<QuerySchedulingGroup>, RegistryKeyHash> groups TSA_GUARDED_BY(mutex);
 
-    QuerySchedulingGroupPtr find(const RegistryKey & key) TSA_REQUIRES(mutex)
-    {
-        auto it = groups.find(key);
-        return it == groups.end() ? nullptr : it->second.lock();
-    }
+    /// Several groups have the same id only if a client made up the id of a secondary query.
+    UnorderedMapWithMemoryTracking<QuerySchedulingGroup::DistributedQueryID, std::vector<RegisteredGroup>, DistributedQueryIDHash> groups
+        TSA_GUARDED_BY(mutex);
 };
 
 Registry & getRegistry()
@@ -66,63 +65,84 @@ Registry & getRegistry()
 
 QuerySchedulingGroup::~QuerySchedulingGroup()
 {
-    if (registered_users.empty())
+    if (registered_id.initial_query_id.empty())
         return;
 
     auto & registry = getRegistry();
     std::lock_guard lock{registry.mutex};
-    for (auto & user : registered_users)
-    {
-        /// Another group may have taken the place of this one after its last reference was dropped.
-        auto it = registry.groups.find({registered_id, std::move(user)});
-        if (it != registry.groups.end() && it->second.expired())
-            registry.groups.erase(it);
-    }
+    auto it = registry.groups.find(registered_id);
+    if (it == registry.groups.end())
+        return;
+    std::erase_if(it->second, [](const RegisteredGroup & registered) { return registered.group.expired(); });
+    if (it->second.empty())
+        registry.groups.erase(it);
 }
 
 QuerySchedulingGroupPtr QuerySchedulingGroup::registerGroup(
-    const DistributedQueryID & id, const String & user, const QuerySchedulingGroupPtr & group, bool is_initial_query)
+    const DistributedQueryID & id, const std::optional<UUID> & user_id, const QuerySchedulingGroupPtr & group, bool is_initial_query)
 {
     auto & registry = getRegistry();
     std::lock_guard lock{registry.mutex};
-    if (auto other = registry.find({id, user}))
-        return other;
+    auto & registered_groups = registry.groups[id];
+    for (const auto & registered : registered_groups)
+    {
+        if (registered.user_id == user_id)
+        {
+            if (auto other = registered.group.lock())
+                return other;
+        }
+    }
 
     group->registered_id = id;
-    group->registered_users.push_back(user);
-    group->is_initial_query = is_initial_query;
-    registry.groups[{id, user}] = group;
+    registered_groups.push_back({.group = group, .user_id = user_id, .is_initial_query = is_initial_query, .remote_users = {}});
     return group;
 }
 
-QuerySchedulingGroupPtr QuerySchedulingGroup::find(const DistributedQueryID & id, const String & user)
+QuerySchedulingGroupPtr QuerySchedulingGroup::find(
+    const DistributedQueryID & id, const std::optional<UUID> & user_id, const String & user_name)
 {
     auto & registry = getRegistry();
     std::lock_guard lock{registry.mutex};
-    return registry.find({id, user});
+    auto it = registry.groups.find(id);
+    if (it == registry.groups.end())
+        return nullptr;
+
+    for (const auto & registered : it->second)
+    {
+        if (registered.user_id == user_id)
+        {
+            if (auto group = registered.group.lock())
+                return group;
+        }
+    }
+    for (const auto & registered : it->second)
+    {
+        if (std::ranges::contains(registered.remote_users, user_name))
+        {
+            if (auto group = registered.group.lock())
+                return group;
+        }
+    }
+    return nullptr;
 }
 
-void QuerySchedulingGroup::addRemoteUser(const DistributedQueryID & id, const String & user, const String & remote_user)
+void QuerySchedulingGroup::addRemoteUser(const DistributedQueryID & id, const String & remote_user)
 {
-    if (user == remote_user)
-        return;
-
-    /// Declared before the lock: the destructor of a group locks the registry too.
-    QuerySchedulingGroupPtr group;
-    QuerySchedulingGroupPtr other;
-
     auto & registry = getRegistry();
     std::lock_guard lock{registry.mutex};
-    group = registry.find({id, user});
-    /// A remote user finds the group too, but only the user of the query can add another one.
-    if (!group || !group->is_initial_query || group->registered_users.front() != user)
-        return;
-    other = registry.find({id, remote_user});
-    if (other)
+    auto it = registry.groups.find(id);
+    if (it == registry.groups.end())
         return;
 
-    group->registered_users.push_back(remote_user);
-    registry.groups[{id, remote_user}] = group;
+    for (auto & registered : it->second)
+    {
+        if (registered.is_initial_query && !registered.group.expired())
+        {
+            if (!std::ranges::contains(registered.remote_users, remote_user))
+                registered.remote_users.push_back(remote_user);
+            return;
+        }
+    }
 }
 
 std::shared_ptr<QuerySlot> QuerySchedulingGroup::acquireQuerySlot(

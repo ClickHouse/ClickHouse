@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/UUID.h>
 #include <Common/Scheduler/IResourceManager.h>
 #include <base/types.h>
 
@@ -8,7 +9,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
-#include <vector>
+#include <optional>
 
 
 namespace DB
@@ -37,21 +38,20 @@ public:
     explicit QuerySchedulingGroup(ClassifierPtr classifier_) : classifier(std::move(classifier_)) {}
     ~QuerySchedulingGroup();
 
-    /// Lets the secondary queries of the distributed query `id` that arrive as `user` find `group`, without keeping
-    /// it alive. Returns the group that is registered for them: another one if it is already there.
+    /// Lets the secondary queries of the distributed query `id` that arrive as the user `user_id` find `group`, without
+    /// keeping it alive. Returns the group that is registered for them: another one if it is already there.
     /// `is_initial_query` tells that `group` belongs to the initial query, so this server made `id` itself.
     static QuerySchedulingGroupPtr registerGroup(
-        const DistributedQueryID & id, const String & user, const QuerySchedulingGroupPtr & group, bool is_initial_query);
+        const DistributedQueryID & id, const std::optional<UUID> & user_id, const QuerySchedulingGroupPtr & group, bool is_initial_query);
 
-    /// Returns the group of the distributed query `id` for a secondary query that arrived as `user`, or `nullptr`.
-    /// A client chooses the `id` that it sends, so `user` has to be the authenticated one: it keeps the queries of
+    /// Returns the group of the distributed query `id` for a secondary query that arrived as the user, or `nullptr`.
+    /// A client chooses the `id` that it sends, so the user has to be the authenticated one: it keeps the queries of
     /// other users out of the group.
-    static QuerySchedulingGroupPtr find(const DistributedQueryID & id, const String & user);
+    static QuerySchedulingGroupPtr find(const DistributedQueryID & id, const std::optional<UUID> & user_id, const String & user_name);
 
-    /// The initial query `id` of `user` sends a secondary query as `remote_user`. If it arrives at this server, it
-    /// joins the group too. Does nothing for the group of a secondary query: a client could have made up its `id`,
-    /// and would open a group for the queries of another user.
-    static void addRemoteUser(const DistributedQueryID & id, const String & user, const String & remote_user);
+    /// The initial query `id` sends a secondary query as `remote_user`. If it arrives at this server, it joins the
+    /// group too. Does nothing if the initial query does not run on this server.
+    static void addRemoteUser(const DistributedQueryID & id, const String & remote_user);
 
     [[nodiscard]] const ClassifierPtr & getClassifier() const { return classifier; }
 
@@ -62,11 +62,7 @@ public:
 
 private:
     const ClassifierPtr classifier;
-
-    /// Where the registry has this group. Guarded by the mutex of the registry.
-    DistributedQueryID registered_id;
-    std::vector<String> registered_users; /// The user of the query, then the remote users
-    bool is_initial_query = false;
+    DistributedQueryID registered_id; /// Set once, before the group is found by others
 
     std::timed_mutex admission_mutex;
     std::weak_ptr<QuerySlot> query_slot; /// Guarded by `admission_mutex`

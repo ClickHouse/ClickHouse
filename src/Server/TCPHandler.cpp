@@ -2965,6 +2965,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// gracefully instead of triggering rolling-upgrade incompatibilities.
     client_info.connection_parallel_replicas_protocol_version = client_parallel_replicas_protocol_version;
     client_info.is_from_introspection_port = is_from_introspection_port;
+    client_info.is_received_secondary_query = client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
 
     state->run_query_in_background = passed_settings[Setting::run_query_in_background].changed
         ? passed_settings[Setting::run_query_in_background].value
