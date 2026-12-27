@@ -71,8 +71,8 @@ public:
         add(place, columns, 0, arena);
     }
 
-    /// For a value that is neither a number nor a string, the batch search compares with `IColumn::compareAt`,
-    /// which orders NaN and NULL nested in the value differently than `add`.
+    /// For a value that is neither a number nor a string, `add` and the batch search compare by different code,
+    /// and for `SingleValueDataGenericWithColumn` they order NaN and NULL nested in the value differently.
     [[nodiscard]] bool canOptimizeEqualKeysRanges() const override
     {
         return !std::is_same_v<Data, SingleValueDataGeneric> && !std::is_same_v<Data, SingleValueDataGenericWithColumn>;

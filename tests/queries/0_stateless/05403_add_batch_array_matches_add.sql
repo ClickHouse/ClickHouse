@@ -1,5 +1,5 @@
--- For these functions `addBatchSinglePlace` differs from `add` (another of equal values than the first, NaN
--- and NULL nested in a value ordered differently, a condition of 2), so `arrayReduce` of an array of at
+-- For these functions `addBatchSinglePlace` may differ from `add` (another of equal values than the first, NaN
+-- and NULL nested in a value compared by different code, a condition of 2), so `arrayReduce` of an array of at
 -- least 16 elements must still give what `add` gives. With one row per block, the array is the whole column.
 
 SET max_block_size = 1;
