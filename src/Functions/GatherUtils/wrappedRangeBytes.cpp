@@ -47,8 +47,9 @@ size_t wrappedRangeBytes(const IColumn & column, size_t begin, size_t end)
             if (discriminators[i] == ColumnVariant::NULL_DISCRIMINATOR)
                 continue;
             auto & [first, count] = variant_ranges[discriminators[i]];
-            if (count++ == 0)
+            if (count == 0)
                 first = offsets[i];
+            ++count;
         }
 
         for (size_t i = 0; i < variant_ranges.size(); ++i)
