@@ -1,7 +1,6 @@
 ---
 description: 'Documentation for Comparison Functions'
 sidebarTitle: 'Comparison'
-slug: /sql-reference/functions/comparison-functions
 title: 'Comparison Functions'
 doc_type: 'reference'
 ---
@@ -228,7 +227,7 @@ Returns 1 if x is not in the set, 0 otherwise. [`UInt8`](/reference/data-types/i
 **Basic usage**
 
 ```sql title=Query
-SELECT notNullIn(NULL, tuple(1, NULL))
+SELECT notNullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1
 ```
 
 ```response title=Response
@@ -261,7 +260,7 @@ Returns 1 if x is not in the set, 0 otherwise. [`UInt8`](/reference/data-types/i
 **Basic usage**
 
 ```sql title=Query
-SELECT notNullIn(NULL, tuple(1, NULL))
+SELECT notNullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1
 ```
 
 ```response title=Response
@@ -294,7 +293,7 @@ Returns 1 if x is in the set, 0 otherwise. [`UInt8`](/reference/data-types/int-u
 **Basic usage**
 
 ```sql title=Query
-SELECT nullIn(NULL, tuple(1, NULL))
+SELECT nullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1
 ```
 
 ```response title=Response
@@ -327,7 +326,7 @@ Returns 1 if x is in the set, 0 otherwise. [`UInt8`](/reference/data-types/int-u
 **Basic usage**
 
 ```sql title=Query
-SELECT nullIn(NULL, tuple(1, NULL))
+SELECT nullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1
 ```
 
 ```response title=Response
@@ -737,6 +736,9 @@ SELECT 4 NOT IN (1, 2, 3)
 Introduced in: v1.1.0
 
 Checks if the left operand is NOT a member of the right operand set. Unlike `notIn`, NULL values are not skipped: NULL is compared with set elements, and NULL = NULL evaluates to true.
+
+This is the function that the `NOT IN` operator is rewritten to when the setting [`transform_null_in`](/reference/settings/session-settings/other#transform_null_in) is enabled.
+The same setting controls whether `NULL` values are kept in the set, so enable it when calling the function directly as well: without it, the set holds no `NULL` to compare with.
     
 
 **Syntax**
@@ -758,7 +760,7 @@ Returns 1 if x is not in the set, 0 otherwise. [`UInt8`](/reference/data-types/i
 **Basic usage**
 
 ```sql title=Query
-SELECT notNullIn(NULL, tuple(1, NULL))
+SELECT notNullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1
 ```
 
 ```response title=Response
@@ -770,6 +772,9 @@ SELECT notNullIn(NULL, tuple(1, NULL))
 Introduced in: v1.1.0
 
 Checks if the left operand is NOT a member of the right operand set. Unlike `notIn`, NULL values are not skipped: NULL is compared with set elements, and NULL = NULL evaluates to true.
+
+This is the function that the `NOT IN` operator is rewritten to when the setting [`transform_null_in`](/reference/settings/session-settings/other#transform_null_in) is enabled.
+The same setting controls whether `NULL` values are kept in the set, so enable it when calling the function directly as well: without it, the set holds no `NULL` to compare with.
      This is the IgnoreSet variant used for type analysis without creating the set.
 
 **Syntax**
@@ -791,7 +796,7 @@ Returns 1 if x is not in the set, 0 otherwise. [`UInt8`](/reference/data-types/i
 **Basic usage**
 
 ```sql title=Query
-SELECT notNullIn(NULL, tuple(1, NULL))
+SELECT notNullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1
 ```
 
 ```response title=Response
@@ -803,6 +808,9 @@ SELECT notNullIn(NULL, tuple(1, NULL))
 Introduced in: v1.1.0
 
 Checks if the left operand is a member of the right operand set. Unlike `in`, NULL values are not skipped: NULL is compared with set elements, and NULL = NULL evaluates to true.
+
+This is the function that the `IN` operator is rewritten to when the setting [`transform_null_in`](/reference/settings/session-settings/other#transform_null_in) is enabled.
+The same setting controls whether `NULL` values are kept in the set, so enable it when calling the function directly as well: without it, the set holds no `NULL` to compare with.
     
 
 **Syntax**
@@ -824,7 +832,7 @@ Returns 1 if x is in the set, 0 otherwise. [`UInt8`](/reference/data-types/int-u
 **Basic usage**
 
 ```sql title=Query
-SELECT nullIn(NULL, tuple(1, NULL))
+SELECT nullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1
 ```
 
 ```response title=Response
@@ -836,6 +844,9 @@ SELECT nullIn(NULL, tuple(1, NULL))
 Introduced in: v1.1.0
 
 Checks if the left operand is a member of the right operand set. Unlike `in`, NULL values are not skipped: NULL is compared with set elements, and NULL = NULL evaluates to true.
+
+This is the function that the `IN` operator is rewritten to when the setting [`transform_null_in`](/reference/settings/session-settings/other#transform_null_in) is enabled.
+The same setting controls whether `NULL` values are kept in the set, so enable it when calling the function directly as well: without it, the set holds no `NULL` to compare with.
      This is the IgnoreSet variant used for type analysis without creating the set.
 
 **Syntax**
@@ -857,7 +868,7 @@ Returns 1 if x is in the set, 0 otherwise. [`UInt8`](/reference/data-types/int-u
 **Basic usage**
 
 ```sql title=Query
-SELECT nullIn(NULL, tuple(1, NULL))
+SELECT nullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1
 ```
 
 ```response title=Response

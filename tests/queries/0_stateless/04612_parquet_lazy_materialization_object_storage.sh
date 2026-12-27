@@ -52,18 +52,37 @@ SELECT '-- lazily read columns are shown in EXPLAIN';
 SELECT trim(explain) FROM (EXPLAIN actions = 1 SELECT k, s, arr FROM ${TABLE_FN} ORDER BY k LIMIT 3) WHERE explain LIKE '%Lazily read columns%';
 "
 
-# `enable_analyzer` is pinned because lazy materialization requires the analyzer
-# (see `QueryPlanOptimizationSettings`), and some CI configurations run with the old analyzer.
 # `s3_validate_etag_on_read` is pinned because for plain (non-data-lake) object storage the lazy
 # reread is only generation-safe on `S3` with the ETag-pinned GET, so the optimization applies to
 # this Minio-backed `s3(...)` battery only with the ETag validation on.
 for enabled in 1 0; do
     echo "-- query_plan_optimize_lazy_materialization_for_object_storage = $enabled"
     ${CLICKHOUSE_CLIENT} \
-        --enable_analyzer=1 \
         --s3_validate_etag_on_read=1 \
         --query_plan_optimize_lazy_materialization=1 \
         --query_plan_max_limit_for_lazy_materialization=0 \
         --query_plan_optimize_lazy_materialization_for_object_storage="$enabled" \
         --query "$QUERIES"
 done
+
+# A column named `__global_row_index` keeps the query on the regular plan.
+${CLICKHOUSE_CLIENT} --query "
+    INSERT INTO FUNCTION s3('${URL}/data_g.parquet', ${AUTH}, 'Parquet')
+    SELECT toString(number) AS __global_row_index, number AS k, concat('val_', toString(number)) AS s
+    FROM numbers(10)
+    SETTINGS s3_truncate_on_insert = 1;
+"
+
+G_FN="s3('${URL}/data_g.parquet', ${AUTH}, 'Parquet')"
+
+echo "-- a column named __global_row_index"
+${CLICKHOUSE_CLIENT} \
+    --s3_validate_etag_on_read=1 \
+    --query_plan_optimize_lazy_materialization=1 \
+    --query_plan_max_limit_for_lazy_materialization=0 \
+    --query_plan_optimize_lazy_materialization_for_object_storage=1 \
+    --query "
+SELECT __global_row_index, k, s FROM ${G_FN} ORDER BY __global_row_index LIMIT 1;
+SELECT __global_row_index, k, s FROM ${G_FN} ORDER BY k DESC LIMIT 1;
+SELECT countIf(explain LIKE '%LazilyReadFromObjectStorage%') FROM (EXPLAIN SELECT __global_row_index, k, s FROM ${G_FN} ORDER BY k DESC LIMIT 1);
+"

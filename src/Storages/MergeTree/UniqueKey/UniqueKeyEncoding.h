@@ -1,8 +1,10 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <Core/Names.h>
 #include <Core/Types.h>
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypePtr_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::UniqueKeyEncoding
@@ -37,5 +39,15 @@ void encodeBlock(
     const IColumn::Permutation * permutation,
     size_t max_size,
     VectorWithMemoryTracking<String> & out);
+
+/// Encode `block`'s `uk_names` columns, in unique-key order, into `out`.
+void encodeBlockKeys(
+    const Block & block,
+    const Names & uk_names,
+    size_t max_size,
+    VectorWithMemoryTracking<String> & out);
+
+/// Throws DATA_TYPE_CANNOT_BE_USED_IN_KEY if `encodeBlock` cannot encode values of `type`.
+void checkTypeIsSupported(const String & column_name, const DataTypePtr & type);
 
 }

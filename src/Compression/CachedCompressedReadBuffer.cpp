@@ -1,9 +1,11 @@
 #include <Compression/CachedCompressedReadBuffer.h>
+#include <Common/ServerOwnedMemory.h>
 
 #include <IO/WriteHelpers.h>
 #include <Compression/LZ4_decompress_faster.h>
 
 #include <utility>
+#include <IO/ByteRangeSet.h>
 
 
 namespace DB
@@ -30,22 +32,25 @@ void CachedCompressedReadBuffer::initInput()
 
 void CachedCompressedReadBuffer::prefetch(Priority priority)
 {
+    if ((read_until_position && file_pos >= *read_until_position) || cache->contains(UncompressedCache::hash(path, file_pos)))
+        return;
+
+    /// `seek` is lazy, so move `file_in` to the block that the next `nextImpl` reads,
+    /// otherwise the prefetch reads at a stale position and is discarded by that seek.
     initInput();
+    file_in->seek(file_pos, SEEK_SET);
     file_in->prefetch(priority);
 }
 
 
 bool CachedCompressedReadBuffer::nextImpl()
 {
-    /// Let's check for the presence of a decompressed block in the cache, grab the ownership of this block, if it exists.
-    UInt128 key = UncompressedCache::hash(path, file_pos);
-
-    owned_cell = cache->getOrSet(key, [&]()
+    auto load = [&]()
     {
         initInput();
         file_in->seek(file_pos, SEEK_SET);
 
-        auto cell = std::make_shared<UncompressedCacheCell>();
+        auto cell = makeServerOwned<UncompressedCacheCell>();
 
         size_t size_decompressed = 0;
         size_t size_compressed_without_checksum = 0;
@@ -54,17 +59,31 @@ bool CachedCompressedReadBuffer::nextImpl()
         if (cell->compressed_size)
         {
             cell->additional_bytes = codec->getAdditionalSizeAtTheEndOfBuffer();
-            cell->data.resize(size_decompressed + cell->additional_bytes);
+            {
+                ServerOwnedMemoryScope not_charged_to_query_or_user;
+                cell->data.resize(size_decompressed + cell->additional_bytes);
+            }
             decompressTo(cell->data.data(), size_decompressed, size_compressed_without_checksum);
         }
 
         return cell;
-    });
+    };
+
+    /// The cache is shared by every reader of the file, so a block at or past this reader's bound is not put into it.
+    if (read_until_position && file_pos >= *read_until_position)
+    {
+        owned_cell = load();
+    }
+    else
+    {
+        /// Let's check for the presence of a decompressed block in the cache, grab the ownership of this block, if it exists.
+        owned_cell = cache->getOrSet(UncompressedCache::hash(path, file_pos), load);
+    }
 
     if (owned_cell->data.size() == 0)
         return false;
 
-    working_buffer = Buffer(owned_cell->data.data(), owned_cell->data.data() + owned_cell->data.size() - owned_cell->additional_bytes);
+    working_buffer = WorkingBuffer::fromPaddedStorage(owned_cell->data, 0, owned_cell->data.size() - owned_cell->additional_bytes);
 
     /// nextimpl_working_buffer_offset is set in the seek function (lazy seek). So we have to
     /// check that we are not seeking beyond working buffer.
@@ -72,6 +91,8 @@ bool CachedCompressedReadBuffer::nextImpl()
         throw Exception(ErrorCodes::SEEK_POSITION_OUT_OF_BOUND, "Seek position is beyond the decompressed block (pos: "
         "{}, block size: {})", nextimpl_working_buffer_offset, toString(working_buffer.size()));
 
+    if (ranges_read)
+        recordBlockRead(file_pos, file_pos + owned_cell->compressed_size);
     file_pos += owned_cell->compressed_size;
 
     return true;
@@ -88,19 +109,20 @@ void CachedCompressedReadBuffer::seek(size_t offset_in_compressed_file, size_t o
 {
     /// Nothing to do if we already at required position
     if (!owned_cell && file_pos == offset_in_compressed_file
-        && ((!buffer().empty() && offset() == offset_in_decompressed_block) ||
-            nextimpl_working_buffer_offset == offset_in_decompressed_block))
+        && nextimpl_working_buffer_offset == offset_in_decompressed_block)
         return;
 
+    /// Guarded subtraction, so that a corrupt mark near `SIZE_MAX` cannot alias `file_pos` through a wrapped sum.
     if (owned_cell &&
-        offset_in_compressed_file == file_pos - owned_cell->compressed_size &&
+        offset_in_compressed_file <= file_pos &&
+        file_pos - offset_in_compressed_file == owned_cell->compressed_size &&
         offset_in_decompressed_block <= working_buffer.size())
     {
         pos = working_buffer.begin() + offset_in_decompressed_block;
     }
     else
     {
-        /// Remember position in compressed file (will be moved in nextImpl)
+        /// Defer the file seek until a cache miss in `prefetch` or `nextImpl`.
         file_pos = offset_in_compressed_file;
         /// We will discard our working_buffer, but have to account rest bytes
         bytes += offset();
@@ -112,6 +134,13 @@ void CachedCompressedReadBuffer::seek(size_t offset_in_compressed_file, size_t o
         /// the next ReadBuffer::next() call
         nextimpl_working_buffer_offset = offset_in_decompressed_block;
     }
+}
+
+
+void CachedCompressedReadBuffer::setRequestMap(ByteRangeSet ranges)
+{
+    initInput();
+    file_in->setRequestMap(std::move(ranges));
 }
 
 }

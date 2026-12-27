@@ -2,7 +2,6 @@ import argparse
 import json
 import re
 import sys
-import time
 import traceback
 from datetime import datetime
 from typing import List, Optional
@@ -16,7 +15,7 @@ from ci.praktika.git import Git
 from ci.praktika.interactive import UserPrompt
 from ci.praktika.issue import Issue, IssueLabels, TestCaseIssueCatalog
 from ci.praktika.result import Result
-from ci.praktika.utils import Shell
+from ci.praktika.utils import Shell, Utils
 from ci.settings.settings import CI_DB_READ_URL, CI_DB_READ_USER, TEST_FAILURE_PATTERNS
 
 
@@ -41,10 +40,10 @@ head_sha = None
 class JobTypes:
     STATELESS = "Stateless"
     INTEGRATION = "Integration"
-    AST_FUZZER = "AST Fuzzer"
+    AST_FUZZER = "AST fuzzer"
     BUILD = "Build"
     FORMATTER = "Formatter"
-    BUZZ_FUZZER = "Buzz"
+    LACASA_FUZZER = "La Casa Del Dolor"
     DOCKER = "Docker"
     COMPATIBILITY = "Compatibility"
     INSTALL = "Install"
@@ -59,40 +58,36 @@ class JobTypes:
     UNIT_TESTS = "Unit tests"
 
 
+GROENEAI_LOGIN = "groeneai"
+# Master test jobs run in the hourly `MasterTests` workflow on the newest master head,
+# not in `MasterCI`, which only builds every push (see `ci/workflows/master_tests.py`).
+MASTER_TESTS_WORKFLOW = "MasterTests"
+MAX_COMMENT_LENGTH = 65536
+
+
+def get_job_report_url(pr_number, head_sha, job_name=""):
+    quoted_job_name = quote(job_name, safe="")
+    if not pr_number:
+        res = (
+            "https://s3.amazonaws.com/clickhouse-test-reports/json.html"
+            f"?REF=master&sha={head_sha}&name_0={MASTER_TESTS_WORKFLOW}"
+        )
+    else:
+        res = (
+            "https://s3.amazonaws.com/clickhouse-test-reports/json.html"
+            f"?PR={pr_number}&sha={head_sha}&name_0=PR"
+        )
+    if job_name:
+        res += f"&name_1={quoted_job_name}"
+    return res
+
+
 class CreateIssue:
     @classmethod
-    def get_job_report_url(cls, pr_number, head_sha, job_name=""):
-        quoted_job_name = quote(job_name, safe="")
-        if not pr_number:
-            res = (
-                "https://s3.amazonaws.com/clickhouse-test-reports/json.html"
-                f"?REF=master&sha={head_sha}&name_0=MasterCI"
-            )
-        else:
-            res = (
-                "https://s3.amazonaws.com/clickhouse-test-reports/json.html"
-                f"?PR={pr_number}&sha={head_sha}&name_0=PR"
-            )
-        if job_name:
-            res += f"&name_1={quoted_job_name}"
-        return res
-
-    @classmethod
     def create_and_link_gh_issue(
-        cls, title: str, body: str, labels: List[str], repo_name: str = PUBLIC_REPO
-    ) -> str:
-        """
-        Helper method to create a GitHub issue and link it to this failure.
-
-        Args:
-            title: Issue title
-            body: Issue body (markdown)
-            labels: List of labels to apply
-            repo_name: GitHub repository to create the issue in
-
-        Returns:
-            bool: True if issue was created successfully, False otherwise
-        """
+        cls, title: str, body: str, labels: List[str], repo_name: str
+    ) -> Optional[Issue]:
+        """Show the issue and create it on confirmation. Returns None if the user declined."""
         print(f"\nIssue to create (repo: {repo_name}):")
         print("-" * 100)
         print(f"- Title:\n  {title}")
@@ -100,29 +95,36 @@ class CreateIssue:
         print(f"- Body:\n{body}")
         print("-" * 100)
         body = (
-            "_Important: This issue was automatically generated and is used by CI for matching failures. "
-            "DO NOT modify the body content. DO NOT remove labels._\n\n"
+            "_Important: This issue was automatically generated and will be closed as trash. "
+            "Do not create trash. Please take a look at this issue, provide the analysis, and remove this line._\n\n"
         ) + body
 
-        if not UserPrompt.confirm("Proceed with issue creation?"):
-            return ""
+        if not UserPrompt.confirm("Proceed with issue creation (highly not recommended)?"):
+            return None
 
         return Issue.create_from(
             title=title, body=body, labels=labels
         ).create_on_gh(repo_name=repo_name)
 
     @classmethod
+    def ask_failure_reason(cls, result, question, default=None) -> Optional[str]:
+        """The output text that identifies the failure, or None if there is no output."""
+        if not result.info.strip():
+            print("Cannot create the issue: the failure has no output to identify it by")
+            return None
+        return UserPrompt.get_string(
+            question, validator=lambda x: x.strip() and x in result.info, default=default
+        )
+
+    @classmethod
     def create_gh_issue_on_flaky_or_broken_test(
-        cls, result, job_name, *, pr_num=None, sha=None, repo=PUBLIC_REPO
+        cls, result, job_name, *, repo, report_url
     ):
         print(CreateIssue.repr_result(result))
 
-        _pr = pr_num if pr_num is not None else pr_number
-        _sha = sha if sha is not None else head_sha
-
         test_name = result.name
         if "[" in result.name:
-            # Despite parameter might be valuable for failure reproduction, drop it for simplicity
+            # Drop the parameters for simplicity
             test_name = test_name.split("[")[0]
 
         failure_reason_default = None
@@ -131,31 +133,32 @@ class CreateIssue:
                 failure_reason_default = pattern
                 break
 
-        failure_reason = UserPrompt.get_string(
+        failure_reason = cls.ask_failure_reason(
+            result,
             "\nEnter the exact error text from the test output above that identifies the failure.\n"
             "This must be a substring from the output (e.g., 'result differs with reference', 'Client failed! Return code: 210').\n"
             "It will be used to match and group similar failures",
-            validator=lambda x: x in result.info,
             default=failure_reason_default,
         )
+        if failure_reason is None:
+            return None
         if result.name.startswith("test_"):
             # pytest case
             test_name = UserPrompt.get_string(
                 "\nEnter the test name. Must be full match with the failed test or omiting parameters or test function name for broader matching",
-                validator=lambda x: result.name.startswith(x),
+                validator=lambda x: x
+                in (result.name, result.name.split("[")[0], result.name.split("::")[0]),
                 default=result.name,
             )
         ci_report_line = (
-            f"CI report: [{job_name}]({cls.get_job_report_url(_pr, _sha, job_name)})\n"
-            if repo == PUBLIC_REPO
-            else ""
+            f"CI report: [{job_name}]({report_url})\n" if report_url else ""
         )
         title = f"Flaky test: {test_name}"
         body = f"""\
 Test name: {test_name}
 Failure reason: {failure_reason}
 {ci_report_line}
-Failing test history: [cidb]({CIDB(url=CI_DB_READ_URL, user=CI_DB_READ_USER, passwd="").get_link_to_test_case_statistics(result.name, job_name, [failure_reason], test_output=result.info, pr_base_branches=['master'])})
+Failing test history: [cidb]({CIDB(url=CI_DB_READ_URL).get_link_to_test_case_statistics(result.name, job_name, [failure_reason], test_output=result.info, user=CI_DB_READ_USER, pr_base_branches=['master'])})
 
 Test output:
 ```
@@ -167,43 +170,45 @@ Test output:
         return cls.create_and_link_gh_issue(title, body, labels, repo_name=repo)
 
     @classmethod
-    def extract_unit_test_title(cls, result):
-        """
-        Extract a meaningful issue title from unit test output.
-        Looks for sanitizer summaries or gtest failure markers.
-        Falls back to the result name if nothing is found.
-        """
+    def extract_unit_test_failure(cls, result):
+        """(title, output line) of the sanitizer report or the failed gtest, else (result.name, None)."""
         info = result.info or ""
-        # Look for sanitizer SUMMARY line, e.g.:
-        #   SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /path/File.h:229:25
-        m = re.search(
-            r"SUMMARY:\s+(\w+):\s+\S+\s+\S*/([^/\s]+:\d+)", info
-        )
+        # SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /path/File.h:229:25
+        m = re.search(r"SUMMARY:[ \t]+(\w+):[ \t]+\S+[ \t]+\S*/([^/\s]+:\d+)", info)
         if m:
-            return f"{m.group(1)} in {m.group(2)}"
-        # Look for gtest FAILED marker, e.g.:
-        #   [  FAILED  ] TestSuite.TestName (123 ms)
-        m = re.search(r"\[\s+FAILED\s+\]\s+(\S+)", info)
+            return f"{m.group(1)} in {m.group(2)}", m.group(0)
+        # [  FAILED  ] TestSuite.TestName (123 ms)
+        m = re.search(r"\[[ \t]+FAILED[ \t]+\][ \t]+(\S+)", info)
         if m:
-            return m.group(1)
-        return result.name
+            return m.group(1), m.group(0)
+        return result.name, None
 
     @classmethod
     def create_gh_issue_on_fuzzer_or_stress_finding(
-        cls, result, job_name, *, pr_num=None, sha=None, repo=PUBLIC_REPO
+        cls, result, job_name, *, repo, report_url
     ):
-        _pr = pr_num if pr_num is not None else pr_number
-        _sha = sha if sha is not None else head_sha
-
+        title, default, failure_reason = result.name, None, ""
+        if "Unit tests" in job_name:
+            title, default = cls.extract_unit_test_failure(result)
+        # Without a stack trace id, the name also matches unrelated failures
+        if "(STID: " not in result.name:
+            print(cls.repr_result(result))
+            failure_reason = cls.ask_failure_reason(
+                result,
+                "Enter the exact text from the output above that identifies the failure",
+                default=default,
+            )
+            if failure_reason is None:
+                return None
         ci_report_line = (
-            f"CI report: [{job_name}]({cls.get_job_report_url(_pr, _sha, job_name)})\n"
-            if repo == PUBLIC_REPO
-            else ""
+            f"CI report: [{job_name}]({report_url})\n" if report_url else ""
         )
-        title = result.name
+        failure_reason_line = (
+            f"Failure reason: {failure_reason}\n" if failure_reason else ""
+        )
         body = f"""\
 Test name: {result.name}
-{ci_report_line}Failing test history: [cidb]({result.get_label_link(Result.Label.CIDB)})
+{failure_reason_line}{ci_report_line}Failing test history: [cidb]({result.get_label_link(Result.Label.CIDB)})
 
 Test output:
 ```
@@ -211,53 +216,42 @@ Test output:
 ```
 """
         labels = [IssueLabels.CI_ISSUE, IssueLabels.FUZZ]
-        if "sanitizer" in result.name.lower():
+        if "sanitizer" in title.lower():
             labels.append(IssueLabels.SANITIZER)
 
         return cls.create_and_link_gh_issue(title, body, labels, repo_name=repo)
 
     @classmethod
-    def can_process(cls, job_result, test_result):
-        if any(key in job_result.name for key in ("Unit",)):
-            return True
+    def get_skip_reason(cls, job_result, test_result) -> str:
+        """Why only an infrastructure issue fits the failure, or an empty string."""
+        if "OOM" in test_result.name:
+            return "cannot handle OOM errors"
+        if "Unit" in job_result.name:
+            return ""
         if job_result.is_error() or test_result.is_error() or job_result.is_dropped():
-            print(
-                f"Cannot handle dropped or error status in job [{job_result.name}] - skip"
-            )
-            return False
+            return "cannot handle dropped or error status"
         if len(job_result.results) > 10:
-            print("Cannot handle more than 10 test failures in one job - skip")
-            return False
+            return "cannot handle more than 10 test failures in one job"
         if any(key in job_result.name for key in ("Stateless", "Integration")):
-            return True
+            return ""
         if any(
             key in job_result.name
             for key in ("Performance", "Finish", "Bugfix", "Docker")
         ):
-            print("Job type is not supported yet")
-            return False
-        if any(key in job_result.name for key in ("Stress",)) and not any(
-            key in test_result.name for key in ("Server died",)
-        ):
-            return True
-        if "OOM" in test_result.name:
-            print("Cannot handle OOM errors - skip")
-            return False
+            return "job type is not supported yet"
+        if "Stress" in job_result.name and "Server died" not in test_result.name:
+            return ""
         if (
-            any(key in job_result.name for key in ("Buzz", "AST", "Unit tests"))
+            any(key in job_result.name for key in ("Buzz", "AST", "La Casa"))
             and job_result.results
         ):
-            return True
-        print("Cannot handle this failure - skip")
-        return False
+            return ""
+        return "cannot handle this failure"
 
     @classmethod
     def repr_result(cls, result):
         res = "\n - test output:\n"
-        # For ERROR status (typically job-level failures), meaningful output is usually at the end,
-        # so we truncate from the top to preserve the error details.
-        # For other statuses (test failures), the relevant information is often at the beginning,
-        # so we truncate from the bottom to preserve the initial context.
+        # A job-level ERROR has the useful output at the end, a test failure at the beginning.
         res += result.get_info_truncated(
             truncate_from_top=result.status == Result.Status.ERROR,
             max_info_lines_cnt=50,
@@ -268,55 +262,37 @@ Test output:
         return res
 
     @classmethod
-    def create_issue(cls, result, job_name, *, pr_num=None, sha=None, repo=PUBLIC_REPO):
+    def create_issue(cls, result, job_name, *, repo, report_url):
         """
-        Interactively create GitHub issues for failures that don't have existing issues.
+        Interactively create an issue for a failed test or a fuzzer or stress test finding.
 
-        Returns:
-            bool: True if issue was created successfully, False otherwise
+        report_url: CI report of the job to link from the issue, or None.
+        Returns the created Issue, or None if the user declined.
         """
-        kw = dict(pr_num=pr_num, sha=sha, repo=repo)
+        kw = dict(repo=repo, report_url=report_url)
         if any(key in job_name for key in ("Stateless", "Integration")):
             if re.match(r"^(\d{5}|test)_", result.name):
-                issue_url = cls.create_gh_issue_on_flaky_or_broken_test(
-                    result, job_name, **kw
-                )
-            else:
-                # Logical errors, Sanitizer, Seg faults - create fuzzer issue for these
-                issue_url = cls.create_gh_issue_on_fuzzer_or_stress_finding(
-                    result, job_name, **kw
-                )
-        elif any(key in job_name for key in ("Buzz", "AST", "Stress", "Unit tests")):
-            if "Unit tests" in job_name and result.name == job_name:
-                result.name = cls.extract_unit_test_title(result)
-            issue_url = cls.create_gh_issue_on_fuzzer_or_stress_finding(
-                result, job_name, **kw
-            )
-        else:
-            raise Exception(f"Unsupported job type: {job_name}")
-        return issue_url
+                return cls.create_gh_issue_on_flaky_or_broken_test(result, job_name, **kw)
+            # Logical errors, sanitizer reports, segfaults
+            return cls.create_gh_issue_on_fuzzer_or_stress_finding(result, job_name, **kw)
+        if any(key in job_name for key in ("Buzz", "AST", "La Casa", "Stress", "Unit tests")):
+            return cls.create_gh_issue_on_fuzzer_or_stress_finding(result, job_name, **kw)
+        raise Exception(f"Unsupported job type: {job_name}")
 
     @classmethod
     def create_infrastructure_issue(
-        cls, result, job_name, *, pr_num=None, sha=None, repo=PUBLIC_REPO
+        cls, result, job_name, *, repo, report_url
     ):
-        """
-        Interactively create GitHub issues for infrastructure failures that don't have existing issues.
-
-        Returns:
-            bool: True if issue was created successfully, False otherwise
-        """
-        _pr = pr_num if pr_num is not None else pr_number
-        _sha = sha if sha is not None else head_sha
-
+        """Like create_issue, but the issue matches failures by job and test patterns."""
         print(CreateIssue.repr_result(result))
-
-        failure_reason = UserPrompt.get_string(
+        failure_reason = cls.ask_failure_reason(
+            result,
             "Enter the exact error text from the test output above that identifies the failure.\n"
             "This must be a substring that appears in the output (e.g., 'Timeout', 'Connection refused').\n"
             "This text will be used to automatically detect and categorize similar failures in the future",
-            validator=lambda x: x in result.info,
         )
+        if failure_reason is None:
+            return None
         ci_failure_flags = UserPrompt.get_string(
             "Enter the CI failure flag associated with this failure type.\n"
             "Available options: 'retry_ok' (for transient failures that may succeed on retry) or leave empty for none",
@@ -324,43 +300,20 @@ Test output:
                 x in ("retry_ok", "") and result.has_label(x) if x else True
             ),
         )
-        # support only one flag for now, in future we may need to support multiple flags
+        # Only one flag is supported for now
         ci_failure_flags = [ci_failure_flags] if ci_failure_flags else []
-        menu = []
-        menu.append(("Block: Block merge until issue is resolved", "block"))
-        menu.append(
-            (
-                "Rerun: Automatically retry failed job once, block merge if retry also fails",
-                "rerun",
-            )
-        )
-        menu.append(
-            (
-                "Ignore: Allow merge regardless of this failure (use for known non-critical issues)",
-                "ignore",
-            )
-        )
-        required_ci_action = UserPrompt.select_from_menu(
-            menu, question="Select the CI action to take when this failure is detected"
-        )
-        job_pattern = (
-            UserPrompt.get_string(
-                f"Enter SQL LIKE pattern to match job names affected by this failure.\n"
-                f"Current job: '{job_name}'\n"
-                f"Use '%' as wildcard (e.g., '%Stateless%' matches any job containing 'Stateless')",
-                validator=lambda x: x
-                and all(part in job_name for part in x.split("%") if part),
-            )
-            or "%"
+        job_pattern = UserPrompt.get_string(
+            f"Enter SQL LIKE pattern to match job names affected by this failure.\n"
+            f"Current job: '{job_name}'\n"
+            f"Use '%' as wildcard (e.g., '%Stateless%' matches any job containing 'Stateless')",
+            validator=lambda x: x and Issue.matches_like_pattern(x, job_name),
         )
         test_pattern = (
             UserPrompt.get_string(
                 f"Enter SQL LIKE pattern to match test names affected by this failure.\n"
                 f"Current test: '{result.name}'\n"
                 f"Use '%' as wildcard (e.g., '%timeout%' matches any test containing 'timeout')",
-                validator=lambda x: all(
-                    part in result.name for part in x.split("%") if part
-                ),
+                validator=lambda x: Issue.matches_like_pattern(x, result.name),
             )
             or "%"
         )
@@ -368,17 +321,18 @@ Test output:
             "Enter a concise, descriptive title for this infrastructure issue",
             validator=lambda x: len(x.strip()) > 10,
         )
+        # CI has no other action yet: https://github.com/ClickHouse/ClickHouse/issues/144862
         body = f"""\
 Failure reason: {failure_reason}
 
 Failure flags: {', '.join(ci_failure_flags)}
 
-Required CI action: {required_ci_action[1]}
+Required CI action: ignore
 
 Job pattern: {job_pattern}
 Test pattern: {test_pattern}
 
-CI report example: [{job_name}]({cls.get_job_report_url(_pr, _sha, job_name) if repo == PUBLIC_REPO else 'N/A'})
+CI report example: [{job_name}]({report_url or 'N/A'})
 Test output example:
 ```
 {result.get_info_truncated(truncate_from_top=result.status == Result.Status.ERROR, max_info_lines_cnt=50, max_line_length=0)}
@@ -393,101 +347,33 @@ class CommitStatusCheck:
 
     @staticmethod
     def get_ci_praktika_result(pr_number, commit_sha):
+        # Reports live under the normalized workflow name, both as a path prefix
+        # and in the result file name:
+        #   PRs/<pr>/<sha>/<workflow>/result_<workflow>.json
+        #   REFs/master/<sha>/<workflow>/result_<workflow>.json
         if pr_number != 0:
-            report_url = f"https://s3.amazonaws.com/clickhouse-test-reports/PRs/{pr_number}/{commit_sha}/result_pr.json"
+            workflow = Utils.normalize_string("PR")
+            ref_prefix = f"PRs/{pr_number}"
         else:
-            report_url = f"https://s3.amazonaws.com/clickhouse-test-reports/REFs/master/{commit_sha}/result_masterci.json"
-        _ = Shell.check(f"curl {report_url} -o /tmp/result_pr.json > /dev/null 2>&1")
+            workflow = Utils.normalize_string(MASTER_TESTS_WORKFLOW)
+            ref_prefix = "REFs/master"
+        report_url = (
+            f"https://s3.amazonaws.com/clickhouse-test-reports/"
+            f"{ref_prefix}/{commit_sha}/{workflow}/result_{workflow}.json"
+        )
+        # -f so a missing report fails here instead of downloading the S3 error
+        # body and blowing up later in Result.from_file with an opaque parse error.
+        if not Shell.check(
+            f"curl -f {report_url} -o /tmp/result_pr.json > /dev/null 2>&1"
+        ):
+            if pr_number == 0:
+                raise RuntimeError(
+                    f"Failed to fetch CI report from {report_url}: {MASTER_TESTS_WORKFLOW} "
+                    "tests only the newest master head once an hour, so this commit may not "
+                    "have been tested on its own; check the next tested head instead"
+                )
+            raise RuntimeError(f"Failed to fetch CI report from {report_url}")
         return Result.from_file("/tmp/result_pr.json")
-
-    @staticmethod
-    def process_sync_status(commit_status_data: Optional[GH.CommitStatus], sha: str):
-        if not commit_status_data:
-            if not UserPrompt.confirm(
-                "CH Inc sync status is missing. Override to success?"
-            ):
-                sys.exit(0)
-            GH.post_commit_status(
-                CheckStatuses.CH_INC_SYNC,
-                Result.Status.OK,
-                "Manually overridden",
-                "",
-                sha=sha,
-                repo="ClickHouse/ClickHouse",
-            )
-            return
-        if commit_status_data.state in (Result.GHStatus.SUCCESS,):
-            pass
-        elif commit_status_data.state in (Result.GHStatus.FAILURE,):
-            if commit_status_data.description.startswith("tests failed"):
-                print(
-                    f"\nCH Sync failed for commit, description: {commit_status_data.description}"
-                )
-                if UserPrompt.confirm("You sure it can be ignored?"):
-                    GH.post_commit_status(
-                        commit_status_data.context,
-                        Result.Status.OK,
-                        "Ignored",
-                        commit_status_data.url,
-                        sha=sha,
-                        repo="ClickHouse/ClickHouse",
-                    )
-                else:
-                    sys.exit(0)
-            else:
-                print(
-                    f"\nCH Sync commit status state: {commit_status_data.state} and description: {commit_status_data.description} - cannot proceed"
-                )
-                sys.exit(1)
-        elif commit_status_data.state in (Result.GHStatus.PENDING,):
-            if commit_status_data.description == "tests started":
-                print(
-                    f"\n{commit_status_data.context} is pending with description {commit_status_data.description}"
-                )
-                if UserPrompt.confirm("You sure it can be ignored?"):
-                    GH.post_commit_status(
-                        commit_status_data.context,
-                        Result.Status.OK,
-                        "Ignored",
-                        commit_status_data.url,
-                        sha=sha,
-                        repo="ClickHouse/ClickHouse",
-                    )
-                else:
-                    sys.exit(0)
-            else:
-                print(
-                    f"\nCH Sync commit status state: {commit_status_data.state} and description: {commit_status_data.description} - cannot proceed"
-                )
-                sys.exit(0)
-
-    @staticmethod
-    def process_mergeable_check_status(
-        commit_status_data: Optional[GH.CommitStatus], sha: str
-    ):
-        override = False
-        if commit_status_data and commit_status_data.state in (Result.GHStatus.SUCCESS,):
-            pass
-        elif not commit_status_data:
-            override = True
-        elif commit_status_data.state in (Result.GHStatus.FAILURE,):
-            if UserPrompt.confirm("Do you want to override mergeable check?"):
-                override = True
-            else:
-                sys.exit(0)
-        else:
-            raise Exception(
-                f"Mergeable check commit status state: {commit_status_data.state} and description: {commit_status_data.description} - cannot proceed"
-            )
-        if override:
-            GH.post_commit_status(
-                CheckStatuses.MERGEABLE_CHECK,
-                Result.Status.OK,
-                "Manually overridden",
-                "",
-                sha=sha,
-                repo="ClickHouse/ClickHouse",
-            )
 
     @classmethod
     def get_commit_statuses(cls, head_sha: str) -> dict:
@@ -552,9 +438,10 @@ class CommitStatusCheck:
     @staticmethod
     def get_sync_pr_result(sync_pr_number, sync_sha):
         """Fetch the CI result for a sync PR via the S3 proxy."""
+        workflow = Utils.normalize_string("PR")
         report_url = (
             f"{S3_PROXY_BASE_URL}/{S3_PRIVATE_REPORT_BUCKET}"
-            f"/PRs/{sync_pr_number}/{sync_sha}/result_pr.json"
+            f"/PRs/{sync_pr_number}/{sync_sha}/{workflow}/result_{workflow}.json"
         )
         if not Shell.check(
             f"curl -f {report_url} -o /tmp/result_sync_pr.json > /dev/null 2>&1"
@@ -564,133 +451,73 @@ class CommitStatusCheck:
         return Result.from_file("/tmp/result_sync_pr.json")
 
 
-issues_created = 0
 ci_start_time = None
-create_infrastructure_issue = False
 
 
-def process_workflow_failures(workflow_result, repo, pr_num, sha, allow_infra_issues=False):
+def load_issue_catalog(repo):
+    catalog_name = (
+        TestCaseIssueCatalog.name if repo == PUBLIC_REPO else "issue_catalog_private"
+    )
+    try:
+        catalog = TestCaseIssueCatalog.from_fs(catalog_name)
+    except Exception as e:
+        print(f"Failed to load issue catalog: {e}")
+        catalog = None
+    if not catalog or catalog.updated_at < datetime.now().timestamp() - 10 * 60:
+        catalog = TestCaseIssueCatalog.from_gh(verbose=False, repo=repo)
+        catalog.name = catalog_name
+        catalog.dump()
+    print(f"Loaded {len(catalog.active_test_issues)} active issues from {repo}\n")
+    return catalog
+
+
+def process_workflow_failures(workflow_result, repo):
     """
-    Process CI workflow failures: match against known issues, create new ones interactively.
+    Process CI workflow failures: match them against open issues.
 
     Args:
         workflow_result: The workflow Result with failures (already filtered to failed)
         repo: GitHub repository name (e.g., "ClickHouse/ClickHouse")
-        pr_num: PR number in the target repo
-        sha: Commit SHA
-        allow_infra_issues: Whether to allow creating infrastructure issues
 
     Returns:
-        tuple: (known_failures, unknown_failures, not_finished_jobs, issues_created_count)
+        tuple: (known_failures, unknown_failures, not_finished_jobs)
     """
-    not_finished_jobs = []
-    known_failures = []
-    failures_to_process = []
-    unknown_failures = []
-    issues_created_count = 0
+    workflow_has_unknown_failures = any(
+        not leaf.has_label("issue")
+        for job_result in workflow_result.results
+        for leaf in (job_result.results or [job_result])
+    )
 
-    # Check if workflow has unknown failures before matching against open issues
-    workflow_has_unknown_failures = False
-    for job_result in workflow_result.results:
-        if not job_result.is_completed():
-            not_finished_jobs.append((job_result.name, job_result))
-        if not job_result.results:
-            if job_result.has_label("issue"):
-                known_failures.append((job_result.name, job_result))
-                job_result.set_comment("ISSUE EXISTS")
-                continue
-            else:
-                workflow_has_unknown_failures = True
-        for task_result in job_result.results:
-            if task_result.has_label("issue"):
-                known_failures.append((job_result.name, task_result))
-                task_result.set_comment("ISSUE EXISTS")
-                continue
-            else:
-                workflow_has_unknown_failures = True
-
-    # Check unknown failures against open issues
-    issue_catalog = None
     if workflow_has_unknown_failures:
-        catalog_name = (
-            TestCaseIssueCatalog.name
-            if repo == PUBLIC_REPO
-            else "issue_catalog_private"
-        )
-        try:
-            issue_catalog = TestCaseIssueCatalog.from_fs(catalog_name)
-        except Exception as e:
-            print(f"Failed to load issue catalog: {e}")
-            issue_catalog = None
-        if (
-            not issue_catalog
-            or issue_catalog.updated_at < datetime.now().timestamp() - 10 * 60
-        ):
-            issue_catalog = TestCaseIssueCatalog.from_gh(verbose=False, repo=repo)
-            issue_catalog.name = catalog_name
-            issue_catalog.dump()
-        print(f"Loaded {len(issue_catalog.active_test_issues)} active issues from {repo}\n")
-
-        # For non-public repos, also load public repo issues since the same flaky
+        issue_catalog = load_issue_catalog(repo)
+        # For non-public repos, also use public repo issues since the same flaky
         # tests may already have issues filed in the public repo
         if repo != PUBLIC_REPO:
-            try:
-                public_catalog = TestCaseIssueCatalog.from_fs(
-                    TestCaseIssueCatalog.name
-                )
-            except Exception:
-                public_catalog = None
-            if (
-                not public_catalog
-                or public_catalog.updated_at
-                < datetime.now().timestamp() - 10 * 60
-            ):
-                public_catalog = TestCaseIssueCatalog.from_gh(
-                    verbose=False, repo=PUBLIC_REPO
-                )
-                public_catalog.dump()
-            print(
-                f"Loaded {len(public_catalog.active_test_issues)} active issues from {PUBLIC_REPO}\n"
+            issue_catalog.add_issues(
+                load_issue_catalog(PUBLIC_REPO).active_test_issues
             )
-            # Merge public issues into the catalog for matching
-            existing_numbers = {i.number for i in issue_catalog.active_test_issues}
-            for issue in public_catalog.active_test_issues:
-                if issue.number not in existing_numbers:
-                    issue_catalog.active_test_issues.append(issue)
 
         print("Checking failures against open issues...\n")
         for issue in issue_catalog.active_test_issues:
             issue.check_result(workflow_result)
 
-        failures_to_process = []
-        not_finished_jobs = []
-        # Reset and fill again after checking against existing issues
-        known_failures = []
-        unknown_failures = []
-
-        for result in workflow_result.results:
-            if result.has_label("issue"):
-                known_failures.append((result.name, result))
-                result.set_comment("ISSUE EXISTS")
-                continue
-            if not result.is_completed():
-                not_finished_jobs.append((result.name, result))
-                continue
-            if not result.results:
-                if not CreateIssue.can_process(result, result):
-                    unknown_failures.append((result.name, result))
-                    continue
-                failures_to_process.append((result.name, result))
+    not_finished_jobs = []
+    known_failures = []
+    unknown_failures = []
+    for result in workflow_result.results:
+        if result.has_label("issue"):
+            known_failures.append((result.name, result))
+            result.set_comment("ISSUE EXISTS")
+            continue
+        if not result.is_completed():
+            not_finished_jobs.append((result.name, result))
+            continue
+        for sub_result in result.results or [result]:
+            if sub_result.has_label("issue"):
+                known_failures.append((result.name, sub_result))
+                sub_result.set_comment("ISSUE EXISTS")
             else:
-                for sub_result in result.results:
-                    if sub_result.has_label("issue"):
-                        known_failures.append((result.name, sub_result))
-                        sub_result.set_comment("ISSUE EXISTS")
-                        continue
-                    if not CreateIssue.can_process(result, sub_result):
-                        unknown_failures.append((result.name, sub_result))
-                        continue
-                    failures_to_process.append((result.name, sub_result))
+                unknown_failures.append((result.name, sub_result))
 
     if not_finished_jobs:
         if not UserPrompt.confirm(
@@ -698,51 +525,189 @@ def process_workflow_failures(workflow_result, repo, pr_num, sha, allow_infra_is
         ):
             sys.exit(0)
 
+    return known_failures, unknown_failures, not_finished_jobs
+
+
+def create_issues(
+    workflow_result,
+    known_failures,
+    unknown_failures,
+    repo,
+    *,
+    allow_infra_issues,
+    pr_number=None,
+    head_sha=None,
+):
+    """
+    Interactively create issues in `repo` for the failures without a known issue.
+
+    pr_number, head_sha: the change under check, to link its CI report from the
+    issues. Omit them if the report is not public.
+    Returns (known_failures, unknown_failures) with the failures that got an
+    issue moved to known.
+    """
+    if not unknown_failures:
+        return known_failures, unknown_failures
+
+    if repo != PUBLIC_REPO:
+        # A public issue created in this run covers the same failure here
+        for issue in load_issue_catalog(PUBLIC_REPO).active_test_issues:
+            issue.check_result(workflow_result)
+
+    failures_to_process = []
+    for job_name, failure_result in unknown_failures:
+        if failure_result.has_label(Result.Label.ISSUE):
+            continue
+        skip_reason = CreateIssue.get_skip_reason(
+            workflow_result.get_sub_result_by_name(job_name), failure_result
+        )
+        # An infrastructure issue fits any failure
+        if skip_reason and not allow_infra_issues:
+            print(f"Skip [{failure_result.name}] in [{job_name}]: {skip_reason}")
+        else:
+            failures_to_process.append((job_name, failure_result, skip_reason))
+
     if failures_to_process:
-        kw = dict(pr_num=pr_num, sha=sha, repo=repo)
-        failure_cnt = 0
-        print("\nStart processing unknown failures one by one:")
-        for job_name, failure_result in failures_to_process:
-            print("")
-            failure_cnt += 1
-            print(f"{failure_cnt}. [ {failure_result.status} ] {failure_result.name}")
-            if job_name != failure_result.name:
-                print(f"  in {job_name}")
-                print(f"cidb: {failure_result.get_label_link(Result.Label.CIDB)}")
+        issue_catalog = load_issue_catalog(repo)
+        print(f"\nStart processing unknown failures in {repo} one by one:")
+    else:
+        print(f"\nNo failures to create an issue for in {repo}")
+    for failure_cnt, (job_name, failure_result, skip_reason) in enumerate(
+        failures_to_process, start=1
+    ):
+        if failure_result.has_label(Result.Label.ISSUE):
+            continue
 
-            # Create new issue if user confirms
-            if UserPrompt.confirm("Create GitHub issue for this failure?"):
-                if allow_infra_issues and UserPrompt.confirm(
-                    "Create infrastructure issue?"
-                ):
-                    print(
-                        "Creating infrastructure issue [--create-infrastructure-issue]"
-                    )
-                    ci_issue = CreateIssue.create_infrastructure_issue(
-                        failure_result, job_name, **kw
-                    )
-                else:
-                    ci_issue = CreateIssue.create_issue(
-                        failure_result, job_name, **kw
-                    )
-                if ci_issue:
-                    print(f"Issue created: {ci_issue.url}")
-                    if issue_catalog:
-                        issue_catalog.active_test_issues.append(ci_issue)
-                        issue_catalog.dump()
-                    failure_result.set_comment("ISSUE CREATED")
-                    failure_result.set_label(Result.Label.ISSUE, link=ci_issue.url)
-                    known_failures.append((job_name, failure_result))
-                    issues_created_count += 1
-                else:
-                    print("WARNING: Issue has not been created - skipping this failure")
-                    unknown_failures.append((job_name, failure_result))
-                # Let user read resolution before moving to the next failure
-                time.sleep(3)
-            else:
-                unknown_failures.append((job_name, failure_result))
+        print("")
+        print(f"{failure_cnt}. [ {failure_result.status} ] {failure_result.name}")
+        if job_name != failure_result.name:
+            print(f"  in {job_name}")
+            print(f"cidb: {failure_result.get_label_link(Result.Label.CIDB)}")
 
-    return known_failures, unknown_failures, not_finished_jobs, issues_created_count
+        question = "Create GitHub issue for this failure?"
+        if skip_reason:
+            print(f"Only an infrastructure issue is possible: {skip_reason}")
+            question = "Create infrastructure issue for this failure?"
+        if not UserPrompt.confirm(question):
+            continue
+
+        create = CreateIssue.create_issue
+        if skip_reason or (
+            allow_infra_issues and UserPrompt.confirm("Create infrastructure issue?")
+        ):
+            print("Creating infrastructure issue [--create-infrastructure-issue]")
+            create = CreateIssue.create_infrastructure_issue
+        ci_issue = create(
+            failure_result,
+            job_name,
+            repo=repo,
+            report_url=(
+                get_job_report_url(pr_number, head_sha, job_name) if head_sha else None
+            ),
+        )
+        if not ci_issue:
+            print("WARNING: Issue has not been created - skipping this failure")
+            continue
+
+        print(f"Issue created: {ci_issue.url}")
+        # So that a rerun matches the new issue
+        issue_catalog.active_test_issues.append(ci_issue)
+        issue_catalog.dump()
+        # Explicit: a typed test name may not match the failure
+        failure_result.set_label(Result.Label.ISSUE, link=ci_issue.url)
+        # The issue may match other failures too
+        ci_issue.check_result(workflow_result)
+
+    def has_issue(failure):
+        return failure[1].has_label(Result.Label.ISSUE)
+
+    new_known_failures = [f for f in unknown_failures if has_issue(f)]
+    for _, failure_result in new_known_failures:
+        failure_result.set_comment("ISSUE CREATED")
+    return (
+        known_failures + new_known_failures,
+        [f for f in unknown_failures if not has_issue(f)],
+    )
+
+
+def post_investigation_request(
+    pr_number, head_sha, known_failures, unknown_failures, sync_failures_count
+):
+    """Ask groeneai in the PR to investigate and fix the failures, or link existing fixes."""
+
+    def describe(job_name, failure):
+        if failure.name == job_name:
+            return f"- `{job_name}`"
+        return f"- `{failure.name}` in `{job_name}`"
+
+    def plural(n):
+        return f"{n} failure{'s' if n != 1 else ''}"
+
+    header = [
+        f"@{GROENEAI_LOGIN}, please investigate the CI failures in this PR "
+        f"(commit {head_sha}) and fix them, or link existing fixes.",
+        "",
+        f"CI report: {get_job_report_url(pr_number, head_sha)}",
+    ]
+    footer = []
+    if sync_failures_count:
+        footer = ["", f"Also, {plural(sync_failures_count)} in the private sync PR."]
+
+    sections = []
+    if unknown_failures:
+        entries = []
+        for job_name, failure in unknown_failures:
+            cidb = failure.get_label_link(Result.Label.CIDB)
+            line = describe(job_name, failure)
+            if cidb:
+                line += f" ([history]({cidb}))"
+            entries.append(line)
+        sections.append(("Failures without a known issue:", entries))
+    if known_failures:
+        entries = []
+        for job_name, failure in known_failures:
+            issue = failure.get_label_link(Result.Label.ISSUE)
+            line = describe(job_name, failure)
+            if issue:
+                line += f": {issue}"
+            entries.append(line)
+        sections.append(("Failures with an open issue:", entries))
+
+    # GitHub rejects comments longer than 65536 characters, and history links
+    # embed SQL, so list failures only while the body fits in the budget
+    # (leaving room for the comment tags and the line about omitted failures).
+    budget = MAX_COMMENT_LENGTH - 1000 - len("\n".join(header + footer))
+    lines = list(header)
+    omitted = 0
+    for title, entries in sections:
+        title_lines = ["", title]
+        for entry in entries:
+            cost = len(entry) + 1 + (sum(len(x) + 1 for x in title_lines))
+            if omitted or cost > budget:
+                omitted += 1
+                continue
+            lines += title_lines + [entry]
+            budget -= cost
+            title_lines = []
+    if omitted:
+        lines += [
+            "",
+            f"{omitted} more failure{'s are' if omitted != 1 else ' is'} not listed "
+            "because of the comment size limit, see the CI report.",
+        ]
+    lines += footer
+    body = "\n".join(lines) + "\n"
+    assert len(body) < MAX_COMMENT_LENGTH
+    print(f"\nPosting investigation request to PR #{pr_number}:\n{body}")
+    if not GH.post_fresh_comment(
+        tag="investigate_failures",
+        body=body,
+        pr=pr_number,
+        repo=PUBLIC_REPO,
+        verbose=False,
+    ):
+        print("ERROR: failed to post investigation request")
+        sys.exit(1)
 
 
 def print_failure_summary(known_failures, unknown_failures, not_finished_jobs, label=""):
@@ -767,7 +732,7 @@ def print_failure_summary(known_failures, unknown_failures, not_finished_jobs, l
 
 
 def main():
-    global head_sha, pr_number, create_infrastructure_issue
+    global head_sha, pr_number
     is_master_commit = False
 
     # Parse command-line arguments
@@ -786,7 +751,6 @@ def main():
         help="Create infrastructure issues for failures",
     )
     args = parser.parse_args()
-    create_infrastructure_issue = args.create_infrastructure_issue
 
     # Check gh CLI version
     gh_version_output = Shell.get_output("gh --version")
@@ -863,7 +827,7 @@ def main():
 
     print(f"Change URL: {pr_url}")
     print(f"Commit SHA: {head_sha}")
-    print(f"CI Report: {CreateIssue.get_job_report_url(pr_number, head_sha)}")
+    print(f"CI Report: {get_job_report_url(pr_number, head_sha)}")
 
     if not is_master_commit:
         status_map = CommitStatusCheck.get_commit_statuses(head_sha)
@@ -893,112 +857,153 @@ def main():
     global ci_start_time
     ci_start_time = workflow_result.start_time
 
-    known_failures, unknown_failures, not_finished_jobs, new_issues_count = (
-        process_workflow_failures(
-            workflow_result,
-            PUBLIC_REPO,
-            pr_number,
-            head_sha,
-            allow_infra_issues=create_infrastructure_issue,
-        )
+    known_failures, unknown_failures, not_finished_jobs = process_workflow_failures(
+        workflow_result, PUBLIC_REPO
     )
-    pre_existing_issues_count = len(known_failures) - new_issues_count
-    global issues_created
-    issues_created += new_issues_count
 
     print_failure_summary(known_failures, unknown_failures, not_finished_jobs)
 
     if is_master_commit:
+        # No PR to comment in, so only issues can be created.
+        create_issues(
+            workflow_result,
+            known_failures,
+            unknown_failures,
+            PUBLIC_REPO,
+            allow_infra_issues=args.create_infrastructure_issue,
+            pr_number=pr_number,
+            head_sha=head_sha,
+        )
         sys.exit(0)
 
-    # Process sync PR failures if sync CI failed with test failures
+    # Process the sync PR result regardless of the "CH Inc sync" commit status as stress test failures are ignored by it.
+    sync_workflow_result = None
     sync_known_failures = []
     sync_unknown_failures = []
-    if (
-        sync_status
-        and sync_status.state == Result.GHStatus.FAILURE
-        and sync_status.description == "tests failed"
-    ):
-        print("\n=== Processing Sync PR (CH Inc sync) failures ===")
+    sync_not_finished = []
+    sync_checked = False
+    sync_status_text = (
+        f"{sync_status.state} - {sync_status.description}" if sync_status else "unknown"
+    )
+    print(
+        f"\n=== Processing Sync PR ({CheckStatuses.CH_INC_SYNC}: {sync_status_text}) ==="
+    )
 
-        # Check proxy connectivity before proceeding
-        process_sync = False
-        while True:
-            if Shell.check(
-                f"curl -sf --connect-timeout 5 {S3_PROXY_BASE_URL} -o /dev/null 2>&1"
-            ):
-                process_sync = True
-                break
-            print(
-                f"WARNING: S3 proxy at {S3_PROXY_BASE_URL} is not reachable. "
-                "Connect to VPN/Tailscale to access sync PR results."
-            )
-            answer = UserPrompt.select_from_menu(
-                [
-                    ("Skip sync PR processing", "skip"),
-                    ("Retry (after connecting to VPN)", "retry"),
-                ],
-                question="S3 proxy is not available",
-            )
-            if answer[1] == "skip":
-                print("Skipping sync PR processing")
-                break
+    # Check proxy connectivity before proceeding
+    process_sync = False
+    while True:
+        if Shell.check(
+            f"curl -sf --connect-timeout 5 {S3_PROXY_BASE_URL} -o /dev/null 2>&1"
+        ):
+            process_sync = True
+            break
+        print(
+            f"WARNING: S3 proxy at {S3_PROXY_BASE_URL} is not reachable. "
+            "Connect to VPN/Tailscale to access sync PR results."
+        )
+        answer = UserPrompt.select_from_menu(
+            [
+                ("Skip sync PR processing", "skip"),
+                ("Retry (after connecting to VPN)", "retry"),
+            ],
+            question="S3 proxy is not available",
+        )
+        if answer[1] == "skip":
+            print("Skipping sync PR processing")
+            break
 
-        if process_sync:
-            sync_pr_info = CommitStatusCheck.get_sync_pr_info(pr_number)
-            if sync_pr_info:
-                sync_pr_num, sync_sha = sync_pr_info
-                print(
-                    f"Sync PR: {SYNC_REPO}#{sync_pr_num} (sha: {sync_sha[:12]})"
+    if process_sync:
+        sync_pr_info = CommitStatusCheck.get_sync_pr_info(pr_number)
+        if sync_pr_info:
+            sync_pr_num, sync_sha = sync_pr_info
+            print(f"Sync PR: {SYNC_REPO}#{sync_pr_num} (sha: {sync_sha[:12]})")
+            sync_workflow_result = CommitStatusCheck.get_sync_pr_result(
+                sync_pr_num, sync_sha
+            )
+            if sync_workflow_result:
+                sync_workflow_result = (
+                    sync_workflow_result.to_failed_results_with_flat_leaves()
                 )
-                sync_workflow_result = CommitStatusCheck.get_sync_pr_result(
-                    sync_pr_num, sync_sha
+                (
+                    sync_known_failures,
+                    sync_unknown_failures,
+                    sync_not_finished,
+                ) = process_workflow_failures(sync_workflow_result, SYNC_REPO)
+                sync_checked = True
+                print_failure_summary(
+                    sync_known_failures,
+                    sync_unknown_failures,
+                    sync_not_finished,
+                    label="Sync",
                 )
-                if sync_workflow_result:
-                    sync_workflow_result = (
-                        sync_workflow_result.to_failed_results_with_flat_leaves()
-                    )
-                    (
-                        sync_known_failures,
-                        sync_unknown_failures,
-                        sync_not_finished,
-                        _,
-                    ) = process_workflow_failures(
-                        sync_workflow_result,
-                        SYNC_REPO,
-                        sync_pr_num,
-                        sync_sha,
-                        allow_infra_issues=create_infrastructure_issue,
-                    )
-                    print_failure_summary(
-                        sync_known_failures,
-                        sync_unknown_failures,
-                        sync_not_finished,
-                        label="Sync",
-                    )
-                else:
-                    print("WARNING: Could not fetch sync PR result - skipping")
             else:
-                print("WARNING: Could not find sync PR - skipping")
+                print("WARNING: Could not fetch sync PR result - skipping")
+        else:
+            print("WARNING: Could not find sync PR - skipping")
 
-    question = "CI status:\n"
-    if unknown_failures or issues_created > 0 or pre_existing_issues_count > 0:
+    public_failed = known_failures or unknown_failures
+    sync_failed = sync_known_failures or sync_unknown_failures
+    if public_failed or sync_failed or not_finished_jobs or sync_not_finished:
+        summary = "CI status:\n"
         if not_finished_jobs:
-            question += f" - {len(not_finished_jobs)} not finished job{'s' if len(not_finished_jobs) != 1 else ''}\n"
+            summary += f" - {len(not_finished_jobs)} not finished job{'s' if len(not_finished_jobs) != 1 else ''}\n"
         if unknown_failures:
-            question += f" - {len(unknown_failures)} unknown failure{'s' if len(unknown_failures) != 1 else ''}\n"
+            summary += f" - {len(unknown_failures)} unknown failure{'s' if len(unknown_failures) != 1 else ''}\n"
         if known_failures:
-            question += f" - {len(known_failures)} known failure{'s' if len(known_failures) != 1 else ''}\n"
-        question += " - all other checks passed\n"
-        question += f" - Sync status: {sync_status.state}, description: {sync_status.description}\n"
-        if sync_known_failures or sync_unknown_failures:
-            question += f" - Sync failures: {len(sync_known_failures)} known, {len(sync_unknown_failures)} unknown\n"
+            summary += f" - {len(known_failures)} known failure{'s' if len(known_failures) != 1 else ''}\n"
+        summary += " - all other public checks passed\n"
+        summary += f" - Sync status: {sync_status_text}\n"
+        if sync_not_finished:
+            summary += f" - Sync not finished: {len(sync_not_finished)} job{'s' if len(sync_not_finished) != 1 else ''}\n"
+        if sync_failed:
+            summary += f" - Sync failures: {len(sync_known_failures)} known, {len(sync_unknown_failures)} unknown\n"
+    elif sync_checked:
+        summary = "All checks passed! Congratulations!\n"
     else:
-        question = "All checks passed! Congratulations!\n"
+        summary = "All public checks passed, sync PR was not checked\n"
+    print(f"\n{summary}")
 
-    if unknown_failures or known_failures:
-        question += "\nDo you want to update PR CI comment?"
-        if not UserPrompt.confirm(question):
+    if public_failed or sync_failed:
+        action = UserPrompt.select_from_menu(
+            [
+                (f"Ask @{GROENEAI_LOGIN} to investigate the failures in a PR comment", "ask"),
+                ("Create GitHub issues for the failures without a known issue", "issues"),
+                (f"Both: create the issues, then ask @{GROENEAI_LOGIN}", "both"),
+            ],
+            question="What to do with the CI failures",
+        )[1]
+        if action in ("issues", "both"):
+            # Issues go first, so that the investigation request links them.
+            if not (unknown_failures or sync_unknown_failures):
+                print("\nEvery failure already has a known issue - nothing to create")
+            known_failures, unknown_failures = create_issues(
+                workflow_result,
+                known_failures,
+                unknown_failures,
+                PUBLIC_REPO,
+                allow_infra_issues=args.create_infrastructure_issue,
+                pr_number=pr_number,
+                head_sha=head_sha,
+            )
+            # No report link: the CI report of the sync PR is not public.
+            sync_known_failures, sync_unknown_failures = create_issues(
+                sync_workflow_result,
+                sync_known_failures,
+                sync_unknown_failures,
+                SYNC_REPO,
+                allow_infra_issues=args.create_infrastructure_issue,
+            )
+        if action in ("ask", "both"):
+            post_investigation_request(
+                pr_number,
+                head_sha,
+                known_failures,
+                unknown_failures,
+                len(sync_known_failures) + len(sync_unknown_failures),
+            )
+
+    if public_failed:
+        if not UserPrompt.confirm("Do you want to update PR CI comment?"):
             sys.exit(0)
 
         try:
@@ -1019,6 +1024,18 @@ def main():
             print(f"ERROR: failed to post CI summary, ex: {e}")
             traceback.print_exc()
 
+    # The statuses are not overridden: the merge queue takes only green CI
+    for context, status in (
+        (CheckStatuses.CH_INC_SYNC, sync_status),
+        (CheckStatuses.MERGEABLE_CHECK, mergeable_check_status),
+    ):
+        if not status or status.state != Result.GHStatus.SUCCESS:
+            state = f"{status.state} - {status.description}" if status else "missing"
+            print(
+                f"\n{context} is {state}: cannot add PR #{pr_number} to the merge queue"
+            )
+            sys.exit(1)
+
     if not UserPrompt.confirm(
         f"Add PR #{pr_number} to the merge queue (y - continue, n - exit)?"
     ):
@@ -1035,11 +1052,6 @@ def main():
             )
         else:
             sys.exit(0)
-
-    CommitStatusCheck.process_sync_status(sync_status, sha=head_sha)
-    CommitStatusCheck.process_mergeable_check_status(
-        mergeable_check_status, sha=head_sha
-    )
 
     if not Git.enqueue_pull_request(pr_number, "ClickHouse/ClickHouse"):
         sys.exit(1)

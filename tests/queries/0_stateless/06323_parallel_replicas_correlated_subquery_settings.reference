@@ -1,0 +1,11 @@
+correlated subquery, subquery SETTINGS: result 10, coordinators 0
+correlated subquery, nested one level deeper: result 10, coordinators 0
+uncorrelated subquery, subquery SETTINGS: result 100, any coordinator 1
+correlated subquery in SELECT, FROM subquery: result 100	161700, coordinators 0
+correlated subquery in WHERE, FROM subquery: result 2, coordinators 0
+correlated subquery in WHERE, only the FROM subquery enables parallel replicas: result 2, coordinators 0
+correlated subquery in WHERE, FROM subquery, in-memory buffer: result 2, any coordinator 1
+correlated subquery in WHERE, FROM subquery, in-memory buffer, join kind left: result 2, coordinators 0
+correlated subquery in WHERE, FROM subquery, plan-based: result 2, any coordinator 1
+plain query uses parallel replicas: 1
+correlated subquery result matches non-parallel: 1

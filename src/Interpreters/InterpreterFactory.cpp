@@ -18,7 +18,7 @@
 #include <Parsers/ASTUndropQuery.h>
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/ASTParallelWithQuery.h>
-#include <Parsers/ASTHypotheticalIndexQuery.h>
+#include <Parsers/WhatIf/ASTHypotheticalObjectQuery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTKillQueryQuery.h>
@@ -28,6 +28,8 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTShowEngineQuery.h>
+#include <Parsers/ASTCreateIcebergWarehouseQuery.h>
+#include <Parsers/ASTDropIcebergWarehouseQuery.h>
 #include <Parsers/ASTShowFunctionsQuery.h>
 #include <Parsers/ASTShowProcesslistQuery.h>
 #include <Parsers/ASTShowTablesQuery.h>
@@ -35,7 +37,6 @@
 #include <Parsers/ASTShowIndexesQuery.h>
 #include <Parsers/ASTShowSettingQuery.h>
 #include <Parsers/ASTUseQuery.h>
-#include <Parsers/ASTWatchQuery.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/ASTDropNamedCollectionQuery.h>
 #include <Parsers/ASTAlterNamedCollectionQuery.h>
@@ -50,6 +51,7 @@
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateSettingsProfileQuery.h>
+#include <Parsers/Access/ASTCreateTokenQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ASTDropAccessEntityQuery.h>
 #include <Parsers/Access/ASTGrantQuery.h>
@@ -65,10 +67,7 @@
 #include <Parsers/ASTDescribeCacheQuery.h>
 
 #include <Interpreters/InterpreterFactory.h>
-#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/InterpreterSelectWithUnionQuery.h>
-#include <Interpreters/InterpreterWatchQuery.h>
 #include <Interpreters/OpenTelemetrySpanLog.h>
 #include <Interpreters/Context.h>
 
@@ -93,7 +92,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool insert_allow_materialized_columns;
 }
 
@@ -144,25 +142,16 @@ InterpreterFactory::InterpreterPtr InterpreterFactory::get(ASTPtr & query, Conte
 
     if (query->as<ASTSelectQuery>())
     {
-        if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
-            interpreter_name = "InterpreterSelectQueryAnalyzer";
-        /// This is internal part of ASTSelectWithUnionQuery.
-        /// Even if there is SELECT without union, it is represented by ASTSelectWithUnionQuery with single ASTSelectQuery as a child.
-        else
-            interpreter_name = "InterpreterSelectQuery";
+        interpreter_name = "InterpreterSelectQueryAnalyzer";
     }
     else if (query->as<ASTSelectWithUnionQuery>())
     {
         ProfileEvents::increment(ProfileEvents::SelectQuery);
-
-        if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
-            interpreter_name = "InterpreterSelectQueryAnalyzer";
-        else
-            interpreter_name = "InterpreterSelectWithUnionQuery";
+        interpreter_name = "InterpreterSelectQueryAnalyzer";
     }
     else if (query->as<ASTSelectIntersectExceptQuery>())
     {
-        interpreter_name = "InterpreterSelectIntersectExceptQuery";
+        interpreter_name = "InterpreterSelectQueryAnalyzer";
     }
     else if (query->as<ASTInsertQuery>())
     {
@@ -207,6 +196,14 @@ InterpreterFactory::InterpreterPtr InterpreterFactory::get(ASTPtr & query, Conte
     {
         interpreter_name = "InterpreterShowEnginesQuery";
     }
+    else if (query->as<ASTCreateIcebergWarehouseQuery>())
+    {
+        interpreter_name = "InterpreterCreateIcebergWarehouseQuery";
+    }
+    else if (query->as<ASTDropIcebergWarehouseQuery>())
+    {
+        interpreter_name = "InterpreterDropIcebergWarehouseQuery";
+    }
     else if (query->as<ASTShowFunctionsQuery>())
     {
         interpreter_name = "InterpreterShowFunctionsQuery";
@@ -246,10 +243,6 @@ InterpreterFactory::InterpreterPtr InterpreterFactory::get(ASTPtr & query, Conte
     }
     else if (query->as<ASTExplainQuery>())
     {
-        const auto kind = query->as<ASTExplainQuery>()->getKind();
-        if (kind == ASTExplainQuery::ParsedAST)
-            context->setSetting("allow_experimental_analyzer", false);
-
         interpreter_name = "InterpreterExplainQuery";
     }
     else if (query->as<ASTShowProcesslistQuery>())
@@ -276,9 +269,9 @@ InterpreterFactory::InterpreterPtr InterpreterFactory::get(ASTPtr & query, Conte
     {
         interpreter_name = "InterpreterSystemQuery";
     }
-    else if (query->as<ASTWatchQuery>())
+    else if (query->as<ASTCreateTokenQuery>())
     {
-        interpreter_name = "InterpreterWatchQuery";
+        interpreter_name = "InterpreterCreateTokenQuery";
     }
     else if (query->as<ASTCreateUserQuery>())
     {
@@ -392,9 +385,9 @@ InterpreterFactory::InterpreterPtr InterpreterFactory::get(ASTPtr & query, Conte
     {
         interpreter_name = "InterpreterDropIndexQuery";
     }
-    else if (query->as<ASTHypotheticalIndexQuery>())
+    else if (query->as<ASTHypotheticalObjectQuery>())
     {
-        interpreter_name = "InterpreterHypotheticalIndexQuery";
+        interpreter_name = "InterpreterHypotheticalObjectQuery";
     }
     else if (query->as<ASTBackupQuery>())
     {

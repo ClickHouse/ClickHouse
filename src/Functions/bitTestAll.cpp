@@ -27,20 +27,20 @@ The logical AND between two bits is true if and only if both input bits are true
     )";
     FunctionDocumentation::Syntax syntax = "bitTestAll(a, index1[, index2, ... , indexN])";
     FunctionDocumentation::Arguments arguments = {
-        {"a", "An integer value.", {"(U)Int8/16/32/64"}},
-        {"index1, ...", "One or multiple positions of bits.", {"(U)Int8/16/32/64"}},
+        {"a", "An integer value.", {"(U)Int8/16/32/64/128/256/512"}},
+        {"index1, ...", "One or multiple positions of bits.", {"UInt8/16/32/64"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns the result of the logical conjunction", {"UInt8"}};
     FunctionDocumentation::Examples examples = {{"Usage example 1", "SELECT bitTestAll(43, 0, 1, 3, 5);",
         R"(
-┌─bin(43)──┬─bitTestAll(43, 0, 1, 3, 5)─┐
-│ 00101011 │                          1 │
-└──────────┴────────────────────────────┘
+┌─bitTestAll(43, 0, 1, 3, 5)─┐
+│                          1 │
+└────────────────────────────┘
         )"}, {"Usage example 2", "SELECT bitTestAll(43, 0, 1, 3, 5, 2);",
     R"(
-┌─bin(43)──┬─bitTestAll(4⋯1, 3, 5, 2)─┐
-│ 00101011 │                        0 │
-└──────────┴──────────────────────────┘
+┌─bitTestAll(43, 0, 1, 3, 5, 2)─┐
+│                             0 │
+└───────────────────────────────┘
         )"}
     };
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};

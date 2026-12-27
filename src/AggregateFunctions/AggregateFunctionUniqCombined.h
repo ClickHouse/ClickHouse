@@ -23,6 +23,7 @@
 #include <DataTypes/DataTypesNumber.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/UniqBatch.h>
 #include <AggregateFunctions/UniqCombinedBiasData.h>
 #include <AggregateFunctions/UniqVariadicHash.h>
 
@@ -138,10 +139,10 @@ public:
     using Traits = AggregateFunctionUniqCombinedTraits<T, Key, ColumnType>;
 
     AggregateFunctionUniqCombined(const DataTypes & argument_types_, const Array & params_)
-        : IAggregateFunctionDataHelper<AggregateFunctionUniqCombinedData<T, K, HashValueType>, AggregateFunctionUniqCombined<T, ColumnType, K, HashValueType>>(argument_types_, params_, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<AggregateFunctionUniqCombinedData<T, K, HashValueType>, AggregateFunctionUniqCombined<T, ColumnType, K, HashValueType>>(argument_types_, params_, make_intrusive<DataTypeUInt64>())
     {}
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if constexpr (std::is_same_v<HashValueType, UInt64>)
             return "uniqCombined64";
@@ -149,13 +150,34 @@ public:
             return "uniqCombined";
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    /// A full exact set turns into HLL only on a new value (see `CombinedCardinalityEstimator::insert`), so a
+    /// repeated row changes nothing.
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
         const auto value = Traits::value(*columns[0], row_num);
         const auto key = Traits::hash(value);
         this->data(place).set.insert(key);
+    }
+
+    void addBatch(size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, Arena *, ssize_t if_argument_pos) const override
+    {
+        addBatchUniq<&Data::Set::insert>(row_begin, row_end, places, place_offset, columns, if_argument_pos,
+            [&](size_t row) { return Traits::hash(Traits::value(*columns[0], row)); },
+            [&](AggregateDataPtr place) { return &this->data(place).set; });
+    }
+
+    void addBatchWithNonNullPlaces(size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, Arena * arena, ssize_t if_argument_pos) const override
+    {
+        addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
     }
 
     void addBatchSinglePlace( /// NOLINT
@@ -251,7 +273,8 @@ private:
                 if (use_last_value_cache)
                 {
                     last_value = Traits::value(column, row);
-                    hashes[num_hashes++] = Traits::hash(last_value);
+                    hashes[num_hashes] = Traits::hash(last_value);
+                    ++num_hashes;
 
                     for (size_t i = 1; i < chunk_size; ++i)
                     {
@@ -260,7 +283,8 @@ private:
                             continue;
 
                         last_value = value;
-                        hashes[num_hashes++] = Traits::hash(value);
+                        hashes[num_hashes] = Traits::hash(value);
+                        ++num_hashes;
                     }
 
                     /// Disable the cache for the rest of the batch when consecutive duplicates are rare.
@@ -285,7 +309,8 @@ private:
                     if ((flags && !flags[row + i]) || (null_map && null_map[row + i]))
                         continue;
 
-                    hashes[num_hashes++] = Traits::hash(Traits::value(column, row + i));
+                    hashes[num_hashes] = Traits::hash(Traits::value(column, row + i));
+                    ++num_hashes;
                 }
             }
 
@@ -309,7 +334,7 @@ private:
 public:
     explicit AggregateFunctionUniqCombinedVariadic(const DataTypes & arguments, const Array & params)
         : IAggregateFunctionDataHelper<AggregateFunctionUniqCombinedData<UInt64, K, HashValueType>,
-            AggregateFunctionUniqCombinedVariadic<is_exact, argument_is_tuple, K, HashValueType>>(arguments, params, std::make_shared<DataTypeUInt64>())
+            AggregateFunctionUniqCombinedVariadic<is_exact, argument_is_tuple, K, HashValueType>>(arguments, params, make_intrusive<DataTypeUInt64>())
     {
         if (argument_is_tuple)
             num_args = typeid_cast<const DataTypeTuple &>(*arguments[0]).getElements().size();
@@ -317,7 +342,7 @@ public:
             num_args = arguments.size();
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if constexpr (std::is_same_v<HashValueType, UInt64>)
             return "uniqCombined64";
@@ -325,7 +350,12 @@ public:
             return "uniqCombined";
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

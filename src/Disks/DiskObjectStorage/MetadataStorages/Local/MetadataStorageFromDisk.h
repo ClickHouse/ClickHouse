@@ -6,7 +6,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataOperationsHolder.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDiskTransactionOperations.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageTransactionState.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/InMemoryRemovalQueue.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/IRemovalQueue.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/IDisk.h>
 
@@ -14,6 +14,8 @@
 #include <Common/SharedMutex.h>
 
 #include <base/defines.h>
+
+#include <Poco/Util/AbstractConfiguration.h>
 
 namespace DB
 {
@@ -30,47 +32,25 @@ private:
     const std::string compatible_key_prefix;
     const ObjectStorageKeyGeneratorPtr key_generator;
 
-    mutable std::mutex removed_objects_mutex;
-    InMemoryRemovalQueue objects_to_remove TSA_GUARDED_BY(removed_objects_mutex);
-
-    static constexpr std::string_view SYSTEM_METADATA_DIR = ".metadata";
-    static constexpr std::string_view REMOVAL_LOG_FILE = ".metadata/blobs_to_remove.log";
-
-    enum RemovalLogVersion : UInt32
-    {
-        V0 = 0, /// initial binary format
-    };
-
-    static constexpr RemovalLogVersion REMOVAL_LOG_CURRENT_VERSION = RemovalLogVersion::V0;
-
-    enum RemovalLogEntryType : UInt8
-    {
-        ADD = 0,
-        REMOVED = 1,
-    };
-
-    /// Persistence for the removal queue. Returns true if compaction is needed (version mismatch or truncated entries).
-    bool loadRemovalLog() TSA_REQUIRES(removed_objects_mutex);
-    void appendToRemovalLog(RemovalLogEntryType entry_type, const StoredObjects & blobs) TSA_REQUIRES(removed_objects_mutex);
-    void compactRemovalLog() TSA_REQUIRES(removed_objects_mutex);
-
-    /// Number of REMOVED entries in the log that haven't been compacted yet.
-    size_t removal_log_stale_entries TSA_GUARDED_BY(removed_objects_mutex) = 0;
-
-    bool persist_removal_queue;
-    size_t removal_log_compaction_threshold;
-    LoggerPtr log;
+    const RemovalQueuePtr objects_to_remove;
 
 public:
-    MetadataStorageFromDisk(DiskPtr disk_, String compatible_key_prefix_, ObjectStorageKeyGeneratorPtr key_generator_, bool persist_removal_queue_, size_t removal_log_compaction_threshold_);
+    static constexpr std::string_view SYSTEM_METADATA_DIR = ".metadata";
+
+    MetadataStorageFromDisk(DiskPtr disk_, String compatible_key_prefix_, ObjectStorageKeyGeneratorPtr key_generator_, const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix);
 
     MetadataTransactionPtr createTransaction() override;
+
+    ObjectStorageKeyGeneratorPtr getKeyGenerator() const override { return key_generator; }
 
     bool supportWritingWithAppend() const override;
 
     const std::string & getPath() const override;
 
     MetadataStorageType getType() const override { return MetadataStorageType::Local; }
+
+    /// The metadata files live on a local `disk`, so they are syncable.
+    void syncMetadataFile(const std::string & path) override;
 
     /// Metadata on disk for an empty file can store empty list of blobs and size=0
     bool supportsEmptyFilesWithoutBlobs() const override { return true; }
@@ -85,8 +65,6 @@ public:
     Poco::Timestamp getLastModified(const std::string & path) const override;
 
     time_t getLastChanged(const std::string & path) const override;
-
-    bool supportsChmod() const override { return disk->supportsChmod(); }
 
     bool supportsStat() const override { return disk->supportsStat(); }
 
@@ -114,13 +92,16 @@ public:
     DiskObjectStorageMetadataPtr readMetadataUnlocked(const std::string & path, std::shared_lock<SharedMutex> & lock) const;
 
     bool isReadOnly() const override { return disk->isReadOnly(); }
+    bool isRemote() const override { return disk->isRemote(); }
 
     void startup() override;
 
     BlobsToRemove getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
     int64_t recordAsRemoved(const StoredObjects & blobs) override;
-    bool hasPendingRemovalBlobs(const StoredObjects & blobs) const override;
     int64_t getDeadBlobsQueueEstimate() override;
+
+    /// The storage has a single location, so there is never anything to replicate.
+    bool hasMissingBlobsQueue() const override { return false; }
 };
 
 class MetadataStorageFromDiskTransaction final : public IMetadataTransaction
@@ -129,15 +110,20 @@ private:
     MetadataStorageFromDisk & metadata_storage;
 
     /// We collect all removed in transaction blobs here. After successful tx commit
-    /// these blobs will be scheduled for background removal (into in-memory queue of outdated blobs).
+    /// these blobs will be scheduled for background removal (into the removal queue of the storage).
     StoredObjects objects_to_remove;
     MetadataOperationsHolder operations;
+
+    /// Whether the metadata files written by this transaction have to be fsync'ed.
+    bool sync_metadata = false;
 
 public:
     explicit MetadataStorageFromDiskTransaction(MetadataStorageFromDisk & metadata_storage_);
 
     void commit(const TransactionCommitOptionsVariant & options) override;
     TransactionCommitOutcomeVariant tryCommit(const TransactionCommitOptionsVariant &options) override;
+
+    void setSyncMetadata(bool sync) override { sync_metadata = sync; }
 
     void writeStringToFile(const std::string & path, const std::string & data) override;
 
@@ -148,10 +134,6 @@ public:
     void addBlobToMetadata(const std::string & path, const StoredObject & object) override;
 
     void setLastModified(const std::string & path, const Poco::Timestamp & timestamp) override;
-
-    bool supportsChmod() const override { return metadata_storage.supportsChmod(); }
-
-    void chmod(const String & path, mode_t mode) override;
 
     void setReadOnly(const std::string & path) override;
 

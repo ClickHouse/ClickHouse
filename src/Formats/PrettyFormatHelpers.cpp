@@ -1,10 +1,14 @@
 #include <Columns/IColumn.h>
+#include <Formats/FormatSettings.h>
 #include <Formats/PrettyFormatHelpers.h>
 #include <IO/WriteBuffer.h>
+#include <IO/WriteBufferSanitizingTerminalOutput.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/Chunk.h>
 #include <Common/formatReadable.h>
 #include <Common/UTF8Helpers.h>
+
+#include <string_view>
 
 
 static constexpr const char * GRAY_COLOR = "\033[90m";
@@ -111,19 +115,72 @@ String highlightDigitGroups(String source)
 }
 
 
+namespace
+{
+
+/// The Unicode "Control Picture" of the line feed, U+240A.
+constexpr std::string_view line_feed_picture = "\xE2\x90\x8A";
+
+/// The position where the trailing whitespace of `source` starts, or `source.size()` if there is none.
+size_t trailingWhitespaceStart(const String & source)
+{
+    const char * last_significant = find_last_not_symbols_or_null<' ', '\t', '\n', '\r', '\f', '\v'>(source.data(), source.data() + source.size());
+    return last_significant ? last_significant + 1 - source.data() : 0;
+}
+
+}
+
+
+String replaceControlCharactersWithPictures(String source, bool highlight_trailing_whitespace, bool replace_line_feeds)
+{
+    /// The trailing whitespace is detected on the original bytes: after the replacement, a trailing
+    /// carriage return, form feed or vertical tab is a Control Picture that `highlightTrailingSpaces`
+    /// would not recognize.
+    const size_t highlight_start_pos = highlight_trailing_whitespace ? trailingWhitespaceStart(source) : source.size();
+
+    if (!needsSanitizingForTerminal(source) && !(replace_line_feeds && source.contains('\n')))
+        return highlight_start_pos < source.size() ? highlightTrailingSpaces(std::move(source)) : source;
+
+    const auto sanitized = [replace_line_feeds](std::string_view part)
+    {
+        String result = sanitizeTerminalOutput(part);
+        if (replace_line_feeds && result.contains('\n'))
+        {
+            String without_line_feeds;
+            without_line_feeds.reserve(result.size() + 2);
+            for (char c : result)
+            {
+                if (c == '\n')
+                    without_line_feeds += line_feed_picture;
+                else
+                    without_line_feeds += c;
+            }
+            result = std::move(without_line_feeds);
+        }
+        return result;
+    };
+
+    /// The trailing whitespace is ASCII, so no UTF-8 or SGR sequence is cut where it starts, and the
+    /// two parts are sanitized apart.
+    const std::string_view text{source};
+
+    String result = sanitized(text.substr(0, highlight_start_pos));
+    if (highlight_start_pos < source.size())
+    {
+        result += RED_COLOR;
+        result += UNDERSCORE;
+        result += sanitized(text.substr(highlight_start_pos));
+        result += RESET_COLOR;
+    }
+    return result;
+}
+
+
 String highlightTrailingSpaces(String source)
 {
-    if (source.empty())
+    const size_t highlight_start_pos = trailingWhitespaceStart(source);
+    if (highlight_start_pos >= source.size())
         return source;
-
-    const char * last_significant = find_last_not_symbols_or_null<' ', '\t', '\n', '\r', '\f', '\v'>(source.data(), source.data() + source.size());
-    size_t highlight_start_pos = 0;
-    if (last_significant)
-    {
-        highlight_start_pos = last_significant + 1 - source.data();
-        if (highlight_start_pos >= source.size())
-            return source;
-    }
 
     return source.substr(0, highlight_start_pos) + RED_COLOR + UNDERSCORE + source.substr(highlight_start_pos, std::string::npos) + RESET_COLOR;
 }
@@ -133,7 +190,8 @@ std::pair<String, size_t> truncateName(String name, size_t cut_to, size_t hyster
 {
     size_t length = UTF8::computeWidth(reinterpret_cast<const UInt8 *>(name.data()), name.size());
 
-    if (!cut_to || length <= cut_to + hysteresis || isValidIdentifier(name))
+    /// `cut_to + hysteresis` could overflow for a huge `cut_to`, turning short names into names "cut" to that width.
+    if (!cut_to || length <= cut_to || length - cut_to <= hysteresis || isValidIdentifier(name))
         return {name, length};
 
     /// We cut characters in the middle and insert filler there.
@@ -143,12 +201,16 @@ std::pair<String, size_t> truncateName(String name, size_t cut_to, size_t hyster
     size_t suffix_chars = (cut_to - 1) / 2;
     size_t suffix_chars_begin = length - suffix_chars;
 
-    size_t prefix_bytes = UTF8::computeBytesBeforeWidth(reinterpret_cast<const UInt8 *>(name.data()), name.size(), 0, prefix_chars);
-    size_t suffix_bytes_begin = UTF8::computeBytesBeforeWidth(reinterpret_cast<const UInt8 *>(name.data()), name.size(), 0, suffix_chars_begin);
+    const auto * data = reinterpret_cast<const UInt8 *>(name.data());
+    size_t prefix_bytes = UTF8::computeBytesBeforeWidth(data, name.size(), 0, prefix_chars);
+    size_t suffix_bytes_begin = UTF8::computeBytesBeforeWidth(data, name.size(), 0, suffix_chars_begin);
+    /// A wide character across the start of the suffix would make it wider than `suffix_chars`.
+    if (suffix_bytes_begin < name.size() && UTF8::computeWidth(data, suffix_bytes_begin) < suffix_chars_begin)
+        suffix_bytes_begin += std::min<size_t>(UTF8::seqLength(data[suffix_bytes_begin]), name.size() - suffix_bytes_begin);
 
     name = name.substr(0, prefix_bytes) + filler + name.substr(suffix_bytes_begin, std::string::npos);
 
-    return {name, cut_to};
+    return {name, UTF8::computeWidth(reinterpret_cast<const UInt8 *>(name.data()), name.size())};
 }
 
 }

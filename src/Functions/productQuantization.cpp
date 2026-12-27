@@ -13,8 +13,12 @@
 #include <Common/ProductQuantizer.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <base/defines.h>
 
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 namespace DB
 {
@@ -42,7 +46,7 @@ void readVectorRow(const ColumnArray & col_arr, size_t row, VectorWithMemoryTrac
 {
     const IColumn & array_data = col_arr.getData();
     const auto & array_offsets = col_arr.getOffsets();
-    const size_t begin = row == 0 ? 0 : array_offsets[row - 1];
+    const size_t begin = row == 0 ? 0 : array_offsets[static_cast<ssize_t>(row) - 1];
     const size_t size = array_offsets[row] - begin;
     result.resize(size);
 
@@ -79,7 +83,7 @@ struct CodebookView
 {
     const float * data = nullptr;
     size_t stride = 0;
-    const float * row(size_t r) const { return data + r * stride; }
+    [[nodiscard]] const float * row(size_t r) const { return data + r * stride; }
 };
 
 CodebookView getCodebook(const ColumnWithTypeAndName & arg, const String & fn, size_t expected_floats)
@@ -88,7 +92,7 @@ CodebookView getCodebook(const ColumnWithTypeAndName & arg, const String & fn, s
     size_t stride = 0;
     if (const auto * cb_const = checkAndGetColumnConst<ColumnFixedString>(arg.column.get()))
         col_codebook = &assert_cast<const ColumnFixedString &>(cb_const->getDataColumn()); /// const codebook
-    else if ((col_codebook = checkAndGetColumn<ColumnFixedString>(arg.column.get())))
+    else if (col_codebook = checkAndGetColumn<ColumnFixedString>(arg.column.get()); col_codebook)
         stride = expected_floats; /// per-row codebook
     if (!col_codebook || col_codebook->empty())
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Codebook argument of function {} must be a (constant) FixedString", fn);
@@ -109,15 +113,15 @@ class FunctionPQDistance : public IFunction
 public:
     static constexpr auto name = "__productQuantizationDistance";
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 7; }
-    bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 7; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
     /// The codebook (arg 1) is NOT a query constant in the planner path - it is the per-part codebook read as a
     /// per-block ColumnConst. Only the scalar params (and the query vector) are required constant.
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {2, 3, 4, 5, 6}; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {2, 3, 4, 5, 6}; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (!checkAndGetDataType<DataTypeFixedString>(arguments[0].type.get()))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "First argument of function {} (a PQ code) must be a FixedString", name);
@@ -129,10 +133,10 @@ public:
         const UInt64 nbits = getConstUInt(arguments[5], name, 5);
         if (const std::string err = ProductQuantizer::validateParams(dimensions, m, nbits); !err.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {}: {}", name, err);
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (input_rows_count == 0)
             return ColumnFloat32::create();
@@ -167,16 +171,73 @@ public:
 
         auto col_res = ColumnFloat32::create(input_rows_count);
         auto & res_data = col_res->getData();
-        /// Prepare the ADC lookup tables once for a constant codebook (stride 0); rebuild per row for a per-row codebook.
-        ProductQuantizer::QueryPtr query;
-        for (size_t row = 0; row < input_rows_count; ++row)
+        if (codebook.stride == 0)
         {
-            if (!query || codebook.stride != 0)
-                query = ProductQuantizer::prepareQuery(codebook.row(row), dimensions, m, nbits, vectors.data(), is_l2);
-            res_data[row] = ProductQuantizer::distance(*query, reinterpret_cast<const char *>(&chars[row * n]));
+            const SharedQuery query = getPreparedQuery(arguments[1].column, codebook.data, dimensions, m, nbits, vectors.data(), is_l2);
+            for (size_t row = 0; row < input_rows_count; ++row)
+                res_data[row] = ProductQuantizer::distance(*query, reinterpret_cast<const char *>(&chars[row * n]));
+        }
+        else
+        {
+            for (size_t row = 0; row < input_rows_count; ++row)
+            {
+                const auto query = ProductQuantizer::prepareQuery(codebook.row(row), dimensions, m, nbits, vectors.data(), is_l2);
+                res_data[row] = ProductQuantizer::distance(*query, reinterpret_cast<const char *>(&chars[row * n]));
+            }
         }
         return col_res;
     }
+
+private:
+    using SharedQuery = std::shared_ptr<const ProductQuantizer::Query>;
+
+    struct PreparedQuery
+    {
+        explicit PreparedQuery(ColumnPtr codebook_) : codebook(std::move(codebook_)) {}
+
+        ColumnPtr codebook; /// Keeps the column alive, so that its address is not reused while the entry exists.
+        std::once_flag once;
+        SharedQuery query;
+    };
+
+    SharedQuery getPreparedQuery(const ColumnPtr & codebook_argument, const float * codebook, UInt64 dimensions, UInt64 m,
+        UInt64 nbits, const float * reference, bool is_l2) const
+    {
+        const ColumnPtr & codebook_column = assert_cast<const ColumnConst &>(*codebook_argument).getDataColumnPtr();
+        std::shared_ptr<PreparedQuery> entry;
+        {
+            std::lock_guard lock(prepared_queries_mutex);
+            /// A codebook referenced only by this cache belongs to a part reader that is gone.
+            std::erase_if(prepared_queries, [](const auto & cached) { return cached->codebook->use_count() == 1; });
+            for (const auto & cached : prepared_queries)
+            {
+                if (cached->codebook.get() == codebook_column.get())
+                {
+                    entry = cached;
+                    break;
+                }
+            }
+            if (!entry)
+            {
+                if (prepared_queries.size() >= MAX_PREPARED_QUERIES)
+                    prepared_queries.erase(prepared_queries.begin());
+                entry = std::make_shared<PreparedQuery>(codebook_column);
+                prepared_queries.push_back(entry);
+            }
+        }
+
+        std::call_once(entry->once, [&]
+        {
+            entry->query = ProductQuantizer::prepareQuery(codebook, dimensions, m, nbits, reference, is_l2);
+        });
+        return entry->query;
+    }
+
+    /// The optimizer builds one object per rewritten scan, and arguments 2-6 are constants of that scan, so the tables
+    /// depend only on the codebook, which the reader of a part passes to all its blocks as the same column.
+    static constexpr size_t MAX_PREPARED_QUERIES = 128;
+    mutable std::mutex prepared_queries_mutex;
+    mutable VectorWithMemoryTracking<std::shared_ptr<PreparedQuery>> prepared_queries TSA_GUARDED_BY(prepared_queries_mutex);
 };
 
 FunctionOverloadResolverPtr createInternalFunctionPQDistanceResolver()

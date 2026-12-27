@@ -6,15 +6,16 @@
 #include <Coordination/KeeperStateManager.h>
 #include <libnuraft/raft_params.hxx>
 #include <libnuraft/raft_server.hxx>
+#include <libnuraft/timer_task.hxx>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Coordination/Keeper4LWInfo.h>
 #include <Coordination/KeeperContext.h>
 #include <Coordination/RaftServerConfig.h>
 
+#include <cstdint>
+
 namespace DB
 {
-
-using RaftAppendResult = nuraft::ptr<nuraft::cmd_result<nuraft::ptr<nuraft::buffer>>>;
 
 struct KeeperConfiguration;
 using KeeperConfigurationPtr = std::shared_ptr<KeeperConfiguration>;
@@ -109,7 +110,25 @@ private:
     std::condition_variable initialized_cv;
     std::atomic<bool> initial_batch_committed = false;
 
+    /// Milliseconds since monotonic clock epoch, or 0 if this node is not a leader.
+    std::atomic<UInt64> leader_since_ms = 0;
+
+    mutable std::mutex leader_unavailable_metrics_mutex;
+    UInt64 leader_unavailable_since_ms = 0;
+    UInt64 election_since_ms = 0;
+    UInt64 sum_leader_unavailable_time_ms = 0;
+    UInt64 cnt_leader_unavailable_time = 0;
+    std::optional<UInt64> last_leader_unavailable_time_ms;
+    UInt64 sum_election_time_ms = 0;
+    UInt64 cnt_election_time = 0;
+    std::optional<UInt64> last_leader_election_time_ms;
+    int32_t leader_unavailable_poll_interval_ms = 0;
+    std::optional<nuraft::ptr<nuraft::delayed_task>> leader_unavailable_polling_task;
+
     std::atomic<uint64_t> last_log_idx_on_disk = 0;
+
+    /// Whether a Raft event loop thread is currently waiting for the local logs to be preprocessed.
+    std::atomic<bool> thread_waiting_for_local_logs_preprocessing = false;
 
     nuraft::ptr<nuraft::cluster_config> last_local_config;
 
@@ -118,6 +137,8 @@ private:
     /// Callback func which is called by NuRaft on all internal events.
     /// Used to determine the moment when raft is ready to server new requests
     nuraft::cb_func::ReturnCode callbackFunc(nuraft::cb_func::Type type, nuraft::cb_func::Param * param);
+
+    void waitForLocalLogsPreprocessing();
 
     /// Almost copy-paste from nuraft::launcher, but with separated server init and start
     /// Allows to avoid race conditions.
@@ -128,6 +149,15 @@ private:
     void loadLatestConfig();
 
     void enterRecoveryMode(nuraft::raft_params & params);
+
+    void startLeaderUptimeMetrics();
+    void stopLeaderUptimeMetrics();
+    std::optional<uint64_t> getLeaderUptimeMetrics() const;
+
+    void startLeaderMetricsPolling(int32_t poll_interval_ms);
+    void stopLeaderMetricsPolling();
+    void collectLeaderMetrics();
+    void finishLeaderElectionMetrics();
 
     std::atomic_bool is_recovering = false;
 
@@ -156,10 +186,6 @@ public:
     bool isRecovering() const { return is_recovering; }
     bool reconfigEnabled() const { return enable_reconfiguration; }
 
-    /// Put batch of requests into Raft and get result of put. Responses will be sent separately
-    /// through response_callback.
-    RaftAppendResult putRequestBatch(const KeeperRequestsForSessions & requests);
-
     /// Return set of the non-active sessions
     std::vector<int64_t> getDeadSessions();
 
@@ -178,6 +204,8 @@ public:
     bool isExceedingMemorySoftLimit() const;
 
     int64_t getLeaderID() const;
+
+    void resetLeaderMetrics();
 
     Keeper4LWInfo getPartiallyFilled4LWInfo() const;
 
@@ -221,6 +249,13 @@ public:
     bool requestLeader();
 
     void yieldLeadership();
+
+    /// Ask the leader to start, or stop, waiting for replicas that cannot keep
+    /// up. Can be sent to any node and is forwarded to the leader.
+    bool requestSlowMemberBackpressure(bool enable);
+
+    /// Whether that is on according to the local Raft parameters.
+    bool isSlowMemberBackpressure() const;
 
     void recalculateStorageStats();
 

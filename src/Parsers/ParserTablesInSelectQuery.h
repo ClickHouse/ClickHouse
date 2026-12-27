@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -16,8 +17,10 @@ public:
     explicit ParserTablesInSelectQuery(bool allow_alias_without_as_keyword_ = true)
         : allow_alias_without_as_keyword(allow_alias_without_as_keyword_) {}
 
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
+
 protected:
-    const char * getName() const override { return "table, table function, subquery or list of joined tables"; }
+    [[nodiscard]] const char * getName() const override { return "table, table function, subquery or list of joined tables"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:
@@ -32,7 +35,7 @@ public:
         : is_first(is_first_), allow_alias_without_as_keyword(allow_alias_without_as_keyword_) {}
 
 protected:
-    const char * getName() const override { return "table, table function, subquery or list of joined tables"; }
+    [[nodiscard]] const char * getName() const override { return "table, table function, subquery or list of joined tables"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:
@@ -48,7 +51,7 @@ public:
         : allow_alias_without_as_keyword(allow_alias_without_as_keyword_) {}
 
 protected:
-    const char * getName() const override { return "table or subquery or table function"; }
+    [[nodiscard]] const char * getName() const override { return "table or subquery or table function"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:
@@ -59,7 +62,7 @@ private:
 class ParserArrayJoin : public IParserBase
 {
 protected:
-    const char * getName() const override { return "array join"; }
+    [[nodiscard]] const char * getName() const override { return "array join"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };
 

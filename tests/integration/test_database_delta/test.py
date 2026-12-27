@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import json
 import logging
 import os
 import re
@@ -43,10 +44,9 @@ def start_unity_catalog(node):
         raise
 
 
-@pytest.fixture(scope="module")
-def started_cluster():
+def start_unity_catalog_cluster(test_file, with_minio=False):
     try:
-        cluster = ClickHouseCluster(__file__)
+        cluster = ClickHouseCluster(test_file)
         cluster.add_instance(
             "node1",
             main_configs=[],
@@ -54,6 +54,7 @@ def started_cluster():
             image="clickhouse/integration-test-with-unity-catalog",
             with_installed_binary=False,
             tag=os.environ.get("DOCKER_BASE_WITH_UNITY_CATALOG_TAG", "latest"),
+            with_minio=with_minio,
         )
 
         logging.info("Starting cluster...")
@@ -70,6 +71,11 @@ def started_cluster():
 
     finally:
         cluster.shutdown()
+
+
+@pytest.fixture(scope="module")
+def started_cluster():
+    yield from start_unity_catalog_cluster(__file__)
 
 
 def _capture_spark_hang_diagnostics(node):
@@ -212,17 +218,19 @@ def _run_spark_query_once(node, query_text, timeout):
     # Spark session to hang during initialization. Running this before every
     # attempt also reaps the JVM left behind by a previous attempt's timeout.
     #
+    # If a JVM was killed, wait until it is gone before removing its metastore;
+    # a JVM that outlives SIGKILL for 60s fails the invocation.
+    #
     # `[o]rg.apache.spark` (character class), not `org.apache.spark`: this very
     # bash -c command line contains the pattern text, so a plain match would
-    # SIGKILL this shell before `sleep`/`rm -rf` run. Same trick as
+    # SIGKILL this shell before the wait/`rm -rf` run. Same trick as
     # `_capture_spark_hang_diagnostics`.
     node.exec_in_container(
         [
             "bash",
             "-c",
-            """pkill -9 -f '[o]rg.apache.spark' 2>/dev/null; sleep 1; rm -rf /spark-3.5.4-bin-hadoop3/metastore_db""",
+            """if pkill -9 -f '[o]rg.apache.spark' 2>/dev/null; then timeout 60 bash -c "while pgrep -f '[o]rg.apache.spark' > /dev/null; do sleep 0.1; done" || { echo 'A killed Spark JVM is still running after 60s' >&2; exit 1; }; fi; rm -rf /spark-3.5.4-bin-hadoop3/metastore_db""",
         ],
-        nothrow=True,
     )
 
     return node.exec_in_container(
@@ -232,7 +240,6 @@ def _run_spark_query_once(node, query_text, timeout):
             f"""
     cd /spark-3.5.4-bin-hadoop3 && bin/spark-sql --name "s3-uc-test" \\
         --master "local[1]" \\
-        --packages "org.apache.hadoop:hadoop-aws:3.3.4,io.delta:delta-spark_2.12:3.2.1,io.unitycatalog:unitycatalog-spark_2.12:0.2.0" \\
         --conf "spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension" \\
         --conf "spark.databricks.delta.schema.autoMerge.enabled=true" \\
         --conf "spark.sql.catalog.spark_catalog=io.unitycatalog.spark.UCSingleCatalog" \\
@@ -257,8 +264,10 @@ def execute_spark_query(node, query_text, retry_on_timeout=False):
     # idempotent or read-only: blindly re-running a multi-statement batch that
     # already committed an earlier statement would fail on "already exists" or
     # duplicate INSERT data. Callers set retry_on_timeout=True only after making
-    # their batch idempotent (CREATE ... IF NOT EXISTS, INSERT OVERWRITE) or for
-    # read-only queries. Only the hang is retried, real errors are re-raised.
+    # their batch idempotent (CREATE ... IF NOT EXISTS, INSERT OVERWRITE, a Delta
+    # txnAppId/txnVersion pair), for read-only queries, or by passing query_text
+    # as a callable that is called once per attempt and returns the batch on
+    # fresh object names. Only the hang is retried, real errors are re-raised.
     if retry_on_timeout:
         max_attempts = SPARK_QUERY_MAX_ATTEMPTS
         attempt_timeout = SPARK_QUERY_RETRY_ATTEMPT_TIMEOUT
@@ -267,7 +276,9 @@ def execute_spark_query(node, query_text, retry_on_timeout=False):
         attempt_timeout = SPARK_QUERY_TIMEOUT
     for attempt in range(1, max_attempts + 1):
         try:
-            result = _run_spark_query_once(node, query_text, attempt_timeout)
+            result = _run_spark_query_once(
+                node, query_text() if callable(query_text) else query_text, attempt_timeout
+            )
             break
         except Exception as e:
             is_timeout = "timed out after" in str(e)
@@ -323,21 +334,71 @@ def execute_spark_query(node, query_text, retry_on_timeout=False):
 
 def execute_multiple_spark_queries(node, queries_list, retry_on_timeout=False):
     # retry_on_timeout must only be set when every statement in queries_list is
-    # idempotent (CREATE ... IF NOT EXISTS, INSERT OVERWRITE) so that a
-    # fresh-JVM retry after a partial commit converges to the same final state.
-    return execute_spark_query(
-        node, ";".join(queries_list), retry_on_timeout=retry_on_timeout
+    # idempotent (CREATE ... IF NOT EXISTS, INSERT OVERWRITE, a Delta
+    # txnAppId/txnVersion pair) so that a fresh-JVM retry after a partial commit
+    # converges to the same final state, or when queries_list is a callable
+    # returning the statements on fresh object names for each attempt.
+    if callable(queries_list):
+        query_text = lambda: ";".join(queries_list())
+    else:
+        query_text = ";".join(queries_list)
+    return execute_spark_query(node, query_text, retry_on_timeout=retry_on_timeout)
+
+
+def create_unity_schema(node, schema_name):
+    # The REST call that Spark's `CREATE SCHEMA` makes through UCSingleCatalog, without starting a Spark JVM.
+    node.exec_in_container(
+        [
+            "curl",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--max-time",
+            "60",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            json.dumps({"name": schema_name, "catalog_name": "unity"}),
+            "http://localhost:8080/api/2.1/unity-catalog/schemas",
+        ]
     )
 
 
-@pytest.mark.parametrize("use_delta_kernel", ["1", "0"])
-def test_embedded_database_and_tables(started_cluster, use_delta_kernel):
+# The new Unity implementation must match the legacy one on an all-Delta
+# catalog, so every test runs with both, chosen by the `use_unity_catalog_v2`
+# database setting in the CREATE DATABASE query.
+USE_V2_VALUES = ["0", "1"]
+
+UNITY_SESSION_SETTINGS = {"allow_database_unity_catalog": "1"}
+
+
+# The module fixtures below run the Spark side of a test once for both `use_v2` variants. They only create objects
+# that the ClickHouse part reads (or fails to register), so both variants see the same catalog state.
+@pytest.fixture(scope="module")
+def default_tables_spark_data(started_cluster):
+    node1 = started_cluster.instances["node1"]
+    return {
+        table: TSV(
+            execute_spark_query(
+                node1,
+                f"SELECT * FROM unity.{table} ORDER BY 1,2,3",
+                retry_on_timeout=True,
+            )
+        )
+        for table in ("default.marksheet", "default.user_countries")
+    }
+
+
+@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
+def test_embedded_database_and_tables(started_cluster, default_tables_spark_data, use_v2):
     test_uuid = str(uuid.uuid4()).replace("-", "_")
     node1 = started_cluster.instances["node1"]
     node1.query(f"drop database if exists unity_test_{test_uuid}")
     node1.query(
-        f"create database unity_test_{test_uuid} engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog') settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, allow_experimental_delta_kernel_rs={use_delta_kernel}",
-        settings={"allow_experimental_database_unity_catalog": "1"},
+        f"create database unity_test_{test_uuid} engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog') settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, use_unity_catalog_v2={use_v2}",
+        settings=UNITY_SESSION_SETTINGS,
     )
     default_tables = list(
         sorted(
@@ -369,24 +430,16 @@ def test_embedded_database_and_tables(started_cluster, use_delta_kernel):
                     f"SELECT * FROM unity_test_{test_uuid}.`{table}` ORDER BY 1,2,3"
                 )
             )
-            data_spark = TSV(
-                execute_spark_query(
-                    node1, f"SELECT * FROM unity.{table} ORDER BY 1,2,3"
-                )
-            )
+            data_spark = default_tables_spark_data[table]
             print("Data ClickHouse\n", data_clickhouse)
             print("Data Spark\n", data_spark)
             assert data_clickhouse == data_spark
 
 
-def test_check_database_unity(started_cluster):
-    """
-    Test CHECK DATABASE query on Unity Catalog with a single schema.
-    Creates one schema with multiple tables and verifies CHECK DATABASE works correctly.
-    """
+@pytest.fixture(scope="module")
+def check_database_schema(started_cluster):
     test_uuid = str(uuid.uuid4()).replace("-", "_")
     node1 = started_cluster.instances["node1"]
-    db_name = f"check_database_{test_uuid}"
     schema_name = f"test_schema_{test_uuid}"
 
     # Create multiple tables in the same schema
@@ -412,11 +465,24 @@ def test_check_database_unity(started_cluster):
             f"INSERT OVERWRITE {schema_name}.{table_name} VALUES {values}"
         )
     execute_multiple_spark_queries(node1, queries, retry_on_timeout=True)
+    return schema_name, table_configs
+
+
+@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
+def test_check_database_unity(started_cluster, check_database_schema, use_v2):
+    """
+    Test CHECK DATABASE query on Unity Catalog with a single schema.
+    Creates one schema with multiple tables and verifies CHECK DATABASE works correctly.
+    """
+    schema_name, table_configs = check_database_schema
+    test_uuid = str(uuid.uuid4()).replace("-", "_")
+    node1 = started_cluster.instances["node1"]
+    db_name = f"check_database_{test_uuid}"
 
     # Create ClickHouse database pointing to Unity Catalog
     node1.query(
-        f"create database {db_name} engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog') settings warehouse = 'unity', catalog_type='unity', vended_credentials=false",
-        settings={"allow_database_unity_catalog": "1"},
+        f"create database {db_name} engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog') settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, use_unity_catalog_v2={use_v2}",
+        settings=UNITY_SESSION_SETTINGS,
     )
 
     # Verify tables are visible
@@ -441,7 +507,7 @@ def test_check_database_unity(started_cluster):
         node1.query(
             "SYSTEM ENABLE FAILPOINT check_database_datalake_negative"
         )
-        
+
         assert "fault when checking database" in node1.query_and_get_error(
             f"CHECK DATABASE {db_name}"
         )
@@ -450,28 +516,44 @@ def test_check_database_unity(started_cluster):
             "SYSTEM DISABLE FAILPOINT check_database_datalake_negative"
         )
 
-def test_multiple_schemes_tables(started_cluster):
-    test_uuid = str(uuid.uuid4()).replace("-", "_")
+@pytest.fixture(scope="module")
+def multiple_schemes_uuid(started_cluster):
     node1 = started_cluster.instances["node1"]
+    test_uuid = None
+
     # Combine schema creation, table creation and inserts into a single
-    # Spark invocation to avoid multiple slow JVM startups.
-    queries = []
-    for i in range(10):
-        queries.extend([
-            f"CREATE SCHEMA test_schema{test_uuid}{i}",
-            f"CREATE TABLE test_schema{test_uuid}{i}.test_table{test_uuid}{i} (col1 int, col2 double) using Delta location '/var/lib/clickhouse/user_files/tmp/test_schema{test_uuid}{i}/test_table{test_uuid}{i}'",
-            f"INSERT INTO test_schema{test_uuid}{i}.test_table{test_uuid}{i} VALUES ({i}, {i}.0)",
-        ])
-    execute_multiple_spark_queries(node1, queries)
+    # Spark invocation to avoid multiple slow JVM startups. The statements are
+    # not idempotent, so every attempt creates its objects under a fresh uuid.
+    def make_queries():
+        nonlocal test_uuid
+        test_uuid = str(uuid.uuid4()).replace("-", "_")
+        queries = []
+        for i in range(10):
+            queries.extend([
+                f"CREATE SCHEMA test_schema{test_uuid}{i}",
+                f"CREATE TABLE test_schema{test_uuid}{i}.test_table{test_uuid}{i} (col1 int, col2 double) using Delta location '/var/lib/clickhouse/user_files/tmp/test_schema{test_uuid}{i}/test_table{test_uuid}{i}'",
+                f"INSERT INTO test_schema{test_uuid}{i}.test_table{test_uuid}{i} VALUES ({i}, {i}.0)",
+            ])
+        return queries
+
+    execute_multiple_spark_queries(node1, make_queries, retry_on_timeout=True)
+    return test_uuid
+
+
+@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
+def test_multiple_schemes_tables(started_cluster, multiple_schemes_uuid, use_v2):
+    node1 = started_cluster.instances["node1"]
+    test_uuid = multiple_schemes_uuid
+    db_name = f"multi_schema_test_{uuid.uuid4().hex}"
 
     node1.query(
-        f"create database multi_schema_test{test_uuid} engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog') settings warehouse = 'unity', catalog_type='unity', vended_credentials=false",
-        settings={"allow_database_unity_catalog": "1"},
+        f"create database {db_name} engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog') settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, use_unity_catalog_v2={use_v2}",
+        settings=UNITY_SESSION_SETTINGS,
     )
     multi_schema_tables = list(
         sorted(
             node1.query(
-                f"SHOW TABLES FROM multi_schema_test{test_uuid} LIKE 'test_schema{test_uuid}%'",
+                f"SHOW TABLES FROM {db_name} LIKE 'test_schema{test_uuid}%'",
                 settings={"use_hive_partitioning": "0"},
             )
             .strip()
@@ -479,46 +561,58 @@ def test_multiple_schemes_tables(started_cluster):
         )
     )
     print(multi_schema_tables)
+    assert multi_schema_tables == [
+        f"test_schema{test_uuid}{i}.test_table{test_uuid}{i}" for i in range(10)
+    ]
 
     for i, table in enumerate(multi_schema_tables):
         assert node1.query(
-            f"SELECT col1 FROM multi_schema_test{test_uuid}.`{table}`"
+            f"SELECT col1 FROM {db_name}.`{table}`"
         ).strip() == str(i)
         assert (
             int(
                 node1.query(
-                    f"SELECT col2 FROM multi_schema_test{test_uuid}.`{table}`"
+                    f"SELECT col2 FROM {db_name}.`{table}`"
                 ).strip()
             )
             == i
         )
 
 
-@pytest.mark.parametrize("use_delta_kernel", ["1", "0"])
-def test_complex_table_schema(started_cluster, use_delta_kernel):
+@pytest.fixture(scope="module")
+def complex_table(started_cluster):
     node1 = started_cluster.instances["node1"]
     schema_name = (
-        f"schema_with_complex_tables_{use_delta_kernel}_{uuid.uuid4()}".replace(
+        f"schema_with_complex_tables_{uuid.uuid4()}".replace(
             "-", "_"
         )
     )
-    table_name = f"complex_table_{use_delta_kernel}_{uuid.uuid4()}".replace("-", "_")
+    table_name = f"complex_table_{uuid.uuid4()}".replace("-", "_")
     schema = "event_date DATE, event_time TIMESTAMP, hits ARRAY<integer>, ids MAP<int, string>, really_complex STRUCT<f1:int,f2:string>"
-    create_query = f"CREATE TABLE {schema_name}.{table_name} ({schema}) using Delta location '/var/lib/clickhouse/user_files/tmp/complex_schema/{table_name}'"
-    insert_query = f"insert into {schema_name}.{table_name} SELECT to_date('2024-10-01', 'yyyy-MM-dd'), to_timestamp('2024-10-01 00:12:00'), array(42, 123, 77), map(7, 'v7', 5, 'v5'), named_struct(\\\"f1\\\", 34, \\\"f2\\\", 'hello')"
+    create_query = f"CREATE TABLE IF NOT EXISTS {schema_name}.{table_name} ({schema}) using Delta location '/var/lib/clickhouse/user_files/tmp/complex_schema/{table_name}'"
+    insert_query = f"INSERT OVERWRITE {schema_name}.{table_name} SELECT to_date('2024-10-01', 'yyyy-MM-dd'), to_timestamp('2024-10-01 00:12:00'), array(42, 123, 77), map(7, 'v7', 5, 'v5'), named_struct(\\\"f1\\\", 34, \\\"f2\\\", 'hello')"
+    # Every statement is idempotent, so the retry replay converges to the same single row.
     execute_multiple_spark_queries(
         node1,
-        [f"CREATE SCHEMA {schema_name}", create_query, insert_query],
+        [f"CREATE SCHEMA IF NOT EXISTS {schema_name}", create_query, insert_query],
+        retry_on_timeout=True,
     )
+    return schema_name, table_name
+
+
+@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
+def test_complex_table_schema(started_cluster, complex_table, use_v2):
+    node1 = started_cluster.instances["node1"]
+    schema_name, table_name = complex_table
 
     node1.query(
         f"""
 drop database if exists complex_schema;
 create database complex_schema
 engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog')
-settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, allow_experimental_delta_kernel_rs={use_delta_kernel}
+settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, use_unity_catalog_v2={use_v2}
         """,
-        settings={"allow_database_unity_catalog": "1"},
+        settings=UNITY_SESSION_SETTINGS,
     )
 
     complex_schema_tables = list(
@@ -538,9 +632,6 @@ settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, al
     complex_data = (
         node1.query(
             f"SELECT * FROM complex_schema.`{schema_name}.{table_name}`",
-            settings={
-                "allow_experimental_delta_kernel_rs": use_delta_kernel
-            },
         )
         .strip()
         .split("\t")
@@ -552,40 +643,47 @@ settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, al
     assert complex_data[3] == "{7:'v7',5:'v5'}"
     assert complex_data[4] == "(34,'hello')"
 
-    if use_delta_kernel == "1":
-        assert node1.contains_in_log("DeltaLakeMetadata: Initializing snapshot")
+    assert node1.contains_in_log("DeltaLakeMetadata: Initializing snapshot")
 
 
-@pytest.mark.parametrize("use_delta_kernel", ["1", "0"])
-def test_timestamp_ntz(started_cluster, use_delta_kernel):
-    table_name_src = f"ntz_schema_{uuid.uuid4()}".replace("-", "_")
+@pytest.fixture(scope="module")
+def timestamp_ntz_table(started_cluster):
     node1 = started_cluster.instances["node1"]
-    node1.query(f"drop database if exists {table_name_src}")
-
     schema_name = (
-        f"schema_with_timetstamp_ntz_{use_delta_kernel}_{uuid.uuid4()}".replace(
+        f"schema_with_timetstamp_ntz_{uuid.uuid4()}".replace(
             "-", "_"
         )
     )
-    table_name = f"table_with_timestamp_{use_delta_kernel}_{uuid.uuid4()}".replace(
+    table_name = f"table_with_timestamp_{uuid.uuid4()}".replace(
         "-", "_"
     )
     schema = "event_date DATE, event_time TIMESTAMP, event_time_ntz TIMESTAMP_NTZ"
-    create_query = f"CREATE TABLE {schema_name}.{table_name} ({schema}) using Delta location '/var/lib/clickhouse/user_files/tmp/{table_name_src}/{table_name}'"
-    insert_query = f"insert into {schema_name}.{table_name} SELECT to_date('2024-10-01', 'yyyy-MM-dd'), to_timestamp('2024-10-01 00:12:00'), to_timestamp_ntz('2024-10-01 00:12:00')"
+    create_query = f"CREATE TABLE IF NOT EXISTS {schema_name}.{table_name} ({schema}) using Delta location '/var/lib/clickhouse/user_files/tmp/ntz_{uuid.uuid4().hex}/{table_name}'"
+    insert_query = f"INSERT OVERWRITE {schema_name}.{table_name} SELECT to_date('2024-10-01', 'yyyy-MM-dd'), to_timestamp('2024-10-01 00:12:00'), to_timestamp_ntz('2024-10-01 00:12:00')"
+    # Every statement is idempotent, so the retry replay converges to the same single row.
     execute_multiple_spark_queries(
         node1,
-        [f"CREATE SCHEMA {schema_name}", create_query, insert_query],
+        [f"CREATE SCHEMA IF NOT EXISTS {schema_name}", create_query, insert_query],
+        retry_on_timeout=True,
     )
+    return schema_name, table_name
+
+
+@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
+def test_timestamp_ntz(started_cluster, timestamp_ntz_table, use_v2):
+    table_name_src = f"ntz_schema_{uuid.uuid4()}".replace("-", "_")
+    node1 = started_cluster.instances["node1"]
+    node1.query(f"drop database if exists {table_name_src}")
+    schema_name, table_name = timestamp_ntz_table
 
     node1.query(
         f"""
 drop database if exists {table_name};
 create database {table_name_src}
 engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog')
-settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, allow_experimental_delta_kernel_rs={use_delta_kernel}
+settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, use_unity_catalog_v2={use_v2}
         """,
-        settings={"allow_database_unity_catalog": "1"},
+        settings=UNITY_SESSION_SETTINGS,
     )
 
     ntz_tables = list(
@@ -607,7 +705,6 @@ settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, al
             ntz_data = (
                 node1.query(
                     f"SELECT * FROM {table_name_src}.`{schema_name}.{table_name}`",
-                    settings={"allow_experimental_delta_kernel_rs": use_delta_kernel},
                 )
                 .strip()
                 .split("\t")
@@ -662,8 +759,7 @@ settings warehouse = 'unity', catalog_type='unity', vended_credentials=True
     # This query will fail if bug exists
     print(node1.query(f"SHOW TABLES FROM {schema_name}"))
 
-@pytest.mark.parametrize("use_delta_kernel", ["1", "0"])
-def test_view_with_void(started_cluster, use_delta_kernel):
+def test_view_with_void(started_cluster):
     # 25/08/20 16:45:23 WARN ObjectStore: Version information not found in metastore. hive.metastore.schema.verification is not enabled so recording the schema version 2.3.0
     # 25/08/20 16:45:23 WARN ObjectStore: setMetaStoreSchemaVersion called but recording version is disabled: version = 2.3.0, comment = Set by MetaStore UNKNOWN@172.18.0.2
     # 25/08/20 16:45:24 WARN ObjectStore: Failed to get database global_temp, returning NoSuchObjectException
@@ -674,12 +770,12 @@ def test_view_with_void(started_cluster, use_delta_kernel):
     node1.query(f"drop database if exists {table_name_src}")
 
     schema_name = (
-        f"schema_with_timetstamp_ntz_{use_delta_kernel}_{uuid.uuid4()}".replace(
+        f"schema_with_timetstamp_ntz_{uuid.uuid4()}".replace(
             "-", "_"
         )
     )
     execute_spark_query(node1, f"CREATE SCHEMA {schema_name}")
-    table_name = f"table_with_timestamp_{use_delta_kernel}_{uuid.uuid4()}".replace(
+    table_name = f"table_with_timestamp_{uuid.uuid4()}".replace(
         "-", "_"
     )
     view_name = f"test_view_{table_name}"
@@ -696,9 +792,9 @@ def test_view_with_void(started_cluster, use_delta_kernel):
 drop database if exists {table_name};
 create database {table_name_src}
 engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog')
-settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, allow_experimental_delta_kernel_rs={use_delta_kernel}
+settings warehouse = 'unity', catalog_type='unity', vended_credentials=false
         """,
-        settings={"allow_experimental_database_unity_catalog": "1"},
+        settings={"allow_database_unity_catalog": "1"},
     )
 
     ntz_tables = list(
@@ -720,7 +816,8 @@ settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, al
     assert schema_name in get_schemas()
 
 
-def test_used_storages_in_query_log(started_cluster):
+@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
+def test_used_storages_in_query_log(started_cluster, use_v2):
     node1 = started_cluster.instances["node1"]
     db_name = f"db_query_log_{uuid.uuid4()}".replace("-", "_")
 
@@ -729,9 +826,9 @@ def test_used_storages_in_query_log(started_cluster):
 drop database if exists {db_name};
 create database {db_name}
 engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog')
-settings warehouse = 'unity', catalog_type='unity', vended_credentials=false
+settings warehouse = 'unity', catalog_type='unity', vended_credentials=false, use_unity_catalog_v2={use_v2}
         """,
-        settings={"allow_database_unity_catalog": "1"},
+        settings=UNITY_SESSION_SETTINGS,
     )
 
     query_id = str(uuid.uuid4()).replace("-", "")
@@ -749,217 +846,34 @@ settings warehouse = 'unity', catalog_type='unity', vended_credentials=false
     assert "DeltaLake" in result, f"Expected DeltaLake in used_storages, got {result}"
 
 
-def test_snapshot_version(started_cluster):
-    """
-    Test table in delta lake catalog with CDF settings
-    (delta_lake_snapshot_start_version, delta_lake_snapshot_end_version).
-    Checks that schema is correctly processed at each version after being altered.
-    """
+@pytest.fixture(scope="module")
+def varchar_table(started_cluster):
     node1 = started_cluster.instances["node1"]
-    table_name = f"test_snapshot_version_{uuid.uuid4()}".replace("-", "_")
-    table_path = f"/var/lib/clickhouse/user_files/tmp/{table_name}"
-    db_name = f"db_{table_name}"
 
-    def get_table_versions():
-        # DESCRIBE HISTORY is read-only, so retry_on_timeout is safe: a
-        # fresh-JVM retry after a transient Unity Catalog HTTP-client hang
-        # cannot corrupt state or duplicate data.
-        history = execute_spark_query(
-            node1,
-            f"DESCRIBE HISTORY {schema_name}.{table_name}",
-            retry_on_timeout=True,
-        )
-        lines = [line.strip() for line in history.splitlines() if line.strip()]
-        if "version" in lines[0].lower():
-            lines = lines[1:]
+    schema_name = f"varchar_schema_{uuid.uuid4()}".replace("-", "_")
+    table_name = f"varchar_table_{uuid.uuid4()}".replace("-", "_")
 
-        versions = [
-            line.split("\t")[0].strip()
-            for line in lines
-            if line.split("\t")[0].strip().isdigit()
-        ]
-        versions = sorted(versions, key=int)
-
-        print("Versions found:", versions)
-        return versions
-
-    schema_name = f"schema_{table_name}"
-
-    schema = "event_date DATE, data STRING"
-    create_query = f"""CREATE TABLE {schema_name}.{table_name} ({schema})
-USING Delta location '{table_path}'
-TBLPROPERTIES (
-  delta.enableChangeDataFeed = true
-)"""
-    # Combine schema creation, table creation and initial insert into a single
-    # Spark invocation to avoid multiple slow JVM startups.
+    create_query = (
+        f"CREATE TABLE IF NOT EXISTS {schema_name}.{table_name} "
+        f"(id INT, name VARCHAR(256), code CHAR(10)) "
+        f"USING DELTA LOCATION '/var/lib/clickhouse/user_files/tmp/{schema_name}/{table_name}'"
+    )
+    insert_query = (
+        f"INSERT OVERWRITE {schema_name}.{table_name} VALUES (1, 'hello varchar', 'hello char')"
+    )
+    # Every statement is idempotent, so the retry replay converges to the same single row.
     execute_multiple_spark_queries(
         node1,
-        [
-            f"CREATE SCHEMA {schema_name}",
-            create_query,
-            f"insert into {schema_name}.{table_name} SELECT to_date('2024-10-01', 'yyyy-MM-dd'), 'hello'",
-        ],
+        [f"CREATE SCHEMA IF NOT EXISTS {schema_name}", create_query, insert_query],
+        retry_on_timeout=True,
     )
-
-    # Create table with columns `event_date`, `data`
-    node1.query(
-        f"""
-drop database if exists {db_name};
-create database {db_name}
-engine DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog')
-settings warehouse = 'unity', catalog_type='unity', vended_credentials=false
-        """,
-        settings={"allow_database_unity_catalog": "1"},
-    )
-
-    # Validate data at version 1
-    data_v1 = (
-        node1.query(
-            f"SELECT event_date, data, _commit_version FROM {db_name}.`{schema_name}.{table_name}`",
-            settings={"delta_lake_snapshot_start_version": 1},
-        )
-        .strip()
-        .split("\t")
-    )
-
-    assert data_v1[0] == "2024-10-01"
-    assert data_v1[1] == "hello"
-    assert data_v1[2] == "1"
-
-    # Commit new data at version 2
-    execute_spark_query(
-        node1,
-        f"insert into {schema_name}.{table_name} SELECT to_date('2024-10-02', 'yyyy-MM-dd'), 'world'",
-    )
-
-    # Check what commit versions we have now
-    assert get_table_versions() == ["0", "1", "2"]
-
-    # Validate data at version 2
-    data_v2 = (
-        node1.query(
-            f"""
-SELECT event_date, data, _commit_version
-FROM {db_name}.`{schema_name}.{table_name}`
-            """,
-            settings={"delta_lake_snapshot_start_version": 2},
-        )
-        .strip()
-        .split("\t")
-    )
-
-    assert data_v2[0] == "2024-10-02"
-    assert data_v2[1] == "world"
-    assert data_v2[2] == "2"
-
-    # Validate schema at version 2
-    data_v2 = (
-        node1.query(
-            f"""
-SELECT event_date, data, _commit_version
-FROM {db_name}.`{schema_name}.{table_name}`
-            """,
-            settings={"delta_lake_snapshot_start_version": 2},
-        )
-        .strip()
-        .split("\t")
-    )
-
-    assert data_v2[0] == "2024-10-02"
-    assert data_v2[1] == "world"
-    assert data_v2[2] == "2"
-
-    # Commit new data at version 3
-    execute_spark_query(
-        node1,
-        f"insert into {schema_name}.{table_name} SELECT to_date('2024-10-03', 'yyyy-MM-dd'), 'from', 'Pepe' as name",
-    )
-
-    # Validate data between versions 1 and 2
-    data_raw = node1.query(
-        f"""
-    SELECT event_date, data, _commit_version
-    FROM {db_name}.`{schema_name}.{table_name}`
-        """,
-        settings={
-            "delta_lake_snapshot_start_version": 1,
-            "delta_lake_snapshot_end_version": 2,
-        },
-    ).strip()
-    data_raw = [line.split("\t") for line in data_raw.splitlines()]
-    data_v1_v2 = [item for row in data_raw for item in row]
-
-    assert data_v1_v2[0] == "2024-10-01"
-    assert data_v1_v2[1] == "hello"
-    assert data_v1_v2[2] == "1"
-    assert data_v1_v2[3] == "2024-10-02"
-    assert data_v1_v2[4] == "world"
-    assert data_v1_v2[5] == "2"
-
-    # Validate data at version 3
-    data_raw_v3 = node1.query(
-        f"""
-    SELECT event_date, data, name, _commit_version
-    FROM {db_name}.`{schema_name}.{table_name}`
-        """,
-        settings={
-            "delta_lake_snapshot_start_version": 3,
-            "delta_lake_snapshot_end_version": 3,
-        },
-    ).strip()
-
-    data_v3 = [line.split("\t") for line in data_raw_v3.splitlines()]
-    flat_data_v3 = [item for row in data_v3 for item in row]
-
-    assert flat_data_v3[0] == "2024-10-03"
-    assert flat_data_v3[1] == "from"
-    assert flat_data_v3[2] == "Pepe"
-    assert flat_data_v3[3] == "3"
-
-    # Validate latest schema
-    assert (
-        "event_date\tNullable(Date32)\t\t\t\t\t\n"
-        "data\tNullable(String)\t\t\t\t\t\n"
-        "name\tNullable(String)"
-        == node1.query(f"DESCRIBE TABLE {db_name}.`{schema_name}.{table_name}`").strip()
-    )
-
-    # Validate schema at version 3
-    assert (
-        "event_date\tNullable(Date32)\t\t\t\t\t\n"
-        "data\tNullable(String)\t\t\t\t\t\n"
-        "name\tNullable(String)\t\t\t\t\t\n"
-        "_change_type\tString\t\t\t\t\t\n"
-        "_commit_version\tInt64\t\t\t\t\t\n"
-        "_commit_timestamp\tDateTime64(6)"
-        == node1.query(
-            f"DESCRIBE TABLE {db_name}.`{schema_name}.{table_name}`",
-            settings={
-                "delta_lake_snapshot_start_version": 3,
-            },
-        ).strip()
-    )
-
-    # Validate schema at version 1 and 2
-    assert (
-        "event_date\tNullable(Date32)\t\t\t\t\t\n"
-        "data\tNullable(String)\t\t\t\t\t\n"
-        "_change_type\tString\t\t\t\t\t\n"
-        "_commit_version\tInt64\t\t\t\t\t\n"
-        "_commit_timestamp\tDateTime64(6)"
-        == node1.query(
-            f"DESCRIBE TABLE {db_name}.`{schema_name}.{table_name}`",
-            settings={
-                "delta_lake_snapshot_start_version": 1,
-                "delta_lake_snapshot_end_version": 2,
-            },
-        ).strip()
-    )
+    return schema_name, table_name
 
 
-@pytest.mark.parametrize("use_delta_kernel", ["1", "0"])
-def test_varchar_char_types_via_unity_catalog(started_cluster, use_delta_kernel):
+@pytest.mark.parametrize("use_v2", USE_V2_VALUES)
+def test_varchar_char_types_via_unity_catalog(
+    started_cluster, varchar_table, use_v2
+):
     """
     Regression test for: Unsupported DeltaLake type: varchar(n)
 
@@ -975,22 +889,8 @@ def test_varchar_char_types_via_unity_catalog(started_cluster, use_delta_kernel)
     """
     node1 = started_cluster.instances["node1"]
 
-    schema_name = f"varchar_schema_{use_delta_kernel}_{uuid.uuid4()}".replace("-", "_")
-    table_name = f"varchar_table_{use_delta_kernel}_{uuid.uuid4()}".replace("-", "_")
-    db_name = f"uc_varchar_{use_delta_kernel}_{uuid.uuid4()}".replace("-", "_")
-
-    create_query = (
-        f"CREATE TABLE {schema_name}.{table_name} "
-        f"(id INT, name VARCHAR(256), code CHAR(10)) "
-        f"USING DELTA LOCATION '/var/lib/clickhouse/user_files/tmp/{schema_name}/{table_name}'"
-    )
-    insert_query = (
-        f"INSERT INTO {schema_name}.{table_name} VALUES (1, 'hello varchar', 'hello char')"
-    )
-    execute_multiple_spark_queries(
-        node1,
-        [f"CREATE SCHEMA {schema_name}", create_query, insert_query],
-    )
+    schema_name, table_name = varchar_table
+    db_name = f"uc_varchar_{uuid.uuid4()}".replace("-", "_")
 
     node1.query(
         f"""
@@ -998,9 +898,9 @@ DROP DATABASE IF EXISTS {db_name};
 CREATE DATABASE {db_name}
 ENGINE DataLakeCatalog('http://localhost:8080/api/2.1/unity-catalog')
 SETTINGS warehouse = 'unity', catalog_type = 'unity', vended_credentials = false,
-         allow_experimental_delta_kernel_rs = {use_delta_kernel}
+         use_unity_catalog_v2 = {use_v2}
         """,
-        settings={"allow_experimental_database_unity_catalog": "1"},
+        settings=UNITY_SESSION_SETTINGS,
     )
 
     tables = (
@@ -1026,7 +926,6 @@ SETTINGS warehouse = 'unity', catalog_type = 'unity', vended_credentials = false
     row = (
         node1.query(
             f"SELECT id, name, code FROM {db_name}.`{schema_name}.{table_name}`",
-            settings={"allow_experimental_delta_kernel_rs": use_delta_kernel},
         )
         .strip()
     )

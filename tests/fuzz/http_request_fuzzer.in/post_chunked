@@ -1,0 +1,14 @@
+POST /?query=INSERT%20INTO%20t%20FORMAT%20TSV HTTP/1.1
+Host: localhost:8123
+Transfer-Encoding: chunked
+Expect: 100-continue
+
+4;ext=1
+1	2
+
+A
+3	4
+5	6
+7
+0
+

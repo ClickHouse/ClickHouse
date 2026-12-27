@@ -1,7 +1,6 @@
 ---
 description: '2.5 billion rows of climate data for the last 120 yrs'
 sidebarTitle: 'NOAA Global Historical Climatology Network '
-slug: /getting-started/example-datasets/noaa
 title: 'NOAA Global Historical Climatology Network'
 doc_type: 'guide'
 keywords: ['example dataset', 'noaa', 'weather data', 'sample data', 'climate']
@@ -231,7 +230,7 @@ See [here](https://clickhouse.com/blog/real-world-data-noaa-climate-data#load-th
 
 ```sql
 INSERT INTO noaa SELECT *
-FROM s3('https://datasets-documentation.s3.eu-west-3.amazonaws.com/noaa/noaa_enriched.parquet')
+FROM s3('https://datasets-documentation.s3.eu-west-3.amazonaws.com/noaa/noaa_enriched.parquet', NOSIGN)
 
 ```
 For how to speed this up, see our blog post on [tuning large data loads](https://clickhouse.com/blog/supercharge-your-clickhouse-data-loads-part2).

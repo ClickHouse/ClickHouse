@@ -9,6 +9,8 @@ WITH TIES result count:	10
 WITH FILL disables pushdown:	1
 No LIMIT disables pushdown:	1
 No LIMIT returns rows:	1
+Expression ORDER BY disables pushdown:	1
+Expression ORDER BY result:	[27,27,54,54,81,81,8,8,35,35]
 GROUP BY result count:	5
 OFFSET result count:	5
 LIMIT BY disables pushdown:	1
@@ -61,7 +63,6 @@ type mismatch result:	9
 arrayJoin in projection disables pushdown:	1
 arrayJoin in projection result count:	10
 view QUALIFY disables pushdown:	1
-view SETTINGS limit disables pushdown:	1
 prefer_column_name_to_alias disables pushdown:	1
 view SETTINGS prefer_column_name_to_alias disables pushdown:	1
 definer profile limit disables pushdown:	1

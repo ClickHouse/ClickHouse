@@ -7,8 +7,6 @@
 -- like `x IN (SELECT arrayJoin(groupArray(x)) ...)`.
 -- https://github.com/ClickHouse/ClickHouse/issues/37066
 
-SET enable_analyzer = 1;
-
 -- The two cases from the issue: scalar IN (subquery returning Array of the scalar type).
 SELECT count() FROM numbers(10) WHERE number IN (SELECT groupArray(number) FROM numbers(10));
 SELECT count() FROM numbers(10) WHERE toString(number) IN (SELECT groupArray(toString(number)) FROM numbers(10));
@@ -112,7 +110,7 @@ DROP TABLE t_04512_scalar;
 -- `x IN (subquery)` into a correlated `EXISTS` before the regular IN handling runs. Without
 -- flattening the array subquery there too, the rewrite would compare `x = <array>` and keep the
 -- reported bug alive whenever this setting is enabled.
-SET allow_experimental_correlated_subqueries = 1;
+SET allow_correlated_subqueries = 1;
 SET rewrite_in_to_join = 1;
 SELECT count() FROM numbers(10) WHERE number IN (SELECT groupArray(number) FROM numbers(10));
 SELECT count() FROM numbers(10) WHERE number NOT IN (SELECT groupArray(number) FROM numbers(5));
@@ -138,3 +136,40 @@ CREATE TABLE t_04512_rwj (arr Array(UInt8)) ENGINE = Memory;
 INSERT INTO t_04512_rwj VALUES ([1, 2, 3]);
 SELECT 2 IN t_04512_rwj AS present, 5 IN t_04512_rwj AS absent;
 DROP TABLE t_04512_rwj;
+
+-- Regression guard: a `Set`-engine table must NOT be flattened. It is consumed natively as a
+-- prepared set (it has no `read`), so rewriting it into `SELECT arr FROM t` used to throw
+-- `NOT_IMPLEMENTED: Method read is not supported by storage Set`. The elements of a `Set` of
+-- `Array` are whole arrays, so an array left argument matches a stored row, and a scalar left
+-- argument is a genuine type mismatch, exactly as before the array-table flattening was added.
+SET rewrite_in_to_join = 0;
+DROP TABLE IF EXISTS t_04512_set;
+CREATE TABLE t_04512_set (arr Array(UInt8)) ENGINE = Set;
+INSERT INTO t_04512_set VALUES ([1, 2, 3]), ([4, 5]);
+SELECT [1, 2, 3] IN t_04512_set AS row_present, [9, 9] IN t_04512_set AS row_absent;
+SELECT 2 IN t_04512_set; -- { serverError TYPE_MISMATCH }
+
+-- Regression guard: a `Set`-engine table reached through an `Alias` table must also NOT be
+-- flattened or read. `StorageAlias::read` delegates to the target, so without unwrapping the
+-- alias, `x IN alias_to_set` fell through to `StorageSet::read` and threw
+-- `NOT_IMPLEMENTED: Method read is not supported by storage Set`. The set-backed table is
+-- recognized through the alias in both the analyzer and the planner, so the alias behaves exactly
+-- like the direct `Set` table above: array left argument matches a stored row, scalar is a type
+-- mismatch.
+DROP TABLE IF EXISTS t_04512_set_alias;
+CREATE TABLE t_04512_set_alias ENGINE = Alias('t_04512_set');
+SELECT [1, 2, 3] IN t_04512_set_alias AS alias_row_present, [9, 9] IN t_04512_set_alias AS alias_row_absent;
+SELECT 2 IN t_04512_set_alias; -- { serverError TYPE_MISMATCH }
+
+-- `CREATE` refuses an alias of an existing alias, but creating the outer one first gives a chain,
+-- which is resolved to the set as well.
+DROP TABLE IF EXISTS t_04512_set_alias_outer;
+DROP TABLE IF EXISTS t_04512_set_alias_inner;
+CREATE TABLE t_04512_set_alias_outer ENGINE = Alias('t_04512_set_alias_inner');
+CREATE TABLE t_04512_set_alias_inner ENGINE = Alias('t_04512_set');
+SELECT [1, 2, 3] IN t_04512_set_alias_outer AS chain_row_present, [9, 9] IN t_04512_set_alias_outer AS chain_row_absent;
+
+DROP TABLE t_04512_set_alias_outer;
+DROP TABLE t_04512_set_alias_inner;
+DROP TABLE t_04512_set_alias;
+DROP TABLE t_04512_set;

@@ -10,6 +10,8 @@
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <span>
+
 
 namespace DB
 {
@@ -34,7 +36,7 @@ public:
     /// Adds computed gradient in new point (weights, bias) to batch_gradient
     virtual void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        const VectorWithMemoryTracking<Float64> & weights,
+        std::span<const Float64> weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -61,7 +63,7 @@ public:
 
     void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        const VectorWithMemoryTracking<Float64> & weights,
+        std::span<const Float64> weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -86,7 +88,7 @@ public:
 
     void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        const VectorWithMemoryTracking<Float64> & weights,
+        std::span<const Float64> weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -135,8 +137,12 @@ public:
     /// Used for serialization when necessary
     virtual void write(WriteBuffer &) const {}
 
-    /// Used for serialization when necessary
-    virtual void read(ReadBuffer &) {}
+    /// Used for serialization when necessary. The state comes from the data, so the updaters that
+    /// store vectors must check them against `expected_size` (the size of the gradient, that is,
+    /// the number of weights plus one for the bias): the updaters index these vectors by the
+    /// weight number during `merge` and `addToBatch`. An empty vector is also valid: versions
+    /// before 23.2 serialized the vectors empty until the first update.
+    virtual void read(ReadBuffer &, UInt64 /* expected_size */) {}
 };
 
 
@@ -172,7 +178,7 @@ public:
 
     void write(WriteBuffer & buf) const override;
 
-    void read(ReadBuffer & buf) override;
+    void read(ReadBuffer & buf, UInt64 expected_size) override;
 
 private:
     Float64 alpha{0.1};
@@ -209,7 +215,7 @@ public:
 
     void write(WriteBuffer & buf) const override;
 
-    void read(ReadBuffer & buf) override;
+    void read(ReadBuffer & buf, UInt64 expected_size) override;
 
 private:
     const Float64 alpha = 0.9;
@@ -251,7 +257,7 @@ public:
 
     void write(WriteBuffer & buf) const override;
 
-    void read(ReadBuffer & buf) override;
+    void read(ReadBuffer & buf, UInt64 expected_size) override;
 
 private:
     /// beta1 and beta2 hyperparameters have such recommended values
@@ -287,7 +293,10 @@ public:
 
     void write(WriteBuffer & buf) const;
 
-    void read(ReadBuffer & buf);
+    /// `expected_param_num` is the number of features declared by the type: the state comes from
+    /// the data and must agree with it, because everything downstream indexes the weights by the
+    /// feature number.
+    void read(ReadBuffer & buf, UInt64 expected_param_num);
 
     void predict(
         ColumnVector<Float64>::Container & container,
@@ -326,7 +335,7 @@ template <
 class AggregateFunctionMLMethod final : public IAggregateFunctionDataHelper<Data, AggregateFunctionMLMethod<Data, Name>>
 {
 public:
-    String getName() const override { return Name::name; }
+    [[nodiscard]] String getName() const override { return Name::name; }
 
     explicit AggregateFunctionMLMethod(
         UInt32 param_num_,
@@ -349,15 +358,15 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// This function is called from evalMLMethod function for correct predictValues call
-    DataTypePtr getReturnTypeToPredict() const override
+    [[nodiscard]] DataTypePtr getReturnTypeToPredict() const override
     {
-        return std::make_shared<DataTypeNumber<Float64>>();
+        return make_intrusive<DataTypeNumber<Float64>>();
     }
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT
@@ -386,7 +395,10 @@ public:
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override { this->data(place).write(buf); }
 
-    void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override { this->data(place).read(buf); }
+    void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
+    {
+        this->data(place).read(buf, param_num);
+    }
 
     void predictValues(
         ConstAggregateDataPtr __restrict place,
