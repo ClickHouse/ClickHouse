@@ -151,6 +151,32 @@ ASTPtr columnRef(const String & variable, const String & column)
     return make_intrusive<ASTIdentifier>(Strings{variable, column});
 }
 
+/// `checkProperties` sees only the text of `GRAPH_TABLE`. A `WITH` lambda or a SQL UDF expands later, in the scope
+/// of the generated query, and its body can name any column of a table in that scope. So, if the element declares
+/// its properties, read it through a subquery with only these properties and the keys for the internal joins.
+ASTPtr sourceTable(const Element & element)
+{
+    auto table = make_intrusive<ASTTableIdentifier>(element.database, element.table);
+    if (!element.properties)
+        return table;
+    auto projection = make_intrusive<ASTExpressionList>();
+    NameSet columns;
+    for (const auto * names : {&element.key, &element.source.key, &element.destination.key, &*element.properties})
+        for (const auto & name : *names)
+            if (columns.insert(name).second)
+                projection->children.push_back(make_intrusive<ASTIdentifier>(name));
+    auto select = make_intrusive<ASTSelectQuery>();
+    select->setExpression(ASTSelectQuery::Expression::SELECT, projection);
+    auto tables = make_intrusive<ASTTablesInSelectQuery>();
+    auto element_ast = make_intrusive<ASTTablesInSelectQueryElement>();
+    auto expression = make_intrusive<ASTTableExpression>();
+    expression->set(expression->database_and_table_name, table);
+    element_ast->set(element_ast->table_expression, expression);
+    tables->children.push_back(element_ast);
+    select->setExpression(ASTSelectQuery::Expression::TABLES, tables);
+    return make_intrusive<ASTSubquery>(makeASTUnionAll({select}));
+}
+
 /// Each distinct variable contributes one table. A repeated variable closes a cycle or connects two paths.
 void joinElements(const Pattern & pattern, const Bindings & bindings, ASTTablesInSelectQuery & tables, ASTs & predicates)
 {
@@ -181,7 +207,7 @@ void joinElements(const Pattern & pattern, const Bindings & bindings, ASTTablesI
                 predicates.push_back(condition);
             continue;
         }
-        addTable(tables, make_intrusive<ASTTableIdentifier>(element.database, element.table), variable, condition);
+        addTable(tables, sourceTable(element), variable, condition);
     }
 }
 
@@ -347,7 +373,7 @@ ASTPtr vertexSet(const Element & vertex, const String & alias, const ASTPtr & fi
     projection->children.push_back(columnRef(alias, vertex.key.front()));
     select->setExpression(ASTSelectQuery::Expression::SELECT, projection);
     auto tables = make_intrusive<ASTTablesInSelectQuery>();
-    addTable(*tables, make_intrusive<ASTTableIdentifier>(vertex.database, vertex.table), alias);
+    addTable(*tables, sourceTable(vertex), alias);
     if (filter)
         select->setExpression(ASTSelectQuery::Expression::WHERE, filter->clone());
     select->setExpression(ASTSelectQuery::Expression::TABLES, tables);
@@ -378,7 +404,7 @@ KeyReferences joinEdges(
         };
         bind(pattern[backwards ? i + 1 : i - 1].variable, (term.reversed != backwards ? edge.destination : edge.source).key);
         bind(pattern[backwards ? i - 1 : i + 1].variable, (term.reversed != backwards ? edge.source : edge.destination).key);
-        auto table = make_intrusive<ASTTableIdentifier>(edge.database, edge.table);
+        auto table = sourceTable(edge);
         addTable(tables, table, term.variable, conditions.empty() ? ASTPtr{} : takeConjunction(conditions));
     }
     return keys;
@@ -421,7 +447,7 @@ void probeWithVertices(
         if (!predicates.empty())
             select->setExpression(ASTSelectQuery::Expression::WHERE, takeConjunction(predicates));
         auto outer = make_intrusive<ASTTablesInSelectQuery>();
-        addTable(*outer, make_intrusive<ASTTableIdentifier>(vertex.database, vertex.table), probe);
+        addTable(*outer, sourceTable(vertex), probe);
         addTable(*outer, make_intrusive<ASTSubquery>(makeASTUnionAll({select})), path,
             equalKeys(probe, vertex.key, path, {key.column}), JoinStrictness::Semi, JoinKind::Right);
         tables = outer;
@@ -499,7 +525,7 @@ ASTPtr buildSelect(const Pattern & pattern, const Bindings & bindings, const AST
                     if (use_set && !sparse && !filter_edge_first)
                         predicates.push_back(makeASTFunction("in", columnRef(key.variable, key.column), vertexSet(source, "__pgq_vertex")));
                     else
-                        addTable(joins, make_intrusive<ASTTableIdentifier>(source.database, source.table), variable,
+                        addTable(joins, sourceTable(source), variable,
                             equalKeys(key.variable, {key.column}, variable, source.key), JoinStrictness::Semi, JoinKind::Left);
                 }
             }
@@ -553,7 +579,7 @@ ASTPtr buildShortest(
     const auto & key = vertex.key.front();
     const auto & source = (pattern[1].reversed ? edge.destination : edge.source).key;
     const auto & target = (pattern[1].reversed ? edge.source : edge.destination).key;
-    const auto vertex_table = [&] { return make_intrusive<ASTTableIdentifier>(vertex.database, vertex.table); };
+    const auto vertex_table = [&] { return sourceTable(vertex); };
     auto unique_name = [&](String name)
     {
         while (bindings.contains(name))
@@ -596,7 +622,7 @@ ASTPtr buildShortest(
         if (!zero)
         {
             auto condition = seed ? equalKeys(start, vertex.key, hop, source) : equalKeys("frontier", {"dst"}, hop, source);
-            addTable(*tables, make_intrusive<ASTTableIdentifier>(edge.database, edge.table), hop, condition);
+            addTable(*tables, sourceTable(edge), hop, condition);
             if (!trusted && !check_after_step)
                 addTable(*tables, vertex_table(), next_vertex, equalKeys(hop, target, next_vertex, vertex.key));
         }
