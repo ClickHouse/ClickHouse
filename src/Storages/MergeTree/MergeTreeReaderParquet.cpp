@@ -2,6 +2,7 @@
 
 #if USE_PARQUET
 
+#include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/MergeTreeDataPartParquet.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterParquet.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -202,7 +203,12 @@ void MergeTreeReaderParquet::findColumnForOffsetsOfMissingNested(size_t pos, std
     /// storage metadata which is converted to Nested type with subcolumns.
     if (isArray(column_in_storage.type))
     {
-        auto [nested_name, nested_subcolumn_name] = Nested::splitName(column_in_storage.name);
+        /// The column has its name in the part, which a pending rename changed in the table.
+        String name = column_in_storage.name;
+        if (alter_conversions && alter_conversions->columnHasNewName(name))
+            name = alter_conversions->getColumnNewName(name);
+
+        auto [nested_name, nested_subcolumn_name] = Nested::splitName(name);
         if (!nested_subcolumn_name.empty())
         {
             auto storage_columns_list = Nested::collect(storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::All)));
