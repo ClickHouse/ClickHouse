@@ -20,7 +20,9 @@ CREATE TABLE fetch_replica_2 (d Date, k UInt64, s String)
 CREATE TABLE fetch_plain_dst (d Date, k UInt64, s String) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY k;
 
 SYSTEM STOP MERGES fetch_replicated_src;
-INSERT INTO fetch_replicated_src SELECT toDate('2026-11-01') + number % 61, number, toString(number) FROM numbers(1000);
+-- A Keeper retry can skip block number 0, which `ATTACH PART '202611_0_0_0'` below relies on.
+INSERT INTO fetch_replicated_src SELECT toDate('2026-11-01') + number % 61, number, toString(number) FROM numbers(1000)
+    SETTINGS insert_keeper_fault_injection_probability = 0;
 INSERT INTO fetch_replicated_src SELECT toDate('2026-11-01') + number % 61, number + 1000, toString(number) FROM numbers(1000);
 INSERT INTO fetch_plain_src SELECT toDate('2026-11-01') + number % 61, number + 5000, toString(number) FROM numbers(500);
 
