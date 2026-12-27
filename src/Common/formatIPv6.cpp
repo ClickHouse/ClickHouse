@@ -25,7 +25,10 @@ template <UInt32 base, typename T>
 static void printInteger(char *& out, T value)
 {
     if (value == 0)
-        *out++ = '0';
+    {
+        *out = '0';
+        ++out;
+    }
     else
     {
         constexpr size_t buffer_size = sizeof(T) * intLog(256, base, false);
@@ -103,14 +106,20 @@ void formatIPv6(const unsigned char * src, char *& dst, uint8_t zeroed_tail_byte
             if (i >= best_base && i < (best_base + best.len))
             {
                 if (i == best_base)
-                    *dst++ = ':';
+                {
+                    *dst = ':';
+                    ++dst;
+                }
                 continue;
             }
         }
 
         /// Are we following an initial run of 0x00s or any real hex?
         if (i != 0)
-            *dst++ = ':';
+        {
+            *dst = ':';
+            ++dst;
+        }
 
         /// Is this address an encapsulated IPv4?
         if (i == 6 && best.base == 0 && (best.len == 6 || (best.len == 5 && words[5] == 0xffffu)))
@@ -129,7 +138,10 @@ void formatIPv6(const unsigned char * src, char *& dst, uint8_t zeroed_tail_byte
 
     /// Was it a trailing run of 0x00's?
     if (best.base != -1 && static_cast<size_t>(best.base) + static_cast<size_t>(best.len) == words.size())
-        *dst++ = ':';
+    {
+        *dst = ':';
+        ++dst;
+    }
 }
 
 #if defined(__SSE4_1__)

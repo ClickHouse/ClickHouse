@@ -1428,8 +1428,8 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
     return std::make_tuple(function_node, first_argument_column_node, column_source);
 }
 
-/// Like getTypedNodesForOptimization, but walks through first-argument
-/// function chains to find the underlying ColumnNode.
+/// Like getTypedNodesForOptimization, but walks through a chain of
+/// `arrayElement` / `tupleElement` to find the underlying ColumnNode.
 /// Returns the outermost function, the underlying column, the table,
 /// and the chain of intermediate function nodes.
 std::tuple<FunctionNode *, ColumnNode *, TableExpressionNodePtr, std::vector<FunctionNode *>>
@@ -1450,6 +1450,11 @@ getTypedNodesForChainedOptimization(
     QueryTreeNodePtr current = function_arguments_nodes[0];
     while (auto * inner_func = current->as<FunctionNode>())
     {
+        /// Only a path of subscripts is rewritten as a whole. Any other function is matched on its own, with its own conditions.
+        const auto & inner_name = inner_func->getFunctionName();
+        if (inner_name != "arrayElement" && inner_name != "tupleElement")
+            return {};
+
         intermediates.push_back(inner_func);
         auto & inner_args = inner_func->getArguments().getNodes();
         if (inner_args.empty())

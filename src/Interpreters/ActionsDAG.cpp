@@ -2827,6 +2827,11 @@ bool ActionsDAG::hasNonDeterministic() const
     return false;
 }
 
+bool ActionsDAG::hasNodesToFold() const
+{
+    return std::ranges::any_of(nodes, [](const Node & node) { return node.column && !node.children.empty(); });
+}
+
 namespace
 {
 

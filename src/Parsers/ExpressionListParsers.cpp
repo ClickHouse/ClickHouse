@@ -4845,14 +4845,14 @@ When [max_parallel_replicas](#distributed-subqueries-and-max_parallel_replicas) 
 For example, the following:
 
 ```sql
-SELECT CounterID, count() FROM distributed_table_1 WHERE UserID IN (SELECT UserID FROM local_table_2 WHERE CounterID < 100)
+SELECT CounterID, count() FROM distributed_table_1 WHERE UserID GLOBAL IN (SELECT UserID FROM local_table_2 WHERE CounterID < 100)
 SETTINGS max_parallel_replicas=3
 ```
 
 is transformed on each server into:
 
 ```sql
-SELECT CounterID, count() FROM local_table_1 WHERE UserID IN (SELECT UserID FROM local_table_2 WHERE CounterID < 100)
+SELECT CounterID, count() FROM local_table_1 WHERE UserID IN _data1
 SETTINGS parallel_replicas_count=3, parallel_replicas_offset=M
 ```
 
@@ -4860,9 +4860,11 @@ where `M` is between `1` and `3` depending on which replica the local query is e
 
 These settings affect every MergeTree-family table in the query and have the same effect as applying `SAMPLE 1/3 OFFSET (M-1)/3` on each table.
 
-Therefore adding the [max_parallel_replicas](#distributed-subqueries-and-max_parallel_replicas) setting will only produce correct results if both tables have the same replication scheme and are sampled by UserID or a subkey of it. In particular, if `local_table_2` does not have a sampling key, incorrect results will be produced. The same rule applies to `JOIN`.
+These settings would also split `local_table_2` if it were read on the shards. So a shard is read from several replicas only if the query sent to it reads one table.
 
-One workaround if `local_table_2` does not meet the requirements, is to use `GLOBAL IN` or `GLOBAL JOIN`.
+With a plain `IN` or `JOIN`, each shard is read from one replica. To use several replicas, write `GLOBAL IN`, `GLOBAL INNER JOIN` or `GLOBAL LEFT JOIN`: every replica then gets the second table in full.
+
+Before version 27.1, a plain `IN` or `JOIN` could return incorrect results here, unless both tables were sampled by the same key.
 
 If a table doesn't have a sampling key, more flexible options for [parallel_replicas_custom_key](/reference/settings/session-settings/parallel-replicas#parallel_replicas_custom_key) can be used that can produce different and more optimal behaviour.
 )DOCS_MD",
