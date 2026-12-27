@@ -89,11 +89,23 @@ public:
         /// the same column still merge with the earlier ones. `finalize` applies it at the end.
         /// Only meaningful under `FUNCTION_AND`: `P(a OR unknown)` is not `P(a) * f`.
         Selectivity absorbed_and_selectivity{1.0, 0.0};
+        /// Whether a condition that cannot be analyzed is among the conjuncts of this element. Such conditions are
+        /// guesses, and several guesses say no more than one: together they get `default_unknown_cond_factor` once,
+        /// not once per condition, or a few of them make a large table look smaller than a small one. So the factor
+        /// is kept out of `selectivity` and `absorbed_and_selectivity` while the element can still be a conjunct of
+        /// a larger conjunction, and `foldedSelectivity` applies it. Only meaningful under `FUNCTION_AND`.
+        bool has_unknown_conjunct = false;
         /// Share of a column's non-NULL rows kept by conditions no range describes, e.g. a `LIKE` estimated by a default.
         /// Such a condition is NULL exactly on the NULL rows, so its factor scales the column's TRUE share only.
         std::unordered_map<String, Float64> column_factors;
 
-        [[nodiscard]] bool hasAbsorbed() const { return absorbed_and_selectivity.true_sel != 1.0 || absorbed_and_selectivity.null_sel != 0.0; }
+        [[nodiscard]] bool hasAbsorbed() const
+        {
+            return has_unknown_conjunct || absorbed_and_selectivity.true_sel != 1.0 || absorbed_and_selectivity.null_sel != 0.0;
+        }
+
+        /// The selectivity of a finalized element, with the factor of its unknown conjuncts.
+        [[nodiscard]] Selectivity foldedSelectivity() const;
 
         /// Only the factor of one column: `NOT` turns it from `f` into `1 - f`.
         [[nodiscard]] bool isSingleColumnFactor() const
@@ -127,6 +139,8 @@ public:
     using AtomMap = std::unordered_map<std::string, void(*)(RPNElement & out, const String & column, const Field & value)>;
     static const AtomMap atom_map;
 
+    bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
+
     [[nodiscard]] UInt64 getTotalRows() const { return total_rows; }
 
 private:
@@ -141,7 +155,6 @@ private:
     };
 
     RelationProfile estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const;
-    bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
 
     /// Selectivity of `column IN (set)` derived from the size of the set rather than from its contents:
     /// the share of rows inside the set's bounding range, capped by the share of distinct values the set
@@ -150,6 +163,11 @@ private:
     [[nodiscard]] Selectivity estimateSelectivityFromSetSize(
         const StorageMetadataPtr & metadata, const String & column_name, const IColumn & set_elements,
         const DataTypePtr & set_type, bool negative) const;
+
+    /// Decides an atom over an expression of one column other than `compared_name` from the column's bounds:
+    /// sets `out` to the whole or an empty range of the column when every row or no row matches.
+    bool decideByColumnBounds(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, const String & compared_name, RPNElement & out) const;
+
     [[nodiscard]] UInt64 estimateSelectivity(const RPNBuilderTreeNode & node) const;
 
     /// Selectivity of an equality with any of `num_values` values of `type` when no statistics can estimate it.
@@ -193,7 +211,10 @@ public:
     void subtractDeletedRows(UInt64 rows);
     /// See `ColumnStatistics::setCardinality`; the column must have statistics.
     void setCardinality(const String & column_name, UInt64 cardinality);
+    /// The estimator, or nullptr if no statistics were added.
     [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator() const;
+    /// The estimator also when no statistics were added: it knows the rows and estimates every condition by a default factor.
+    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimatorWithoutColumnStatistics() const { return estimator; }
 
 private:
     bool has_data = false;

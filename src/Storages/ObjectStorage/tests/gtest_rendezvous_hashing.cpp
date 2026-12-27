@@ -3,6 +3,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
+#include <Interpreters/Context.h>
 #include <Storages/ObjectStorage/StorageObjectStorageStableTaskDistributor.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Processors/Formats/IInputFormat.h>
@@ -605,6 +606,29 @@ TEST(ObjectInfo, IdentifierWithoutFileBucketInfoKeepsReadSourceIndex)
     ASSERT_EQ(object_info.getIdentifier(/*include_file_bucket_info=*/ false), "7:dir/file.parquet");
 }
 
+TEST(ObjectInfo, KnownObjectSize)
+{
+    EXPECT_EQ(getKnownObjectSize(ObjectInfoWithFileSizeHint(RelativePathWithMetadata("a"), 42)), 42);
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo("a")), std::nullopt);
+
+    ObjectMetadata listed;
+    listed.size_bytes = 7;
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo(RelativePathWithMetadata("a", listed))), 7);
+
+    ObjectMetadata listed_empty;
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo(RelativePathWithMetadata("a", listed_empty))), 0);
+
+    /// The placeholder of a skipped metadata request.
+    ObjectMetadata placeholder;
+    placeholder.is_fetched = false;
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo(RelativePathWithMetadata("a", placeholder))), std::nullopt);
+
+    ObjectMetadata unknown_size;
+    unknown_size.size_bytes = 7;
+    unknown_size.is_size_known = false;
+    EXPECT_EQ(getKnownObjectSize(ObjectInfo(RelativePathWithMetadata("a", unknown_size))), std::nullopt);
+}
+
 TEST(ClusterFunctionReadTaskResponse, PreservesReadSourceIndex)
 {
     ClusterFunctionReadTaskResponse response;
@@ -618,7 +642,7 @@ TEST(ClusterFunctionReadTaskResponse, PreservesReadSourceIndex)
 
     ReadBufferFromString in(serialized);
     ClusterFunctionReadTaskResponse deserialized;
-    deserialized.deserialize(in);
+    deserialized.deserialize(in, Context::getGlobalContextInstance());
 
     auto object_info = deserialized.getObjectInfo();
     ASSERT_TRUE(object_info->relative_path_with_metadata.read_source_index.has_value());
@@ -639,7 +663,7 @@ TEST(ClusterFunctionReadTaskResponse, ArchiveEntryIndexNeedsProtocolVersion)
 
         ReadBufferFromString in(serialized);
         ClusterFunctionReadTaskResponse deserialized;
-        deserialized.deserialize(in);
+        deserialized.deserialize(in, Context::getGlobalContextInstance());
 
         auto object_info = deserialized.getObjectInfo();
         ASSERT_EQ(object_info->archive_entry_index, std::optional<size_t>(7));
@@ -670,7 +694,7 @@ TEST(ClusterFunctionReadTaskResponse, ArchiveEntryIndexNeedsProtocolVersion)
 
         ReadBufferFromString in(serialized);
         ClusterFunctionReadTaskResponse deserialized;
-        deserialized.deserialize(in);
+        deserialized.deserialize(in, Context::getGlobalContextInstance());
         ASSERT_EQ(deserialized.getObjectInfo()->getPath(), "archive.zip::a");
         ASSERT_FALSE(deserialized.getObjectInfo()->archive_entry_index.has_value());
     }
