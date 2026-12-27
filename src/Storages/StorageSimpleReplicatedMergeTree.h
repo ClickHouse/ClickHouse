@@ -174,6 +174,10 @@ public:
 
     bool supportsParallelInsert() const override { return true; }
     bool supportsReplication() const override { return true; }
+
+    /// A replica is registered for a part that it inserts by the transaction that tells the name of the part,
+    /// and the part is moved to its place right after it. Another replica can ask for the part in between.
+    void waitForPartBeingAdded(const String & part_name) override;
     bool supportsDeduplication() const override { return true; }
 
     CursorPromotersMap buildPromoters() override;
@@ -570,6 +574,9 @@ protected:
     /// a part of the common set that the replica is registered for can be a part of such a query. See `mayBeBeingCommitted`.
     SetWithMemoryTracking<String> parts_being_committed;
     size_t commits_with_unknown_part_names = 0;
+    /// The parts of `parts_being_committed` that are not moved to their places on the disks yet. The other replicas know
+    /// about such a part already, and a request of another replica for it waits, see `waitForPartBeingAdded`.
+    SetWithMemoryTracking<String> parts_being_moved_to_their_places;
     /// The parts that are being fetched right now. A part can be needed by two tasks at once:
     /// as a part of the common set and as a source part of a merge that was assigned in the meantime.
     std::set<String> currently_fetching_parts;
