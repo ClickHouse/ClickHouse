@@ -529,6 +529,7 @@ void NetCDFBlockInputFormat::resetParser()
     states.clear();
     block_missing_values.clear();
     layout = {};
+    moving_axes.clear();
     netcdf_header = {};
     content.clear();
     seekable_in = nullptr;
@@ -722,9 +723,32 @@ void NetCDFBlockInputFormat::initialize()
     for (const auto & column : layout.columns)
         columns_by_name.emplace(column.name, &column);
 
+    /// The axes of length one never change their position, so only the other axes take part in
+    /// computing the indexes of the values. They are at most 64, because the number of rows is
+    /// their product, so the strides of a column take constant memory however many unit dimensions
+    /// the file has.
+    static constexpr size_t no_moving_axis = std::numeric_limits<size_t>::max();
+    moving_axes.clear();
+    VectorWithMemoryTracking<size_t> moving_index_of_position(layout.row_axes.size(), no_moving_axis);
+    for (size_t position = 0; position < layout.row_axes.size(); ++position)
+    {
+        if (layout.row_axis_lengths[position] > 1)
+        {
+            moving_index_of_position[position] = moving_axes.size();
+            moving_axes.push_back(position);
+        }
+    }
+
     UnorderedMapWithMemoryTracking<size_t, size_t> position_of_axis;
     for (size_t position = 0; position < layout.row_axes.size(); ++position)
         position_of_axis[layout.row_axes[position]] = position;
+
+    auto set_stride = [&](ColumnState & state, size_t position, UInt64 stride)
+    {
+        size_t moving_index = moving_index_of_position[position];
+        if (moving_index != no_moving_axis)
+            state.strides[moving_index] = stride;
+    };
 
     for (const auto & requested : getPort().getHeader())
     {
@@ -743,7 +767,7 @@ void NetCDFBlockInputFormat::initialize()
 
         ColumnState state;
         state.column = it->second;
-        state.strides.assign(layout.row_axes.size(), 0);
+        state.strides.assign(moving_axes.size(), 0);
 
         if (state.column->variable)
         {
@@ -751,7 +775,7 @@ void NetCDFBlockInputFormat::initialize()
             for (size_t i = state.column->axis_ids.size(); i > 0; --i)
             {
                 size_t axis_id = state.column->axis_ids[i - 1];
-                state.strides[position_of_axis.at(axis_id)] = stride;
+                set_stride(state, position_of_axis.at(axis_id), stride);
                 stride *= netcdf_header.dimensions[layout.axis_dimensions[axis_id]].length;
             }
 
@@ -771,7 +795,7 @@ void NetCDFBlockInputFormat::initialize()
         else
         {
             /// The index along an axis is its own position in the row space.
-            state.strides[state.column->axis_position] = 1;
+            set_stride(state, state.column->axis_position, 1);
         }
 
         states.push_back(std::move(state));
@@ -917,44 +941,38 @@ void NetCDFBlockInputFormat::getElementIndexes(
         return;
     }
 
-    size_t num_axes = layout.row_axes.size();
-    VectorWithMemoryTracking<UInt64> positions(num_axes);
+    /// Only the axes of length two and more are decomposed: the position along an axis of length
+    /// one is always zero, and the strides are kept only for the other axes.
+    size_t num_moving_axes = moving_axes.size();
+    VectorWithMemoryTracking<UInt64> positions(num_moving_axes);
     UInt64 rest = first_row;
-    for (size_t i = num_axes; i > 0; --i)
+    for (size_t j = num_moving_axes; j > 0; --j)
     {
-        positions[i - 1] = rest % layout.row_axis_lengths[i - 1];
-        rest /= layout.row_axis_lengths[i - 1];
+        UInt64 length = layout.row_axis_lengths[moving_axes[j - 1]];
+        positions[j - 1] = rest % length;
+        rest /= length;
     }
 
     UInt64 index = 0;
-    for (size_t i = 0; i < num_axes; ++i)
-        index += positions[i] * state.strides[i];
-
-    /// The axes of length one never change their position, so they are skipped when moving from
-    /// row to row. Otherwise every row would cycle through all of them, and a file with many unit
-    /// dimensions would take time proportional to their number for every row. The axes of length
-    /// two and more are at most 64, because the number of rows is their product.
-    VectorWithMemoryTracking<size_t> moving_axes;
-    for (size_t i = 0; i < num_axes; ++i)
-        if (layout.row_axis_lengths[i] > 1)
-            moving_axes.push_back(i);
+    for (size_t j = 0; j < num_moving_axes; ++j)
+        index += positions[j] * state.strides[j];
 
     for (UInt64 row = 0; row < count; ++row)
     {
         indexes[row] = index;
 
         /// Move to the next row: increment the index along the last axis and carry over.
-        for (size_t j = moving_axes.size(); j > 0; --j)
+        for (size_t j = num_moving_axes; j > 0; --j)
         {
-            size_t i = moving_axes[j - 1];
-            ++positions[i];
-            index += state.strides[i];
+            UInt64 length = layout.row_axis_lengths[moving_axes[j - 1]];
+            ++positions[j - 1];
+            index += state.strides[j - 1];
 
-            if (positions[i] < layout.row_axis_lengths[i])
+            if (positions[j - 1] < length)
                 break;
 
-            index -= state.strides[i] * layout.row_axis_lengths[i];
-            positions[i] = 0;
+            index -= state.strides[j - 1] * length;
+            positions[j - 1] = 0;
         }
     }
 }

@@ -114,7 +114,8 @@ private:
         /// the default values of its type.
         const NetCDFTableLayout::Column * column = nullptr;
 
-        /// How much the index of the value changes when the index along a row dimension grows by one.
+        /// How much the index of the value changes when the index along a row dimension grows by one,
+        /// for each of `moving_axes`. The other axes have length one and do not change the index.
         VectorWithMemoryTracking<UInt64> strides;
         /// True when the index of the value is the number of the row, which is the common case of a
         /// variable that uses all the dimensions of the row space.
@@ -154,6 +155,9 @@ private:
     bool is_initialized = false;
     NetCDFHeader netcdf_header;
     NetCDFTableLayout layout;
+    /// The positions in `layout.row_axes` of the axes of length two and more, which are the only
+    /// axes whose position changes from row to row.
+    VectorWithMemoryTracking<size_t> moving_axes;
     VectorWithMemoryTracking<ColumnState> states;
 
     /// The whole file, when the input is not seekable and has to be read into memory.
