@@ -29,8 +29,8 @@ $CLICKHOUSE_CLIENT $SETTINGS --async_insert=1 --wait_for_async_insert=1 --query_
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS zookeeper_log, asynchronous_insert_log"
 
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_log WHERE event_date >= yesterday() AND query_id = '$sync_query_id' AND type = 'Request' AND op_num = 'List' AND path = '$replicas_path'"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_log WHERE event_date >= yesterday() AND type = 'Request' AND op_num = 'List' AND path = '$replicas_path' AND query_id IN (SELECT flush_query_id FROM system.asynchronous_insert_log WHERE event_date >= yesterday() AND query_id = '$async_query_id')"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$sync_query_id' AND type = 'Request' AND op_num = 'List' AND path = '$replicas_path'"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND op_num = 'List' AND path = '$replicas_path' AND query_id IN (SELECT flush_query_id FROM system.asynchronous_insert_log WHERE event_date >= yesterday() AND query_id = '$async_query_id')"
 
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM quorum_precondition_r1"
 
@@ -63,7 +63,7 @@ $CLICKHOUSE_CLIENT --allow_experimental_time_series_table=1 -q "INSERT INTO quor
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM quorum_precondition_ts_tags_r1"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS zookeeper_log"
-$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_log WHERE event_date >= yesterday() AND query_id = '$empty_query_id' AND type = 'Request' AND op_num = 'List' AND path = '$replicas_path'"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper_log WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$empty_query_id' AND type = 'Request' AND op_num = 'List' AND path = '$replicas_path'"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_ts"
 $CLICKHOUSE_CLIENT -q "DROP TABLE quorum_precondition_ts_metrics"

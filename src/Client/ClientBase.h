@@ -194,6 +194,9 @@ protected:
     /// been delivered yet.
     void resynchronizeConnectionAfterError();
 
+    /// The current exception as `client_exception`: its message and code, still remote if it came from the server.
+    std::unique_ptr<Exception> getCurrentExceptionForClient() const;
+
     /// Start a query exchange: arm `connection_needs_resynchronization` for its duration and run
     /// `send_query` (a `sendQuery` call on the shared connection). If the call fails before the
     /// first byte of the query packet has been written, the flag is disarmed again: the protocol
@@ -226,7 +229,7 @@ protected:
         // to handle INSERT w/o async_insert
         size_t insert_query_without_data_length = 0);
 
-    static void adjustQueryEnd(const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks);
+    void adjustQueryEnd(const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks);
     virtual void setupSignalHandler() = 0;
 
     ASTPtr parseQuery(const char *& pos, const char * end, bool allow_multi_statements) const;
