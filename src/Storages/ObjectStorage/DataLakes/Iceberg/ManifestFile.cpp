@@ -188,10 +188,10 @@ std::span<const ProcessedManifestFileEntryPtr> defineDeletesSpan(
     return {beg_it, end_it};
 }
 
-std::vector<ProcessedManifestFileEntryPtr>
+DB::VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>
 PositionDeletesByDataFile::findForDataFile(const std::optional<String> & data_file_identity, Int64 sequence_number) const
 {
-    std::vector<ProcessedManifestFileEntryPtr> result;
+    DB::VectorWithMemoryTracking<ProcessedManifestFileEntryPtr> result;
     if (!data_file_identity)
         return result;
     const auto it = single_data_file.find(*data_file_identity);

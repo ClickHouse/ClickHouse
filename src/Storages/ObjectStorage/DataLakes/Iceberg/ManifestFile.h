@@ -5,6 +5,7 @@
 #if USE_AVRO
 
 #include <Common/Logger.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Field.h>
 #include <Core/Range.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
@@ -231,7 +232,7 @@ struct PositionDeletesByDataFile
     /// Returns the entries of `single_data_file` that apply to the data file, by its path and sequence number only.
     /// The partition is not compared: the path identifies the data file, and Iceberg Java writes NULL for a partition value
     /// whose source column was dropped.
-    std::vector<ProcessedManifestFileEntryPtr>
+    DB::VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>
     findForDataFile(const std::optional<String> & data_file_identity, Int64 sequence_number) const;
 };
 

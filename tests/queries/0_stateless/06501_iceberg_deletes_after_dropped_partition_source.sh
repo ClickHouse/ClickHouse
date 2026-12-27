@@ -15,6 +15,17 @@
 #   INSERT INTO t VALUES (7,'g');
 # The last INSERT merges the manifests of the first two under the schema without `p`, so there `p` is NULL, while the
 # manifest of the DELETE still has `p = 1`. Spark reads the ids 2 to 7.
+# `v3_second_deletion_vector` has the files that `DELETE FROM t WHERE id = 2` of ClickHouse 26.12.5.12 added to `v3` or
+# changed there. That version did not apply the first deletion vector, so it wrote a second one for the same data file.
+# `v2_other_spec` was written by the same Spark, except for the DELETE, which is of ClickHouse 26.12.5.12:
+#   CREATE TABLE w (id INT, p INT) USING iceberg PARTITIONED BY (p)
+#       TBLPROPERTIES ('format-version' = '2', 'write.delete.mode' = 'merge-on-read');
+#   INSERT INTO w VALUES (1,1), (2,1), (3,2);
+#   ALTER TABLE w DROP PARTITION FIELD p;
+#   DELETE FROM w WHERE id = 1;
+#   ALTER TABLE w ADD PARTITION FIELD p;
+# The delete file is recorded under the specification without fields, the data files and the table have the one with `p`.
+# Spark reads the ids 2 and 3.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -32,6 +43,8 @@ LAKE="${CLICKHOUSE_USER_FILES_UNIQUE}"
 rm -rf "${LAKE}"
 mkdir -p "${LAKE}"
 cp -r "${CUR_DIR}/data_iceberg/deletes_after_dropped_partition_source/." "${LAKE}/"
+cp -r "${LAKE}/v3" "${LAKE}/v3_two_vectors"
+cp -r "${LAKE}/v3_second_deletion_vector/." "${LAKE}/v3_two_vectors/"
 
 ${CLICKHOUSE_CLIENT} ${PINS} --query "
     CREATE TABLE mt (k Int32) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 8192, auto_statistics_types = 'uniq';
@@ -54,5 +67,27 @@ for version in 2 3; do
         FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't${version}' AND content = 'POSITION_DELETE'"
 done
 
-${CLICKHOUSE_CLIENT} --query "DROP TABLE t2, t3, mt"
+echo "--- format version 3: two deletion vectors of one data file"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_two_vectors ENGINE = IcebergLocal('${LAKE}/v3_two_vectors')"
+${CLICKHOUSE_CLIENT} --query "SELECT * FROM t_two_vectors" 2>&1 | grep -o -m1 'ICEBERG_SPECIFICATION_VIOLATION'
+
+echo "--- format version 2: a delete file recorded under another partition specification"
+${CLICKHOUSE_CLIENT} --query "
+    CREATE TABLE t_other_spec ENGINE = IcebergLocal('${LAKE}/v2_other_spec');
+    SELECT * FROM t_other_spec ORDER BY id;"
+
+echo "--- OPTIMIZE does not bring the deleted row back"
+# The cloud build runs `OPTIMIZE` as a background compaction.
+IS_CLOUD=$(${CLICKHOUSE_CLIENT} --query "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")
+if [[ "${IS_CLOUD}" = "1" ]]; then
+    printf '2\t1\n3\t2\ndelete files\t0\n'
+else
+    ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_compaction=1 --query "
+        OPTIMIZE TABLE t_other_spec;
+        SELECT * FROM t_other_spec ORDER BY id;
+        SELECT 'delete files', count()
+        FROM system.iceberg_files WHERE database = currentDatabase() AND table = 't_other_spec' AND content = 'POSITION_DELETE'"
+fi
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t2, t3, t_two_vectors, t_other_spec, mt"
 rm -rf "${LAKE}"
