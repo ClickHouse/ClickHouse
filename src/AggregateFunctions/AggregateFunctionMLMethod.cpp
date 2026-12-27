@@ -249,9 +249,9 @@ So in the example above the query will return a column with 3 values.
 Training makes one pass over the rows and does not check whether the model has converged.
 A bad model is returned without an error, so always test the model on rows that were not used for training.
 
-- Standardize the features: subtract the average and divide by `stddevPop`. Features with different scales can make the weights infinite.
-- Before you predict, standardize the new rows with the average and `stddevPop` of the training data. Otherwise the predictions are wrong, and no error is reported.
-- Leave out constant features. Their `stddevPop` is `0`, and the division makes all weights `nan`.
+- Leave out constant features before you standardize. Their `stddevPop` is `0`, and the division makes all weights `nan`. In `train_data` above, `x2` is such a feature.
+- Standardize the other features: subtract the average and divide by `stddevPop`. Features with different scales can make the weights infinite.
+- Before you predict, standardize the new rows with the average and `stddevPop` of the training data. Pass the features in the same order as in training. Otherwise the predictions are wrong, and no error is reported.
 - Set `learning_rate` and `l2_regularization_coef` explicitly, and compare several values. The defaults often give a poor model.
 - Read the rows in random order. A table sorted by the target gives a biased model.
 - Use many more rows than `mini_batch_size`. If no thread reads at least `mini_batch_size` rows, all weights stay zero.
