@@ -2,8 +2,9 @@
 
 #include <Common/HashTable/Hash.h>
 #include <Common/SipHash.h>
-#include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/SelectQueryOptions.h>
+#include <Planner/Utils.h>
 #include <Processors/IProcessor.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <QueryPipeline/QueryPipeline.h>
@@ -18,13 +19,6 @@
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsUInt64 max_rows_to_read;
-    extern const SettingsUInt64 max_bytes_to_read;
-    extern const SettingsOverflowMode read_overflow_mode;
-}
 
 namespace ErrorCodes
 {
@@ -55,30 +49,30 @@ std::vector<size_t> sampleUnits(size_t units, size_t step, const String & part_n
 WhatIfScanBudget::WhatIfScanBudget(const ReadFromMergeTree & read_step, ContextPtr statement_context_)
     : statement_context(std::move(statement_context_))
 {
-    const auto & scopes = read_step.getQueryInfo().storage_limits;
-    if (!scopes)
+    const auto & query_limits = read_step.getQueryInfo().storage_limits;
+    const StorageLimitsList scopes
+        = query_limits ? *query_limits : StorageLimitsList{buildStorageLimits(*read_step.getContext(), SelectQueryOptions{})};
+    for (const auto & scope : scopes)
     {
-        const auto & settings = read_step.getContext()->getSettingsRef();
-        read_limits.emplace_back(settings[Setting::max_rows_to_read], settings[Setting::max_bytes_to_read], settings[Setting::read_overflow_mode]);
-        return;
-    }
-    for (const auto & scope : *scopes)
         if (scope.local_limits.mode == LimitsMode::LIMITS_TOTAL && scope.local_limits.size_limits.hasLimits())
-            read_limits.push_back(scope.local_limits.size_limits);
+            read_limits.push_back({scope.local_limits.size_limits, /*leaf=*/false});
+        if (scope.leaf_limits.hasLimits())
+            read_limits.push_back({scope.leaf_limits, /*leaf=*/true});
+    }
 }
 
-UInt64 WhatIfScanBudget::maxRowsToRead() const
+WhatIfScanBudget::ReadLimits WhatIfScanBudget::tightestRowLimit() const
 {
-    UInt64 result = 0;
+    ReadLimits result;
     for (const auto & limits : read_limits)
-        if (limits.max_rows != 0 && (result == 0 || limits.max_rows < result))
-            result = limits.max_rows;
+        if (limits.max_rows != 0 && (result.max_rows == 0 || limits.max_rows < result.max_rows))
+            result = limits;
     return result;
 }
 
 UInt64 WhatIfScanBudget::rowsShare() const
 {
-    const UInt64 max_rows_to_read = maxRowsToRead();
+    const UInt64 max_rows_to_read = tightestRowLimit().max_rows;
     if (max_rows_to_read == 0)
         return 0;
     return std::max<UInt64>(1, (max_rows_to_read - std::min(rows_before, max_rows_to_read)) / candidates);
@@ -86,15 +80,15 @@ UInt64 WhatIfScanBudget::rowsShare() const
 
 String WhatIfScanBudget::overShareReason(UInt64 rows_planned, std::string_view units) const
 {
-    const UInt64 max_rows_to_read = maxRowsToRead();
+    const auto row_limit = tightestRowLimit();
+    String limit = fmt::format("{} = {}", row_limit.leaf ? "max_rows_to_read_leaf" : "max_rows_to_read", row_limit.max_rows);
     if (candidates == 1 && rows_before == 0)
         return fmt::format(
-            "The estimate would read {} rows, over max_rows_to_read = {} (a sample keeps at least ~{} {} and one per part)",
+            "The estimate would read {} rows, over {} (a sample keeps at least ~{} {} and one per part)",
             rows_planned,
-            max_rows_to_read,
+            limit,
             min_sampled_units,
             units);
-    String limit = fmt::format("max_rows_to_read = {}", max_rows_to_read);
     if (rows_before != 0)
         limit += fmt::format(" less the {} rows that the statement read before the estimates", rows_before);
     if (candidates > 1)
@@ -129,7 +123,8 @@ bool WhatIfScanBudget::checkScan(bool rows_left) const
     for (const auto & limits : read_limits)
     {
         const bool past_limit = (limits.max_rows && rows_read > limits.max_rows) || (limits.max_bytes && bytes_read > limits.max_bytes);
-        if (!limits.check(rows_read, bytes_read, "rows or bytes to read", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES)
+        const char * what = limits.leaf ? "rows or bytes to read on leaf node" : "rows or bytes to read";
+        if (!limits.check(rows_read, bytes_read, what, ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES)
             && (past_limit || rows_left))
             return false;
     }

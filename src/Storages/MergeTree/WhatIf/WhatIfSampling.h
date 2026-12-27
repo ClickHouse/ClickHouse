@@ -33,6 +33,12 @@ std::vector<size_t> sampleUnits(size_t units, size_t step, const String & part_n
 /// the estimates of indexes and of projections take their limits, shares, admission and quota from here
 struct WhatIfScanBudget
 {
+    struct ReadLimits : SizeLimits
+    {
+        /// `max_rows_to_read_leaf` and `max_bytes_to_read_leaf`, which only a read below a distributed query has
+        bool leaf = false;
+    };
+
     UInt64 rows_read = 0;
     UInt64 bytes_read = 0;
     /// the marks of the scans, which admit the statement to `max_concurrent_queries` of the table
@@ -45,7 +51,7 @@ struct WhatIfScanBudget
     bool count_only = false;
     size_t scans = 0;
     /// the read limits of every scope around the read, which a real read checks against the reads of the whole query
-    std::vector<SizeLimits> read_limits;
+    std::vector<ReadLimits> read_limits;
     /// the quota, progress and process list element of the scans are the statement's, as for the reads of a query
     ContextPtr statement_context;
     /// keeps the statement admitted to `max_concurrent_queries` of the table until it ends
@@ -54,8 +60,8 @@ struct WhatIfScanBudget
     /// the limits of the read in `read_step`, and the context that accounts the scans
     WhatIfScanBudget(const ReadFromMergeTree & read_step, ContextPtr statement_context_);
 
-    /// the tightest row limit of the scopes, 0 means no limit
-    [[nodiscard]] UInt64 maxRowsToRead() const;
+    /// the tightest row limit of the scopes, `max_rows` = 0 means no limit
+    [[nodiscard]] ReadLimits tightestRowLimit() const;
 
     /// the rows that the scan of one candidate may plan, 0 means no limit
     [[nodiscard]] UInt64 rowsShare() const;
