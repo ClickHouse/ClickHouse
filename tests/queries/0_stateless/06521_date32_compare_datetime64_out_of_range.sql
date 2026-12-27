@@ -17,3 +17,13 @@ CREATE TABLE t_date32_datetime64 (d Date32, t DateTime64(9, 'UTC')) ENGINE = Mem
 INSERT INTO t_date32_datetime64 VALUES ('2290-01-01', '2262-04-11 23:47:16.854775807'), ('2262-04-11', '2262-04-11 23:47:16.854775807'), ('2020-01-01', '2020-01-01 00:00:00');
 SELECT d, d = t, d < t, d > t FROM t_date32_datetime64 ORDER BY d;
 DROP TABLE t_date32_datetime64;
+
+-- The analysis of the primary key must agree with the comparison.
+DROP TABLE IF EXISTS t_date32_key;
+CREATE TABLE t_date32_key (d Date32) ENGINE = MergeTree ORDER BY d SETTINGS index_granularity = 1;
+INSERT INTO t_date32_key VALUES ('2020-01-01'), ('2021-01-01'), ('2262-04-11'), ('2290-01-01');
+SELECT d FROM t_date32_key WHERE d > toDateTime64('2262-04-11 23:47:16.854775807', 9) ORDER BY d;
+SELECT d FROM t_date32_key WHERE d >= toDateTime64('2262-04-11 00:00:00', 9) ORDER BY d;
+SELECT count() FROM t_date32_key WHERE d = toDateTime64('2262-04-11 23:47:16.854775807', 9);
+SELECT d FROM t_date32_key WHERE d < toDateTime64('2020-06-01 00:00:00', 9) ORDER BY d;
+DROP TABLE t_date32_key;

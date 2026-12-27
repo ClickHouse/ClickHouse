@@ -5821,6 +5821,15 @@ struct ToDateTimeMonotonicity
                 || which.isUInt32()))
                 return {.is_monotonic = true, .is_always_monotonic = true, .is_strict = true};
 
+            /// A `DateTime64` of scale 9 ends at 2262-04-11, and a later `Date32` saturates to it, while the comparison of a `Date32`
+            /// with a `DateTime64` (see `FunctionComparison`) does not. The result scale is not known here, so use the smallest window.
+            if constexpr (std::is_same_v<T, DataTypeDateTime64>)
+            {
+                const Int128 max_seconds = std::numeric_limits<Int64>::max() / DecimalUtils::scaleMultiplier<DateTime64::NativeType>(9);
+                if (which.isDate32() && !dateTimeConversionRangeCannotWrap(type, left, right, -max_seconds, max_seconds))
+                    return {};
+            }
+
             if (std::is_same_v<T, DataTypeDateTime64> && (which.isDateOrDate32OrDateTimeOrDateTime64() || which.isNativeInteger()))
                 return {.is_monotonic = true, .is_always_monotonic = true, .is_strict = true};
 
