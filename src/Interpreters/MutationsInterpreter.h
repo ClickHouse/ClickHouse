@@ -238,6 +238,9 @@ public:
         [[nodiscard]] bool hasProjection(const String & name) const;
         [[nodiscard]] bool hasBrokenProjection(const String & name) const;
         [[nodiscard]] bool shouldRebuildStaleProjection(const ProjectionDescription & projection, const ColumnsDescription & table_columns) const;
+        /// Whether the part stores every input of the projection, or it is written by the mutation, or it is filled correctly without it.
+        [[nodiscard]] bool storesProjectionInputs(
+            const ProjectionDescription & projection, const ColumnsDescription & table_columns, const NameSet & written_columns) const;
         [[nodiscard]] bool hasUnloadedProjection(const String & name) const;
         [[nodiscard]] bool isCompactPart() const;
 

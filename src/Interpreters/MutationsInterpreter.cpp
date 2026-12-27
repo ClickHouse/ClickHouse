@@ -807,11 +807,24 @@ bool MutationsInterpreter::Source::shouldRebuildStaleProjection(const Projection
     if (!part || !part->hasStaleProjection(projection, table_columns))
         return false;
 
+    return storesProjectionInputs(projection, table_columns, {});
+}
+
+bool MutationsInterpreter::Source::storesProjectionInputs(
+    const ProjectionDescription & projection, const ColumnsDescription & table_columns, const NameSet & written_columns) const
+{
+    if (!part || isCompactPart())
+        return true;
+
     /// Rebuilding only the projection would freeze the current `DEFAULT` of an input missing from the parent.
-    return isCompactPart() || std::ranges::all_of(projection.required_columns, [&](const auto & name)
+    return std::ranges::all_of(projection.required_columns, [&](const auto & name)
     {
-        return part->tryGetColumnForTable(name, table_columns)
-            || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+        if (part->tryGetColumnForTable(name, table_columns)
+            || !table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
+            return true;
+
+        auto column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        return column && written_columns.contains(column->getNameInStorage());
     });
 }
 
@@ -1134,6 +1147,8 @@ void MutationsInterpreter::prepare(bool dry_run)
     /// below, before the per-command stage loop runs.
     NameSet clear_column_names;
     NameSet materialize_column_names;
+    /// Projections over a column of `MATERIALIZE COLUMN` that are not rebuilt, see `storesProjectionInputs`.
+    NameSet projections_kept_on_materialize;
     bool materialize_ttl_recalculate_only = settings.merge_tree_settings
         ? (*settings.merge_tree_settings)[MergeTreeSetting::materialize_ttl_recalculate_only]
         : source.materializeTTLRecalculateOnly();
@@ -1426,7 +1441,19 @@ void MutationsInterpreter::prepare(bool dry_run)
                     dependencies.emplace(name, ColumnDependency::SKIP_INDEX);
             }
 
-            for (const auto & dependency : metadata_snapshot->getColumnDependencies(materialize_column_names, false, has_dependency))
+            /// Like a stale projection, keep the existing one if rebuilding it would freeze the `DEFAULT` of another input.
+            StorageInMemoryMetadata::HasDependencyCallback has_rebuildable_projection =
+                [&](const String & name, ColumnDependency::Kind kind)
+            {
+                if (kind != ColumnDependency::PROJECTION || !has_dependency(name, kind))
+                    return false;
+                if (source.storesProjectionInputs(metadata_snapshot->getProjections().get(name), columns_desc, materialize_column_names))
+                    return true;
+                projections_kept_on_materialize.insert(name);
+                return false;
+            };
+
+            for (const auto & dependency : metadata_snapshot->getColumnDependencies(materialize_column_names, false, has_rebuildable_projection))
                 if (dependency.kind == ColumnDependency::PROJECTION)
                     dependencies.insert(dependency);
         }
@@ -1434,7 +1461,10 @@ void MutationsInterpreter::prepare(bool dry_run)
 
     /// The default expression may have changed since the stored artifacts were built, e.g. after `MODIFY COLUMN`.
     /// Added after the dependencies are collected, which would take the TTL rules over these columns.
-    all_affected_materialized.insert(materialize_column_names.begin(), materialize_column_names.end());
+    NameSet written_only_by_materialize_column;
+    for (const auto & name : materialize_column_names)
+        if (all_affected_materialized.insert(name).second)
+            written_only_by_materialize_column.insert(name);
 
     bool need_rebuild_indexes = false;
     bool need_rebuild_indexes_for_update_delete = false;
@@ -2194,6 +2224,8 @@ void MutationsInterpreter::prepare(bool dry_run)
     /// The same about columns, that are needed for calculation of TTL expressions.
     NameSet changed_columns;
     NameSet unchanged_columns;
+    /// Subcolumns (`m.x`) of columns rewritten by `MATERIALIZE COLUMN`, mapped to their storage column and subcolumn name.
+    std::unordered_map<String, std::pair<String, String>> subcolumns_of_materialized;
     if (!dependencies.empty())
     {
         for (const auto & dependency : dependencies)
@@ -2208,7 +2240,18 @@ void MutationsInterpreter::prepare(bool dry_run)
                 unchanged_columns.insert(materialize_column_names.contains(storage_name) ? storage_name : dependency.column_name);
             }
             else if (dependency.isReadOnly())
+            {
+                /// Other inputs, e.g. of a TTL expression after `MATERIALIZE TTL`, take the subcolumn from the rewritten column
+                /// too. Otherwise the old `m.x` read from the part stays in the block, and the skip indices are built from it.
+                if (!materialize_column_names.empty())
+                {
+                    auto column = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, dependency.column_name);
+                    if (column && column->isSubcolumn() && materialize_column_names.contains(column->getNameInStorage()))
+                        subcolumns_of_materialized.emplace(
+                            dependency.column_name, std::make_pair(column->getNameInStorage(), column->getSubcolumnName()));
+                }
                 unchanged_columns.insert(dependency.column_name);
+            }
             else
                 changed_columns.insert(dependency.column_name);
         }
@@ -2256,6 +2299,12 @@ void MutationsInterpreter::prepare(bool dry_run)
                         makeASTFunction("_CAST",
                             std::move(cleared_value),
                             make_intrusive<ASTLiteral>(col_decl.type->getName())));
+                }
+                else if (auto it = subcolumns_of_materialized.find(column); it != subcolumns_of_materialized.end())
+                {
+                    stages.back().column_to_updated.emplace(
+                        column,
+                        makeASTFunction("getSubcolumn", make_intrusive<ASTIdentifier>(it->second.first), make_intrusive<ASTLiteral>(it->second.second)));
                 }
                 else
                 {
@@ -2330,6 +2379,8 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 auto name_and_type = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, col);
                 const String storage_col = name_and_type ? name_and_type->getNameInStorage() : col;
+                if (projections_kept_on_materialize.contains(projection.name) && written_only_by_materialize_column.contains(storage_col))
+                    return false;
                 return updated_columns.contains(col) || updated_columns.contains(storage_col)
                     || changed_columns.contains(col) || changed_columns.contains(storage_col)
                     || patch_updated_columns.contains(col) || patch_updated_columns.contains(storage_col)

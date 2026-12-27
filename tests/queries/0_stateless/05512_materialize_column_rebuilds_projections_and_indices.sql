@@ -163,3 +163,42 @@ ALTER TABLE t_materialize_column_json_prefix MODIFY COLUMN `a.b` Tuple(x UInt64)
 ALTER TABLE t_materialize_column_json_prefix MATERIALIZE COLUMN `a.b`;
 SELECT count() FROM t_materialize_column_json_prefix WHERE a.b.x >= 100 SETTINGS use_skip_indexes = 0;
 DROP TABLE t_materialize_column_json_prefix;
+
+-- `MATERIALIZE TTL` reads the subcolumn of the TTL expression; it is taken from the rewritten column as well.
+SELECT 'index over a subcolumn with MATERIALIZE TTL';
+DROP TABLE IF EXISTS t_materialize_column_ttl;
+CREATE TABLE t_materialize_column_ttl
+(
+    id UInt64,
+    m Tuple(x DateTime) MATERIALIZED tuple(toDateTime('2100-01-01 00:00:00', 'UTC')),
+    INDEX idx m.x TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id TTL m.x + toIntervalSecond(id)
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, materialize_ttl_recalculate_only = 1;
+SYSTEM STOP TTL MERGES t_materialize_column_ttl;
+INSERT INTO t_materialize_column_ttl (id) SELECT number FROM numbers(16);
+ALTER TABLE t_materialize_column_ttl MODIFY COLUMN m Tuple(x DateTime) MATERIALIZED tuple(toDateTime('2101-01-01 00:00:00', 'UTC'));
+ALTER TABLE t_materialize_column_ttl MATERIALIZE COLUMN m, MATERIALIZE TTL;
+SELECT count() FROM t_materialize_column_ttl WHERE m.x >= toDateTime('2101-01-01 00:00:00', 'UTC') SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_ttl WHERE m.x >= toDateTime('2101-01-01 00:00:00', 'UTC') SETTINGS force_data_skipping_indices = 'idx';
+ALTER TABLE t_materialize_column_ttl MODIFY COLUMN m Tuple(x DateTime) MATERIALIZED tuple(toDateTime('2102-01-01 00:00:00', 'UTC'));
+ALTER TABLE t_materialize_column_ttl MATERIALIZE TTL, MATERIALIZE COLUMN m;
+SELECT count() FROM t_materialize_column_ttl WHERE m.x >= toDateTime('2102-01-01 00:00:00', 'UTC') SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_materialize_column_ttl WHERE m.x >= toDateTime('2102-01-01 00:00:00', 'UTC') SETTINGS force_data_skipping_indices = 'idx';
+SELECT toUnixTimestamp(min(delete_ttl_info_min)) = toUnixTimestamp(toDateTime('2102-01-01 00:00:00', 'UTC')) FROM system.parts WHERE database = currentDatabase() AND table = 't_materialize_column_ttl' AND active;
+DROP TABLE t_materialize_column_ttl;
+
+-- A projection with another input that the part does not store is kept: rebuilding it would freeze the current `DEFAULT` of that input.
+SELECT 'projection with an input missing from the part';
+DROP TABLE IF EXISTS t_materialize_column_projection_missing_input;
+CREATE TABLE t_materialize_column_projection_missing_input (a UInt64, b UInt64, PROJECTION p (SELECT * ORDER BY b))
+ENGINE = MergeTree ORDER BY a
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, index_granularity = 1;
+INSERT INTO t_materialize_column_projection_missing_input SELECT number, 100 - number FROM numbers(10);
+ALTER TABLE t_materialize_column_projection_missing_input ADD COLUMN d UInt64 DEFAULT 500, ADD COLUMN e UInt64 DEFAULT 600;
+ALTER TABLE t_materialize_column_projection_missing_input MATERIALIZE COLUMN d;
+ALTER TABLE t_materialize_column_projection_missing_input MODIFY COLUMN e UInt64 DEFAULT 700;
+SELECT e FROM t_materialize_column_projection_missing_input WHERE b = 95
+    SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_read_in_order = 0;
+SELECT d, e FROM t_materialize_column_projection_missing_input WHERE b = 95 SETTINGS optimize_use_projections = 1, optimize_read_in_order = 0;
+DROP TABLE t_materialize_column_projection_missing_input;
