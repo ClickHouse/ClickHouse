@@ -107,7 +107,6 @@ namespace FailPoints
 namespace
 {
 
-/// The wait of a synchronous read, with the CPU slot parked.
 void waitForSocketWithParkedCPUSlot(int fd, Poco::Timespan timeout, AsyncEventTimeoutType, const std::string &, uint32_t events)
 {
     CPULeaseParkGuard cpu_park;
@@ -943,14 +942,13 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::read()
         Packet packet;
         if (connections->size() > 1 || !got_data_from_replica)
         {
-            /// These calls can also wait where there is no callback: in `select` for one of several replicas and,
-            /// until the first rows, in sending the query to another replica (`HedgedConnections`).
+            /// `select` over several replicas and, until the first rows, a hedged switch to another replica wait without the callback.
             CPULeaseParkGuard cpu_park;
             packet = connections->receivePacket({});
         }
         else
         {
-            /// Park only for the wait: with small packets, a park costs more than reading the packet.
+            /// A park costs more than reading a small packet.
             const auto * cpu_slot = getCurrentCPUSlot();
             packet = connections->receivePacket(
                 cpu_slot && cpu_slot->isParkingEnabled() ? AsyncCallback(waitForSocketWithParkedCPUSlot) : AsyncCallback{});

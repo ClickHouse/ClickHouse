@@ -46,8 +46,7 @@ public:
     virtual void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) = 0;
     virtual void sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics) = 0;
 
-    /// Get packet from any replica. `async_callback` is called to wait for the descriptor when a read would block; if it is
-    /// empty, the read blocks. `MultiplexedConnections` with several replicas also waits in `select`, without the callback.
+    /// Get packet from any replica. A read that would block calls `async_callback`, if set, but `select` over several replicas does not.
     virtual Packet receivePacket(AsyncCallback async_callback) = 0;
 
     /// Version of `receivePacket` function without locking.
