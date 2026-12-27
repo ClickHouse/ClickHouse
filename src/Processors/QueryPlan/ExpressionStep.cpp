@@ -64,7 +64,7 @@ static bool isSameHeader(const Block & lhs, const Block & rhs)
 
 /// A header computed earlier can be stale: `IN` with a constant left side becomes a constant once its set is built
 /// (also inside a lambda), a non-deterministic constant can differ, and the JIT replaces nodes.
-static bool headerCanChange(const ActionsDAG & actions_dag)
+bool ExpressionStep::headerCanChange(const ActionsDAG & actions_dag)
 {
     for (const auto & node : actions_dag.getNodes())
     {
@@ -80,8 +80,6 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_da
     : ITransformingStep(input_header_, std::move(output_header_), getTraits(actions_dag_))
     , actions_dag(std::move(actions_dag_))
 {
-    if (headerCanChange(actions_dag))
-        ExpressionStep::updateOutputHeader();
     chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(*input_headers.front(), actions_dag)));
 }
 
@@ -89,6 +87,8 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
 {
     auto actions_settings = settings.getActionsSettings();
     actions_settings.can_compile_expressions = actions_settings.can_compile_expressions && can_compile_expressions;
+    /// `ExpressionActions` folds these nodes, and its DAG does not show them any more.
+    const bool has_nodes_to_fold = actions_dag.hasNodesToFold();
     auto expression = ExpressionActions::create(std::move(actions_dag), actions_settings);
     /// An adaptive instance of ExpressionActions collects the execution statistics and is not thread safe,
     /// so every stream needs its own one. A plain instance is shared between all the streams: it is decided by
@@ -102,7 +102,7 @@ void ExpressionStep::transformPipeline(QueryPipelineBuilder & pipeline, const Bu
     /// of the DAG, and there is one transform per stream. Every per-stream instance is a clone of
     /// the same instance, so the transformed header is shared by all of them.
     SharedHeader transformed_header;
-    if (isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
+    if (!has_nodes_to_fold && isSameHeader(pipeline.getHeader(), *input_headers.front()) && !headerCanChange(expression->getActionsDAG()))
     {
         transformed_header = output_header;
         chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(pipeline.getHeader(), expression->getActionsDAG())));

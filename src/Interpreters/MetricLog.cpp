@@ -68,24 +68,41 @@ void MetricLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_idx = 0;
 
-    columns[column_idx++]->insert(getFQDNOrHostName());
-    columns[column_idx++]->insert(VERSION_STRING);
-    columns[column_idx++]->insert(SYSTEM_PROCESSOR);
-    columns[column_idx++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[column_idx++]->insert(event_time);
-    columns[column_idx++]->insert(event_time_microseconds);
+    columns[column_idx]->insert(getFQDNOrHostName());
+    ++column_idx;
+    columns[column_idx]->insert(VERSION_STRING);
+    ++column_idx;
+    columns[column_idx]->insert(SYSTEM_PROCESSOR);
+    ++column_idx;
+    columns[column_idx]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++column_idx;
+    columns[column_idx]->insert(event_time);
+    ++column_idx;
+    columns[column_idx]->insert(event_time_microseconds);
+    ++column_idx;
 
     for (size_t i = 0, end = ProfileEvents::end(); i < end; ++i)
-        columns[column_idx++]->insert(profile_events[i]);
+    {
+        columns[column_idx]->insert(profile_events[i]);
+        ++column_idx;
+    }
 
     for (size_t i = 0, end = CurrentMetrics::end(); i < end; ++i)
-        columns[column_idx++]->insert(current_metrics[i].toUnderType());
+    {
+        columns[column_idx]->insert(current_metrics[i].toUnderType());
+        ++column_idx;
+    }
 
-    columns[column_idx++]->insert(histogram_metric);
-    columns[column_idx++]->insert(histogram_labels);
-    columns[column_idx++]->insert(histogram_histogram);
-    columns[column_idx++]->insert(histogram_count);
-    columns[column_idx++]->insert(histogram_sum);
+    columns[column_idx]->insert(histogram_metric);
+    ++column_idx;
+    columns[column_idx]->insert(histogram_labels);
+    ++column_idx;
+    columns[column_idx]->insert(histogram_histogram);
+    ++column_idx;
+    columns[column_idx]->insert(histogram_count);
+    ++column_idx;
+    columns[column_idx]->insert(histogram_sum);
+    ++column_idx;
 }
 
 void collectMetricLogElement(

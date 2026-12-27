@@ -225,6 +225,16 @@ bool lowCardinalityStringArgumentHasRepeatedValues(const ColumnsWithTypeAndName 
 
 }
 
+bool haveSameUsedArgumentNames(const IFunctionBase & lhs, const IFunctionBase & rhs)
+{
+    if (!lhs.dependsOnArgumentNames() && !rhs.dependsOnArgumentNames())
+        return true;
+
+    auto lhs_names = lhs.getUsedArgumentNames();
+    auto rhs_names = rhs.getUsedArgumentNames();
+    return lhs_names && rhs_names && *lhs_names == *rhs_names;
+}
+
 bool IExecutableFunction::isNullPropagating(const DataTypePtr & result_type) const
 {
     return useDefaultImplementationForNulls() && isNullableOrLowCardinalityNullable(result_type);
@@ -901,7 +911,10 @@ ColumnPtr IExecutableFunction::executeWithoutProfiledRows(
         {
             /// Replace replicated columns to their filtered nested columns.
             if (typeid_cast<const ColumnReplicated *>(argument.column.get()))
-                argument.column = nested_columns[col_idx++];
+            {
+                argument.column = nested_columns[col_idx];
+                ++col_idx;
+            }
             /// Change size for constants.
             else if (const auto * column_const = checkAndGetColumn<ColumnConst>(argument.column.get()))
                 argument.column = ColumnConst::create(column_const->getDataColumnPtr(), nested_column_size);
@@ -1566,9 +1579,12 @@ bool isConstantArgument(const ColumnWithTypeAndName & argument)
     return argument.column && isColumnConst(*argument.column);
 }
 
+/// A constant of a type with an implicit time zone, e.g. `toDateTime(0)`, has the time zone of the context that created it.
+/// The types are compared by the caller: `hasSameResultFor` allows other `Nullable` and `LowCardinality` wrappers.
 bool isSameConstant(const ColumnWithTypeAndName & argument, const ColumnWithTypeAndName & other_argument)
 {
-    return isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0);
+    return haveSameImplicitTimeZones(*argument.type, *other_argument.type)
+        && isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0);
 }
 
 /// The same types and the same constants.

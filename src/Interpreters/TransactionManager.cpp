@@ -52,6 +52,7 @@ namespace FailPoints
     extern const char transaction_force_unknown_state_after_commit[];
     extern const char smt_force_txn_rollback_invalidation[];
     extern const char transaction_hold_unknown_state[];
+    extern const char transaction_hold_snapshot[];
 }
 
 static void tryWriteEventToSystemLog(LoggerPtr log, ContextPtr context,
@@ -92,7 +93,12 @@ TransactionManager::TransactionManager()
     , fault_probability_before_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_before_commit", 0))
     , fault_probability_after_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_after_commit", 0))
 {
-    auto component_guard = Coordination::setCurrentComponent("TransactionManager::TransactionManager");
+}
+
+void TransactionManager::start()
+{
+    std::lock_guard lock{mutex};
+    auto component_guard = Coordination::setCurrentComponent("TransactionManager::start");
 
     /// Fail-close before any list-with-data, multi-read or check-stat call runs. Without
     /// `CHECK_STAT` Keeper answers `Unsupported operation: CheckStat` and drops the session, which
@@ -215,6 +221,10 @@ void TransactionManager::publishLoadedSnapshot(std::optional<CSN> new_snapshot)
 {
     if (!new_snapshot)
         return;
+
+    /// Test-only: commits stay invisible until one lands after its release. No pause: lost replies must still resolve.
+    fiu_do_on(FailPoints::transaction_hold_snapshot, { return; });
+
     std::lock_guard lock{running_list_mutex};
     txn_log.publishSnapshot(*new_snapshot);
     local_tid_counter = Tx::MaxReservedLocalTID;
@@ -637,7 +647,7 @@ CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn,
     return allocated_csn;
 }
 
-void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn) noexcept
+void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn, bool already_claimed) noexcept
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::rollbackTransaction");
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
@@ -648,7 +658,7 @@ void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn
               : std::current_exception() ? fmt::format(" due to uncaught exception (code: {})", getCurrentExceptionCode())
                                          : " due to uncaught exception");
 
-    const auto rollback_result = txn->rollback();
+    const auto rollback_result = txn->rollback(already_claimed);
     if (rollback_result == MergeTreeTransaction::RollbackResult::NotNeeded)
     {
         /// Transaction was cancelled or committed concurrently
