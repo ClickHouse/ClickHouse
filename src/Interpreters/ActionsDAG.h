@@ -398,14 +398,21 @@ public:
     [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions or array join.
     void assertDeterministic() const; /// Throw if not isDeterministic.
     [[nodiscard]] bool hasNonDeterministic() const;
+    /// Whether a node with a known constant result still has children. Evaluating such a node can give a full column,
+    /// while constant folding turns it into a constant.
+    [[nodiscard]] bool hasNodesToFold() const;
     /// A lambda keeps its body in an inner DAG that neither `getNodes()` nor a walk over `Node::children`
     /// reaches, while the node holding it reports the `IFunctionBase` determinism defaults whatever the body
     /// does. True when a body hidden below `node`, at any lambda depth, has a function `is_unsafe` accepts.
     static bool hasUnsafeHiddenLambdaBody(const Node & node, const std::function<bool(const IFunctionBase &)> & is_unsafe);
     /// Inputs below `root` (or `roots`, in one walk) read by a `!isDeterministic()` function, also through a lambda body: the result
     /// may depend on their representation (e.g. constness). `outermost_readers`, if set, receives each node where such a read starts.
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers = nullptr);
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr);
+    /// With `runtime_filters_read_value`, a JOIN runtime filter (`__applyFilter`) is not counted as such a function:
+    /// it is `!isDeterministic()` because the filter it looks up differs between executions of the plan, not because of what it reads from its key.
+    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(
+        const Node & root, NodeRawConstPtrs * outermost_readers = nullptr, bool runtime_filters_read_value = false);
+    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(
+        const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr, bool runtime_filters_read_value = false);
     /// A computed node reuses an input's name (`CAST(x, ...) AS x`). Names then can't identify carriers.
     [[nodiscard]] bool hasInputNameShadowedByComputedNode() const;
 
