@@ -6,7 +6,9 @@ SET join_algorithm = 'direct,hash';
 
 DROP TABLE IF EXISTS l;
 DROP DICTIONARY IF EXISTS r_dict;
+DROP DICTIONARY IF EXISTS r_cache;
 DROP TABLE IF EXISTS r_mt;
+DROP TABLE IF EXISTS r_src;
 DROP TABLE IF EXISTS r_rdb;
 DROP TABLE IF EXISTS r_rdb_lc;
 DROP TABLE IF EXISTS r_rdb_tuple;
@@ -26,6 +28,11 @@ CREATE TABLE r_rdb_lc (k LowCardinality(String), v Int32) ENGINE = EmbeddedRocks
 INSERT INTO r_rdb_lc SELECT k, v FROM r_mt;
 CREATE TABLE r_rdb_tuple (k Tuple(String, UInt8), v Int32) ENGINE = EmbeddedRocksDB PRIMARY KEY k;
 INSERT INTO r_rdb_tuple SELECT (k, 1), v FROM r_mt;
+
+CREATE TABLE r_src (k String, v Int32) ENGINE = MergeTree ORDER BY k;
+INSERT INTO r_src VALUES ('w', 50);
+CREATE DICTIONARY r_cache (k String, v Int32) PRIMARY KEY k
+SOURCE(CLICKHOUSE(TABLE 'r_src' DB currentDatabase())) LAYOUT(COMPLEX_KEY_CACHE(SIZE_IN_CELLS 16)) LIFETIME(1000);
 
 SELECT '-- the operator on the cross product';
 SELECT countIf(l.k = r.k) FROM l CROSS JOIN r_mt AS r;
@@ -76,6 +83,9 @@ SELECT id, v FROM l INNER JOIN r_rdb_lc AS r ON l.k = r.k ORDER BY ALL;
 SELECT '-- Tuple key';
 SELECT id, v FROM (SELECT id, (k, 1::UInt8) AS k FROM l) AS l INNER JOIN r_rdb_tuple AS r ON l.k = r.k ORDER BY ALL;
 
+SELECT '-- a cache dictionary is still looked up: read as a table it has only the cached keys';
+SELECT v FROM (SELECT toFixedString('w', 4) AS k) AS l INNER JOIN r_cache AS r ON l.k = r.k;
+
 SELECT '-- only the direct algorithm';
 SET join_algorithm = 'direct';
 SELECT id, v FROM l INNER JOIN r_rdb AS r ON l.k = r.k; -- { serverError NOT_IMPLEMENTED }
@@ -85,4 +95,5 @@ SELECT v FROM (SELECT toFixedString('a', 1) AS k) AS l INNER JOIN r_rdb AS r ON 
 SELECT v FROM (SELECT toFixedString('a', 1) AS k) AS l INNER JOIN r_mt AS r ON CAST(l.k AS String) = r.k;
 
 DROP DICTIONARY r_dict;
-DROP TABLE l, r_mt, r_rdb, r_rdb_lc, r_rdb_tuple;
+DROP DICTIONARY r_cache;
+DROP TABLE l, r_mt, r_src, r_rdb, r_rdb_lc, r_rdb_tuple;

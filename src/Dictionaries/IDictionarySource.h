@@ -24,6 +24,9 @@ public:
     /// Returns a pipe with all the data available from this source.
     virtual BlockIO loadAll() = 0;
 
+    /// Whether `loadAll` is implemented. A source that only answers for requested keys returns false.
+    [[nodiscard]] virtual bool supportsLoadAll() const { return true; }
+
     /// Returns a pipe with updated data available from this source.
     virtual BlockIO loadUpdatedAll() = 0;
 

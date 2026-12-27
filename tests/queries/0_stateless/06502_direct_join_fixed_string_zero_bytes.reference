@@ -103,6 +103,8 @@
 1	11
 2	20
 3	30
+-- a cache dictionary is still looked up: read as a table it has only the cached keys
+50
 -- only the direct algorithm
 10
 10

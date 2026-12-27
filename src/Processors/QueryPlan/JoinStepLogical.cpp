@@ -47,6 +47,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/IKeyValueEntity.h>
 #include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/InequalityJoinStep.h>
 #include <Interpreters/IJoin.h>
@@ -896,6 +897,8 @@ struct JoinPlanningContext
     UnorderedMapWithMemoryTracking<String, ColumnStats> left_column_stats;
     UnorderedMapWithMemoryTracking<String, ColumnStats> right_column_stats;
     bool is_prebuilt_hash_join{};
+    /// The right side cannot be read in full, so only a lookup finds all its keys.
+    bool is_lookup_only_storage{};
 };
 
 /// The comparison functions compare `FixedString` with `String` as if the shorter value were padded with zero bytes,
@@ -1057,7 +1060,8 @@ static void predicateOperandsToCommonType(
 
     /// A `FixedString` equals every `String` that differs from it only in trailing zero bytes,
     /// so a lookup by one exact key cannot find all the matches.
-    const bool trim_right_key = !cast_to_subtype && hasAlignedStringVsFixedStringElement(right_type, left_type);
+    const bool trim_right_key = !cast_to_subtype && !planning_context.is_lookup_only_storage
+        && hasAlignedStringVsFixedStringElement(right_type, left_type);
 
     if (planning_context.is_prebuilt_hash_join)
     {
@@ -2198,6 +2202,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
     JoinPlanningContext planning_context;
     planning_context.is_storage_join = bool(prepared_join_storage);
     planning_context.is_prebuilt_hash_join = bool(prepared_join_storage.storage_join);
+    planning_context.is_lookup_only_storage
+        = prepared_join_storage.storage_key_value && !prepared_join_storage.storage_key_value->supportsFullRead();
     for (const auto * node : actions_after_join)
     {
         if (node->type == ActionsDAG::ActionType::ALIAS)

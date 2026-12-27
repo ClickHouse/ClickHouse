@@ -47,6 +47,9 @@ public:
     /// Header for getByKeys result
     [[nodiscard]] virtual Block getSampleBlock(const Names & required_columns) const = 0;
 
+    /// Whether reading the storage as a table returns every key that `getByKeys` can find.
+    [[nodiscard]] virtual bool supportsFullRead() const { return true; }
+
 protected:
     /// Names of result columns. If empty then all columns are required.
     Names key_value_result_names;

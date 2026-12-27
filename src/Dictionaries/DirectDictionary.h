@@ -96,6 +96,8 @@ public:
 
     Pipe read(const Names & column_names, size_t max_block_size, size_t num_streams) const override;
 
+    bool supportsFullRead() const override { return source_ptr->supportsLoadAll(); }
+
     void applySettings(const Settings & settings);
 
 private:
