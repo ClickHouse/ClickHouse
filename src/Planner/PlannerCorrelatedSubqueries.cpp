@@ -53,14 +53,11 @@
 #include <Processors/QueryPlan/FractionalOffsetStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitByStep.h>
-#include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
-#include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 
 #include <Storages/ColumnsDescription.h>
@@ -746,47 +743,16 @@ void fillEmptyGroupAfterResultJoin(QueryPlan & query_plan, const CorrelatedSubqu
 
 QueryPlan decorrelateQueryPlan(DecorrelationContext & context, QueryPlan::Node * node);
 
-bool planMayProduceTotals(const QueryPlan & plan);
-
-/// Whether the subplan of `node` may produce a totals stream.
-/// Steps such as `ReadFromSealedView` hold nested plans outside of `node->children` and pass their totals
-/// through, so the nested plans are walked too. Some steps build their nested plans on demand instead:
-/// `ReadFromMerge` after the filter push-down, so asking it now would plan them without the pushed-down
-/// filters, and `LazyReadReplacingFinal` only for `EXPLAIN`. For these, only the plans already built are walked.
-bool subplanMayProduceTotals(QueryPlan::Node * node)
-{
-    IQueryPlanStep * step = node->step.get();
-    if (typeid_cast<const TotalsHavingStep *>(step))
-        return true;
-    if (const auto * cache_step = typeid_cast<const ReadFromQueryResultCacheStep *>(step); cache_step && cache_step->hasTotals())
-        return true;
-    for (auto * child : node->children)
-        if (subplanMayProduceTotals(child))
-            return true;
-    const bool builds_child_plans_on_demand
-        = dynamic_cast<const SourceStepWithFilter *>(step) || typeid_cast<const LazyReadReplacingFinalStep *>(step);
-    const auto child_plans = builds_child_plans_on_demand ? step->getBuiltChildPlans() : step->getChildPlans(/*for_explain=*/ false);
-    for (const auto * child_plan : child_plans)
-        if (planMayProduceTotals(*child_plan))
-            return true;
-    return false;
-}
-
-bool planMayProduceTotals(const QueryPlan & plan)
-{
-    return plan.isInitialized() && subplanMayProduceTotals(plan.getRootNode());
-}
-
 /// Extract the subplan of `node`, which does not use correlated columns, to be joined by decorrelation.
 /// The totals and extremes of a subquery are not a part of its value (a non-correlated scalar subquery
 /// reads only its data), but the decorrelation joins would propagate them as the totals of the outer
-/// query, so they are dropped here. The step is added only when the subplan may produce totals: it
-/// is opaque for the plan optimizations, e.g. the filter push-down.
+/// query, so they are dropped here. The step is added only when the subplan can produce totals: apart
+/// from the filter push-down, it is opaque for the plan optimizations.
 QueryPlan extractUncorrelatedSubplan(DecorrelationContext & context, QueryPlan::Node * node)
 {
-    bool may_produce_totals = subplanMayProduceTotals(node);
+    bool can_produce_totals = QueryPlanOptimizations::canProduceTotals(*node);
     auto subplan = context.correlated_query_plan.extractSubplan(node);
-    if (may_produce_totals)
+    if (can_produce_totals)
     {
         auto drop_step = std::make_unique<DropTotalsAndExtremesStep>(subplan.getCurrentHeader());
         drop_step->setStepDescription("Drop totals and extremes of correlated subquery");

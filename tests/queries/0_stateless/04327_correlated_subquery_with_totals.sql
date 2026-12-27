@@ -53,6 +53,10 @@ SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS HAVING isNul
 SETTINGS query_plan_join_swap_table = true, query_plan_optimize_join_order_limit = 10, correlated_subqueries_use_in_memory_buffer = 0,
          join_algorithm = 'hash';
 
+-- An outer HAVING builds its own totals above the decorrelation join, so a leaked totals stream was a second one there.
+SELECT number FROM numbers(4) GROUP BY number WITH TOTALS
+HAVING EXISTS (SELECT 1 FROM (SELECT number AS n FROM numbers(2) GROUP BY number WITH TOTALS) WHERE n = number) ORDER BY number;
+
 -- I: a correlated TotalsHaving step is still refused by the pre-existing unsupported-step check.
 SELECT id FROM t_04327 WHERE EXISTS (SELECT val GROUP BY 1 WITH TOTALS); -- { serverError NOT_IMPLEMENTED }
 

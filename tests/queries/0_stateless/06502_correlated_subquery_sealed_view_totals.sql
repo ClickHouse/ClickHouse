@@ -27,4 +27,36 @@ SELECT number FROM numbers(3) AS t GROUP BY number WITH TOTALS
 HAVING EXISTS (SELECT n FROM v_06502 WHERE n = t.number)
 ORDER BY number;
 
+-- `Merge` plans its tables only after the filter push-down, so the totals of the view must be dropped
+-- without knowing them at decorrelation.
+DROP TABLE IF EXISTS m_06502;
+CREATE TABLE m_06502 (n UInt64) ENGINE = Merge(currentDatabase(), '^v_06502$');
+
+SELECT number FROM numbers(3) AS t
+WHERE EXISTS (SELECT n FROM merge(currentDatabase(), '^v_06502$') WHERE n = t.number)
+ORDER BY number FORMAT JSONCompact
+SETTINGS output_format_write_statistics = 0;
+
+SELECT number, (SELECT n FROM m_06502 WHERE n = t.number) AS s FROM numbers(3) AS t
+ORDER BY number FORMAT JSONCompact
+SETTINGS output_format_write_statistics = 0, correlated_subqueries_use_in_memory_buffer = 0;
+
+SELECT number FROM numbers(3) AS t GROUP BY number WITH TOTALS
+HAVING EXISTS (SELECT n FROM merge(currentDatabase(), '^v_06502$') WHERE n = t.number)
+ORDER BY number;
+
+-- Filters pass the step which drops the totals: the primary key of a table under `Merge` is still used.
+DROP TABLE IF EXISTS t_06502;
+CREATE TABLE t_06502 (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_06502 SELECT number, number FROM numbers(1000);
+
+SELECT countIf(explain LIKE '%DropTotalsAndExtremes%'), countIf(explain LIKE '%Condition: (k in (-Inf, 99])%')
+FROM (EXPLAIN indexes = 1 SELECT number, (SELECT v FROM merge(currentDatabase(), '^t_06502$') WHERE k = t.number AND k < 100) AS s FROM numbers(3) AS t);
+
+-- An aggregation drops the totals of its input itself, so the step is not needed above it.
+SELECT countIf(explain LIKE '%DropTotalsAndExtremes%'), countIf(explain LIKE '%TotalsHaving%')
+FROM (EXPLAIN SELECT number, (SELECT n FROM (SELECT n, count() FROM (SELECT number AS n FROM numbers(10) GROUP BY n WITH TOTALS) GROUP BY n) WHERE n = t.number) AS s FROM numbers(3) AS t);
+
+DROP TABLE t_06502;
+DROP TABLE m_06502;
 DROP VIEW v_06502;
