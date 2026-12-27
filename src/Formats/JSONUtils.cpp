@@ -448,6 +448,14 @@ namespace JSONUtils
                 if (as_nullable)
                     return SerializationNullable::deserializeNullAsDefaultOrNestedWholeText(column, buf, format_settings, serialization, type.get());
 
+                /// Dynamic can store NULL even with null_as_default disabled. Its whole-text parser
+                /// also serves CAST, where the marker is ordinary text.
+                if (str == "ᴺᵁᴸᴸ" && isDynamic(type))
+                {
+                    column.insertDefault();
+                    return true;
+                }
+
                 serialization->deserializeWholeText(column, buf, format_settings);
                 return true;
             }

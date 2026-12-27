@@ -19,3 +19,6 @@ without null_as_default
 the charset of Pretty formats does not change NULL
 {"s":"ᴺᵁᴸᴸ","t":"NULL"}	["ᴺᵁᴸᴸ", "NULL"]
 ["ᴺᵁᴸᴸ"]
+1	None
+1	None
+0	String	null
