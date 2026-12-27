@@ -348,6 +348,28 @@ RowsRange RowsRange::unionWith(const RowsRange & other) const
     return RowsRange(std::min(begin, other.begin), std::max(end, other.end));
 }
 
+UInt64 TokenPostingsInfo::getMaxSegmentCardinality(size_t segment_idx) const
+{
+    const auto & range = ranges[segment_idx];
+    if (range.begin > range.end)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data in text index: inverted segment range [{}, {}]", range.begin, range.end);
+    return std::min<UInt64>(cardinality, range.end - range.begin + 1);
+}
+
+/// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
+/// This is the only check of the decoded row ids: their order inside the segment is not verified.
+void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
+{
+    const auto & range = ranges[segment_idx];
+
+    if (segment_cardinality == 0 || first_row_id != range.begin || last_row_id != range.end || segment_cardinality > getMaxSegmentCardinality(segment_idx))
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list segment {} has {} row ids from {} to {} while its row range is [{}, {}]",
+            segment_idx, segment_cardinality, first_row_id, last_row_id, range.begin, range.end);
+    }
+}
+
 std::vector<size_t> TokenPostingsInfo::getBlocksToRead(const RowsRange & range) const
 {
     std::vector<size_t> blocks;
@@ -814,7 +836,10 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
 
     auto hash = TextIndexPostingsCache::hash(index_id_for_caches, token_info.offsets[block_idx], static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
     auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
-    return std::get<PostingListPtr>(cell->value);
+    auto postings = std::get<PostingListPtr>(cell->value);
+    /// A cached segment can have been built for another token at this offset.
+    token_info.checkSegmentRowRange(block_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    return postings;
 }
 
 void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexReaderStream & stream, MergeTreeIndexDeserializationState & state)
