@@ -1,0 +1,21 @@
+noon
+date	0	1
+midnight	0	1
+noon	1	0
+noon DateTime64
+date	0
+midnight	0
+noon	1
+midnight
+date	0
+midnight	1
+noon	0
+noon Dynamic
+date	0
+midnight	0
+noon	1
+tuple and map
+0
+1
+0
+1

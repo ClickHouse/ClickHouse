@@ -2118,6 +2118,38 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         if (from_type_hint && type_variant->tryGetVariantDiscriminator(from_type_hint->getName()))
             return src;
 
+        /// A converted value is accepted only if the alternative's column can hold it. Some typed
+        /// conversions keep an exact bound that the column cannot store (a `Date32` before 1970 converted
+        /// to `DateTime` gives a negative `Int64` timestamp), which is fine for a comparison but cannot be
+        /// inserted into the `Variant` column; such an alternative is skipped.
+        const auto convert_to_alternative = [&](const IDataType & variant, bool strict_pass) -> Field
+        {
+            Field res = tryConvertFieldToType(src, variant, from_type_hint, format_settings, strict_pass, strict_pass ? false : convert_inexact_floats);
+            if (res.isNull() || variant.createColumn()->tryInsert(res))
+                return res;
+            return {};
+        };
+
+        /// A conversion of a `DateTime` / `DateTime64` first tries the `DateTime` / `DateTime64` alternatives, so
+        /// that one which holds it exactly (`DateTime64(3)` in `Variant(Date, DateTime64(3))`) is chosen: the set
+        /// of the `IN` operator then agrees with `=`, and `values` / `INSERT ... VALUES` keep the time of day, as
+        /// `CAST` does. This applies at midnight too: an earlier `Date` alternative would accept the value as its
+        /// day number, a different alternative than the one that `CAST` stores the timestamp in.
+        /// It runs before the insertion fast path below: the raw seconds of an early timestamp (`43200` for
+        /// `1970-01-01 12:00:00`) fit the storage of a `Date` alternative too, which would truncate the time of day.
+        if (const IDataType * unwrapped_hint = unwrapTypeHint(from_type_hint);
+            unwrapped_hint && WhichDataType(*unwrapped_hint).isDateTimeOrDateTime64())
+        {
+            for (const auto & variant : type_variant->getVariants())
+            {
+                if (!isDateTimeOrDateTime64(variant))
+                    continue;
+                auto res = convert_to_alternative(*variant, /*strict_pass=*/true);
+                if (!res.isNull())
+                    return res;
+            }
+        }
+
         /// Create temporary column and check if we can insert this field to the variant.
         /// If we can insert, no need to convert anything.
         auto col = type_variant->createColumn();
@@ -2166,36 +2198,6 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// lossy fallback therefore runs only when `strict` is false, and it only rounds floats
         /// when `convert_inexact_floats` was requested by the caller (the `values`/insert path).
         ///
-        /// A converted value is accepted only if the alternative's column can hold it. Some typed
-        /// conversions keep an exact bound that the column cannot store (a `Date32` before 1970 converted
-        /// to `DateTime` gives a negative `Int64` timestamp), which is fine for a comparison but cannot be
-        /// inserted into the `Variant` column; such an alternative is skipped.
-        const auto convert_to_alternative = [&](const IDataType & variant, bool strict_pass) -> Field
-        {
-            Field res = tryConvertFieldToType(src, variant, from_type_hint, format_settings, strict_pass, strict_pass ? false : convert_inexact_floats);
-            if (res.isNull() || variant.createColumn()->tryInsert(res))
-                return res;
-            return {};
-        };
-
-        /// A conversion of a `DateTime` / `DateTime64` first tries the `DateTime` / `DateTime64` alternatives, so
-        /// that one which holds it exactly (`DateTime64(3)` in `Variant(Date, DateTime64(3))`) is chosen: the set
-        /// of the `IN` operator then agrees with `=`, and `values` / `INSERT ... VALUES` keep the time of day, as
-        /// `CAST` does. This applies at midnight too: an earlier `Date` alternative would accept the value as its
-        /// day number, a different alternative than the one that `CAST` stores the timestamp in.
-        if (const IDataType * unwrapped_hint = unwrapTypeHint(from_type_hint);
-            unwrapped_hint && WhichDataType(*unwrapped_hint).isDateTimeOrDateTime64())
-        {
-            for (const auto & variant : type_variant->getVariants())
-            {
-                if (!isDateTimeOrDateTime64(variant))
-                    continue;
-                auto res = convert_to_alternative(*variant, /*strict_pass=*/true);
-                if (!res.isNull())
-                    return res;
-            }
-        }
-
         for (const auto & variant : type_variant->getVariants())
         {
             auto res = convert_to_alternative(*variant, /*strict_pass=*/true);
