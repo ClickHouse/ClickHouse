@@ -37,3 +37,9 @@ ACCESS_DENIED
 -- 18 remote() with credentials written in the query
 [2]
 [2]
+-- 19 a self-join keeps the filter keyed on the table for its other occurrence, also in a subquery and on a local shard
+[(2,2)]
+[(2,2)]
+[(2,2)]
+[(2,2)]
+[(2,2)]

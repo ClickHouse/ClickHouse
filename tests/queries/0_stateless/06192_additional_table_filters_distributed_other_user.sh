@@ -99,6 +99,12 @@ run default "$(q d "$F")"
 echo "-- 18 remote() with credentials written in the query"
 run "$u" "$(q "remote('127.0.0.2', $DB.t, 'default', '')" "$F")"
 run "$u" "$(q "remote('127.0.0.2', $DB.t, 'default', '') AS r" "additional_table_filters = {'r': 'k = 2'}")"
+echo "-- 19 a self-join keeps the filter keyed on the table for its other occurrence, also in a subquery and on a local shard"
+for t in d r; do
+    run "$u" "SELECT arraySort(groupArray((l.k, r.k))) FROM $t AS l CROSS JOIN $t AS r SETTINGS $PINS, additional_table_filters = {'$DB.$t': 'k = 2'}"
+    run "$u" "SELECT arraySort(groupArray((l.k, r.k))) FROM $t AS l CROSS JOIN (SELECT k FROM $t) AS r SETTINGS $PINS, additional_table_filters = {'$DB.$t': 'k = 2'}"
+done
+run default "SELECT arraySort(groupArray((l.k, r.k))) FROM d AS l CROSS JOIN d AS r SETTINGS prefer_localhost_replica = 1, additional_table_filters = {'$DB.d': 'k = 2'}"
 
 $CLICKHOUSE_CLIENT -n -q "
 DROP DATABASE IF EXISTS $REMOTE_DB;
