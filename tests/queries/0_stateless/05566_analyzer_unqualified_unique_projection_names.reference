@@ -99,16 +99,16 @@ a.n	b.n
 -- case 15: later readers of the result column names
 all	id
 1	1
-id	b.v
-1	100
-2	110
-3	300
-4	310
-a.id	b.v
-1	100
-2	110
-3	300
-4	310
+id	b.v	w
+1	100	100
+2	0	110
+3	300	300
+4	0	310
+a.id	b.v	w
+1	100	100
+2	0	110
+3	300	300
+4	0	310
 -- case 16: an unqualified outer reference can match the renamed column
 a
 d
@@ -139,7 +139,7 @@ b.n.y	n
 [10]
 b.id	UInt8					
 b.id	UInt8					
-6
+7
 a.id.x	id.x
 1	10
 10

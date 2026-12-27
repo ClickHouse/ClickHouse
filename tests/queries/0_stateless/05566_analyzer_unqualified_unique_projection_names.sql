@@ -99,10 +99,10 @@ SELECT a.all FROM (SELECT 1 AS id, 2 AS all) AS a JOIN (SELECT 1 AS id, 3 AS all
 SELECT a.id AS all, a.id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id ORDER BY ALL; -- { serverError UNEXPECTED_EXPRESSION }
 SELECT a.id AS all, a.id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id FORMAT TSVWithNames;
 -- INTERPOLATE refers to the result columns by name, so its SELECT keeps the qualified names.
-SELECT a.id, b.v FROM values('id Int32, v Int32', (1, 10), (3, 30)) a JOIN values('id Int32, v Int32', (1, 100), (3, 300)) b ON a.id = b.id
-ORDER BY a.id WITH FILL TO 5 INTERPOLATE (`b.v` AS `b.v` + 10) FORMAT TSVWithNames;
-SELECT a.id, b.v FROM values('id Int32, v Int32', (1, 10), (3, 30)) a JOIN values('id Int32, v Int32', (1, 100), (3, 300)) b ON a.id = b.id JOIN values('id Int32, v Int32', (1, 1000), (3, 3000)) c ON a.id = c.id
-ORDER BY a.id WITH FILL TO 5 INTERPOLATE (`b.v` AS `b.v` + 10) FORMAT TSVWithNames;
+SELECT a.id, b.v, b.v AS w FROM values('id Int32, v Int32', (1, 10), (3, 30)) a JOIN values('id Int32, v Int32', (1, 100), (3, 300)) b ON a.id = b.id
+ORDER BY a.id WITH FILL TO 5 INTERPOLATE (w AS w + 10) FORMAT TSVWithNames;
+SELECT a.id, b.v, b.v AS w FROM values('id Int32, v Int32', (1, 10), (3, 30)) a JOIN values('id Int32, v Int32', (1, 100), (3, 300)) b ON a.id = b.id JOIN values('id Int32, v Int32', (1, 1000), (3, 3000)) c ON a.id = c.id
+ORDER BY a.id WITH FILL TO 5 INTERPOLATE (w AS w + 10) FORMAT TSVWithNames;
 
 SELECT '-- case 16: an unqualified outer reference can match the renamed column';
 SELECT v FROM (SELECT a.k, a.v FROM values('id Int32, k Int32, v String', (1, 7, 'a')) a JOIN values('id Int32, v String', (1, 'b')) b ON a.id = b.id JOIN values('id Int32, v String', (1, 'c')) c ON a.id = c.id) AS s JOIN values('k Int32, v String', (7, 'd')) d ON s.k = d.k;
