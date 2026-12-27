@@ -6,8 +6,10 @@
 
 #include <unordered_map>
 #include <atomic>
+#include <memory>
 #include <mutex>
 
+#include <base/defines.h>
 #include <Interpreters/JIT/callJITFunction.h>
 
 #include <llvm/IR/LLVMContext.h>
@@ -19,7 +21,6 @@ namespace DB
 
 class JITModuleMemoryManager;
 class JITSymbolResolver;
-class JITCompiler;
 
 /** Custom JIT implementation.
   * Main use cases:
@@ -44,7 +45,14 @@ class JITCompiler;
   *
   * CHJIT interface is thread safe, that means all functions can be called from multiple threads and state of CHJIT instance
   * will not be broken.
+  * Compilations run in parallel: each one optimizes and generates code with a `TargetMachine` of its own, and only
+  * linking and the bookkeeping of compiled modules are serialized. The server setting `max_concurrent_jit_compilations`
+  * limits how many run at once, in all instances together, see `JITCompilationSlots`.
   * It is client responsibility to be sure and do not use compiled code after it was released.
+  *
+  * An instance is shared by all queries, and what it keeps (compiled code, symbols, a machine) is the server's, see
+  * `Common/ServerOwnedMemory.h`: create it with `makeServerOwned`. A compilation's own memory (its context, module and
+  * passes) is freed before `compileModule` returns, so it stays the query's.
   */
 class CHJIT
 {
@@ -92,25 +100,49 @@ public:
 
 private:
 
-    std::unique_ptr<llvm::Module> createModuleForCompilation(llvm::LLVMContext & context);
+    /// Builds the module with `compile_function`, then compiles and links it with `machine`.
+    CompiledModule compileModuleWithMachine(
+        const std::function<void (llvm::Module &)> & compile_function, llvm::TargetMachine & machine, bool slp_vectorization);
 
-    CompiledModule compileModule(std::unique_ptr<llvm::Module> module, bool slp_vectorization);
+    std::unique_ptr<llvm::Module> createModuleForCompilation(llvm::LLVMContext & context, const llvm::TargetMachine & machine, uint64_t module_key) const;
+
+    CompiledModule compileModule(std::unique_ptr<llvm::Module> module, llvm::TargetMachine & machine, uint64_t module_key, bool slp_vectorization);
 
     std::string getMangledName(const std::string & name_to_mangle) const;
 
-    void runOptimizationPassesOnModule(llvm::Module & module, bool slp_vectorization) const;
+    static void runOptimizationPassesOnModule(llvm::Module & module, llvm::TargetMachine & machine, bool slp_vectorization);
 
-    static std::unique_ptr<llvm::TargetMachine> getTargetMachine();
+    /// A machine with the subtarget that the compiled code uses, in the JIT arena.
+    static std::unique_ptr<llvm::TargetMachine> createTargetMachine();
 
-    std::unique_ptr<llvm::TargetMachine> machine;
+    /// Frees a machine of the server in a `ServerOwnedMemoryScope`, on whichever thread drops it.
+    struct ServerOwnedTargetMachineDeleter
+    {
+        void operator()(llvm::TargetMachine * machine) const noexcept;
+    };
+    using ServerOwnedTargetMachinePtr = std::unique_ptr<llvm::TargetMachine, ServerOwnedTargetMachineDeleter>;
+
+    /// `createTargetMachine` in a `ServerOwnedMemoryScope`.
+    static ServerOwnedTargetMachinePtr createServerOwnedTargetMachine();
+
     llvm::DataLayout layout;
-    std::unique_ptr<JITCompiler> compiler;
-    std::unique_ptr<JITSymbolResolver> symbol_resolver;
 
-    std::unordered_map<uint64_t, std::unique_ptr<JITModuleMemoryManager>> module_identifier_to_memory_manager;
-    uint64_t current_module_key = 0;
-    std::atomic<size_t> compiled_code_size = 0;
+    /// Held for linking and for the map of compiled modules, never for the optimization and code generation of a module.
     mutable std::mutex jit_lock;
+    std::unique_ptr<JITSymbolResolver> symbol_resolver TSA_PT_GUARDED_BY(jit_lock);
+    std::unordered_map<uint64_t, std::unique_ptr<JITModuleMemoryManager>> module_identifier_to_memory_manager TSA_GUARDED_BY(jit_lock);
+
+    /// A `TargetMachine` must not be used by two compilations at once: on the first use for a set of function attributes it
+    /// creates a subtarget and caches it in a map without a lock (see `X86TargetMachine::getSubtargetImpl`; ORC's
+    /// `ConcurrentIRCompiler` creates a machine per compilation for this reason). A compilation uses the machine that the
+    /// instance keeps if it gets this lock, which it only tries, or creates one of its own, so it never waits for another
+    /// compilation.
+    std::mutex kept_target_machine_lock;
+    /// Null after a compilation on it threw, until the next compilation that gets the lock creates another.
+    ServerOwnedTargetMachinePtr kept_target_machine TSA_GUARDED_BY(kept_target_machine_lock);
+
+    std::atomic<uint64_t> next_module_key = 0;
+    std::atomic<size_t> compiled_code_size = 0;
 
 };
 

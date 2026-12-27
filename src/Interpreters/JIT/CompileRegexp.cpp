@@ -17,6 +17,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/RegexpJIT/BitstreamProgram.h>
 #include <Common/RegexpJIT/RegexpProgram.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -48,6 +49,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_COMPILE_CODE;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 using namespace RegexpJIT;
@@ -81,7 +84,7 @@ static std::shared_ptr<CHJIT> getRegexpJITInstancePtr()
 {
     std::lock_guard lock(regexp_jit_mutex);
     if (!regexp_jit_instance)
-        regexp_jit_instance = std::make_shared<CHJIT>();
+        regexp_jit_instance = makeServerOwned<CHJIT>();
     return regexp_jit_instance;
 }
 
@@ -1352,7 +1355,7 @@ RegexpJITMatcher getRegexpJITMatcher(
         return {};
 
     /// Without a compiled-expression cache nothing outlives the call that compiled the matcher, so a hot
-    /// pattern pays a full LLVM compile on every call, serialised on one process-wide lock. Stay on RE2.
+    /// pattern pays a full LLVM compile on every call. Stay on RE2.
     auto * compiled_expression_cache = CompiledExpressionCacheFactory::instance().tryGetCache();
     if (!compiled_expression_cache)
         return {};
@@ -1385,6 +1388,12 @@ RegexpJITMatcher getRegexpJITMatcher(
     }
     catch (...)
     {
+        /// Not a failure to compile: the query was killed, or ran out of time, while it waited for a slot of
+        /// `max_concurrent_jit_compilations`. It stops rather than going on with RE2.
+        const int code = getCurrentExceptionCode();
+        if (code == ErrorCodes::QUERY_WAS_CANCELLED || code == ErrorCodes::TIMEOUT_EXCEEDED)
+            throw;
+
         /// A failure to compile is not a correctness problem - the caller falls back to RE2.
         tryLogCurrentException(getLogger("CompileRegexp"), "Failed to JIT-compile a regular expression, falling back to RE2");
         return {};
