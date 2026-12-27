@@ -38,6 +38,10 @@ public:
     UnorderedMapWithMemoryTracking<String, size_t> getColumnSizesOnDisk() const override { return column_sizes_on_disk; }
     VectorWithMemoryTracking<UInt64> getRowGroupOffsets() const override { return row_group_offsets; }
 
+    /// The row groups that are being encoded or wait to be written are assumed to take as many bytes of the file
+    /// per byte of their memory as the row groups already written to it.
+    size_t getPendingDataBytes(double default_ratio) const override;
+
 private:
     struct MemoryToken
     {
@@ -89,6 +93,8 @@ private:
         size_t tasks_in_flight = 0;
         VectorWithMemoryTracking<VectorWithMemoryTracking<ColumnChunk>> column_chunks;
         size_t num_rows = 0;
+        /// The memory of the columns of the row group as they arrived.
+        size_t input_bytes = 0;
     };
 
     struct Task
@@ -113,6 +119,11 @@ private:
 
     void consume(Chunk) override;
     void finalizeImpl() override;
+    void writePendingDataImpl() override;
+
+    /// Waits for the row groups that are being encoded in background threads and writes them to the file.
+    /// Returns false if the format has been stopped meanwhile.
+    bool writeEncodedRowGroups();
     void collectColumnSizesOnDisk(const Block & header);
     void resetFormatterImpl() override;
     void onCancel() noexcept override;
@@ -146,7 +157,7 @@ private:
     VectorWithMemoryTracking<UInt64> row_group_offsets;
     size_t base_offset = 0; // initial out.count(), just for assert
 
-    std::mutex mutex;
+    mutable std::mutex mutex;
     std::condition_variable condvar; // wakes up consume() and finalizeImpl()
     FormatEncodingRunnerPtr encoding_runner;
     /// Created with the first row group that several threads encode.
@@ -156,6 +167,12 @@ private:
     std::exception_ptr background_exception = nullptr;
 
     std::atomic<size_t> bytes_in_flight{0};
+
+    /// For `getPendingDataBytes`, under `mutex`: the `input_bytes` of the row groups in `row_groups`, and of the row groups
+    /// that have been encoded in background threads and written to the file, with the bytes they took in the file.
+    size_t pending_input_bytes = 0;
+    size_t written_input_bytes = 0;
+    size_t written_output_bytes = 0;
 
     DequeWithMemoryTracking<Task> task_queue;
     DequeWithMemoryTracking<RowGroupState> row_groups;
