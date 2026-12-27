@@ -1,4 +1,4 @@
-<test>
+<test iceberg="0">
     <!-- The column `histograms` is empty in every row, so no part stores it. -->
     <create_query>
         CREATE TABLE aggregating_merge_omitted_column
