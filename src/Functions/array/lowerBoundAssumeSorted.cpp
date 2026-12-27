@@ -187,7 +187,11 @@ void searchWithCompare(const Compare & compare, const Arguments & args, size_t r
     if (!args.needle_arrays)
     {
         size_t out = 0;
-        args.forEachNeedle(rows, [&](size_t begin, size_t end, size_t j) { result[out++] = bound.search(begin, end, j) - begin; });
+        args.forEachNeedle(rows, [&](size_t begin, size_t end, size_t j)
+        {
+            result[out] = bound.search(begin, end, j) - begin;
+            ++out;
+        });
         return;
     }
 
@@ -216,13 +220,17 @@ void searchWithCompare(const Compare & compare, const Arguments & args, size_t r
             for (size_t j = needles_begin; j < needles_end; ++j)
             {
                 pos = bound.gallop(pos, end, j);
-                result[out++] = pos - begin;
+                result[out] = pos - begin;
+                ++out;
             }
         }
         else
         {
             for (size_t j = needles_begin; j < needles_end; ++j)
-                result[out++] = bound.search(begin, end, j) - begin;
+            {
+                result[out] = bound.search(begin, end, j) - begin;
+                ++out;
+            }
         }
     }
 }
@@ -415,7 +423,10 @@ void searchWithFunction(
             else
                 hi[needle] = middle;
             if (lo[needle] < hi[needle])
-                active[kept++] = needle;
+            {
+                active[kept] = needle;
+                ++kept;
+            }
         }
         active.resize(kept);
     }
