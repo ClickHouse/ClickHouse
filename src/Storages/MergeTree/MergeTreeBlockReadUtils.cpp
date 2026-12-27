@@ -212,11 +212,9 @@ bool injectRequiredColumnsRecursively(
         return false;
     }
 
-    /// Collect the source columns required for evaluation: not the formals of its lambdas or its aliases, which may
+    /// Collect the source columns required for evaluation, not the formals of its lambdas, which may
     /// share a name with a table column the expression never reads (e.g. `x` in `arrayMap(x -> x + 1, [1])`).
-    RequiredSourceColumnsVisitor::Data columns_context;
-    RequiredSourceColumnsVisitor(columns_context).visit(default_expression);
-    const NameSet identifiers = columns_context.requiredColumns();
+    const NameSet identifiers = getColumnsReadByDefaultExpression(default_expression);
 
     bool result = false;
     for (const auto & identifier : identifiers)
@@ -227,6 +225,19 @@ bool injectRequiredColumnsRecursively(
     return result;
 }
 
+}
+
+NameSet getColumnsReadByDefaultExpression(const ASTPtr & expression)
+{
+    RequiredSourceColumnsVisitor::Data columns_context;
+    RequiredSourceColumnsVisitor(columns_context).visit(expression);
+
+    /// Not `requiredColumns`: it drops a name once an alias with that name is seen anywhere before it, regardless of
+    /// the scope of the alias. Reading a column an alias shadows is harmless, the expression then just ignores it.
+    NameSet result;
+    for (const auto & [name, _] : columns_context.required_names)
+        result.insert(name);
+    return result;
 }
 
 NameSet getSortingKeyColumnsInStorage(const StorageInMemoryMetadata & metadata)

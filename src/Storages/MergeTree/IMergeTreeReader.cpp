@@ -37,8 +37,6 @@
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/RequiredSourceColumnsVisitor.h>
-#include <Parsers/IAST.h>
 #include <Databases/enableAllExperimentalSettings.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
@@ -597,12 +595,9 @@ const IMergeTreeReader::DefaultExpressionsGraph & IMergeTreeReader::getDefaultEx
         if (!default_desc.expression)
             continue;
 
-        /// Only the source columns the expression reads, not the formals of its lambdas or its aliases.
-        RequiredSourceColumnsVisitor::Data columns_context;
-        auto expression = default_desc.expression->clone();
-        RequiredSourceColumnsVisitor(columns_context).visit(expression);
+        /// Only the source columns the expression reads, not the formals of its lambdas.
         auto & required = graph->required_columns[name];
-        required = columns_context.requiredColumns();
+        required = getColumnsReadByDefaultExpression(default_desc.expression);
 
         const auto & name_in_storage = add_name_in_storage(name);
         if (isStoredInPart(name))

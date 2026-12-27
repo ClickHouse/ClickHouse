@@ -41,3 +41,23 @@ SELECT z FROM t_lwu_lambda_formal_tuple ORDER BY z;
 SELECT id, x.a, z FROM t_lwu_lambda_formal_tuple PREWHERE id = 1;
 
 DROP TABLE t_lwu_lambda_formal_tuple;
+
+-- An alias declared inside a lambda does not hide the table column of the same name read outside of the lambda.
+
+DROP TABLE IF EXISTS t_lwu_lambda_alias;
+
+CREATE TABLE t_lwu_lambda_alias (id UInt32, a UInt32) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, apply_patches_on_merge = 0, patch_parts_version = 'v2';
+
+INSERT INTO t_lwu_lambda_alias VALUES (0, 5), (1, 7);
+SYSTEM STOP MERGES t_lwu_lambda_alias;
+
+ALTER TABLE t_lwu_lambda_alias ADD COLUMN z UInt32 DEFAULT arraySum(arrayMap(v -> (v + 1 AS a), [1])) + a;
+
+SELECT id, z FROM t_lwu_lambda_alias ORDER BY id;
+SELECT id, a, z FROM t_lwu_lambda_alias ORDER BY id;
+UPDATE t_lwu_lambda_alias SET a = 10 WHERE id = 1;
+SELECT id, z FROM t_lwu_lambda_alias ORDER BY id;
+SELECT id, a, z FROM t_lwu_lambda_alias ORDER BY id;
+
+DROP TABLE t_lwu_lambda_alias;
