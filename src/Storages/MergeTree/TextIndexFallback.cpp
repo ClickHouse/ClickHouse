@@ -1,8 +1,10 @@
 #include <Storages/MergeTree/TextIndexFallback.h>
 
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
+#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/MergeTree/PartPrewhere.h>
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -61,6 +63,20 @@ IndexReadTasks removeColumnsFromIndexReadTasks(const IndexReadTasks & index_read
     return result;
 }
 
+/// Whether a condition over columns filled from the index, which are cheap to read, can run before all other conditions.
+/// The others may guard it if it computes something from these columns, e.g. `intDiv(1, hasToken(s, 'a')) > 0`.
+static bool canRunFirst(const ActionsDAG::Node * condition)
+{
+    condition = condition->getWithoutAlias();
+
+    /// The rewrite casts a column to the type of its predicate, e.g. to `Nullable(UInt8)`. It does not throw, but `CAST` does not tell that.
+    if (condition->type == ActionsDAG::ActionType::FUNCTION && condition->function_base && condition->function_base->getName() == "_CAST"
+        && removeLowCardinalityAndNullable(condition->result_type)->equals(*condition->children.front()->result_type))
+        condition = condition->children.front();
+
+    return canRunOnOtherRows(condition);
+}
+
 void replaceTextIndexColumnsByPredicates(
     PartPrewhereRewriter & rewriter, const IndexReadTasks & index_read_tasks, const NameOrderedSet & columns)
 {
@@ -101,7 +117,8 @@ void replaceTextIndexColumnsByPredicates(
         ConjunctInfo info{conjunct, std::ranges::any_of(inputs, [&](const auto & name) { return columns.contains(name); }), std::nullopt};
         /// A conjunct that is still filled from the index is the cheapest one. It can be a hint, which the filter did not have
         /// before the rewrite.
-        if (!inputs.empty() && std::ranges::all_of(inputs, [&](const auto & name) { return index_columns.contains(name); }))
+        if (!inputs.empty() && std::ranges::all_of(inputs, [&](const auto & name) { return index_columns.contains(name); })
+            && canRunFirst(conjunct))
             info.rank = 0;
         else if (auto it = condition_ranks.find(conjunct->result_name); it != condition_ranks.end())
             info.rank = it->second;

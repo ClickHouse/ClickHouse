@@ -16,6 +16,7 @@ SET short_circuit_function_evaluation = 'enable';
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_preprocessor;
+DROP TABLE IF EXISTS tab_expression;
 
 CREATE TABLE tab (id UInt64, k UInt8, d UInt8, s String)
 ENGINE = MergeTree ORDER BY id
@@ -71,5 +72,23 @@ SELECT count() FROM tab_preprocessor WHERE s LIKE 'keep%' AND hasToken(num, '1')
 SELECT count() FROM tab_preprocessor WHERE s LIKE 'keep%' AND hasToken(num, '1') SETTINGS use_skip_indexes_on_data_read = 1;
 SELECT count() FROM tab_preprocessor WHERE s LIKE 'keep%' AND hasToken(num, '1') SETTINGS query_plan_direct_read_from_text_index = 0;
 
+-- `idx_b` answers `hasToken(b, '1')` in both parts, but the division by it throws for the rows that `hasToken(a, 'keep')` rejects.
+-- The last condition reads a column of the table as well, so the index does not skip the rows with a zero divisor.
+CREATE TABLE tab_expression (id UInt64, a String, b String, INDEX idx_b(b) TYPE text(tokenizer = splitByNonAlpha))
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 64, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+
+SYSTEM STOP MERGES tab_expression;
+
+INSERT INTO tab_expression SELECT number, concat(if(number % 2 = 0, 'keep ', 'drop '), hex(sipHash128(number))), if(number % 2 = 0, '1', '0') FROM numbers(1000);
+ALTER TABLE tab_expression ADD INDEX idx_a(a) TYPE text(tokenizer = splitByNonAlpha);
+INSERT INTO tab_expression SELECT number + 1000, concat('keep ', hex(sipHash128(number))), '1' FROM numbers(1000);
+
+SELECT 'expression over the result of another index';
+SELECT count() FROM tab_expression WHERE hasToken(a, 'keep') AND intDiv(1, hasToken(b, '1')) > 0 AND (hasToken(b, '1') OR id % 3 = 1) SETTINGS use_skip_indexes_on_data_read = 0;
+SELECT count() FROM tab_expression WHERE hasToken(a, 'keep') AND intDiv(1, hasToken(b, '1')) > 0 AND (hasToken(b, '1') OR id % 3 = 1) SETTINGS use_skip_indexes_on_data_read = 1;
+SELECT count() FROM tab_expression WHERE hasToken(a, 'keep') AND intDiv(1, hasToken(b, '1')) > 0 AND (hasToken(b, '1') OR id % 3 = 1) SETTINGS query_plan_direct_read_from_text_index = 0;
+
 DROP TABLE tab;
 DROP TABLE tab_preprocessor;
+DROP TABLE tab_expression;

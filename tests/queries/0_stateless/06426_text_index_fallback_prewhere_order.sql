@@ -94,6 +94,10 @@ SELECT 'pattern on a Nullable column';
 SELECT count() FROM tab_expressions WHERE n LIKE '%token4%' AND k = 1 SETTINGS log_comment = 'nullable';
 SELECT count() FROM tab_expressions WHERE n LIKE '%token4%' AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, log_comment = 'nullable scan';
 
+-- The index answers the predicates on `n`, so they run before the pattern. Most granules have both words, but no row has both.
+SELECT 'pattern and predicates on a Nullable column';
+SELECT count() FROM tab_expressions WHERE s LIKE '%token4%' AND hasToken(n, 'token1') AND hasToken(n, 'token2') SETTINGS log_comment = 'nullable from index';
+
 -- The rows of the hint are counted as well.
 SELECT 'pattern and a hint';
 SELECT count() FROM tab_expressions WHERE s LIKE '%token4%' AND t = 'x y' AND k = 1 SETTINGS log_comment = 'hint';
@@ -113,7 +117,7 @@ SELECT
     ProfileEvents['RowsReadByMainReader']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
-    AND match(log_comment, '^(absent|absent on data read|like|phrase|wide|nullable|hint|user)( scan)?$')
+    AND match(log_comment, '^(absent|absent on data read|like|phrase|wide|nullable|nullable from index|hint|user)( scan)?$')
 ORDER BY log_comment;
 
 DROP TABLE tab;
