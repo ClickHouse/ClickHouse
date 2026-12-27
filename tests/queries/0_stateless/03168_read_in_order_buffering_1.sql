@@ -1,3 +1,5 @@
+-- Tags: no-parallel-replicas
+-- The test checks only the pipeline of a single server.
 SET explain_query_plan_default = 'legacy';
 DROP TABLE IF EXISTS t_read_in_order_1;
 
