@@ -259,7 +259,10 @@
     M(KeeperStorageSharedLockWaitMicroseconds) \
     M(KeeperChangelogLockWaitMicroseconds) \
     M(KeeperServerWriteLockWaitMicroseconds) \
+    M(KeeperSessionCallbackLockWaitMicroseconds) \
+    M(KeeperReadRequestQueueLockWaitMicroseconds) \
     M(KeeperProcessAndResponsesLockWaitMicroseconds) \
+    M(KeeperCommitWaitElapsedMicroseconds) \
     M(KeeperLogStoreAppend) \
     M(KeeperLogStoreAppendMicroseconds) \
     M(KeeperSnapshotWriteMicroseconds) \
@@ -308,8 +311,6 @@
     M(KeeperRejectedCommittedLogRollback) \
     M(KeeperChangelogWrittenBytes) \
     M(KeeperChangelogFileSyncMicroseconds) \
-    M(KeeperChangelogCompactions) \
-    M(KeeperChangelogCompactMicroseconds) \
     M(KeeperChangelogStartupReadMicroseconds) \
     M(KeeperChangelogStartupStitchMicroseconds) \
     M(KeeperChangelogStartupReadEntries) \
@@ -408,6 +409,7 @@
 \
     M(KeeperRequestRejectedDueToSoftMemoryLimitCount) \
     M(KeeperStaleRequestsSkipped) \
+    M(KeeperLiveSessionsLockWaitMicroseconds) \
 
 namespace ProfileEvents
 {

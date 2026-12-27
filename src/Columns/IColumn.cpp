@@ -394,17 +394,6 @@ void IColumn::insertFromEither(
     }
 }
 
-void IColumn::insertRangesFrom(std::span<const SourceRange> ranges)
-{
-    for (const auto & range : ranges)
-    {
-        if (range.length == 1)
-            insertFrom(*range.column, range.start);
-        else
-            insertRangeFrom(*range.column, range.start, range.length);
-    }
-}
-
 template <bool src_true_is_const, bool src_false_is_const, typename Derived>
 static void insertFromEitherImpl(Derived & dst, const IColumn & src_true, const IColumn & src_false, IColumn::FilterView condition)
 {
@@ -469,19 +458,6 @@ void IColumnHelper<Derived, Parent>::insertFromEither(
         insertFromEitherImpl<false, true>(dst, src_true, src_false, condition);
     else
         insertFromEitherImpl<false, false>(dst, src_true, src_false, condition);
-}
-
-template <typename Derived, typename Parent>
-void IColumnHelper<Derived, Parent>::insertRangesFrom(std::span<const IColumn::SourceRange> ranges)
-{
-    auto & dst = static_cast<Derived &>(*this);
-    for (const auto & range : ranges)
-    {
-        if (range.length == 1)
-            dst.insertFrom(*range.column, range.start);
-        else
-            dst.insertRangeFrom(*range.column, range.start, range.length);
-    }
 }
 
 template <typename Derived, bool reversed>

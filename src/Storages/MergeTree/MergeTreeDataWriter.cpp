@@ -87,7 +87,6 @@ namespace Setting
     extern const SettingsBool materialize_skip_indexes_on_insert;
     extern const SettingsString exclude_materialize_skip_indexes_on_insert;
     extern const SettingsBool materialize_statistics_on_insert;
-    extern const SettingsString exclude_materialize_statistics_on_insert;
     extern const SettingsUInt64 materialize_statistics_on_insert_max_table_size;
     extern const SettingsBool optimize_on_insert;
     extern const SettingsBool throw_on_max_partitions_per_insert_block;
@@ -102,7 +101,6 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_bytes_to_buffer_for_packed_part;
     extern const MergeTreeSettingsBool fsync_after_insert;
     extern const MergeTreeSettingsBool fsync_part_directory;
-    extern const MergeTreeSettingsUniqueKeyConflictAction unique_key_conflict_action;
     extern const MergeTreeSettingsBool materialize_skip_indexes_on_merge;
     extern const MergeTreeSettingsString exclude_materialize_skip_indexes_on_merge;
     extern const MergeTreeSettingsUInt64 min_free_disk_bytes_to_perform_insert;
@@ -398,7 +396,7 @@ void updateTTL(
         ttl_infos.updatePartMinMaxTTL(ttl_info);
 }
 
-void addSubcolumnsFromSortingKeyAndSkipIndicesExpression(const ExpressionActionsPtr & expr, Block & block, const ColumnsDescription & table_columns)
+void addSubcolumnsFromSortingKeyAndSkipIndicesExpression(const ExpressionActionsPtr & expr, Block & block)
 {
     /// Iterate over required columns in the expression and check if block doesn't have this column.
     /// It can happen only if required column is a actually a subcolumn of some column in the block.
@@ -407,7 +405,7 @@ void addSubcolumnsFromSortingKeyAndSkipIndicesExpression(const ExpressionActions
     for (const auto & required_column : expr->getRequiredColumns())
     {
         if (!block.has(required_column))
-            block.insert(table_columns.getSubcolumnFromBlock(block, required_column));
+            block.insert(block.getSubcolumnByName(required_column));
     }
 }
 
@@ -647,7 +645,7 @@ Block MergeTreeDataWriter::mergeBlock(
     for (const auto * column_name : {&merging_params.sign_column, &merging_params.version_column, &merging_params.is_deleted_column})
     {
         if (!column_name->empty() && !block.has(*column_name))
-            block.insert(metadata_snapshot->getColumns().getSubcolumnFromBlock(block, *column_name));
+            block.insert(block.getSubcolumnByName(*column_name));
     }
 
     SharedHeader header = std::make_shared<const Block>(std::move(block));
@@ -830,17 +828,6 @@ static void skipEmptyColumnsOnInsert(
     infos.setMissingColumns(std::move(mc));
 }
 
-/// The part writers expect a column to be sparse only if its serialization is sparse.
-static void removeSparseColumnsNotSerializedAsSparse(Block & block, const NamesAndTypesList & columns, const SerializationInfoByName & infos)
-{
-    for (const auto & [column_name, _] : columns)
-    {
-        auto & column = block.getByName(column_name);
-        if (!ISerialization::hasKind(infos.getKindStack(column_name), ISerialization::Kind::SPARSE))
-            column.column = recursiveRemoveSparse(column.column);
-    }
-}
-
 
 MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPart(
     BlockWithPartition & block,
@@ -888,7 +875,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     /// Do not write _block_number and _block_offset for 0-level parts: block number is not known on this step.
     const auto minmax_columns = MergeTreeData::getMinMaxColumns(*metadata_snapshot, data_settings, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
     auto minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
-    minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
+    minmax_idx->update(block, minmax_columns);
 
     const bool optimize_on_insert = !isPatchPartitionId(partition_id)
         && global_settings[Setting::optimize_on_insert]
@@ -920,7 +907,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     if (metadata_snapshot->hasSortingKey() || metadata_snapshot->hasSecondaryIndices())
     {
         auto expr = data.getSortingKeyAndSkipIndicesExpression(metadata_snapshot, indices, is_computed_before_merge);
-        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block, metadata_snapshot->getColumns());
+        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block);
         expr->execute(block);
     }
 
@@ -980,7 +967,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         /// The merge may drop rows, so the min/max index of the part is computed again from the merged rows.
         /// Otherwise it may hold values of no stored row, and it is used to answer queries such as `max` of a column.
         minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
-        minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
+        minmax_idx->update(block, minmax_columns);
     }
 
     if (expr_after_merge)
@@ -995,47 +982,22 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             if (block.has(required_column) && !table_columns.hasPhysical(required_column)
                 && table_columns.hasSubcolumn(GetColumnsOptions::AllPhysical, required_column))
                 block.erase(required_column);
-        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr_after_merge, block, metadata_snapshot->getColumns());
+        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr_after_merge, block);
         expr_after_merge->execute(block);
     }
 
-    /// A key the block repeats keeps one row here, so everything below sees only the rows the part keeps.
-    SSTIndexWriter::SortedKeys unique_keys;
-    if (metadata_snapshot->hasUniqueKey())
-    {
-        const size_t rows = block.rows();
-        temp_part->unique_key_conflict_action = (*data_settings)[MergeTreeSetting::unique_key_conflict_action];
-        unique_keys = SSTIndexWriter::sortKeysOnInsert(
-            block,
-            perm_ptr,
-            metadata_snapshot,
-            global_settings[Setting::unique_key_max_encoded_size],
-            temp_part->unique_key_conflict_action);
-        /// As after the merge above, the min/max index may hold values of a removed row.
-        if (block.rows() != rows)
-        {
-            minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
-            minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
-        }
-    }
-
     ColumnsStatistics statistics;
-    if (global_settings[Setting::materialize_statistics_on_insert] && metadata_snapshot->hasStatistics())
+    if (context->getSettingsRef()[Setting::materialize_statistics_on_insert])
     {
-        const UInt64 max_table_size = global_settings[Setting::materialize_statistics_on_insert_max_table_size];
+        const UInt64 max_table_size = context->getSettingsRef()[Setting::materialize_statistics_on_insert_max_table_size];
         /// Skip building statistics on INSERT for large tables (e.g. fact tables): they materialize
         /// statistics during merges instead, avoiding per-insert overhead.
         /// Setting value = 0 disables the limit.
         if (max_table_size == 0 || data.getTotalActiveSizeInBytes() + block.bytes() <= max_table_size)
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterStatisticsCalculationMicroseconds);
-            NameSet exclude_column_names;
-            const auto & exclude_columns_string = global_settings[Setting::exclude_materialize_statistics_on_insert].value;
-            if (!exclude_columns_string.empty())
-                exclude_column_names = parseIdentifiersOrStringLiteralsToSet(exclude_columns_string, global_settings);
-
             const auto & all_columns = metadata_snapshot->getColumns();
-            statistics = ColumnsStatistics(all_columns, exclude_column_names);
+            statistics = ColumnsStatistics(all_columns);
             /// A non-physical column is never present in a written block, so `build` below would
             /// reject it. Every other absence stays an error.
             std::erase_if(statistics, [&](const auto & entry) { return !all_columns.hasPhysical(entry.first); });
@@ -1074,7 +1036,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         part_name = new_part_info.getPartNameV1();
 
     std::string temp_prefix = "tmp_insert_";
-    const auto & temp_postfix = data.getPostfixForTempPartName();
+    const auto & temp_postfix = data.getPostfixForTempInsertName();
     if (!temp_postfix.empty())
         temp_prefix += temp_postfix + "_";
 
@@ -1170,7 +1132,13 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     infos.add(block);
 
     skipEmptyColumnsOnInsert(columns, block, infos, metadata_snapshot, data_settings, new_data_part->info.isPatch());
-    removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
+
+    for (const auto & [column_name, _] : columns)
+    {
+        auto & column = block.getByName(column_name);
+        if (!ISerialization::hasKind(infos.getKindStack(column_name), ISerialization::Kind::SPARSE))
+            column.column = recursiveRemoveSparse(column.column);
+    }
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
 
@@ -1271,7 +1239,10 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     {
         SSTIndexWriter::writeDenseIndexOnInsert(
             *data_part_storage,
-            unique_keys,
+            metadata_snapshot,
+            block,
+            perm_ptr,
+            context->getSettingsRef()[Setting::unique_key_max_encoded_size],
             gathered_data.checksums,
             (*data_settings)[MergeTreeSetting::fsync_after_insert] && !defer_fsync,
             context);
@@ -1289,13 +1260,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             Block projection_block;
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterProjectionsCalculationMicroseconds);
-                Block projection_input;
-                for (const auto & name : projection.required_columns)
-                    ProjectionDescription::insertRequiredColumn(projection_input, block, name, metadata_snapshot->getColumns());
-                /// Preserve the row count so `calculateByQuery` checks missing inputs even when none of them are in the block.
-                if (projection_input.columns() == 0)
-                    projection_input.setRowsWithoutColumns(block.rows());
-                projection_block = projection.calculate(projection_input, 0, *metadata_snapshot, context, perm_ptr);
+                projection_block = projection.calculate(block, 0, *metadata_snapshot, context, perm_ptr);
                 LOG_DEBUG(
                     log, "Spent {} ms calculating projection {} for the part {}", watch.elapsed() / 1000, projection.name, new_data_part->name);
             }
@@ -1411,7 +1376,6 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     };
     SerializationInfoByName infos(columns, settings);
     infos.add(block);
-    removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
 
@@ -1421,7 +1385,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     if (metadata_snapshot->hasSortingKey() || metadata_snapshot->hasSecondaryIndices())
     {
         auto expr = data.getSortingKeyAndSkipIndicesExpression(metadata_snapshot, {});
-        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block, metadata_snapshot->getColumns());
+        addSubcolumnsFromSortingKeyAndSkipIndicesExpression(expr, block);
         expr->execute(block);
     }
 

@@ -1,6 +1,5 @@
 #include <chrono>
 #include <variant>
-#include <Analyzer/IQueryTreeNode.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/SipHash.h>
 #include <Core/Block.h>
@@ -138,8 +137,8 @@ SetPtr FutureSetFromStorage::buildOrderedSetInplace(const ContextPtr &)
 
 FutureSetFromTuple::FutureSetFromTuple(
     Hash hash_, ASTPtr ast_, ColumnsWithTypeAndName block,
-    bool transform_null_in, SizeLimits size_limits, QueryTreeNodePtr source_node_)
-    : hash(hash_), ast(std::move(ast_)), source_node(std::move(source_node_))
+    bool transform_null_in, SizeLimits size_limits)
+    : hash(hash_), ast(std::move(ast_))
 {
     ColumnsWithTypeAndName header = block;
     for (auto & elem : header)
@@ -171,19 +170,6 @@ FutureSetFromTuple::FutureSetFromTuple(
 
 DataTypes FutureSetFromTuple::getTypes() const { return set->getElementsTypes(); }
 FutureSet::Hash FutureSetFromTuple::getHash() const { return hash; }
-
-ASTPtr FutureSetFromTuple::getSourceAST() const
-{
-    callOnce(source_ast_once, [this]
-    {
-        if (source_node)
-        {
-            ast = source_node->toAST();
-            source_node.reset();
-        }
-    });
-    return ast;
-}
 
 void FutureSetFromTuple::fillSetElementsOnce() const
 {
@@ -638,7 +624,8 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
     }
 
     /// Run the cloned subquery as a distributed plan; `source` itself stays untouched. The
-    /// destructive fallback below converts `source` before it consumes it.
+    /// fallback below runs locally: a plan that cannot be cloned (e.g. it reads from an
+    /// already-created `Pipe`) cannot be serialized for a worker either.
     if (plan && context->getSettingsRef()[Setting::make_distributed_plan])
         convertSetSourceForDistributedPlan(*plan, context);
 
@@ -706,10 +693,6 @@ SetPtr FutureSetFromSubquery::buildOrderedSetInplace(const ContextPtr & context)
         /// `CreatingSetStep` to the canonical `set_and_key` (as this code always did). On a silent failure
         /// `source` is gone, so the deferred build cannot rebuild — exactly the previous behavior; the set
         /// is never reused with partial rows, because the deferred build throws "Not-ready Set" instead.
-        ///
-        /// Without the conversion the initiator alone would read all the data of the subquery.
-        if (settings[Setting::make_distributed_plan])
-            convertSetSourceForDistributedPlan(*source, context);
         plan = build(network_transfer_limits, prepared_sets_cache, /*recoverable_build=*/false);
         if (!plan)
             return nullptr;
@@ -820,13 +803,12 @@ String PreparedSets::toString(const PreparedSets::Hash & key, const DataTypes & 
     return buf.str();
 }
 
-FutureSetFromTuplePtr PreparedSets::addFromTuple(
-    const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings, QueryTreeNodePtr source_node)
+FutureSetFromTuplePtr PreparedSets::addFromTuple(const Hash & key, ASTPtr ast, ColumnsWithTypeAndName block, const Settings & settings)
 {
     const FutureSetSettings set_settings(settings);
     auto from_tuple = std::make_shared<FutureSetFromTuple>(
         key, std::move(ast), std::move(block),
-        set_settings.transform_null_in, set_settings.size_limits, std::move(source_node));
+        set_settings.transform_null_in, set_settings.size_limits);
 
     const auto & set_types = from_tuple->getTypes();
     auto & sets_by_hash = sets_from_tuple[key];

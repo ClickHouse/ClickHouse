@@ -7,7 +7,6 @@
 #include <Core/ServerSettings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <IO/Operators_pcg_random.h>
@@ -341,8 +340,8 @@ void decodeRow(const UInt8 * row, size_t dim, TypeIndex nested_type, Float * out
     }
     else
     {
-        const Float bias = unalignedLoadLittleEndian<Float>(row + dim);
-        const Float scale = unalignedLoadLittleEndian<Float>(row + dim + sizeof(Float));
+        const Float bias = unalignedLoad<Float>(row + dim);
+        const Float scale = unalignedLoad<Float>(row + dim + sizeof(Float));
         for (size_t coord = 0; coord < dim; ++coord)
             out[coord] = decodeLVQ8(bias, scale, row[coord]);
     }
@@ -1279,9 +1278,8 @@ public:
                     ? static_cast<UInt8>(std::clamp(std::round(offset / static_cast<double>(scale)), 0.0, 255.0))
                     : 0;
             }
-            /// The rows are the bytes of the state, so the numbers in them are little-endian on every platform.
-            unalignedStoreLittleEndian<Float>(row + length, bias);
-            unalignedStoreLittleEndian<Float>(row + length + sizeof(Float), scale);
+            unalignedStore<Float>(row + length, bias);
+            unalignedStore<Float>(row + length + sizeof(Float), scale);
         }
     }
 
@@ -1296,7 +1294,7 @@ public:
         writeVarUInt(state.dim, buf);
         writeVarUInt(state.seen, buf);
         writeVarUInt(state.samples.size(), buf);
-        writeArrayLittleEndian(state.samples.data(), state.samples.size(), buf);
+        buf.write(reinterpret_cast<const char *>(state.samples.data()), state.samples.size() * sizeof(T));
 
         /// The RNG is part of the state. Without it a deserialized state would resume from a default-constructed
         /// generator, so every shard would replay the same draws and the reservoir would stop being uniform.
@@ -1329,7 +1327,7 @@ public:
                 "requires exactly {}", have, state.seen, sample_cap, expected);
 
         state.samples.resize(num_values);
-        readArrayLittleEndian(state.samples.data(), num_values, buf);
+        buf.readStrict(reinterpret_cast<char *>(state.samples.data()), num_values * sizeof(T));
 
         /// `add` checks these on the way in, and a transported state never went through `add`.
         const Float limit = state.dim ? coordinateLimit(state.dim) : 0;

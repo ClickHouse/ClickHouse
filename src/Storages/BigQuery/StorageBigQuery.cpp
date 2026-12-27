@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <ranges>
+#include <sstream>
 #include <string_view>
 #include <unordered_set>
 
@@ -210,7 +211,9 @@ public:
             /// The serialized size of this row, so the batch can be flushed before the request exceeds
             /// BigQuery's size limit. The measured size matches this row's contribution to the request
             /// body, which is stringified the same (compact) way in `BigQueryClient::insertAll`.
-            const size_t entry_size = entry->stringify().size();
+            std::ostringstream entry_stream;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+            entry->stringify(entry_stream);
+            const size_t entry_size = static_cast<size_t>(entry_stream.tellp());
             /// A single row whose serialized entry plus the request envelope alone exceeds the limit
             /// cannot be split into a smaller request, so it is refused up front.
             if (INSERT_ALL_REQUEST_ENVELOPE_BYTES + entry_size > INSERT_ALL_MAX_REQUEST_BYTES)

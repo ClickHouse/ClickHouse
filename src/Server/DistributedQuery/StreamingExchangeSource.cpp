@@ -85,7 +85,7 @@ bool StreamingExchangeSource::sendHello(const Stopwatch & handshake_watch)
 {
     WriteBufferFromOwnString body;
     StreamingExchangeProtocol::SourceHelloBody source_hello{
-        .source_version = StreamingExchangeProtocol::PROTOCOL_VERSION,
+        .source_version = formats.exchange_protocol_version,
         .query_id = query_id,
         .stream_name = stream_name,
         .auth_token = auth_token,
@@ -165,11 +165,11 @@ bool StreamingExchangeSource::receiveHello(const Stopwatch & handshake_watch)
     StreamingExchangeProtocol::SinkHelloBody sink_hello;
     sink_hello.read(body_in);
 
-    /// The protocol version must match exactly.
-    if (sink_hello.sink_version != StreamingExchangeProtocol::PROTOCOL_VERSION)
+    /// The sink answers in the version this source sent, or rejects it.
+    if (sink_hello.sink_version != formats.exchange_protocol_version)
         throw Exception(ErrorCodes::PROTOCOL_VERSION_MISMATCH,
             "Streaming exchange protocol version mismatch for stream {}: this node speaks version {}, sink at {}:{} speaks version {}",
-            stream_name, StreamingExchangeProtocol::PROTOCOL_VERSION,
+            stream_name, formats.exchange_protocol_version,
             host, port, sink_hello.sink_version);
     return true;
 }
@@ -363,13 +363,12 @@ void StreamingExchangeSource::tryReadHeader()
         if (current_packet_header.packet_type != StreamingExchangeProtocol::PacketType::Data)
             throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Unexpected packet type {}", current_packet_header.packet_type);
 
-        if (current_packet_header.bytes_size > max_packet_body_bytes)
+        if (current_packet_header.bytes_size > StreamingExchangeProtocol::MAX_DATA_PACKET_BODY_BYTES)
             throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT,
                 "Data packet body size {} exceeds limit {} on exchange stream {}",
-                current_packet_header.bytes_size, max_packet_body_bytes, stream_name);
+                current_packet_header.bytes_size, StreamingExchangeProtocol::MAX_DATA_PACKET_BODY_BYTES, stream_name);
 
-        current_packet_bytes = sizeof(current_packet_header) + current_packet_header.bytes_size;
-        current_packet_body.resize_exact(std::min(current_packet_bytes, sizeof(current_packet_header) + INITIAL_RECEIVE_BUFFER_BYTES));
+        current_packet_body.resize(sizeof(current_packet_header) + current_packet_header.bytes_size);
         memcpy(current_packet_body.data(), &current_packet_header, sizeof(current_packet_header));
         current_packet_body_bytes_filled = sizeof(current_packet_header);
         packet_receive_state = ReceivingBody;
@@ -382,16 +381,9 @@ void StreamingExchangeSource::tryReadBody()
 {
     /// Read remaining size of the packet
     const size_t body_bytes_before = current_packet_body_bytes_filled;
-    while (true)
-    {
-        readFromSocket(reinterpret_cast<char *>(current_packet_body.data()), current_packet_body.size(), current_packet_body_bytes_filled);
-        /// The socket has no more bytes now, or the packet is complete.
-        if (current_packet_body_bytes_filled < current_packet_body.size() || current_packet_body.size() == current_packet_bytes)
-            break;
-        current_packet_body.resize_exact(std::min(current_packet_bytes, 2 * current_packet_body.size()));
-    }
+    readFromSocket(reinterpret_cast<char *>(current_packet_body.data()), current_packet_body.size(), current_packet_body_bytes_filled);
     ProfileEvents::increment(ProfileEvents::StreamingExchangeReceiveBytes, current_packet_body_bytes_filled - body_bytes_before);
-    if (current_packet_body_bytes_filled == current_packet_bytes)
+    if (current_packet_body_bytes_filled == current_packet_body.size())
     {
         packet_receive_state = ReceivingHeader;
         current_packet_header_bytes_filled = 0;
@@ -508,7 +500,7 @@ std::optional<Chunk> StreamingExchangeSource::readChunk()
     {
         /// Hand the whole packet on as one row for the deserializers behind this source. Only the
         /// end-of-stream marker is read here, because it ends this stream.
-        const auto prefix = StreamingExchangeProtocol::readDataPacketPrefix(packet_in->position(), packet_in->available(), stream_name);
+        const auto prefix = StreamingExchangeProtocol::readDataPacketPrefix(packet_in->position(), packet_in->available(), stream_name, formats);
         rows_read += prefix.num_rows;
         if (prefix.end_of_stream)
         {
@@ -525,7 +517,7 @@ std::optional<Chunk> StreamingExchangeSource::readChunk()
     }
     else
     {
-        auto packet = StreamingExchangeProtocol::readDataPacketBody(*packet_in, output.getHeader(), stream_name, &type_cache);
+        auto packet = StreamingExchangeProtocol::readDataPacketBody(*packet_in, output.getHeader(), stream_name, formats, &type_cache);
         rows_read += packet.chunk.getNumRows();
         if (packet.end_of_stream)
             finished_reading = true;
@@ -537,12 +529,8 @@ std::optional<Chunk> StreamingExchangeSource::readChunk()
 
     packet_in.reset();
     packet_receive_state = ReceivingHeader;
-    /// Keep the buffer of a small packet for the next one, but not the memory of a large packet.
-    if (current_packet_body.capacity() > sizeof(current_packet_header) + INITIAL_RECEIVE_BUFFER_BYTES)
-        ColumnString::Chars().swap(current_packet_body);
     current_packet_body.clear();
     current_packet_body_bytes_filled = 0;
-    current_packet_bytes = 0;
 
     return result;
 }

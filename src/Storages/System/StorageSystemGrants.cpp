@@ -13,7 +13,7 @@
 #include <Access/Role.h>
 #include <Access/User.h>
 #include <Interpreters/Context.h>
-#include <algorithm>
+#include <boost/range/algorithm_ext/push_back.hpp>
 #include <IO/WriteBufferFromString.h>
 
 namespace DB
@@ -62,7 +62,7 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
     bool is_enabled_read_write_grants = access_control.isEnabledReadWriteGrants();
 
     std::vector<UUID> ids = access_control.findAll<User>();
-    ids.append_range(access_control.findAll<Role>());
+    boost::range::push_back(ids, access_control.findAll<Role>());
 
     size_t column_index = 0;
     auto & column_user_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());

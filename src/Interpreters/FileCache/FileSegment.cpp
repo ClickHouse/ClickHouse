@@ -3,7 +3,6 @@
 #include <base/pathToString.h>
 
 #include <algorithm>
-#include <cerrno>
 #include <filesystem>
 #include <fcntl.h>
 #include <IO/ChainedBuffers.h>
@@ -71,16 +70,6 @@ namespace FailPoints
 String toString(FileSegmentKind kind)
 {
     return String(magic_enum::enum_name(kind));
-}
-
-bool isNoSpaceLeftOnDevice(int err)
-{
-#if defined(EDQUOT)
-    /// A disk quota. The `errno` of the Windows CRT has no notion of one.
-    if (err == EDQUOT)
-        return true;
-#endif
-    return err == ENOSPC;
 }
 
 namespace
@@ -642,7 +631,8 @@ void FileSegment::write(char * from, size_t size, size_t offset_in_file, bool ke
     }
     catch (ErrnoException & e)
     {
-        const bool is_no_space_left_error = isNoSpaceLeftOnDevice(e.getErrno());
+        const int code = e.getErrno();
+        const bool is_no_space_left_error = code == /* No space left on device */28 || code == /* Quota exceeded */122;
 
         auto lk = lock();
 

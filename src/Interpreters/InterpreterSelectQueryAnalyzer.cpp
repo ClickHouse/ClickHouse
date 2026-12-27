@@ -28,7 +28,6 @@
 #include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
-#include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
 #include <Analyzer/getResultColumnOrigins.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/QueryFoldedConstantsCache.h>
@@ -498,26 +497,6 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
     {
         query_tree_pass_manager.runOnlyResolve(query_tree);
         result_column_origins = getResultColumnOrigins(query_tree);
-
-        /// Shards of distributed queries (and `StorageMerge` child plans built via `is_local_plan_for_distributed_query`)
-        /// run only the resolve passes, and the outer table cannot rewrite functions to subcolumns because it does not
-        /// know the underlying tables' schema and indexes. Rewrites inside WHERE/PREWHERE do not change the header, so
-        /// they are applied here. Skip parallel-replica secondary queries (the initiator already ran the full pass
-        /// against its replica) and serialized logical plans (`build_logical_plan`), including those built while
-        /// handling a nested `SECONDARY_QUERY`, because the builder only sees its local copy of the table rather than
-        /// the target shard's metadata.
-        bool is_query_on_shard = !context->getClientInfo().collaborate_with_initiator
-            && !select_query_options.build_logical_plan
-            && (context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
-                || select_query_options.is_local_plan_for_distributed_query);
-
-        if (is_query_on_shard && !select_query_options.is_create_view)
-        {
-            QueryTreePassManager function_to_subcolumns_pass_manager(context);
-            function_to_subcolumns_pass_manager.addPass(std::make_unique<FunctionToSubcolumnsPass>(/*only_filter_clauses=*/ true));
-            function_to_subcolumns_pass_manager.run(query_tree);
-        }
-
         /// Not an optimization: a shard plans view bodies the initiator never analyzed, so this pass has not run on them.
         DisableParallelReplicasPass{}.run(query_tree, context);
     }
@@ -692,7 +671,7 @@ void InterpreterSelectQueryAnalyzer::applyDistributedPlanFallbackIfNeeded()
     query_plan.applyDistributedPlanFallbackToLocal(probe_settings);
 }
 
-QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline(const QueryPlanCallback & after_plan_optimization, QuerySnapshotParticipantPtr query_snapshot_participant)
+QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
 {
     planner.buildQueryPlanIfNeeded();
     auto & query_plan = planner.getQueryPlan();
@@ -705,7 +684,6 @@ QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline(const Qu
     optimization_settings.query_plan_with_parallel_replicas_builder = query_plan_with_parallel_replicas_builder;
 
     BuildQueryPipelineSettings build_pipeline_settings(context);
-    build_pipeline_settings.query_snapshot_participant = std::move(query_snapshot_participant);
 
     query_plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
@@ -718,9 +696,6 @@ QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline(const Qu
     /// Otherwise buildQueryPipeline would optimize internally and QueryPipelineBuildMicroseconds
     /// would double-count the optimization phase.
     query_plan.optimize(optimization_settings);
-
-    if (after_plan_optimization)
-        after_plan_optimization(query_plan, optimization_settings);
 
     ProfileEventTimeIncrement<Microseconds> pipeline_build_time_watch(ProfileEvents::QueryPipelineBuildMicroseconds);
     return std::move(*query_plan.buildQueryPipeline(

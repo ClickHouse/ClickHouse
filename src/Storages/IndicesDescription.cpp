@@ -136,7 +136,8 @@ bool hasTextIndexPreOrPostProcessor(const IndexDescription & index)
         "A text index preprocessor or postprocessor is authorized on the host the query is submitted to, and the "
         "other hosts resolve it against their own schema without that user. Let every host run the query as the "
         "initiating user instead: enable the server setting distributed_ddl_use_initial_user_and_roles on every "
-        "host");
+        "host, and set distributed_ddl_entry_format_version to at least {}",
+        DDLLogEntry::INITIATOR_USER_VERSION);
 }
 
 void rejectTextIndexTransformWithoutInitiatorUser(const ASTIndexDeclaration & declaration)
@@ -268,7 +269,7 @@ IndexDescription IndexDescription::getIndexFromAST(
     if (!index_type)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "TYPE is required for index");
 
-    if (index_type->parameters)
+    if (index_type->parameters && !index_type->parameters->children.empty())
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Index type cannot have parameters");
 
     if (index_definition->granularity == 0)
@@ -299,13 +300,10 @@ IndexDescription IndexDescription::getIndexFromAST(
 
     if (index_type && index_type->arguments)
     {
-        auto arguments = result.definition_ast->as<ASTIndexDeclaration>()->getType()->arguments;
+        result.arguments = index_type->arguments->clone();
+
         if (result.type == TEXT_INDEX_NAME)
-        {
-            /// Persist the bound transform so later changes to `ALIAS` columns cannot reinterpret existing index files.
-            expandTextIndexTransformAliases(arguments, columns);
-        }
-        result.arguments = arguments->clone();
+            expandTextIndexTransformAliases(result.arguments, columns);
     }
 
     return result;

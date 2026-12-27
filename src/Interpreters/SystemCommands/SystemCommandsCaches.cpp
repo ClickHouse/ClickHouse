@@ -22,7 +22,6 @@
 #include <Storages/ObjectStorage/GCS/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
-#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageProxy.h>
@@ -547,7 +546,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     {
         std::unordered_set<String> caches_to_drop;
         if (query.schema_cache_storage.empty())
-            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS", "SFTP"};
+            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS"};
         else
             caches_to_drop = {query.schema_cache_storage};
 
@@ -571,10 +570,6 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         if (caches_to_drop.contains("GCS"))
             StorageObjectStorage::getSchemaCache(context.getContext(), StorageGCSConfiguration::type_name).clear();
 #endif
-#if USE_SSH
-        if (caches_to_drop.contains("SFTP"))
-            StorageObjectStorage::getSchemaCache(context.getContext(), StorageSFTPConfiguration::type_name).clear();
-#endif
     });
 
     factory.registerSimpleCommand(Type::CLEAR_FORMAT_SCHEMA_CACHE, AccessType::SYSTEM_DROP_FORMAT_SCHEMA_CACHE, [](ASTSystemQuery & query, SystemCommandContext & context)
@@ -590,8 +585,20 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 #endif
         if (caches_to_drop.contains("Files"))
         {
-            size_t count = FormatSchemaInfo::clearCachedFiles(context.system_context->getFormatSchemaPath());
-            LOG_INFO(context.log, "Cleared format schema cache files {}", count);
+            fs::path format_schema_cached_dir = fs::path(context.system_context->getFormatSchemaPath()) / FormatSchemaInfo::CACHE_DIR_NAME;
+            if (fs::exists(format_schema_cached_dir))
+            {
+                size_t count = 0;
+                for (const auto & entry : fs::directory_iterator(format_schema_cached_dir))
+                {
+                    if (entry.is_regular_file())
+                    {
+                        fs::remove(entry.path());
+                        count++;
+                    }
+                }
+                LOG_INFO(context.log, "Cleared format schema cache files {}", count);
+            }
         }
     });
 }

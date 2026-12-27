@@ -2,6 +2,8 @@
 set(LLVMMC_SOURCES
     ${LLVM_SOURCE_DIR}/lib/MC/ConstantPools.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/DXContainerInfo.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/DXContainerPSVInfo.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/DXContainerRootSignature.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/ELFObjectWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/GOFFObjectWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MachObjectWriter.cpp
@@ -10,6 +12,8 @@ set(LLVMMC_SOURCES
     ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfoDarwin.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfoELF.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfoGOFF.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfoWasm.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfoXCOFF.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCAsmMacro.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCAsmStreamer.cpp
@@ -29,6 +33,8 @@ set(LLVMMC_SOURCES
     ${LLVM_SOURCE_DIR}/lib/MC/MCInstPrinter.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCInstrAnalysis.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCInstrDesc.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/MCInstrInfo.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/MCLabel.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCLFI.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCLFIRewriter.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCLinkerOptimizationHint.cpp
@@ -51,11 +57,16 @@ set(LLVMMC_SOURCES
     ${LLVM_SOURCE_DIR}/lib/MC/MCSymbolELF.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCSymbolGOFF.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCSymbolXCOFF.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/MCTargetOptionsCommandFlags.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCTargetOptions.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/MCValue.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/MCWasmObjectTargetWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCWasmStreamer.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCWin64EH.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCWinCOFFStreamer.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/MCWinEH.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/MCXCOFFObjectTargetWriter.cpp
+    ${LLVM_SOURCE_DIR}/lib/MC/MCXCOFFStreamer.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/SPIRVObjectWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/StringTableBuilder.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/TargetRegistry.cpp
@@ -63,16 +74,3 @@ set(LLVMMC_SOURCES
     ${LLVM_SOURCE_DIR}/lib/MC/WinCOFFObjectWriter.cpp
     ${LLVM_SOURCE_DIR}/lib/MC/XCOFFObjectWriter.cpp
 )
-
-# The PowerPC backend registers the XCOFF streamer even on Linux.
-if (ARCH_PPC64LE)
-    list(APPEND LLVMMC_SOURCES
-        ${LLVM_SOURCE_DIR}/lib/MC/MCXCOFFObjectTargetWriter.cpp
-        ${LLVM_SOURCE_DIR}/lib/MC/MCXCOFFStreamer.cpp
-    )
-endif()
-
-# The SystemZ assembler info factory supports both ELF and GOFF.
-if (ARCH_S390X)
-    list(APPEND LLVMMC_SOURCES ${LLVM_SOURCE_DIR}/lib/MC/MCAsmInfoGOFF.cpp)
-endif()

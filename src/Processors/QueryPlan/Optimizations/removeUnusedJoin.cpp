@@ -70,8 +70,7 @@ size_t tryRemoveUnusedJoin(QueryPlan::Node * node, QueryPlan::Nodes & /*nodes*/,
 
     /// The join builds its totals row from the totals of both inputs, and a prepared storage is validated
     /// against the kind and strictness of the join only when the join is built.
-    /// The producers of an exchange wait for the other side to read it.
-    if (canProduceTotals(other_node) || isPreparedJoinStorage(*node->children.back()) || readsExchange(other_node))
+    if (canProduceTotals(other_node) || isPreparedJoinStorage(*node->children.back()))
         return 0;
 
     /// What the join outputs is computed from the preserved side alone, so an expression over it does the same.

@@ -4,7 +4,6 @@
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/EnumValues.h>
 #include <DataTypes/DataTypeEnum.h>
-#include <IO/readIntText.h>
 
 namespace DB
 {
@@ -68,7 +67,7 @@ public:
     FieldType readValue(ReadBuffer & istr) const
     {
         FieldType x;
-        readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(x, istr);
+        readText(x, istr);
         /// Validate that value exists (throws if not found)
         (void)ref_enum_values.getNameForValue(x);
         return x;

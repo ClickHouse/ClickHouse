@@ -2,10 +2,6 @@
 #include <Storages/MergeTree/MutatePlainMergeTreeTask.h>
 
 #include <Storages/StorageMergeTree.h>
-#include <Storages/MergeTree/MergedPartOffsets.h>
-#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
-#include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
-#include <Storages/MergeTree/UniqueKey/UniqueKeyTxnCommit.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/PreparedSets.h>
@@ -32,7 +28,6 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char mt_mutate_task_pause_before_rename_part[];
-    extern const char unique_key_merge_pause_before_commit[];
 }
 
 
@@ -117,15 +112,9 @@ void MutatePlainMergeTreeTask::prepare()
         task_context->setPreparedSetsCache(std::make_shared<PreparedSetsCache>(prepared_sets_cache_for_mutation));
     }
 
-    if (metadata_snapshot->hasUniqueKey())
-        uk_txn = beginUniqueKeyTransaction(merge_mutate_entry->txn, "MUTATE", future_part->parts);
-
-    /// The part's creation tid must be the committing transaction's.
     mutate_task = storage.merger_mutator.mutatePartToTemporaryPart(
             future_part, metadata_snapshot, merge_mutate_entry->commands, merge_list_entry.get(),
-            time(nullptr), task_context,
-            uk_txn.getTransaction() ? uk_txn.getTransaction() : merge_mutate_entry->txn,
-            merge_mutate_entry->tagger->reserved_space, table_lock_holder);
+            time(nullptr), task_context, merge_mutate_entry->txn, merge_mutate_entry->tagger->reserved_space, table_lock_holder);
 }
 
 void MutatePlainMergeTreeTask::finish()
@@ -166,12 +155,10 @@ bool MutatePlainMergeTreeTask::executeStep()
 
                 FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_before_rename_part);
 
-                /// Before `mutation_wait_mutex`, so nothing waits on the pause.
-                if (uk_txn.getTransaction())
-                    FailPointInjection::pauseFailPoint(FailPoints::unique_key_merge_pause_before_commit);
-
                 /// Taken before the commit: it allocates, and an exception after the commit would report a committed part as failed.
                 const auto affected_rows = mutate_task->getAffectedRows();
+
+                MergeTreeData::Transaction transaction(storage, merge_mutate_entry->txn.get());
 
                 /// `waitForMutation` considers the mutation done as soon as the mutated part is visible,
                 /// and it re-checks on any wakeup (a timeout or an unrelated notification), not only on
@@ -181,43 +168,13 @@ bool MutatePlainMergeTreeTask::executeStep()
                 /// `SYSTEM FLUSH LOGS` misses the `MutatePart` row.
                 std::unique_lock mutation_wait_lock(storage.mutation_wait_mutex);
 
-                if (uk_txn.getTransaction())
+                /// Hold data_parts_lock across both renameTempPartAndReplace and commit to prevent
+                /// a race with REPLACE PARTITION. Without this, there is a window where the mutation
+                /// result is PreActive (not yet committed): REPLACE PARTITION's
+                /// removePartsInRangeFromWorkingSet only removes Active parts and misses the PreActive
+                /// mutation result. After REPLACE releases the lock, the mutation's commit promotes
+                /// the PreActive part to Active, "resurrecting" old data.
                 {
-                    /// Rows stay in place: read below every version, each source kill is a late kill at the same offset,
-                    /// so the row mapping is the identity.
-                    const DeleteBitmapSnapshot nothing_dead(storage.uniqueKeyTxnManager().deleteBitmapStore(), Tx::UnknownCSN);
-                    MergedPartOffsets rows_in_place(1);
-                    const UInt64 source_rows = future_part->parts.front()->rows_count;
-                    if (new_part->rows_count != source_rows)
-                        throw Exception(ErrorCodes::LOGICAL_ERROR,
-                            "UNIQUE KEY mutation: mutated part {} has {} rows, its source part {} had {}",
-                            new_part->name, new_part->rows_count, future_part->parts.front()->name, source_rows);
-                    const std::vector<UInt64> source_part_index(std::min<UInt64>(source_rows, 65536), 0);
-                    for (UInt64 mapped = 0; mapped < source_rows; mapped += source_part_index.size())
-                    {
-                        const size_t batch = std::min<UInt64>(source_part_index.size(), source_rows - mapped);
-                        rows_in_place.insert(source_part_index.data(), source_part_index.data() + batch);
-                    }
-                    rows_in_place.flush();
-
-                    UniqueKeyTxnCommit::merge(
-                        storage,
-                        {.transaction = uk_txn,
-                        .source_parts = future_part->parts,
-                        .merged_part = new_part,
-                        .read_snapshot = nothing_dead,
-                        .merged_part_offsets = rows_in_place});
-                }
-                else
-                {
-                    MergeTreeData::Transaction transaction(storage, merge_mutate_entry->txn.get());
-
-                    /// Hold data_parts_lock across both renameTempPartAndReplace and commit to prevent
-                    /// a race with REPLACE PARTITION. Without this, there is a window where the mutation
-                    /// result is PreActive (not yet committed): REPLACE PARTITION's
-                    /// removePartsInRangeFromWorkingSet only removes Active parts and misses the PreActive
-                    /// mutation result. After REPLACE releases the lock, the mutation's commit promotes
-                    /// the PreActive part to Active, "resurrecting" old data.
                     auto lock = storage.lockParts();
                     storage.renameTempPartAndReplaceUnlocked(new_part, transaction, lock, /*rename_in_transaction=*/ false);
                     transaction.commit(lock);
