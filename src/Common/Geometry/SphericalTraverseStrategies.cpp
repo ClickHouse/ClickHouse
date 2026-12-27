@@ -522,7 +522,8 @@ void maximumGap(const LongitudeInterval * intervals, size_t count, Float64 & gap
         if (event.is_start)
         {
             ++overlap_count;
-            heap[heap_size++] = Event{event.interval->right, false, event.interval};
+            heap[heap_size] = Event{event.interval->right, false, event.interval};
+            ++heap_size;
             std::push_heap(heap, heap + heap_size, later);
         }
         else
@@ -563,12 +564,15 @@ Box envelopeOfTwoBoxes(const Box boxes[2])
 
         if (Math::larger(box.max_corner.x, 180.0))
         {
-            intervals[count++] = LongitudeInterval{box.min_corner.x, 180.0};
-            intervals[count++] = LongitudeInterval{-180.0, box.max_corner.x - 360.0};
+            intervals[count] = LongitudeInterval{box.min_corner.x, 180.0};
+            ++count;
+            intervals[count] = LongitudeInterval{-180.0, box.max_corner.x - 360.0};
+            ++count;
         }
         else
         {
-            intervals[count++] = LongitudeInterval{box.min_corner.x, box.max_corner.x};
+            intervals[count] = LongitudeInterval{box.min_corner.x, box.max_corner.x};
+            ++count;
         }
     }
 
