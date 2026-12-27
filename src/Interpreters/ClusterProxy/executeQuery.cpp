@@ -37,10 +37,12 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Planner/Utils.h>
+#include <Storages/StorageAlias.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
@@ -393,7 +395,8 @@ namespace
 
 /// Collects the names that the replicas may resolve as the tables a query reads: every identifier of the query,
 /// of the `additional_table_filters` values, of the bodies of the SQL UDFs it calls and of the stored queries
-/// of the views it reads (the replicas expand them, the forwarded text has only their names).
+/// of the views it reads (the replicas expand them, the forwarded text has only their names), also of parameterized views
+/// and of views behind an `Alias`. When a filter does not parse here, its tables are unknown, and all temporary tables are needed.
 class ReadIdentifierNamesCollector
 {
 public:
@@ -423,6 +426,17 @@ public:
             names.insert(identifier->name());
             if (ast.as<ASTTableIdentifier>())
                 visitTable(*identifier, limits);
+        }
+        else if (const auto * table_expression = ast.as<ASTTableExpression>())
+        {
+            /// A parameterized view is read as a table function: `FROM v(param = value)`.
+            if (table_expression->table_function)
+                if (const auto * table_function = table_expression->table_function->as<ASTFunction>())
+                {
+                    auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
+                        table_function->name, table_function->isCompoundName(), context);
+                    visitStorage(StorageID(database_name, table_name), limits);
+                }
         }
         else if (const auto * function = ast.as<ASTFunction>())
         {
@@ -455,13 +469,18 @@ public:
             catch (const Exception & e)
             {
                 /// A replica that applies a filter that does not parse fails on it as well.
+                /// Otherwise the replica may parse it with other parser limits (a nested `SETTINGS`, a `DEFAULT` reset),
+                /// so the tables it reads are unknown here.
                 if (e.code() == ErrorCodes::LOGICAL_ERROR || e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED)
                     throw;
+                needs_all_tables = true;
                 continue;
             }
             visit(*filter_ast, limits);
         }
     }
+
+    bool needsAllTables() const { return needs_all_tables; }
 
 private:
     static void applyParserLimits(const SettingsChanges & changes, ParserLimits & limits)
@@ -478,11 +497,18 @@ private:
     {
         if (table.name_parts.size() > 2)
             return;
-        StorageID storage_id = table.name_parts.size() == 2 ? StorageID(table.name_parts[0], table.name_parts[1]) : StorageID("", table.name_parts[0]);
+        visitStorage(table.name_parts.size() == 2 ? StorageID(table.name_parts[0], table.name_parts[1]) : StorageID("", table.name_parts[0]), limits);
+    }
+
+    void visitStorage(StorageID storage_id, ParserLimits limits)
+    {
         storage_id = context->tryResolveStorageID(storage_id);
         if (!storage_id)
             return;
         auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, context);
+        /// An `Alias` reads its target, which may be a view (not another `Alias`).
+        if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr)
+            storage = alias->tryGetTargetTable();
         if (!storage || !storage->isView() || !visited_views.insert(storage->getStorageID().getFullTableName()).second)
             return;
         const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
@@ -495,6 +521,7 @@ private:
     IdentifierNameSet & names;
     UnorderedSetWithMemoryTracking<String> visited_functions;
     UnorderedSetWithMemoryTracking<String> visited_views;
+    bool needs_all_tables = false;
 };
 
 }
@@ -513,6 +540,8 @@ Tables getExternalTablesUsedInQuery(const ASTPtr & query, const ContextPtr & con
     ReadIdentifierNamesCollector collector(context, names);
     collector.visit(*query, limits);
     collector.visitAdditionalFilters(settings[Setting::additional_table_filters].value, limits);
+    if (collector.needsAllTables())
+        return external_tables;
 
     std::erase_if(external_tables, [&](const auto & table) { return !names.contains(table.first); });
     return external_tables;

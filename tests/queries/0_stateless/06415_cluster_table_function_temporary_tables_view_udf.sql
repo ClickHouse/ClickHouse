@@ -2,7 +2,8 @@
 -- no-fasttest: needs the test clusters and, for the INSERT, a Replicated table
 
 -- A cluster table function sends the replicas the temporary tables the query reads, also those it reads only through
--- a view, through a SQL UDF, or through an `additional_table_filters` value of a subquery that raises the parser limits.
+-- a view (also a parameterized one or one behind an `Alias`), through a SQL UDF, or through an `additional_table_filters`
+-- value that needs other parser limits than those of the query.
 
 SET send_logs_level = 'fatal';
 
@@ -48,7 +49,27 @@ SELECT 'parser limits';
 SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64')
 WHERE n IN (SELECT number FROM numbers(4) SETTINGS max_parser_depth = 1000, additional_table_filters = {'_table_function.numbers': 'number IN (SELECT id FROM tmp) AND ((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))'})
 SETTINGS max_parser_depth = 60;
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64')
+WHERE n IN (SELECT number FROM numbers(4) SETTINGS max_parser_depth = DEFAULT, additional_table_filters = {'_table_function.numbers': 'number IN (SELECT id FROM tmp) AND ((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))'})
+SETTINGS max_parser_depth = 60;
+SET additional_table_filters = {'_table_function.numbers': 'number IN (SELECT id FROM tmp) AND ((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))'};
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64')
+WHERE n IN (SELECT number FROM numbers(4) SETTINGS max_parser_depth = 1000)
+SETTINGS max_parser_depth = 60;
+SET additional_table_filters = {};
 
+DROP VIEW IF EXISTS v_param_tmp;
+DROP TABLE IF EXISTS alias_v_tmp;
+CREATE VIEW v_param_tmp AS SELECT id FROM tmp WHERE id >= {lo:UInt64};
+CREATE TABLE alias_v_tmp ENGINE = Alias(currentDatabase(), 'v_tmp');
+
+SELECT 'parameterized view and Alias';
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM v_param_tmp(lo = 0));
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM v_param_tmp(lo = 3));
+SELECT sum(n), count() FROM fileCluster('test_cluster_one_shard_three_replicas_localhost', currentDatabase() || '_06415.tsv', 'TSV', 'n UInt64') WHERE n IN (SELECT id FROM alias_v_tmp);
+
+DROP TABLE alias_v_tmp;
+DROP VIEW v_param_tmp;
 DROP FUNCTION udf_06415_has_tmp;
 DROP VIEW v_v_tmp;
 DROP VIEW v_tmp;
