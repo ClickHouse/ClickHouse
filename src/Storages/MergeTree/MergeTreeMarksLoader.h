@@ -79,6 +79,10 @@ private:
 
     /// Tells the cache that `marks` have grown, or replaces them in the cache with the bit-packed marks.
     void updateCache() const;
+    /// For a read or a decoding of marks that has failed: what was loaded or decoded before the failure stays in the
+    /// marks, so the cache has to know about it, and the caller throws the exception of the failure on. If the update
+    /// fails too, it is logged, and a later user of the marks makes it (see `MarksInCompressedFile::requestCacheUpdate`).
+    void updateCacheAfterFailure() const noexcept;
 };
 
 using MergeTreeMarksGetterPtr = std::unique_ptr<const MergeTreeMarksGetter>;
@@ -174,6 +178,8 @@ private:
     /// bit-packed marks, as `MergeTreeMarksGetter` does after it has read a mark: a job that loads marks does it
     /// itself, because its reader may never ask for a mark.
     void updateCache(const MarkCache::MappedPtr & loaded_marks) const;
+    /// The same as `MergeTreeMarksGetter::updateCacheAfterFailure`.
+    void updateCacheAfterFailure(const MarkCache::MappedPtr & loaded_marks) const noexcept;
     ThreadPool * load_marks_threadpool;
     std::atomic<bool> is_canceled{false};
 };
