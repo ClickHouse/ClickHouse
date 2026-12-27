@@ -660,7 +660,8 @@ bool LimitByGroupFilter::consumeImpl(
         {
             /// Assign a stable index into `group_counts` to the grouping key just inserted. The key gets it
             /// before anything that can throw; see `num_assigned_groups`.
-            const size_t group_idx = num_assigned_groups++;
+            const size_t group_idx = num_assigned_groups;
+            ++num_assigned_groups;
             emplace_result.setMapped(mappedFromGroupIndex(group_idx));
             if (retains_fingerprints)
                 addGroupFingerprint(row, grouping_key_columns);

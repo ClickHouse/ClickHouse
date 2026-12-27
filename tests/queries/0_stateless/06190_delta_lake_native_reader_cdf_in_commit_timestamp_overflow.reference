@@ -1,0 +1,3 @@
+a valid timestamp: 1700000000123 1
+an overflowing timestamp: timestamp 9223372036854775807 of the commit of version 0 is out of range
+a negative overflowing timestamp: timestamp -9223372036854775807 of the commit of version 0 is out of range

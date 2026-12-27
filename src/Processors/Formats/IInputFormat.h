@@ -70,10 +70,15 @@ struct FileBucketInfo
     [[nodiscard]] virtual String getIdentifier() const = 0;
     [[nodiscard]] virtual String getFormatName() const = 0;
     [[nodiscard]] virtual std::shared_ptr<FileBucketInfo> filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const = 0;
+    /// The rows of the bucket, if they are known without reading the file.
+    [[nodiscard]] virtual std::optional<size_t> getNumRows() const { return std::nullopt; }
 
     virtual ~FileBucketInfo() = default;
 };
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
+
+/// The rows of all buckets, if known.
+std::optional<size_t> getNumRowsOfBuckets(const VectorWithMemoryTracking<FileBucketInfoPtr> & buckets);
 
 /// Interface for splitting a file into buckets.
 struct IBucketSplitter
@@ -120,8 +125,17 @@ protected:
     /// from the socket, and if not all data is read then the connection can't be reused for later
     /// HTTP requests (keepalive).
     ReadBuffer * in [[maybe_unused]] = nullptr;
+    bool need_utf_bom_detection = false;
+    bool utf_replace_invalid_sequences = true;
 
 public:
+    void setNeedUTFBOMDetection(bool value, bool replace_invalid_sequences = true)
+    {
+        need_utf_bom_detection = value;
+        utf_replace_invalid_sequences = replace_invalid_sequences;
+    }
+    bool getNeedUTFBOMDetection() const { return need_utf_bom_detection; }
+
     /// ReadBuffer can be nullptr for random-access formats.
     IInputFormat(SharedHeader header, ReadBuffer * in_);
 
@@ -142,6 +156,13 @@ public:
 
     virtual void setReadBuffer(ReadBuffer & in_);
     virtual void resetReadBuffer() { in = nullptr; resetOwnedBuffers(); }
+
+    ReadBuffer & wrapReadBufferForBOMIfNeeded(ReadBuffer & in_);
+
+protected:
+    void setReadBufferWithoutBOMWrapping(ReadBuffer & in_) { in = &in_; }
+
+public:
 
     virtual const BlockMissingValues * getMissingValues() const { return nullptr; }
 
@@ -189,6 +210,12 @@ public:
     /// chunk, e.g. the last row groups of a Parquet file, if `PREWHERE` filtered out all their rows. They count as
     /// read once the format has returned all its chunks.
     virtual std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const { return {0, 0}; }
+
+    /// The approximate number of rows that the format will read from its input, once it knows it, e.g. a Parquet file
+    /// after its footer is read: the rows of the row groups left after pruning. `std::nullopt` if the format can't tell,
+    /// doesn't know yet, or may still skip some of the rows: the total rows to read of the progress bar must not be too high,
+    /// because `max_rows_to_read` and `max_estimated_execution_time` check it.
+    virtual std::optional<size_t> getApproxTotalRowsToRead() const { return std::nullopt; }
 
     /// Query parameters make sense only for the Values format, where the data may contain expressions.
     virtual void setQueryParameters(const NameToNameMap & /*parameters*/) {}

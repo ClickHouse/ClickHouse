@@ -42,6 +42,10 @@ public:
     /// Stop execution. It is not necessary, but helps to stop execution before executor is destroyed.
     void cancel();
 
+    /// Give the CPU slot back while the caller waits between two calls. `push` and `finish` take it again.
+    void parkCPUSlot();
+    void unparkCPUSlot() noexcept;
+
 private:
     QueryPipeline & pipeline;
     std::atomic_bool input_wait_flag = false;
@@ -50,6 +54,7 @@ private:
     ExecutorPtr executor;
     bool started = false;
     bool finished = false;
+    bool cpu_slot_parked = false;
 };
 
 }

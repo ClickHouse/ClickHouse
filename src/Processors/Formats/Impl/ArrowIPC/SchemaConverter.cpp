@@ -380,7 +380,8 @@ void makeFieldNamesUnique(ArrowFields & fields)
         size_t & suffix = next_suffix.try_emplace(field.name, 1).first->second;
         while (true)
         {
-            std::string candidate = fmt::format("{}_{}", field.name, suffix++);
+            std::string candidate = fmt::format("{}_{}", field.name, suffix);
+            ++suffix;
             if (!original_names.contains(candidate) && used_names.insert(candidate).second)
             {
                 field.name = std::move(candidate);
@@ -975,10 +976,13 @@ DictPlan buildDictPlan(const DataTypePtr & type, const FormatSettings & settings
 
     DictPlan plan;
     if (settings.arrow.low_cardinality_as_dictionary && type->lowCardinality())
+    {
         plan.here = OutputDictionary{
-            next_id++,
+            next_id,
             settings.arrow.use_64_bit_indexes_for_dictionary ? 64 : 32,
             settings.arrow.use_signed_indexes_for_dictionary};
+        ++next_id;
+    }
 
     const DataTypePtr t = removeNullable(removeLowCardinality(type));
     const WhichDataType which(t);

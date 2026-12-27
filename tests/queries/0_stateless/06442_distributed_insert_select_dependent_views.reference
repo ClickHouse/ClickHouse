@@ -1,0 +1,18 @@
+Distributed, 0	100	100
+Distributed, 1	100	100
+Distributed, 2	100	100
+view behind Alias, 0	100	100
+view behind Alias, 1	100	100
+view behind Alias, 2	100	100
+view on Alias, 0	100	100
+view on Alias, 1	100	100
+view on Alias, 2	100	100
+fileCluster, 0	100	100
+fileCluster, 1	100	100
+fileCluster, 2	100	100
+background, 2, queued	0	100
+background, 2, sent	100	100
+refresh, 2	100	100
+no view	400
+view on Distributed dropped	200	0
+view on Alias dropped	200	0
