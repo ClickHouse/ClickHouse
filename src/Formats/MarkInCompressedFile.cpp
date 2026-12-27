@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <limits>
 #include <mutex>
 #include <base/unaligned.h>
 #include <Common/BitHelpers.h>
 #include <Common/Exception.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteHelpers.h>
@@ -91,6 +93,10 @@ struct MarksInCompressedFile::CompressedFile
     size_t num_marks = 0;
     size_t num_columns = 0;
     size_t row_size = 0;
+    /// Whether the blocks are compressed blocks. If they are not, a block is a range of the file as it is.
+    bool compressed = true;
+    /// Whether the blocks are loaded on demand: `content` is empty, and `addFileRange` gives the blocks.
+    bool loaded_on_demand = false;
 
     /// The decoded blocks: nullptr for a block that is not decoded yet.
     /// An element is set once, under `mutex`, and it is read without `mutex`.
@@ -112,6 +118,11 @@ struct MarksInCompressedFile::CompressedFile
     std::atomic<size_t> memory_usage{0};
     /// See `MarksInCompressedFile::takeCacheUpdate`.
     std::atomic<bool> cache_update{false};
+
+    /// The ranges of the file that are claimed: a caller is reading each of them from the file, see `claimFileRange`.
+    std::mutex loading_mutex;
+    std::condition_variable loading_finished;
+    VectorWithMemoryTracking<FileRange> loading_ranges;
 
     ~CompressedFile()
     {
@@ -151,20 +162,54 @@ struct MarksInCompressedFile::CompressedFile
         return next - blocks.begin() - 1;
     }
 
+    /// Allocates the array of the decoded blocks, when `blocks` are ready, and counts the memory of the object.
+    void initDecodedBlocks()
+    {
+        size_t num_blocks = numBlocks();
+        decoded_blocks = std::make_unique<std::atomic<const DecodedBlock *>[]>(num_blocks);
+        memory_usage.store(
+            sizeof(CompressedFile) + content.allocated_bytes() + blocks.allocated_bytes()
+                + num_blocks * sizeof(std::atomic<const DecodedBlock *>) + file_name.capacity(),
+            std::memory_order_relaxed);
+    }
+
+    /// Parses a block of the file that is held in `content`.
     ParsedBlock parseBlock(size_t block_idx) const
+    {
+        if (loaded_on_demand)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The block {} of the marks file {} is not loaded", block_idx, file_name);
+
+        size_t offset = blocks[block_idx].compressed_offset;
+        return parseBlock(block_idx, content.data() + offset, content.size() - offset);
+    }
+
+    /// `block_data` is the content of the file from the start of the block: `size` bytes, the whole block at least.
+    ParsedBlock parseBlock(size_t block_idx, const char * block_data, size_t size) const
     {
         const Block & block = blocks[block_idx];
         size_t begin = block.decompressed_offset;
         size_t end = blocks[block_idx + 1].decompressed_offset;
 
-        ReadBufferFromMemory in(content.data() + block.compressed_offset, content.size() - block.compressed_offset);
-        CompressedReadBuffer decompressed(in);
-        /// The checksums were validated when the file was indexed, and its content does not change.
-        decompressed.disableChecksumming();
-        if (decompressed.eof() || decompressed.available() != end - begin)
-            throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "Unexpected size of the compressed marks block at offset {} in {}", block.compressed_offset, file_name);
-        const char * data = decompressed.position();
+        std::optional<ReadBufferFromMemory> in;
+        std::optional<CompressedReadBuffer> decompressed;
+        const char * data = block_data;
+        if (compressed)
+        {
+            in.emplace(block_data, size);
+            decompressed.emplace(*in);
+            /// The checksums were validated when the file was indexed, and its content does not change.
+            decompressed->disableChecksumming();
+            if (decompressed->eof() || decompressed->available() != end - begin)
+                throw Exception(ErrorCodes::CORRUPTED_DATA,
+                    "Unexpected size of the compressed marks block at offset {} in {}", block.compressed_offset, file_name);
+            data = decompressed->position();
+        }
+        else if (size < end - begin)
+        {
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Not enough data for the marks block at offset {} in {}: {} bytes, expected {}",
+                block.compressed_offset, file_name, size, end - begin);
+        }
 
         ParsedBlock res;
         res.head.size = static_cast<UInt8>(std::min(end - begin, res.head.data.size()));
@@ -202,6 +247,9 @@ struct MarksInCompressedFile::CompressedFile
     {
         if (num_decoded_blocks == numBlocks())
             return true;
+        /// The blocks that are not loaded cannot be decoded here: the marks are bit-packed when all of them are loaded.
+        if (loaded_on_demand)
+            return false;
         /// The decoded blocks are smaller than a mark, so there is nothing to estimate from. It is not worth
         /// decoding such a file on demand: every block takes more memory for its bookkeeping than for its marks.
         if (!num_decoded_marks)
@@ -324,7 +372,15 @@ struct MarksInCompressedFile::CompressedFile
         if (packed)
             return nullptr;
 
-        auto block_marks = parseBlock(block_idx);
+        const auto * res = addDecodedBlock(block_idx, parseBlock(block_idx));
+        if (takesMoreMemoryThanPacked())
+            pack();
+        return res;
+    }
+
+    /// Keeps the marks of a block that is not decoded yet. Under `mutex`.
+    const DecodedBlock * addDecodedBlock(size_t block_idx, const ParsedBlock & block_marks)
+    {
         auto block = std::make_unique<DecodedBlock>();
         block->marks = create(block_marks.marks);
         block->first_mark = block_marks.first_mark;
@@ -341,6 +397,128 @@ struct MarksInCompressedFile::CompressedFile
 
         /// The cache has to learn about the new size of this object even if packing the marks fails.
         cache_update.store(true, std::memory_order_release);
+        return res;
+    }
+
+    /// See `MarksInCompressedFile::getMissingFileRange`.
+    std::optional<FileRange> getMissingFileRange(size_t begin, size_t end, size_t min_size) const
+    {
+        if (begin == end || all_marks.load(std::memory_order_acquire))
+            return {};
+
+        /// A mark can cross the boundary of blocks, so the last block is the one with the last byte of the last mark.
+        size_t first_block = findBlock(markOffset(begin));
+        size_t last_block = findBlock(markOffset(end - 1) + MARK_SIZE - 1);
+
+        while (first_block <= last_block && decoded_blocks[first_block].load(std::memory_order_acquire))
+            ++first_block;
+        if (first_block > last_block)
+            return {};
+        /// Another thread can have loaded the first block in the meantime, so the search stops at it.
+        while (last_block > first_block && decoded_blocks[last_block].load(std::memory_order_acquire))
+            --last_block;
+
+        size_t range_begin = blocks[first_block].compressed_offset;
+        while (last_block + 1 < numBlocks()
+            && blocks[last_block + 1].compressed_offset - range_begin < min_size
+            && !decoded_blocks[last_block + 1].load(std::memory_order_acquire))
+            ++last_block;
+
+        return FileRange{.begin = range_begin, .end = blocks[last_block + 1].compressed_offset};
+    }
+
+    /// See `MarksInCompressedFile::claimFileRange`.
+    std::optional<FileRange> claimFileRange(FileRange range)
+    {
+        const Block * blocks_begin = blocks.data();
+        const Block * blocks_end = blocks_begin + blocks.size();
+        auto starts_before = [](const Block & block, size_t offset) { return block.compressed_offset < offset; };
+        const Block * first = std::lower_bound(blocks_begin, blocks_end, range.begin, starts_before);
+        const Block * last = std::lower_bound(first, blocks_end, range.end, starts_before);
+        if (first == blocks_end || last == blocks_end || first == last
+            || first->compressed_offset != range.begin || last->compressed_offset != range.end)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The range [{}, {}) of the marks file {} does not consist of whole blocks", range.begin, range.end, file_name);
+
+        std::unique_lock lock(loading_mutex);
+
+        /// Wait for the ranges with blocks of this range that are being read now. Their blocks will be loaded,
+        /// unless the read fails: then the range is released, and this caller reads the blocks.
+        loading_finished.wait(lock, [&]
+        {
+            return std::ranges::none_of(loading_ranges, [&](const FileRange & loading)
+            {
+                return loading.begin < range.end && range.begin < loading.end;
+            });
+        });
+
+        if (all_marks.load(std::memory_order_acquire))
+            return {};
+
+        size_t first_block = first - blocks_begin;
+        size_t last_block = last - blocks_begin - 1;
+        while (first_block <= last_block && decoded_blocks[first_block].load(std::memory_order_acquire))
+            ++first_block;
+        if (first_block > last_block)
+            return {};
+        while (last_block > first_block && decoded_blocks[last_block].load(std::memory_order_acquire))
+            --last_block;
+
+        FileRange res{.begin = blocks[first_block].compressed_offset, .end = blocks[last_block + 1].compressed_offset};
+        {
+            /// The list belongs to the object in the mark cache, not to the query.
+            ServerOwnedMemoryScope server_owned_memory;
+            loading_ranges.push_back(res);
+        }
+        return res;
+    }
+
+    void releaseFileRange(FileRange range)
+    {
+        {
+            std::lock_guard lock(loading_mutex);
+            auto it = std::ranges::find_if(loading_ranges, [&](const FileRange & loading)
+            {
+                return loading.begin == range.begin && loading.end == range.end;
+            });
+            /// It is called when a read is over, also by an exception, so it does not throw.
+            chassert(it != loading_ranges.end());
+            if (it != loading_ranges.end())
+                loading_ranges.erase(it);
+        }
+        loading_finished.notify_all();
+    }
+
+    /// See `MarksInCompressedFile::addFileRange`.
+    size_t addFileRange(FileRange range, const char * data)
+    {
+        /// The marks belong to the mark cache, not to the query that happens to load them.
+        ServerOwnedMemoryScope server_owned_memory;
+        std::lock_guard lock(mutex);
+
+        if (packed)
+            return 0;
+
+        const Block * blocks_begin = blocks.data();
+        const Block * blocks_end = blocks_begin + blocks.size();
+        auto starts_before = [](const Block & block, size_t offset) { return block.compressed_offset < offset; };
+        const Block * first = std::lower_bound(blocks_begin, blocks_end, range.begin, starts_before);
+        const Block * last = std::lower_bound(first, blocks_end, range.end, starts_before);
+        if (first == blocks_end || last == blocks_end || first->compressed_offset != range.begin || last->compressed_offset != range.end)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The range [{}, {}) of the marks file {} does not consist of whole blocks", range.begin, range.end, file_name);
+
+        size_t num_marks_before = num_decoded_marks;
+        for (size_t block_idx = first - blocks_begin; block_idx < static_cast<size_t>(last - blocks_begin); ++block_idx)
+        {
+            if (decoded_blocks[block_idx].load(std::memory_order_relaxed))
+                continue;
+
+            size_t offset = blocks[block_idx].compressed_offset;
+            addDecodedBlock(block_idx, parseBlock(block_idx, data + (offset - range.begin), blocks[block_idx + 1].compressed_offset - offset));
+        }
+        size_t res = num_decoded_marks - num_marks_before;
+
         if (takesMoreMemoryThanPacked())
             pack();
         return res;
@@ -467,15 +645,10 @@ std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::createFromCompress
         throw;
     }
 
-    size_t num_blocks = file->numBlocks();
-    file->decoded_blocks = std::make_unique<std::atomic<const CompressedFile::DecodedBlock *>[]>(num_blocks);
-    file->memory_usage.store(
-        sizeof(CompressedFile) + file->content.allocated_bytes() + file->blocks.allocated_bytes()
-            + num_blocks * sizeof(std::atomic<const CompressedFile::DecodedBlock *>) + file->file_name.capacity(),
-        std::memory_order_relaxed);
+    file->initDecodedBlocks();
 
     /// Any read from a file with a single block decodes all its marks, so there is nothing to postpone.
-    if (num_blocks < 2)
+    if (file->numBlocks() < 2)
     {
         try
         {
@@ -494,6 +667,75 @@ std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::createFromCompress
         file->num_marks, PODArray<BlockInfo, 4096, JemallocCacheAllocator>{}, PODArray<UInt64, 4096, JemallocCacheAllocator>{});
     result->compressed_file = std::move(file);
     return result;
+}
+
+std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::createForPlainFile(
+    size_t num_rows, size_t num_columns, bool adaptive, const String & file_name)
+{
+    if (!num_columns || num_columns > (std::numeric_limits<size_t>::max() - sizeof(UInt64)) / MARK_SIZE)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid column count {} in marks file {}", num_columns, file_name);
+
+    /// The marks are kept in the mark cache, so they are the server's, also when a query drops the last reference.
+    ServerOwnedMemoryScope server_owned_memory;
+    auto file = makeServerOwned<CompressedFile>();
+    file->file_name = file_name;
+    file->num_columns = num_columns;
+    file->row_size = num_columns * MARK_SIZE + (adaptive ? sizeof(UInt64) : 0);
+    if (num_rows > std::numeric_limits<size_t>::max() / file->row_size)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid row count {} in marks file {}", num_rows, file_name);
+    file->num_marks = num_rows * num_columns;
+    file->compressed = false;
+    file->loaded_on_demand = true;
+
+    /// The blocks of a file that is not compressed are its ranges of the same size.
+    size_t file_size = num_rows * file->row_size;
+    size_t num_blocks = file_size / PLAIN_FILE_BLOCK_SIZE + (file_size % PLAIN_FILE_BLOCK_SIZE != 0);
+    file->blocks.reserve_exact(num_blocks + 1);
+    for (size_t i = 0; i < num_blocks; ++i)
+        file->blocks.push_back(CompressedFile::Block{i * PLAIN_FILE_BLOCK_SIZE, i * PLAIN_FILE_BLOCK_SIZE});
+    file->blocks.push_back(CompressedFile::Block{file_size, file_size});
+    file->initDecodedBlocks();
+
+    auto result = makeServerOwned<MarksInCompressedFile>(
+        file->num_marks, PODArray<BlockInfo, 4096, JemallocCacheAllocator>{}, PODArray<UInt64, 4096, JemallocCacheAllocator>{});
+    result->compressed_file = std::move(file);
+    return result;
+}
+
+bool MarksInCompressedFile::isLoadedOnDemand() const
+{
+    return compressed_file && compressed_file->loaded_on_demand;
+}
+
+std::optional<MarksInCompressedFile::FileRange> MarksInCompressedFile::getMissingFileRange(size_t begin, size_t end, size_t min_size) const
+{
+    if (begin > end || end > num_marks)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The range of marks [{}, {}) is out of range [0, {})", begin, end, num_marks);
+
+    if (!isLoadedOnDemand())
+        return {};
+    return compressed_file->getMissingFileRange(begin, end, min_size);
+}
+
+std::optional<MarksInCompressedFile::FileRange> MarksInCompressedFile::claimFileRange(FileRange range) const
+{
+    if (!isLoadedOnDemand())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Only marks that are loaded on demand have ranges of their file to claim");
+    return compressed_file->claimFileRange(range);
+}
+
+void MarksInCompressedFile::releaseFileRange(FileRange range) const
+{
+    if (!isLoadedOnDemand())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Only marks that are loaded on demand have ranges of their file to release");
+    compressed_file->releaseFileRange(range);
+}
+
+size_t MarksInCompressedFile::addFileRange(FileRange range, const char * data) const
+{
+    if (!isLoadedOnDemand())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Only marks that are loaded on demand take ranges of their file");
+    return compressed_file->addFileRange(range, data);
 }
 
 bool MarksInCompressedFile::takeCacheUpdate() const

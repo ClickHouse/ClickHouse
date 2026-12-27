@@ -4032,7 +4032,8 @@ void IMergeTreeDataPart::checkDataFileCoversMarks(
         storage.getContext()->getReadSettings(),
         /*load_marks_threadpool=*/ nullptr,
         num_columns_in_mark,
-        storage.getContext()->getSettingsRef()[Setting::use_streaming_marks_compression]);
+        storage.getContext()->getSettingsRef()[Setting::use_streaming_marks_compression],
+        /*decode_all_marks=*/ true);
     auto marks = marks_loader.loadMarks();
 
     /// The marks of all columns of a compact part point into the same file, so take the farthest one.
