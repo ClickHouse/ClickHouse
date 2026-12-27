@@ -30,9 +30,13 @@ d	JSON
 {"":1,"a":[1]}
 d	JSON					
 -- Union of a file with a named Tuple and a file with JSON
-d	JSON					
+d	Nullable(JSON)					
 {"":2}
 {"a":1}
+\N
+{"":2}
+{"a":1}
+\N
 {"":2}
 {"a":1}
 -- Variant

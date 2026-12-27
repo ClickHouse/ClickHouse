@@ -713,21 +713,6 @@ namespace
         updateTypeIndexes(data_types, type_indexes);
     }
 
-    /// A Nullable named Tuple that was changed to JSON must not stay Nullable, unless the setting asks for Nullable JSON.
-    void removeNullableFromJSON(DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings & settings)
-    {
-        if (settings.schema_inference_make_json_columns_nullable || !type_indexes.contains(TypeIndex::Nullable))
-            return;
-
-        for (auto & type : data_types)
-        {
-            if (auto nested_type = removeNullable(type); isObject(nested_type))
-                type = nested_type;
-        }
-
-        updateTypeIndexes(data_types, type_indexes);
-    }
-
     void mergeNamedTuples(DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings & settings, JSONInferenceInfo * json_info)
     {
         if (!type_indexes.contains(TypeIndex::Tuple))
@@ -857,7 +842,6 @@ namespace
             if (json_info && json_info->allow_merging_named_tuples)
             {
                 transformJSONAndNamedTuplesToJSON(data_types, type_indexes);
-                removeNullableFromJSON(data_types, type_indexes, settings);
                 mergeNamedTuples(data_types, type_indexes, settings, json_info);
             }
 
