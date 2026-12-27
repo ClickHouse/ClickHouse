@@ -22,6 +22,7 @@ struct LiteralTokenMap;
 struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
 struct FailedLiteralReadings;
+struct FailedDataTypeReadings;
 
 namespace ErrorCodes
 {
@@ -102,6 +103,9 @@ struct Expected
 
     /// Opening brackets where reading a literal failed in this parse; copies share it.
     std::shared_ptr<FailedLiteralReadings> failed_literal_readings;
+
+    /// Positions where reading a data type for a cast failed in this parse; copies share it.
+    std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
 
     /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
     struct SavedState

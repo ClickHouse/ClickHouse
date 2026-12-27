@@ -3302,7 +3302,8 @@ namespace
                     return last_field_index;
                 if (field_tag < last_field_tag)
                     break;
-                if (++last_field_index >= field_infos.size())
+                ++last_field_index;
+                if (last_field_index >= field_infos.size())
                     break;
                 last_field_tag = field_infos[last_field_index].field_tag;
             }
@@ -4110,7 +4111,10 @@ namespace
                 if (columns_are_reordered_outside && !oneof_presence)
                 {
                     for (auto & index : column_indices_to_pass_to_message_serializer)
-                        index = sequential_column_index++;
+                    {
+                        index = sequential_column_index;
+                        ++sequential_column_index;
+                    }
                 }
 
                 field_descs.push_back(
@@ -4139,7 +4143,8 @@ namespace
                 throw Exception(
                     ErrorCodes::DATA_TYPE_INCOMPATIBLE_WITH_PROTOBUF_FIELD,
                     "Column `{}` is not suitable as OneOf presence indicator. Ensure that the Enum contains the value 0 "
-                    "(which indicates an omitted element) and the tag number of every oneof case that has a matching column.",
+                    "(which indicates an omitted element) and the tag number of every oneof case that has a matching column. "
+                    "An integer column must be able to hold the tag number of every oneof case that has a matching column.",
                     oneof_name);
             };
 
@@ -4168,11 +4173,30 @@ namespace
                 return 0;
             };
 
+            /// A tag that does not fit into the integer type is handled like a tag missing from the Enum.
             auto check_int_type_suitable_for_oneof_presence
-                = [&throw_incompatible_oneof](TypeIndex data_type_id, std::string_view oneof_name)
+                = [&throw_incompatible_oneof](TypeIndex data_type_id, int field_tag, std::string_view oneof_name, bool strict_oneof_presence_check) -> int
             {
                 if (!leastDecimalPrecisionFor(data_type_id))
                     throw_incompatible_oneof(oneof_name);
+
+                bool has_field_tag = true;
+                if (data_type_id == TypeIndex::Int8)
+                    has_field_tag = field_tag <= std::numeric_limits<Int8>::max();
+                else if (data_type_id == TypeIndex::UInt8)
+                    has_field_tag = field_tag <= std::numeric_limits<UInt8>::max();
+                else if (data_type_id == TypeIndex::Int16)
+                    has_field_tag = field_tag <= std::numeric_limits<Int16>::max();
+                else if (data_type_id == TypeIndex::UInt16)
+                    has_field_tag = field_tag <= std::numeric_limits<UInt16>::max();
+
+                if (has_field_tag)
+                    return field_tag;
+
+                if (strict_oneof_presence_check)
+                    throw_incompatible_oneof(oneof_name);
+
+                return 0;
             };
 
             /// presence_column_idx is the position of the presence column among the columns the wrapper receives.
@@ -4209,7 +4233,7 @@ namespace
                                 oneof_presence_value = check_enum(data_type_enum16, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
                             }
                             else
-                                check_int_type_suitable_for_oneof_presence(data_type_id, oneof_descriptor->name());
+                                oneof_presence_value = check_int_type_suitable_for_oneof_presence(data_type_id, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
 
                             serializer_ptr_ref = std::make_unique<ProtobufSerializerOneOf>(
                                 std::move(serializer_ptr_ref), oneof_descriptor->name(), presence_column_idx, oneof_presence_value);
