@@ -285,7 +285,7 @@ bool hasRowDependentFunctions(const ActionsDAG & dag)
 /// Without `parts` any column may be missing.
 static bool hasStatefulDefaultOfMissingColumn(
     const String & column_name,
-    const ColumnsDescription & columns,
+    const StorageInMemoryMetadata & metadata,
     const RangesInDataParts * parts,
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const ContextPtr & context,
@@ -294,12 +294,16 @@ static bool hasStatefulDefaultOfMissingColumn(
 {
     checkStackSize();
 
+    const auto & columns = metadata.getColumns();
     auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
     String name_in_storage = column ? column->getNameInStorage() : column_name;
     if (!visited_columns.insert(name_in_storage).second)
         return false;
 
     auto column_default = columns.getDefault(name_in_storage);
+    /// A virtual column can be computed from the columns of the table too.
+    if (!column_default)
+        column_default = metadata.virtuals.getDefault(name_in_storage);
     if (!column_default || !column_default->expression)
         return false;
 
@@ -360,7 +364,7 @@ static bool hasStatefulDefaultOfMissingColumn(
     IdentifierNameSet identifiers;
     column_default->expression->collectIdentifierNames(identifiers);
     for (const auto & identifier : identifiers)
-        if (hasStatefulDefaultOfMissingColumn(identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns))
+        if (hasStatefulDefaultOfMissingColumn(identifier, metadata, parts, mutations_snapshot, context, defaults_context, visited_columns))
             return true;
 
     return false;
@@ -368,13 +372,13 @@ static bool hasStatefulDefaultOfMissingColumn(
 
 bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns)
 {
-    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
+    const auto & metadata = *reading.getStorageSnapshot()->metadata;
     ContextMutablePtr defaults_context;
     NameSet visited_columns;
     return std::ranges::any_of(columns, [&](const String & column)
     {
         return hasStatefulDefaultOfMissingColumn(
-            column, columns_description, &parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
+            column, metadata, &parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
             visited_columns);
     });
 }
@@ -382,13 +386,13 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
 /// A source other than `ReadFromMergeTree` does not tell which columns its files lack.
 static bool hasStatefulDefaultOfColumns(const SourceStepWithFilter & reading, const Names & columns)
 {
-    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
+    const auto & metadata = *reading.getStorageSnapshot()->metadata;
     ContextMutablePtr defaults_context;
     NameSet visited_columns;
     return std::ranges::any_of(columns, [&](const String & column)
     {
         return hasStatefulDefaultOfMissingColumn(
-            column, columns_description, /* parts */ nullptr, /* mutations_snapshot */ nullptr, reading.getContext(), defaults_context,
+            column, metadata, /* parts */ nullptr, /* mutations_snapshot */ nullptr, reading.getContext(), defaults_context,
             visited_columns);
     });
 }
@@ -399,6 +403,173 @@ bool hasRowDependentFilters(const SourceStepWithFilterBase & read)
     const auto & prewhere_info = read.getPrewhereInfo();
     return (row_level_filter && hasRowDependentFunctions(row_level_filter->actions))
         || (prewhere_info && hasRowDependentFunctions(prewhere_info->prewhere_actions));
+}
+
+/// The columns whose statistics order the conditions of the filter `filter_node` of the read. Empty if statistics are not used for that.
+static Names getStatisticsColumns(const ReadFromMergeTree & reading, const ActionsDAG::Node & filter_node)
+{
+    const auto & context = reading.getContext();
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::use_statistics] || !settings[Setting::allow_reorder_prewhere_conditions]
+        || !reading.getStorageMetadata()->hasStatistics())
+        return {};
+
+    /// The statistics of a NULL map are those of its parent column.
+    const auto & metadata = reading.getStorageSnapshot()->metadata;
+    const auto & table_columns = metadata->getColumns();
+    auto declares_statistics = [&](const String & column)
+    {
+        const auto * description = table_columns.tryGet(column);
+        if (!description && column.ends_with(".null"))
+            description = table_columns.tryGet(column.substr(0, column.size() - std::string_view(".null").size()));
+        return description && !description->statistics.empty();
+    };
+
+    /// Only a read column or the parent of a read NULL map: an expression named like a column is not that column.
+    Names columns;
+    const auto & queried_columns = reading.requiredSourceColumns();
+    const NameSet read_columns(queried_columns.begin(), queried_columns.end());
+    for (const auto & column : getColumnsUsedByEstimate(metadata, filter_node, context))
+        if (read_columns.contains(column) || read_columns.contains(column + ".null"))
+            columns.push_back(column);
+
+    /// The estimator exists only with statistics, and its default estimates order the conditions that read none.
+    /// So if the parts have no statistics of these columns, the statistics of the read columns are requested:
+    /// here if none of them declares statistics, in `getSelectivityEstimator` if the parts have none of them.
+    return std::ranges::none_of(columns, declares_statistics) ? queried_columns : columns;
+}
+
+/// `statistics_columns` are those of `getStatisticsColumns`. `pruned_parts` are the parts left after pruning, null if they are not known.
+static ConditionSelectivityEstimatorPtr getSelectivityEstimator(
+    const ReadFromMergeTree & reading,
+    const ActionsDAG::Node & filter_node,
+    const Names & statistics_columns,
+    ReadFromMergeTree::PartsForPrewhere * pruned_parts)
+{
+    auto get_estimator = [&](const Names & columns) -> ConditionSelectivityEstimatorPtr
+    {
+        if (!pruned_parts)
+            return reading.getConditionSelectivityEstimatorForPrewhere(columns, &filter_node);
+        if (pruned_parts->use_statistics)
+            return reading.getConditionSelectivityEstimator(columns, pruned_parts->parts);
+        return nullptr;
+    };
+
+    /// A read too small to load the statistics of these columns is too small for the read columns as well.
+    auto estimator = get_estimator(statistics_columns);
+    if (estimator || (pruned_parts && !pruned_parts->use_statistics))
+        return estimator;
+
+    const auto & queried_columns = reading.requiredSourceColumns();
+    NameSet other_columns(queried_columns.begin(), queried_columns.end());
+    for (const auto & column : statistics_columns)
+        other_columns.erase(column);
+
+    /// A part can have statistics the table does not declare, e.g. one attached from another table.
+    if (std::ranges::none_of(pruned_parts ? pruned_parts->parts : reading.getParts(),
+            [&](const RangesInDataPart & part) { return part.data_part->mayHaveStatistics(other_columns); }))
+        return nullptr;
+
+    if (pruned_parts)
+        *pruned_parts = reading.getPartsForPrewhere(&queried_columns);
+    return get_estimator(queried_columns);
+}
+
+/// Chooses the conditions of the filter above the read to move to PREWHERE, and their order.
+static MergeTreeWhereOptimizer::FilterActionsOptimizeResult runWhereOptimizer(
+    const SourceStepWithFilter & source_step,
+    const ActionsDAG & filter_dag,
+    const String & filter_column_name,
+    ReadFromMergeTree::PrewhereSizing sizing)
+{
+    const auto & context = source_step.getContext();
+    const auto & storage_snapshot = source_step.getStorageSnapshot();
+    const auto & storage = storage_snapshot->storage;
+    const auto existing_prewhere_info = source_step.getPrewhereInfo();
+
+    MergeTreeWhereOptimizer where_optimizer{
+        std::move(sizing.column_compressed_sizes),
+        std::move(sizing.column_uncompressed_sizes),
+        storage_snapshot,
+        std::move(sizing.selectivity_estimator),
+        source_step.requiredSourceColumns(),
+        storage.supportedPrewhereColumns(),
+        storage.supportedPrewhereColumnsIncludeSubcolumns(),
+        getLogger("QueryPlanOptimizePrewhere")};
+
+    /// The existing PREWHERE and the row policy observe the values of the columns they read
+    /// before the moved conditions are applied, so these columns cannot be filtered during the scan.
+    NameSet columns_read_before_filter;
+    if (existing_prewhere_info)
+        for (const auto & input : existing_prewhere_info->prewhere_actions.getInputs())
+            columns_read_before_filter.insert(input->result_name);
+    if (auto row_level_filter = source_step.getRowLevelFilter())
+        for (const auto & input : row_level_filter->actions.getInputs())
+            columns_read_before_filter.insert(input->result_name);
+    /// `installTopKDynamicFilter` runs later and prepends `__topKFilter` to PREWHERE, so it reads its column too.
+    String top_k_filter_column;
+    if (const auto * reading = typeid_cast<const ReadFromMergeTree *>(&source_step); reading && reading->hasPendingTopKDynamicFilter())
+    {
+        const auto & column = reading->getTopKFilterInfo()->column_name;
+        columns_read_before_filter.insert(column);
+        /// Only then a condition on that column alone gets its own read step after `__topKFilter` (see `tryBuildPrewhereSteps`).
+        if (context->getSettingsRef()[Setting::enable_multiple_prewhere_read_steps]
+            && reading->canReadColumnsAhead({column}, reading->getParts()))
+            top_k_filter_column = column;
+    }
+
+    return where_optimizer.optimize(
+        filter_dag,
+        filter_column_name,
+        context,
+        source_step.isQueryWithFinal(),
+        columns_read_before_filter,
+        top_k_filter_column,
+        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+}
+
+static bool canMoveToPrewhere(const SourceStepWithFilter & source_step)
+{
+    const auto & settings = source_step.getContext()->getSettingsRef();
+    return settings[Setting::optimize_move_to_prewhere]
+        && (!source_step.isQueryWithFinal() || settings[Setting::optimize_move_to_prewhere_if_final]);
+}
+
+Names getOrderOfPrewhereConditions(const ReadFromMergeTree & reading, const ActionsDAG & filter_dag, const String & filter_column_name)
+{
+    if (!canMoveToPrewhere(reading) || !reading.getContext()->getSettingsRef()[Setting::allow_reorder_prewhere_conditions])
+        return {};
+
+    /// The conditions are sized only over the parts left after pruning.
+    if (!reading.getIndexes() && !reading.getAnalyzedResult())
+        return {};
+
+    const auto & filter_node = filter_dag.findInOutputs(filter_column_name);
+    const auto conditions = ActionsDAG::extractConjunctionAtomsInWrittenOrder(&filter_node);
+    if (conditions.size() < 2)
+        return {};
+
+    const auto statistics_columns = getStatisticsColumns(reading, filter_node);
+    auto parts = reading.getPartsForPrewhere(statistics_columns.empty() ? nullptr : &statistics_columns);
+
+    ReadFromMergeTree::PrewhereSizing sizing;
+    for (const auto & [name, sizes] : reading.getColumnSizesForPrewhere(reading.requiredSourceColumns(), parts.parts))
+    {
+        sizing.column_compressed_sizes[name] = sizes.data_compressed;
+        sizing.column_uncompressed_sizes[name] = sizes.data_uncompressed;
+    }
+    if (!statistics_columns.empty())
+        sizing.selectivity_estimator = getSelectivityEstimator(reading, filter_node, statistics_columns, &parts);
+
+    const auto optimize_result = runWhereOptimizer(reading, filter_dag, filter_column_name, std::move(sizing));
+
+    Names order;
+    for (const auto * condition : optimize_result.prewhere_nodes_list)
+        order.push_back(condition->result_name);
+    for (const auto * condition : conditions)
+        if (!optimize_result.prewhere_nodes.contains(condition))
+            order.push_back(condition->result_name);
+    return order;
 }
 
 bool optimizePrewhere(
@@ -442,8 +613,7 @@ bool optimizePrewhere(
         return false;
 
     bool is_final = source_step_with_filter->isQueryWithFinal();
-    bool optimize = settings[Setting::optimize_move_to_prewhere] && (!is_final || settings[Setting::optimize_move_to_prewhere_if_final]);
-    if (!optimize)
+    if (!canMoveToPrewhere(*source_step_with_filter))
         return false;
 
     auto * read_from_merge_tree_step = typeid_cast<ReadFromMergeTree *>(child_node->step.get());
@@ -464,33 +634,9 @@ bool optimizePrewhere(
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
 
-    /// The statistics of a NULL map are those of its parent column.
-    const auto & table_columns = storage_snapshot->metadata->getColumns();
-    auto declares_statistics = [&](const String & column)
-    {
-        const auto * description = table_columns.tryGet(column);
-        if (!description && column.ends_with(".null"))
-            description = table_columns.tryGet(column.substr(0, column.size() - std::string_view(".null").size()));
-        return description && !description->statistics.empty();
-    };
-
     Names statistics_columns;
-    if (has_multiple_conditions && read_from_merge_tree_step && settings[Setting::use_statistics]
-        && settings[Setting::allow_reorder_prewhere_conditions] && read_from_merge_tree_step->getStorageMetadata()->hasStatistics())
-    {
-        const auto columns = getColumnsUsedByEstimate(storage_snapshot->metadata, filter_root_node, context);
-        /// Only a read column or the parent of a read NULL map: an expression named like a column is not that column.
-        const NameSet read_columns(queried_columns.begin(), queried_columns.end());
-        for (const auto & column : columns)
-            if (read_columns.contains(column) || read_columns.contains(column + ".null"))
-                statistics_columns.push_back(column);
-
-        /// The estimator exists only with statistics, and its default estimates order the conditions that read none.
-        /// So if the parts have no statistics of these columns, the statistics of the read columns are requested:
-        /// here if none of them declares statistics, below if the parts have none of them.
-        if (std::ranges::none_of(statistics_columns, declares_statistics))
-            statistics_columns = queried_columns;
-    }
+    if (has_multiple_conditions && read_from_merge_tree_step)
+        statistics_columns = getStatisticsColumns(*read_from_merge_tree_step, filter_root_node);
 
     /// A read analyzed by indexes sizes the conditions over the parts left. A read of the probe plan of automatic parallel
     /// replicas has no index analysis of its own: sized over whole parts, its conditions could come out unlike those of
@@ -546,82 +692,21 @@ bool optimizePrewhere(
     /// Without statistics for a small read, the conditions are ordered by the sizes of their columns.
     ConditionSelectivityEstimatorPtr selectivity_estimator;
     if (single_node_sizing)
-    {
         selectivity_estimator = single_node_sizing->selectivity_estimator;
-    }
-    else if (has_multiple_conditions && read_from_merge_tree_step && !statistics_columns.empty())
-    {
-        auto get_estimator = [&](const Names & columns) -> ConditionSelectivityEstimatorPtr
-        {
-            if (!use_pruned_parts)
-                return read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(columns, &filter_root_node);
-            if (prewhere_parts.use_statistics)
-                return read_from_merge_tree_step->getConditionSelectivityEstimator(columns, prewhere_parts.parts);
-            return nullptr;
-        };
-        selectivity_estimator = get_estimator(statistics_columns);
-
-        /// A read too small to load the statistics of these columns is too small for the read columns as well.
-        if (!selectivity_estimator && (!use_pruned_parts || prewhere_parts.use_statistics))
-        {
-            NameSet other_columns(queried_columns.begin(), queried_columns.end());
-            for (const auto & column : statistics_columns)
-                other_columns.erase(column);
-
-            /// A part can have statistics the table does not declare, e.g. one attached from another table.
-            if (std::ranges::any_of(use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(),
-                    [&](const RangesInDataPart & part) { return part.data_part->mayHaveStatistics(other_columns); }))
-            {
-                if (use_pruned_parts)
-                    prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(&queried_columns);
-                selectivity_estimator = get_estimator(queried_columns);
-            }
-        }
-    }
+    else if (!statistics_columns.empty())
+        selectivity_estimator = getSelectivityEstimator(
+            *read_from_merge_tree_step, filter_root_node, statistics_columns, use_pruned_parts ? &prewhere_parts : nullptr);
 
     /// Only the probe plan of automatic parallel replicas reads it.
     if (use_pruned_parts && settings[Setting::automatic_parallel_replicas_mode] != 0)
         read_from_merge_tree_step->setPrewhereSizing(
             std::make_shared<ReadFromMergeTree::PrewhereSizing>(column_compressed_sizes, column_uncompressed_sizes, selectivity_estimator));
 
-    MergeTreeWhereOptimizer where_optimizer{
-        std::move(column_compressed_sizes),
-        std::move(column_uncompressed_sizes),
-        storage_snapshot,
-        std::move(selectivity_estimator),
-        queried_columns,
-        storage.supportedPrewhereColumns(),
-        storage.supportedPrewhereColumnsIncludeSubcolumns(),
-        getLogger("QueryPlanOptimizePrewhere")};
-
-    /// The existing PREWHERE and the row policy observe the values of the columns they read
-    /// before the moved conditions are applied, so these columns cannot be filtered during the scan.
-    NameSet columns_read_before_filter;
-    if (existing_prewhere_info)
-        for (const auto & input : existing_prewhere_info->prewhere_actions.getInputs())
-            columns_read_before_filter.insert(input->result_name);
-    if (auto row_level_filter = source_step_with_filter->getRowLevelFilter())
-        for (const auto & input : row_level_filter->actions.getInputs())
-            columns_read_before_filter.insert(input->result_name);
-    /// `installTopKDynamicFilter` runs later and prepends `__topKFilter` to PREWHERE, so it reads its column too.
-    String top_k_filter_column;
-    if (read_from_merge_tree_step && read_from_merge_tree_step->hasPendingTopKDynamicFilter())
-    {
-        const auto & column = read_from_merge_tree_step->getTopKFilterInfo()->column_name;
-        columns_read_before_filter.insert(column);
-        /// Only then a condition on that column alone gets its own read step after `__topKFilter` (see `tryBuildPrewhereSteps`).
-        if (settings[Setting::enable_multiple_prewhere_read_steps]
-            && read_from_merge_tree_step->canReadColumnsAhead({column}, read_from_merge_tree_step->getParts()))
-            top_k_filter_column = column;
-    }
-
-    auto optimize_result = where_optimizer.optimize(filter_step->getExpression(),
+    auto optimize_result = runWhereOptimizer(
+        *source_step_with_filter,
+        filter_step->getExpression(),
         filter_step->getFilterColumnName(),
-        source_step_with_filter->getContext(),
-        is_final,
-        columns_read_before_filter,
-        top_k_filter_column,
-        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+        {std::move(column_compressed_sizes), std::move(column_uncompressed_sizes), std::move(selectivity_estimator)});
 
     if (optimize_result.prewhere_nodes.empty())
         return false;
