@@ -1,0 +1,30 @@
+--- format version 2: the rows, and their estimate for the join order
+2	b
+3	c
+4	d
+5	e
+6	f
+7	g
+Join: mt[1000] ⋈ t[no_stats~6]
+--- format version 2: a DELETE in the data file that already has deleted rows
+3	c
+4	d
+5	e
+6	f
+7	g
+delete files	2	deleted rows	2
+--- format version 3: the rows, and their estimate for the join order
+2	b
+3	c
+4	d
+5	e
+6	f
+7	g
+Join: mt[1000] ⋈ t[no_stats~6]
+--- format version 3: a DELETE in the data file that already has deleted rows
+3	c
+4	d
+5	e
+6	f
+7	g
+delete files	1	deleted rows	2

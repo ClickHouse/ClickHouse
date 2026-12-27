@@ -860,13 +860,9 @@ static DeletionVectorPlan planDeletionVectors(
         };
 
         /// Both bounds name this data file, possibly spelled otherwise, so no bounds check is needed.
-        const auto & single_data_file = position_deletes_by_data_file.single_data_file;
-        if (auto it = data_file_key.identity ? single_data_file.find(*data_file_key.identity) : single_data_file.end();
-            it != single_data_file.end())
-        {
-            for (const auto & position_delete : defineDeletesSpan(matched_file.entry, it->second, /* is_equality_delete */ false, log))
-                add_position_delete(position_delete, PositionDeleteScope::ThisFile);
-        }
+        for (const auto & position_delete :
+             position_deletes_by_data_file.findForDataFile(data_file_key.identity, matched_file.entry->sequence_number))
+            add_position_delete(position_delete, PositionDeleteScope::ThisFile);
         const auto & other = position_deletes_by_data_file.other;
         for (const auto & position_delete : defineDeletesSpan(matched_file.entry, other, /* is_equality_delete */ false, log))
         {
