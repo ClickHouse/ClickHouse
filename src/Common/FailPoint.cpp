@@ -28,6 +28,7 @@ namespace DB
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
+    REGULAR(time_series_inner_table_fail_after_create) \
     REGULAR(serialization_spill_fail_write) \
     REGULAR(serialization_spill_fail_part_disk) \
     REGULAR(serialization_spill_read_eof) \
