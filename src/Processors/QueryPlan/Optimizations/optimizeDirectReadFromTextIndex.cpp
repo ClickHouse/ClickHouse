@@ -656,7 +656,7 @@ private:
             /// it is kept for the missing-key check in `processTextIndexFunction`, but adds no hint.
             const auto function_name = function_node.function_base->getName();
             const bool can_answer = text_index_condition.canAnswerFunctionNode(function_node);
-            const bool ignores_tokenizer_argument = needApplyTokenizer(function_name) && search_query->getFunctionName() != function_name;
+            const bool ignores_tokenizer_argument = MergeTreeIndexConditionText::needApplyTokenizer(function_name) && search_query->getFunctionName() != function_name;
             if (!can_answer && !ignores_tokenizer_argument)
                 continue;
 
@@ -716,7 +716,11 @@ private:
         {
             node = processTextIndexFunction(*node, selected_conditions, context);
             if (node != &function_node)
+            {
                 rewritten_functions[&function_node] = node;
+                /// Do not rewrite the arguments again: the function gives the same result with and without an enclosing predicate.
+                rewritten_functions[node] = node;
+            }
         }
 
         if (direct_read_from_text_index)
@@ -785,7 +789,7 @@ private:
 
         if (apply_preprocessor)
         {
-            if (condition.haystack_is_index_expression)
+            if (condition->haystack_is_index_expression)
             {
                 /// Keep a `CAST` that drops `Nullable` under the preprocessor, so that the predicate still throws on NULL.
                 new_children[0] = unwrapLosslessConversion(arg_haystack, /*allow_drop_nullable=*/ false);
