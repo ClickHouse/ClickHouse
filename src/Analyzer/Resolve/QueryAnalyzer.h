@@ -516,6 +516,10 @@ private:
     /// or of a SQL user defined function, as `resolveFunction` does.
     bool isLambdaCall(const FunctionNode & function_node, IdentifierResolveScope & scope);
 
+    /// Whether the name is the name of a lambda in the scope (an alias or an argument of an enclosing lambda),
+    /// or of a SQL user defined function.
+    bool isLambdaName(const std::string & name, IdentifierResolveScope & scope);
+
     /** Whether the column transformer makes its result without its input, the matched column: `REPLACE`, which is applied
       * to the column, or `APPLY` of a lambda that does not use its argument. False if it is not known.
       */

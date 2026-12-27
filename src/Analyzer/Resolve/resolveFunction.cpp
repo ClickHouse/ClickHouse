@@ -1643,11 +1643,15 @@ NO_INLINE bool QueryAnalyzer::isLambdaCall(const FunctionNode & function_node, I
     if (function_node.isWindowCall())
         return false;
 
-    const auto & function_name = function_node.getFunctionName();
-    if (tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier)
+    return isLambdaName(function_node.getFunctionName(), scope);
+}
+
+NO_INLINE bool QueryAnalyzer::isLambdaName(const std::string & name, IdentifierResolveScope & scope)
+{
+    if (tryResolveIdentifier({Identifier{name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier)
         return true;
 
-    return typeid_cast<const ASTCreateSQLFunctionQuery *>(UserDefinedSQLFunctionFactory::instance().tryGet(function_name).get()) != nullptr;
+    return typeid_cast<const ASTCreateSQLFunctionQuery *>(UserDefinedSQLFunctionFactory::instance().tryGet(name).get()) != nullptr;
 }
 
 namespace
@@ -1856,6 +1860,11 @@ NO_INLINE bool QueryAnalyzer::columnTransformerDiscardsColumn(const QueryTreeNod
       * and a lambda that is called or passed by its name can use it as a free name of its body:
       *
       * WITH (y -> x) AS h SELECT * APPLY (x -> h(1)) APPLY sum FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+      *
+      * A lambda passed by its name can also be an argument of an enclosing lambda, or a SQL user defined function:
+      *
+      * WITH (h -> (* APPLY (x -> arrayMap(h, [toUInt64(1)])[1]) APPLY sum)) AS g SELECT g(y -> x)
+      * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       */
     std::vector<const IQueryTreeNode *> nodes_to_check{lambda.getExpression().get()};
     while (!nodes_to_check.empty())
@@ -1872,7 +1881,7 @@ NO_INLINE bool QueryAnalyzer::columnTransformerDiscardsColumn(const QueryTreeNod
         if (const auto * identifier_node = node->as<IdentifierNode>())
         {
             const auto & name = identifier_node->getIdentifier().at(0);
-            if (name == argument_name || findAliasInScopes(name, IdentifierLookupContext::FUNCTION, scope))
+            if (name == argument_name || findAliasInScopes(name, IdentifierLookupContext::FUNCTION, scope) || isLambdaName(name, scope))
                 return false;
         }
 
