@@ -131,6 +131,10 @@ struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
     /// Will only fail if key is not in ACTIVE state, e.g. REMOVING or REMOVED.
     LockedKeyPtr tryLock();
 
+    /// Never waits for the key mutex: sets `key_mutex_is_taken` and returns nullptr if another thread holds it.
+    /// Also returns nullptr if the key is not in ACTIVE state.
+    LockedKeyPtr tryLockNoWait(bool & key_mutex_is_taken);
+
     [[nodiscard]] std::error_code createBaseDirectory();
 
     std::string getPath() const;
@@ -375,6 +379,9 @@ struct LockedKey : private boost::noncopyable
     using Key = FileCacheKey;
 
     explicit LockedKey(std::shared_ptr<KeyMetadata> key_metadata_);
+
+    /// Takes over an already acquired lock of the key mutex.
+    LockedKey(std::shared_ptr<KeyMetadata> key_metadata_, KeyGuard::Lock && lock_);
 
     ~LockedKey();
 
