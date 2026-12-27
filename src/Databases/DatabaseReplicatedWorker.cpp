@@ -498,7 +498,8 @@ String DatabaseReplicatedDDLWorker::enqueueQueryImpl(const ZooKeeperPtr & zookee
 
     String counter_path;
     size_t iters = 1000;
-    while (--iters)
+    --iters;
+    while (iters)
     {
         Coordination::Requests ops;
         ops.emplace_back(zkutil::makeCreateRequest(counter_lock_path, database->getFullReplicaName(), zkutil::CreateMode::Ephemeral));
@@ -516,6 +517,7 @@ String DatabaseReplicatedDDLWorker::enqueueQueryImpl(const ZooKeeperPtr & zookee
             zkutil::KeeperMultiException::check(code, ops, res);
 
         sleepForMilliseconds(50);
+        --iters;
     }
 
     if (counter_path.empty())
@@ -791,7 +793,8 @@ DDLTaskPtr DatabaseReplicatedDDLWorker::initAndCheckTask(const String & entry_na
                 throw Exception(ErrorCodes::UNFINISHED, "Replication was stopped");
             }
 
-            if (max_iterations <= ++iteration)
+            ++iteration;
+            if (max_iterations <= iteration)
             {
                 /// What can we do if initiator hangs for some reason? Seems like we can remove /try node.
                 /// Initiator will fail to commit ZooKeeperMetadataTransaction (including ops for replicated table) if /try does not exist.

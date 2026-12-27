@@ -29,7 +29,7 @@ FROM
     FROM system.zookeeper_log
     -- Only the paths of the two tables: with `keeper_path_of_another_object_requires_alter_grant` the check of a path
     -- also asks for the nodes `metadata`, `replicas` and `data` next to the tables, to tell if the path is inside another table.
-    WHERE type = 'Request' AND startsWith(path, prefix || 'keeper_map_drop')
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND startsWith(path, prefix || 'keeper_map_drop')
 )
 GROUP BY table_name
 ORDER BY table_name;

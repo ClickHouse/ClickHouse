@@ -176,6 +176,14 @@ ObjectStorageQueueSource::FileIterator::FileIterator(
     }
 }
 
+ObjectStorageQueueSource::FileIterator::~FileIterator()
+{
+    /// Remove the processing nodes of the cached files before the buckets are released.
+    /// Otherwise the next owner of a bucket could see such a file as processing and skip it.
+    std::lock_guard lock(mutex);
+    keys_cache_per_bucket.clear();
+}
+
 bool ObjectStorageQueueSource::FileIterator::isFinished()
 {
     if (iterator_invalidated)
@@ -558,7 +566,7 @@ ObjectInfoPtr ObjectStorageQueueSource::FileIterator::next(size_t processor)
 
             if (iterator_invalidated)
             {
-                LOG_WARNING(log, "Bucket lock refresh failed, stopping the file iterator");
+                LOG_WARNING(log, "The file iterator is invalidated, stopping it");
                 return {};
             }
             auto result = getNextKeyFromAcquiredBucket(processor);
@@ -1146,6 +1154,30 @@ Chunk ObjectStorageQueueSource::generate()
 
 void ObjectStorageQueueSource::onFinish() { parser_shared_resources->finishStream(); }
 
+namespace
+{
+
+/// Remembers the object which `createReader` took from the iterator last,
+/// to set it as failed if the reader was not created.
+struct LastObjectIterator : public IObjectIterator
+{
+    explicit LastObjectIterator(std::shared_ptr<IObjectIterator> iterator_) : iterator(std::move(iterator_)) {}
+
+    ObjectInfoPtr next(size_t processor) override
+    {
+        last_object = nullptr;
+        last_object = iterator->next(processor);
+        return last_object;
+    }
+
+    size_t estimatedKeysCount() override { return iterator->estimatedKeysCount(); }
+
+    std::shared_ptr<IObjectIterator> iterator;
+    ObjectInfoPtr last_object;
+};
+
+}
+
 Chunk ObjectStorageQueueSource::generateImpl()
 {
     auto reserve_file = [&]
@@ -1263,22 +1295,53 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 break;
 
             const auto context = getContext();
-            reader = StorageObjectStorageSource::createReader(
-                processor_id,
-                storage_id,
-                /* query_condition_cache_table_id */ UUIDHelpers::Nil,
-                file_iterator,
-                configuration,
-                object_storage,
-                read_from_format_info,
-                format_settings,
-                context,
-                nullptr,
-                log,
-                max_block_size,
-                parser_shared_resources,
-                nullptr,
-                /* need_only_count */ false);
+            const auto last_object_iterator = std::make_shared<LastObjectIterator>(file_iterator);
+            try
+            {
+                reader = StorageObjectStorageSource::createReader(
+                    processor_id,
+                    storage_id,
+                    /* query_condition_cache_table_id */ UUIDHelpers::Nil,
+                    last_object_iterator,
+                    configuration,
+                    object_storage,
+                    read_from_format_info,
+                    format_settings,
+                    context,
+                    nullptr,
+                    log,
+                    max_block_size,
+                    parser_shared_resources,
+                    nullptr,
+                    /* need_only_count */ false);
+            }
+            catch (...)
+            {
+                /// The iterator could already take a file out of the listing, and it is not in `processed_files`.
+                failed_without_file = true;
+
+                /// A cancelled read is not a failure of the file.
+                const auto * failed_object = dynamic_cast<const ObjectStorageQueueObjectInfo *>(last_object_iterator->last_object.get());
+                if (!failed_object || getCurrentExceptionCode() == ErrorCodes::QUERY_WAS_CANCELLED)
+                    throw;
+
+                /// `createReader` took the file from the iterator, but failed to open it.
+                /// Set the file as failed, the same as a file with a read error.
+                const auto message = getCurrentExceptionMessage(true);
+                LOG_ERROR(log, "Got an error while opening file {}: {}. Will set the file as failed", failed_object->getPath(), message);
+
+                processed_files.emplace_back(failed_object->file_metadata);
+                processed_files.back().state = FileState::ErrorOnRead;
+                processed_files.back().exception_during_read = message;
+                processed_files.back().exception_during_read_code = getCurrentExceptionCode();
+                ++progress->acquired_files;
+                failed_without_file = false;
+
+                /// The same as for a read error: stop in ordered mode, to preserve the order.
+                if (mode == ObjectStorageQueueMode::ORDERED)
+                    return {};
+                continue;
+            }
 
             if (!reader)
             {
@@ -1718,6 +1781,19 @@ void ObjectStorageQueueSource::preparePartitionProcessedRequests(
                 partition_processed_path, last_processed_file_info.file_path, zkutil::CreateMode::Persistent));
         }
     }
+}
+
+bool ObjectStorageQueueSource::hasFilesForRetry(bool insert_succeeded) const
+{
+    if (failed_without_file)
+        return true;
+
+    return std::ranges::any_of(processed_files, [&](const auto & file)
+    {
+        if (insert_succeeded && file.state == FileState::Processed)
+            return false;
+        return !file.metadata->wasPermanentlyFailed();
+    });
 }
 
 void ObjectStorageQueueSource::setUncertainCommit()

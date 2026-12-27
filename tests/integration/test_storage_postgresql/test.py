@@ -1011,15 +1011,13 @@ def test_limit_pushdown(started_cluster):
     # `SHUFFLE` samples from all rows, so its LIMIT must stay local. This table is read in insertion order, so a
     # sample of its first 10 rows would have `max(id) = 10`.
     result, queries = run(
-        "SELECT count(), max(id) > 10 FROM (SELECT id FROM pg_limit_pushdown SHUFFLE LIMIT 10)",
-        allow_experimental_shuffle_query=1,
+        "SELECT count(), max(id) > 10 FROM (SELECT id FROM pg_limit_pushdown SHUFFLE LIMIT 10)"
     )
     assert result == "10\t1"
     assert len(queries) == 1 and "LIMIT" not in queries[0]
 
     result, queries = run(
-        "SELECT count() FROM (SELECT id FROM pg_limit_pushdown SHUFFLE LIMIT 5 OFFSET 3)",
-        allow_experimental_shuffle_query=1,
+        "SELECT count() FROM (SELECT id FROM pg_limit_pushdown SHUFFLE LIMIT 5 OFFSET 3)"
     )
     assert result == "5"
     assert len(queries) == 1 and "LIMIT" not in queries[0]

@@ -52,6 +52,8 @@ struct QueryViewsLogElement
     UInt64 written_bytes{};
     Int64 peak_memory_usage{};
     std::optional<ProfileEvents::NonZeroCounters> profile_counters;
+    /// See `Settings::changedToPackedString`.
+    std::optional<String> view_settings;
 
     ViewStatus status = ViewStatus::QUERY_START;
     Int32 exception_code{};

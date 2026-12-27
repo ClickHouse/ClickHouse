@@ -1,0 +1,25 @@
+At most one folded row in a block
+16	799920
+16	799920
+16	799920
+Many folded rows in a block
+50	2002450
+50	2002450
+50	2002450
+No folded row in the decoded blocks
+0	0
+0	0
+Two queries share a token
+66	2802370
+66	2802370
+The filtered rows are not cached as the whole posting list
+16
+50000
+50
+Some blocks are decoded and some are skipped
+filter_rows_1_pfor_mixed	1	1
+filter_rows_2_bitpacking_mixed	1	1
+filter_rows_3_pfor_cluster	1	1
+filter_rows_4_bitpacking_cluster	1	1
+filter_rows_5_pfor_odd	1	1
+filter_rows_6_pfor_two_queries	1	1

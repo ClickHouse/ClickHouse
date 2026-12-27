@@ -279,7 +279,10 @@ Chunk MSSQLSource::generate()
                 for (const UInt8 has_value : mask)
                 {
                     if (has_value)
-                        with_defaults->insertFrom(*column, position++);
+                    {
+                        with_defaults->insertFrom(*column, position);
+                        ++position;
+                    }
                     else
                         with_defaults->insertDefault();
                 }
