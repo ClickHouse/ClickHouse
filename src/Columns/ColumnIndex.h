@@ -120,8 +120,8 @@ public:
     /// Returns filtered indexed data where all rows are referenced in the indexes.
     ColumnPtr removeUnusedRowsInIndexedData(const ColumnPtr & indexed_data);
 
-    /// `selection` chooses which values to keep, in their original order.
-    /// `compact_indexes` maps each logical row to its position in the remaining values.
+    /// `Selection` chooses which values to keep, in their original order.
+    /// `Compaction` also maps each logical row to its position in the remaining values.
     ///
     /// In this example, `values` stores four city names. `indexes` stores one zero-based
     /// position in `values` per logical row, so row `i` reads `values[indexes[i]]`.
@@ -138,9 +138,8 @@ public:
     ///     compact_indexes = [1, 0, 1, 0, 0, 1]
     ///
     /// `Rome` moves from position 2 to position 1, so every index 2 becomes 1.
-    struct Compaction
+    struct Selection
     {
-        ColumnPtr compact_indexes;
         size_t compact_size = 0;
 
         /// A null selection keeps all values. Otherwise gather these positions with `index` so
@@ -151,6 +150,15 @@ public:
         [[nodiscard]] ColumnPtr apply(const ColumnPtr & indexed_data) const;
     };
 
+    /// A set or an extremum only needs the referenced values. It can discard the
+    /// original row order, so it does not need an index for every input row.
+    [[nodiscard]] Selection buildSelection(size_t indexed_data_size) const;
+
+    struct Compaction : Selection
+    {
+        ColumnPtr compact_indexes;
+    };
+
     /// Plan compaction without reading the values. `indexed_data_size` is the original
     /// number of stored values. Call `Compaction::apply` on each column sharing these indexes.
     [[nodiscard]] Compaction buildCompaction(size_t indexed_data_size) const;
@@ -158,7 +166,7 @@ public:
     /// Reuse the indexes unchanged, including when some stored values are unreferenced.
     [[nodiscard]] Compaction keepAllValues(size_t indexed_data_size) const
     {
-        return {.compact_indexes = getIndexes(), .compact_size = indexed_data_size, .selection = nullptr};
+        return {Selection{.compact_size = indexed_data_size, .selection = nullptr}, getIndexes()};
     }
 
     /// Visit each stored position at its first use in `[row_begin, row_end)`. The `seen` array
@@ -242,6 +250,7 @@ private:
     template <typename IndexType>
     void convertIndexes();
 
+    [[nodiscard]] Selection buildSelectionImpl(size_t indexed_data_size, ColumnPtr * compact_indexes) const;
     [[nodiscard]] ColumnPtr buildUsedRowsSelector(const IColumn::Filter & filter, size_t used_rows) const;
     void compactIndexes(IColumn::FilterView filter);
 

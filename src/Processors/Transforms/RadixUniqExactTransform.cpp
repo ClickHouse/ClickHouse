@@ -2185,9 +2185,9 @@ void RadixUniqExactRouteTransform::work()
         unused = std::move(used.filter);
         column = values;
     }
-    else if (auto values = IndexedBlockView(current_chunk.getColumns()).findReferencedValues(key_position, 1))
+    else if (auto values = IndexedBlockView(current_chunk.getColumns()).findReferencedValuesOnly(key_position, 1))
     {
-        column = values->values.front();
+        column = values->front();
         ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, current_chunk.getNumRows() - column->size());
     }
     /// A constant is routed once. An empty chunk of it routes nothing, so that the rows stay at zero.

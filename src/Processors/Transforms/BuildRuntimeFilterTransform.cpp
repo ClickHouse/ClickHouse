@@ -110,8 +110,8 @@ void BuildRuntimeFilterTransform::transform(Chunk & chunk)
     /// them before casting. If little repeats, expand the rows outside the filter lock.
     if (filter_column->isReplicated())
     {
-        if (auto values = IndexedBlockView(chunk.getColumns()).findReferencedValues(filter_column_position, 1))
-            filter_column = values->values.front();
+        if (auto values = IndexedBlockView(chunk.getColumns()).findReferencedValuesOnly(filter_column_position, 1))
+            filter_column = values->front();
         else
             filter_column = filter_column->convertToFullColumnIfReplicated();
     }

@@ -262,36 +262,16 @@ size_t IntersectOrExceptTransform::buildFilter(
 }
 
 
-namespace
-{
-
-/// Each key is an entire row. We can probe by position only if all columns
-/// share one mapping. Both insertion and probing visit every returned position,
-/// so exclude unused values from a shared dictionary.
-std::optional<IndexedValues> findChunkValues(const Chunk & chunk)
-{
-    const Columns & columns = chunk.getColumns();
-    auto values = IndexedBlockView(columns).findReferencedValues(0, columns.size());
-    if (values)
-    {
-        for (auto & column : values->values)
-            column = removeSpecialRepresentations(column);
-    }
-    return values;
-}
-
-}
-
 void IntersectOrExceptTransform::accumulate(Chunk chunk)
 {
     /// Repeated rows do not change membership in a set. The `ALL` variants need
     /// the number of occurrences, so they must process every row.
     if (!isAllOperator())
     {
-        if (auto values = findChunkValues(chunk))
+        if (auto values = IndexedBlockView(chunk.getColumns()).findReferencedValuesOnly(0, chunk.getNumColumns()))
         {
-            const size_t num_values = values->values.front()->size();
-            chunk.setColumns(std::move(values->values), num_values);
+            const size_t num_values = values->front()->size();
+            chunk.setColumns(std::move(*values), num_values);
         }
     }
 
@@ -345,8 +325,11 @@ void IntersectOrExceptTransform::filter(Chunk & chunk)
     /// With `ALL`, an earlier match can consume the last copy of a key.
     if (!isAllOperator())
     {
-        if (auto values = findChunkValues(chunk))
+        /// Probing needs the original row mapping to replay each result in input order.
+        if (auto values = IndexedBlockView(chunk.getColumns()).findReferencedValues(0, chunk.getNumColumns()))
         {
+            for (auto & column : values->values)
+                column = removeSpecialRepresentations(column);
             filterByValues(chunk, *values);
             return;
         }

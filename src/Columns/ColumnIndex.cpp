@@ -4,6 +4,7 @@
 #include <Common/assert_cast.h>
 #include <DataTypes/NumberTraits.h>
 #include <base/demangle.h>
+#include <base/sort.h>
 #include <Common/HashTable/Hash.h>
 
 #include <type_traits>
@@ -470,16 +471,40 @@ ColumnPtr ColumnIndex::removeUnusedRowsInIndexedData(const ColumnPtr & indexed_d
     return indexed_data->index(*buildUsedRowsSelector(*used.filter, used.count), 0);
 }
 
+ColumnIndex::Selection ColumnIndex::buildSelection(size_t indexed_data_size) const
+{
+    return buildSelectionImpl(indexed_data_size, nullptr);
+}
+
 ColumnIndex::Compaction ColumnIndex::buildCompaction(size_t indexed_data_size) const
 {
+    ColumnPtr compact_indexes;
+    auto selection = buildSelectionImpl(indexed_data_size, &compact_indexes);
+    return {std::move(selection), std::move(compact_indexes)};
+}
+
+ColumnIndex::Selection ColumnIndex::buildSelectionImpl(size_t indexed_data_size, ColumnPtr * compact_indexes) const
+{
     /// For a small slice, even a one-byte filter per dictionary entry can cost more than
-    /// a permutation of the rows. Sort row numbers by position to collect the used positions
-    /// in dictionary order, then write each new index back at its original row number.
+    /// a permutation of the rows. Without an output mapping, sort the positions directly.
     if (indexed_data_size / sizeof(size_t) > size())
     {
+        if (!compact_indexes)
+            return visitIndexes([](const auto & data) -> Selection
+            {
+                using Index = std::remove_cvref_t<decltype(data[0])>;
+                auto positions = ColumnVector<Index>::create();
+                auto & selected = positions->getData();
+                selected.assign(data.begin(), data.end());
+                ::sort(selected.begin(), selected.end());
+                selected.resize(std::unique(selected.begin(), selected.end()) - selected.begin());
+                return {.compact_size = selected.size(), .selection = ColumnPtr(std::move(positions))};
+            });
+
+        /// Sort row numbers by position so each new index goes back to its original row.
         IColumn::Permutation order;
         indexes->getPermutation(IColumn::PermutationSortDirection::Ascending, IColumn::PermutationSortStability::Unstable, 0, 1, order);
-        return visitIndexes([&](const auto & data) -> Compaction
+        return visitIndexes([&](const auto & data) -> Selection
         {
             using Index = std::remove_cvref_t<decltype(data[0])>;
             auto positions = ColumnVector<Index>::create();
@@ -493,23 +518,29 @@ ColumnIndex::Compaction ColumnIndex::buildCompaction(size_t indexed_data_size) c
                     selected.push_back(data[row]);
                 remapped->getData()[row] = static_cast<Index>(selected.size() - 1);
             }
-            return {.compact_indexes = std::move(remapped), .compact_size = selected.size(), .selection = ColumnPtr(std::move(positions))};
+            *compact_indexes = std::move(remapped);
+            return {.compact_size = selected.size(), .selection = ColumnPtr(std::move(positions))};
         });
     }
 
     const auto used = getUsedRows(indexed_data_size);
     if (!used.filter)
-        return keepAllValues(indexed_data_size);
+    {
+        if (compact_indexes)
+            *compact_indexes = getIndexes();
+        return {.compact_size = indexed_data_size, .selection = nullptr};
+    }
 
-    ColumnIndex compact_column_index(IColumn::mutate(getIndexes()));
-    compact_column_index.compactIndexes(*used.filter);
-    return {
-        .compact_indexes = compact_column_index.getIndexes(),
-        .compact_size = used.count,
-        .selection = buildUsedRowsSelector(*used.filter, used.count)};
+    if (compact_indexes)
+    {
+        ColumnIndex compact_column_index(IColumn::mutate(getIndexes()));
+        compact_column_index.compactIndexes(*used.filter);
+        *compact_indexes = compact_column_index.getIndexes();
+    }
+    return {.compact_size = used.count, .selection = buildUsedRowsSelector(*used.filter, used.count)};
 }
 
-ColumnPtr ColumnIndex::Compaction::apply(const ColumnPtr & indexed_data) const
+ColumnPtr ColumnIndex::Selection::apply(const ColumnPtr & indexed_data) const
 {
     return selection ? indexed_data->index(*selection, 0) : indexed_data;
 }

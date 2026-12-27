@@ -82,8 +82,11 @@ TEST(ColumnReplicated, SharedValuesAndShuffledIndexes)
         EXPECT_EQ(dictionary, original->values.front());
         EXPECT_EQ(column.getIndexesColumn(), original->indexes.getIndexes());
 
+        const auto selected = view.findReferencedValuesOnly(0, 1);
+        ASSERT_TRUE(selected);
         const auto compact = view.findReferencedValues(0, 1);
         ASSERT_TRUE(compact);
+        EXPECT_EQ(selected->front(), compact->values.front());
         EXPECT_EQ(compact->values.front()->size(), 2);
         for (size_t row = 0; row < 2; ++row)
             EXPECT_EQ((*compact->values.front())[compact->indexes.getIndexAt(row)], column[row]);
@@ -91,6 +94,11 @@ TEST(ColumnReplicated, SharedValuesAndShuffledIndexes)
 
         /// A short slice gathers just its referenced positions, still in dictionary order.
         Columns slice{column.cut(0, 4)};
+        const auto short_selection = IndexedBlockView(slice).findReferencedValuesOnly(0, 1);
+        ASSERT_TRUE(short_selection);
+        ASSERT_EQ(short_selection->front()->size(), 2);
+        EXPECT_EQ(short_selection->front()->getDataAt(0), "first");
+        EXPECT_EQ(short_selection->front()->getDataAt(1), "last");
         ColumnBatch(slice).compactReplicatedColumns();
         const auto & compact_slice = assert_cast<const ColumnReplicated &>(*slice.front());
         const size_t start = first != 0;

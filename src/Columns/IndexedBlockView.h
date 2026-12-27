@@ -31,7 +31,8 @@ struct IndexedValues
 ///   - `findValues` can reuse the original values and indexes. A `GROUP BY` follows
 ///     the indexes and never creates a group for London.
 ///   - `findReferencedValues` gives `[Paris, Rome]` and `[1, 0, 1, 0]`. A caller
-///     building a set can insert every returned value without adding London.
+///     probing a join can look up each key once and replay matches in row order.
+///   - `findReferencedValuesOnly` gives just `[Paris, Rome]` for insertion into a set.
 ///   - `full` expands the rows to `[Rome, Paris, Rome, Paris]`.
 ///
 /// Reuse the view across consumers to expand each column at most once and to share
@@ -51,7 +52,7 @@ public:
     /// Expand a `ColumnReplicated` once and cache it. Other columns pass through unchanged.
     [[nodiscard]] const ColumnPtr & full(size_t position);
 
-    /// Both find methods return `std::nullopt` if the selection is empty, any requested
+    /// The find methods return `std::nullopt` if the selection is empty, any requested
     /// column is not replicated, the mappings differ, or too few rows repeat.
     /// Callers needing one value per row can then use `full`.
     /// With `findValues`, follow the returned indexes since unused values may remain.
@@ -61,6 +62,9 @@ public:
     /// in storage order. Use this when visiting every returned value would affect the result,
     /// e.g. when casting keys for a runtime filter.
     [[nodiscard]] std::optional<IndexedValues> findReferencedValues(size_t first, size_t count);
+
+    /// As above, without building remapped indexes. The caller visits each stored position once.
+    [[nodiscard]] std::optional<Columns> findReferencedValuesOnly(size_t first, size_t count);
 
     /// True for replicated columns with the same mapping and number of stored values.
     /// Separate index buffers must match in width and contents (see `hasSameIndexesAs`).
@@ -82,6 +86,12 @@ private:
         /// The positions to keep and the remapped indexes depend only on the common mapping.
         std::optional<ColumnIndex::Compaction> compaction;
     };
+
+    template <typename Positions>
+    Group * findGroup(Positions positions, Columns & values);
+
+    template <typename Positions>
+    void selectValues(Positions positions, Columns & values, const ColumnIndex::Selection & selection);
 
     struct CachedColumn
     {

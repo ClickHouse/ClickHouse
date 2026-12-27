@@ -1247,7 +1247,9 @@ void ColumnReplicated::getExtremes(Field & min, Field & max, size_t start, size_
 {
     /// A value outside the requested range can change either extreme. For example,
     /// indexes `[1, 1]` into `[0, 5, 9]` have both minimum and maximum equal to 5.
-    const ColumnPtr values = buildCompaction(start, end - start).apply(nested_column);
+    const auto & positions = indexes.getIndexes();
+    const ColumnIndex range(start == 0 && end == size() ? positions : positions->cut(start, end - start));
+    const ColumnPtr values = range.buildSelection(nested_column->size()).apply(nested_column);
     values->getExtremes(min, max, 0, values->size());
 }
 
