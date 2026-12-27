@@ -478,7 +478,18 @@ public:
         ssize_t if_argument_pos = -1) const = 0;
 
     /// The version of "addBatchSinglePlace", that handle sparse columns as arguments.
+    /// It does not have to add the rows in their order: the default implementation adds
+    /// all non-default values first and then all default rows.
     virtual void addBatchSparseSinglePlace(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        Arena * arena) const;
+
+    /// The same as "addBatchSparseSinglePlace", but adds the rows in their order.
+    /// Used for functions whose result depends on the order of rows (`is_order_dependent`).
+    virtual void addBatchSparseSinglePlaceInOrder(
         size_t row_begin,
         size_t row_end,
         AggregateDataPtr __restrict place,
