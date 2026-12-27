@@ -5,8 +5,10 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnStringView.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -73,13 +75,26 @@ void Aggregator::PreparedAggregateInputs::prepareKeys(const AggregatedDataVarian
     /// Packed-string methods read nullable dictionaries directly. Serialized methods
     /// need the materialized null map, and an active top-K heap needs full keys.
     const bool keys_and_packed_string = AggregatedDataVariants::isKeysAndPackedString(result.type);
-    const bool read_dictionary = !top_k_active && (result.isSerialized() || keys_and_packed_string);
+    const bool accepts_dictionary = result.isSerialized() || keys_and_packed_string;
+    const bool packed_string = result.type == AggregatedDataVariants::Type::key_packed_string
+        || result.type == AggregatedDataVariants::Type::key_packed_string_two_level;
+    const bool read_replicated_strings = !indexed_keys && !top_k_active && (accepts_dictionary || packed_string);
     const bool low_cardinality_method = result.isLowCardinality();
     for (size_t i = 0; i < positions.size(); ++i)
     {
         const size_t pos = positions[i];
+        const auto & column = columns().at(pos);
+
+        /// In `GROUP BY user_id, phrase` the keys can have independent indexes. The hash
+        /// method can still read each phrase in place and compare its bytes across dictionaries.
+        if (read_replicated_strings && column->isReplicated() && ColumnStringView::canRead(*column))
+        {
+            keys[i] = column.get();
+            continue;
+        }
+
         if (constant_keys)
-            keys[i] = assert_cast<const ColumnConst &>(*columns().at(pos)).getDataColumnPtr().get();
+            keys[i] = assert_cast<const ColumnConst &>(*column).getDataColumnPtr().get();
         else
         {
             /// For `GROUP BY city` with stored keys `[Paris, Rome]` and indexes
@@ -94,7 +109,7 @@ void Aggregator::PreparedAggregateInputs::prepareKeys(const AggregatedDataVarian
 
         if (low_cardinality_method)
             continue;
-        if (read_dictionary)
+        if (!top_k_active && accepts_dictionary)
         {
             const auto * lc = typeid_cast<const ColumnLowCardinality *>(keys[i]);
             if (lc && (keys_and_packed_string || !lc->getDictionary().nestedColumnIsNullable()))

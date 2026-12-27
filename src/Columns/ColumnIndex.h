@@ -285,6 +285,15 @@ public:
         }
     }
 
+    /// Checks whether every row in `[begin, end)` refers to the same position.
+    [[nodiscard]] bool isConstantOnRange(size_t begin, size_t end) const
+    {
+        if (end - begin < 2)
+            return true;
+        const char * first = data + begin * width;
+        return memcmp(first, first + width, (end - begin - 1) * width) == 0;
+    }
+
     /// Visits consecutive stored positions in a nonempty range of logical rows. For indexes
     /// `[2, 3, 4, 2]`, the callback receives (start, length) pairs `(2, 3)` and `(2, 1)`.
     template <typename Callback>
