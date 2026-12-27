@@ -1,6 +1,6 @@
 -- Tags: shard
 
--- The analyzer makes a list for `IN` out of a chain of comparisons or out of several lists. The list has to reach a shard with its type:
+-- The analyzer makes a list for `IN` out of a chain of comparisons. The list has to reach a shard with its type:
 -- the shard names the set after the type and converts the values from it. The first shard is local, the second one is read over a connection.
 
 SET enable_analyzer = 1, session_timezone = 'UTC', optimize_redundant_comparisons = 1;
@@ -43,7 +43,7 @@ SELECT countIf(i64 = -2147483648::Int64 OR i64 = -2147483649::Int64 OR i64 = -92
 SELECT '-- a chain in a key of GROUP BY';
 SELECT i32 = 1::Int32 OR i32 = 2::Int32 OR i32 = -1::Int32 AS k, count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type) GROUP BY k ORDER BY k;
 
-SELECT '-- intersected lists';
+SELECT '-- several lists for one expression';
 SELECT countIf(i32 IN (1, 2, 3) AND d != '2024-01-01' AND i32 IN (2, 3, 4)) FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type);
 SELECT countIf(i32 IN (-1, 2, 3) AND i32 IN (-1, 3, 4)) FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type);
 SELECT countIf(d IN ('2024-01-02', '2024-01-03', '2024-01-04') AND d IN ('2024-01-03', '2024-01-04', '2024-01-05')) FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type);
@@ -58,14 +58,13 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE i32 != 1::Int32 AND i32 != 2::Int32 AND i32 != -1::Int32) WHERE explain LIKE 'WHERE%';
 
 SELECT '-- a shard does not fold a cast of 1 MiB or more, so such a list is sent without its type';
-SELECT explain LIKE '% IN _CAST(%' FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE toInt256(i32) IN range(32768) AND toInt256(i32) != 5) WHERE explain LIKE 'WHERE%';
-SELECT explain LIKE '% IN (%', explain LIKE '%_CAST%' FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE toInt256(i32) IN range(32769) AND toInt256(i32) != 5) WHERE explain LIKE 'WHERE%';
-SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type) WHERE toInt256(i32) IN range(32769) AND toInt256(i32) != 3;
+SELECT explain LIKE '% IN _CAST(%' FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE lc = repeat('1', 300000)::LowCardinality(String) OR lc = repeat('2', 300000)::LowCardinality(String) OR lc = repeat('3', 300000)::LowCardinality(String)) WHERE explain LIKE 'WHERE%';
+SELECT explain LIKE '% IN (%', explain LIKE '%_CAST%' FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE lc = repeat('1', 400000)::LowCardinality(String) OR lc = repeat('2', 400000)::LowCardinality(String) OR lc = repeat('3', 400000)::LowCardinality(String)) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_in_list_type) WHERE lc = repeat('1', 600000)::LowCardinality(String) OR lc = repeat('2', 600000)::LowCardinality(String) OR lc = '3'::LowCardinality(String);
 
 SELECT '-- a list whose literal keeps its type is sent as it is written';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE i64 IN (0, 255, 256, 65535, 65536, 4294967295, 4294967296, 18446744073709551615, -1, -128, -129, -32768, -32769, -2147483648, -2147483649, -9223372036854775808, 1.5, true, NULL)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE (i64, lc) IN ((1, 'a'), (-300, 'b'))) WHERE explain LIKE 'WHERE%';
-SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE e IN ('a', 'b', 'c') AND e IN ('b', 'c', 'd')) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE e = 'a'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) OR e = 'b'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) OR e = 'd'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE e != 'a'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AND e != 'b'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) AND e != 'd'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_list_type WHERE toString(e) = 'a'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) OR toString(e) = 'b'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4) OR toString(e) = 'd'::Enum8('a' = 1, 'b' = 2, 'c' = 3, 'd' = 4)) WHERE explain LIKE 'WHERE%';
