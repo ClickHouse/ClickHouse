@@ -24,7 +24,7 @@ EXPLAIN actions = 1, distributed = 1 SELECT x FROM mdp_lim_dist LIMIT 7 OFFSET 3
 SELECT '-- WITH TIES keeps the classic path: shards sort, the initiator merges (per-shard ties are not composable)';
 EXPLAIN distributed = 1 SELECT x FROM mdp_lim_dist ORDER BY x LIMIT 3 WITH TIES;
 
-SELECT '-- exact_rows_before_limit keeps the shard reading everything (no per-shard Limit)';
+SELECT '-- exact_rows_before_limit keeps the classic path: each shard keeps a preliminary limit and reports the rows before it';
 EXPLAIN distributed = 1 SELECT x FROM mdp_lim_dist LIMIT 7 SETTINGS exact_rows_before_limit = 1;
 
 SELECT '-- Correctness: LIMIT with OFFSET returns the same number of rows as without the distributed plan';

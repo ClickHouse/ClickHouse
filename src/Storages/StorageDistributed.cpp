@@ -886,13 +886,18 @@ bool queryTreeSortingCanBePushedDown(const QueryTreeNodePtr & root, const Settin
     if (query_node.hasOffset() && !isNonNegativeConstant(query_node.getOffset()))
         return false;
 
+    /// With `exact_rows_before_limit` the limit reads all its input, so it cannot be copied to the shards,
+    /// and each shard would send all its rows. The legacy path keeps a preliminary limit on the shards
+    /// and still reports the exact number of rows before the limit.
+    if ((query_node.hasLimit() || query_node.hasOffset()) && settings[Setting::exact_rows_before_limit])
+        return false;
+
     if (!query_node.hasOrderBy())
         return true;
 
     if (!query_node.hasLimit()
         || query_node.isLimitWithTies()
-        || !settings[Setting::distributed_push_down_limit]
-        || settings[Setting::exact_rows_before_limit])
+        || !settings[Setting::distributed_push_down_limit])
         return false;
 
     for (const auto & sort_node : query_node.getOrderBy().getNodes())
