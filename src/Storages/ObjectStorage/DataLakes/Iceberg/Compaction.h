@@ -22,11 +22,13 @@ bool overwriteIsPositionDeleteOnly(const SnapshotSummaryUpdateOverwrite & update
 /// Throws for one it cannot represent.
 [[nodiscard]] std::optional<SnapshotSummaryUpdateAppend> tryGetAppendUpdate(const IcebergHistoryRecord & history_record);
 
-/// `metadata_object` is the parsed metadata file of version `metadata_version` that `snapshots_info` was read from.
+/// `metadata_object` is the parsed metadata file of version `metadata_version` that `snapshots_info` was read from,
+/// `compression_method` is the codec of that file.
 void compactIcebergTable(
     IcebergHistory snapshots_info,
     Poco::JSON::Object::Ptr metadata_object,
     Int32 metadata_version,
+    CompressionMethod compression_method,
     const PersistentTableComponents & persistent_table_components,
     DB::ObjectStoragePtr object_storage_,
     const std::optional<DB::FormatSettings> & format_settings_,
