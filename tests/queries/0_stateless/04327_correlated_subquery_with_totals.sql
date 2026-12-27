@@ -12,10 +12,12 @@ INSERT INTO t_04327 SELECT number, number * 7 FROM numbers(3);
 
 -- A correlated subquery's own totals are not part of its value, so decorrelation must not turn them
 -- into the outer query's totals. JSONCompact makes the absence of the "totals" field observable.
+-- The queries without a correlated subquery can use parallel replicas, and then JSONCompact may print
+-- `rows_before_limit_at_least` even without LIMIT, depending on when the remote replicas finish.
 
 -- A: the reported shape, then its non-correlated twin, which master already answers with no totals.
 SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS HAVING isNull(val) = 0) ORDER BY id FORMAT JSONCompact;
-SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS) ORDER BY id FORMAT JSONCompact;
+SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS) ORDER BY id FORMAT JSONCompact SETTINGS enable_parallel_replicas = 0;
 
 -- B: an aggregating outer query keeps working. AggregatingStep drops the totals itself, so deciding
 -- from the subquery plan alone would reject this correct query.
@@ -30,7 +32,7 @@ SELECT id FROM t_04327 WHERE id >= (SELECT x FROM (SELECT 0 AS x GROUP BY 1 WITH
 -- E: the outer query's own extremes must survive. Only totals leak through the decorrelation join,
 -- which drops both inputs' extremes. The control prints the same block with no subquery involved.
 SELECT id FROM t_04327 WHERE id >= (SELECT 0 GROUP BY 1 WITH TOTALS HAVING isNull(val) = 0) ORDER BY id FORMAT JSONCompact SETTINGS extremes = 1;
-SELECT id FROM t_04327 ORDER BY id FORMAT JSONCompact SETTINGS extremes = 1;
+SELECT id FROM t_04327 ORDER BY id FORMAT JSONCompact SETTINGS extremes = 1, enable_parallel_replicas = 0;
 
 -- F: a nested WITH TOTALS consumed by an enclosing aggregation never leaked and still works.
 SELECT id FROM t_04327 WHERE id >= (SELECT max(x) FROM (SELECT number AS x FROM numbers(3) GROUP BY number WITH TOTALS) WHERE t_04327.val >= 0) ORDER BY id;
