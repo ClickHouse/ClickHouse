@@ -7525,7 +7525,9 @@ Evaluates several [JSON functions](/reference/functions/regular-functions/json-f
 
 A query that calls `JSONExtractString(json, 'a')`, `JSONExtractInt(json, 'b')` and so on parses the string in every call and for every row. With this setting, the calls of `JSONHas`, `JSONLength`, `JSONType`, `JSONExtractInt`, `JSONExtractUInt`, `JSONExtractFloat`, `JSONExtractBool`, `JSONExtractString`, `JSONExtractRaw` and `JSONExtract` on the same `String` column, with constant keys and indexes, are evaluated together: the string is parsed once and every call is evaluated on the parsed document by the code of the function itself, so the results do not change. The more values a query extracts from a column, the larger the gain.
 
-The calls in `WHERE` and `PREWHERE` are not rewritten, so that the other calls are not evaluated on the rows that the conditions filter out. The rewrite is not applied to queries that can be sent to other servers (reading from `Distributed` tables or with parallel replicas), because they can run a version without the internal function it uses, and to the tables that have projections.
+Only the calls in the select list, `GROUP BY`, `HAVING`, `ORDER BY` and `LIMIT BY` are rewritten, and a call is evaluated together only with the calls that are evaluated for the same rows: `SELECT a, b ORDER BY c LIMIT 1` extracts `a` and `b` for one row. The calls in the conditions (`WHERE`, `PREWHERE`, `QUALIFY`), joins, windows, lambdas and in the arguments of the functions that evaluate them lazily (`if`, `and` and the like) are not rewritten, nor are the same calls in the other parts of the query. At most 16 calls are evaluated together.
+
+The rewrite is not applied to queries that can be sent to other servers (reading from `Distributed` tables or with parallel replicas), because they can run a version without the internal function it uses, to the tables that have projections, to queries with `INTERPOLATE`, and to queries with `ROLLUP`, `CUBE`, `GROUPING SETS` or `WITH TOTALS` when `group_by_use_nulls` is enabled.
 
 Possible values:
 
