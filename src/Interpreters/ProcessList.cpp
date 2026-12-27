@@ -6,6 +6,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/ProfileEventsExt.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -224,11 +225,7 @@ ProcessList::EntryPtr ProcessList::insert(
         auto workload_entity_storage = query_context->getWorkloadEntityStoragePtr();
         String query_resource_name = workload_entity_storage->getQueryResourceName();
         if (!query_resource_name.empty())
-        {
-            // A link of another unit comes from a resource being recreated with another cost unit: run without a slot
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
-                query_slot = std::make_unique<QuerySlot>(link, admission_deadline, client_info.current_query_id);
-        }
+            query_slot = query_context->getSchedulingGroup()->acquireQuerySlot(query_resource_name, admission_deadline, client_info.current_query_id);
         /// No reservation for BACKUP and RESTORE: an ASYNC one runs pipelines after its request has released the reservation.
         String memory_reservation_resource_name;
         if (query_kind != IAST::QueryKind::Backup && query_kind != IAST::QueryKind::Restore)

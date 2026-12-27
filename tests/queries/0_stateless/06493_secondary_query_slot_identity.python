@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Sends a query over the native protocol with a chosen query kind, initial query id and start time.
+
+Prints `Executed`, or the code of the exception.
+"""
+
+import os
+import socket
+import struct
+import sys
+
+PROTOCOL_VERSION = 54449  # The first one with the start time of the initial query
+
+
+def var_uint(value):
+    result = bytearray()
+    while value >= 0x80:
+        result.append(value & 0x7F | 0x80)
+        value >>= 7
+    result.append(value)
+    return bytes(result)
+
+
+def string(value):
+    data = value.encode()
+    return var_uint(len(data)) + data
+
+
+class Reader:
+    def __init__(self, sock):
+        self.file = sock.makefile("rb")
+
+    def exact(self, size):
+        data = self.file.read(size)
+        if len(data) != size:
+            raise EOFError("Connection closed")
+        return data
+
+    def var_uint(self):
+        result = shift = 0
+        while True:
+            byte = self.exact(1)[0]
+            result |= (byte & 0x7F) << shift
+            if byte < 0x80:
+                return result
+            shift += 7
+
+    def string(self):
+        return self.exact(self.var_uint()).decode()
+
+
+def main():
+    user, kind, initial_query_id, start_time, query_id, workload, query = sys.argv[1:]
+    host = os.environ.get("CLICKHOUSE_HOST", "127.0.0.1")
+    port = int(os.environ.get("CLICKHOUSE_PORT_TCP", "9000"))
+
+    with socket.create_connection((host, port), timeout=60) as sock:
+        reader = Reader(sock)
+        sock.sendall(
+            var_uint(0) + string("test") + var_uint(27) + var_uint(1) + var_uint(PROTOCOL_VERSION)
+            + string("") + string(user) + string("")
+        )
+        assert reader.var_uint() == 0
+        reader.string()  # Server name
+        for _ in range(3):
+            reader.var_uint()  # Version and revision
+        reader.string()  # Timezone
+        reader.string()  # Display name
+        reader.var_uint()  # Patch version
+
+        client_info = (
+            bytes([{"initial": 1, "secondary": 2}[kind]])
+            + string(user) + string(initial_query_id) + string("127.0.0.1:0")
+            + struct.pack("<q", int(start_time))
+            + b"\x01" + string("") + string("") + string("test")
+            + var_uint(27) + var_uint(1) + var_uint(PROTOCOL_VERSION)
+            + string("") + var_uint(0) + var_uint(1) + b"\x00"
+        )
+        settings = b"".join(
+            string(name) + var_uint(0) + string(value)
+            for name, value in {
+                "workload": workload,
+                "workload_admission_timeout_ms": "500",
+                "send_logs_level": "none",
+            }.items()
+        ) + string("")
+        empty_block = b"\x01\x00\x02\xff\xff\xff\xff\x00\x00\x00"
+        sock.sendall(
+            var_uint(1) + string(query_id) + client_info + settings + string("")
+            + var_uint(2) + var_uint(0) + string(query)
+            + var_uint(2) + string("") + empty_block
+        )
+
+        # The first packet other than the progress is the header of the result, or an exception
+        while (packet := reader.var_uint()) == 3:
+            for _ in range(5):
+                reader.var_uint()
+        if packet == 2:
+            print("Code " + str(struct.unpack("<i", reader.exact(4))[0]))
+        else:
+            print("Executed" if packet == 1 else f"Unexpected packet {packet}")
+
+
+main()

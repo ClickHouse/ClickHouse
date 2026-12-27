@@ -2814,6 +2814,11 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
             const auto & session_client_info = session->getClientInfo();
             client_info.http_host = session_client_info.http_host;
             client_info.tls_sni = session_client_info.tls_sni;
+
+            /// `executeQuery` sets the start time. A client must not choose it: with the query id it identifies
+            /// the distributed query (see `QuerySchedulingGroup`), and could be the identity of another one.
+            client_info.initial_query_start_time = 0;
+            client_info.initial_query_start_time_microseconds = 0;
         }
         else if (client_tcp_protocol_version < DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO)
         {
@@ -2980,6 +2985,7 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     /// gracefully instead of triggering rolling-upgrade incompatibilities.
     client_info.connection_parallel_replicas_protocol_version = client_parallel_replicas_protocol_version;
     client_info.is_from_introspection_port = is_from_introspection_port;
+    client_info.is_received_secondary_query = client_info.query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
 
     state->run_query_in_background = passed_settings[Setting::run_query_in_background].changed
         ? passed_settings[Setting::run_query_in_background].value

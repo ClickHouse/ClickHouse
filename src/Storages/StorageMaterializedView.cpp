@@ -874,6 +874,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
     refresh_context->setInitiatorVersionIfUnset();
     /// Generate a random query id.
     refresh_context->setCurrentQueryId("");
+    /// Sent to the secondary queries of the refresh, which find its scheduling group by the query id and the start time.
+    refresh_context->setInitialQueryStartTime(std::chrono::system_clock::now());
     /// Use the database where the materialized view is created to run the select query in the refresh task
     refresh_context->setCurrentDatabase(getStorageID().database_name);
     return refresh_context;
