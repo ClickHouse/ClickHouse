@@ -592,8 +592,12 @@ protected:
                     base_it = events_it;
                     ++action_it;
                 }
-                else if (++events_it == events_end && !do_backtrack())
-                    break;
+                else
+                {
+                    ++events_it;
+                    if (events_it == events_end && !do_backtrack())
+                        break;
+                }
             }
             else if (action_it->type == PatternActionType::TimeGreater)
             {
@@ -603,8 +607,12 @@ protected:
                     base_it = events_it;
                     ++action_it;
                 }
-                else if (++events_it == events_end && !do_backtrack())
-                    break;
+                else
+                {
+                    ++events_it;
+                    if (events_it == events_end && !do_backtrack())
+                        break;
+                }
             }
             else if (action_it->type == PatternActionType::TimeEqual)
             {
@@ -614,13 +622,18 @@ protected:
                     base_it = events_it;
                     ++action_it;
                 }
-                else if (++events_it == events_end && !do_backtrack())
-                    break;
+                else
+                {
+                    ++events_it;
+                    if (events_it == events_end && !do_backtrack())
+                        break;
+                }
             }
             else
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown PatternActionType");
 
-            if (++i > sequence_match_max_iterations)
+            ++i;
+            if (i > sequence_match_max_iterations)
                 throw Exception(ErrorCodes::TOO_SLOW, "Pattern application proves too difficult, exceeding max iterations ({})",
                     sequence_match_max_iterations);
         }
@@ -693,14 +706,19 @@ protected:
                     /// abandon current matching, try to match the deterministic fragment further in the list
                     else
                     {
-                        events_it = ++events_it_init;
+                        ++events_it_init;
+                        events_it = events_it_init;
                         det_part_it = det_part_begin;
                     }
                 }
 
-                if (limit_iterations && ++events_processed > sequence_match_max_iterations)
-                    throw Exception(ErrorCodes::TOO_SLOW, "Pattern application proves too difficult, exceeding max iterations ({})",
-                        sequence_match_max_iterations);
+                if (limit_iterations)
+                {
+                    ++events_processed;
+                    if (events_processed > sequence_match_max_iterations)
+                        throw Exception(ErrorCodes::TOO_SLOW, "Pattern application proves too difficult, exceeding max iterations ({})",
+                            sequence_match_max_iterations);
+                }
             }
 
             return det_part_it == actions_it;
