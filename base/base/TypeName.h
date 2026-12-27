@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Decimal_fwd.h"
+#include "Decimal.h"
 #include "UUID.h"
 #include "IPv4andIPv6.h"
 
@@ -26,14 +26,12 @@ TN_MAP(UInt32)
 TN_MAP(UInt64)
 TN_MAP(UInt128)
 TN_MAP(UInt256)
-TN_MAP(UInt512)
 TN_MAP(Int8)
 TN_MAP(Int16)
 TN_MAP(Int32)
 TN_MAP(Int64)
 TN_MAP(Int128)
 TN_MAP(Int256)
-TN_MAP(Int512)
 TN_MAP(BFloat16)
 TN_MAP(Float32)
 TN_MAP(Float64)
@@ -45,7 +43,6 @@ TN_MAP(Decimal32)
 TN_MAP(Decimal64)
 TN_MAP(Decimal128)
 TN_MAP(Decimal256)
-TN_MAP(Decimal512)
 TN_MAP(DateTime64)
 TN_MAP(Time64)
 TN_MAP(Array)

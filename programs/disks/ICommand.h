@@ -1,6 +1,5 @@
 #pragma once
 
-#include <base/pathToString.h>
 #include <config.h>
 
 #include <optional>
@@ -102,9 +101,9 @@ protected:
         {
             copied_path_from.pop_back();
         }
-        String plain_filename = pathToGenericString(pathFromString(copied_path_from).filename());
+        String plain_filename = fs::path(copied_path_from).filename();
 
-        return pathToGenericString(pathFromString(path_to) / pathFromString(plain_filename));
+        return fs::path{path_to} / plain_filename;
     }
 
 
@@ -125,17 +124,14 @@ DB::CommandPtr makeCommandChangeDirectory();
 DB::CommandPtr makeCommandLink();
 DB::CommandPtr makeCommandMove();
 DB::CommandPtr makeCommandRead();
-DB::CommandPtr makeCommandReadBitmap();
 DB::CommandPtr makeCommandRemove();
 DB::CommandPtr makeCommandWrite();
-DB::CommandPtr makeCommandSed();
 DB::CommandPtr makeCommandMkDir();
 DB::CommandPtr makeCommandSwitchDisk();
 DB::CommandPtr makeCommandGetCurrentDiskAndPath();
 DB::CommandPtr makeCommandHelp(const DisksApp & disks_app);
 DB::CommandPtr makeCommandTouch();
-DB::CommandPtr makeCommandDiskUsage();
-DB::CommandPtr makeCommandWordCount();
-DB::CommandPtr makeCommandReadChecksums();
+#if CLICKHOUSE_CLOUD
 DB::CommandPtr makeCommandPackedIO();
+#endif
 }

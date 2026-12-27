@@ -2,7 +2,6 @@
 
 #include <vector>
 #include <Columns/ColumnString.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -20,8 +19,8 @@ struct MultiSearchAllPositionsImpl
     static constexpr auto name = Name::name;
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<UInt64> & vec_res,
         PaddedPODArray<UInt64> & offsets_res)
@@ -31,7 +30,7 @@ struct MultiSearchAllPositionsImpl
                 ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                 "Number of arguments for function {} doesn't match: passed {}, should be at most 255", name, needles_arr.size());
 
-        VectorWithMemoryTracking<std::string_view> needles;
+        std::vector<std::string_view> needles;
         needles.reserve(needles_arr.size());
         for (const auto & needle : needles_arr)
             needles.emplace_back(needle.safeGet<String>());
@@ -73,10 +72,10 @@ struct MultiSearchAllPositionsImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
+        const ColumnArray::Offsets & needles_offsets,
         PaddedPODArray<UInt64> & vec_res,
         PaddedPODArray<UInt64> & offsets_res)
     {
@@ -92,7 +91,7 @@ struct MultiSearchAllPositionsImpl
 
         const ColumnString & needles_data_string = checkAndGetColumn<ColumnString>(needles_data);
 
-        VectorWithMemoryTracking<std::string_view> needles;
+        std::vector<std::string_view> needles;
 
         for (size_t i = 0; i < haystack_offsets.size(); ++i)
         {
