@@ -81,7 +81,8 @@ bool injectRequiredColumnsRecursively(
     const GetColumnsOptions & options,
     Names & columns,
     NameSet & required_columns,
-    NameSet & injected_columns)
+    NameSet & injected_columns,
+    bool is_default_dependency)
 {
     /// This is needed to prevent stack overflow in case of cyclic defaults or
     /// huge AST which for some reason was not validated on parsing/interpreter
@@ -99,7 +100,9 @@ bool injectRequiredColumnsRecursively(
         }
     };
 
-    auto column_in_storage = storage_snapshot->tryGetColumn(options, column_name);
+    /// In a default the name means the `ALIAS` column, not a stored subcolumn that has this name.
+    bool is_alias = is_default_dependency && storage_snapshot->metadata->getColumns().hasAlias(column_name);
+    auto column_in_storage = is_alias ? std::nullopt : storage_snapshot->tryGetColumn(options, column_name);
 
     bool share_nested = true;
     if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
@@ -175,7 +178,7 @@ bool injectRequiredColumnsRecursively(
             if (isArray(member.type))
                 result |= injectRequiredColumnsRecursively(
                     member.name, storage_snapshot, alter_conversions, data_part_info_for_reader,
-                    index_read_tasks, options, columns, required_columns, injected_columns);
+                    index_read_tasks, options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);
         return result;
     }
 
@@ -197,7 +200,7 @@ bool injectRequiredColumnsRecursively(
     for (const auto & identifier : identifiers)
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
-            options, columns, required_columns, injected_columns);
+            options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);
 
     return result;
 }
@@ -272,7 +275,8 @@ NameSet injectRequiredColumns(
             options,
             columns,
             required_columns,
-            injected_columns);
+            injected_columns,
+            /*is_default_dependency=*/ false);
     }
 
     /** Add a column of the minimum size.

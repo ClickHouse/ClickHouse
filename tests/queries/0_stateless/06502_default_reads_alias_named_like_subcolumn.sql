@@ -1,0 +1,178 @@
+-- In a DEFAULT the name of an ALIAS column means that column, also if a stored column has a subcolumn with this name.
+-- Every such ALIAS has a twin with an ordinary name and the same expression, and every default has a twin over the twin ALIAS.
+-- The queries print both, and they must be equal.
+
+DROP TABLE IF EXISTS t_old;
+DROP TABLE IF EXISTS t_keys;
+DROP TABLE IF EXISTS t_horizontal;
+DROP TABLE IF EXISTS t_vertical;
+DROP TABLE IF EXISTS t_mutation;
+DROP TABLE IF EXISTS t_insert;
+DROP TABLE IF EXISTS t_memory;
+DROP TABLE IF EXISTS t_json;
+DROP TABLE IF EXISTS t_own_alias;
+DROP TABLE IF EXISTS t_own_alias_refused;
+DROP TABLE IF EXISTS t_bound_by_lambda;
+DROP TABLE IF EXISTS t_bound_by_alias;
+DROP TABLE IF EXISTS t_stateful;
+
+SELECT '-- a wide and a compact part without the columns';
+CREATE TABLE t_old (id UInt64, public UInt64, tup Tuple(p UInt64, s String), arr Array(UInt64), n Nullable(UInt64), m Map(String, UInt64), j JSON)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_old;
+INSERT INTO t_old VALUES (1, 11, (777, 'field'), [1, 2, 3], NULL, {'x': 1, 'y': 2}, '{"a": 777}');
+ALTER TABLE t_old MODIFY SETTING min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
+INSERT INTO t_old VALUES (2, 11, (777, 'field'), [1, 2, 3], NULL, {'x': 1, 'y': 2}, '{"a": 777}');
+SELECT name, part_type FROM system.parts WHERE database = currentDatabase() AND table = 't_old' AND active ORDER BY name;
+
+ALTER TABLE t_old
+    ADD COLUMN `tup.p` UInt64 ALIAS public, ADD COLUMN twin_p UInt64 ALIAS public,
+    ADD COLUMN `tup.s` String ALIAS toString(public), ADD COLUMN twin_s String ALIAS toString(public),
+    ADD COLUMN `arr.size0` UInt64 ALIAS length(arr), ADD COLUMN twin_size UInt64 ALIAS length(arr),
+    ADD COLUMN `n.null` UInt8 ALIAS isNull(n), ADD COLUMN twin_null UInt8 ALIAS isNull(n),
+    ADD COLUMN `m.keys` Array(String) ALIAS mapKeys(m), ADD COLUMN twin_keys Array(String) ALIAS mapKeys(m),
+    ADD COLUMN `j.a` UInt64 ALIAS public;
+ALTER TABLE t_old
+    ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_unquoted UInt64 DEFAULT tup.p, ADD COLUMN p_twin UInt64 DEFAULT twin_p,
+    ADD COLUMN s_quoted String DEFAULT `tup.s`, ADD COLUMN s_unquoted String DEFAULT tup.s, ADD COLUMN s_twin String DEFAULT twin_s,
+    ADD COLUMN size_quoted UInt64 DEFAULT `arr.size0`, ADD COLUMN size_twin UInt64 DEFAULT twin_size,
+    ADD COLUMN null_quoted UInt8 DEFAULT `n.null`, ADD COLUMN null_twin UInt8 DEFAULT twin_null,
+    ADD COLUMN keys_quoted Array(String) DEFAULT `m.keys`, ADD COLUMN keys_twin Array(String) DEFAULT twin_keys,
+    ADD COLUMN j_quoted UInt64 DEFAULT `j.a`, ADD COLUMN j_unquoted UInt64 DEFAULT j.a;
+
+-- Each default is read alone: another column would bring the inputs of the ALIAS.
+SELECT 'tuple', (SELECT groupArray(p_quoted) FROM t_old), (SELECT groupArray(p_unquoted) FROM t_old), (SELECT groupArray(p_twin) FROM t_old);
+SELECT 'tuple, String', (SELECT groupArray(s_quoted) FROM t_old), (SELECT groupArray(s_unquoted) FROM t_old), (SELECT groupArray(s_twin) FROM t_old);
+SELECT 'array size', (SELECT groupArray(size_quoted) FROM t_old), (SELECT groupArray(size_twin) FROM t_old);
+SELECT 'null map', (SELECT groupArray(null_quoted) FROM t_old), (SELECT groupArray(null_twin) FROM t_old);
+SELECT 'map keys', (SELECT groupArray(keys_quoted) FROM t_old), (SELECT groupArray(keys_twin) FROM t_old);
+SELECT 'JSON path', (SELECT groupArray(j_quoted) FROM t_old), (SELECT groupArray(j_unquoted) FROM t_old), (SELECT groupArray(p_twin) FROM t_old);
+SELECT 'with the stored columns', p_quoted, p_unquoted, p_twin, size_quoted, size_twin, keys_quoted, keys_twin, tup, arr, m FROM t_old ORDER BY id;
+SELECT 'PREWHERE on the tuple', p_quoted, p_unquoted, p_twin FROM t_old PREWHERE tupleElement(tup, 'p') = 777 ORDER BY id;
+SELECT 'PREWHERE on the ALIAS', p_quoted, p_unquoted, p_twin FROM t_old PREWHERE `tup.p` = 11 ORDER BY id;
+SELECT 'PREWHERE on the twin', p_quoted, p_unquoted, p_twin FROM t_old PREWHERE twin_p = 11 ORDER BY id;
+
+SELECT '-- the stored subcolumn is read for the keys of the table';
+CREATE TABLE t_keys (id UInt64, public UInt64, tup Tuple(p UInt64))
+ENGINE = ReplacingMergeTree ORDER BY (tup.p, id) SAMPLE BY tup.p SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_keys;
+INSERT INTO t_keys VALUES (1, 11, tuple(777));
+ALTER TABLE t_keys ADD COLUMN `tup.p` UInt64 ALIAS public, ADD COLUMN twin_p UInt64 ALIAS public;
+ALTER TABLE t_keys ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_unquoted UInt64 DEFAULT tup.p, ADD COLUMN p_twin UInt64 DEFAULT twin_p;
+SELECT 'FINAL', (SELECT p_quoted FROM t_keys FINAL), (SELECT p_unquoted FROM t_keys FINAL), (SELECT p_twin FROM t_keys FINAL);
+SELECT 'SAMPLE', (SELECT p_quoted FROM t_keys SAMPLE 1/2), (SELECT p_unquoted FROM t_keys SAMPLE 1/2), (SELECT p_twin FROM t_keys SAMPLE 1/2);
+
+SELECT '-- merges store the value of the ALIAS';
+CREATE TABLE t_horizontal (id UInt64, public UInt64, tup Tuple(p UInt64), m Map(String, UInt64))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_vertical_merge_algorithm = 0;
+INSERT INTO t_horizontal VALUES (1, 11, tuple(777), {'x': 1, 'y': 2});
+ALTER TABLE t_horizontal
+    ADD COLUMN `tup.p` UInt64 ALIAS public, ADD COLUMN twin_p UInt64 ALIAS public,
+    ADD COLUMN `m.keys` Array(String) ALIAS mapKeys(m), ADD COLUMN twin_keys Array(String) ALIAS mapKeys(m);
+ALTER TABLE t_horizontal
+    ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_unquoted UInt64 DEFAULT tup.p, ADD COLUMN p_twin UInt64 DEFAULT twin_p,
+    ADD COLUMN keys_quoted Array(String) DEFAULT `m.keys`, ADD COLUMN keys_twin Array(String) DEFAULT twin_keys;
+OPTIMIZE TABLE t_horizontal FINAL;
+SELECT 'horizontal', p_quoted, p_unquoted, p_twin, keys_quoted, keys_twin FROM t_horizontal;
+
+CREATE TABLE t_vertical (id UInt64, public UInt64, tup Tuple(p UInt64), m Map(String, UInt64))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_vertical_merge_algorithm = 1,
+    vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_bytes_to_activate = 0, vertical_merge_algorithm_min_columns_to_activate = 1;
+SYSTEM STOP MERGES t_vertical;
+INSERT INTO t_vertical VALUES (1, 11, tuple(777), {'x': 1, 'y': 2});
+INSERT INTO t_vertical VALUES (2, 12, tuple(778), {'z': 3});
+ALTER TABLE t_vertical
+    ADD COLUMN `tup.p` UInt64 ALIAS public, ADD COLUMN twin_p UInt64 ALIAS public,
+    ADD COLUMN `m.keys` Array(String) ALIAS mapKeys(m), ADD COLUMN twin_keys Array(String) ALIAS mapKeys(m);
+ALTER TABLE t_vertical
+    ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_unquoted UInt64 DEFAULT tup.p, ADD COLUMN p_twin UInt64 DEFAULT twin_p,
+    ADD COLUMN keys_quoted Array(String) DEFAULT `m.keys`, ADD COLUMN keys_twin Array(String) DEFAULT twin_keys;
+SYSTEM START MERGES t_vertical;
+OPTIMIZE TABLE t_vertical FINAL;
+SELECT 'vertical', p_quoted, p_unquoted, p_twin, keys_quoted, keys_twin FROM t_vertical ORDER BY id;
+SYSTEM FLUSH LOGS part_log;
+SELECT DISTINCT table, merge_algorithm FROM system.part_log
+WHERE event_date >= yesterday() AND database = currentDatabase() AND table IN ('t_horizontal', 't_vertical') AND event_type = 'MergeParts' AND error = 0
+ORDER BY table;
+
+SELECT '-- mutations store the value of the ALIAS';
+CREATE TABLE t_mutation (id UInt64, public UInt64, tup Tuple(p UInt64), e_quoted UInt64, e_unquoted UInt64, e_twin UInt64)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_mutation VALUES (1, 11, tuple(777), 0, 0, 0);
+ALTER TABLE t_mutation ADD COLUMN `tup.p` UInt64 ALIAS public, ADD COLUMN twin_p UInt64 ALIAS public;
+ALTER TABLE t_mutation ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_unquoted UInt64 DEFAULT tup.p, ADD COLUMN p_twin UInt64 DEFAULT twin_p;
+SYSTEM STOP MERGES t_mutation;
+ALTER TABLE t_mutation UPDATE e_quoted = p_quoted, e_unquoted = p_unquoted, e_twin = p_twin WHERE 1 SETTINGS mutations_sync = 0, alter_sync = 0;
+SELECT 'on fly', e_quoted, e_unquoted, e_twin FROM t_mutation SETTINGS apply_mutations_on_fly = 1;
+SYSTEM START MERGES t_mutation;
+ALTER TABLE t_mutation UPDATE public = 12 WHERE 1 SETTINGS mutations_sync = 2;
+SELECT 'stored', e_quoted, e_unquoted, e_twin FROM t_mutation;
+
+SELECT '-- INSERT';
+CREATE TABLE t_insert
+(
+    id UInt64, public UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public, twin_p UInt64 ALIAS public,
+    d_quoted UInt64 DEFAULT `tup.p`, d_unquoted UInt64 DEFAULT tup.p, d_twin UInt64 DEFAULT twin_p,
+    m_quoted UInt64 MATERIALIZED `tup.p`, m_unquoted UInt64 MATERIALIZED tup.p, m_twin UInt64 MATERIALIZED twin_p
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_insert (id, public, tup) VALUES (1, 11, tuple(777));
+INSERT INTO t_insert (id, public, tup) SELECT 2, 11, tuple(777);
+SET prefer_column_name_to_alias = 1;
+INSERT INTO t_insert (id, public, tup) VALUES (3, 11, tuple(777));
+INSERT INTO t_insert (id, public, tup) SELECT 4, 11, tuple(777);
+SET prefer_column_name_to_alias = 0;
+SELECT id, d_quoted, d_unquoted, d_twin, m_quoted, m_unquoted, m_twin FROM t_insert ORDER BY id;
+
+CREATE TABLE t_memory (public UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public, twin_p UInt64 ALIAS public,
+    d_quoted UInt64 DEFAULT `tup.p`, d_unquoted UInt64 DEFAULT tup.p, d_twin UInt64 DEFAULT twin_p) ENGINE = Memory;
+INSERT INTO t_memory (public, tup) VALUES (11, tuple(777));
+SELECT 'Memory', d_quoted, d_unquoted, d_twin FROM t_memory;
+
+CREATE TABLE t_json (public UInt64, j JSON, `j.a` UInt64 DEFAULT public, d_quoted UInt64 DEFAULT `j.a`, d_unquoted UInt64 DEFAULT j.a) ENGINE = MergeTree ORDER BY public;
+INSERT INTO t_json (public, j) VALUES (11, '{"a": 777}');
+SELECT 'an omitted stored column', d_quoted, d_unquoted, `j.a` FROM t_json;
+
+SELECT '-- an alias of the expression wins over a column, whatever `prefer_column_name_to_alias` is';
+SET prefer_column_name_to_alias = 1;
+CREATE TABLE t_own_alias (id UInt64, x String, c DEFAULT (1 AS x) + x) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_own_alias (id, x) VALUES (1, 'a');
+ALTER TABLE t_own_alias ADD COLUMN d UInt16 DEFAULT (1 AS x) + x;
+SELECT c, toTypeName(c), d FROM t_own_alias;
+CREATE TABLE t_own_alias_refused (id UInt64, x UInt64, c DEFAULT concat(('a' AS x), toString(x + 1))) ENGINE = MergeTree ORDER BY id; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SET prefer_column_name_to_alias = 0;
+
+SELECT '-- a name that the expression itself binds still wins over the column, as in a SELECT';
+CREATE TABLE t_bound_by_lambda (public UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public, d UInt64 DEFAULT arraySum(tup -> tup.p, [tup]))
+ENGINE = MergeTree ORDER BY public;
+INSERT INTO t_bound_by_lambda (public, tup) VALUES (11, tuple(777));
+SELECT 'lambda', d, arraySum(tup -> tup.p, [tup]) FROM t_bound_by_lambda;
+CREATE TABLE t_bound_by_alias (public UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public, d UInt64 DEFAULT ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p)
+ENGINE = MergeTree ORDER BY public;
+INSERT INTO t_bound_by_alias (public, tup) VALUES (11, tuple(777));
+SELECT 'alias', d, ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p FROM t_bound_by_alias;
+
+SELECT '-- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS';
+CREATE TABLE t_stateful (id UInt64, tup Tuple(p UInt64)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_stateful SELECT number, tuple(number) FROM numbers(4);
+ALTER TABLE t_stateful ADD COLUMN `tup.p` UInt64 ALIAS rowNumberInAllBlocks(), ADD COLUMN twin_p UInt64 ALIAS rowNumberInAllBlocks(), ADD COLUMN plain_p UInt64 ALIAS id;
+ALTER TABLE t_stateful ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_twin UInt64 DEFAULT twin_p, ADD COLUMN p_plain UInt64 DEFAULT plain_p;
+SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
+SET parallel_replicas_local_plan = 1; -- `EXPLAIN` shows the plan of the local replica
+SELECT
+    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_quoted FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS quoted,
+    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_twin FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS twin,
+    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_plain FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS not_stateful;
+
+DROP TABLE t_old;
+DROP TABLE t_keys;
+DROP TABLE t_horizontal;
+DROP TABLE t_vertical;
+DROP TABLE t_mutation;
+DROP TABLE t_insert;
+DROP TABLE t_memory;
+DROP TABLE t_json;
+DROP TABLE t_own_alias;
+DROP TABLE t_bound_by_lambda;
+DROP TABLE t_bound_by_alias;
+DROP TABLE t_stateful;

@@ -227,6 +227,31 @@ void replaceIdentifier(ASTPtr & ast, std::vector<String> && name_parts)
         ast->setAlias(alias);
 }
 
+/// `a.b` and `` `a.b` `` both mean the column `a.b` if the table has one, as in a SELECT, and not a subcolumn of `a` in the block.
+/// The names that the expression itself binds (`bound_names`) are found before the columns.
+void bindCompoundNamesToColumns(ASTPtr & ast, const ColumnsDescription & columns, const NameSet & bound_names)
+{
+    checkStackSize();
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (identifier->compound() && columns.has(identifier->name()) && !isLambdaParameterReference(*identifier, bound_names))
+            replaceIdentifier(ast, {identifier->name()});
+        return;
+    }
+
+    if (auto * lambda = tryGetLambda(ast))
+    {
+        NameSet names = bound_names;
+        names.merge(getLambdaBoundNames(*lambda));
+        bindCompoundNamesToColumns(lambda->arguments->children[1], columns, names);
+        return;
+    }
+
+    for (auto & child : ast->children)
+        bindCompoundNamesToColumns(child, columns, bound_names);
+}
+
 bool hasFreeReference(const ASTPtr & ast, const String & name, const NameSet & lambda_parameters)
 {
     checkStackSize();
@@ -494,6 +519,10 @@ void addDefaultRequiredExpressionsRecursively(
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
 
+        NameSet bound_names;
+        collectLambdaBodyAliases(column_default_expr, bound_names);
+        bindCompoundNamesToColumns(column_default_expr, columns, bound_names);
+
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
         RequiredSourceColumnsVisitor::Data columns_context;
@@ -698,6 +727,8 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    /// The aliases of the list are the values of the columns.
+    execution_context->setSetting("prefer_column_name_to_alias", false);
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};

@@ -290,11 +290,14 @@ static bool hasStatefulDefaultOfMissingColumn(
     const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
     const ContextPtr & context,
     ContextMutablePtr & defaults_context,
-    NameSet & visited_columns)
+    NameSet & visited_columns,
+    bool is_default_dependency)
 {
     checkStackSize();
 
-    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    /// Like in the reader, in a default the name means the `ALIAS` column, not a stored subcolumn that has this name.
+    bool is_alias = is_default_dependency && columns.hasAlias(column_name);
+    auto column = is_alias ? std::nullopt : columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
     String name_in_storage = column ? column->getNameInStorage() : column_name;
     if (!visited_columns.insert(name_in_storage).second)
         return false;
@@ -360,7 +363,8 @@ static bool hasStatefulDefaultOfMissingColumn(
     IdentifierNameSet identifiers;
     column_default->expression->collectIdentifierNames(identifiers);
     for (const auto & identifier : identifiers)
-        if (hasStatefulDefaultOfMissingColumn(identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns))
+        if (hasStatefulDefaultOfMissingColumn(
+                identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns, /*is_default_dependency=*/ true))
             return true;
 
     return false;
@@ -375,7 +379,7 @@ bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const
     {
         return hasStatefulDefaultOfMissingColumn(
             column, columns_description, &parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
-            visited_columns);
+            visited_columns, /*is_default_dependency=*/ false);
     });
 }
 
@@ -389,7 +393,7 @@ static bool hasStatefulDefaultOfColumns(const SourceStepWithFilter & reading, co
     {
         return hasStatefulDefaultOfMissingColumn(
             column, columns_description, /* parts */ nullptr, /* mutations_snapshot */ nullptr, reading.getContext(), defaults_context,
-            visited_columns);
+            visited_columns, /*is_default_dependency=*/ false);
     });
 }
 
