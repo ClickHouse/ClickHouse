@@ -78,7 +78,8 @@ std::optional<String> tryUnescapeQueryParameterString(std::string_view value)
             result += c;
             continue;
         }
-        if (++i == value.size())
+        ++i;
+        if (i == value.size())
             return std::nullopt;
         if (value[i] == '\\')
             result += '\\';
