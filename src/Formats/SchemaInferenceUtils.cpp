@@ -1978,6 +1978,17 @@ bool checkIfTypeIsComplete(const DataTypePtr & type)
         return checkIfTypeIsComplete(map_type->getValueType());
     }
 
+    if (which.isVariant())
+    {
+        const auto * variant_type = assert_cast<const DataTypeVariant *>(type.get());
+        for (const auto & variant : variant_type->getVariants())
+        {
+            if (!checkIfTypeIsComplete(variant))
+                return false;
+        }
+        return true;
+    }
+
     return true;
 }
 
