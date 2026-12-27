@@ -485,11 +485,15 @@ Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns, const Colu
 
             if (!column_info.path.empty())
                 column_info.type = ISerialization::createFromPath(column_info.path, column_info.path.size()).type;
-            else if (const auto * object_type = typeid_cast<const DataTypeObject *>(column_to_read.getTypeInStorage().get()))
+            else if (const auto * object_type = typeid_cast<const DataTypeObject *>(column_to_read.getTypeInStorage().get());
+                     object_type && storage_columns)
             {
+                /// A declared path is read directly only for a caller that passes the table columns: other callers
+                /// (e.g. `DeltaLake`, which maps the names in storage to the physical columns of its schema) expect
+                /// a name in storage to be a stored column.
                 /// When the parent column has a default expression, read the whole column, so that the default is
                 /// applied to it when it is missing from the file, and extract the path afterwards.
-                const auto * column_in_storage = storage_columns ? storage_columns->tryGet(column_info.name_in_storage) : nullptr;
+                const auto * column_in_storage = storage_columns->tryGet(column_info.name_in_storage);
                 const bool parent_has_default = column_in_storage && column_in_storage->default_desc.expression;
                 if (!parent_has_default && object_type->getTypedPaths().contains(column_to_read.getSubcolumnName()))
                     column_info.name = column_to_read.name;
@@ -607,7 +611,7 @@ NameSet getSupportedPrewhereColumnsForFormat(
         }
 
         NamesAndTypesList requested_column{column};
-        filterTupleColumnsToRead(requested_column);
+        filterTupleColumnsToRead(requested_column, &metadata_snapshot->columns);
         const auto & readable_column = requested_column.front();
         if (readable_column.getNameInStorage() != name_in_storage)
             names.insert(column.name);
