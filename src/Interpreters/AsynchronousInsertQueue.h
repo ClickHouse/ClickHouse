@@ -11,7 +11,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/StringWithMemoryTracking.h>
 #include <Interpreters/AsynchronousInsertQueueDataKind.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/defines.h>
 
@@ -62,6 +62,9 @@ public:
         /// Future that allows to wait until the query is flushed.
         /// On success, returns the number of rows/bytes actually written.
         std::future<ResultProgress> future{};
+
+        /// Size of the data accepted into the buffer.
+        size_t async_accepted_bytes = 0;
 
         /// Read buffer that contains extracted
         /// from query data in case of too much data.

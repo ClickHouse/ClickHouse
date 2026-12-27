@@ -56,7 +56,17 @@ ColumnPtr castRowsNotInNullMap(
     auto & index_data = indexes->getData();
     size_t visible_index = 0;
     for (size_t i = 0; i < null_map.size(); ++i)
-        index_data[i] = null_map[i] ? default_index : visible_index++;
+    {
+        if (null_map[i])
+        {
+            index_data[i] = default_index;
+        }
+        else
+        {
+            index_data[i] = visible_index;
+            ++visible_index;
+        }
+    }
     return converted->index(*indexes, 0);
 }
 
@@ -72,8 +82,9 @@ ColumnWithTypeAndName prepareForCast(
         return from;
 
     const bool to_can_be_null = isNullableOrLowCardinalityNullable(to);
+    /// `Dynamic` and `Variant` hold NULL themselves, and `CAST` needs the dictionary to give them the `LowCardinality(T)` type.
     if (const auto * from_lc = typeid_cast<const DataTypeLowCardinality *>(from.type.get());
-        from_lc && from_lc->getDictionaryType()->isNullable() && !to_can_be_null && settings.null_as_default)
+        from_lc && from_lc->getDictionaryType()->isNullable() && !canContainNull(*to) && settings.null_as_default)
     {
         const auto & lc_column = assert_cast<const ColumnLowCardinality &>(*from.column);
         DataTypePtr dictionary_type = removeNullable(from_lc->getDictionaryType());
@@ -101,7 +112,8 @@ ColumnWithTypeAndName prepareForCast(
         /// A column without a null map has no NULLs.
         std::optional<NullMapView> null_map = from_null_column.tryGetNullMapData();
         const bool has_nulls = null_map && !memoryIsZero(null_map->data(), 0, null_map->size());
-        const bool strip_nullable = !to_can_be_null
+        /// `Dynamic` and `Variant` hold NULL themselves, so their NULL rows stay NULL whatever `null_as_default` is.
+        const bool strip_nullable = !canContainNull(*to)
             && (settings.null_as_default || (settings.null_tuple_as_default && isTuple(nested.type) && isTuple(to)));
         if (has_nulls && strip_nullable && settings.null_as_default && block_missing_values)
             block_missing_values->setBitsFromNullMap(column_i, *null_map);
@@ -243,7 +255,9 @@ void castImpl(
     }
     else
     {
-        InternalCastSettings internal_settings{.check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum};
+        InternalCastSettings internal_settings{
+            .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
+            .format_settings = settings.format_settings};
         if (settings.tuple_elements_by_name)
             internal_settings.tuple_elements_matching
                 = settings.case_insensitive ? TupleElementsMatching::ByNameCaseInsensitive : TupleElementsMatching::ByName;

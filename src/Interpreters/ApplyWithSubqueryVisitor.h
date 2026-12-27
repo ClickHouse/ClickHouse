@@ -20,7 +20,15 @@ class ApplyWithSubqueryVisitor
 public:
     struct Data
     {
-        std::map<String, ASTPtr> subqueries;
+        /// A CTE body together with whether its copies are marked `recursive_with`, kept in one entry so that
+        /// re-declaring the name in a nested list replaces both at once.
+        struct Subquery
+        {
+            ASTPtr ast;
+            bool recursive_with = false;
+        };
+
+        std::map<String, Subquery> subqueries;
         std::map<String, ASTPtr> literals;
         /// Expression aliases declared with `enable_scopes_for_with_statement` disabled. They reach every
         /// nested select, including through one that does not resolve them itself, so they are kept apart
@@ -50,6 +58,9 @@ public:
     static void visit(ASTSelectQuery & select, size_t max_expanded_ast_elements);
     static void visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements);
     static void visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget);
+
+    static ContextPtr getSubqueryContext(const ASTPtr & settings_ast, const ContextPtr & context);
+    static ContextPtr getSetOperationContext(const ASTs & operands, const ASTPtr & settings_ast, const ContextPtr & context);
 
 private:
     static void visit(ASTPtr & ast, const Data & data);
