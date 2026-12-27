@@ -714,10 +714,12 @@ void MakeValidWorkspace::Impl::run(const GeometryView & geometry, const MakeVali
     }
 
     /// The crossings of the segments are made of products of three coordinates: coordinates of extreme magnitudes
-    /// are moved to the usual ones and back (`TopologyScaling.h`).
-    if (const int shift = TopologyDetail::extremeShift(TopologyDetail::magnitudeOf(geometry)); shift != 0) [[unlikely]]
+    /// are moved to the usual ones and back (`TopologyScaling.h`). It is the magnitude of the points that are left:
+    /// a NaN or an infinity among the points that were removed is no magnitude. The copy is made before the next call
+    /// puts its geometry into the memory that `input` can refer to.
+    if (const int shift = TopologyDetail::extremeShift(TopologyDetail::magnitudeOf(input)); shift != 0) [[unlikely]]
     {
-        const TopologyDetail::ShiftedGeometry shifted(geometry, shift);
+        const TopologyDetail::ShiftedGeometry shifted(input, shift);
         run(shifted.view, options, result);
         TopologyDetail::shiftPoints(result.points, -shift);
         return;

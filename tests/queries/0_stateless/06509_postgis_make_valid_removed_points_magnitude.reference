@@ -1,0 +1,12 @@
+-- A NaN in a text
+8	8	1	1
+-- Infinite coordinates and NaN, in the exterior ring and in the hole
+8	8	8	1	1	1	1
+-- Small coordinates, and the rows of a column
+8	8	1	1
+0	8
+1	8
+2	8
+3	8
+-- A line
+1	1	LINESTRING(0 0,4e+170 4e+170,4e+170 0,0 4e+170)
