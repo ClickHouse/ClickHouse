@@ -28,6 +28,17 @@ struct ScatterByPartitionTransform : IProcessor
 
     String getName() const override { return "ScatterByPartitionTransform"; }
 
+    /// Sets `selector[row]` to the output of each row: the hash of its key columns mapped to `output_size`. The workers of a
+    /// query split rows by it, so it must not change on a release branch.
+    static void computeSelector(
+        const Columns & columns,
+        const ColumnNumbers & key_columns,
+        const DataTypes & hash_input_types,
+        const DataTypes & hash_cast_types,
+        size_t output_size,
+        PaddedPODArray<UInt32> & hash,
+        IColumn::Selector & selector);
+
     Status prepare() override;
     void work() override;
 

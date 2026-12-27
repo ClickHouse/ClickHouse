@@ -157,6 +157,39 @@ bool ScatterByPartitionTransform::pushOutputChunks()
     return true;
 }
 
+void ScatterByPartitionTransform::computeSelector(
+    const Columns & columns,
+    const ColumnNumbers & key_columns,
+    const DataTypes & hash_input_types,
+    const DataTypes & hash_cast_types,
+    size_t output_size,
+    PaddedPODArray<UInt32> & hash,
+    IColumn::Selector & selector)
+{
+    const size_t num_rows = columns[key_columns.front()]->size();
+
+    /// Cast to size_t to select the (count, value) overload of `assign`: on Darwin `UInt64` is
+    /// `unsigned long long` while `size_t` is `unsigned long`, so without the cast the iterator-pair
+    /// overload would be deduced and fail to compile.
+    hash.assign(static_cast<size_t>(num_rows), WEAK_HASH32_INITIAL_VALUE);
+
+    for (size_t i = 0; i < key_columns.size(); ++i)
+    {
+        const auto & column = columns[key_columns[i]];
+        const auto & cast_type = hash_cast_types.empty() ? nullptr : hash_cast_types[i];
+        if (cast_type && !cast_type->equals(*hash_input_types[i]))
+        {
+            auto casted = castColumn({column, hash_input_types[i], ""}, cast_type);
+            replaceNegativeZeros(casted)->computeHashInto(0, num_rows, hash.data(), false);
+        }
+        else
+            replaceNegativeZeros(column)->computeHashInto(0, num_rows, hash.data(), false);
+    }
+
+    selector.resize(num_rows);
+    mapToRange(hash.data(), num_rows, static_cast<UInt32>(output_size), selector.data());
+}
+
 void ScatterByPartitionTransform::generateOutputChunks()
 {
     auto num_rows = chunk.getNumRows();
@@ -226,26 +259,7 @@ void ScatterByPartitionTransform::generateOutputChunks()
 
     chassert(!columns.empty());
 
-    /// Cast to size_t to select the (count, value) overload of `assign`: on Darwin `UInt64` is
-    /// `unsigned long long` while `size_t` is `unsigned long`, so without the cast the iterator-pair
-    /// overload would be deduced and fail to compile.
-    hash.assign(static_cast<size_t>(num_rows), WEAK_HASH32_INITIAL_VALUE);
-
-    for (size_t i = 0; i < key_columns.size(); ++i)
-    {
-        const auto & column = columns[key_columns[i]];
-        const auto & cast_type = hash_cast_types.empty() ? nullptr : hash_cast_types[i];
-        if (cast_type && !cast_type->equals(*hash_input_types[i]))
-        {
-            auto casted = castColumn({column, hash_input_types[i], ""}, cast_type);
-            replaceNegativeZeros(casted)->computeHashInto(0, num_rows, hash.data(), false);
-        }
-        else
-            replaceNegativeZeros(column)->computeHashInto(0, num_rows, hash.data(), false);
-    }
-
-    selector.resize(num_rows);
-    mapToRange(hash.data(), num_rows, static_cast<UInt32>(output_size), selector.data());
+    computeSelector(columns, key_columns, hash_input_types, hash_cast_types, output_size, hash, selector);
 
     for (const auto & column : columns)
     {
