@@ -56,7 +56,17 @@ ColumnPtr castRowsNotInNullMap(
     auto & index_data = indexes->getData();
     size_t visible_index = 0;
     for (size_t i = 0; i < null_map.size(); ++i)
-        index_data[i] = null_map[i] ? default_index : visible_index++;
+    {
+        if (null_map[i])
+        {
+            index_data[i] = default_index;
+        }
+        else
+        {
+            index_data[i] = visible_index;
+            ++visible_index;
+        }
+    }
     return converted->index(*indexes, 0);
 }
 
@@ -245,7 +255,9 @@ void castImpl(
     }
     else
     {
-        InternalCastSettings internal_settings{.check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum};
+        InternalCastSettings internal_settings{
+            .check_conversion_from_numbers_to_enum = settings.check_conversion_from_numbers_to_enum,
+            .format_settings = settings.format_settings};
         if (settings.tuple_elements_by_name)
             internal_settings.tuple_elements_matching
                 = settings.case_insensitive ? TupleElementsMatching::ByNameCaseInsensitive : TupleElementsMatching::ByName;

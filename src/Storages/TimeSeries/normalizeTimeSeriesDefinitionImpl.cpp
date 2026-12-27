@@ -3097,6 +3097,11 @@ namespace
 }
 
 
+void rewriteTimeSeriesStoredTypes(ASTCreateQuery & create_query)
+{
+    rewriteStoredTypes(create_query);
+}
+
 void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const NormalizeTimeSeriesDefinitionParams & params)
 {
     chassert(create_query.is_time_series_table);

@@ -761,7 +761,10 @@ static void gatherField(
         const size_t row = source_row(i);
         char * dst = destination_row(i);
         if constexpr (nullable)
-            *dst++ = static_cast<char>(null_map[row]);
+        {
+            *dst = static_cast<char>(null_map[row]);
+            ++dst;
+        }
         memcpy(dst, values + row * bytes, bytes);
     }
 }
@@ -918,7 +921,11 @@ ALWAYS_INLINE char * IColumnHelper<Derived, Parent>::serializeValueIntoMemory(si
 
     const auto & self = static_cast<const Derived &>(*this);
     auto raw_data = self.getDataAt(n);
-    memcpy(memory, raw_data.data(), raw_data.size());
+    if constexpr (std::endian::native != std::endian::little && EndianSerialization<Derived>)
+        reverseMemcpy(memory, raw_data.data(), raw_data.size());
+    else
+        memcpy(memory, raw_data.data(), raw_data.size());
+
     return memory + raw_data.size();
 }
 

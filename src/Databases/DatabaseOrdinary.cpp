@@ -733,7 +733,7 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     /// `DatabaseCatalog` before it creates the loading jobs, so the graph is already complete here,
     /// and it also holds the views of the databases that were loaded earlier. A view created later
     /// resolves its source table, and that materializes and starts up the stand-in on the spot,
-    /// through `StorageProxy::getStorageSnapshot`.
+    /// through `StorageTableProxy::getStorageSnapshot`.
     if (query.storage && query.storage->engine && isPushSourceEngine(query.storage->engine->name)
         && !DatabaseCatalog::instance().getDependentViews(StorageID{name}).empty())
         return false;
