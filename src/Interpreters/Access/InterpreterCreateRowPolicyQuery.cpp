@@ -5,9 +5,11 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/RowPolicy.h>
+#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
+#include <Interpreters/replaceLegacyToTime.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
@@ -16,6 +18,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool use_legacy_to_time;
+}
 
 namespace ErrorCodes
 {
@@ -56,6 +63,12 @@ BlockIO InterpreterCreateRowPolicyQuery::execute()
     const auto updated_query_ptr = removeOnClusterClauseIfNeeded(query_ptr, getContext());
     auto & query = updated_query_ptr->as<ASTCreateRowPolicyQuery &>();
     auto required_access = getRequiredAccess();
+
+    /// A filter is resolved again for every reader, so the spelling of `toTime` chosen by the settings of this query is written out.
+    if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
+        for (const auto & [filter_type, filter] : query.filters)
+            if (filter)
+                replaceLegacyToTime(*filter);
 
     /// Must be done before replication: a DDL worker resolves a bare table name in its own current database.
     query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
