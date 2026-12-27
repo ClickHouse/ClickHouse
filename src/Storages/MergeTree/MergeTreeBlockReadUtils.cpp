@@ -526,7 +526,7 @@ bool hasColumnValuesInPart(const IMergeTreeDataPartInfoForReader & part, const C
     return true;
 }
 
-/// Returns the names in storage of the columns `names` and of all columns that are read to compute the ones that the part has no values for.
+/// The columns `names` and, recursively, the inputs of the defaults of those that the part has no values for.
 static NameSet collectColumnsReadByDefaults(const ColumnsDescription & columns, const IMergeTreeDataPartInfoForReader & part, Names names)
 {
     NameSet result;
@@ -601,8 +601,7 @@ void addPatchPartsColumns(
 
     NameSet required_key_columns;
 
-    /// If the query needs these columns, they are computed before patches are applied, so they are read in the first step
-    /// together with their inputs.
+    /// These columns are computed before patches are applied, so the first step has to read them and their inputs.
     if (const auto part_alter_conversions = data_part_info_for_reader.getAlterConversions())
     {
         const auto & metadata = *storage_snapshot->metadata;

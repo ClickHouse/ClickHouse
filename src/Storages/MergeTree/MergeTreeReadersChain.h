@@ -133,7 +133,6 @@ private:
 
     NameSet columns_computed_by_mutation_steps;
 
-    /// See `getSortingKeyColumnsFromDefaults`.
     NameSet key_columns_changed_by_patches;
 
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).

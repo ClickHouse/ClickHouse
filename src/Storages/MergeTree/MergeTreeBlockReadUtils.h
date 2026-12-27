@@ -38,14 +38,11 @@ bool isSubcolumnMissingFromMarkerType(
 
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
 
-/// Whether the part has values of its own for the column: it stores the column or omits it with a marker
-/// (see `SerializationInfoByName::MissingColumnInfo`), and no `CLEAR COLUMN` of it is pending. Otherwise the column is computed
-/// from its default.
+/// Whether the part stores the column or omits it with a `MissingColumnInfo` marker, and no `CLEAR COLUMN` of it is pending.
 bool hasColumnValuesInPart(const IMergeTreeDataPartInfoForReader & part, const ColumnsDescription & columns, const String & name_in_storage);
 
-/// The names in storage of the sorting key columns that the part has no values for (see `hasColumnValuesInPart`) and whose
-/// default expressions read one of `changed_columns`, directly or through other such columns. The rows of the part are sorted
-/// by the values computed before the change. The other sorting key columns have the same values before and after it.
+/// The sorting key columns that the part has no values for and whose defaults read one of `changed_columns`, directly or not.
+/// The rows of the part are sorted by the values that these columns have before the change.
 NameSet getSortingKeyColumnsFromDefaults(
     const StorageInMemoryMetadata & metadata, const IMergeTreeDataPartInfoForReader & part, const NameSet & changed_columns);
 

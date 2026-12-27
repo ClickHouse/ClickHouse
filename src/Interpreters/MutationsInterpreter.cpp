@@ -2055,10 +2055,7 @@ void MutationsInterpreter::prepare(bool dry_run)
         }
     }
 
-    /// The rows of the part are sorted by the values that these columns have before the mutation, so they are written from the
-    /// first stage, which reads the part. The mutation has to change an input of their `DEFAULT`: otherwise they keep their values,
-    /// and the `DEFAULT` may throw. Computing a column again (or resetting it by a TTL) changes it only if the part has values for
-    /// it: without them, as after `CLEAR COLUMN`, it is already read as the result of its expression or default.
+    /// The rows of the part are sorted by the values that its missing sorting key columns have before the mutation.
     if (const auto & part = source.getMergeTreeDataPart();
         part && !settings.apply_on_fly_for_read && mutation_kind.mutation_kind != MutationKind::MUTATE_INDEX_STATISTICS_PROJECTION)
     {
@@ -2067,6 +2064,7 @@ void MutationsInterpreter::prepare(bool dry_run)
         NameSet changed_columns = updated_columns;
         changed_columns.insert(patch_updated_columns.begin(), patch_updated_columns.end());
 
+        /// A column that the part has no values for is already read as the result of its expression or default.
         auto add_column_computed_again = [&](const String & name)
         {
             if (hasColumnValuesInPart(part_info, metadata_snapshot->getColumns(), name))
