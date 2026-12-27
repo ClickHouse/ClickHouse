@@ -250,9 +250,11 @@ Training makes one pass over the rows and does not check whether the model has c
 A bad model is returned without an error, so always test the model on rows that were not used for training.
 
 - Standardize the features: subtract the average and divide by `stddevPop`. Features with different scales can make the weights infinite.
+- Before you predict, standardize the new rows with the average and `stddevPop` of the training data. Otherwise the predictions are wrong, and no error is reported.
+- Leave out constant features. Their `stddevPop` is `0`, and the division makes all weights `nan`.
 - Set `learning_rate` and `l2_regularization_coef` explicitly, and compare several values. The defaults often give a poor model.
 - Read the rows in random order. A table sorted by the target gives a biased model.
-- Use at least `mini_batch_size` rows. With fewer rows, all weights stay zero.
+- Use many more rows than `mini_batch_size`. If no thread reads at least `mini_batch_size` rows, all weights stay zero.
 - For a small table, make several passes: `FROM numbers(100) AS n CROSS JOIN train_data`.
 
 The result can depend on `max_threads`: each thread trains on a part of the rows, and then the weights are averaged.
@@ -266,7 +268,7 @@ Training in another tool, such as scikit-learn, is often more practical in these
 - The data set is small. A solver that runs until it converges is faster than many passes, and has no learning rate to tune.
 - You need more than two classes, or class weights.
 
-You can still predict in ClickHouse. Pass the trained weights to [`dotProduct`](/reference/functions/regular-functions/tuple-functions#dotProduct):
+You can still predict in ClickHouse with a linear model or a binary logistic model. Pass the trained weights to [`dotProduct`](/reference/functions/regular-functions/tuple-functions#dotProduct):
 
 ```sql
 WITH [0.5, -1.2] AS weights, 0.3 AS bias
