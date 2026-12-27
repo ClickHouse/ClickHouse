@@ -1,7 +1,8 @@
 import traceback
 
-from ci.defs.defs import S3_BUCKET_NAME, BuildTypes
+from ci.defs.defs import BASE_BRANCH, S3_BUCKET_NAME, BuildTypes
 from ci.praktika.info import Info
+from ci.praktika.result import Result
 from ci.praktika.s3 import S3
 from ci.praktika.utils import Shell
 
@@ -36,13 +37,16 @@ BUILD_TYPE_TO_FILES = {
     BuildTypes.AMD_WINDOWS: (("self-extracting/clickhouse.exe", "clickhouse.exe"),),
 }
 
+# The platforms of the CI runners. Publish the agent once per platform, at the first location.
+METRICS_AGENT_BUILDS = (BuildTypes.AMD_RELEASE, BuildTypes.ARM_RELEASE, BuildTypes.ARM_DARWIN)
+
 
 def check():
     info = Info()
     Shell.check("find ./ci/tmp/build/programs -type f", verbose=True)
     if not info.pr_number and not info.is_merge_queue_event and info.repo_name == "ClickHouse/ClickHouse":
         for build_type, locations in BUILD_TYPE_TO_STATIC_LOCATION.items():
-            if build_type in info.job_name:
+            if f"({build_type})" in info.job_name:
                 print("Upload builds to static location")
                 try:
                     files = BUILD_TYPE_TO_FILES.get(build_type, SELF_EXTRACTING_FILES)
@@ -55,12 +59,23 @@ def check():
                             )
                 except AssertionError:
                     raise
-                except Exception as e:
+                except Exception:
                     traceback.print_exc()
+                # Post hooks also run after a failed build or smoke test.
+                if (
+                    info.git_branch == BASE_BRANCH
+                    and build_type in METRICS_AGENT_BUILDS
+                    and Result.from_fs(info.job_name).is_success()
+                ):
+                    S3.copy_file_to_s3(
+                        local_path="./ci/tmp/build/programs/clickhouse-metrics-agent-stripped",
+                        s3_path=f"{S3_BUCKET_NAME}/{info.git_branch}/{locations[0]}/clickhouse-metrics-agent",
+                        with_rename=True,
+                    )
                 return
         print(f"Not applicable for [{info.job_name}]")
     else:
-        print(f"Not applicable")
+        print("Not applicable")
     return True
 
 
