@@ -326,16 +326,48 @@ void MergeTreeMarksLoader::startAsyncLoadOfRanges(const MarkRanges & ranges)
     if (!reader.hasMissingMarks(*loaded_marks, ranges, num_columns_in_mark))
         return;
 
-    /// The job owns everything it uses, and nothing waits for it.
-    scheduleFromThreadPoolUnsafe<void>(
-        [loaded_marks, reader_of_job = std::move(reader), ranges, num_columns = num_columns_in_mark]
+    std::lock_guard lock(load_mutex);
+
+    /// The jobs that are over are not needed anymore: their exceptions, if any, are for the reader that asks
+    /// for the marks, which reads them itself then.
+    std::erase_if(range_futures, [](const std::future<void> & range_future)
+    {
+        return range_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+
+    /// The destructor waits for the job, so the job can use this loader.
+    range_futures.push_back(scheduleFromThreadPoolUnsafe<void>(
+        [this, loaded_marks, reader_of_job = std::move(reader), ranges]
         {
             auto component_guard = Coordination::setCurrentComponent("MergeTreeMarksLoader::startAsyncLoadOfRanges");
             ProfileEvents::increment(ProfileEvents::BackgroundLoadingMarksTasks);
-            reader_of_job.loadMissingMarks(*loaded_marks, ranges, num_columns);
+            reader_of_job.loadMissingMarks(*loaded_marks, ranges, num_columns_in_mark);
+            updateCache(loaded_marks);
         },
         *load_marks_threadpool,
-        ThreadName::LOAD_MARKS);
+        ThreadName::LOAD_MARKS));
+}
+
+void MergeTreeMarksLoader::updateCache(const MarkCache::MappedPtr & loaded_marks) const
+{
+    if (!mark_cache || !loaded_marks->takeCacheUpdate())
+        return;
+
+    try
+    {
+        /// Both do nothing if the cache does not hold these marks, for example, if it has evicted them.
+        auto key = getCacheKey();
+        if (auto packed_marks = loaded_marks->getPacked())
+            mark_cache->replaceIfMatches(key, loaded_marks, packed_marks);
+        else
+            mark_cache->updateIfMatches(key, [&](const MarkCache::MappedPtr & resident) { return resident == loaded_marks; });
+    }
+    catch (...)
+    {
+        /// Let another call make the update.
+        loaded_marks->requestCacheUpdate();
+        throw;
+    }
 }
 
 MergeTreeMarksLoader::~MergeTreeMarksLoader()
@@ -345,6 +377,9 @@ MergeTreeMarksLoader::~MergeTreeMarksLoader()
         is_canceled = true;
         future.wait();
     }
+
+    for (auto & range_future : range_futures)
+        range_future.wait();
 }
 
 MergeTreeMarksGetterPtr MergeTreeMarksLoader::loadMarks()
@@ -747,8 +782,13 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
             ProfileEvents::increment(ProfileEvents::BackgroundLoadingMarksTasks);
             auto loaded_marks = loadMarksSync();
             if (ranges_to_load_asynchronously && loaded_marks->isLoadedOnDemand())
+            {
                 MergeTreeMarksFileReader(data_part_reader, mrk_path, read_settings)
                     .loadMissingMarks(*loaded_marks, *ranges_to_load_asynchronously, num_columns_in_mark);
+                /// The marks are in the cache already, without what is loaded here, and the reader of this
+                /// loader may never ask for a mark.
+                updateCache(loaded_marks);
+            }
             return loaded_marks;
         },
         *load_marks_threadpool,

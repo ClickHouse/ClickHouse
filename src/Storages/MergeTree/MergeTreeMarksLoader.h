@@ -4,6 +4,7 @@
 #include <Storages/MarkCache.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <future>
@@ -119,9 +120,8 @@ public:
     /// as the loads of whole files do.
     void startAsyncLoad(const MarkRanges & ranges);
     /// For a reader that goes on to other rows with the marks it has loaded: if they are loaded on demand, a job
-    /// reads the marks of `ranges` that are missing, for the same reason. Nothing waits for the job: a reader that
-    /// needs a mark before the job has read it waits for the range of the file that the job has claimed, or reads
-    /// the mark itself.
+    /// reads the marks of `ranges` that are missing, for the same reason. A reader that needs a mark before the job
+    /// has read it waits for the range of the file that the job has claimed, or reads the mark itself.
     void startAsyncLoadOfRanges(const MarkRanges & ranges);
     MergeTreeMarksGetterPtr loadMarks();
     size_t getNumColumns() const { return num_columns_in_mark; }
@@ -167,6 +167,13 @@ private:
     std::future<MarkCache::MappedPtr> future;
     /// The ranges whose marks the asynchronous job loads, if the marks are loaded on demand.
     std::shared_ptr<const MarkRanges> ranges_to_load_asynchronously;
+    /// The jobs of `startAsyncLoadOfRanges`. The destructor waits for them, as it waits for `future`.
+    VectorWithMemoryTracking<std::future<void>> range_futures;
+
+    /// Tells the cache that marks which are loaded on demand have grown, or replaces them in the cache with the
+    /// bit-packed marks, as `MergeTreeMarksGetter` does after it has read a mark: a job that loads marks does it
+    /// itself, because its reader may never ask for a mark.
+    void updateCache(const MarkCache::MappedPtr & loaded_marks) const;
     ThreadPool * load_marks_threadpool;
     std::atomic<bool> is_canceled{false};
 };
