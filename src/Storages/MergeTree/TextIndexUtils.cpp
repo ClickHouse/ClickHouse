@@ -802,7 +802,7 @@ void MergeTextIndexesTask::checkRowIdsInPart(std::span<const UInt32> row_ids, si
     if (!merged_part_offsets || row_ids.empty())
         return;
 
-    /// The row ids are sorted by the format, so the last one bounds them all.
+    /// The row ids are sorted by the format (deserialization verifies it), so the last one bounds them all.
     /// The offsets map has an entry per row of the part, and a row id beyond it would be looked up outside of the map.
     size_t part_rows = merged_part_offsets->getPartRowsCount(part_index);
 
@@ -820,7 +820,7 @@ void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
     size_t first_rank = cursor.num_decoded;
     cursor.num_decoded += row_ids.size();
 
-    if (!merged_part_offsets)
+    if (!merged_part_offsets || row_ids.empty())
         return;
 
     size_t part_index = segments[cursor.source->source_num].part_index;
@@ -830,8 +830,9 @@ void MergeTextIndexesTask::adjustPartOffsets(PostingsMergeCursor & cursor)
     if (!offsets_with_drops)
     {
         const auto & offsets = assert_cast<const MergedPartOffsets &>(*merged_part_offsets);
-        for (UInt32 & row_id : row_ids)
-            row_id = adjustPartOffset(offsets, part_index, row_id);
+        /// A merge keeps the order of the rows of a part, so the last row id is remapped to the largest row id.
+        adjustPartOffset(offsets, part_index, row_ids.back());
+        offsets.mapOffsets(part_index, row_ids);
         return;
     }
 
@@ -917,7 +918,7 @@ bool MergeTextIndexesTask::advancePostingsCursor(PostingsMergeCursor & cursor)
         cursor.weights.clear();
         readPostingsSegment(source, cursor.next_segment, cursor.row_ids, cursor.weights);
 
-        /// Deserialization rejects an empty segment and a segment outside its row range; the order inside is not verified.
+        /// Deserialization rejects an empty segment, a segment outside its row range and row ids out of order.
         chassert(!cursor.row_ids.empty());
         adjustPartOffsets(cursor);
 

@@ -661,6 +661,24 @@ bool ColumnIndex::containsDefault() const
     return contains;
 }
 
+size_t ColumnIndex::countRuns(size_t max_runs) const
+{
+    size_t runs = 0;
+
+    auto count_runs = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    {
+        const auto & data = getIndexesData<CurIndexType>();
+        if (data.empty() || max_runs == 0)
+            return;
+        runs = 1;
+        for (size_t row = 1; row < data.size() && runs < max_runs; ++row)
+            runs += data[row] != data[row - 1];
+    };
+
+    callForType(std::move(count_runs), size_of_type);
+    return runs;
+}
+
 void ColumnIndex::computeHashInto(
     PaddedSpan<const UInt32> dict_hash, size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const
 {

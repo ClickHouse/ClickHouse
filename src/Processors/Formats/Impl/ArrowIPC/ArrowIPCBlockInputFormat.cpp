@@ -95,7 +95,7 @@ bool dictionaryValueTypesEqual(const ArrowIPC::ArrowType & a, const ArrowIPC::Ar
 
 ArrowIPCBlockInputFormat::ArrowIPCBlockInputFormat(
     ReadBuffer & in_, SharedHeader header_, bool stream_, size_t max_block_size_, const FormatSettings & format_settings_)
-    : IInputFormat(header_, &in_)
+    : IInputFormat(std::move(header_), &in_)
     , stream(stream_)
     , max_block_size(max_block_size_)
     , block_missing_values(getPort().getHeader().columns())
@@ -364,6 +364,7 @@ RequestedTypeCastSettings requestedTypeCastSettings(const FormatSettings & forma
         .case_insensitive = format_settings.arrow.case_insensitive_column_matching,
         .null_tuple_as_default = !format_settings.schema_inference_allow_nullable_tuple_type,
         .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+        .format_settings = &format_settings,
     };
 }
 
@@ -813,7 +814,8 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
 
     if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(from_no_null.get()))
     {
-        const auto * to_variant = typeid_cast<const DataTypeVariant *>(ArrowIPC::stripHint(to_type).get());
+        const DataTypePtr to_stripped = ArrowIPC::stripHint(to_type);
+        const auto * to_variant = typeid_cast<const DataTypeVariant *>(to_stripped.get());
         if (!to_variant || !repair_variants)
             return {col, from_type};
         return repairVariantElements(col, from_type, *from_variant, *to_variant, case_insensitive, format_settings);
@@ -858,13 +860,15 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     {
         if (const auto * str = typeid_cast<const ColumnString *>(&nested))
         {
+            /// The tag names the type with its custom name (e.g. `SimpleAggregateFunction`), which `stripHint` drops.
+            const DataTypePtr tagged_type = removeLowCardinalityAndNullable(to_type);
             if (MutableColumnPtr typed
-                = ArrowIPC::deserializeOpaqueBinaryLeaf(*str, undefined_rows(), to_leaf, *field, format_settings))
+                = ArrowIPC::deserializeOpaqueBinaryLeaf(*str, undefined_rows(), tagged_type, *field, format_settings))
             {
                 if (nullable && to_leaf->canBeInsideNullable())
                     return {ColumnNullable::create(std::move(typed), nullable->tryGetNullMapColumnPtr()),
                             make_intrusive<DataTypeNullable>(to_leaf)};
-                return {ColumnPtr(std::move(typed)), to_leaf};
+                return {ColumnPtr(std::move(typed)), tagged_type};
             }
         }
     }
@@ -1560,6 +1564,7 @@ cat forex_eurusd.arrow | clickhouse-client --query="INSERT INTO some_table FORMA
 | `output_format_arrow_unsupported_types_as_binary`                                                                        | Superseded by `output_format_arrow_unsupported_types`: `0` means `throw`, `1` means `binary`. Only consulted while that setting is left at its default. | `1`          |
 | `output_format_arrow_use_64_bit_indexes_for_dictionary`                                                                  | Always use 64 bit integers for dictionary indexes in Arrow format                                  | `0`          |
 | `output_format_arrow_use_signed_indexes_for_dictionary`                                                                  | Use signed integers for dictionary indexes in Arrow format                                         | `1`          |
+| `output_format_arrow_row_group_size`                                                                                     | Maximum rows per record batch from each ClickHouse block in Arrow and ArrowStream output formats   | `1000000`    |
 )DOCS_MD"});
 
     factory.setDocumentation("ArrowStream", Documentation{

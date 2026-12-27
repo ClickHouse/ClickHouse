@@ -54,7 +54,7 @@ namespace
 }
 
 MySQLDumpRowInputFormat::MySQLDumpRowInputFormat(ReadBuffer & in_, SharedHeader header_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(header_, in_, params_)
+    : IRowInputFormat(header_, in_, std::move(params_))
     , table_name(format_settings_.mysql_dump.table_name)
     , types(header_->getDataTypes())
     , format_settings(format_settings_)
@@ -737,6 +737,7 @@ void registerInputFormatMySQLDump(FormatFactory & factory)
     {
         return std::make_shared<MySQLDumpRowInputFormat>(buf, std::make_shared<const Block>(header), params, settings);
     });
+    factory.markInputFormatIsText("MySQLDump");
 
     factory.setDocumentation("MySQLDump", Documentation{
         .description = R"DOCS_MD(

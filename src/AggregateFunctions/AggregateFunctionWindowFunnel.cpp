@@ -122,11 +122,11 @@ struct AggregateFunctionWindowFunnelData
     void serialize(WriteBuffer & buf) const
     {
         writeBinary(sorted, buf);
-        writeBinary(events_list.size(), buf);
+        writeBinaryLittleEndian(events_list.size(), buf);
 
         for (const auto & events : events_list)
         {
-            writeBinary(events.first, buf);
+            writeBinaryLittleEndian(events.first, buf);
             writeBinary(events.second, buf);
         }
     }
@@ -136,7 +136,7 @@ struct AggregateFunctionWindowFunnelData
         readBinary(sorted, buf);
 
         size_t size = 0;
-        readBinary(size, buf);
+        readBinaryLittleEndian(size, buf);
 
         if (size > 100'000'000) /// The constant is arbitrary
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large size of the state of windowFunnel");
@@ -150,7 +150,7 @@ struct AggregateFunctionWindowFunnelData
 
         for (size_t i = 0; i < size; ++i)
         {
-            readBinary(timestamp, buf);
+            readBinaryLittleEndian(timestamp, buf);
             readBinary(event, buf);
             events_list.emplace_back(timestamp, event);
         }
@@ -252,13 +252,13 @@ struct AggregateFunctionWindowFunnelStrictOnceData
     void serialize(WriteBuffer & buf) const
     {
         writeBinary(sorted, buf);
-        writeBinary(events_list.size(), buf);
+        writeBinaryLittleEndian(events_list.size(), buf);
 
         for (const auto & event : events_list)
         {
-            writeBinary(event.timestamp, buf);
+            writeBinaryLittleEndian(event.timestamp, buf);
             writeBinary(event.event_type, buf);
-            writeBinary(event.unique_id, buf);
+            writeBinaryLittleEndian(event.unique_id, buf);
         }
     }
 
@@ -267,7 +267,7 @@ struct AggregateFunctionWindowFunnelStrictOnceData
         readBinary(sorted, buf);
 
         size_t events_size = 0;
-        readBinary(events_size, buf);
+        readBinaryLittleEndian(events_size, buf);
 
         if (events_size > 100'000'000) /// Arbitrary limit to prevent excessive memory allocation
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large size of the state of windowFunnel");
@@ -282,9 +282,9 @@ struct AggregateFunctionWindowFunnelStrictOnceData
 
         for (size_t i = 0; i < events_size; ++i)
         {
-            readBinary(timestamp, buf);
+            readBinaryLittleEndian(timestamp, buf);
             readBinary(event_type, buf);
-            readBinary(unique_id, buf);
+            readBinaryLittleEndian(unique_id, buf);
             if (unique_id >= max_unique_id)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Too large event identifier in the state of windowFunnel");
             next_unique_id = std::max(next_unique_id, unique_id + 1);

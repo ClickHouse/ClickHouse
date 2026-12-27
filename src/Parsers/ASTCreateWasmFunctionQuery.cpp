@@ -123,7 +123,7 @@ String ASTCreateWasmFunctionQuery::getFunctionName() const
     return getIdentifierName(function_name_ast);
 }
 
-void ASTCreateWasmFunctionQuery::setModuleHash(String hash_str)
+void ASTCreateWasmFunctionQuery::setModuleHash(const String & hash_str)
 {
     module_hash_ast = make_intrusive<ASTLiteral>(hash_str);
 }

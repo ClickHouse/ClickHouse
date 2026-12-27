@@ -1198,10 +1198,12 @@ char * writeFixedDigits(const UInt512 & value, UInt32 width, char * p)
     return end;
 }
 
-void setUseAVX512ItoaForTests([[maybe_unused]] bool value)
+void setUseAVX512ItoaForTests(bool value)
 {
 #if defined(__x86_64__)
     has_avx512_ifma = value && detectAVX512IFMA();
+#else
+    UNUSED(value);
 #endif
 }
 

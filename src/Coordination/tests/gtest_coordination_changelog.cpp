@@ -557,6 +557,9 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestFlushThrottling)
 /// without holding the writer lock, and the next append dereferenced the destroyed file buffer.
 TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFailure)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -602,11 +605,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestAppendAfterPreallocationFai
     ASSERT_EQ(changelog_reader.next_slot(), 3);
     EXPECT_EQ(changelog_reader.entry_at(1)->get_term(), 78);
     EXPECT_EQ(changelog_reader.entry_at(2)->get_term(), 77);
+#endif
 }
 
 /// A compaction that covers a failed entry, as after a snapshot install, makes later entries durable again.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionPastFailedAppend)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -628,10 +635,14 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionPastFailedAppend)
     EXPECT_EQ(changelog.append(entry), 8);
     EXPECT_TRUE(changelog.flush());
     EXPECT_EQ(changelog.last_durable_index(), 8);
+#endif
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionKeepsUnwrittenEntriesNotDurable)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -662,11 +673,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionKeepsUnwrittenEnt
     changelog.write_at(3, entry);
     EXPECT_TRUE(changelog.flush());
     EXPECT_EQ(changelog.last_durable_index(), 3);
+#endif
 }
 
 /// `discard_all` removes every file, so an earlier failed append must not block the appends of the new log.
 TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAllAfterFailedAppend)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -690,11 +705,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestDiscardAllAfterFailedAppend
     EXPECT_EQ(changelog.append(entry), 6);
     EXPECT_TRUE(changelog.flush());
     EXPECT_EQ(changelog.last_durable_index(), 6);
+#endif
 }
 
 /// The failed entry is the first one appended to a file continued after a restart, so the file holds entries before it.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionAroundFailedAppendInContinuedFile)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -748,11 +767,15 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionAroundFailedAppen
     EXPECT_EQ(changelog_reader.start_index(), 8);
     ASSERT_EQ(changelog_reader.next_slot(), 9);
     EXPECT_EQ(changelog_reader.entry_at(8)->get_term(), 78);
+#endif
 }
 
 /// The failed entry is the first one of a file started by rotation, so a compaction up to the entry before it keeps that file.
 TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionBeforeFailedAppendInRotatedFile)
 {
+#if !defined(OS_LINUX)
+    GTEST_SKIP() << "Changelog files are preallocated only on Linux, and the failpoint is evaluated only there.";
+#else
     ChangelogDirTest test("./logs");
     this->setLogDirectory("./logs");
 
@@ -791,6 +814,7 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestCompactionBeforeFailedAppen
     ASSERT_EQ(changelog_reader.next_slot(), 7);
     EXPECT_EQ(changelog_reader.start_index(), 6);
     EXPECT_EQ(changelog_reader.entry_at(6)->get_term(), 78);
+#endif
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogTestFile)
@@ -3565,6 +3589,50 @@ TYPED_TEST(CoordinationChangelogTest, DirectPathEvictedReadsAndByteHints)
     ASSERT_EQ(hint_max->size(), 20u); // a huge hint must not truncate
 }
 
+// Entries appended to a changelog continued after a restart must be read back from their own position
+// once evicted from the cache, also on a disk whose write buffer has no file descriptor.
+TYPED_TEST(CoordinationChangelogTest, EvictedEntriesOfContinuedChangelogOnObjectStorage)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "Compressed logs not supported in the read by position";
+
+    ChangelogDirTest metadata_dir("./logs_metadata");
+    ChangelogDirTest objects_dir("./logs_objects");
+    this->keeper_context->setLogDisk(createLocalObjectStorageDisk("./logs_metadata", "./logs_objects").first);
+
+    const DB::LogFileSettings settings{
+        .force_sync = false,
+        .compress_logs = false,
+        .rotate_interval = 10,
+        .latest_logs_cache_size_threshold = 1,
+    };
+
+    {
+        DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        writer.readChangelogAndInitWriter(0, 0);
+        for (uint64_t i = 1; i <= 5; ++i)
+            writer.appendEntry(i, getLogEntry("entry", i));
+        writer.flush();
+    }
+
+    /// Continues changelog_1_10.bin in append mode, index 11 rotates it.
+    DB::Changelog changelog(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.readChangelogAndInitWriter(0, 0);
+    for (uint64_t i = 6; i <= 11; ++i)
+        changelog.appendEntry(i, getLogEntry("entry", i));
+    changelog.flush();
+    /// Applies the locations written by the first flush, which evicts 6..10 from the cache.
+    changelog.flush();
+
+    const uint64_t reads_before = ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile];
+    for (uint64_t i = 6; i <= 10; ++i)
+    {
+        auto entry = changelog.entryAt(i);
+        ASSERT_NE(entry, nullptr);
+        EXPECT_EQ(entry->get_term(), i) << "Wrong entry read at index " << i;
+    }
+    EXPECT_EQ(ProfileEvents::global_counters[ProfileEvents::KeeperLogsEntryReadFromFile] - reads_before, 5u);
+}
 
 
 // Stress: concurrent appends and disk reads detect races under TSan.
