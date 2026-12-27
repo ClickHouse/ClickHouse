@@ -10,7 +10,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsDateTimeInputFormat date_time_input_format;
 }
 
 std::unique_ptr<QueryPlan> createLocalPlan(
@@ -21,8 +20,7 @@ std::unique_ptr<QueryPlan> createLocalPlan(
     size_t shard_num,
     size_t shard_count,
     bool build_logical_plan,
-    const std::string & default_database,
-    bool * used_date_time_input_format)
+    const std::string & default_database)
 {
     checkStackSize();
 
@@ -48,12 +46,6 @@ std::unique_ptr<QueryPlan> createLocalPlan(
         .ignoreASTOptimizations();
 
     select_query_options.build_logical_plan = build_logical_plan;
-    if (build_logical_plan)
-    {
-        select_query_options.logical_plan_date_time_input_format = new_context->getSettingsRef()[Setting::date_time_input_format].value;
-        if (used_date_time_input_format != nullptr)
-            select_query_options.logical_plan_used_date_time_input_format = std::make_shared<bool>(false);
-    }
     select_query_options.is_local_shard_plan = !build_logical_plan
         && (processed_stage == QueryProcessingStage::WithMergeableState
             || processed_stage == QueryProcessingStage::WithMergeableStateAfterAggregationAndLimit);
@@ -65,10 +57,6 @@ std::unique_ptr<QueryPlan> createLocalPlan(
     select_query_options.positional_arguments_already_resolved = true;
     auto interpreter = InterpreterSelectQueryAnalyzer(query_ast, new_context, select_query_options);
     query_plan = std::make_unique<QueryPlan>(std::move(interpreter).extractQueryPlan());
-
-    if (used_date_time_input_format && select_query_options.logical_plan_used_date_time_input_format
-        && *select_query_options.logical_plan_used_date_time_input_format)
-        *used_date_time_input_format = true;
 
     addConvertingActions(*query_plan, header, new_context);
     return query_plan;

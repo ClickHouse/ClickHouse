@@ -310,16 +310,15 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     }
 }
 
-ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name, bool * used_date_time_input_format)
+ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
 
     // In case of cross-replication we don't know what database is used for the table.
     // Each shard will use the default database (in the case of cross-replication shards may have different defaults).
     auto result_ast = query_node_typed.toAST({
-        .used_date_time_input_format = used_date_time_input_format,
         .qualify_indentifiers_with_database = false,
-        .set_subquery_cte_name = set_subquery_cte_name,
+        .set_subquery_cte_name = set_subquery_cte_name
     });
 
     while (true)
@@ -474,13 +473,13 @@ NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const 
 
 }
 
-ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node, bool * used_date_time_input_format)
+ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
 {
     /// Remove CTEs information from distributed queries.
     /// Now, if cte_name is set for subquery node, AST -> String serialization will only print cte name.
     /// But CTE is defined only for top-level query part, so may not be sent.
     /// Removing cte_name forces subquery to be always printed.
-    auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false, used_date_time_input_format);
+    auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false);
 
     deduplicateProjectionAliasesRecursive(ast);
     stripAliasesOfLambdasNamedLikeFunctions(ast->children, query_node->as<QueryNode &>().getContext());

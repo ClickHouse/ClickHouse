@@ -9,7 +9,6 @@
 #include <Common/quoteString.h>
 
 #include <Core/NamesAndTypes.h>
-#include <Core/Settings.h>
 
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -46,11 +45,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
     extern const int UNSUPPORTED_METHOD;
-}
-
-namespace Setting
-{
-    extern const SettingsDateTimeInputFormat date_time_input_format;
 }
 
 namespace
@@ -551,26 +545,6 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
 
 ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 {
-    ConvertToASTOptions node_options = options;
-    bool local_used_date_time_input_format = false;
-    if (const auto & query_context = getContext())
-        node_options.date_time_input_format = query_context->getSettingsRef()[Setting::date_time_input_format].value;
-
-    /// If this query's own `SETTINGS` clause sets an explicit `date_time_input_format`, the serialized SQL
-    /// already pins that format for this scope and its children, so format-dependent constants inside it do
-    /// not depend on the outer context's `date_time_input_format`.
-    if (hasSettingsChanges())
-    {
-        for (const auto & change : settings_changes)
-        {
-            if (change.name == "date_time_input_format")
-            {
-                node_options.used_date_time_input_format = &local_used_date_time_input_format;
-                break;
-            }
-        }
-    }
-
     auto select_query = make_intrusive<ASTSelectQuery>();
     /// Preserve the parser invariant `recursive_with -> with() != nullptr`.
     select_query->recursive_with = is_recursive_with && hasWith();
@@ -595,7 +569,7 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 
         for (const auto & with_node : with)
         {
-            auto with_node_ast = with_node->toAST(node_options);
+            auto with_node_ast = with_node->toAST(options);
             expression_list_ast->children.push_back(with_node_ast);
 
             const auto * with_query_node = with_node->as<QueryNode>();
@@ -647,7 +621,7 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
         select_query->setExpression(ASTSelectQuery::Expression::WITH, std::move(expression_list_ast));
     }
 
-    auto projection_ast = getProjection().toAST(node_options);
+    auto projection_ast = getProjection().toAST(options);
     auto & projection_expression_list_ast = projection_ast->as<ASTExpressionList &>();
     size_t projection_expression_list_ast_children_size = projection_expression_list_ast.children.size();
     if (projection_expression_list_ast_children_size != getProjection().getNodes().size())
@@ -667,23 +641,23 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
     select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(projection_ast));
 
     ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
-    addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, children[join_tree_child_index], node_options);
+    addTableExpressionOrJoinIntoTablesInSelectQuery(tables_in_select_query_ast, children[join_tree_child_index], options);
     select_query->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables_in_select_query_ast));
 
     if (getPrewhere())
-        select_query->setExpression(ASTSelectQuery::Expression::PREWHERE, getPrewhere()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::PREWHERE, getPrewhere()->toAST(options));
 
     if (getWhere())
-        select_query->setExpression(ASTSelectQuery::Expression::WHERE, getWhere()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::WHERE, getWhere()->toAST(options));
 
     if (!is_group_by_all && hasGroupBy())
     {
-        auto keys_to_ast = [&node_options](const ListNode & keys)
+        auto keys_to_ast = [&options](const ListNode & keys)
         {
             auto keys_ast = make_intrusive<ASTExpressionList>();
             keys_ast->children.reserve(keys.getNodes().size());
             for (const auto & key : keys)
-                keys_ast->children.push_back(groupByKeyToAST(key, node_options));
+                keys_ast->children.push_back(groupByKeyToAST(key, options));
             return keys_ast;
         };
 
@@ -703,40 +677,40 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
     }
 
     if (hasHaving())
-        select_query->setExpression(ASTSelectQuery::Expression::HAVING, getHaving()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::HAVING, getHaving()->toAST(options));
 
     if (hasWindow())
-        select_query->setExpression(ASTSelectQuery::Expression::WINDOW, getWindow().toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::WINDOW, getWindow().toAST(options));
 
     if (hasQualify())
-        select_query->setExpression(ASTSelectQuery::Expression::QUALIFY, getQualify()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::QUALIFY, getQualify()->toAST(options));
 
     if (hasOrderBy())
-        select_query->setExpression(ASTSelectQuery::Expression::ORDER_BY, getOrderBy().toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::ORDER_BY, getOrderBy().toAST(options));
 
     if (hasInterpolate())
-        select_query->setExpression(ASTSelectQuery::Expression::INTERPOLATE, getInterpolate()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::INTERPOLATE, getInterpolate()->toAST(options));
 
     if (hasLimitByLimit())
-        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY_LENGTH, getLimitByLimit()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY_LENGTH, getLimitByLimit()->toAST(options));
 
     if (hasLimitByOffset())
-        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY_OFFSET, getLimitByOffset()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY_OFFSET, getLimitByOffset()->toAST(options));
 
     if (hasLimitBy())
-        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY, getLimitBy().toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_BY, getLimitBy().toAST(options));
 
     if (hasLimit())
-        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, getLimit()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_LENGTH, getLimit()->toAST(options));
 
     if (hasLimitAfter())
-        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_AFTER, getLimitAfter()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_AFTER, getLimitAfter()->toAST(options));
 
     if (hasLimitUntil())
-        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_UNTIL, getLimitUntil()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_UNTIL, getLimitUntil()->toAST(options));
 
     if (hasOffset())
-        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_OFFSET, getOffset()->toAST(node_options));
+        select_query->setExpression(ASTSelectQuery::Expression::LIMIT_OFFSET, getOffset()->toAST(options));
 
 
     if (hasSettingsChanges())

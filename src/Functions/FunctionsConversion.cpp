@@ -3965,21 +3965,88 @@ ColumnPtr convertObjectViaFormatParse(
     return ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
 }
 
+/// True when two types have identical in-memory column layout and differ only in `DateTime64` time zones
+/// (outside `Variant`/`Dynamic`, whose discriminators embed type names) or `Object` `SHARED` path marks.
+bool typesHaveIdenticalLayoutIgnoringDateTime64TimeZone(const IDataType & lhs, const IDataType & rhs)
+{
+    checkStackSize();
+    if (lhs.getName() == rhs.getName())
+        return true;
+    if (lhs.hasCustomName() || rhs.hasCustomName() || lhs.getTypeId() != rhs.getTypeId())
+        return false;
+
+    switch (lhs.getTypeId())
+    {
+        case TypeIndex::DateTime64:
+            return assert_cast<const DataTypeDateTime64 &>(lhs).getScale()
+                == assert_cast<const DataTypeDateTime64 &>(rhs).getScale();
+        case TypeIndex::Nullable:
+            return typesHaveIdenticalLayoutIgnoringDateTime64TimeZone(
+                *assert_cast<const DataTypeNullable &>(lhs).getNestedType(),
+                *assert_cast<const DataTypeNullable &>(rhs).getNestedType());
+        case TypeIndex::Array:
+            return typesHaveIdenticalLayoutIgnoringDateTime64TimeZone(
+                *assert_cast<const DataTypeArray &>(lhs).getNestedType(),
+                *assert_cast<const DataTypeArray &>(rhs).getNestedType());
+        case TypeIndex::Map:
+        {
+            const auto & lhs_map = assert_cast<const DataTypeMap &>(lhs);
+            const auto & rhs_map = assert_cast<const DataTypeMap &>(rhs);
+            return typesHaveIdenticalLayoutIgnoringDateTime64TimeZone(*lhs_map.getKeyType(), *rhs_map.getKeyType())
+                && typesHaveIdenticalLayoutIgnoringDateTime64TimeZone(*lhs_map.getValueType(), *rhs_map.getValueType());
+        }
+        case TypeIndex::Tuple:
+        {
+            const auto & lhs_tuple = assert_cast<const DataTypeTuple &>(lhs);
+            const auto & rhs_tuple = assert_cast<const DataTypeTuple &>(rhs);
+            const auto & lhs_elems = lhs_tuple.getElements();
+            const auto & rhs_elems = rhs_tuple.getElements();
+            if (lhs_elems.size() != rhs_elems.size()
+                || lhs_tuple.hasExplicitNames() != rhs_tuple.hasExplicitNames()
+                || (lhs_tuple.hasExplicitNames() && lhs_tuple.getElementNames() != rhs_tuple.getElementNames()))
+                return false;
+            for (size_t i = 0; i < lhs_elems.size(); ++i)
+                if (!typesHaveIdenticalLayoutIgnoringDateTime64TimeZone(*lhs_elems[i], *rhs_elems[i]))
+                    return false;
+            return true;
+        }
+        case TypeIndex::Object:
+        {
+            const auto & lhs_obj = assert_cast<const DataTypeObject &>(lhs);
+            const auto & rhs_obj = assert_cast<const DataTypeObject &>(rhs);
+            if (lhs_obj.getSchemaFormat() != rhs_obj.getSchemaFormat()
+                || lhs_obj.getMaxDynamicPaths() != rhs_obj.getMaxDynamicPaths()
+                || lhs_obj.getMaxDynamicTypes() != rhs_obj.getMaxDynamicTypes()
+                || lhs_obj.getPathsToSkip() != rhs_obj.getPathsToSkip()
+                || lhs_obj.getPathRegexpsToSkip() != rhs_obj.getPathRegexpsToSkip())
+                return false;
+            const auto & lhs_typed = lhs_obj.getTypedPaths();
+            const auto & rhs_typed = rhs_obj.getTypedPaths();
+            if (lhs_typed.size() != rhs_typed.size())
+                return false;
+            for (const auto & [path, lhs_path_type] : lhs_typed)
+            {
+                auto it = rhs_typed.find(path);
+                if (it == rhs_typed.end()
+                    || !typesHaveIdenticalLayoutIgnoringDateTime64TimeZone(*lhs_path_type, *it->second))
+                    return false;
+            }
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
 } /// anonymous namespace
 
 FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & from_type, const DataTypeObject * to_object, bool requested_result_is_nullable) const
 {
-    /// Types that differ only in SHARED marks of typed paths have identical columns, no conversion is needed.
-    /// equalsIgnoringSharedTypedPaths compares typed paths with equals, so also require identical path types.
+    /// Types that differ only in SHARED marks or `DateTime64` time zones of typed paths have identical
+    /// `ColumnObject` layout, so no conversion or text round-trip is needed.
     if (const auto * from_object = checkAndGetDataType<DataTypeObject>(from_type.get());
-        from_object && from_object->equalsIgnoringSharedTypedPaths(*to_object))
-    {
-        const auto & to_typed = to_object->getTypedPaths();
-        const auto & from_typed = from_object->getTypedPaths();
-        if (std::all_of(from_typed.begin(), from_typed.end(),
-                [&](const auto & entry) { return entry.second->getName() == to_typed.at(entry.first)->getName(); }))
-            return createIdentityWrapper(from_type);
-    }
+        from_object && typesHaveIdenticalLayoutIgnoringDateTime64TimeZone(*from_object, *to_object))
+        return createIdentityWrapper(from_type);
 
     if (checkAndGetDataType<DataTypeString>(from_type.get()))
     {

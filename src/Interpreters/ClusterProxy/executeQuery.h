@@ -229,8 +229,7 @@ void executeQueryWithParallelReplicas(
     PlannerContextPtr planner_context,
     ContextPtr context,
     std::shared_ptr<const StorageLimitsList> storage_limits,
-    QueryPlanStepPtr read_from_merge_tree,
-    bool force_send_date_time_input_format = false);
+    QueryPlanStepPtr read_from_merge_tree);
 
 void executeQueryWithParallelReplicas(
     QueryPlan & query_plan,

@@ -22,8 +22,7 @@ std::shared_ptr<const QueryPlan> createRemotePlanForParallelReplicas(
     const QueryTreeNodePtr & query_tree,
     const Block & header,
     ContextPtr context,
-    QueryProcessingStage::Enum processed_stage,
-    bool * used_date_time_input_format = nullptr);
+    QueryProcessingStage::Enum processed_stage);
 
 std::pair<QueryPlanPtr, bool> createLocalPlanForParallelReplicas(
     const QueryTreeNodePtr & query_tree,
