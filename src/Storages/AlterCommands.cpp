@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -31,13 +32,16 @@
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Storages/Statistics/Statistics.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageView.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageDummy.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -89,6 +93,7 @@ namespace ErrorCodes
     extern const int DUPLICATE_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -231,13 +236,19 @@ DataTypePtr tryCreateAddToEnumType(const ASTPtr & type_ast, bool is_enum16)
 
 /// Apply the trailing `NULL` / `NOT NULL` column modifier, mirroring the logic in
 /// InterpreterCreateQuery so that ALTER ADD/MODIFY COLUMN behaves like CREATE TABLE.
-void applyNullModifier(DataTypePtr & data_type, const std::optional<bool> & null_modifier)
+void applyNullModifier(DataTypePtr & data_type, const ASTColumnDeclaration & ast_col_decl, bool stored_definition)
 {
+    const auto & null_modifier = ast_col_decl.null_modifier;
     if (!null_modifier)
         return;
     if (data_type->isNullable())
         throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
-    if (*null_modifier)
+    if (!*null_modifier)
+        return;
+    /// A stored `T NULL` is read like a stored `Nullable(T)`.
+    if (stored_definition)
+        data_type = getStoredDataType(makeASTDataType("Nullable", ast_col_decl.getType()));
+    else
         data_type = makeNullable(data_type);
 }
 
@@ -255,9 +266,12 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
 
 }
 
-std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast)
+std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast, bool stored_definition)
 {
-    const DataTypeFactory & data_type_factory = DataTypeFactory::instance();
+    const auto get_data_type = [&](const ASTPtr & type_ast)
+    {
+        return stored_definition ? getStoredDataType(type_ast) : DataTypeFactory::instance().get(type_ast);
+    };
 
     if (command_ast->type == ASTAlterCommand::ADD_COLUMN)
     {
@@ -271,8 +285,8 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.column_name = ast_col_decl.name;
         if (ast_col_decl.getType())
         {
-            command.data_type = data_type_factory.get(ast_col_decl.getType());
-            applyNullModifier(command.data_type, ast_col_decl.null_modifier);
+            command.data_type = get_data_type(ast_col_decl.getType());
+            applyNullModifier(command.data_type, ast_col_decl, stored_definition);
             /// A stored column has to spell its state version out in the metadata the same way
             /// `CREATE TABLE` does (see `InterpreterCreateQuery::getColumnType`): an unversioned
             /// name in stored metadata denotes the layout from before the function became versioned.
@@ -341,8 +355,8 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
 
         if (ast_col_decl.getType())
         {
-            command.data_type = data_type_factory.get(ast_col_decl.getType());
-            applyNullModifier(command.data_type, ast_col_decl.null_modifier);
+            command.data_type = get_data_type(ast_col_decl.getType());
+            applyNullModifier(command.data_type, ast_col_decl, stored_definition);
             /// Deliberately NOT pinning the current state version here, unlike ADD COLUMN above.
             /// `DataTypeAggregateFunction::equals` ignores the state version, so a version change is
             /// a metadata-only conversion (`isMetadataOnlyConversion`) and the existing parts keep
@@ -958,6 +972,25 @@ void AlterCommand::apply(
 
                 if (data_type)
                 {
+                    if (!isSecondaryDDLReplay(context))
+                    {
+                        /// The custom name is on the outer type (also when it is `Nullable`) or on the type inside `Nullable`,
+                        /// and the new type is built without it.
+                        const auto is_simple_aggregate_function = [](const DataTypePtr & checked_type)
+                        { return dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(checked_type->getCustomName()) != nullptr; };
+                        if (add_enum_values
+                            && (is_simple_aggregate_function(column.type) || is_simple_aggregate_function(removeNullable(column.type))))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
+                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full type instead",
+                                backQuote(target_column), column.type->getName());
+                        if (!haveSameSimpleAggregateFunctions(column.type, data_type))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot change column {} from {} to {}: the stored values are aggregated by the SimpleAggregateFunction "
+                                "functions of the current type, so these functions, their parameters and the aggregated tuple elements "
+                                "cannot change",
+                                backQuote(target_column), column.type->getName(), data_type->getName());
+                    }
                     column.type = data_type;
                     /// Update statistics data type to match the new column type
                     if (!column.statistics.empty())
@@ -1391,25 +1424,24 @@ void AlterCommand::apply(
         /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
         /// that did not have the check, and the replica has to store the same expressions as the initiator.
         const bool is_secondary_replay = isSecondaryDDLReplay(context);
-        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
+        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data, bool is_ttl = false)
         {
             if (is_secondary_replay)
                 RenameColumnVisitor(data).visit(expression);
             else
-                renameColumnInStoredExpression(expression, data);
+                renameColumnInStoredExpression(expression, data, is_ttl);
         };
+        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
             {
-                if (column_to_modify.default_desc.expression)
-                    rename_in(column_to_modify.default_desc.expression, rename_data);
                 if (column_to_modify.ttl)
-                    rename_in(column_to_modify.ttl, rename_data);
+                    rename_in(column_to_modify.ttl, rename_data, /*is_ttl=*/ true);
             });
         }
         if (metadata.table_ttl.definition_ast)
-            rename_in(metadata.table_ttl.definition_ast, rename_data);
+            rename_in(metadata.table_ttl.definition_ast, rename_data, /*is_ttl=*/ true);
 
         auto constraints_data = metadata.constraints.getConstraints();
         for (auto & constraint : constraints_data)
@@ -1443,6 +1475,18 @@ void AlterCommand::apply(
                 /// which the column's own name never appears in, so a rename does not affect them.
                 if (!metadata.columns.hasAlias(rename_to))
                     index.column_names = {rename_to};
+            }
+            else if (index.type == "vector_similarity")
+            {
+                /// vector_similarity positional arguments (method, distance function,
+                /// dimensions, and the optional quantization / HNSW tuning) are constants
+                /// that the parser accepts as bare identifiers but which
+                /// getFieldFromIndexArgumentAST interprets as string literals. Visiting
+                /// them would rewrite e.g. `hnsw` to the new column name when a column
+                /// sharing that name is renamed. Only rename inside the indexed expression.
+                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                if (ASTPtr expression = declaration.getExpression())
+                    rename_in(expression, rename_data);
             }
             else
             {
@@ -2064,7 +2108,7 @@ void AlterCommands::apply(
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "Cannot ALTER column");
             /// Check if new metadata is convertible from old metadata for projection.
             Block old_projection_block = projection.sample_block;
-            performRequiredConversions(old_projection_block, new_projection.sample_block.getNamesAndTypesList(), context, metadata_copy.getColumns().getDefaults());
+            performRequiredConversions(old_projection_block, new_projection.sample_block.getNamesAndTypesList(), context, metadata_copy.getColumns());
             new_projections.add(std::move(new_projection));
         }
         catch (const Exception & exception)
@@ -2421,6 +2465,24 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet cleared_columns;
     NameSet renamed_columns;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
+    auto check_codec_is_applied = [&](const AlterCommand & command)
+    {
+        if (isSecondaryDDLReplay(context))
+            return;
+        /// An `Alias` forwards the ALTER to the last table of its chain.
+        StoragePtr storage = table;
+        if (const auto * alias = table->as<StorageAlias>())
+        {
+            const auto [target_database, target_table] = alias->getTargetChain().back();
+            storage = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), context);
+        }
+        if (storage && StorageFactory::instance().refusesColumnCodecs(storage->getName()))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't apply column codecs, so column {} cannot have {}",
+                storage->getName(), backQuote(command.column_name), command.codec->formatForErrorMessage());
+    };
+    /// Not on the replay of a committed `Replicated` database entry, which an older version may have accepted.
+    DataTypeValidationSettings type_name_depth_settings;
+    type_name_depth_settings.validate_type_name_depth = !isSecondaryDDLReplay(context);
     for (size_t i = 0; i < size(); ++i)
     {
         const auto & command = (*this)[i];
@@ -2498,6 +2560,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
             if (command.codec)
             {
+                check_codec_is_applied(command);
                 CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
                     command.codec,
                     command.data_type,
@@ -2510,7 +2573,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             /// same ALTER that targets a real flattened child (e.g. RENAME COLUMN `n.b`) sees it.
             for (auto & col : columnsAddedByAlter(all_columns, ColumnDescription(column_name, command.data_type),
                                                   context, command.if_not_exists, share_nested))
+            {
+                validateDataType(col.type, type_name_depth_settings);
                 all_columns.add(std::move(col));
+            }
         }
         else if (command.type == AlterCommand::MODIFY_COLUMN)
         {
@@ -2551,6 +2617,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     && (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized);
                 if (all_columns.hasAlias(column_name) && !becomes_physical)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot specify codec for column type ALIAS");
+                check_codec_is_applied(command);
                 /// The type is optional here, and a codec can resolve differently per type, so
                 /// validate against the type the column will have, as `apply` does.
                 CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
@@ -2595,6 +2662,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             if (command.data_type)
             {
                 validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
+                validateDataType(command.data_type, type_name_depth_settings);
                 validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
                 checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 
@@ -2686,7 +2754,19 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     }
                 }
                 if (command.clear)
-                    cleared_columns.emplace(command.column_name);
+                {
+                    /// A replayed entry may have been committed by a server that did not check the members of the group.
+                    if (all_columns.has(command.column_name) || isSecondaryDDLReplay(context))
+                        cleared_columns.insert(command.column_name);
+                    else
+                    {
+                        /// The members of a group are not always adjacent: `ADD COLUMN n.c` appends `n.c`.
+                        const String prefix = command.column_name + ".";
+                        for (const auto & column : all_columns)
+                            if (column.name.starts_with(prefix))
+                                cleared_columns.insert(column.name);
+                    }
+                }
                 if (!command.clear && !command.partition)
                     all_columns.remove(command.column_name);
             }
