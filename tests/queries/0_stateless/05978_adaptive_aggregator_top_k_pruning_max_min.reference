@@ -45,7 +45,7 @@ EXPLAIN IPv4	Bucket top-K: 10 descending
 EXPLAIN max ASC	Bucket top-K by result: 10 ascending
 EXPLAIN min DESC	Bucket top-K by result: 10 descending
 EXPLAIN Float64	Bucket top-K by result: 10 descending
-EXPLAIN Nullable	Bucket top-K by result: 10 descending
+EXPLAIN Nullable	Bucket top-K: 10 descending
 EXPLAIN maxIf	Bucket top-K by result: 10 descending
 EXPLAIN String	Bucket top-K by result: 10 descending
 EXPLAIN IPv6	Bucket top-K by result: 10 descending
