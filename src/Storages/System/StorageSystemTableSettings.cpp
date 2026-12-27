@@ -338,23 +338,39 @@ void StorageSystemTableSettings::fillData(
                 disallowed_values.emplace_back(value);
 
             size_t col = 0;
-            res_columns[col++]->insert(database_name);
-            res_columns[col++]->insert(table_name);
-            res_columns[col++]->insert(engine->first);
-            res_columns[col++]->insert(setting.name);
-            res_columns[col++]->insert(
+            res_columns[col]->insert(database_name);
+            ++col;
+            res_columns[col]->insert(table_name);
+            ++col;
+            res_columns[col]->insert(engine->first);
+            ++col;
+            res_columns[col]->insert(setting.name);
+            ++col;
+            res_columns[col]->insert(
                 from_named_collection[j] && !show_named_collection ? String("[HIDDEN]") : visibleValue(setting, show_secrets));
-            res_columns[col++]->insert(setting.default_value);
-            res_columns[col++]->insert(setting.changed);
-            res_columns[col++]->insert(setting.comment);
-            res_columns[col++]->insert(setting.min_value ? Field(*setting.min_value) : Field());
-            res_columns[col++]->insert(setting.max_value ? Field(*setting.max_value) : Field());
-            res_columns[col++]->insert(disallowed_values);
-            res_columns[col++]->insert(setting.readonly);
-            res_columns[col++]->insert(setting.type);
-            res_columns[col++]->insert(setting.tier == SettingsTierType::OBSOLETE);
-            res_columns[col++]->insert(setting.tier);
-            res_columns[col++]->insert(inherited);
+            ++col;
+            res_columns[col]->insert(setting.default_value);
+            ++col;
+            res_columns[col]->insert(setting.changed);
+            ++col;
+            res_columns[col]->insert(setting.comment);
+            ++col;
+            res_columns[col]->insert(setting.min_value ? Field(*setting.min_value) : Field());
+            ++col;
+            res_columns[col]->insert(setting.max_value ? Field(*setting.max_value) : Field());
+            ++col;
+            res_columns[col]->insert(disallowed_values);
+            ++col;
+            res_columns[col]->insert(setting.readonly);
+            ++col;
+            res_columns[col]->insert(setting.type);
+            ++col;
+            res_columns[col]->insert(setting.tier == SettingsTierType::OBSOLETE);
+            ++col;
+            res_columns[col]->insert(setting.tier);
+            ++col;
+            res_columns[col]->insert(inherited);
+            ++col;
         }
     }
 }

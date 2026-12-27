@@ -3025,7 +3025,8 @@ Background merge and mutation reads use the filesystem cache as a temporary buff
         {"26.11", false, false, "New experimental setting."}) \
     DECLARE(Bool, force_read_through_cache_for_merges, false, R"(
 Controls how background merge and mutation reads handle cache misses. When disabled, existing cached ranges are used, but missing ranges are read directly from the underlying storage without populating the cache. When enabled, missing ranges are read through and stored in the filesystem cache, and in the distributed cache when enabled. This can warm data for later reads, but also consumes cache capacity.
-)", EXPERIMENTAL) \
+)", 0, \
+        {"27.1", false, false, "The setting is production-ready. The default is unchanged."}) \
     DECLARE(Bool, cache_populated_by_fetch, false, R"(
 <Note>
 This setting applies only to ClickHouse Cloud.
@@ -4038,18 +4039,30 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
             disallowed_values.emplace_back(value);
 
         size_t col = 0;
-        res_columns[col++]->insert(setting.name);
-        res_columns[col++]->insert(setting.value);
-        res_columns[col++]->insert(setting.default_value);
-        res_columns[col++]->insert(setting.changed);
-        res_columns[col++]->insert(setting.comment);
-        res_columns[col++]->insert(setting.min_value ? Field(*setting.min_value) : Field());
-        res_columns[col++]->insert(setting.max_value ? Field(*setting.max_value) : Field());
-        res_columns[col++]->insert(disallowed_values);
-        res_columns[col++]->insert(setting.readonly);
-        res_columns[col++]->insert(setting.type);
-        res_columns[col++]->insert(setting.tier == SettingsTierType::OBSOLETE);
-        res_columns[col++]->insert(setting.tier);
+        res_columns[col]->insert(setting.name);
+        ++col;
+        res_columns[col]->insert(setting.value);
+        ++col;
+        res_columns[col]->insert(setting.default_value);
+        ++col;
+        res_columns[col]->insert(setting.changed);
+        ++col;
+        res_columns[col]->insert(setting.comment);
+        ++col;
+        res_columns[col]->insert(setting.min_value ? Field(*setting.min_value) : Field());
+        ++col;
+        res_columns[col]->insert(setting.max_value ? Field(*setting.max_value) : Field());
+        ++col;
+        res_columns[col]->insert(disallowed_values);
+        ++col;
+        res_columns[col]->insert(setting.readonly);
+        ++col;
+        res_columns[col]->insert(setting.type);
+        ++col;
+        res_columns[col]->insert(setting.tier == SettingsTierType::OBSOLETE);
+        ++col;
+        res_columns[col]->insert(setting.tier);
+        ++col;
     }
 }
 
