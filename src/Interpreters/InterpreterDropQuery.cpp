@@ -805,13 +805,22 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
                 DatabaseCatalog::instance().addDependencies(
                     StorageID{table_id.getQualifiedName()}, removed_ref_deps, removed_loading_deps, removed_view_deps);
             else
+            {
                 NamedCollectionFactory::instance().removeDependencies(table_id);
+                NamedCollectionFactory::instance().removeDetachedDependencies(table_id);
+            }
         }
         throw;
     }
 
+    /// The startup load records the collections of the table as dependencies of a detached table and keeps
+    /// them when the load fails (see `DatabaseOrdinary::loadTableFromMetadataAsync`). The metadata is gone
+    /// now, or will not be loaded at startup any more, so they must go as well.
     if (removes_table)
+    {
         NamedCollectionFactory::instance().removeDependencies(table_id);
+        NamedCollectionFactory::instance().removeDetachedDependencies(table_id);
+    }
 
     if (query.kind == ASTDropQuery::Kind::Detach)
         return {};
