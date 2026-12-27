@@ -172,6 +172,11 @@ SELECT count() FROM test_not_has_date_32 WHERE notHas([toDate32('1960-01-01'), t
 SELECT count() FROM test_not_has_date_32 WHERE has([toDate32('1960-01-01'), toDate32('2200-01-01')], d);
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT d FROM test_not_has_date_32 WHERE notHas([toDate32('1960-01-01'), toDate32('2200-01-01')], d)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
 
+-- The cast keeps two lossy values on 26.11. Even a granule containing only one of those values must survive `notHas`.
+INSERT INTO test_not_has_date_32 SELECT toDate(toDate32('1960-01-01')) FROM numbers(3);
+INSERT INTO test_not_has_date_32 SELECT toDate(toDate32('2200-01-01')) FROM numbers(3);
+SELECT count() FROM test_not_has_date_32 WHERE notHas([toDate32('1960-01-01'), toDate32('2200-01-01')], d);
+SELECT count() FROM test_not_has_date_32 WHERE notHas([toDate32('1960-01-01'), toDate32('2200-01-01')], d) SETTINGS use_primary_key = 0;
 DROP TABLE test_not_has_date_32;
 
 -- Two `DateTime64` scales and `Time`/`Time64` build no set atom: `addSeconds` stores values outside the range
