@@ -141,12 +141,14 @@ SELECT count() FROM t_dynamic_key WHERE k = CAST(toFixedString('abc', 4) AS Dyna
 SELECT count() FROM t_deterministic WHERE s = CAST('abc' AS Variant(String, FixedString(2))) SETTINGS force_primary_key = 1;
 SELECT count() FROM t_deterministic WHERE s = CAST('abc' AS Dynamic) SETTINGS force_primary_key = 1;
 SELECT count() FROM t_monotonic WHERE s <= CAST('abc' AS Variant(String, FixedString(2))) SETTINGS force_primary_key = 1;
-SELECT count() FROM t_tuple WHERE k IN (SELECT tuple(toFixedString('abc', 4), CAST('abc' AS Variant(String, FixedString(2))), toUInt8(1))) SETTINGS force_primary_key = 1;
-SELECT count() FROM t_tuple WHERE k IN (SELECT tuple(toFixedString('abc', 4), CAST('abc' AS Dynamic), toUInt8(1))) SETTINGS force_primary_key = 1;
+-- `IN` casts a `String` part of the key into a `Variant` or `Dynamic` set element by parsing, so it does not use the index.
+SELECT count() FROM t_tuple WHERE k IN (SELECT tuple(toFixedString('abc', 4), CAST('abc' AS Variant(String, FixedString(2))), toUInt8(1)));
+SELECT count() FROM t_tuple WHERE k IN (SELECT tuple(toFixedString('abc', 4), CAST('abc' AS Dynamic), toUInt8(1)));
 SELECT count() FROM t_tuple_hashed WHERE x = (CAST('abc' AS Dynamic), toUInt8(1));
 -- A `Dynamic` without its own types stores the value in its shared variant.
 SELECT count() FROM t_tuple_hashed WHERE x = (CAST('abc' AS Dynamic(max_types = 0)), toUInt8(1));
-SELECT count() FROM t_partitioned WHERE k = (CAST('abc' AS Dynamic), toUInt8(1)) SETTINGS optimize_trivial_count_query = 0, force_index_by_date = 1;
+-- A key cast into a `Tuple` with a `Dynamic` element compares by type, so the partition key is not used.
+SELECT count() FROM t_partitioned WHERE k = (CAST('abc' AS Dynamic), toUInt8(1)) SETTINGS optimize_trivial_count_query = 0;
 
 -- A `FixedString` that stays a `FixedString` keeps index analysis.
 SELECT count() FROM t_tuple WHERE k IN (SELECT tuple(toFixedString('abc', 4), 'abc', toUInt8(1))) SETTINGS force_primary_key = 1;
@@ -155,8 +157,9 @@ SELECT count() FROM t_named_monotonic WHERE k = CAST(('x', 'y') AS Tuple(a Strin
 -- A `Variant` or `Dynamic` constant is judged by the named tuple it actually holds.
 SELECT count() FROM t_named_dynamic WHERE k = CAST(CAST(('x', 'y') AS Tuple(a String, b String)) AS Dynamic) SETTINGS force_primary_key = 1;
 SELECT count() FROM t_named_dynamic WHERE k = CAST(CAST(('x', 'y') AS Tuple(a String, b String)) AS Variant(Tuple(a String, b String), Tuple(b String, a String))) SETTINGS force_primary_key = 1;
--- Named tuple elements are paired by name, as `CAST` does.
-SELECT count() FROM t_named_tuple WHERE k IN (SELECT CAST(tuple('abc', toFixedString('abc', 4)) AS Tuple(b String, a FixedString(4)))) SETTINGS force_primary_key = 1;
+-- Named tuple elements are paired by name, as `CAST` does. `IN` casts the key into the set element type, so the
+-- index is not used for elements named in another order.
+SELECT count() FROM t_named_tuple WHERE k IN (SELECT CAST(tuple('abc', toFixedString('abc', 4)) AS Tuple(b String, a FixedString(4))));
 -- A `Map` without a `FixedString` keeps index analysis.
 SELECT count() FROM t_map WHERE m = map('a', 'abc') SETTINGS force_primary_key = 1;
 

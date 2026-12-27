@@ -2598,8 +2598,12 @@ static bool castReordersTupleElements(const DataTypePtr & from_type, const DataT
 
     const auto & from_elements = from_tuple->getElements();
     const auto & to_elements = to_tuple->getElements();
+    /// Paired by position, tuples of different sizes cannot be converted.
+    if (from_elements.size() != to_elements.size())
+        return true;
+
     const auto * tuple_column = typeid_cast<const ColumnTuple *>(from_column);
-    for (size_t i = 0; i < std::min(from_elements.size(), to_elements.size()); ++i)
+    for (size_t i = 0; i < from_elements.size(); ++i)
         if (castReordersTupleElements(from_elements[i], to_elements[i], tuple_column ? &tuple_column->getColumn(i) : nullptr))
             return true;
     return false;
