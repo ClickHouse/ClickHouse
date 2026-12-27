@@ -502,7 +502,7 @@ void WriteBufferFromAzureDataLakeStorage::flushStaging()
                 staging_etag = response.Value.ETag;
             },
             "Flush",
-            BlobStorageLogElement::EventType::MultiPartUploadComplete);
+            BlobStorageLogElement::EventType::MultiPartUploadWrite);
     }
     catch (const Azure::Core::RequestFailedException & e)
     {

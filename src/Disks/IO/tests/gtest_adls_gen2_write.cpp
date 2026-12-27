@@ -13,13 +13,16 @@
 
 #include <base/EnumReflection.h>
 #include <base/types.h>
+#include <Columns/IColumn.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/Exception.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Common/Logger.h>
+#include <Common/tests/gtest_global_context.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <Disks/IO/WriteBufferFromAzureDataLakeStorage.h>
 #include <IO/WriteSettings.h>
+#include <Interpreters/BlobStorageLog.h>
 
 #include <Poco/AutoPtr.h>
 #include <Poco/Channel.h>
@@ -1265,6 +1268,48 @@ TEST(AdlsGen2Write, LoggedRequestsCaptureTheirConnection)
             EXPECT_EQ(request.connection_info_captured, logged)
                 << String{magic_enum::enum_name(classifyRequest(request))} << (logged ? " with" : " without") << " a blob log";
     }
+}
+
+/// `MultiPartUploadComplete` reports a finished object, so a write logs it once, for the publish.
+TEST(AdlsGen2Write, OneCompletionEventPerObject)
+{
+    SystemLogSettings log_settings;
+    log_settings.engine = "ENGINE = MergeTree ORDER BY event_date";
+    log_settings.queue_settings.database = "system";
+    log_settings.queue_settings.table = "blob_storage_log";
+    log_settings.queue_settings.max_size_rows = 100;
+    log_settings.queue_settings.buffer_size_rows_flush_threshold = 100;
+
+    /// The log is not started, so its events stay in the queue.
+    auto queue = std::make_shared<SystemLogQueue<BlobStorageLogElement>>(log_settings.queue_settings);
+    WriteFixture fixture;
+    fixture.blob_log = std::make_shared<BlobStorageLogWriter>(
+        std::make_shared<BlobStorageLog>(getContext().context, log_settings, queue));
+
+    auto buffer = fixture.makeBuffer();
+    writeSomeData(*buffer);
+    buffer->finalize();
+    ASSERT_EQ(fixture.requestsOf(Op::Flush).size(), 1u);
+
+    MutableColumns columns;
+    size_t event_type_position = 0;
+    for (const auto & column : BlobStorageLogElement::getColumnsDescription())
+    {
+        if (column.name == "event_type")
+            event_type_position = columns.size();
+        columns.push_back(column.type->createColumn());
+    }
+
+    auto popped = queue->pop();
+    ASSERT_TRUE(popped.logs);
+    EXPECT_EQ(popped.logs->size(), fixture.transport->requests.size()) << "one event per request";
+    popped.logs->moveToBlock(columns);
+
+    size_t completions = 0;
+    for (size_t row = 0; row < columns[event_type_position]->size(); ++row)
+        completions += columns[event_type_position]->getInt(row)
+            == static_cast<Int64>(BlobStorageLogElement::EventType::MultiPartUploadComplete);
+    EXPECT_EQ(completions, 1u);
 }
 
 /// The error for a key that cannot be staged has to be actionable. Since only the file name may be
