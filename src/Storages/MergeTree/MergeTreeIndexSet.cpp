@@ -25,6 +25,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_READ_ALL_DATA;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_QUERY;
     extern const int CORRUPTED_DATA;
@@ -149,6 +150,13 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
 
         serializations[i]->deserializeBinaryBulkStatePrefix(settings, state, nullptr);
         serializations[i]->deserializeBinaryBulkWithMultipleStreams(*mutable_col, rows_to_read, settings, state, nullptr);
+        if (mutable_col->size() != rows_to_read)
+            throw Exception(
+                ErrorCodes::CANNOT_READ_ALL_DATA,
+                "Cannot read all data of a granule of skip index {}: rows read: {}, expected: {}",
+                index_name,
+                mutable_col->size(),
+                rows_to_read);
         elem.column = std::move(mutable_col);
 
         if (!hasMeaningfulFieldExtremes(*elem.type))
@@ -222,6 +230,12 @@ void MergeTreeIndexBulkGranulesSet::deserializeBinary(size_t granule_num, ReadBu
 
         serializations[i]->deserializeBinaryBulkStatePrefix(settings, state, nullptr);
         serializations[i]->deserializeBinaryBulkWithMultipleStreams(*mutable_col, rows_to_read, settings, state, nullptr);
+        if (mutable_col->size() != rows_to_read)
+            throw Exception(
+                ErrorCodes::CANNOT_READ_ALL_DATA,
+                "Cannot read all data of a granule of a skip index: rows read: {}, expected: {}",
+                mutable_col->size(),
+                rows_to_read);
 
         {
             auto mutable_column = IColumn::mutate(std::move(block.getByPosition(i).column));
