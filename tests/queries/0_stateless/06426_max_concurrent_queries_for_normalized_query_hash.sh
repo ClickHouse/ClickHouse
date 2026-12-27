@@ -6,7 +6,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # The alias makes the structure of the queries unique for this test run.
 # Queries that differ only in literals have the same normalized query hash.
-ALIAS="c_${CLICKHOUSE_DATABASE}"
+# Identifiers with more than two digits are normalized as well, so the digits of the database name are replaced with letters.
+ALIAS="c_$(echo "${CLICKHOUSE_DATABASE}" | tr "0-9" "a-j")"
 LONG_QUERY="SELECT count() FROM numbers(1000000) WHERE NOT ignore(sleepEachRow(0.1)) AS ${ALIAS}"
 SHORT_QUERY="SELECT count() FROM numbers(1) WHERE NOT ignore(sleepEachRow(0)) AS ${ALIAS}"
 LONG_QUERY_ID="${CLICKHOUSE_DATABASE}_long"

@@ -259,31 +259,6 @@ ProcessList::EntryPtr ProcessList::insert(
                                 max_size);
         }
 
-        /// Limit the number of concurrent structurally identical queries. Secondary queries are not limited, because a distributed
-        /// query may send several identical queries to one server (e.g. `remote('127.0.0.{1,2}', ...)`).
-        /// The wait releases the lock, so it also waits for the `max_concurrent_queries` limit checked above.
-        const bool limit_by_normalized_query_hash = !is_unlimited_query && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
-        if (const UInt64 max_for_hash = settings[Setting::max_concurrent_queries_for_normalized_query_hash]; limit_by_normalized_query_hash && max_for_hash)
-        {
-            auto count_for_hash = [&]() -> size_t
-            {
-                auto it = queries_per_normalized_hash.find(normalized_query_hash);
-                return it == queries_per_normalized_hash.end() ? 0 : it->second;
-            };
-
-            if (count_for_hash() >= max_for_hash)
-            {
-                const auto wait_ms = settings[Setting::queue_max_wait_ms_for_normalized_query_hash].totalMilliseconds();
-                if (wait_ms)
-                    LOG_WARNING(getLogger("ProcessList"), "Too many simultaneous queries with the same normalized query hash, will wait {} ms.", wait_ms);
-                if (!wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(wait_ms),
-                        [&]{ return count_for_hash() < max_for_hash && (!max_size || non_internal_processes < max_size); }))
-                    throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
-                                    "Too many simultaneous queries with the same normalized query hash {}. Current: {}, maximum: {}",
-                                    normalized_query_hash, count_for_hash(), max_for_hash);
-            }
-        }
-
         if (!is_unlimited_query)
         {
             QueryAmount amount = getQueryKindAmount(query_kind);
@@ -379,6 +354,38 @@ ProcessList::EntryPtr ProcessList::insert(
                                         client_info.current_query_id);
                     }
                 }
+            }
+        }
+
+        /// Limit the number of concurrent structurally identical queries. Secondary queries are not limited, because a distributed
+        /// query may send several identical queries to one server (e.g. `remote('127.0.0.{1,2}', ...)`).
+        /// It is checked after the `replace_running_query` wait, because that wait releases the lock, and no other wait follows,
+        /// so the limit cannot be exceeded by queries that passed the check concurrently.
+        /// The wait releases the lock, so it also waits for the `max_concurrent_queries` limit checked above.
+        const bool limit_by_normalized_query_hash = !is_unlimited_query && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY;
+        if (const UInt64 max_for_hash = settings[Setting::max_concurrent_queries_for_normalized_query_hash]; limit_by_normalized_query_hash && max_for_hash)
+        {
+            auto count_for_hash = [&]() -> size_t
+            {
+                auto it = queries_per_normalized_hash.find(normalized_query_hash);
+                return it == queries_per_normalized_hash.end() ? 0 : it->second;
+            };
+
+            if (count_for_hash() >= max_for_hash)
+            {
+                const auto wait_ms = settings[Setting::queue_max_wait_ms_for_normalized_query_hash].totalMilliseconds();
+                if (wait_ms)
+                    LOG_WARNING(getLogger("ProcessList"), "Too many simultaneous queries with the same normalized query hash, will wait {} ms.", wait_ms);
+                if (!wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(wait_ms),
+                        [&]{ return count_for_hash() < max_for_hash && (!max_size || non_internal_processes < max_size); }))
+                    throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
+                                    "Too many simultaneous queries with the same normalized query hash {}. Current: {}, maximum: {}",
+                                    normalized_query_hash, count_for_hash(), max_for_hash);
+
+                /// Another query with our query_id could have started while the lock was released.
+                if (auto user_process_list = user_to_queries.find(client_info.current_user);
+                    user_process_list != user_to_queries.end() && user_process_list->second.queries.contains(client_info.current_query_id))
+                    throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING, "Query with id = {} is already running.", client_info.current_query_id);
             }
         }
 
