@@ -2053,6 +2053,7 @@ TEST(IOTestAwsS3Client, GlobalEndpointRequestsGoToAllowedRegionalEndpoint)
 namespace DB::ErrorCodes
 {
     extern const int S3_OBJECT_CHANGED_DURING_READ;
+    extern const int S3_ERROR;
 }
 
 namespace
@@ -2315,7 +2316,8 @@ ReadAccounting readAccountingSince(const ReadAccounting & before)
 
 DB::ReadBufferFromS3 makeReadBuffer(
     std::shared_ptr<const DB::S3::Client> client, const DB::S3::URI & uri, size_t file_size, const String & expected_etag,
-    const String & version_id = "")
+    const String & version_id = "",
+    const DB::ReadBufferFromS3::S3CredentialsRefreshCallback & credentials_refresh_callback = [] { return nullptr; })
 {
     DB::ReadSettings read_settings;
     DB::S3::S3RequestSettings request_settings;
@@ -2332,7 +2334,7 @@ DB::ReadBufferFromS3 makeReadBuffer(
         /* read_until_position= */ 0,
         /* restricted_seek= */ false,
         /* file_size= */ std::optional<size_t>(file_size),
-        /* credentials_refresh_callback= */ [] { return nullptr; },
+        credentials_refresh_callback,
         /* blob_storage_log= */ {},
         /* expected_etag= */ expected_etag);
 }
@@ -2501,6 +2503,49 @@ TEST(IOTestAwsS3Client, ReadErrorAfterTheLastRetryIsCountedAsFailedOnce)
 
     const auto delta = readAccountingSince(before);
     EXPECT_EQ(delta.errors, 3);
+    EXPECT_EQ(delta.failed, 1);
+}
+
+std::unique_ptr<const DB::S3::Client> throwingCredentialsRefresh()
+{
+    throw DB::Exception(DB::ErrorCodes::S3_ERROR, "scripted credentials refresh failure");
+}
+
+TEST(IOTestAwsS3Client, ReadErrorWithFailedCredentialsRefreshIsCountedAsFailed)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "AccessDenied", Poco::Net::HTTPResponse::HTTP_FORBIDDEN, /* failures= */ 1000);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "", /* version_id= */ "", throwingCredentialsRefresh);
+
+    String content;
+    EXPECT_THROW(DB::readStringUntilEOF(content, read_buffer), DB::Exception);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_EQ(delta.errors, 1);
+    EXPECT_EQ(delta.failed, 1);
+}
+
+TEST(IOTestAwsS3Client, ReadBigAtWithFailedCredentialsRefreshIsCountedAsFailed)
+{
+    const std::string body(128, 'x');
+    ScriptedStatusServer server(body, "AccessDenied", Poco::Net::HTTPResponse::HTTP_FORBIDDEN, /* failures= */ 1000);
+    DB::S3::URI uri(server.getUrl() + "/bucket/live/data.parquet");
+    auto client = createTestS3Client(uri);
+    ASSERT_TRUE(client);
+
+    const auto before = readAccountingNow();
+    auto read_buffer = makeReadBuffer(client, uri, body.size(), /* expected_etag= */ "", /* version_id= */ "", throwingCredentialsRefresh);
+
+    std::string content(body.size(), '\0');
+    EXPECT_THROW(read_buffer.readBigAt(content.data(), content.size(), 0, nullptr), DB::Exception);
+
+    const auto delta = readAccountingSince(before);
+    EXPECT_EQ(delta.errors, 1);
     EXPECT_EQ(delta.failed, 1);
 }
 
