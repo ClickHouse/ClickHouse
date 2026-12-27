@@ -50,6 +50,9 @@ public:
     /// Returns the schema version of this table (the `version` setting, see TimeSeriesVersion.h).
     UInt64 getVersion() const;
 
+    /// Whether the same tags always get the same identifier: not if the DEFAULT of `id` is non-deterministic or was altered.
+    bool hasDeterministicIDs(const ContextPtr & local_context) const;
+
     /// Returns the target table (works for both inner and external targets).
     StoragePtr getTargetTable(ViewTarget::Kind target_kind, const ContextPtr & local_context) const;
     StoragePtr tryGetTargetTable(ViewTarget::Kind target_kind, const ContextPtr & local_context) const;
@@ -185,6 +188,9 @@ private:
 
     std::vector<Target> targets;
     bool has_inner_tables = false;
+
+    /// The DEFAULT expression of the `id` column of the inner tags table in the definition of this table, null if there is none.
+    ASTPtr id_default_expression;
 
     mutable std::mutex caches_mutex;
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache TSA_GUARDED_BY(caches_mutex);

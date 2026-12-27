@@ -17,7 +17,13 @@ ASTPtr transformGroupASTForAggregationOperator(
     MetricNameCount & metric_name_count,
     bool drop_metric_name);
 
+/// Returns the group of the aggregation result; `argument.metric_name_count` and `argument.is_aggregation_group` are updated to match it.
+ASTPtr makeGroupASTForAggregationOperator(const PrometheusQueryTree::AggregationOperator * operator_node, SQLQueryPiece & argument);
+
 /// Whether transformGroupASTForAggregationOperator() keeps the metric name in the new group: only if `by` lists it.
 bool aggregationOperatorKeepsMetricName(const PrometheusQueryTree::AggregationOperator * operator_node);
+
+/// Returns the parent of the node if it aggregates series into groups, as `sum` or `quantile` but not `topk`, otherwise nullptr.
+const PrometheusQueryTree::AggregationOperator * getParentAggregationOperator(const Node * node);
 
 }

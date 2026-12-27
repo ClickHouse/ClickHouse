@@ -4,7 +4,9 @@
 #include <DataTypes/DataTypesDecimal.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 
 
 namespace DB
@@ -90,6 +92,15 @@ ASTPtr timeSeriesScalarToAST(Float64 value)
 ASTPtr timeSeriesNoTagsGroupToAST()
 {
     return makeASTFunction("CAST", make_intrusive<ASTLiteral>(0u), make_intrusive<ASTLiteral>("UInt64"));
+}
+
+
+ASTPtr timeSeriesScopedIDToAST(UInt64 scope)
+{
+    return makeASTFunction(
+        "tuple",
+        makeASTFunction("CAST", make_intrusive<ASTLiteral>(scope), make_intrusive<ASTLiteral>("UInt64")),
+        make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
 }
 
 

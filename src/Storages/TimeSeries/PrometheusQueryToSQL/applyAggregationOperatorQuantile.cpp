@@ -97,10 +97,7 @@ SQLQueryPiece applyAggregationOperatorQuantile(
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(vector_arg.select_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        ASTPtr new_group = transformGroupASTForAggregationOperator(
-            operator_node, make_intrusive<ASTIdentifier>(ColumnNames::Group), res.metric_name_count, /*drop_metric_name=*/ true);
-
-        builder.select_list.push_back(std::move(new_group));
+        builder.select_list.push_back(makeGroupASTForAggregationOperator(operator_node, res));
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);
 
         ASTPtr quantile_expr;

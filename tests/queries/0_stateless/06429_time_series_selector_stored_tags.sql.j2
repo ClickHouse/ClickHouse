@@ -1,0 +1,96 @@
+-- Tags: no-fasttest
+-- Tag no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- The arguments `stored_tags_scope` and `keep_tags` or `remove_tags` of `timeSeriesSelector` choose the tags which are registered
+-- with `store_tags_in_context`, for the identifier `(scope, id)`.
+
+SET enable_time_series_table = 1;
+SET session_timezone = 'UTC';
+
+DROP TABLE IF EXISTS ts;
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS tags_to_columns = {'a': 'a_column'}, recent_samples_ttl_seconds = 0;
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '2', 'c': '3'}, [(toDateTime64(100, 3), 1.)]),
+    ('m', {'b': '4'}, [(toDateTime64(100, 3), 2.)]);
+
+SELECT '-- the registered tags';
+{% for argument in [
+    "keep_tags = ['a', 'c']",
+    "keep_tags = ['b', '__name__', 'no_such_tag', 'b']",
+    "keep_tags = []",
+    "remove_tags = ['a', 'c']",
+    "remove_tags = ['__name__']",
+    "remove_tags = []"
+] -%}
+SELECT $${{ argument }}$$, arraySort(groupArray(timeSeriesIdToTags((7::UInt64, id))))
+FROM timeSeriesSelector(ts, 'm', return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = 7, {{ argument }});
+{% endfor %}
+
+SELECT '-- all the tags are registered for `id`, some of them are registered for `(scope, id)`';
+SELECT arraySort(groupArray(tags)) FROM
+(
+    SELECT timeSeriesIdToTags(id) AS tags FROM timeSeriesSelector(ts, 'm', return_columns = 'samples', store_tags_in_context = true)
+    UNION ALL
+    SELECT timeSeriesIdToTags((1::UInt64, id)) AS tags FROM timeSeriesSelector(ts, 'm', return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = 1, keep_tags = ['a'])
+    UNION ALL
+    SELECT timeSeriesIdToTags((2::UInt64, id)) AS tags FROM timeSeriesSelector(ts, 'm', return_columns = 'timestamp_and_value', store_tags_in_context = true, stored_tags_scope = 2, remove_tags = ['a'])
+);
+
+SELECT '-- wrong arguments';
+{% for arguments in [
+    "return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = 1, keep_tags = ['a'], remove_tags = ['b']",
+    "return_columns = 'samples', store_tags_in_context = true, keep_tags = ['a']",
+    "return_columns = 'samples', store_tags_in_context = true, remove_tags = ['a']",
+    "return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = 1",
+    "return_columns = 'samples', stored_tags_scope = 1, keep_tags = ['a']",
+    "return_columns = 'samples', store_tags_in_context = false, stored_tags_scope = 1, remove_tags = ['a']",
+    "return_columns = 'tags', store_tags_in_context = true, stored_tags_scope = 1, keep_tags = ['a']",
+    "return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = 1, keep_tags = 'a'",
+    "return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = 1, keep_tags = [1]",
+    "return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = 1, keep_tags = ['a', NULL]",
+    "return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = 'a', keep_tags = ['a']",
+    "return_columns = 'samples', store_tags_in_context = true, stored_tags_scope = -1, keep_tags = ['a']"
+] -%}
+SELECT * FROM timeSeriesSelector(ts, 'm', {{ arguments }}); -- { serverError BAD_ARGUMENTS }
+{% endfor %}
+
+SELECT '-- the tags chosen by PromQL queries for every type of identifiers and for versions before and after bucketed samples';
+{% for definition in [
+    "SETTINGS version = 9, recent_samples_ttl_seconds = 0",
+    "SETTINGS version = 11, recent_samples_ttl_seconds = 0",
+    "SETTINGS version = 14, recent_samples_ttl_seconds = 0",
+    "SETTINGS recent_samples_ttl_seconds = 0",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64)",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt128)",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID)",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id FixedString(16))",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id LowCardinality(UUID))",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UUID DEFAULT generateUUIDv4())",
+    "SETTINGS recent_samples_ttl_seconds = 0 TAGS INNER COLUMNS (id UInt64 DEFAULT cityHash64(tags))"
+] -%}
+DROP TABLE IF EXISTS ts_id;
+CREATE TABLE ts_id ENGINE = TimeSeries {{ definition }};
+INSERT INTO ts_id (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '1'}, [(toDateTime64(100, 3), 0.)]),
+    ('m', {'a': '1', 'b': '2'}, [(toDateTime64(100, 3), 0.)]),
+    ('n', {'a': '1', 'b': '1'}, [(toDateTime64(100, 3), 0.)]);
+INSERT INTO ts_id (metric_name, tags, samples) VALUES
+    ('m', {'a': '1', 'b': '1'}, [(toDateTime64(110, 3), 5.)]),
+    ('m', {'a': '1', 'b': '2'}, [(toDateTime64(110, 3), 10.)]),
+    ('n', {'a': '1', 'b': '1'}, [(toDateTime64(110, 3), 20.)]);
+SELECT $${{ definition }}$$, 'stores some of the tags:', max(explain ILIKE '%timeSeriesIdToGroup(tuple(%')
+FROM (EXPLAIN actions = 1 SELECT * FROM prometheusQuery(ts_id, 'sum by (a) (rate(m[20s]))', 110));
+SELECT groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts_id, 'sum by (a) (rate(m[20s]))', 110) ORDER BY ALL);
+SELECT groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts_id, 'rate(m[20s]) / rate(n[20s])', 110) ORDER BY ALL);
+SELECT groupArray((tags, value)) FROM (SELECT * FROM prometheusQuery(ts_id, 'm > 7 and m / on (a) group_left () n', 110) ORDER BY ALL);
+{% endfor %}
+
+SELECT '-- a scalar made from an aggregation without labels needs no tags, so it can be calculated with parallel replicas';
+SET enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_min_number_of_rows_per_replica = 0, automatic_parallel_replicas_mode = 0;
+{% for plan_based in [0, 1] -%}
+SELECT max(explain ILIKE '%Read%ParallelReplicas%') FROM (EXPLAIN SELECT * FROM prometheusQueryRange(ts_id, 'scalar(sum(rate(m[20s])))', 110, 120, 10))
+SETTINGS parallel_replicas_plan_based = {{ plan_based }};
+SELECT * FROM prometheusQueryRange(ts_id, 'scalar(sum(rate(m[20s])))', 110, 120, 10) SETTINGS parallel_replicas_plan_based = {{ plan_based }};
+{% endfor %}
+DROP TABLE ts, ts_id;

@@ -27,6 +27,8 @@ struct PrometheusQueryEvaluationSettings
     StorageID time_series_storage_id = StorageID::createEmpty();
     UInt64 time_series_version = TimeSeriesVersion::LATEST;
 
+    bool has_deterministic_ids = false;
+
     /// Data type of the timestamp column in the TimeSeries table.
     DataTypePtr table_timestamp_type;
 

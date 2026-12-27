@@ -104,6 +104,21 @@ String getStringConstArgument(const ASTPtr & arg, const ContextPtr & context, st
     return String(value.getDataAt());
 }
 
+Strings getStringsConstArgument(const ASTPtr & arg, const ContextPtr & context, std::string_view arg_name)
+{
+    const auto value = evaluateConstantExpressionAsColumn(arg, context);
+    const auto * array_type = typeid_cast<const DataTypeArray *>(value.getType().get());
+    /// The type of an empty array literal is Array(Nothing).
+    if (!array_type || !(isString(removeLowCardinality(array_type->getNestedType())) || isNothing(array_type->getNestedType())))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument '{}' must be a literal with type Array(String), got {}", arg_name, value.getType()->getName());
+
+    Strings strings;
+    const Field array = value.getField();
+    for (const auto & element : array.safeGet<Array>())
+        strings.push_back(element.safeGet<String>());
+    return strings;
+}
+
 /// The time range has at least millisecond precision, so fractional arguments `min_time` and `max_time` are not truncated
 /// to whole seconds when the timestamps in the table have a coarser scale.
 constexpr UInt32 MIN_TIME_SCALE = 3;
@@ -251,10 +266,11 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     std::string_view function_name = "timeSeriesSelector";
 
     /// Every argument can be given by name (`name = value`): `database`, `table`, `selector`, and the optional `min_time`,
-    /// `max_time`, `return_columns`, `store_tags_in_context`. The positional arguments get the names of their positions,
-    /// so the values of the arguments are read by name only.
-    static constexpr std::array<std::string_view, 7> argument_names
-        = {"database", "table", "selector", "min_time", "max_time", "return_columns", "store_tags_in_context"};
+    /// `max_time`, `return_columns`, `store_tags_in_context`, `stored_tags_scope`, `keep_tags`, `remove_tags`. The positional arguments
+    /// get the names of their positions, so the values of the arguments are read by name only.
+    static constexpr std::array<std::string_view, 10> argument_names
+        = {"database", "table", "selector", "min_time", "max_time", "return_columns", "store_tags_in_context", "stored_tags_scope",
+           "keep_tags", "remove_tags"};
 
     MapWithMemoryTracking<String, ASTPtr> named_args;
     auto add_named_arg = [&](const String & name, const ASTPtr & value)
@@ -409,6 +425,33 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         store_tags_in_context = store_tags_value.getBool();
     }
 
+    std::optional<Configuration::StoredTags> stored_tags;
+    auto scope_arg = find_named_arg("stored_tags_scope");
+    auto keep_tags_arg = find_named_arg("keep_tags");
+    auto remove_tags_arg = find_named_arg("remove_tags");
+    if (scope_arg || keep_tags_arg || remove_tags_arg)
+    {
+        if (!scope_arg || (static_cast<bool>(keep_tags_arg) == static_cast<bool>(remove_tags_arg)))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Table function '{}' requires the argument 'stored_tags_scope' to be given together with one of the arguments "
+                            "'keep_tags' and 'remove_tags'", function_name);
+        if (!store_tags_in_context || (return_columns == ReturnColumns::Tags))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Table function '{}' with the argument '{}' requires 'store_tags_in_context' = true and "
+                            "'return_columns' other than 'tags'", function_name, keep_tags_arg ? "keep_tags" : "remove_tags");
+
+        const auto scope_value = evaluateConstantExpressionAsColumn(scope_arg, context);
+        if (!WhichDataType(scope_value.getType()).isNativeUInt())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument 'stored_tags_scope' must be a literal with type UInt64, got {}",
+                            scope_value.getType()->getName());
+
+        stored_tags.emplace();
+        stored_tags->scope = scope_value.getUInt();
+        stored_tags->keep = static_cast<bool>(keep_tags_arg);
+        stored_tags->tags = keep_tags_arg ? getStringsConstArgument(keep_tags_arg, context, "keep_tags")
+                                          : getStringsConstArgument(remove_tags_arg, context, "remove_tags");
+    }
+
     Configuration config;
     config.time_series_storage_id = std::move(time_series_storage_id);
     config.table_id_type = std::move(table_id_type);
@@ -430,6 +473,7 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
     config.min_time = min_time;
     config.max_time = max_time;
     config.store_tags_in_context = store_tags_in_context;
+    config.stored_tags = std::move(stored_tags);
     return config;
 }
 
@@ -808,6 +852,50 @@ namespace
         return args;
     }
 
+    /// Returns `id` and registers the tags: timeSeriesStoreTags(id, tags, '__name__', metric_name, ...), or with `stored_tags`
+    /// tupleElement(timeSeriesStoreTags((<scope>, id), mapFilter((k, v) -> [NOT] has(<tags>, k), tags), <tag_name>, <tag_column>, ...), 2)
+    ASTPtr makeStoreTagsFunction(
+        const std::unordered_map<String, String> & column_name_by_tag_name,
+        const std::optional<StorageTimeSeriesSelector::Configuration::StoredTags> & stored_tags)
+    {
+        ASTs args = makeTagsArguments(column_name_by_tag_name);
+        if (!stored_tags)
+        {
+            args.insert(args.begin(), make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+            return makeASTFunction("timeSeriesStoreTags", std::move(args));
+        }
+
+        ASTPtr is_stored = makeASTFunction(
+            "has",
+            make_intrusive<ASTLiteral>(Array{stored_tags->tags.begin(), stored_tags->tags.end()}),
+            make_intrusive<ASTIdentifier>("k"));
+        if (!stored_tags->keep)
+            is_stored = makeASTFunction("not", std::move(is_stored));
+
+        ASTs stored_args;
+        stored_args.push_back(timeSeriesScopedIDToAST(stored_tags->scope));
+        stored_args.push_back(makeASTFunction(
+            "mapFilter",
+            makeASTFunction(
+                "lambda",
+                makeASTFunction("tuple", make_intrusive<ASTIdentifier>("k"), make_intrusive<ASTIdentifier>("v")),
+                std::move(is_stored)),
+            std::move(args.at(0))));
+
+        for (size_t i = 1; i < args.size(); i += 2)
+        {
+            const auto & tag_name = args[i]->as<const ASTLiteral &>().value.safeGet<String>();
+            if (std::ranges::contains(stored_tags->tags, tag_name) == stored_tags->keep)
+            {
+                stored_args.push_back(std::move(args[i]));
+                stored_args.push_back(std::move(args[i + 1]));
+            }
+        }
+
+        return makeASTFunction(
+            "tupleElement", makeASTFunction("timeSeriesStoreTags", std::move(stored_args)), make_intrusive<ASTLiteral>(UInt64{2}));
+    }
+
     /// Makes the query selecting the time series matching `matchers` and the time range from the tags table:
     ///
     /// SELECT id [, tags, metric_name, <tag_column>, ...]
@@ -815,8 +903,7 @@ namespace
     /// WHERE <filter>
     /// [LIMIT 1 BY id]
     ///
-    /// With `store_tags_in_context` the query selects `timeSeriesStoreTags(id, tags, '__name__', metric_name, ...)`
-    /// instead of `id`: the function returns `id` and registers the tags of the time series for `timeSeriesIdToTags`.
+    /// With `store_tags_in_context` the query registers the tags of the time series while selecting `id` (see makeStoreTagsFunction).
     /// With `return_tags` the query also returns the columns holding the tags of a time series (see makeTagsArguments),
     /// and one row per time series: the tags table can have several rows of a time series (a row per time bucket,
     /// or the rows which aren't merged yet), and `LIMIT 1 BY id` keeps one of them. The tags are made from these columns
@@ -832,6 +919,7 @@ namespace
         const std::optional<TimeSeriesIDRanges> & metric_id_ranges,
         const DataTypePtr & table_timestamp_type,
         bool store_tags_in_context,
+        const std::optional<StorageTimeSeriesSelector::Configuration::StoredTags> & stored_tags,
         bool return_tags)
     {
         auto select_query = make_intrusive<ASTSelectQuery>();
@@ -841,15 +929,9 @@ namespace
             auto & select_list = select_list_exp->children;
 
             if (store_tags_in_context)
-            {
-                ASTs store_tags_args = makeTagsArguments(column_name_by_tag_name);
-                store_tags_args.insert(store_tags_args.begin(), make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
-                select_list.push_back(makeASTFunction("timeSeriesStoreTags", std::move(store_tags_args)));
-            }
+                select_list.push_back(makeStoreTagsFunction(column_name_by_tag_name, stored_tags));
             else
-            {
                 select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
-            }
 
             if (return_tags)
             {
@@ -1457,7 +1539,7 @@ ASTPtr StorageTimeSeriesSelector::makeSelectIDsQuery(
         select_query = makeSelectQueryFromTagsTable(
             tags_table_id, matchers, time_range_to_filter_ids, makeColumnNameByTagNameMap(time_series_settings),
             getTagsBucketStepSeconds(time_series_settings), time_series_settings.hasEndInclusiveBuckets(), time_ranges_table_id,
-            metric_id_ranges, table_timestamp_type, /* store_tags_in_context = */ true, /* return_tags = */ false);
+            metric_id_ranges, table_timestamp_type, /* store_tags_in_context = */ true, /* stored_tags = */ std::nullopt, /* return_tags = */ false);
     }
 
     /// Alias the returned expression (`timeSeriesStoreTags(...)`, which returns `id`) so callers can reference the column by a fixed name.
@@ -1569,7 +1651,7 @@ void StorageTimeSeriesSelector::readImpl(
     ASTPtr select_query = makeSelectQueryFromTagsTable(
         tags_table_id, matchers, time_range_to_filter_ids, column_name_by_tag_name, tags_bucket_step_seconds, end_inclusive_buckets,
         time_ranges_table_id, metric_id_ranges, config.table_timestamp_type,
-        /* store_tags_in_context = */ !return_tags && config.store_tags_in_context, return_tags);
+        /* store_tags_in_context = */ !return_tags && config.store_tags_in_context, config.stored_tags, return_tags);
 
     /// Lets the tags table be read with up to `max_threads` streams unless the time ranges table is joined. The matchers are
     /// calculated in these streams, and `timeSeriesStoreTags` too when the samples are read with `store_tags_in_context`.

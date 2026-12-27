@@ -67,6 +67,15 @@ public:
         /// Whether the tags of the time series are registered for `timeSeriesIdToTags` (the argument `store_tags_in_context`
         /// of the table function); the returned rows don't depend on it.
         bool store_tags_in_context = false;
+
+        /// The arguments `stored_tags_scope` and `keep_tags` or `remove_tags`: the tags are registered for `(scope, id)` instead of `id`.
+        struct StoredTags
+        {
+            UInt64 scope = 0;
+            bool keep = false;
+            Strings tags;
+        };
+        std::optional<StoredTags> stored_tags;
     };
 
     static Configuration getConfiguration(ASTs & args, const ContextPtr & context);

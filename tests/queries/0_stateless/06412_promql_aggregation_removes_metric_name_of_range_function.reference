@@ -9,11 +9,13 @@ sum by (job) (quantile_over_time(0.5, m[20s]))	0
 sum by (job) (integral(m[20s]))	0
 sum by (job) (double_exponential_smoothing(m[20s], 0.5, 0.5))	0
 sum by (job) (rate(m[20s])) / count by (job) (rate(m[20s]))	0
+rate(m[20s])	0
+sum by (__name__) (rate(m[20s]))	0
+topk(1, rate(m[20s]))	0
+count_values("v", rate(m[20s]))	0
+sum by (job) (rate(topk(5, m)[20s:10s]))	0
 -- 1: the pass stays
-rate(m[20s])	1
-sum by (__name__) (rate(m[20s]))	1
-topk(1, rate(m[20s]))	1
-count_values("v", rate(m[20s]))	1
+rate(topk(5, m)[20s:10s])	1
 sum by (job) (rate({__name__=~"m|no_such_metric"}[20s]))	1
 -- results, and whether they equal those of the selector written as a regular expression
 {'job':'a'}	[('1970-01-01 00:01:50.000',0.75),('1970-01-01 00:02:00.000',2.25),('1970-01-01 00:02:10.000',5.25)]	[]

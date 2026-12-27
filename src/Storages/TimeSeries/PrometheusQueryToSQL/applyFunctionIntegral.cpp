@@ -10,6 +10,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/dropMetricName.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fixedAtModifier.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getGridAggregateFunctionArguments.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/groupSamplesBySeries.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 
@@ -48,22 +49,8 @@ SQLQueryPiece applyFunctionIntegral(
     if (strategy_argument)
         checkNoTimeVaryingArgumentWithFixedAt(function_node, *strategy_argument, "strategy", range_argument, context);
 
-    /// A range vector made from a scalar has no `group` column. The result is still a vector grid with one series without
-    /// tags, because a window without samples has no value and only a vector grid can hold a missing value.
-    const bool from_scalar = (range_argument.store_method == StoreMethod::CONST_SCALAR)
-        || (range_argument.store_method == StoreMethod::SINGLE_SCALAR) || (range_argument.store_method == StoreMethod::SCALAR_GRID);
-
     SelectQueryBuilder builder;
-
-    if (from_scalar)
-    {
-        builder.select_list.push_back(timeSeriesNoTagsGroupToAST());
-        builder.select_list.back()->setAlias(ColumnNames::Group);
-    }
-    else
-    {
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-    }
+    groupSamplesBySeries(builder, range_argument);
 
     /// `timeSeriesIntegralToGrid(<start_timestamp>, <end_timestamp>, <step>, <staleness_window>)(<timestamps>, <values>, <strategy>) AS values`
     ASTs aggregate_function_arguments = getGridAggregateFunctionSampleArguments(range_argument, context);
@@ -87,9 +74,6 @@ SQLQueryPiece applyFunctionIntegral(
 
     builder.select_list.push_back(std::move(result_values));
     builder.select_list.back()->setAlias(ColumnNames::Values);
-
-    if (!from_scalar)
-        builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
     if (range_argument.select_query)
     {

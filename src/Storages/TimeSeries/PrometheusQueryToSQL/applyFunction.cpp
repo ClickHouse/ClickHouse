@@ -31,6 +31,13 @@ namespace DB::ErrorCodes
 namespace DB::PrometheusQueryToSQL
 {
 
+bool isLabelPreservingRangeFunction(std::string_view function_name)
+{
+    return isFunctionOverRange(function_name) || isFunctionQuantileOverTime(function_name) || isFunctionPredictLinear(function_name)
+        || isFunctionDoubleExponentialSmoothing(function_name) || isFunctionIntegral(function_name);
+}
+
+
 SQLQueryPiece applyFunction(
     const PrometheusQueryTree::Function * function_node, std::vector<SQLQueryPiece> && arguments, ConverterContext & context)
 {

@@ -9,6 +9,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/NodeEvaluationRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getStoredTags.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
 #include <algorithm>
@@ -42,15 +43,14 @@ namespace
         /// for a table of an earlier version storing one sample per row.
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
-        /// A matcher `__name__="m"` with a non-empty name selects the series of one metric.
-        const bool single_metric_name = std::ranges::any_of(
-            instant_selector_node->matchers,
-            [](const PrometheusQueryTree::Matcher & matcher)
-            {
-                return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
-                    && !matcher.label_value.empty();
-            });
-        res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
+
+        const auto stored_tags = getStoredTags(node, context);
+        const bool stores_no_tags = stored_tags && stored_tags->keep && stored_tags->tags.empty();
+
+        if (stored_tags && !stored_tags->isStored(kMetricName))
+            res.metric_name_count = MetricNameCount::ZERO;
+        else
+            res.metric_name_count = selectsSingleMetric(instant_selector_node) ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
@@ -60,14 +60,33 @@ namespace
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
         ///                         return_columns = 'timestamp_and_value', store_tags_in_context = true)
         ///
+        /// With `stored_tags`: `timeSeriesIdToGroup((<scope>, id))` and `stored_tags_scope = <scope>, keep_tags | remove_tags = <tags>`.
+        ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
         /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'samples' too: the table function doesn't read its histograms. For a
         /// range of at least a bucket it also returns the rows with only histogram samples, with empty `samples`: they add no
         /// samples, and `finalizeSQL` drops the series left without any.
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID)));
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        ASTPtr group;
+        if (stores_no_tags)
+            group = timeSeriesNoTagsGroupToAST();
+        else if (stored_tags)
+            group = makeASTFunction("timeSeriesIdToGroup", timeSeriesScopedIDToAST(stored_tags->getScope()));
+        else
+            group = makeASTFunction("timeSeriesIdToGroup", make_intrusive<ASTIdentifier>(ColumnNames::ID));
+
+        if (stored_tags && stored_tags->for_aggregation)
+        {
+            builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::ID));
+            res.group_from_id = std::move(group);
+            res.is_aggregation_group = !stores_no_tags;
+        }
+        else
+        {
+            builder.select_list.push_back(std::move(group));
+            builder.select_list.back()->setAlias(ColumnNames::Group);
+        }
 
         /// The samples keep the types they have in the table (see StoreMethod).
         /// Prometheus range selectors omit the dedicated stale-NaN payload while preserving ordinary NaN samples as data.
@@ -103,19 +122,35 @@ namespace
 
         /// The range is (start_time - window, end_time] at the result scale. The table function converts the bounds to the scale
         /// of the table itself, rounding them towards the inside of the range. The query reads the tags of the time series with
-        /// `timeSeriesIdToGroup`, so the selector registers them (`store_tags_in_context = true`).
+        /// `timeSeriesIdToGroup`, so the selector registers them (`store_tags_in_context = true`), unless the query uses no tags.
         TimestampType min_time = node_range.start_time - node_range.window + 1;
         TimestampType max_time = node_range.end_time;
 
-        builder.from_table_function = makeASTFunction(
-            "timeSeriesSelector",
+        auto make_named_argument = [](const char * name, ASTPtr value)
+        {
+            return makeASTFunction("equals", make_intrusive<ASTIdentifier>(name), std::move(value));
+        };
+
+        ASTs selector_arguments{
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
             make_intrusive<ASTLiteral>(instant_selector_node->toString(*context.promql_tree)),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "samples" : "timestamp_and_value"})),
-            makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
+            make_named_argument("min_time", timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
+            make_named_argument("max_time", timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
+            make_named_argument("return_columns", make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "samples" : "timestamp_and_value"}))};
+
+        if (!stores_no_tags)
+            selector_arguments.push_back(make_named_argument("store_tags_in_context", make_intrusive<ASTLiteral>(Field{true})));
+
+        if (stored_tags && !stores_no_tags)
+        {
+            selector_arguments.push_back(make_named_argument("stored_tags_scope", make_intrusive<ASTLiteral>(stored_tags->getScope())));
+            selector_arguments.push_back(make_named_argument(
+                stored_tags->keep ? "keep_tags" : "remove_tags",
+                make_intrusive<ASTLiteral>(Array{stored_tags->tags.begin(), stored_tags->tags.end()})));
+        }
+
+        builder.from_table_function = makeASTFunction("timeSeriesSelector", std::move(selector_arguments));
 
         res.select_query = builder.getSelectQuery();
         return res;
@@ -191,6 +226,18 @@ namespace
 }
 
 
+bool selectsSingleMetric(const PrometheusQueryTree::InstantSelector * instant_selector_node)
+{
+    return std::ranges::any_of(
+        instant_selector_node->matchers,
+        [](const PrometheusQueryTree::Matcher & matcher)
+        {
+            return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
+                && !matcher.label_value.empty();
+        });
+}
+
+
 SQLQueryPiece fromSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node, ConverterContext & context)
 {
     auto range_selector = fromRangeSelector(
@@ -205,6 +252,8 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
 {
     auto range_selector = fromRangeSelector(
         instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
+
+    chassert(!range_selector.group_from_id);
 
     /// Replaces the value of every sample with its timestamp. Stale markers are kept so that last_over_time() can still
     /// select them and they are turned into absence below, exactly as for a plain instant selector.

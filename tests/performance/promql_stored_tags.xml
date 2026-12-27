@@ -1,0 +1,48 @@
+<test>
+    <settings>
+        <allow_experimental_time_series_table>1</allow_experimental_time_series_table>
+    </settings>
+
+    <!-- PromQL queries over many time series with long sets of tags, which use only some of the tags. -->
+
+    <create_query>
+        CREATE TABLE promql_stored_tags_ts ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
+    </create_query>
+
+    <!-- Two metrics with 100000 time series each, 12 tags and 21 samples per time series. -->
+    <fill_query>
+        INSERT INTO promql_stored_tags_ts (metric_name, tags, samples)
+        SELECT
+            ['errors_total', 'requests_total'][1 + number % 2],
+            map('namespace', concat('namespace-', toString(series % 100)),
+                'pod', concat('workload-', toString(intDiv(series, 5)), '-7d9f8b6c5-x2k4p'),
+                'container', concat('container-', toString(series % 5)),
+                'instance', concat('10.0.', toString(series % 250), '.', toString(intDiv(series, 250) % 250), ':10250'),
+                'node', concat('ip-10-0-', toString(series % 250), '-', toString(intDiv(series, 250) % 250), '.ec2.internal'),
+                'image', concat('registry.example.com/team/app-image-', toString(series % 1000), ':v1.2.3'),
+                'id', concat('/kubepods/burstable/pod', hex(sipHash128(series))),
+                'name', hex(sipHash64(series)),
+                'job', 'kubelet',
+                'endpoint', 'https-metrics',
+                'metrics_path', '/metrics/cadvisor',
+                'service', 'kube-prometheus-stack-kubelet') AS tags,
+            arrayMap(step -> (toDateTime64(999700 + step * 15, 3), toFloat64(step * (10 + series % 1000))), range(21))
+        FROM (SELECT number, intDiv(number, 2) AS series FROM numbers_mt(200000))
+    </fill_query>
+
+    <fill_query>OPTIMIZE TABLE promql_stored_tags_ts FINAL</fill_query>
+
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum by (namespace, pod) (rate(requests_total[5m]))', 1000000) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum without (id, name, image, container) (rate(requests_total[5m]))', 1000000) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'quantile by (namespace) (0.9, rate(requests_total[5m]))', 1000000) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum(rate(requests_total[5m]))', 1000000) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum by (namespace) (predict_linear(requests_total[5m], 60))', 1000000) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'rate(errors_total[5m]) / rate(requests_total[5m])', 1000000) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum by (namespace, pod) (rate(requests_total[5m])) / on (namespace) group_left () sum by (namespace) (rate(requests_total[5m]))', 1000000) FORMAT Null</query>
+
+    <!-- These queries use all the tags or have a selector which stores all of them. -->
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'topk(10, requests_total)', 1000000) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQuery('promql_stored_tags_ts', 'sum by (namespace) (rate({{__name__=~"requests_total|no_such_metric"}}[5m]))', 1000000) FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS promql_stored_tags_ts</drop_query>
+</test>
