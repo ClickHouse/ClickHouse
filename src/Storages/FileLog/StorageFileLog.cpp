@@ -951,10 +951,14 @@ bool StorageFileLog::streamToViews(VectorWithMemoryTracking<UInt64> & round_inod
         return updateFileInfos();
     }
 
+    auto add_round_inodes = [&]
+    {
+        for (const auto & file : file_infos.file_names)
+            if (const auto & file_ctx = findInMap(file_infos.context_by_name, file); file_ctx.status != FileStatus::NO_CHANGE || file_ctx.open_failed)
+                round_inodes.push_back(file_ctx.inode);
+    };
     round_inodes.clear();
-    for (const auto & file : file_infos.file_names)
-        if (const auto & file_ctx = findInMap(file_infos.context_by_name, file); file_ctx.status != FileStatus::NO_CHANGE || file_ctx.open_failed)
-            round_inodes.push_back(file_ctx.inode);
+    add_round_inodes();
 
     /// Nothing to read until the watcher events are applied, e.g. when only files that the glob excludes changed.
     /// A file that could not be opened is retried by `openFilesAndSetPos`.
@@ -993,6 +997,8 @@ bool StorageFileLog::streamToViews(VectorWithMemoryTracking<UInt64> & round_inod
     read_more_after_skipped_records = false;
     /// Each stream responsible for closing it's files and store meta
     openFilesAndSetPos();
+    /// A file recreated after a failed attempt to open it has a new inode now.
+    add_round_inodes();
 
     Pipes pipes;
     pipes.reserve(max_streams_number);
