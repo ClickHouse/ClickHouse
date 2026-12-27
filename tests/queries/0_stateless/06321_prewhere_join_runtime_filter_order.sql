@@ -29,6 +29,8 @@ DROP TABLE IF EXISTS t_rf_convert;
 DROP TABLE IF EXISTS t_rf_convert_build;
 DROP TABLE IF EXISTS t_rf_key;
 DROP TABLE IF EXISTS t_rf_key_build;
+DROP TABLE IF EXISTS t_rf_wide_key;
+DROP TABLE IF EXISTS t_rf_wide_key_build;
 
 -- #131237: `c2` is the first key column and small, the runtime filter is on the long `c3`.
 CREATE TABLE t_rf_pk (c1 DateTime64(6, 'UTC'), c2 String, c3 String) ENGINE = MergeTree ORDER BY (c2, c1)
@@ -291,6 +293,36 @@ FROM (
 WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
 SELECT count() FROM t_rf_key AS t INNER JOIN t_rf_key_build AS b ON t.id = b.id WHERE t.k LIKE 'K1%';
 
+-- The key column `url` is long but compresses better than the short `tag`.
+CREATE TABLE t_rf_wide_key (d UInt32, url String, k UInt32, tag String) ENGINE = MergeTree ORDER BY (d, url, k)
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', default_compression_codec = 'LZ4';
+INSERT INTO t_rf_wide_key SELECT intDiv(number, 50000), concat('https://example.com/', repeat('segment/', 20), toString(intDiv(number % 50000, 500))),
+    number % 1000, substring(hex(sipHash128(number)), 1, 8)
+FROM numbers(100000);
+CREATE TABLE t_rf_wide_key_build (url String) ENGINE = MergeTree ORDER BY url;
+INSERT INTO t_rf_wide_key_build SELECT concat('https://example.com/', repeat('segment/', 20), toString(number)) FROM numbers(10);
+
+SELECT '-- The runtime filter on the long key column stays after the LIKE on the short column, although the key column compresses better';
+SELECT sumIf(column_data_compressed_bytes, column = 'url') < sumIf(column_data_compressed_bytes, column = 'tag'),
+    sumIf(column_data_uncompressed_bytes, column = 'url') > sumIf(column_data_uncompressed_bytes, column = 'tag')
+FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_rf_wide_key' AND active;
+WITH replaceRegexpAll(explain, '__table[0-9]+\\.', '') AS e
+SELECT position(e, 'like(tag') > 0 AND position(e, '__applyFilter(') > position(e, 'like(tag')
+FROM (
+    EXPLAIN actions = 1 SELECT count() FROM t_rf_wide_key AS t INNER JOIN t_rf_wide_key_build AS b ON t.url = b.url
+    WHERE t.d >= 1 AND t.tag LIKE '%AB%')
+WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
+SELECT count() FROM t_rf_wide_key AS t INNER JOIN t_rf_wide_key_build AS b ON t.url = b.url WHERE t.d >= 1 AND t.tag LIKE '%AB%';
+
+SELECT '-- The same with a condition on a key column behind the range';
+WITH replaceRegexpAll(explain, '__table[0-9]+\\.', '') AS e
+SELECT position(e, 'like(tag') > 0 AND position(e, '__applyFilter(') > position(e, 'like(tag')
+FROM (
+    EXPLAIN actions = 1 SELECT count() FROM t_rf_wide_key AS t INNER JOIN t_rf_wide_key_build AS b ON t.url = b.url
+    WHERE t.d >= 1 AND t.k < 500 AND t.tag LIKE '%AB%')
+WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
+SELECT count() FROM t_rf_wide_key AS t INNER JOIN t_rf_wide_key_build AS b ON t.url = b.url WHERE t.d >= 1 AND t.k < 500 AND t.tag LIKE '%AB%';
+
 DROP TABLE t_rf_pk;
 DROP TABLE t_rf_pk_stats;
 DROP TABLE t_rf_pk_compact;
@@ -309,3 +341,5 @@ DROP TABLE t_rf_convert;
 DROP TABLE t_rf_convert_build;
 DROP TABLE t_rf_key;
 DROP TABLE t_rf_key_build;
+DROP TABLE t_rf_wide_key;
+DROP TABLE t_rf_wide_key_build;

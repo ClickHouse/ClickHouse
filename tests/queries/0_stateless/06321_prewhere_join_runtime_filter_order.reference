@@ -48,3 +48,10 @@ b1	T2	95
 -- The runtime filter on the small column runs before the LIKE on the long key column
 1
 100
+-- The runtime filter on the long key column stays after the LIKE on the short column, although the key column compresses better
+1	1
+1
+153
+-- The same with a condition on a key column behind the range
+1
+90

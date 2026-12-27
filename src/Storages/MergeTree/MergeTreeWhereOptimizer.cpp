@@ -1056,6 +1056,14 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
         });
     };
 
+    /// A wide key column compresses to almost nothing, but all its values are decompressed, so the uncompressed size must not be larger either.
+    auto reads_no_more_data = [&](const Condition & lhs, const Condition & rhs)
+    {
+        return lhs.columns_size <= rhs.columns_size
+            && lhs.columns_size + getExtraUncompressedSizeOfWideColumns(lhs.table_columns)
+                <= rhs.columns_size + getExtraUncompressedSizeOfWideColumns(rhs.table_columns);
+    };
+
     /// Move conditions unless the ratio of total_size_of_moved_conditions to the total_size_of_queried_columns is less than some threshold.
     while (!where_conditions.empty())
     {
@@ -1090,7 +1098,7 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
             {
                 if (candidate->is_runtime_filter && candidate->viable && !candidate->must_follow_preceding_conditions
                     && !candidate->must_be_first_in_prewhere && candidate->tupleBeforeRuntimeFilter() == it->tupleBeforeRuntimeFilter()
-                    && has_measured_size(*candidate) && candidate->columns_size <= it->columns_size
+                    && has_measured_size(*candidate) && reads_no_more_data(*candidate, *it)
                     && (runtime_filter == where_conditions.end() || *candidate < *runtime_filter)
                     && where_optimizer_context.can_read_columns_ahead && where_optimizer_context.can_read_columns_ahead(candidate->table_columns))
                     runtime_filter = candidate;
@@ -1161,21 +1169,25 @@ bool MergeTreeWhereOptimizer::canHaveWideValues(const String & column) const
     return !type.haveMaximumSizeOfValue() || type.getMaximumSizeOfValueInMemory() > max_narrow_value_size;
 }
 
+UInt64 MergeTreeWhereOptimizer::getExtraUncompressedSizeOfWideColumns(const NameSet & columns) const
+{
+    UInt64 size = 0;
+    for (const auto & column : columns)
+    {
+        auto compressed = column_sizes.find(column);
+        auto uncompressed = column_uncompressed_sizes.find(column);
+        if (compressed != column_sizes.end() && compressed->second != 0
+            && uncompressed != column_uncompressed_sizes.end() && uncompressed->second > compressed->second
+            && canHaveWideValues(column))
+            size += uncompressed->second - compressed->second;
+    }
+    return size;
+}
+
 double MergeTreeWhereOptimizer::estimateBytesPerRejectedRow(const Condition & condition, bool use_uncompressed_size_of_wide_columns) const
 {
-    double extra_bytes = 0;
-    if (use_uncompressed_size_of_wide_columns)
-    {
-        for (const auto & column : condition.table_columns)
-        {
-            auto compressed = column_sizes.find(column);
-            auto uncompressed = column_uncompressed_sizes.find(column);
-            if (compressed != column_sizes.end() && compressed->second != 0
-                && uncompressed != column_uncompressed_sizes.end() && uncompressed->second > compressed->second
-                && canHaveWideValues(column))
-                extra_bytes += static_cast<double>(uncompressed->second - compressed->second);
-        }
-    }
+    const double extra_bytes
+        = use_uncompressed_size_of_wide_columns ? static_cast<double>(getExtraUncompressedSizeOfWideColumns(condition.table_columns)) : 0;
 
     /// No statistics: fall back to pure I/O cost.
     if (total_rows == 0)
