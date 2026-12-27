@@ -1,0 +1,26 @@
+--- a view whose definer the restoring user may not act as, locally and on the cluster
+needs SET DEFINER
+needs SET DEFINER
+--- the same for a materialized view, which the hosts would run on every insert
+needs SET DEFINER
+needs SET DEFINER
+--- and for a table engine that carries a definer of its own
+needs SET DEFINER
+needs SET DEFINER
+--- nothing was restored
+0
+--- a view whose stored definer is the restoring user needs nothing beyond CREATE VIEW
+accepted
+accepted
+--- and on a CREATE ON CLUSTER, the other caller of the same resolution
+needs SET DEFINER
+--- with the grant, all of them go through
+accepted
+accepted
+accepted
+accepted
+accepted
+r_mv_granted	<definer>
+r_runner_granted_cluster	<definer>
+r_runner_granted_local	<definer>
+r_view_granted	<definer>
