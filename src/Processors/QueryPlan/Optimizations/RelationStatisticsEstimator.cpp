@@ -913,7 +913,8 @@ void rebindToInputs(
     if (conjunct)
     {
         FunctionOverloadResolverPtr and_function = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
-        filter.predicate = &filter.dag.addFunction(and_function, {copies.at(conjunct), filter.predicate}, {});
+        /// A generated name would repeat the names of all the filters above.
+        filter.predicate = &filter.dag.addFunction(and_function, {copies.at(conjunct), filter.predicate}, "and");
     }
 }
 
