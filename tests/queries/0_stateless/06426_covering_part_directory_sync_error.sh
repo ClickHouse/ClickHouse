@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-object-storage
+# Tags: no-parallel, no-fasttest, no-object-storage
 # Tag no-parallel: enables a server-wide ONCE failpoint that any concurrent directory sync could consume.
+# Tag no-fasttest: tests that arm a server-wide failpoint must run alone, which keeps them out of the fast test.
 # Tag no-object-storage: object storage has no directory sync guard, so the failpoint is never reached.
 
 # `TRUNCATE`, `DROP PARTITION` and `DROP PART` force a sync of the empty covering parts. A failed
