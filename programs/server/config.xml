@@ -943,7 +943,7 @@
              If this setting is true, remote sources are available only to the user `default` while a connection
              to this server can be made without credentials, that is, while
              - a user can log in without a password (set passwords, or forbid the user to connect with `HOST NONE`);
-             - or the interserver interface accepts connections without credentials (see `interserver_http_credentials`);
+             - or the interserver interface accepts connections without credentials or with an empty password (see `interserver_http_credentials`);
              - or this server runs ClickHouse Keeper without `keeper_server.client_password`, or with `keeper_server.http_control`.
              Otherwise a user with access to a remote source could act with the rights of another user,
              or read the data that these interfaces give out. By default this setting is true. -->

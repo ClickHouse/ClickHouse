@@ -52,6 +52,10 @@ public:
     [[nodiscard]] CheckResult isValidUser(const UserWithPassword & credentials) const;
     [[nodiscard]] CheckResult isValidUser(std::string_view user, std::string_view password) const;
 
+    /// Whether some accepted credentials need no secret: an empty password, with any user name
+    /// (the current credentials, an `old` entry, or the empty pair added by `allow_empty`).
+    [[nodiscard]] bool acceptsEmptyPassword() const;
+
     [[nodiscard]] std::string getUser() const { return current_user; }
 
     [[nodiscard]] const SecretString & getPassword() const { return current_password; }

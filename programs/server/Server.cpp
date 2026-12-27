@@ -860,7 +860,7 @@ bool interserverInterfaceAcceptsNoCredentials(const Poco::Util::AbstractConfigur
     const bool has_interserver_interface
         = !config.getString("interserver_http_port", "").empty() || !config.getString("interserver_https_port", "").empty()
         || hasInterserverProtocol(config);
-    return has_interserver_interface && (!credentials || credentials->isValidUser("", "").second);
+    return has_interserver_interface && (!credentials || credentials->acceptsEmptyPassword());
 }
 
 /// Tells the access control whether the interserver interface and the Keeper interface of this server accept connections

@@ -187,15 +187,19 @@ def test_users_without_password():
 def test_interserver_interface_without_credentials():
     check_allowed()
 
-    try:
-        replace_config(
-            "interserver_credentials.xml", "interserver_credentials_allow_empty.xml"
-        )
-        check_restricted(INTERSERVER_WITHOUT_CREDENTIALS)
-    finally:
-        replace_config("interserver_credentials.xml", "interserver_credentials.xml")
+    # A user name with an empty password needs no secret either, be it the current credentials or old ones.
+    for credentials in [
+        "interserver_credentials_allow_empty.xml",
+        "interserver_credentials_empty_password.xml",
+        "interserver_credentials_old_empty_password.xml",
+    ]:
+        try:
+            replace_config("interserver_credentials.xml", credentials)
+            check_restricted(INTERSERVER_WITHOUT_CREDENTIALS)
+        finally:
+            replace_config("interserver_credentials.xml", "interserver_credentials.xml")
 
-    check_allowed()
+        check_allowed()
 
 
 def test_keeper_without_password():
