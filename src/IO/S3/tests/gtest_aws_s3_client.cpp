@@ -2510,7 +2510,7 @@ TEST(IOTestAwsS3Client, ReadErrorAfterTheLastRetryIsCountedAsFailedOnce)
     EXPECT_EQ(delta.failed, 1);
 }
 
-std::unique_ptr<const DB::S3::Client> throwingCredentialsRefresh()
+static std::unique_ptr<const DB::S3::Client> throwingCredentialsRefresh()
 {
     throw DB::Exception(DB::ErrorCodes::S3_ERROR, "scripted credentials refresh failure");
 }
