@@ -1817,9 +1817,11 @@ void insertVariantValueIntoTypedColumn(
             return;
         }
 
-        /// A reconstructed object read into a declared `Tuple` or `Map` path of a requested `JSON` type: there is
-        /// no `CAST` from `JSON`, so parse the value as `JSON` text, the same as `JSON` parsing does for a declared path.
-        if (isObject(value.exact_type) && (typeid_cast<const DataTypeTuple *>(type.get()) || typeid_cast<const DataTypeMap *>(type.get())))
+        /// A reconstructed value holding objects or `Dynamic` values (e.g. `JSON`, `Array(JSON)`, `Array(Dynamic)`) read
+        /// into a declared path of a requested `JSON` type, e.g. `Tuple`, `Map` or `Array(Tuple(...))`: there is no `CAST`
+        /// from `JSON` to `Tuple`, and none between arrays of different dimensions, so parse the value as `JSON` text,
+        /// the same as `JSON` parsing does for a declared path.
+        if (value.exact_type->hasDynamicSubcolumns() && !isObject(type) && !isDynamic(type))
         {
             String json;
             {
