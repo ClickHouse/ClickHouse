@@ -227,7 +227,6 @@ ObjectStorageQueueIFileMetadata::~ObjectStorageQueueIFileMetadata()
                     /// e.g. we successfully removed the node, but did not get confirmation,
                     /// but then if we retry - we can remove a newly recreated node,
                     /// therefore avoid this with this check.
-                    /// The node could also be removed by DROP and re-created by a new table with the same keeper path.
                     if (!checkProcessingOwnership(zk_client))
                     {
                         LOG_TEST(log, "Will not remove processing node, ownership changed");
@@ -330,7 +329,7 @@ bool ObjectStorageQueueIFileMetadata::checkProcessingOwnership(std::shared_ptr<Z
 
 bool ObjectStorageQueueIFileMetadata::isProcessingNodeRemovedByDrop(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client)
 {
-    /// The nodes stay ours at zero after DETACH, so the ownership is checked too.
+    /// DETACH also brings the count to zero, but it keeps the nodes.
     return created_processing_node && metadata_ref_count == 0 && !checkProcessingOwnership(zk_client);
 }
 
@@ -472,7 +471,6 @@ void ObjectStorageQueueIFileMetadata::resetProcessing()
             /// e.g. we successfully removed the node, but did not get confirmation,
             /// but then if we retry - we can remove a newly recreated node,
             /// therefore avoid this with this check.
-            /// The node could also be removed by DROP and re-created by a new table with the same keeper path.
             if (!checkProcessingOwnership(zk_client))
             {
                 LOG_TEST(log, "Will not remove processing node, ownership changed");

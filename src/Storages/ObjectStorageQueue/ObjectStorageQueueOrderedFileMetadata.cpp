@@ -300,7 +300,7 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::refresh()
             throw zkutil::KeeperException::fromPath(code, bucket_info->bucket_lock_path);
     });
 
-    /// Removed by DROP. Not marked as released: another thread can still refresh the holder.
+    /// Not marked as released: another thread can still refresh the holder.
     if (ownership_lost && metadata_ref_count == 0)
         return;
 

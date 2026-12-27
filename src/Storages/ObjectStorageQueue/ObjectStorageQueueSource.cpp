@@ -1945,7 +1945,7 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
     /// This method is only used for SELECT query, not for streaming to materialized views.
     /// Which is defined by passing a flag commit_once_processed.
 
-    /// DROP does not wait for this SELECT. The processing nodes can already belong to a new table with the same keeper path.
+    /// DROP does not wait for this SELECT, so the processing nodes can already belong to a new table with the same keeper path.
     bool removed_by_drop = false;
     auto check_removed_by_drop = [&](const std::shared_ptr<ZooKeeperWithFaultInjection> & zk_client)
     {
