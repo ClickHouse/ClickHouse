@@ -56,7 +56,7 @@ echo "databases: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.databases W
 # so a remote query does not run as the cluster user. This server knows its own random secret.
 echo "runs as the initial user: $(runs_as_initial_user)"
 
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db} SYNC"
+# A database that a failed statement leaves behind needs its named collection at the next server start.
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db} SYNC" && $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION ${plain_collection}"
 $CLICKHOUSE_CLIENT -q "DROP USER ${user}"
 $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION ${secret_collection}"
-$CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION ${plain_collection}"

@@ -119,6 +119,14 @@ struct AdaptiveRowSelection
 /// guarantees that every aggregate carries its argument names.
 std::unique_ptr<const AdaptiveRowSelection> adaptiveRowSelectionOf(const AggregateDescriptions & aggregates);
 
+bool isRowSelectionOrderingType(TypeIndex type);
+
+/// Fills `images[i]` with the value of `column`, of type `type`, at `rows[i]`, or at `i` when `rows` is null, as an
+/// `Int64` in the same order. The caller guarantees that `isRowSelectionOrderingType(type)` holds.
+void fillOrderedImages(TypeIndex type, const IColumn & column, const UInt32 * rows, size_t size, Int64 * images);
+
+Int64 orderedImageAt(TypeIndex type, const IColumn & column, size_t row);
+
 /// The ranks of a block's rows in one ordering column of a row selection, which its ordering groups share
 /// (see `AdaptiveRowSelection::ordering_columns`), filled as far as a kernel asks for them. A block whose
 /// misses neither look the tails of their partitions up nor repeat the previous miss compares no rows, so it

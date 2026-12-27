@@ -134,6 +134,9 @@ protected:
 
     [[noreturn]] static void throwReadAfterEOF();
 
+    /// Set by buffers whose whole input is in `working_buffer` and whose `nextImpl` always returns false.
+    bool never_refills = false;
+
 private:
     friend class ReadBuffer;
 
@@ -265,6 +268,11 @@ public:
     /// The byte ranges the caller will read until it announces another map; empty = nothing.
     /// Without a map, the caller may read the whole file. Advisory: it may bound read-ahead, never refuse a read.
     virtual void setRequestMap(ByteRangeSet ranges);
+
+    /// The byte range [left, right) that the caller's reads never leave, for the lifetime of the buffer, unlike the
+    /// request map, which changes with the reads. A cache may keep its downloads within it rather than aligning them
+    /// past its edges. Advisory: it never refuses a read.
+    virtual void setReadBounds(size_t /* left */, size_t /* right */) {}
 
 protected:
     template <PaddedBufferStorage Storage>

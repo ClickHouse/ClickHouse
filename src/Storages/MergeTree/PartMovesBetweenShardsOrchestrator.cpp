@@ -761,15 +761,10 @@ String PartMovesBetweenShardsOrchestrator::Entry::toString() const
     json.set(JSON_KEY_LAST_EX_MSG, last_exception_msg);
     json.set(JSON_KEY_NUM_TRIES, DB::toString(num_tries));
 
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-
     // Always escape unicode to make last_exception_msg json safe.
     // It may contain random binary data when exception is a parsing error
     // of unexpected contents.
-    Poco::JSON::Stringifier::stringify(json, oss, 0, -1, Poco::JSON_WRAP_STRINGS | Poco::JSON_ESCAPE_UNICODE);
-
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(json, 0, -1, Poco::JSON_WRAP_STRINGS | Poco::JSON_ESCAPE_UNICODE);
 }
 
 void PartMovesBetweenShardsOrchestrator::Entry::fromString(const String & buf)

@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
@@ -304,6 +305,15 @@ static bool isTrivialSubtree(const ActionsDAG::Node * node)
     return node->type != ActionsDAG::ActionType::FUNCTION && node->type != ActionsDAG::ActionType::ARRAY_JOIN;
 }
 
+/// Is the node a column of the AND chain itself, not the result of an atom split from the chain before?
+static bool isUnsplitInput(const ActionsDAG::Node * node, const UnorderedSetWithMemoryTracking<String> & split_names)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.at(0);
+
+    return node->type == ActionsDAG::ActionType::INPUT && !split_names.contains(node->result_name);
+}
+
 struct ActionsAndName
 {
     ActionsDAG dag;
@@ -394,7 +404,9 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom)
 
 /// Try to split the left most AND atom to a separate DAG.
 /// With `reorder`, the left most atom that can be moved to the front of the chain is preferred.
-static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, const std::string & filter_name, bool reorder)
+/// A column of the chain that is not split yet (not in `split_names`) is split in its place, like an atom.
+static std::optional<ActionsAndName> trySplitSingleAndFilter(
+    ActionsDAG & dag, const std::string & filter_name, bool reorder, const UnorderedSetWithMemoryTracking<String> & split_names)
 {
     const auto * filter = &dag.findInOutputs(filter_name);
     while (filter->type == ActionsDAG::ActionType::ALIAS)
@@ -405,11 +417,33 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
 
     /// Non-trivial atoms from left to right.
     auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter);
+
+    /// The left most conjunct that is split when no atom is moved: a non-trivial atom or a column that is not split yet.
+    const ActionsDAG::Node * first_conjunct = nullptr;
+    /// The left most nullable column that is not split yet and precedes every non-trivial atom.
+    const ActionsDAG::Node * nullable_column = nullptr;
+    for (const auto * atom : atoms)
+    {
+        const bool is_function = !isTrivialSubtree(atom);
+        const bool is_column = !is_function && isUnsplitInput(atom, split_names);
+        if (!first_conjunct && (is_function || is_column))
+            first_conjunct = atom;
+        if (!nullable_column && is_column && isNullableOrLowCardinalityNullable(atom->result_type))
+            nullable_column = atom;
+        if (is_function)
+            break;
+    }
+
     std::erase_if(atoms, isTrivialSubtree);
 
     /// Do not split subtree if it's the last non-trivial one.
+    /// A nullable column before it is split: `and` evaluates the atom where the column is NULL, which the filter rejects.
     if (atoms.size() < 2)
+    {
+        if (atoms.size() == 1 && nullable_column && !canBeMovedToTheFrontOfAndChain(atoms.front()))
+            return splitSingleAndFilter(dag, nullable_column);
         return {};
+    }
 
     /// A heavy atom is evaluated only on the rows that passed the atoms split before it. If a cheap atom follows it,
     /// split the cheap one first. The atoms that are not moved keep their relative order.
@@ -427,7 +461,7 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
         }
     }
 
-    return splitSingleAndFilter(dag, atoms.front());
+    return splitSingleAndFilter(dag, first_conjunct);
 }
 
 /// A separate filter discards `NULL`, but `and` must keep evaluating after `NULL` in case a later argument is false.
@@ -655,6 +689,7 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
     constexpr size_t max_single_atom_filters = 8;
     constexpr size_t max_atoms_per_filter = 16;
     VectorWithMemoryTracking<ActionsAndName> res;
+    UnorderedSetWithMemoryTracking<String> split_names;
 
     while (true)
     {
@@ -696,13 +731,15 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
             if (atoms.size() > 1 && canEvaluateAndAtomsTogether(atoms, force_lazy))
             {
                 res.push_back(splitAndFilterGroup(dag, output, std::move(arguments), atoms));
+                split_names.insert(res.back().name);
                 continue;
             }
         }
 
-        auto condition = trySplitSingleAndFilter(dag, filter_name, reorder);
+        auto condition = trySplitSingleAndFilter(dag, filter_name, reorder, split_names);
         if (!condition)
             break;
+        split_names.insert(condition->name);
         res.push_back(std::move(*condition));
     }
 
@@ -766,9 +803,11 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     /// All streams of the pipe have the same header, so compute the transformed header once
     /// instead of in every FilterTransform instance: the computation is linear in the size
     /// of the DAG, and there is one transform per stream.
+    VectorWithMemoryTracking<ExpressionActionsPtr> and_atom_expressions;
     for (auto & and_atom : and_atoms)
     {
         auto expression = std::make_shared<ExpressionActions>(std::move(and_atom.dag), settings.getActionsSettings());
+        and_atom_expressions.push_back(expression);
         auto transformed_header = std::make_shared<const Block>(expression->getActionsDAG().updateHeader(pipeline.getHeader()));
         pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type)
         {
@@ -800,11 +839,20 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 
     if (!blocksHaveEqualStructure(pipeline.getHeader(), *output_header))
     {
+        /// A column computed by an atom of the AND chain is an input of the next filters.
+        NameSet columns_contain_compiled_function;
+        for (const auto & and_atom_expression : and_atom_expressions)
+            columns_contain_compiled_function.merge(
+                getColumnsContainCompiledFunction(and_atom_expression->getActionsDAG(), &columns_contain_compiled_function));
+        columns_contain_compiled_function.merge(
+            getColumnsContainCompiledFunction(expression->getActionsDAG(), &columns_contain_compiled_function));
+
         auto convert_actions_dag = ActionsDAG::makeConvertingActions(
                 pipeline.getHeader().getColumnsWithTypeAndName(),
                 output_header->getColumnsWithTypeAndName(),
                 ActionsDAG::MatchColumnsMode::Name,
-                nullptr);
+                nullptr, false, false, nullptr,
+                &columns_contain_compiled_function);
         auto convert_actions = std::make_shared<ExpressionActions>(std::move(convert_actions_dag), settings.getActionsSettings());
 
         auto converted_header = std::make_shared<const Block>(ExpressionTransform::transformHeader(pipeline.getHeader(), convert_actions->getActionsDAG()));
@@ -1109,9 +1157,11 @@ QueryPlanStepPtr FilterStep::clone() const
 void registerFilterStep(QueryPlanStepRegistry & registry);
 void registerFilterStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 may carry the query condition cache key. It is tied to plan version 23, the release after 26.12:
-    /// 26.12 is at 22 and knows only version 0.
-    registry.registerStep("Filter", FilterStep::deserialize, QueryPlanStepRegistry::StepVersions{{0, 0}, {1, 23}});
+    /// Version 1 may carry the query condition cache key.
+    registry.registerStep(
+        "Filter",
+        FilterStep::deserialize,
+        QueryPlanStepRegistry::StepVersions{{0, 0}, {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE}});
 }
 
 }

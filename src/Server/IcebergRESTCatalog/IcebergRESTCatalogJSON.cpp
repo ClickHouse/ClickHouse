@@ -4,10 +4,8 @@
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Parser.h>
-#include <Poco/JSON/Stringifier.h>
 
 #include <chrono>
-#include <sstream>
 
 namespace DB
 {
@@ -20,14 +18,6 @@ namespace ErrorCodes
 
 namespace IcebergRESTCatalog
 {
-
-String toJSONString(const Poco::JSON::Object & json, unsigned indent)
-{
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss, indent);
-    return oss.str();
-}
 
 Poco::JSON::Object::Ptr parseJSONObject(const String & data, const String & what)
 {

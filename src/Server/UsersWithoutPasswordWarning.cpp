@@ -5,15 +5,16 @@
 #include <Access/User.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <IO/WriteHelpers.h>
 
 #include <Poco/Net/IPAddress.h>
 
-#include <fmt/ranges.h>
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <chrono>
@@ -59,11 +60,11 @@ struct UsersWithoutPasswordWarning::State : public std::enable_shared_from_this<
     /// The warning is only touched when this text changes, so a `TRUNCATE TABLE system.warnings` lasts until then.
     std::optional<String> published_text TSA_GUARDED_BY(mutex);
 
-    /// Whether the previous check failed.
+    /// Whether the previous check failed, as a whole or for some users.
     bool pending TSA_GUARDED_BY(mutex) = false;
 
     /// The results of the previous check by user name. User entities are immutable, so the result for the same entity
-    /// and settings is reused: a `bcrypt_password` is expensive to check, and a check runs on every change of any user.
+    /// and settings is reused: a check runs on every change of any user.
     struct CheckedUser
     {
         UserPtr user;
@@ -77,6 +78,10 @@ struct UsersWithoutPasswordWarning::State : public std::enable_shared_from_this<
 
     /// Re-checks at the expiry of a reported login. Created on first use.
     BackgroundSchedulePoolTaskHolder expiry_task TSA_GUARDED_BY(mutex);
+
+    /// Re-checks after a change of users. The check runs in the background, not in the thread of the query that changed a user:
+    /// a warning logged there would also be sent to the client of that query.
+    BackgroundSchedulePoolTaskHolder recheck_task TSA_GUARDED_BY(mutex);
 };
 
 
@@ -94,65 +99,84 @@ void UsersWithoutPasswordWarning::State::recheck(bool changed)
         const time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
         std::optional<PreformattedMessage> warning;
         std::unordered_map<String, CheckedUser> new_checked_users;
+        bool user_check_failed = false;
         time_t next_expiry = 0;
 
         if (!listeners.empty())
         {
-            /// `default` is the well-known name to try, the default session users are what clients get without a user name.
-            Strings user_names{"default"};
-            for (const auto & listener : listeners)
-            {
-                if (!listener.default_session_user.empty()
-                    && std::ranges::find(user_names, listener.default_session_user) == user_names.end())
-                    user_names.push_back(listener.default_session_user);
-            }
-
             const auto & access_control = context->getAccessControl();
             const bool allow_no_password = access_control.isNoPasswordAllowed();
             const bool allow_plaintext_password = access_control.isPlaintextPasswordAllowed();
 
-            Strings reported_users;
-            for (const auto & user_name : user_names)
+            size_t num_reported_users = 0;
+            for (const auto & id : access_control.findAll<User>())
             {
-                /// A passwordless user restricted by `networks` / `HOST` (e.g. to localhost) is a common, deliberate setup.
-                auto user = access_control.tryRead<User>(user_name);
-                if (!user || !user->allowed_client_hosts.containsAnyHost())
-                    continue;
-
-                CheckedUser checked;
-                auto it = checked_users.find(user_name);
-                if (it != checked_users.end() && it->second.user == user && it->second.allow_no_password == allow_no_password
-                    && it->second.allow_plaintext_password == allow_plaintext_password)
+                /// A user that cannot be checked is logged and not counted, so that it does not stop the check of the others.
+                UserPtr user;
+                try
                 {
-                    checked = it->second;
+                    user = access_control.tryRead<User>(id);
+                    /// A host restriction does not protect the user (see the header), only `HOST NONE` does.
+                    if (!user || user->allowed_client_hosts.empty())
+                        continue;
+
+                    /// A user name in several access storages is counted once.
+                    const String & user_name = user->getName();
+                    if (new_checked_users.contains(user_name))
+                        continue;
+
+                    CheckedUser checked;
+                    auto it = checked_users.find(user_name);
+                    if (it != checked_users.end() && it->second.user == user && it->second.allow_no_password == allow_no_password
+                        && it->second.allow_plaintext_password == allow_plaintext_password)
+                    {
+                        checked = it->second;
+                    }
+                    else
+                    {
+                        checked.user = user;
+                        checked.allow_no_password = allow_no_password;
+                        checked.allow_plaintext_password = allow_plaintext_password;
+                        /// A `bcrypt_password` is not probed: each one costs a full verification of its hash, and the check runs
+                        /// for all users before the server is ready for connections. An empty one is a deliberate setup anyway.
+                        checked.accepts_empty_password = IAccessStorage::acceptsEmptyPassword(
+                            *user, allow_no_password, allow_plaintext_password, now, &checked.valid_until, /* skip_bcrypt = */ true);
+                    }
+                    new_checked_users.emplace(user_name, checked);
+
+                    /// Time only makes authentication methods expire: a login that has failed keeps failing for the same entity.
+                    if (!checked.accepts_empty_password || (checked.valid_until && now > checked.valid_until))
+                        continue;
+
+                    ++num_reported_users;
+                    if (checked.valid_until && (!next_expiry || checked.valid_until < next_expiry))
+                        next_expiry = checked.valid_until;
                 }
-                else
+                catch (...)
                 {
-                    checked.user = user;
-                    checked.allow_no_password = allow_no_password;
-                    checked.allow_plaintext_password = allow_plaintext_password;
-                    checked.accepts_empty_password = IAccessStorage::acceptsEmptyPassword(
-                        *user, allow_no_password, allow_plaintext_password, now, &checked.valid_until);
+                    /// Logged once per series of failures, like a failure of the whole check.
+                    if (!pending && !user_check_failed)
+                        tryLogCurrentException(
+                            log,
+                            fmt::format(
+                                "Cannot check whether user {} can connect without a password, will retry on the next change of access entities",
+                                user ? backQuote(user->getName()) : toString(id)));
+                    user_check_failed = true;
                 }
-                new_checked_users.emplace(user_name, checked);
-
-                /// Time only makes authentication methods expire: a login that has failed keeps failing for the same entity.
-                if (!checked.accepts_empty_password || (checked.valid_until && now > checked.valid_until))
-                    continue;
-
-                reported_users.push_back(quoteString(user_name));
-                if (checked.valid_until && (!next_expiry || checked.valid_until < next_expiry))
-                    next_expiry = checked.valid_until;
             }
 
-            if (!reported_users.empty())
+            /// Only the number of users: the warning is visible to those who can read `system.warnings` without the privilege
+            /// to see the users, and the name of a user without a password is enough to log in.
+            if (num_reported_users)
             {
                 warning = PreformattedMessage::create(
-                    "The server listens on {}, and these users can connect from any host without a password: {}. "
-                    "Only `default` and the users of connections without a user name are checked. "
-                    "Set a password for them or restrict the hosts they can connect from (`<networks>` in users.xml, `HOST` in SQL).",
+                    "The server listens on {}, and {} {} can connect without a password. "
+                    "Set a password for them. Restricting the hosts they can connect from (`<networks>` in users.xml, `HOST` in SQL) "
+                    "is not enough: a query can make the server connect to itself or to the other servers of its clusters as any user, "
+                    "for example with the `remote` table function.",
                     quoteString(listeners.front().host),
-                    fmt::format("{}", fmt::join(reported_users, ", ")));
+                    num_reported_users,
+                    num_reported_users == 1 ? "user" : "users");
             }
         }
 
@@ -168,7 +192,7 @@ void UsersWithoutPasswordWarning::State::recheck(bool changed)
         checked_users = std::move(new_checked_users);
         if (next_expiry)
             scheduleRecheck(*context, next_expiry, now);
-        pending = false;
+        pending = user_check_failed;
     }
     catch (...)
     {
@@ -206,6 +230,21 @@ void UsersWithoutPasswordWarning::State::scheduleRecheck(const Context & context
 UsersWithoutPasswordWarning::UsersWithoutPasswordWarning(ContextPtr global_context)
     : state(std::make_shared<State>(global_context))
 {
+    {
+        std::lock_guard lock(state->mutex);
+        state->recheck_task = global_context->getSchedulePool()->createTask(
+            StorageID::createEmpty(),
+            "UsersWithoutPasswordWarning",
+            [weak_state = std::weak_ptr<State>(state)]
+            {
+                if (auto locked_state = weak_state.lock())
+                {
+                    std::lock_guard task_lock(locked_state->mutex);
+                    locked_state->recheck(/* changed = */ true);
+                }
+            });
+    }
+
     /// `AccessChangesNotifier::sendNotifications` calls the handlers outside of its lock, so the handler can still be called
     /// after the unsubscription: it holds the state through a `weak_ptr`.
     subscription = global_context->getAccessControl().subscribeForChanges<User>(
@@ -215,7 +254,8 @@ UsersWithoutPasswordWarning::UsersWithoutPasswordWarning(ContextPtr global_conte
             {
                 std::lock_guard lock(locked_state->mutex);
                 /// By-type handlers are also called with an empty batch, which only retries a failed check.
-                locked_state->recheck(/* changed = */ !changes.empty());
+                if (!locked_state->shut_down && (!changes.empty() || locked_state->pending))
+                    locked_state->recheck_task->schedule();
             }
         });
 }
@@ -226,12 +266,14 @@ UsersWithoutPasswordWarning::~UsersWithoutPasswordWarning()
     subscription.reset();
 
     BackgroundSchedulePoolTaskHolder expiry_task;
+    BackgroundSchedulePoolTaskHolder recheck_task;
     {
         std::lock_guard lock(state->mutex);
         state->shut_down = true;
         expiry_task = std::move(state->expiry_task);
+        recheck_task = std::move(state->recheck_task);
     }
-    /// The task holder waits for a running re-check, which takes the lock, so it is destroyed after the lock is released.
+    /// The task holders wait for a running re-check, which takes the lock, so they are destroyed after the lock is released.
 }
 
 

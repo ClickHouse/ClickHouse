@@ -8,7 +8,9 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/traverseQueryTree.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
+#include <Interpreters/WhatIf/InterpreterHypotheticalObjectQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
@@ -39,6 +41,9 @@
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
+#include <base/scope_guard.h>
+
+#include <fmt/ranges.h>
 
 namespace DB
 {
@@ -57,7 +62,12 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int INDEX_NOT_USED;
+    extern const int INFINITE_LOOP;
     extern const int NOT_IMPLEMENTED;
+    extern const int QUOTA_EXCEEDED;
+    extern const int TOO_MANY_BYTES;
+    extern const int TOO_MANY_ROWS;
+    extern const int TOO_MANY_ROWS_OR_BYTES;
 }
 
 namespace
@@ -92,6 +102,18 @@ std::vector<ReadFromMergeTree *> collectReadSteps(const QueryPlan::Node * root)
     return steps;
 }
 
+/// the projection half of a read that the optimizer split, as only some parts have the projection it chose
+ReadFromMergeTree * findProjectionHalfOfSplitRead(const std::vector<ReadFromMergeTree *> & read_steps)
+{
+    if (read_steps.size() != 2)
+        return nullptr;
+    if (read_steps[0]->getSplitFrom() == read_steps[1])
+        return read_steps[0];
+    if (read_steps[1]->getSplitFrom() == read_steps[0])
+        return read_steps[1];
+    return nullptr;
+}
+
 /// optimizes `plan` with the `IN` sets that earlier plans of the statement built, then keeps the sets that it builds
 void optimizeSharingSets(QueryPlan & plan, const ContextPtr & context, const BuiltSetsByHashPtr & built_sets)
 {
@@ -105,27 +127,39 @@ void optimizeSharingSets(QueryPlan & plan, const ContextPtr & context, const Bui
             built_sets->sets.emplace(hash, set_and_key);
 }
 
-/// the one `MergeTree` table in the `FROM` clauses of the query, as the plan has one read step
-std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
+/// the one `MergeTree` table in the `FROM` clauses of the query, as the plan has one read step, and the context of its SELECT
+std::pair<std::shared_ptr<MergeTreeData>, ContextPtr> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
 {
-    std::shared_ptr<MergeTreeData> result;
+    std::pair<std::shared_ptr<MergeTreeData>, ContextPtr> result;
     const auto root = std::static_pointer_cast<ITableExpressionNode>(query_tree);
-    for (const auto & node : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
+    for (const auto & query : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
     {
-        StoragePtr storage;
-        if (const auto * table = node->as<TableNode>())
-            storage = table->getStorage();
-        else if (const auto * table_function = node->as<TableFunctionNode>())
-            storage = table_function->getStorage();
-
-        auto data = castStorage<MergeTreeData>(storage, DeferredTable::Load);
-        if (!data)
+        auto * query_node = query->as<QueryNode>();
+        if (!query_node)
             continue;
-        if (result)
-            return nullptr;
-        result = std::move(data);
+        for (const auto & node : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
+        {
+            StoragePtr storage;
+            if (const auto * table = node->as<TableNode>())
+                storage = table->getStorage();
+            else if (const auto * table_function = node->as<TableFunctionNode>())
+                storage = table_function->getStorage();
+
+            auto data = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+            if (!data)
+                continue;
+            if (result.first)
+                return {};
+            result = {std::move(data), query_node->getContext()};
+        }
     }
     return result;
+}
+
+StorageMetadataPtr getCurrentMetadata(const MergeTreeData & data, const ContextPtr & context)
+{
+    const auto metadata = data.getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+    return StorageMetadataPtr(metadata);
 }
 
 /// the baseline counts the marks after the skip indexes of the table, so its reads do not defer them to the data read
@@ -136,16 +170,24 @@ ContextMutablePtr withSkipIndexesInIndexAnalysis(const ContextPtr & context)
     return result;
 }
 
+/// a projection does not have the skip indexes of its table, so the plan that weighs one must not check the forced indexes
+ContextMutablePtr withoutForcedIndexes(const ContextPtr & context)
+{
+    auto result = Context::createCopy(context);
+    result->resetSettingsToDefaultValue({"force_data_skipping_indices"});
+    return result;
+}
+
 /// the planner takes the settings of a read from the context of its query node
-QueryTreeNodePtr withSkipIndexesInIndexAnalysis(const QueryTreeNodePtr & query_tree)
+QueryTreeNodePtr withContexts(const QueryTreeNodePtr & query_tree, ContextMutablePtr (*change)(const ContextPtr &))
 {
     auto result = query_tree->clone();
-    traverseQueryTree(result, [](const auto &, const auto &) { return true; }, [](const QueryTreeNodePtr & node)
+    traverseQueryTree(result, [](const auto &, const auto &) { return true; }, [&](const QueryTreeNodePtr & node)
     {
         if (auto * query_node = node->as<QueryNode>())
-            query_node->getMutableContext() = withSkipIndexesInIndexAnalysis(query_node->getContext());
+            query_node->getMutableContext() = change(query_node->getContext());
         else if (auto * union_node = node->as<UnionNode>())
-            union_node->getMutableContext() = withSkipIndexesInIndexAnalysis(union_node->getContext());
+            union_node->getMutableContext() = change(union_node->getContext());
     });
     return result;
 }
@@ -161,14 +203,120 @@ void appendNoCandidatesRow(WhatIfResult & result)
     result.candidates.push_back(std::move(none));
 }
 
+/// the row of a hypothetical projection that the statement does not estimate
+WhatIfCandidateResult notApplicableProjection(const HypotheticalObjectStore::ProjectionEntry & hypothetical, const String & reason)
+{
+    WhatIfCandidateResult result;
+    result.kind = WhatIfCandidateResult::Projection;
+    result.name = hypothetical.projection.name;
+    result.type = hypothetical.projection.type == ProjectionDescription::Type::Aggregate ? "aggregate projection" : "normal projection";
+    result.status = WhatIfCandidateResult::NotApplicable;
+    result.not_applicable_reason = reason;
+    return result;
+}
+
+/// the stored hypothetical objects of the table, each validated against the table as it is now, as `CREATE` validates it
+struct HypotheticalObjects
+{
+    std::vector<HypotheticalObjectStore::Entry> indexes;
+    std::vector<HypotheticalObjectStore::ProjectionEntry> projections;
+};
+
+/// A query cannot name `_temporary_and_external_tables`, so a temporary table is named as its session knows it.
+String getTableNameForUser(const StorageID & table_id, const ContextPtr & context)
+{
+    if (table_id.getDatabaseName() == DatabaseCatalog::TEMPORARY_DATABASE && context->hasSessionContext())
+    {
+        for (const auto & [name, table] : context->getSessionContext()->getExternalTables())
+            if (table->getStorageID().uuid == table_id.uuid)
+                return backQuoteIfNeed(name);
+    }
+    return table_id.getFullTableName();
+}
+
+/// The rights, the read limits, the quotas and the outer guards of the statement do not depend on the declaration,
+/// for example in its scalar subqueries, so dropping the object does not help.
+bool isDefinitionError(int code)
+{
+    return !isQueryOuterGuardError(code) && code != ErrorCodes::ACCESS_DENIED && code != ErrorCodes::QUOTA_EXCEEDED
+        && code != ErrorCodes::TOO_MANY_ROWS && code != ErrorCodes::TOO_MANY_BYTES && code != ErrorCodes::TOO_MANY_ROWS_OR_BYTES;
+}
+
+HypotheticalObjects validateHypotheticalObjects(
+    const HypotheticalObjectStore & store, const MergeTreeData & data, const StorageMetadataPtr & metadata, const ContextPtr & context)
+{
+    const auto table_id = data.getStorageID();
+    const String table_name = getTableNameForUser(table_id, context);
+    HypotheticalObjects objects{store.getForTable(table_id), store.getProjectionsForTable(table_id)};
+    if (!objects.indexes.empty())
+        checkHypotheticalObjectTableAccess(/* is_projection = */ false, table_id.getDatabaseName(), table_id.getTableName(), context);
+    if (!objects.projections.empty())
+        checkHypotheticalObjectTableAccess(/* is_projection = */ true, table_id.getDatabaseName(), table_id.getTableName(), context);
+
+    const auto query_context = context->hasQueryContext() ? context->getQueryContext() : nullptr;
+    auto validate = [&](bool is_projection, const String name, auto && step)
+    {
+        const String object
+            = fmt::format("hypothetical {} {} of table {}", is_projection ? "projection" : "index", backQuote(name), table_name);
+        if (query_context && !query_context->tryAddHypotheticalObjectInValidation(object))
+        {
+            const auto in_validation = query_context->getHypotheticalObjectsInValidation();
+            throw Exception(
+                ErrorCodes::INFINITE_LOOP,
+                "Circular dependency between hypothetical objects through EXPLAIN WHATIF: {} -> {}",
+                fmt::join(std::ranges::find(in_validation, object), in_validation.end(), " -> "),
+                object);
+        }
+        SCOPE_EXIT({
+            if (query_context)
+                query_context->removeHypotheticalObjectInValidation(object);
+        });
+        try
+        {
+            step();
+        }
+        catch (Exception & e)
+        {
+            String advice;
+            if (isDefinitionError(e.code()))
+                advice = fmt::format(
+                    ". Drop it with DROP HYPOTHETICAL {} {} ON {}", is_projection ? "PROJECTION" : "INDEX", backQuote(name), table_name);
+            e.addMessage("While validating {} against the table as it is now{}", object, advice);
+            throw;
+        }
+    };
+
+    for (auto & entry : objects.indexes)
+    {
+        const ASTPtr declaration = entry.index.definition_ast;
+        validate(false, entry.name(), [&] { entry.index = describeHypotheticalIndex(declaration, metadata, context); });
+        /// a missing grant does not make the definition wrong
+        checkHypotheticalIndexColumnsAccess(entry.index, declaration, table_id, metadata, context);
+        validate(false, entry.name(), [&] { validateHypotheticalIndex(entry.index, declaration, data, metadata, context); });
+    }
+    for (auto & entry : objects.projections)
+    {
+        validate(true, entry.name(), [&]
+        {
+            entry.projection = buildHypotheticalProjection(entry.projection.definition_ast, data, metadata, context);
+        });
+        /// the estimate reads the projection's columns
+        if (!entry.projection.required_columns.empty())
+            context->checkAccess(
+                AccessType::SELECT,
+                table_id,
+                metadata->getColumns().getColumnNamesForSelectAccessCheck(entry.projection.required_columns, context, table_id));
+    }
+    return objects;
+}
+
 /// nothing was scanned, so every candidate gets the same reason
-WhatIfResult buildResultWithoutScan(
-    const MergeTreeData & data, const HypotheticalObjectStore & store, const String & reason, const ContextPtr & context)
+WhatIfResult buildResultWithoutScan(const MergeTreeData & data, const HypotheticalObjects & objects, const String & reason)
 {
     WhatIfResult result;
     result.database = data.getStorageID().getDatabaseName();
     result.table = data.getStorageID().getTableName();
-    for (const auto & hypothetical : store.getForTable(data.getStorageID()))
+    for (const auto & hypothetical : objects.indexes)
     {
         WhatIfCandidateResult r;
         r.name = hypothetical.index.name;
@@ -177,15 +325,9 @@ WhatIfResult buildResultWithoutScan(
         r.not_applicable_reason = reason;
         result.candidates.push_back(std::move(r));
     }
-    auto metadata = data.getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
-    for (const auto & hypothetical : store.getProjectionsForTable(data.getStorageID()))
+    for (const auto & hypothetical : objects.projections)
     {
-        WhatIfCandidateResult r;
-        r.name = hypothetical.projection.name;
-        r.type = hypothetical.projection.type == ProjectionDescription::Type::Aggregate ? "aggregate projection" : "normal projection";
-        r.status = WhatIfCandidateResult::NotApplicable;
-        r.not_applicable_reason = reason;
-        refreshHypotheticalProjection(hypothetical, data, metadata, context, r.not_applicable_reason);
+        auto r = notApplicableProjection(hypothetical, reason);
         result.candidates.push_back(std::move(r));
     }
     if (result.candidates.empty())
@@ -194,8 +336,7 @@ WhatIfResult buildResultWithoutScan(
 }
 
 /// Drop the inner-SELECT settings we pin for a deterministic local baseline
-/// `force_data_skipping_indices` is collected into `removed_force` so we can re-check it later
-void stripWhatIfControlledSettings(IAST * node, std::vector<String> & removed_force)
+void stripWhatIfControlledSettings(IAST * node)
 {
     if (!node)
         return;
@@ -205,13 +346,8 @@ void stripWhatIfControlledSettings(IAST * node, std::vector<String> & removed_fo
         if (auto settings_ast = select->settings())
         {
             if (auto * set_query = settings_ast->as<ASTSetQuery>())
-                std::erase_if(set_query->changes, [&](const auto & change)
+                std::erase_if(set_query->changes, [](const auto & change)
                 {
-                    if (change.name == "force_data_skipping_indexes" || change.name == "force_data_skipping_indices")
-                    {
-                        removed_force.push_back(change.value.template safeGet<String>());
-                        return true;
-                    }
                     /// keep the estimate local
                     return change.name == "force_optimize_projection_name"
                         || change.name == "preferred_optimize_projection_name"
@@ -222,7 +358,7 @@ void stripWhatIfControlledSettings(IAST * node, std::vector<String> & removed_fo
     }
 
     for (const auto & child : node->children)
-        stripWhatIfControlledSettings(child.get(), removed_force);
+        stripWhatIfControlledSettings(child.get());
 }
 
 /// Check applicability, then try empirical → statistical → applicability_only
@@ -244,8 +380,9 @@ WhatIfCandidateResult evaluateIndex(
     result.total_parts = data.getActivePartsCount();
     result.total_marks = data.getTotalMarksCount();
 
-    /// `context` already has the inner-SELECT settings applied, so these checks match a real read
-    if (!context->getSettingsRef()[Setting::use_skip_indexes])
+    /// the SELECT of the read can have other settings than the query around it
+    const auto & read_settings = read_step->getContext()->getSettingsRef();
+    if (!read_settings[Setting::use_skip_indexes])
     {
         result.status = WhatIfCandidateResult::NotApplicable;
         result.not_applicable_reason = "Skip indexes are disabled by `use_skip_indexes = 0`";
@@ -255,11 +392,10 @@ WhatIfCandidateResult evaluateIndex(
     /// parse ignore_data_skipping_indices when changed (an empty value throws
     /// CANNOT_PARSE_TEXT) and skip the candidate if it's named
     {
-        const auto & user_settings = context->getSettingsRef();
-        if (user_settings[Setting::ignore_data_skipping_indexes].changed)
+        if (read_settings[Setting::ignore_data_skipping_indexes].changed)
         {
             auto ignored_names = parseIdentifiersOrStringLiteralsToSet(
-                user_settings[Setting::ignore_data_skipping_indexes].toString(), user_settings);
+                read_settings[Setting::ignore_data_skipping_indexes].toString(), read_settings);
             if (ignored_names.contains(hypothetical.index.name))
             {
                 result.status = WhatIfCandidateResult::NotApplicable;
@@ -270,13 +406,6 @@ WhatIfCandidateResult evaluateIndex(
     }
 
     const auto & metadata = read_step->getStorageMetadata();
-    const auto change = hypothetical.binding.changeIn(*metadata, context, data.getStorageID());
-    if (!change.empty())
-    {
-        result.status = WhatIfCandidateResult::NotApplicable;
-        result.not_applicable_reason = "Hypothetical index no longer matches the table: " + change + ". Run CREATE HYPOTHETICAL INDEX again";
-        return result;
-    }
     /// keeps a reference to `hypothetical.index`
     auto index_helper = MergeTreeIndexFactory::instance().get(metadata, hypothetical.index, *data.getSettings());
 
@@ -317,7 +446,7 @@ WhatIfCandidateResult evaluateIndex(
     if (!condition || condition->alwaysUnknownOrTrue())
     {
         result.status = WhatIfCandidateResult::NotApplicable;
-        if (predicate && context->getSettingsRef()[Setting::use_skip_indexes_for_disjunctions])
+        if (predicate && read_settings[Setting::use_skip_indexes_for_disjunctions])
         {
             NameSet index_columns_set;
             for (const auto & col : index_helper->getColumnsRequiredForIndexCalc())
@@ -380,21 +509,18 @@ WhatIfResult estimateHypotheticalObjects(
     /// Lock down inner `SETTINGS` so baseline stays deterministic
     auto local_context = Context::createCopy(context);
     local_context->setSetting("enable_parallel_replicas", Field{UInt64{0}});
-    /// Grab the forced index names, drop them for baseline planning, re-check them at the end
-    local_context->resetSettingsToDefaultValue(
-        {"force_data_skipping_indices",
-         "force_optimize_projection_name",
-         "preferred_optimize_projection_name"});
+    local_context->resetSettingsToDefaultValue({"force_optimize_projection_name", "preferred_optimize_projection_name"});
 
     auto select_query_copy = select_query->clone();
-    std::vector<String> forced_strings;
-    stripWhatIfControlledSettings(select_query_copy.get(), forced_strings);
+    stripWhatIfControlledSettings(select_query_copy.get());
 
     /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them
     local_context->setSkipForcedProjectionCheck();
 
-    if (forced_strings.empty() && context->getSettingsRef()[Setting::force_data_skipping_indexes].changed)
-        forced_strings.push_back(context->getSettingsRef()[Setting::force_data_skipping_indexes]);
+    /// each read of the query checks its own forced indexes, except the hypothetical ones, which are checked at the end
+    auto analysis_context = Context::createCopy(local_context);
+    analysis_context->setSkipForcedHypotheticalIndexCheck();
+    local_context->resetSettingsToDefaultValue({"force_data_skipping_indices"});
 
     SelectQueryOptions query_options;
     query_options.setExplain();
@@ -402,10 +528,10 @@ WhatIfResult estimateHypotheticalObjects(
     ContextPtr plan_context = local_context;
 
     /// every plan of the statement starts from this analysis, so all see the same constants, `randConstant` too
-    const auto analyzed_query = InterpreterSelectQueryAnalyzer(select_query_copy, local_context, query_options).getQueryTree();
+    const auto analyzed_query = InterpreterSelectQueryAnalyzer(select_query_copy, analysis_context, query_options).getQueryTree();
     {
         InterpreterSelectQueryAnalyzer interpreter(
-            withSkipIndexesInIndexAnalysis(analyzed_query), withSkipIndexesInIndexAnalysis(local_context), query_options);
+            withContexts(analyzed_query, withSkipIndexesInIndexAnalysis), withSkipIndexesInIndexAnalysis(local_context), query_options);
         interpreter.applyDistributedPlanFallbackIfNeeded();
         plan_context = interpreter.getContext();
         plan = std::move(interpreter).extractQueryPlan();
@@ -426,12 +552,14 @@ WhatIfResult estimateHypotheticalObjects(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "EXPLAIN WHATIF does not support a recursive CTE in a query whose plan reads no MergeTree family table");
 
-        const auto & store = local_context->getHypotheticalObjectStore();
-        if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
+        if (const auto [mt, select_context] = tryResolveSingleMergeTree(analyzed_query); mt)
         {
+            const auto objects = validateHypotheticalObjects(
+                context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), local_context);
+
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)
-                return buildResultWithoutScan(*mt, store, "Table is empty, so there is no data to estimate a benefit", local_context);
+                return buildResultWithoutScan(*mt, objects, "Table is empty, so there is no data to estimate a benefit");
 
             /// The plan answers the query without reading the table's parts at all: a trivial
             /// count, a minmax_count or exact-count projection, or a projection that selected no
@@ -439,32 +567,29 @@ WhatIfResult estimateHypotheticalObjects(
             /// a forced name can never be satisfied here, so throw like a real read would, but
             /// only when skip indexes are on, matching the scanning path below. FINAL always keeps
             /// its read step, so use_skip_indexes_if_final cannot apply on this path
-            const auto & effective_settings = plan_context->getSettingsRef();
-            if (effective_settings[Setting::use_skip_indexes])
+            const auto & select_settings = select_context->getSettingsRef();
+            if (select_settings[Setting::use_skip_indexes] && select_settings[Setting::force_data_skipping_indexes].changed)
             {
-                for (const auto & forced_string : forced_strings)
-                {
-                    auto forced = parseIdentifiersOrStringLiteralsToSet(forced_string, effective_settings);
-                    if (!forced.empty())
-                        throw Exception(
-                            ErrorCodes::INDEX_NOT_USED,
-                            "Index {} is not used and setting 'force_data_skipping_indices' contains it",
-                            backQuoteIfNeed(*forced.begin()));
-                }
+                auto forced = parseIdentifiersOrStringLiteralsToSet(
+                    select_settings[Setting::force_data_skipping_indexes].toString(), select_settings);
+                if (!forced.empty())
+                    throw Exception(
+                        ErrorCodes::INDEX_NOT_USED,
+                        "Index {} is not used and setting 'force_data_skipping_indices' contains it",
+                        backQuoteIfNeed(*forced.begin()));
             }
 
             return buildResultWithoutScan(
-                *mt,
-                store,
-                "The query is answered without reading the table's parts, so an index on them would not be read",
-                local_context);
+                *mt, objects, "The query is answered without reading the table's parts, so an index on them would not be read");
         }
 
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "EXPLAIN WHATIF requires a query reading from a MergeTree family table");
     }
 
-    if (read_steps.size() > 1)
+    auto * projection_read = findProjectionHalfOfSplitRead(read_steps);
+
+    if (read_steps.size() > 1 && !projection_read)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "EXPLAIN WHATIF currently supports only single-table queries (found {} read steps){}",
             read_steps.size(),
@@ -473,7 +598,7 @@ WhatIfResult estimateHypotheticalObjects(
                   "set `rewrite_in_to_join = 0` to estimate the query with sets"
                 : "");
 
-    auto * read_step = read_steps[0];
+    auto * read_step = read_steps[0] == projection_read ? read_steps[1] : read_steps[0];
     const auto & data = read_step->getMergeTreeData();
 
     /// TODO(yariks5s): FINAL prevents skip indexes from pruning granules (the merge needs every
@@ -481,19 +606,15 @@ WhatIfResult estimateHypotheticalObjects(
     const bool query_with_final = read_step->isQueryWithFinal();
 
     /// Mirror a real read's skip-index state, use_skip_indexes, off under FINAL unless use_skip_indexes_if_final
-    const auto & effective_settings = plan_context->getSettingsRef();
+    const auto & effective_settings = read_step->getContext()->getSettingsRef();
     const bool effective_use_skip_indexes = effective_settings[Setting::use_skip_indexes]
         && !(query_with_final && !effective_settings[Setting::use_skip_indexes_if_final]);
 
     /// force_data_skipping_indices only matters when skip indexes are actually on
     NameSet forced_indices;
-    if (effective_use_skip_indexes)
-    {
-        /// Parse every changed value, incl. "": a bad list throws CANNOT_PARSE_TEXT, same as a real read
-        for (const auto & forced_string : forced_strings)
-            for (const auto & name : parseIdentifiersOrStringLiteralsToSet(forced_string, effective_settings))
-                forced_indices.insert(name);
-    }
+    if (effective_use_skip_indexes && effective_settings[Setting::force_data_skipping_indexes].changed)
+        forced_indices = parseIdentifiersOrStringLiteralsToSet(
+            effective_settings[Setting::force_data_skipping_indexes].toString(), effective_settings);
 
     auto analysis_ptr = read_step->getAnalyzedResult();
     if (!analysis_ptr)
@@ -501,6 +622,13 @@ WhatIfResult estimateHypotheticalObjects(
     if (!analysis_ptr)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "EXPLAIN WHATIF: query analysis result is not available");
     const auto & analysis = *analysis_ptr;
+
+    /// the candidates scan with the read step's metadata; a read served from a projection carries the projection's and scans nothing
+    const auto objects = validateHypotheticalObjects(
+        context->getHypotheticalObjectStore(),
+        data,
+        analysis.readFromProjection() ? getCurrentMetadata(data, context) : read_step->getStorageMetadata(),
+        local_context);
 
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 
@@ -510,10 +638,17 @@ WhatIfResult estimateHypotheticalObjects(
     result.baseline_parts = analysis.selected_parts;
     result.baseline_marks = analysis.selected_marks;
     result.baseline_rows = analysis.selected_rows;
+    if (projection_read)
+    {
+        const auto & projection_analysis = *projection_read->getAnalyzedResult();
+        result.baseline_parts += projection_analysis.selected_parts;
+        result.baseline_marks += projection_analysis.selected_marks;
+        result.baseline_rows += projection_analysis.selected_rows;
+    }
 
     /// The average row size is the parent table's, so it says nothing about rows selected from a
     /// projection. Leave it at 0 and the formatter omits the line rather than printing a wrong one
-    if (analysis.selected_rows > 0 && !analysis.readFromProjection())
+    if (analysis.selected_rows > 0 && !analysis.readFromProjection() && !projection_read)
     {
         auto total_bytes = data.getTotalActiveSizeInBytes();
         auto total_rows = data.getTotalActiveSizeInRows();
@@ -532,6 +667,15 @@ WhatIfResult estimateHypotheticalObjects(
         for (const auto & stat : analysis.index_stats)
             if (stat.type == ReadFromMergeTree::IndexType::Skip)
                 satisfied.insert(stat.name);
+        /// a real read checks the forced indexes in the read of the projection parts too
+        if (projection_read)
+        {
+            NameSet used_by_projection;
+            for (const auto & stat : projection_read->getAnalyzedResult()->index_stats)
+                if (stat.type == ReadFromMergeTree::IndexType::Skip)
+                    used_by_projection.insert(stat.name);
+            std::erase_if(satisfied, [&](const auto & name) { return !used_by_projection.contains(name); });
+        }
         for (const auto & idx : result.candidates)
             if (idx.status == WhatIfCandidateResult::Applicable)
                 satisfied.insert(idx.name);
@@ -543,9 +687,8 @@ WhatIfResult estimateHypotheticalObjects(
                     backQuoteIfNeed(name));
     };
 
-    const auto & store = context->getHypotheticalObjectStore();
-    auto hypo_indexes = store.getForTable(data.getStorageID());
-    const auto hypo_projections = store.getProjectionsForTable(data.getStorageID());
+    const auto & hypo_indexes = objects.indexes;
+    const auto & hypo_projections = objects.projections;
     WhatIfScanBudget scan_budget;
     /// the read limits of a query count all its reads, also the ones that build the sets of `IN` subqueries
     auto count_reads_since = [&](const ProgressValues & before)
@@ -566,12 +709,16 @@ WhatIfResult estimateHypotheticalObjects(
     else if (analysis.readFromProjection())
         blanket_not_applicable_reason = "The query is served from projection '"
             + baseline_parts.front().data_part->name + "', so an index on the base table's parts would not be read";
+    else if (projection_read)
+        blanket_not_applicable_reason = "The query reads some parts of the table from projection '"
+            + projection_read->getAnalyzedResult()->parts_with_ranges.front().data_part->name
+            + "' and the other parts from the base table. EXPLAIN WHATIF does not estimate a split read";
 
     auto weigh = [&](const HypotheticalProjectionPtr & hypothetical)
     {
         const ProgressValues read_before = process_list_elem ? process_list_elem->getProgressIn() : ProgressValues{};
         /// the optimizer weighs the projection with the settings of the query, not with the ones of the baseline
-        InterpreterSelectQueryAnalyzer interpreter(analyzed_query->clone(), local_context, query_options);
+        InterpreterSelectQueryAnalyzer interpreter(withContexts(analyzed_query, withoutForcedIndexes), local_context, query_options);
         interpreter.applyDistributedPlanFallbackIfNeeded();
         auto weigh_context = interpreter.getContext();
         auto weigh_plan = std::move(interpreter).extractQueryPlan();
@@ -591,8 +738,9 @@ WhatIfResult estimateHypotheticalObjects(
         if (blanket_not_applicable_reason.empty())
             for (const auto & hypothetical : hypo_indexes)
                 evaluateIndex(hypothetical, read_step, analysis, baseline_parts, settings, nullptr, counting, plan_context);
-        for (const auto & hypothetical : hypo_projections)
-            evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, counting, plan_context);
+        if (!projection_read)
+            for (const auto & hypothetical : hypo_projections)
+                evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, counting, plan_context);
         scan_budget.candidates = std::max<size_t>(1, counting.scans);
     }
 
@@ -685,8 +833,9 @@ WhatIfResult estimateHypotheticalObjects(
     }
 
     for (const auto & hypothetical : hypo_projections)
-        result.candidates.push_back(
-            evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, scan_budget, plan_context));
+        result.candidates.push_back(projection_read
+            ? notApplicableProjection(hypothetical, blanket_not_applicable_reason)
+            : evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, scan_budget, plan_context));
 
     if (result.candidates.empty())
         appendNoCandidatesRow(result);

@@ -1,4 +1,3 @@
-#include <Access/IAccessStorage.h>
 #include <Parsers/Access/ParserCreateUserQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
@@ -10,6 +9,7 @@
 #include <Parsers/Access/ParserUserNameWithHost.h>
 #include <Parsers/Access/ParserPublicSSHKey.h>
 #include <Parsers/Access/parseAccessRightsElements.h>
+#include <Parsers/Access/parseAccessStorageName.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -93,7 +93,7 @@ bool parseAuthenticationValidUntil(IParserBase::Pos & pos, Expected & expected, 
             }
 
             /// A top-level alias is formatted after the parentheses of the interval, where it cannot be parsed back.
-            if (!valid_until->tryGetAlias().empty())
+            if (valid_until->hasAlias())
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in VALID FOR.");
 
             return true;

@@ -77,7 +77,6 @@
 #include <memory>
 #include <optional>
 #include <random>
-#include <sstream>
 
 #if USE_AVRO
 
@@ -173,9 +172,7 @@ String removeEscapedSlashes(const String & json_str)
 
 String stringifyJSON(const Poco::Dynamic::Var & json, unsigned indent)
 {
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::JSON::Stringifier::stringify(json, oss, indent);
-    return removeEscapedSlashes(oss.str());
+    return removeEscapedSlashes(Poco::JSON::Stringifier::stringify(json, indent));
 }
 
 /// The schema with id `schema_id` among the schemas of `metadata`; null if there is none.
@@ -359,7 +356,6 @@ void IcebergWriteSession::readLatestMetadata()
         persistent_table_components.metadata_cache,
         context,
         log,
-        compression_method,
         persistent_table_components.table_uuid));
     metadata_compression_method = compression_method;
 
@@ -1209,13 +1205,14 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     {
                         const auto schema_id = static_cast<Int32>(current_schema_id);
                         const auto table_format_version = metadata->getValue<Int32>(Iceberg::f_format_version);
+                        const auto table_partition_specs = Iceberg::tryGetPartitionSpecs(metadata);
                         const auto manifests_to_merge = compaction_searcher->getManifestsForMerge(
                             partition_key,
                             [&](const ManifestFileCacheKey & candidate)
                             {
                                 return Iceberg::readManifestIfMergeable(
-                                    candidate, partition_key, schema_id, table_format_version, write_format, persistent_table_components,
-                                    object_storage, context);
+                                    candidate, partition_key, schema_id, table_format_version, table_partition_specs, write_format,
+                                    persistent_table_components, object_storage, context);
                             });
                         Iceberg::mergeManifests(manifest, manifests_to_merge);
                         for (const auto & merged_manifest : manifests_to_merge)
@@ -1331,7 +1328,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                     /* ignore_metadata_pointer_overrides */ true,
                     [this](const String & path) { path_resolver->checkAccess(path); });
                 path_resolver->checkAccess(latest.path);
-                return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, latest.compression_method, std::nullopt);
+                return getMetadataJSONObject(latest.path, object_storage, nullptr, context, log, std::nullopt);
             };
 
             if (!commitMetadataFile(
