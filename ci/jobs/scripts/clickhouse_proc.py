@@ -1329,8 +1329,9 @@ fi
 
         # Both "No such key" checks below run the same scan, so the ignore list is
         # built once - keep it in sync with check_logs_for_critical_errors() in
-        # tests/docker_scripts/stress_tests.lib. Ignored:
-        #  - "a.myext" is used by 02724_database_s3.sh and does not exist
+        # tests/docker_scripts/stress_tests.lib. Only reads through an S3 disk are
+        # matched: the S3 client of a disk adds "This error happened for S3 disk".
+        # Ignored:
         #  - "DistributedCacheTCPHandler" and "caller id: None:DistribCache" happen
         #    inside the distributed cache server
         #  - "ReadBuffer is canceled by the exception" is a normal cancellation, the
@@ -1345,7 +1346,6 @@ fi
         no_such_key_ignores = " ".join(
             f"-e '{ignore}'"
             for ignore in (
-                "a.myext",
                 "ReadBuffer is canceled by the exception",
                 "DistributedCacheTCPHandler",
                 "ReadBufferFromDistributedCache",
@@ -1361,7 +1361,7 @@ fi
         # lifecycle IS that tail.
         no_such_key_matches = f"{temp_dir}/no_such_key_errors.txt"
         no_such_key_command = (
-            f"cd {self.log_dir} && grep -a 'Code: 499.*The specified key does not exist' "
+            f"cd {self.log_dir} && grep -a 'Code: 499.*The specified key does not exist. This error happened for S3 disk' "
             f"clickhouse-server*.log | grep -v {no_such_key_ignores} "
             f"| head -n100 > {no_such_key_matches}; "
             f"python3 {repo_dir}/ci/jobs/scripts/s3_key_lifecycle.py {no_such_key_matches} {self.log_dir} "

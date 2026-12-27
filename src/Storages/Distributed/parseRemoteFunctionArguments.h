@@ -77,4 +77,7 @@ PreformattedMessage getRemoteEngineHelpMessage(bool secure);
 /// The `caller` argument of `parseRemoteFunctionArguments` for the `Remote` (or, if `secure`, `RemoteSecure`) table engine.
 RemoteDescriptionCaller getRemoteEngineDescriptionCaller(bool secure);
 
+/// Whether a `Remote`/`RemoteSecure` engine argument is the sharding key or the table function, kept as expressions.
+bool isRemoteExpressionArgument(const ASTs & arguments, size_t position);
+
 }

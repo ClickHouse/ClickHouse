@@ -211,7 +211,7 @@
     </substitutions>
 
     <create_query>DROP TABLE IF EXISTS perf_iceberg_delete_manifests</create_query>
-    <create_query>CREATE TABLE perf_iceberg_delete_manifests (id Int64, data String) ENGINE = IcebergLocal(concat(getServerSetting('user_files_path'), '/perf_iceberg_delete_manifests/'))</create_query>
+    <create_query>CREATE TABLE perf_iceberg_delete_manifests (id Int64, data String) ENGINE = IcebergLocal(concat(getServerSetting('user_files_path'), '/perf_iceberg_delete_manifests/')) SETTINGS compatibility = '26.11'</create_query>
     <create_query>INSERT INTO perf_iceberg_delete_manifests SELECT number, toString(number) FROM numbers(100000) SETTINGS allow_insert_into_iceberg = 1</create_query>
     <create_query>ALTER TABLE perf_iceberg_delete_manifests DELETE WHERE id = {n} SETTINGS allow_insert_into_iceberg = 1</create_query>
 

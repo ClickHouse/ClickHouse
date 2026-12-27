@@ -45,9 +45,9 @@ ColumnsDescription StorageSystemIcebergMetadataLogEntries::getColumnsDescription
 }
 
 void StorageSystemIcebergMetadataLogEntries::fillData(
-    [[maybe_unused]] MutableColumns & res_columns,
-    [[maybe_unused]] ContextPtr context,
-    [[maybe_unused]] const ActionsDAG::Node * predicate,
+    MutableColumns & res_columns,
+    ContextPtr context,
+    const ActionsDAG::Node * predicate,
     std::vector<UInt8>) const
 {
 #if USE_AVRO
@@ -86,25 +86,47 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
             for (const auto & iceberg_metadata_log_entry : iceberg_metadata_log_entries)
             {
                 size_t column_index = 0;
-                res_columns[column_index++]->insert(database_name);
-                res_columns[column_index++]->insert(table_name);
-                res_columns[column_index++]->insert(iceberg_metadata_log_entry.timestamp);
-                res_columns[column_index++]->insert(iceberg_metadata_log_entry.file);
+                res_columns[column_index]->insert(database_name);
+                ++column_index;
+                res_columns[column_index]->insert(table_name);
+                ++column_index;
+                res_columns[column_index]->insert(iceberg_metadata_log_entry.timestamp);
+                ++column_index;
+                res_columns[column_index]->insert(iceberg_metadata_log_entry.file);
+                ++column_index;
 
                 if (iceberg_metadata_log_entry.latest_snapshot_id)
-                    res_columns[column_index++]->insert(*iceberg_metadata_log_entry.latest_snapshot_id);
+                {
+                    res_columns[column_index]->insert(*iceberg_metadata_log_entry.latest_snapshot_id);
+                    ++column_index;
+                }
                 else
-                    res_columns[column_index++]->insertDefault();
+                {
+                    res_columns[column_index]->insertDefault();
+                    ++column_index;
+                }
 
                 if (iceberg_metadata_log_entry.latest_schema_id)
-                    res_columns[column_index++]->insert(*iceberg_metadata_log_entry.latest_schema_id);
+                {
+                    res_columns[column_index]->insert(*iceberg_metadata_log_entry.latest_schema_id);
+                    ++column_index;
+                }
                 else
-                    res_columns[column_index++]->insertDefault();
+                {
+                    res_columns[column_index]->insertDefault();
+                    ++column_index;
+                }
 
                 if (iceberg_metadata_log_entry.latest_sequence_number)
-                    res_columns[column_index++]->insert(*iceberg_metadata_log_entry.latest_sequence_number);
+                {
+                    res_columns[column_index]->insert(*iceberg_metadata_log_entry.latest_sequence_number);
+                    ++column_index;
+                }
                 else
-                    res_columns[column_index++]->insertDefault();
+                {
+                    res_columns[column_index]->insertDefault();
+                    ++column_index;
+                }
             }
         }
     };
@@ -204,6 +226,8 @@ void StorageSystemIcebergMetadataLogEntries::fillData(
 
         add_metadata_log_entries(database_name, table_name, storage);
     }
+#else
+    UNUSED(res_columns, context, predicate);
 #endif
 }
 
