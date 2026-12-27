@@ -9,6 +9,9 @@
 -- because partition pruning happens on very early query stage.
 
 
+-- `INSERT` computes the partition key in the time zone of merges (the server one), while the `DateTime` literals below are parsed in `session_timezone`: use the server zone for both.
+SET session_timezone = '';
+
 DROP TABLE IF EXISTS weird_partitions_02245;
 
 CREATE TABLE weird_partitions_02245(d DateTime, d1 DateTime default d - toIntervalHour(8), id Int64)

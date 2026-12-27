@@ -74,4 +74,7 @@ bool isSameTypeWithTimeZones(const IDataType & lhs, const IDataType & rhs);
 /// `LowCardinality`, which do not change the order of the `DateTime` types in the tree.
 bool haveSameImplicitTimeZones(const IDataType & lhs, const IDataType & rhs);
 
+/// Whether `type` has a `DateTime` or `DateTime64` type without an explicit time zone that is not in `time_zone`.
+bool hasImplicitTimeZoneOtherThan(const IDataType & type, std::string_view time_zone);
+
 }

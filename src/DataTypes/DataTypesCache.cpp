@@ -4,6 +4,7 @@
 #include <Core/SettingsFields.h>
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
+#include <Common/SessionTimezoneBlockerInThread.h>
 
 namespace DB
 {
@@ -161,8 +162,9 @@ void DataTypesCache::clearIfQueryContextChanged()
 {
     /// Checks that nothing changed without the lock below, which writes a reference counter shared by all threads of the query.
     const UInt64 current_timezone_value_version = SettingFieldTimezone::getValueVersion();
-    if (current_timezone_value_version == timezone_value_version && !query_context.expired()
-        && CurrentThread::isQueryContext(query_context))
+    const bool current_session_timezone_blocked = SessionTimezoneBlockerInThread::isBlocked();
+    if (current_timezone_value_version == timezone_value_version && current_session_timezone_blocked == session_timezone_blocked
+        && !query_context.expired() && CurrentThread::isQueryContext(query_context))
         return;
 
     ContextPtr current_query_context = CurrentThread::tryGetQueryContext();
@@ -181,7 +183,7 @@ void DataTypesCache::clearIfQueryContextChanged()
     bool same_session_timezone
         = current_session_timezone ? *current_session_timezone == session_timezone : session_timezone.empty();
 
-    if (same_query_context && same_session_timezone)
+    if (same_query_context && same_session_timezone && current_session_timezone_blocked == session_timezone_blocked)
     {
         timezone_value_version = current_timezone_value_version;
         return;
@@ -195,6 +197,7 @@ void DataTypesCache::clearIfQueryContextChanged()
     cache.clear();
     query_context = current_query_context;
     session_timezone = std::move(new_session_timezone);
+    session_timezone_blocked = current_session_timezone_blocked;
     timezone_value_version = current_timezone_value_version;
 }
 

@@ -36,6 +36,8 @@ node8 = cluster.add_instance(
 )
 # 9. CREATE / ALTER / DROP SETTINGS PROFILE of the 'background' profile, or of a profile it inherits from, applies to merges and mutations
 node9 = cluster.add_instance("node9")
+# 10. 'background' profile sets session_timezone, and an INSERT computes the sorting key in it, as merges do
+node10 = cluster.add_instance("node10", user_configs=["configs/timezone_background_profile.xml"])
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -230,3 +232,29 @@ def test_background_profile_changed_by_sql(started_cluster):
 
   node9.query("DROP SETTINGS PROFILE p_parent")
   print("Check 9: the background profile is changed by SQL")
+
+
+def test_insert_computes_sorting_key_in_background_profile_timezone(started_cluster):
+  table_name = get_table_name(node10)
+  assert node10.query("SELECT serverTimezone() != 'Asia/Tokyo'") == "1\n"
+
+  node10.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
+  # `toDate` of an `Int64` reads the time zone when it runs, so merges compute it in the zone of the 'background' profile.
+  node10.query(f"CREATE TABLE {table_name} (ts Int64, id UInt32) ENGINE = MergeTree ORDER BY (toDate(ts), id) SETTINGS index_granularity = 4")
+  for session_timezone in ["", "Asia/Tokyo", "America/Los_Angeles"]:
+    node10.query(
+      f"INSERT INTO {table_name} SELECT 1704067200 + number * 3600, 1000 - number FROM numbers(72) SETTINGS session_timezone = '{session_timezone}'"
+    )
+
+  # Parts whose rows are not sorted by the sorting key computed in the zone of the 'background' profile.
+  unsorted_parts = f"""
+    SELECT countIf(part_keys != arraySort(part_keys)) FROM (
+      SELECT arrayMap(x -> (x.1, x.2), arraySort(x -> x.3, groupArray((toDate(ts), id, _part_offset)))) AS part_keys
+      FROM {table_name} GROUP BY _part)
+    SETTINGS session_timezone = 'Asia/Tokyo'
+  """
+  assert node10.query(unsorted_parts) == "0\n"
+  node10.query(f"OPTIMIZE TABLE {table_name} FINAL")
+  assert node10.query(unsorted_parts) == "0\n"
+  assert node10.query(f"SELECT count() FROM {table_name}") == "216\n"
+  print("Check 10: an INSERT computes the sorting key in the session_timezone of the 'background' profile")

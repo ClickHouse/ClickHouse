@@ -1,5 +1,7 @@
 -- the optimizer must read an aggregate projection by the column names its part stores
 
+-- A projection or a key with a function of the time zone is used only by a query in the time zone of the server.
+SET session_timezone = '';
 DROP TABLE IF EXISTS t_projection_stored_query;
 
 CREATE TABLE t_projection_stored_query
