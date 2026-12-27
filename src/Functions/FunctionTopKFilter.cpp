@@ -1,5 +1,6 @@
 #include <Functions/FunctionTopKFilter.h>
 #include <Columns/Collator.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
@@ -111,6 +112,13 @@ public:
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
+    /// The threshold can change between calls. Read it once per block and count ties
+    /// on the logical rows, even when several rows refer to the same string.
+    [[nodiscard]] bool canExecuteOnReplicatedRows(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return isString(removeNullable(arguments.front().type));
+    }
+
     /// The default implementation would convert a sparse argument to a full column on every call.
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
 
@@ -164,6 +172,19 @@ private:
 
     ColumnPtr compare(const ColumnWithTypeAndName & argument, const Field & current_threshold, size_t input_rows_count, Mode mode) const
     {
+        if (const auto * replicated = typeid_cast<const ColumnReplicated *>(argument.column.get()))
+        {
+            const auto & values = replicated->getNestedColumn();
+
+            /// After a selective filter the block can reference very few stored strings.
+            /// In that case `compareColumn` follows just the remaining positions.
+            if (values->size() > input_rows_count)
+                return executeGeneral(argument, current_threshold, argument.type, input_rows_count, mode);
+
+            auto matches = compareValues({values, argument.type, argument.name}, current_threshold, values->size(), mode);
+            return matches->convertToFullColumnIfConst()->index(*replicated->getIndexesColumn(), 0);
+        }
+
         /// The stored values of a sparse column start with its default value.
         if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(argument.column.get()))
         {
