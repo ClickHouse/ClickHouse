@@ -1910,7 +1910,7 @@ Possible values:
     \
     DECLARE(Bool, group_by_use_nulls, false, R"(
 Changes the way the [GROUP BY clause](/reference/statements/select/group-by) treats the types of aggregation keys.
-When the `ROLLUP`, `CUBE`, or `GROUPING SETS` specifiers are used, some aggregation keys may not be used to produce some result rows.
+When the `ROLLUP`, `CUBE`, `GROUPING SETS`, or `WITH TOTALS` modifiers are used, some aggregation keys may not be used to produce some result rows (for example, the `WITH TOTALS` summary row).
 Columns for these keys are filled with either default value or `NULL` in corresponding rows depending on this setting.
 
 Possible values:
@@ -1918,10 +1918,27 @@ Possible values:
 - 0 — The default value for the aggregation key type is used to produce missing values.
 - 1 — ClickHouse executes `GROUP BY` the same way as the SQL standard says. The types of aggregation keys are converted to [Nullable](/reference/data-types/nullable). Columns for corresponding aggregation keys are filled with [NULL](/reference/syntax#null) for rows that didn't use it.
 
+With `WITH TOTALS` and `group_by_use_nulls = 1`, real `GROUP BY` keys whose types can be wrapped in `Nullable` are reported as `NULL` in the summary row. Keys whose types cannot be made `Nullable` (for example `Array` or `Map`) keep their default value. A constant key that is folded away before aggregation is not a real key column, so it also keeps its constant value in the summary row. This applies only when `group_by_use_nulls_with_totals` is enabled.
+
 See also:
 
 - [GROUP BY clause](/reference/statements/select/group-by)
+- [group_by_use_nulls_with_totals](#group_by_use_nulls_with_totals)
 )", 0) \
+    \
+    DECLARE(Bool, group_by_use_nulls_with_totals, true, R"(
+When enabled together with [group_by_use_nulls](#group_by_use_nulls), the `GROUP BY` keys of a query with the `WITH TOTALS` modifier are converted to [Nullable](/reference/data-types/nullable) and are reported as `NULL` in the totals row, like for `ROLLUP`, `CUBE`, and `GROUPING SETS`.
+
+When disabled, `group_by_use_nulls` does not affect `WITH TOTALS`: the totals row contains the default values of the keys, and the keys keep their types unless `ROLLUP`, `CUBE`, or `GROUPING SETS` makes them `Nullable`.
+
+Disable this setting (or use `compatibility` with a version before 27.1) during a rolling upgrade of a cluster that runs distributed `GROUP BY ... WITH TOTALS` queries with `group_by_use_nulls = 1`, because older servers expect non-`Nullable` keys in the totals row.
+
+Possible values:
+
+- 0 — `group_by_use_nulls` is not applied to `WITH TOTALS`.
+- 1 — `group_by_use_nulls` is applied to `WITH TOTALS`.
+)", 0, \
+        {"27.1", false, true, "`group_by_use_nulls` now also applies to `WITH TOTALS`: the keys become `Nullable` and are `NULL` in the totals row. `compatibility` with versions before 27.1 restores the previous behavior."}) \
     \
     DECLARE(Bool, group_by_unwrap_nested_tuples, true, R"(
 Unwraps nested tuples of a `GROUP BY` key at every level, so `GROUP BY ((a, b), c)` groups by the keys `a`, `b` and `c`, as `GROUP BY a, b, c` does.
@@ -6938,6 +6955,20 @@ A function tells where it is monotonic, and this is how an index is used for `fl
 Nothing else is changed: the comparison of the function is not replaced by a range of the expression, as the function with one comparison is faster than two comparisons, and indexes use the function as it is.
 )", 0, \
         {"27.1", false, true, "New setting to simplify a filter with a comparison of a monotonic function of a numeric expression and comparisons of the expression itself."}) \
+    DECLARE(Bool, optimize_idempotent_and_involutive_functions, true, R"(
+Use that a second call of a function can be redundant. A function `f` is idempotent if `f(f(x)) = f(x)`, for example `lower`, `trim`, `toDate` or `floor`. It is an involution if `f(f(x)) = x`, for example `reverse`, `bitNot` or `negate`.
+
+There are three optimizations:
+
+- Nested calls are simplified: `lower(lower(x))` is replaced by `lower(x)`, and `reverse(reverse(x))` by `x`. The calls can come from different queries, for example from a view and from a query that reads it.
+- Indexes on `x` are used for a comparison of an involution with a constant: for `reverse(x) = 'abc'`, the index analysis also uses `x = 'cba'`. This works for `=`, `!=`, `IN` and `NOT IN`.
+- Nothing is read for a comparison of an idempotent function with a constant that the function never returns, for example `lower(x) = 'ABC'`. This works for `=` and `IN`.
+
+`floor`, `ceil` and `trunc` with a number of decimal places also count as idempotent. For `Float32` and `Float64`, a second call of them can return a slightly different value. The second call is not made.
+
+Available since version 27.1.
+)", 0, \
+        {"27.1", false, true, "New setting to simplify nested calls of idempotent functions and involutions, and to use indexes for a comparison of such a function with a constant."}) \
     DECLARE(Bool, normalize_function_names, true, R"(
 Normalize function names to their canonical names
 )", 0, \
@@ -7753,6 +7784,27 @@ Possible values:
 
 - string: name of preferred projection
 )", 0) \
+    DECLARE_WITH_ALIAS(Bool, optimize_use_projection_time_keys, true, R"(
+Allows an aggregate projection keyed by a `DateTime` column rounded to a unit of time to serve a query that asks for a function of the same or of a larger unit.
+
+A key such as `toStartOfMinute(t)`, `toStartOfHour(t)`, `toDate(t)` or `toStartOfMonth(t)` has one group per unit of time. A function that has one value over every such group is computed from the key instead of `t`, in the keys and in the filter of a query, so the projection is read and its groups are merged further. Without this setting the projection is used only if the query contains the expression of the key itself.
+
+- A key that is a day (`toStartOfDay(t)`, `toDate(t)`, `toDate32(t)`, a `CAST` of `t` to `Date` or `Date32`) or a longer unit (`toMonday(t)`, `toStartOfWeek(t)`, `toStartOfMonth(t)`, `toStartOfQuarter(t)`, `toStartOfYear(t)`, `toStartOfInterval(t, INTERVAL 1 MONTH)`) computes the functions of a calendar day that have one value over the unit. For example, `toStartOfDay(t)` computes `CAST(t AS Date)`, `toStartOfWeek(t)`, `toStartOfMonth(t)`, `toYYYYMM(t)` and `toYear(t)`, and `toStartOfMonth(t)` computes `toYYYYMM(t)`, `toStartOfQuarter(t)` and `toYear(t)`.
+- A key that is a part of a day (`toStartOfMinute(t)`, `toStartOfFiveMinutes(t)`, `toStartOfTenMinutes(t)`, `toStartOfFifteenMinutes(t)`, `timeSlot(t)`, `toStartOfHour(t)`, `toStartOfInterval(t, INTERVAL 30 MINUTE)`, `dateTrunc('hour', t)`) computes the functions of a calendar day and the functions of a part of a day that is a whole number of the parts of the key long. For example, `toStartOfMinute(t)` computes `toStartOfFifteenMinutes(t)`, `toStartOfHour(t)`, `toHour(t)`, `toDate(t)` and `toStartOfMonth(t)`.
+- A comparison of `t` with a constant is computed from a key that does not decrease when `t` grows, if the constant is a boundary between its groups: `t >= '2024-03-01 10:00:00'` from the key `toStartOfHour(t)`, `t < '2024-04-01 00:00:00'` from the keys `toDate(t)`, `toStartOfMonth(t)` and `toYYYYMM(t)`. It also covers filters such as `toYear(t) = 2024`, which the setting `optimize_time_filter_with_preimage` rewrites to such comparisons.
+
+The result is the same as without the projection: whether a function has one value over the groups of a key depends on the time zones, and it is checked when the query is planned. For example, `toStartOfHour(t)` computes `toDate(t)` in `UTC` and in `Asia/Kolkata`, and it computes `toDate(t, 'Europe/Berlin')` for a `DateTime('UTC')` column, but not `toDate(t, 'Asia/Kolkata')`, where the days start at half past an hour of `UTC`. `toStartOfTenMinutes(t)` does not compute `toDate(t)` in `Asia/Kathmandu`, whose offset from `UTC` is 5:45. In a time zone east of `UTC`, `toDate(t)` is not computed from the key `toStartOfDay(t)`, because `toStartOfDay` of the first hours of 1970-01-01 `UTC` is the start of the next day there, while the key `toDate(t)` computes everything. `DateTime64` expressions are not supported.
+
+The projection was computed with the settings of the `INSERT`. To use a time key for another expression, `t` must be a column and the key must specify the time zone in the column type or as a literal argument. For example, use `toStartOfHour(t)` with `t DateTime('UTC')` or `toStartOfHour(t, 'UTC')` with `t DateTime`. The other arguments of the key must be literals, as in `INTERVAL 5 MINUTE`.
+
+This optimization applies to projections without a `WHERE` clause. The query can reuse other keys that are columns or meet the same time key requirements, and aggregates over columns such as `sum(x)` or aggregates without arguments such as `count()`.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, optimize_use_projection_day_keys, \
+        {"27.1", false, true, "New setting to compute functions of time from a key of an aggregate projection that is the time rounded to a unit."}) \
     DECLARE(UInt64, max_projection_rows_to_use_projection_index, 1'000'000, R"(
 If the number of rows to read from the projection index is less than or equal to this threshold, ClickHouse will try to apply the projection index during query execution.
 )", 0, \
