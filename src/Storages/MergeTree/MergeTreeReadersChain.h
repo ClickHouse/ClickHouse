@@ -53,6 +53,8 @@ public:
 
     const Block & getSampleBlock() const;
     bool isCurrentRangeFinished() const;
+    /// Whether a PREWHERE step threw while evaluating its actions, rather than while reading or filtering.
+    [[nodiscard]] bool prewhereEvaluationFailed() const { return prewhere_evaluation_failed; }
 
 private:
     /// Executes actions required before PREWHERE, such as alter conversions and filling defaults.
@@ -119,6 +121,7 @@ private:
     NameSet columns_consumed_by_chain_actions;
 
     bool is_initialized = false;
+    bool prewhere_evaluation_failed = false;
     LoggerPtr log = getMergeTreeReadersChainLogger();
 };
 
