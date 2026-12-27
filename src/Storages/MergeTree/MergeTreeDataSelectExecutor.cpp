@@ -388,7 +388,9 @@ size_t MergeTreeDataSelectExecutor::getApproximateTotalRowsToRead(
             {
                 metadata_for_primary_key = &it->second.metadata;
                 part_key_condition = &it->second.key_condition->generateUnsubstituted();
-                if (pk_to_minmax_slot_ptr)
+                /// Not the mapping of the key of the table: it is empty when the primary key of the table is,
+                /// while the previous primary key can still use the partition minmax index.
+                if (settings[Setting::use_partition_minmax_for_primary_key_pruning] && !it->second.pk_to_minmax_slot.empty())
                     part_pk_to_minmax_slot = &it->second.pk_to_minmax_slot;
             }
         }
@@ -1618,7 +1620,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             {
                 key_condition_template = it->second.key_condition.get();
                 metadata_for_primary_key = it->second.metadata;
-                if (params.pk_to_minmax_slot)
+                /// Not `params.pk_to_minmax_slot`: it is null when the primary key of the table is empty,
+                /// while the previous primary key can still use the partition minmax index.
+                if (params.settings[Setting::use_partition_minmax_for_primary_key_pruning] && !it->second.pk_to_minmax_slot.empty())
                     pk_to_minmax_slot = &it->second.pk_to_minmax_slot;
             }
         }
