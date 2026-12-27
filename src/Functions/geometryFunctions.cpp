@@ -175,6 +175,14 @@ bool isNaNPoint(const Geo::Point & point)
     return std::isnan(point.x) || std::isnan(point.y);
 }
 
+/// The same exception as of the functions of geometries that are not of this family: a function gets a collection
+/// in a row of `Geometry`, so it is a type that the function does not take and not a bad value.
+[[noreturn]] void throwGeometryCollectionIsNotSupported(const String & function_name)
+{
+    throw Exception(
+        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function {} does not support the geometry type GeometryCollection", function_name);
+}
+
 [[noreturn]] void throwNotFinite()
 {
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "A coordinate of a geometry must not be NaN or infinite");
@@ -306,8 +314,10 @@ std::optional<GeometryArgument::Type> GeometryArgument::classify(const DataTypeP
         if (variant->getVariants().empty())
             return {};
         /// A `String` alternative is a geometry as well: a WKT or a WKB, as a `String` argument is.
+        /// `Geometry` has the `GeometryCollection` alternative, which these functions do not support:
+        /// the type is taken, and a row that is a collection is rejected when it is met, see `get`.
         for (const DataTypePtr & alternative : variant->getVariants())
-            if (!isString(alternative) && !kindOfDataType(alternative, unnamed_arrays_are_areas))
+            if (!isString(alternative) && !isGeometryCollection(alternative) && !kindOfDataType(alternative, unnamed_arrays_are_areas))
                 return {};
         res.can_be_null = true;
         return res;
@@ -348,6 +358,9 @@ struct GeometryArgument::Impl
     VectorWithMemoryTracking<std::optional<GeometryKind>> alternative_kinds;
     VectorWithMemoryTracking<std::unique_ptr<ColumnGeometries>> alternatives;
     VectorWithMemoryTracking<const ColumnString *> alternative_strings;
+    /// The alternatives that are `GeometryCollection`: a row of such an alternative is not supported.
+    VectorWithMemoryTracking<UInt8> alternative_is_collection;
+    String function_name;
 
     /// Strings: the column of a `String` argument, or of the row of a `Variant` that is a `String`.
     const ColumnString * strings = nullptr;
@@ -379,6 +392,8 @@ GeometryArgument::GeometryArgument(
     const auto type = classify(argument.type, options.unnamed_arrays_are_areas);
     if (!type)
     {
+        if (isGeometryCollection(removeNullable(argument.type)))
+            throwGeometryCollectionIsNotSupported(function_name);
         if (const String ambiguity = describeAmbiguity(argument.type); !ambiguity.empty())
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -398,6 +413,7 @@ GeometryArgument::GeometryArgument(
     state.correction = options.correction;
     state.check_finite = options.check_finite;
     state.empty_string_is_null = options.empty_string_is_null;
+    state.function_name = function_name;
 
     state.column = argument.column;
     if (const auto * column_const = typeid_cast<const ColumnConst *>(state.column.get()))
@@ -428,12 +444,18 @@ GeometryArgument::GeometryArgument(
         state.variant = &typeid_cast<const ColumnVariant &>(*state.column);
         const auto & alternative_types = variant_type->getVariants();
         state.alternative_strings.resize(alternative_types.size());
+        state.alternative_is_collection.resize(alternative_types.size());
         for (size_t i = 0; i < alternative_types.size(); ++i)
         {
             if (isString(alternative_types[i]))
             {
                 state.alternative_kinds.push_back(std::nullopt);
                 state.alternative_strings[i] = &typeid_cast<const ColumnString &>(state.variant->getVariantByGlobalDiscriminator(i));
+            }
+            else if (isGeometryCollection(alternative_types[i]))
+            {
+                state.alternative_kinds.push_back(std::nullopt);
+                state.alternative_is_collection[i] = true;
             }
             else
                 state.alternative_kinds.push_back(kindOfDataType(alternative_types[i], options.unnamed_arrays_are_areas));
@@ -499,6 +521,9 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
 
         if (const ColumnString * alternative_strings = state.alternative_strings[discriminator])
             return parse(*alternative_strings, state.variant->offsetAt(row));
+
+        if (state.alternative_is_collection[discriminator])
+            throwGeometryCollectionIsNotSupported(state.function_name);
 
         auto & alternative = state.alternatives[discriminator];
         if (!alternative)
@@ -859,10 +884,13 @@ ColumnPtr GeometryResultColumn::finalize()
     if (impl->kind)
         return impl->builders[0].finalize();
 
+    /// The alternatives of `Geometry` by their discriminators: the geometry data types, then `GeometryCollection`,
+    /// which these functions do not return, so it has no rows.
     MutableColumns variants;
-    variants.reserve(geometry_kind_count);
+    variants.reserve(geometry_kind_count + 1);
     for (GeometryColumnBuilder & builder : impl->builders)
         variants.push_back(builder.finalize());
+    variants.push_back(DataTypeFactory::instance().get(DataTypeGeometryCollectionName().getName())->createColumn());
     return ColumnVariant::create(std::move(impl->discriminators), std::move(variants));
 }
 
@@ -1740,6 +1768,11 @@ private:
     [[nodiscard]] Resolution resolve(const ColumnsWithTypeAndName & arguments) const
     {
         const GeometryFunctionOptions & options = definition->options;
+
+        /// No function of this family takes a collection of geometries of different types.
+        for (const ColumnWithTypeAndName & argument : arguments)
+            if (isGeometryCollection(removeNullable(argument.type)))
+                throwGeometryCollectionIsNotSupported(getName());
 
         bool arity_matches = false;
         /// A geometry of a type that an overload does not take, to say it in the message.
