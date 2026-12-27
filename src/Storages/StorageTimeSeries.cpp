@@ -155,9 +155,8 @@ namespace
             {
                 /// DDLGuards must be locked in order of increasing table name, as in `dropInnerTableIfAny`.
                 bool may_lock_ddl_guard = table_id.getQualifiedName() < inner_table_id.getQualifiedName();
-                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context->getGlobalContext(), local_context,
-                                                       inner_table_id, /* sync= */ false, /* ignore_sync_setting= */ true,
-                                                       may_lock_ddl_guard);
+                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
+                                                       /* sync= */ false, /* ignore_sync_setting= */ true, may_lock_ddl_guard);
             }
             catch (...)
             {
