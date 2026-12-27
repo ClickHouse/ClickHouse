@@ -42,16 +42,6 @@ Le nombre maximal de threads à utiliser pour créer des index vectoriels.
   Une valeur de `0` signifie que tous les cœurs sont utilisés.
 </Note>
 
-## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
-
-Nombre total maximal de fils d’exécution chargés de mettre à jour les dictionnaires utilisant les dispositions de type `cache` (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). Ces fils d’exécution sont partagés par l’ensemble de ces dictionnaires. Un dictionnaire n’occupe un fil d’exécution que pendant qu’il demande des clés à sa source ; sa limite propre est définie par le paramètre `max_threads_for_updates` de la disposition.
-
-Lorsque tous les fils d’exécution sont occupés, un dictionnaire ayant déjà une mise à jour en cours lui confie la nouvelle requête. Un dictionnaire sans mise à jour en cours attend qu’un fil d’exécution se libère, pendant au plus la durée définie par le paramètre `update_queue_push_timeout_milliseconds` de la disposition. Passé ce délai, le lookup et les autres requêtes de ce dictionnaire en file d’attente échouent avec l’erreur `CANNOT_SCHEDULE_TASK`. Cela vaut également pour un lookup qui lit des clés expirées avec `allow_read_expired_keys`.
-
-Toute modification de ce paramètre nécessite un redémarrage du serveur.
-
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="Non" />Nombre maximal de connexions au serveur.
@@ -79,11 +69,17 @@ Par défaut : `10485760` (10 MiB).
 
 ## max_iceberg_manifest_decode_thread_pool_free_size {#max_iceberg_manifest_decode_thread_pool_free_size}
 
-<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />Nombre maximal de threads inactifs en standby à conserver dans le thread pool utilisé pour le décodage des Iceberg data manifest files. Ce paramètre est obsolète et n’a aucun effet : les fichiers manifestes Iceberg sont lus sur le pool de threads d’E/S.
+<SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Yes" />
+
+Nombre maximal de threads inactifs en standby à conserver dans le thread pool utilisé pour le décodage des Iceberg data manifest files.
 
 ## max_iceberg_manifest_decode_thread_pool_size {#max_iceberg_manifest_decode_thread_pool_size}
 
-<SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="No" />Nombre total maximal de threads à utiliser pour décoder les Iceberg data manifest files. Ce paramètre est obsolète et n’a aucun effet : les fichiers manifestes Iceberg sont lus sur le pool de threads d’E/S.
+<SettingsInfoBlock type="UInt64" default_value="100" changeable_without_restart="Yes" />
+
+Nombre total maximal de threads à utiliser pour décoder les Iceberg data manifest files.
+
+Ce pool est volontairement distinct du pool IO : une task de décodage peut rester bloquée jusqu&#39;à ce que la query consomme les entries qu&#39;elle a produites, tandis que le décodage du delete manifest attend ses tasks sur le pool IO avant qu&#39;aucune entry ne soit consommée — partager un même pool pourrait provoquer un interblocage.
 
 ## max_keep_alive_requests {#max_keep_alive_requests}
 
@@ -188,10 +184,6 @@ Exemple :
 ```xml
 <max_session_timeout>3600</max_session_timeout>
 ```
-
-## max_shared_merge_tree_cache_hints_thread_pool_size {#max_shared_merge_tree_cache_hints_thread_pool_size}
-
-<SettingsInfoBlock type="UInt64" default_value="128" changeable_without_restart="Yes" />Nombre de fils d’exécution, partagés par toutes les tables, qui remplissent le cache de métadonnées sur disque des parts `SharedMergeTree` au démarrage d’une table.
 
 ## max_temporary_data_on_disk_size {#max_temporary_data_on_disk_size}
 

@@ -13,7 +13,6 @@
 //#define DBMS_HASH_MAP_COUNT_COLLISIONS
 #define DBMS_HASH_MAP_DEBUG_RESIZES
 
-#include <base/simd.h>
 #include <base/types.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -68,7 +67,7 @@ inline bool operator==(SmallStringView lhs, SmallStringView rhs)
     if (lhs.size == 0)
         return true;
 
-#if defined(__SSE2__) || CH_SIMD_ARM
+#if defined(__SSE2__) || (defined(__aarch64__) && defined(__ARM_NEON))
     return memequalWide(lhs.data(), rhs.data(), lhs.size);
 #else
     return 0 == memcmp(lhs.data(), rhs.data(), lhs.size);

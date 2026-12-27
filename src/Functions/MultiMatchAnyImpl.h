@@ -42,7 +42,6 @@ struct MultiMatchAnyImpl
 
     static constexpr bool FindAny = (Find == MultiMatchTraits::Find::Any);
     static constexpr bool FindAnyIndex = (Find == MultiMatchTraits::Find::AnyIndex);
-    static constexpr bool is_boolean_valued = FindAny;
 
     /// Variable for understanding, if we used offsets for the output, most
     /// likely to determine whether the function returns ColumnVector of ColumnArray.
@@ -51,12 +50,12 @@ struct MultiMatchAnyImpl
 
     static auto getReturnType()
     {
-        return make_intrusive<DataTypeNumber<ResultType>>();
+        return std::make_shared<DataTypeNumber<ResultType>>();
     }
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
@@ -70,22 +69,19 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
-        const Array & needles_arr,
-        PaddedPODArray<ResultType> & res,
-        PaddedPODArray<UInt64> & /*offsets*/,
-        std::optional<UInt32> edit_distance,
-        bool allow_hyperscan,
-        size_t max_hyperscan_regexp_length,
-        size_t max_hyperscan_regexp_total_length,
-        bool reject_expensive_hyperscan_regexps,
-        size_t input_rows_count)
+        [[maybe_unused]] const ColumnString::Chars & haystack_data,
+        [[maybe_unused]] const ColumnString::Offsets & haystack_offsets,
+        [[maybe_unused]] const Array & needles_arr,
+        [[maybe_unused]] PaddedPODArray<ResultType> & res,
+        [[maybe_unused]] PaddedPODArray<UInt64> & /*offsets*/,
+        [[maybe_unused]] std::optional<UInt32> edit_distance,
+        [[maybe_unused]] bool allow_hyperscan,
+        [[maybe_unused]] size_t max_hyperscan_regexp_length,
+        [[maybe_unused]] size_t max_hyperscan_regexp_total_length,
+        [[maybe_unused]] bool reject_expensive_hyperscan_regexps,
+        [[maybe_unused]] size_t input_rows_count)
     {
 #if !USE_VECTORSCAN
-        UNUSED(
-            haystack_data, haystack_offsets, needles_arr, res, edit_distance, allow_hyperscan, max_hyperscan_regexp_length,
-            max_hyperscan_regexp_total_length, reject_expensive_hyperscan_regexps, input_rows_count);
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClickHouse has been built without Hyperscan functions");
 #else
         VectorWithMemoryTracking<std::string_view> needles;
@@ -152,10 +148,10 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
+        const ColumnArray::Offsets & needles_offsets,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & offsets,
         bool allow_hyperscan,
@@ -168,23 +164,20 @@ struct MultiMatchAnyImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
-        const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
-        PaddedPODArray<ResultType> & res,
-        PaddedPODArray<UInt64> & /*offsets*/,
-        std::optional<UInt32> edit_distance,
-        bool allow_hyperscan,
-        size_t max_hyperscan_regexp_length,
-        size_t max_hyperscan_regexp_total_length,
-        bool reject_expensive_hyperscan_regexps,
-        size_t input_rows_count)
+        [[maybe_unused]] const ColumnString::Chars & haystack_data,
+        [[maybe_unused]] const ColumnString::Offsets & haystack_offsets,
+        [[maybe_unused]] const IColumn & needles_data,
+        [[maybe_unused]] const ColumnArray::Offsets & needles_offsets,
+        [[maybe_unused]] PaddedPODArray<ResultType> & res,
+        [[maybe_unused]] PaddedPODArray<UInt64> & /*offsets*/,
+        [[maybe_unused]] std::optional<UInt32> edit_distance,
+        [[maybe_unused]] bool allow_hyperscan,
+        [[maybe_unused]] size_t max_hyperscan_regexp_length,
+        [[maybe_unused]] size_t max_hyperscan_regexp_total_length,
+        [[maybe_unused]] bool reject_expensive_hyperscan_regexps,
+        [[maybe_unused]] size_t input_rows_count)
     {
 #if !USE_VECTORSCAN
-        UNUSED(
-            haystack_data, haystack_offsets, needles_data, needles_offsets, res, edit_distance, allow_hyperscan,
-            max_hyperscan_regexp_length, max_hyperscan_regexp_total_length, reject_expensive_hyperscan_regexps, input_rows_count);
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClickHouse has been built without Hyperscan functions");
 #else
         if (!allow_hyperscan)

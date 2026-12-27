@@ -444,7 +444,7 @@ void DatabaseMaterializedPostgreSQL::createTable(ContextPtr local_context, const
     }
 
     const auto & create = query->as<ASTCreateQuery>();
-    if (!create->attach) // STYLE_CHECK_ALLOW_ATTACH_FLAG
+    if (!create->attach)
         throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
                         "CREATE TABLE is not allowed for database engine {}. Use ATTACH TABLE instead", getEngineName());
 
@@ -606,16 +606,6 @@ void DatabaseMaterializedPostgreSQL::shutdown()
     startup_task->deactivate();
     stopReplication();
     DatabaseAtomic::shutdown();
-}
-
-
-void DatabaseMaterializedPostgreSQL::assertCanBeDetached(bool cleanup)
-{
-    if (!empty())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "DETACH DATABASE is not allowed for a nonempty MaterializedPostgreSQL database, "
-            "use DROP DATABASE, or remove its tables from replication with DETACH TABLE ... PERMANENTLY first");
-    DatabaseAtomic::assertCanBeDetached(cleanup);
 }
 
 
@@ -811,8 +801,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
             /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
             /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
             configuration = StoragePostgreSQL::processNamedCollectionResult(
-                *named_collection, /*storage_settings=*/ nullptr, args.context,
-                globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table=*/ false);
+                *named_collection, /*storage_settings=*/ nullptr, args.context, /*require_table=*/ false);
         }
         else
         {
@@ -847,7 +836,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         /// was created must not turn its stored definition into a server that cannot boot.
         /// The loader flag, not `internal`, is the discriminator: wrappers such as `PARALLEL WITH`
         /// run user statements as internal ones, and those must stay fail-closed.
-        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
+        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only
         /// `configuration.addresses` and leaves `host` / `port` empty, while the connection string
@@ -890,7 +879,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
             postgresql_replica_settings->loadFromQuery(*engine_define);
 
         /// A definition stored by an older version, which did not check it, must still be loaded.
-        if (!is_internal_metadata_replay && isFreshDefinition(args.mode))
+        if (!is_internal_metadata_replay && isFreshTableDefinition(args.mode, args.create_query.attach_short_syntax))
             postgresql_replica_settings->checkConsistencyForFreshDefinition();
 
         auto connection_info = postgres::formatConnectionString(
@@ -903,7 +892,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
             configuration.ssl);
 
         return std::make_shared<DatabaseMaterializedPostgreSQL>(
-            args.context, args.metadata_path, args.uuid, args.create_query.attach, // STYLE_CHECK_ALLOW_ATTACH_FLAG
+            args.context, args.metadata_path, args.uuid, args.create_query.attach,
             args.database_name, configuration.database, connection_info,
             std::move(postgresql_replica_settings));
     };
@@ -913,7 +902,6 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         .supports_table_overrides = true,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::POSTGRES,
-        .named_collection_argument = true,
         .has_builtin_setting_fn = MaterializedPostgreSQLSettings::hasBuiltin,
     }, Documentation{
         .description = R"DOCS_MD(

@@ -9,7 +9,6 @@
 #include <Processors/IProcessor.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <Common/Stopwatch.h>
-#include <base/defines.h>
 
 namespace DB
 {
@@ -93,9 +92,6 @@ public:
 
     void finalize();
 
-    /// `finalize` without taking `writing_mutex`, for a caller that is the only user of the format.
-    void finalizeUnlocked();
-
     virtual bool expectMaterializedColumns() const { return true; }
     virtual bool supportsSpecialSerializationKinds() const { return false; }
 
@@ -125,19 +121,10 @@ public:
     /// caller is responsible for calling `getFraming()->finalize()`.
     void deferFramingFinalize() { framing_finalize_deferred = true; }
 
-    bool isFinalized() const { return finalized; }
-
     size_t getResultRows() const { return result_rows; }
     size_t getResultBytes() const { return result_bytes; }
 
-    /// For appending to existing data.
-    void doNotWritePrefix()
-    {
-        need_write_prefix = false;
-        need_write_bom = false;
-    }
-
-    void setWriteBOM() { need_write_bom = true; }
+    void doNotWritePrefix() { need_write_prefix = false; }
 
     void resetFormatter()
     {
@@ -160,7 +147,6 @@ public:
     {
         if (need_write_prefix)
         {
-            writeBOMIfNeeded();
             writePrefix();
             need_write_prefix = false;
         }
@@ -187,6 +173,8 @@ protected:
             need_write_suffix = false;
         }
     }
+
+    void finalizeUnlocked();
 
     virtual void flushImpl();
 
@@ -273,8 +261,6 @@ protected:
     /// Flush data on each consumed chunk. This is intended for interactive applications to output data as soon as it's ready.
     bool auto_flush = false;
 
-    /// Separate from `need_write_prefix`, because the progress can be written before the prefix.
-    bool need_write_bom = false;
     bool need_write_prefix  = true;
     bool need_write_suffix = true;
 
@@ -299,15 +285,7 @@ protected:
 
 private:
     /// Write the postponed progress update (to the framing format if it is set), under the writing mutex.
-    ALWAYS_INLINE void writeProgressIfNeededUnlocked()
-    {
-        if (has_progress_update_to_write)
-            writePendingProgressUnlocked();
-    }
-
-    void writePendingProgressUnlocked();
-
-    void writeBOMIfNeeded();
+    void writeProgressIfNeededUnlocked();
 
     size_t rows_read_before = 0;
     bool are_totals_written = false;

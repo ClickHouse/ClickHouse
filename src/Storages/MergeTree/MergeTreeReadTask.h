@@ -31,8 +31,8 @@ using MergeTreeReaderPtr = std::unique_ptr<IMergeTreeReader>;
 class DeserializationPrefixesCache;
 using DeserializationPrefixesCachePtr = std::shared_ptr<DeserializationPrefixesCache>;
 
-class IMergedPartOffsets;
-using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
+class MergedPartOffsets;
+using MergedPartOffsetsPtr = std::shared_ptr<MergedPartOffsets>;
 
 struct MergeTreeIndexReadResult;
 struct SkipIndexReadersOfPart;
@@ -95,9 +95,6 @@ struct IndexReadTask
 /// `std::unordered_map` does not guarantee the same iteration order after copy,
 /// which leads to mismatched prewhere readers and actions.
 using IndexReadTasks = std::map<String, IndexReadTask>;
-
-/// Returns the read task of the index, or nullptr if there is none.
-const IndexReadTask * tryGetIndexReadTask(const IndexReadTasks & index_read_tasks, const String & index_name);
 
 struct MergeTreeReadTaskColumns
 {
@@ -211,8 +208,7 @@ public:
         /// Superset of what addPrewhereUnmatchedMarks recorded with the old coarse approach,
         /// because it captures individual filtered-out granules even in partially-passing batches.
         MarkRanges unmatched_mark_ranges;
-        /// Granules the query PREWHERE emptied on its own, see `MergeTreeReadersChain::takePrewhereDroppedMarks`.
-        MarkRanges prewhere_dropped_mark_ranges;
+        MarkRanges query_condition_cache_attributable_marks;
         size_t row_count = 0;
         size_t num_read_rows = 0;
         size_t num_read_bytes = 0;
@@ -227,15 +223,14 @@ public:
         MergeTreeBlockSizePredictorPtr size_predictor_,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_);
 
-    /// Evaluates the skip indexes and passes the granules of text indexes to their readers. Called before `initializeReadersChain`.
-    MergeTreeIndexReadResultPtr readIndexes(const MergeTreeIndexBuildContextPtr & index_build_context);
-
     void initializeReadersChain(
         const PrewhereExprInfo & prewhere_actions,
-        MergeTreeIndexReadResultPtr index_read_result,
+        MergeTreeIndexBuildContextPtr index_build_context,
         LazyMaterializingRowsPtr lazy_materializing_rows,
         const ReadStepsPerformanceCounters & read_steps_performance_counters,
         bool collect_predicate_statistics);
+
+    void initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows);
 
     BlockAndProgress read();
     [[nodiscard]] bool isFinished() const { return mark_ranges.empty() && readers_chain.isCurrentRangeFinished(); }
@@ -246,6 +241,9 @@ public:
 
     void addPrewhereUnmatchedMarks(const MarkRanges & mark_ranges_);
     const MarkRanges & getPrewhereUnmatchedMarks() { return prewhere_unmatched_marks; }
+
+    void addQueryConditionCacheAttributableMarks(const MarkRanges & mark_ranges_);
+    const MarkRanges & getQueryConditionCacheAttributableMarks() const { return query_condition_cache_attributable_marks; }
 
     /// Returns true if a reader earlier in the chain than PREWHERE can skip whole marks based on
     /// secondary indexes (skip-index or projection-index). When true, marks that appear in
@@ -304,6 +302,7 @@ private:
 
     /// Tracks which mark ranges are not matched by PREWHERE (needed for query condition cache)
     MarkRanges prewhere_unmatched_marks;
+    MarkRanges query_condition_cache_attributable_marks;
 
     BlockSizeParams block_size_params;
 

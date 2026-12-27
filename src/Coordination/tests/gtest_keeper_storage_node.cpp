@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_NURAFT
-
 #include <gtest/gtest.h>
 
 #include <Coordination/Storage/Node.h>
@@ -187,5 +183,3 @@ TEST(KeeperStorageNode, TombstoneRoundTrip)
 }
 
 }
-
-#endif

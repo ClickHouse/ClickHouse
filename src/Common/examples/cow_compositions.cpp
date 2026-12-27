@@ -6,10 +6,6 @@
 namespace
 {
 
-class IColumn;
-void intrusive_ptr_add_ref(const IColumn * c);
-void intrusive_ptr_release(const IColumn * c);
-
 class IColumn : public COW<IColumn>
 {
 private:
@@ -29,17 +25,6 @@ public:
 
     static MutablePtr mutate(Ptr ptr) { return ptr->deepMutate(); }
 };
-
-void intrusive_ptr_add_ref(const IColumn * c)
-{
-    c->incrementRefCount();
-}
-
-void intrusive_ptr_release(const IColumn * c)
-{
-    if (c->decrementRefCount())
-        delete c;
-}
 
 using ColumnPtr = IColumn::Ptr;
 using MutableColumnPtr = IColumn::MutablePtr;

@@ -10,9 +10,15 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # columns come from schema inference through index-page expansion, so creation needs a listable
 # host. Two `clickhouse local` invocations against the same --path: the second reloads the metadata
 # the first persisted, which is the path a server takes at startup. Before the fix that reload
-# rebuilt the table as `StorageObjectStorage`, checked the setting again and refused to start.
+# rebuilt the table as `StorageObjectStorage`, re-ran the experimental check and refused to start.
 
-PORT_FILE=$(mktemp "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}.XXXXXX.port")
+HTTP_PORT=$(python3 -c "
+import socket
+s = socket.socket()
+s.bind(('127.0.0.1', 0))
+print(s.getsockname()[1])
+s.close()
+")
 
 # An index page listing two parts, which is all index-page expansion needs to discover them.
 python3 -c "
@@ -52,20 +58,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.respond(True)
 
-server = HTTPServer(('127.0.0.1', 0), Handler)
-with open('$PORT_FILE', 'w') as f:
-    f.write(str(server.server_address[1]))
-server.serve_forever()
+HTTPServer(('127.0.0.1', $HTTP_PORT), Handler).serve_forever()
 " &
 HTTP_PID=$!
-trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
+trap "kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null" EXIT
 
-for _ in {1..300}; do
-    [ -s "$PORT_FILE" ] && break
+for _ in $(seq 1 50); do
+    curl -s "http://127.0.0.1:$HTTP_PORT/data/" -o /dev/null 2>/dev/null && break
     sleep 0.1
 done
-HTTP_PORT=$(cat "$PORT_FILE")
-[ -n "$HTTP_PORT" ] || { echo 'the HTTP server did not start'; exit 1; }
 
 WORKING_FOLDER="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "${WORKING_FOLDER}"
@@ -75,8 +76,8 @@ GLOB_URL="http://127.0.0.1:${HTTP_PORT}/data/*.tsv"
 
 NO_RETRY="SET http_max_tries = 1;"
 
-# Print the requested rows and count how often the setting blocked wildcard expansion.
-# Counting `SUPPORT_IS_DISABLED` keeps connection error messages out of the reference.
+# Prints the rows an arm asked for, then whether the experimental gate refused anything. Counting
+# the gate rather than echoing the error keeps the reference free of connection wording.
 run_local() {
     local out
     out=$(${CLICKHOUSE_LOCAL} --path="${WORKING_FOLDER}" --query "${NO_RETRY} $1" \
@@ -103,17 +104,18 @@ read_outcome() {
 
 echo '--- the host is listable, so index-page expansion has something to discover'
 run_local "
+    SET allow_url_wildcard_from_index_pages = 1;
     SELECT 'adhoc', count() FROM url('${GLOB_URL}', TSV);"
 
 echo '--- created with the setting on, columns inferred through index-page expansion'
 run_local "
+    SET allow_url_wildcard_from_index_pages = 1;
     CREATE DATABASE d;
     CREATE TABLE d.t AS url('${GLOB_URL}', TSV);
     SELECT 'created', engine FROM system.tables WHERE database = 'd' AND name = 't';
     SELECT 'column', name, type FROM system.columns WHERE database = 'd' AND table = 't';"
 
 echo '--- reloaded with the setting off'
-CLICKHOUSE_LOCAL+=" --allow_url_wildcard_from_index_pages=0"
 # The reload reports the column list the creation stored: inference is baked into the `ATTACH` it
 # wrote, so nothing is inferred again here.
 run_local "

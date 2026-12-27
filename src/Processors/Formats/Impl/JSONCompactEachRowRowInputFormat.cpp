@@ -21,13 +21,13 @@ namespace DB
 JSONCompactEachRowRowInputFormat::JSONCompactEachRowRowInputFormat(
     SharedHeader header_,
     ReadBuffer & in_,
-    const Params & params_,
+    Params params_,
     bool with_names_,
     bool with_types_,
     bool yield_strings_,
     const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes(
-        std::move(header_),
+        header_,
         in_,
         params_,
         false,
@@ -262,7 +262,6 @@ void registerInputFormatJSONCompactEachRow(FormatFactory & factory)
             {
                 return std::make_shared<JSONCompactEachRowRowInputFormat>(std::make_unique<const Block>(sample), buf, std::move(params), with_names, with_types, yield_strings, settings);
             }, /*supports_reset_parser=*/ true);
-            factory.markInputFormatIsText(format_name);
         };
 
         registerWithNamesAndTypes(yield_strings ? "JSONCompactStringsEachRow" : "JSONCompactEachRow", register_func);

@@ -121,9 +121,8 @@ struct AggregateFunctionSumData
 
     /// A row counts when `bool(condition)` differs from `add_if_zero`, as in the generic loop. Null maps may hold any
     /// nonzero byte for a NULL, so the byte must be converted to `bool` before the comparison.
-    /// The unsigned partial sums and the total wrap around on purpose.
     template <typename Value, bool conditional, bool add_if_zero>
-    static ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW NativeType<T> sumNarrowDecimals(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t count)
+    static ALWAYS_INLINE NativeType<T> sumNarrowDecimals(const Value * __restrict ptr, const UInt8 * __restrict condition_map, size_t count)
     {
         using Native = NativeType<Value>;
         /// Unsigned arithmetic wraps modulo 2^N without undefined behaviour.
@@ -427,13 +426,12 @@ struct AggregateFunctionSumKahanData
     T sum{};
     T compensation{};
 
-    /// The compensation is added to correct the sum, as in `mergeImpl`.
     template <typename Value>
     void ALWAYS_INLINE addImpl(Value value, T & out_sum, T & out_compensation)
     {
-        auto compensated_value = static_cast<T>(value) + out_compensation;
+        auto compensated_value = static_cast<T>(value) - out_compensation;
         auto new_sum = out_sum + compensated_value;
-        out_compensation = compensated_value - (new_sum - out_sum);
+        out_compensation = (new_sum - out_sum) - compensated_value;
         out_sum = new_sum;
     }
 
@@ -544,14 +542,14 @@ struct AggregateFunctionSumKahanData
     template <typename Out>
     void write(Out & out) const
     {
-        writeBinaryLittleEndian(sum, out);
-        writeBinaryLittleEndian(compensation, out);
+        writeBinary(sum, out);
+        writeBinary(compensation, out);
     }
 
     void read(ReadBuffer & buf)
     {
-        readBinaryLittleEndian(sum, buf);
-        readBinaryLittleEndian(compensation, buf);
+        readBinary(sum, buf);
+        readBinary(compensation, buf);
     }
 
     [[nodiscard]] T get() const
@@ -569,7 +567,7 @@ enum AggregateFunctionSumType
 };
 /// Counts the sum of the numbers.
 template <typename T, typename TResult, typename Data, AggregateFunctionSumType Type>
-class AggregateFunctionSum final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>
+class AggregateFunctionSum final : public IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>
 {
 public:
     static constexpr bool DateTime64Supported = false;
@@ -588,27 +586,27 @@ public:
     }
 
     explicit AggregateFunctionSum(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(0))
     {}
 
     AggregateFunctionSum(const IDataType & data_type, const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, createResultType(getDecimalScale(data_type)))
     {}
 
     /// For result types that are backed by `TResult` but are not `TResult` itself, such as the
     /// `Interval` data types, which are backed by `Int64`.
     AggregateFunctionSum(const DataTypes & argument_types_, const DataTypePtr & result_type_)
-        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionSum<T, TResult, Data, Type>>(argument_types_, {}, result_type_)
     {}
 
     static DataTypePtr createResultType(UInt32 scale_)
     {
         if constexpr (!is_decimal<T>)
-            return make_intrusive<DataTypeNumber<TResult>>();
+            return std::make_shared<DataTypeNumber<TResult>>();
         else
         {
             using DataType = DataTypeDecimal<TResult>;
-            return make_intrusive<DataType>(static_cast<UInt32>(DataType::maxPrecision()), scale_);
+            return std::make_shared<DataType>(DataType::maxPrecision(), scale_);
         }
     }
 

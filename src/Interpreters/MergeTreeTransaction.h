@@ -8,7 +8,6 @@
 #include <Common/TransactionID.h>
 #include <Common/ZooKeeper/IKeeper.h>
 
-#include <condition_variable>
 #include <cstdint>
 #include <list>
 #include <shared_mutex>
@@ -133,15 +132,8 @@ public:
 
     Float64 elapsedSeconds() const { return elapsed.elapsedSeconds(); }
 
-    enum class StateWaitResult : uint8_t
-    {
-        Changed,
-        QueryCancelled,
-        ShuttingDown,
-    };
-
-    /// Waits for a lost-reply commit to resolve: CommittingCSN -> csn, or CommittingCSN -> UnknownCSN -> RolledBackCSN.
-    StateWaitResult waitForCommitOutcome() const;
+    /// Waits for transaction state to become not equal to the state corresponding to current_state_csn
+    bool waitStateChange(CSN current_state_csn) const;
 
     CSN getCSN() const { return csn; }
 
@@ -199,18 +191,10 @@ private:
     /// Restores the parts this transaction removed. A part keeps its removal lock unless the
     /// `removal_tid` stamp was cleared: stamped but unlocked looks free to the next remover,
     /// which then overwrites the stamp. Restart clears a kept stamp via `loadAndUpdateMetadata`.
-    /// `already_claimed` skips the `UnknownCSN -> RolledBackCSN` CAS: the caller won it through `claimRollback`.
-    RollbackResult rollback(bool already_claimed = false) noexcept;
-    /// Claims the right to roll back, without performing it: CAS `UnknownCSN -> RolledBackCSN`.
-    bool claimRollback() noexcept;
+    RollbackResult rollback() noexcept;
     void afterFinalize();
 
     void checkIsNotCancelled() const;
-
-    StateWaitResult waitStateChange(CSN current_state_csn) const;
-
-    /// Must follow every change of `csn`.
-    void notifyStateChange() const;
 
     mutable std::mutex mutex;
     Stopwatch elapsed;
@@ -247,8 +231,6 @@ private:
     Coordination::Requests requests_on_rollback TSA_GUARDED_BY(mutex);
 
     std::atomic<CSN> csn;
-    mutable std::mutex state_change_mutex;
-    mutable std::condition_variable state_change_cv;
 
     /// Counter for `allocateJobId`. Each background operation of this transaction (a merge/mutation
     /// of its own uncommitted parts) takes the next value, so their locks and marker get distinct job
