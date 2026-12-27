@@ -111,6 +111,7 @@ public:
                 // Element was removed from inside of heap -- heap must be rebuilt
                 std::make_heap(items.begin(), items.begin() + heap_size);
                 child_idx = heap_size;
+                // Keep `active`: the parent drops this node on its next `dequeueRequest`
             }
 
             // Now detach inactive child
@@ -142,7 +143,10 @@ public:
         while (true)
         {
             if (heap_size == 0)
+            {
+                active = false;
                 return {nullptr, false};
+            }
 
             // Recursively pull request from child
             auto [request, child_active] = items.front().child->dequeueRequest();
@@ -192,17 +196,18 @@ public:
 
             if (request)
             {
+                active = heap_size > 0;
                 incrementDequeued(request->cost);
                 SCHED_DBG("{} -- dequeue(child={}, cost={}, vruntime={:.2f}, sys_vruntime={:.2f})",
                     getPath(), current.child->basename, request->cost, current.vruntime, system_vruntime);
-                return {request, heap_size > 0};
+                return {request, active};
             }
         }
     }
 
     bool isActive() override
     {
-        return heap_size > 0;
+        return active;
     }
 
     size_t activeChildren() override
@@ -235,7 +240,7 @@ public:
 private:
     void activateChildImpl(size_t inactive_idx)
     {
-        bool activate_parent = heap_size == 0;
+        bool activate_parent = !std::exchange(active, true);
 
         if (heap_size != inactive_idx)
         {
@@ -258,6 +263,10 @@ private:
     /// NOTE: we have to track vruntime of inactive children for max-min fairness.
     std::vector<Item> items;
     size_t heap_size = 0;
+
+    /// The parent counts this node as active. Unlike `heap_size > 0`, it is kept by `removeChild`
+    /// and reset only when `dequeueRequest` reports this node as inactive, which makes the parent drop it.
+    bool active = false;
 
     /// Last request vruntime
     double system_vruntime = 0;
