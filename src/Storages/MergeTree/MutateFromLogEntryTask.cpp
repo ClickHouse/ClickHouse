@@ -380,8 +380,7 @@ bool MutateFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrit
             ProfileEvents::increment(ProfileEvents::MutationTotalMilliseconds, commit_elapsed_ms);
             ProfileEvents::increment(ProfileEvents::DataAfterMutationDiffersFromReplica);
 
-            /// Nothing was left to execute because the mutation was killed, so the new part is a copy of the source part.
-            /// The part of a replica that had executed the mutation differs from it, and this is expected.
+            /// An entry of a killed mutation stays in the queue without commands. It copies the source part, unless it applies patch parts.
             const bool mutation_was_killed = commands->empty()
                 && new_part->checksums.getTotalChecksumUInt128() == future_mutated_part->parts.front()->checksums.getTotalChecksumUInt128();
 
