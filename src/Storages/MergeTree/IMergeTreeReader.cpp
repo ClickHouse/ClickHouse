@@ -529,7 +529,7 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             throw Exception(ErrorCodes::LOGICAL_ERROR, "invalid number of columns passed to MergeTreeReader::fillMissingColumns. "
                             "Expected {}, got {}", num_columns, res_columns.size());
 
-        /// In a default the name of an `ALIAS` column means that column. A stored subcolumn that was read under this name is not its value.
+        /// A stored subcolumn that was read under the name of an `ALIAS` column is not the value of that column.
         const auto & table_columns = storage_snapshot->metadata->getColumns();
         for (const auto & name : additional_columns.getNames())
             if (table_columns.hasAlias(name))

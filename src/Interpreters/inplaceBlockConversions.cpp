@@ -227,8 +227,7 @@ void replaceIdentifier(ASTPtr & ast, std::vector<String> && name_parts)
         ast->setAlias(alias);
 }
 
-/// `a.b` and `` `a.b` `` both mean the column `a.b` if the table has one, as in a SELECT, and not a subcolumn of `a` in the block.
-/// The names that the expression itself binds (`bound_names`) are found before the columns.
+/// As in a SELECT, `a.b` is the column `a.b` if the table has one, not a subcolumn of `a`, unless the expression binds this name.
 void bindCompoundNamesToColumns(ASTPtr & ast, const ColumnsDescription & columns, const NameSet & bound_names)
 {
     checkStackSize();
