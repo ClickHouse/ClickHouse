@@ -898,6 +898,34 @@ struct JoinPlanningContext
     bool is_prebuilt_hash_join{};
 };
 
+/// Whether converting the left key down to the storage key type preserves the wide comparison, i.e. a left value
+/// outside the storage key domain matches nothing. True only for canonical native integers: `accurateCastOrNull`
+/// truncates for Decimal and date-like types, and a custom-named alias such as `Bool` collapses the domain
+/// (`accurateCastOrNull(2, 'Bool')` is `true`), so either would fabricate matches.
+static bool canNarrowLeftKeyToStorageKey(const DataTypePtr & left_type, const DataTypePtr & right_type, const DataTypePtr & common_type)
+{
+    /// Decline only when the LEFT key is the nullable one and the bare types already match: the storage-join
+    /// branch below leaves the storage key un-cast for that pair, so such a join already has a working plan and
+    /// must keep it. A nullable STORAGE key is the opposite case: that branch does not fire for it, the storage
+    /// key still gets a `_CAST` and is still refused, so narrowing the left key is what makes it work.
+    if (right_type->equals(*removeNullableOrLowCardinalityNullable(common_type)))
+        return false;
+
+    if (right_type->lowCardinality())
+        return false;
+
+    auto bare_right = removeNullable(right_type);
+    if (!isNativeInteger(bare_right) || bare_right->hasCustomName())
+        return false;
+
+    if (!isNativeInteger(removeLowCardinalityAndNullable(left_type)))
+        return false;
+
+    /// The common type must be the left key type, i.e. this really is a narrowing to the storage key.
+    /// `getLeastSupertype` drops `LowCardinality`, so both sides are compared through the same helper.
+    return removeLowCardinalityAndNullable(common_type)->equals(*removeLowCardinalityAndNullable(left_type));
+}
+
 /// The comparison functions compare `FixedString` with `String` as if the shorter value were padded with zero bytes,
 /// so values that differ only in trailing zero bytes are equal (`toFixedString('a', 3) = 'a'`). The cast to the common
 /// type `String` drops the trailing zero bytes of the `FixedString` operand; the `String` operand needs the same
@@ -1010,6 +1038,19 @@ static void predicateOperandsToCommonType(
             throw;
         }
         cast_to_subtype = true;
+    }
+
+    /// A `StorageJoin`'s hash table is keyed on the declared storage key type and cannot be rebuilt at query time.
+    /// `accurateCastOrNull` makes the left key `Nullable` even when the storage key is not: that NULL marks a left
+    /// value outside the storage key domain, never matches, and the join tolerates it up to `typesEqualUpToNullability`.
+    if (planning_context.is_prebuilt_hash_join && canNarrowLeftKeyToStorageKey(left_type, right_type, common_type))
+    {
+        auto target_type = removeNullable(right_type);
+        left_node = JoinActionRef::transform({left_node}, [&target_type](auto & dag, auto && nodes)
+        {
+            return &dag.addAccurateCastOrNull(*nodes.at(0), target_type, {}, nullptr);
+        });
+        return;
     }
 
     auto cast_transform = [&common_type, &planning_context, cast_to_subtype](auto & dag, auto && nodes)
@@ -2706,11 +2747,13 @@ static QueryPlanNode buildPhysicalJoinImpl(
         /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
         /// unmatched-left row fills NULL; the raw right key of a `JOIN ... ON` is not corrected here
         /// and must keep its storage type. See TableJoin::getRequiredRightKeys.
+        /// A key corrected by a plain cast to a non-Nullable type cannot carry the promotion's NULLs.
         NameSet using_promoted_right_keys;
         for (const auto * action : actions_after_join)
         {
             JoinActionRef action_ref(action, expression_actions);
-            if (action->type != ActionsDAG::ActionType::INPUT && action_ref.fromRight())
+            if (action->type != ActionsDAG::ActionType::INPUT && action_ref.fromRight()
+                && isNullableOrLowCardinalityNullable(action_ref.getType()))
                 using_promoted_right_keys.insert(action->result_name);
         }
         table_join->setUsingPromotedRightKeys(std::move(using_promoted_right_keys));
