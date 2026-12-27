@@ -270,7 +270,7 @@ size_t decodeUTF8Sequence(const UInt8 * pos, const UInt8 * end, UInt32 & code_po
         code_point = c & 0x07;
     }
 
-    if (!length || pos + length > end)
+    if (!length || static_cast<size_t>(end - pos) < length)
         return 0;
     for (size_t i = 1; i < length; ++i)
     {

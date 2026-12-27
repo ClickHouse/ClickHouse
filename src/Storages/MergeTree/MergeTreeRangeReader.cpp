@@ -454,7 +454,7 @@ void MergeTreeRangeReader::ReadResult::shrink(Columns & old_columns, const NumRo
 
         auto new_column = column->cloneEmpty();
         new_column->reserve(total_rows_per_granule);
-        for (size_t j = 0, pos = 0; j < rows_per_granule_previous.size(); pos += rows_per_granule_previous[j++])
+        for (size_t j = 0, pos = 0; j < rows_per_granule_previous.size(); pos += rows_per_granule_previous[j], ++j)
         {
             if (rows_per_granule[j])
                 new_column->insertRangeFrom(*column, pos, rows_per_granule[j]);
@@ -1694,7 +1694,7 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
 {
     constexpr size_t AVX512_VEC_SIZE_IN_BYTES = 64;
 
-    while (first_begin + AVX512_VEC_SIZE_IN_BYTES <= first_end)
+    while (static_cast<size_t>(first_end - first_begin) >= AVX512_VEC_SIZE_IN_BYTES)
     {
         UInt64 mask = bytes64MaskToBits64Mask(first_begin);
         __m512i src = _mm512_loadu_si512(reinterpret_cast<void *>(first_begin));
@@ -1709,7 +1709,8 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
     {
         if (*first_begin)
         {
-            *first_begin = *second_begin++;
+            *first_begin = *second_begin;
+            ++second_begin;
         }
     }
 }
@@ -1734,14 +1735,22 @@ static constexpr auto combine_filters_expand_table = []
     {
         UInt64 source_index = 0;
         for (size_t i = 0; i < 8; ++i)
-            table[mask] |= ((mask >> i) & 1 ? source_index++ : 0x80) << (8 * i);
+        {
+            if ((mask >> i) & 1)
+            {
+                table[mask] |= source_index << (8 * i);
+                ++source_index;
+            }
+            else
+                table[mask] |= static_cast<UInt64>(0x80) << (8 * i);
+        }
     }
     return table;
 }();
 
 inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
 {
-    while (first_begin + 64 <= first_end)
+    while (first_end - first_begin >= 64)
     {
         UInt64 mask = bytes64MaskToBits64Mask(first_begin);
         for (size_t i = 0; i < 4; ++i, mask >>= 16)
@@ -1766,7 +1775,8 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
     {
         if (*first_begin)
         {
-            *first_begin = *second_begin++;
+            *first_begin = *second_begin;
+            ++second_begin;
         }
     }
 }
@@ -1839,7 +1849,8 @@ static ColumnPtr combineFilters(ColumnPtr first, ColumnPtr second)
     return mut_first;
 }
 
-void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(ReadResult & result, const Block & previous_header, bool keep_additional_columns) const
+void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(
+    ReadResult & result, const Block & previous_header, bool keep_additional_columns, bool & actions_failed) const
 {
     result.checkInternalConsistency();
 
@@ -1910,7 +1921,9 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(ReadResult & r
 
             LOG_TEST(log, "Executing prewhere actions on block: {}", block.dumpStructure());
 
+            actions_failed = true;
             prewhere_info->actions->execute(block);
+            actions_failed = false;
 
             if (!dummy_column.empty())
                 block.erase(dummy_column);
