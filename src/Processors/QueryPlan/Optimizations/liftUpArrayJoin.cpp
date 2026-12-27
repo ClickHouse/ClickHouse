@@ -25,18 +25,34 @@ static bool consumesArray(const ActionsDAG::Node & node)
 
 static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & dag, NodeSet & split_nodes, bool & filter_empty)
 {
-    if (step.getElementFilter() || step.getColumns().size() != 1)
+    const auto & columns = step.getColumns();
+    if (step.getElementFilter() || columns.empty() || (columns.size() > 1 && (step.isLeft() || step.isUnaligned())))
         return false;
 
-    const auto & name = step.getColumns().front();
-    const auto & input = step.getInputHeaders().front()->getByName(name);
-    const auto * constant = input.column ? typeid_cast<const ColumnConst *>(input.column.get()) : nullptr;
-    const auto * array = constant ? typeid_cast<const ColumnArray *>(&constant->getDataColumn()) : nullptr;
-    const bool needs_filter = !array || array->getData().empty();
+    const auto & header = step.getInputHeaders().front();
+    bool needs_filter = false;
+    for (const auto & name : columns)
+    {
+        const auto & input = header->getByName(name);
+        if (!isArray(input.type))
+            return false;
+        if (const auto * constant = input.column ? typeid_cast<const ColumnConst *>(input.column.get()) : nullptr)
+        {
+            const auto * array = typeid_cast<const ColumnArray *>(&constant->getDataColumn());
+            if (!array || array->getData().empty())
+                return false;
+        }
+        else
+            needs_filter = true;
+    }
+
+    /// Keep validation of constant array sizes in ARRAY JOIN.
+    if (!needs_filter && columns.size() > 1)
+        return false;
+
     if (needs_filter)
     {
-        /// A LEFT join keeps empty rows, and a constant empty array needs no projection at all.
-        if (constant || step.isLeft() || !isArray(input.type) || dag.hasNonDeterministic())
+        if (step.isLeft() || dag.hasNonDeterministic())
             return false;
         /// Pay for the filter when we can reduce an array before expansion.
         /// A standalone array projection would still need to be replicated.
@@ -47,16 +63,20 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
     if (dag.hasArrayJoin() || dag.hasStatefulFunctions() || dagContainsNonDeterministicFunction(dag))
         return false;
 
+    auto is_joined_input = [&](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::INPUT && std::ranges::find(columns, node->result_name) != columns.end();
+    };
+
     /// Leave short-circuit dependencies intact when the whole projection can move.
     const bool mixed = std::ranges::any_of(dag.getNodes(), [&](const auto & node)
     {
-        return std::ranges::any_of(node.children, [&](const auto * child)
-            { return child->type == ActionsDAG::ActionType::INPUT && child->result_name == name; });
+        return std::ranges::any_of(node.children, is_joined_input);
     });
     if (!mixed)
     {
         for (const auto & node : dag.getNodes())
-            if (node.type != ActionsDAG::ActionType::INPUT || node.result_name != name)
+            if (!is_joined_input(&node))
                 split_nodes.insert(&node);
         filter_empty = needs_filter;
         return true;
@@ -72,7 +92,7 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
     };
     visitNodesPostOrder(dag.getOutputs(), [&](const ActionsDAG::Node * node)
     {
-        if ((node->type == ActionsDAG::ActionType::INPUT && node->result_name == name)
+        if (is_joined_input(node)
             || !std::ranges::all_of(node->children, [&](const auto * child) { return independent.contains(child); }))
             return;
 
@@ -147,8 +167,15 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         String filter_name = "__array_join_not_empty";
         while (header->has(filter_name))
             filter_name += '_';
-        const auto & predicate = actions.addFunction(
-            FunctionFactory::instance().get("notEmpty", nullptr), {&actions.findInOutputs(pinned_columns.front())}, filter_name);
+        ActionsDAG::NodeRawConstPtrs arrays;
+        for (const auto & name : pinned_columns)
+            arrays.push_back(&actions.findInOutputs(name));
+
+        /// arrayZip checks equal offsets before notEmpty can discard a mismatched row.
+        /// For aligned arrays it shares the nested columns and offsets.
+        const auto & joined = arrays.size() == 1 ? *arrays.front()
+            : actions.addFunction(FunctionFactory::instance().get("arrayZip", nullptr), std::move(arrays), {});
+        const auto & predicate = actions.addFunction(FunctionFactory::instance().get("notEmpty", nullptr), {&joined}, filter_name);
         actions.getOutputs().push_back(&predicate);
         filter.step = std::make_unique<FilterStep>(header, std::move(actions), filter_name, /*remove_filter_column=*/ true);
     }

@@ -36,6 +36,20 @@ FROM aj_sort_work ARRAY JOIN items AS item
 SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
     log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_max';
 
+-- Independent reductions must not repeat across windows of a multi-column join.
+CREATE TEMPORARY TABLE aj_multi (a Array(UInt64), b Array(UInt64));
+INSERT INTO aj_multi SELECT range(100000), range(1, 100001);
+SELECT sum(arrayMax(a))
+FROM aj_multi ARRAY JOIN a AS x, b AS y
+SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
+    log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_multi';
+
+-- Keep both joined elements live so the planner cannot prune either array.
+SELECT sum(arrayMax(a) + x + y)
+FROM aj_multi ARRAY JOIN a AS x, b AS y
+SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
+    log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_multi_mixed';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
@@ -44,6 +58,34 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06429_max';
+
+SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06429_multi', '06429_multi_mixed')
+GROUP BY log_comment ORDER BY log_comment;
+
+CREATE TEMPORARY TABLE aj_multi_empty (a Array(UInt64), b Array(UInt64), keys Array(UInt64));
+INSERT INTO aj_multi_empty VALUES ([], [], [0]), ([1, 2], [3, 4], [2]);
+SELECT sum(arrayMap(k -> intDiv(10, k), keys)[1] + y)
+FROM aj_multi_empty ARRAY JOIN a AS x, b AS y;
+
+SELECT count(), sum(arrayMax(keys) + x + y)
+FROM aj_multi_empty LEFT ARRAY JOIN a AS x, b AS y;
+
+INSERT INTO aj_multi_empty VALUES ([5], [0], [0]);
+SELECT sum(if(y = 0, 0, arrayMap(k -> intDiv(10, k), keys)[1]))
+FROM aj_multi_empty ARRAY JOIN a AS x, b AS y
+SETTINGS short_circuit_function_evaluation = 'force_enable';
+
+SELECT sum(arrayMap(k -> intDiv(10, k), keys)[1])
+FROM aj_multi_empty ARRAY JOIN a AS x, b AS y WHERE y != 0;
+
+-- An empty first array must not hide a size error or discard a padded row.
+INSERT INTO aj_multi_empty VALUES ([], [6], [1]);
+SELECT sum(arrayMax(keys) + x + y) FROM aj_multi_empty ARRAY JOIN a AS x, b AS y; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+SELECT sum(arrayMax(keys) + x + y)
+FROM aj_multi_empty ARRAY JOIN a AS x, b AS y
+SETTINGS enable_unaligned_array_join = 1;
 
 -- A joined element captured by the lambda still requires bounded windows.
 CREATE TEMPORARY TABLE aj_dependent (items Array(UInt64));
