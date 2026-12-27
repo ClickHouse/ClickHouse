@@ -460,6 +460,11 @@ bool isQQueryTextEmpty(const char * pos, const char * end)
     return skipInsignificant(pos, pos, end) == end;
 }
 
+const char * skipQInsignificant(const char * pos, const char * end)
+{
+    return skipInsignificant(pos, pos, end);
+}
+
 const char * skipQTrailingComment(const char * begin, const char * pos, const char * end)
 {
     const char * at = pos;

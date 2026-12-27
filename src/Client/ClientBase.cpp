@@ -4196,6 +4196,11 @@ MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
         return MultiQueryProcessingStage::PARSING_EXCEPTION;
     }
 
+    /// A plain `SET` in the `q` dialect is sent as SQL (see `pinOutboundDialect`), so the q comments before it,
+    /// which the parser of q has skipped, are not a part of its text: the parser of SQL does not know them.
+    if (parsed_query && parsed_query->as<ASTSetQuery>() && client_context->getSettingsRef()[Setting::dialect] == Dialect::q)
+        this_query_begin = skipQInsignificant(this_query_begin, this_query_end);
+
     if (!parsed_query)
     {
         if (ignore_error)

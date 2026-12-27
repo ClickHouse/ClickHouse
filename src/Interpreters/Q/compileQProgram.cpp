@@ -1341,6 +1341,31 @@ QValue QCompiler::compileName(const QNodePtr & node, QEnvironment & env, QScope 
     throwQError(ErrorCodes::UNKNOWN_IDENTIFIER, node->offset, fmt::format("Unknown name '{}'", name));
 }
 
+/// A general list of numbers of different types, like `(1;2.5)`, is an array of ClickHouse of the promoted type, as of
+/// arithmetic: a float, else a real, else a long, else an int. A fold over it widens its accumulator to that type:
+/// `{x+y}/[0;(1;2.5)]` is 3.5. Nothing for the items of one type or of other kinds than numbers.
+static std::optional<QType> promotedNumberType(const std::vector<std::pair<std::optional<QType>, bool>> & items)
+{
+    auto is_number = [](const std::pair<std::optional<QType>, bool> & item)
+    {
+        const auto & [qtype, is_string] = item;
+        return !is_string && qtype && (*qtype == QType::Boolean || *qtype == QType::Byte || *qtype == QType::Short
+            || *qtype == QType::Int || *qtype == QType::Long || *qtype == QType::Real || *qtype == QType::Float);
+    };
+    if (items.empty() || !std::all_of(items.begin(), items.end(), is_number))
+        return std::nullopt;
+    if (std::all_of(items.begin(), items.end(), [&](const auto & item) { return item.first == items.front().first; }))
+        return std::nullopt;
+    auto has = [&](QType type) { return std::any_of(items.begin(), items.end(), [&](const auto & item) { return item.first == type; }); };
+    if (has(QType::Float))
+        return QType::Float;
+    if (has(QType::Real))
+        return QType::Real;
+    if (has(QType::Long))
+        return QType::Long;
+    return QType::Int;
+}
+
 QValue QCompiler::compileList(const QNodePtr & node, QEnvironment & env, QScope * scope)
 {
     if (node->children.empty())
@@ -1387,28 +1412,13 @@ QValue QCompiler::compileList(const QNodePtr & node, QEnvironment & env, QScope 
     result.qtype = items.front().qtype;
     result.qtype_is_exact = std::all_of(items.begin(), items.end(),
         [&](const QValue & item) { return item.qtype_is_exact && item.qtype == items.front().qtype; });
-    /// A general list of numbers of different types, like `(1;2.5)`, is an array of ClickHouse of the promoted type, as of
-    /// arithmetic: a float, else a real, else a long, else an int. A fold over it widens its accumulator to that type:
-    /// `{x+y}/[0;(1;2.5)]` is 3.5. The q type of the list is not exact: in q it is a general list.
-    auto is_number = [](const QValue & item)
-    {
-        return !item.is_string && item.qtype && (*item.qtype == QType::Boolean || *item.qtype == QType::Byte
-            || *item.qtype == QType::Short || *item.qtype == QType::Int || *item.qtype == QType::Long
-            || *item.qtype == QType::Real || *item.qtype == QType::Float);
-    };
-    bool same_qtype = std::all_of(items.begin(), items.end(), [&](const QValue & item) { return item.qtype == items.front().qtype; });
-    if (!same_qtype && std::all_of(items.begin(), items.end(), is_number))
-    {
-        auto has = [&](QType type) { return std::any_of(items.begin(), items.end(), [&](const QValue & item) { return item.qtype == type; }); };
-        if (has(QType::Float))
-            result.qtype = QType::Float;
-        else if (has(QType::Real))
-            result.qtype = QType::Real;
-        else if (has(QType::Long))
-            result.qtype = QType::Long;
-        else
-            result.qtype = QType::Int;
-    }
+    /// A general list of numbers of different types has the promoted type (see `promotedNumberType`). Its q type is not
+    /// exact: in q it is a general list.
+    std::vector<std::pair<std::optional<QType>, bool>> item_types;
+    for (const auto & item : items)
+        item_types.emplace_back(item.qtype, item.is_string);
+    if (auto promoted = promotedNumberType(item_types))
+        result.qtype = promoted;
     /// A list of strings, like `("abc";"de")`: its items are strings, so `count` of an item is its length.
     result.is_string = all_strings;
     return result;
@@ -1679,16 +1689,26 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
         return result;
     }
 
-    if ((target.kind == QValueKind::Scalar || target.kind == QValueKind::Column) && target.depth > 0)
+    /// A column is the list of its values, so its index is the index of a row: `exec s[0] from ([] s:(1 2 3;4 5 6))` is
+    /// `1 2 3`, not the first item of each row (that is `exec {x[0]} each s`). It is collected into the list of the partition.
+    if (target.kind == QValueKind::Column)
+    {
+        if (!scope)
+            throwQError(ErrorCodes::NOT_IMPLEMENTED, offset, "Indexing a column is supported only in q-sql templates");
+        QValue list = scalar(collectColumn(columnForAggregation(target, scope)), target.depth + 1);
+        list.aggregated = true;
+        list.qtype = target.qtype;
+        list.is_string = target.is_string;
+        return applyValue(list, {index}, env, scope, offset);
+    }
+
+    if (target.kind == QValueKind::Scalar && target.depth > 0)
     {
         QValue list = target;
         /// The list is captured in the lookup, not passed to `atomic`: an aggregated list is broadcast for an index
         /// that is a column.
-        if (index.kind == QValueKind::Column && list.kind == QValueKind::Scalar && list.aggregated)
+        if (index.kind == QValueKind::Column && list.aggregated)
             list = broadcast(list, scope);
-        /// And so is an aggregated index of a column of lists.
-        if (list.kind == QValueKind::Column && index.kind == QValueKind::Scalar && index.aggregated)
-            index = broadcast(index, scope);
         QValue result = atomic("@", {index},
             [&](const ASTs & asts) -> ASTPtr
             {
@@ -1705,19 +1725,13 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
                 return makeASTFunction("if", in_bounds, makeASTFunction("arrayElement", list.ast, position), missingItem(list));
             },
             scope);
-        if (list.kind == QValueKind::Column)
-        {
-            result.kind = QValueKind::Column;
-            result.windowed |= list.windowed;
-        }
         if (result.kind == QValueKind::Scalar)
             result.aggregated |= list.aggregated;
         result.depth += target.depth - 1;
         result.is_string = target.is_string;
         result.qtype = target.qtype;
-        /// An item of a list keeps the exactness of the list's q type: `((1 2h)[0])~1` is false. An item of a column is
-        /// not exact, as the column itself (see `QValue::qtype_is_exact`).
-        result.qtype_is_exact = list.kind != QValueKind::Column && target.qtype_is_exact && result.qtype.has_value();
+        /// An item of a list keeps the exactness of the list's q type: `((1 2h)[0])~1` is false.
+        result.qtype_is_exact = target.qtype_is_exact && result.qtype.has_value();
         return result;
     }
 
@@ -2590,6 +2604,7 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
         ASTs items(phrase->children.size());
         std::optional<QValue> first;
         bool same_type = true;
+        std::vector<std::pair<std::optional<QType>, bool>> item_types;
         for (size_t i = phrase->children.size(); i > 0; --i)
         {
             const auto & child = phrase->children[i - 1];
@@ -2607,6 +2622,7 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
                     "The items of the list in 'exec' must be all columns or all atoms of one kind");
             else
                 same_type &= item.qtype == first->qtype;
+            item_types.emplace_back(item.qtype, item.is_string);
             items[i - 1] = item.ast;
         }
         auto array = make_intrusive<ASTFunction>();
@@ -2616,6 +2632,10 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
         QValue result = scalar(array, first->depth + 1);
         result.is_string = first->is_string;
         result.qtype = same_type ? first->qtype : std::nullopt;
+        /// Numbers of different types make an array of the promoted type, as a general list of them: in
+        /// `exec (sum x;avg x) from t` the sum is a float too, and a fold over the list widens its accumulator to a float.
+        if (auto promoted = promotedNumberType(item_types))
+            result.qtype = promoted;
         return result;
     }
 

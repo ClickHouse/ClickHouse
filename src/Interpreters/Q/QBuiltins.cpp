@@ -543,8 +543,15 @@ std::optional<QValue> aggregateItemwise(Call & call, const String & function)
         String x = call.compiler.newLambdaParameter();
         item_ast = fn("if", fn("arrayExists", makeLambda({x}, fn("isNull", ident(x))), items.ast->clone()), lit(Field()), std::move(item_ast));
     }
+    /// The lists are added item by item, so they must have the same length, as for `+` of two lists: `sum (1 2;3 4 5)` is
+    /// an error, not `4 6`.
+    String other = call.compiler.newLambdaParameter();
+    ASTPtr lengths = fn("arrayMap", makeLambda({other}, fn("length", ident(other))), arg.ast->clone());
+    ASTPtr check = fn("throwIf", fn("greater", fn("length", fn("arrayDistinct", std::move(lengths))), one()),
+        lit(Field(String("The lists of an aggregate item by item have different lengths in the q dialect ('length)"))));
     QValue result = QCompiler::scalar(
-        fn("arrayMap", makeLambda({index}, std::move(item_ast)), fn("arrayEnumerate", fn("arrayElement", arg.ast->clone(), one()))), 1);
+        fn("arrayMap", makeLambda({index}, std::move(item_ast)),
+            fn("arrayEnumerate", fn("arrayElement", arg.ast->clone(), fn("plus", one(), std::move(check))))), 1);
     result.qtype = item.qtype;
     result.qtype_is_exact = item.qtype_is_exact;
     result.aggregated = arg.aggregated;
@@ -3275,10 +3282,14 @@ const std::unordered_map<String, Handler> & handlers()
             bool timestamps = qtype == QType::Timestamp;
             bool datetimes = qtype == QType::Datetime;
             bool counts = qtype == QType::Date || qtype == QType::Month || timestamps || datetimes;
+            /// The difference of two infinities of floats is the q null, as for `-` (see `arithmetic`): `deltas 0w 0w` is `0w 0n`.
+            bool floating = qtype == QType::Float || qtype == QType::Real || datetimes;
             auto number = [&](ASTPtr value) { return counts ? temporalToNumber(std::move(value), *qtype, c) : value; };
             auto difference = [&](ASTPtr difference_of_numbers)
             {
-                return timestamps ? numberToTemporal(std::move(difference_of_numbers), QType::Timespan, c) : difference_of_numbers;
+                if (timestamps)
+                    return numberToTemporal(std::move(difference_of_numbers), QType::Timespan, c);
+                return floating ? nanAsNull(std::move(difference_of_numbers)) : difference_of_numbers;
             };
             QValue result = uniform(c,
                 [&](ASTPtr column)

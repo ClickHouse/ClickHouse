@@ -40,6 +40,9 @@ ASTPtr tryParseQSetQuery(
 /// Whether only whitespace and comments (in the sense of the `q` dialect) are left from `pos` to `end`.
 /// `pos` is taken for the beginning of a line: whether a `/` is a comment depends on what precedes it.
 bool isQQueryTextEmpty(const char * pos, const char * end);
+/// The first significant character from `pos`, after whitespace and comments (in the sense of the `q` dialect), or `end`.
+/// `pos` is taken for the beginning of a line, as for `isQQueryTextEmpty`.
+const char * skipQInsignificant(const char * pos, const char * end);
 
 /// The end of the line of a query of the `q` dialect that ended at `pos`, after its `;`, if the rest of the line is only
 /// whitespace and a comment, so that the comment (with a test hint) belongs to the query. Otherwise `pos`.
