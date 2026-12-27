@@ -48,7 +48,8 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
-    ALTER TABLE t_ttl_patch_expire MODIFY TTL event_time + INTERVAL 1 DAY;
+    SYSTEM START MERGES t_ttl_patch_expire;
+ALTER TABLE t_ttl_patch_expire MODIFY TTL event_time + INTERVAL 1 DAY;
 
     SYSTEM START MERGES t_ttl_patch_expire;
 
@@ -98,7 +99,8 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
-    ALTER TABLE t_ttl_patch_blocked MODIFY TTL event_time + INTERVAL 1 DAY;
+    SYSTEM START MERGES t_ttl_patch_blocked;
+ALTER TABLE t_ttl_patch_blocked MODIFY TTL event_time + INTERVAL 1 DAY;
 
     SYSTEM STOP TTL MERGES t_ttl_patch_blocked;
     SYSTEM START MERGES t_ttl_patch_blocked;
@@ -217,7 +219,8 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
-    ALTER TABLE t_ttl_patch_recompress MODIFY TTL d2 + INTERVAL 1 DAY RECOMPRESS CODEC(ZSTD(3));
+    SYSTEM START MERGES t_ttl_patch_recompress;
+ALTER TABLE t_ttl_patch_recompress MODIFY TTL d2 + INTERVAL 1 DAY RECOMPRESS CODEC(ZSTD(3));
 
     SYSTEM START MERGES t_ttl_patch_recompress;
 
@@ -269,7 +272,8 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
-    ALTER TABLE t_ttl_patch_rows_where MODIFY TTL event_time DELETE WHERE flag = 1;
+    SYSTEM START MERGES t_ttl_patch_rows_where;
+ALTER TABLE t_ttl_patch_rows_where MODIFY TTL event_time DELETE WHERE flag = 1;
 
     SYSTEM START MERGES t_ttl_patch_rows_where;
 
@@ -332,7 +336,8 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
-    ALTER TABLE t_ttl_patch_group_by_all_future MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
+    SYSTEM START MERGES t_ttl_patch_group_by_all_future;
+ALTER TABLE t_ttl_patch_group_by_all_future MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
 
     -- TTL merges stay enabled, so the merge takes the ordinary path, not the blocked one.
     SYSTEM START MERGES t_ttl_patch_group_by_all_future;
@@ -390,7 +395,8 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
-    ALTER TABLE t_ttl_patch_group_by_live MODIFY TTL event_time GROUP BY id SET value = max(value);
+    SYSTEM START MERGES t_ttl_patch_group_by_live;
+ALTER TABLE t_ttl_patch_group_by_live MODIFY TTL event_time GROUP BY id SET value = max(value);
 
     SYSTEM START MERGES t_ttl_patch_group_by_live;
     OPTIMIZE TABLE t_ttl_patch_group_by_live FINAL;
@@ -454,7 +460,8 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
-    ALTER TABLE t_ttl_patch_group_by_zero MODIFY TTL event_time GROUP BY id SET value = max(value);
+    SYSTEM START MERGES t_ttl_patch_group_by_zero;
+ALTER TABLE t_ttl_patch_group_by_zero MODIFY TTL event_time GROUP BY id SET value = max(value);
 
     SYSTEM START MERGES t_ttl_patch_group_by_zero;
     OPTIMIZE TABLE t_ttl_patch_group_by_zero FINAL;
@@ -503,7 +510,8 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
-    ALTER TABLE t_ttl_patch_group_by_set_forward MODIFY TTL event_time GROUP BY id SET value = max(value), event_time = max(event_time) + INTERVAL 20 SECOND;
+    SYSTEM START MERGES t_ttl_patch_group_by_set_forward;
+ALTER TABLE t_ttl_patch_group_by_set_forward MODIFY TTL event_time GROUP BY id SET value = max(value), event_time = max(event_time) + INTERVAL 20 SECOND;
 
     SYSTEM START MERGES t_ttl_patch_group_by_set_forward;
     OPTIMIZE TABLE t_ttl_patch_group_by_set_forward FINAL;

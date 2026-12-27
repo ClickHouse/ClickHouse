@@ -101,10 +101,12 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    -- Merges must run for the ALTER's mutation to apply, but TTL merges stay blocked so the
+    -- patch is consumed on the recalculation path, not dropped.
+    SYSTEM START MERGES t_ttl_patch_min;
+    SYSTEM STOP TTL MERGES t_ttl_patch_min;
     ALTER TABLE t_ttl_patch_min MODIFY TTL event_time + INTERVAL 1 DAY;
 
-    SYSTEM STOP TTL MERGES t_ttl_patch_min;
-    SYSTEM START MERGES t_ttl_patch_min;
     OPTIMIZE TABLE t_ttl_patch_min FINAL;
 "
 
@@ -160,10 +162,12 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    -- Merges must run for the ALTER's mutation to apply, but TTL merges stay blocked so the
+    -- patch is consumed on the recalculation path, not dropped.
+    SYSTEM START MERGES t_ttl_patch_group_by;
+    SYSTEM STOP TTL MERGES t_ttl_patch_group_by;
     ALTER TABLE t_ttl_patch_group_by MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
 
-    SYSTEM STOP TTL MERGES t_ttl_patch_group_by;
-    SYSTEM START MERGES t_ttl_patch_group_by;
     OPTIMIZE TABLE t_ttl_patch_group_by FINAL;
 "
 
@@ -223,10 +227,12 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    -- Merges must run for the ALTER's mutation to apply, but TTL merges stay blocked so the
+    -- patch is consumed on the recalculation path, not dropped.
+    SYSTEM START MERGES t_ttl_patch_group_by_sched;
+    SYSTEM STOP TTL MERGES t_ttl_patch_group_by_sched;
     ALTER TABLE t_ttl_patch_group_by_sched MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
 
-    SYSTEM STOP TTL MERGES t_ttl_patch_group_by_sched;
-    SYSTEM START MERGES t_ttl_patch_group_by_sched;
     OPTIMIZE TABLE t_ttl_patch_group_by_sched FINAL;
 "
 
@@ -283,10 +289,12 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    -- Merges must run for the ALTER's mutation to apply, but TTL merges stay blocked so the
+    -- patch is consumed on the recalculation path, not dropped.
+    SYSTEM START MERGES t_ttl_patch_group_by_future;
+    SYSTEM STOP TTL MERGES t_ttl_patch_group_by_future;
     ALTER TABLE t_ttl_patch_group_by_future MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
 
-    SYSTEM STOP TTL MERGES t_ttl_patch_group_by_future;
-    SYSTEM START MERGES t_ttl_patch_group_by_future;
     OPTIMIZE TABLE t_ttl_patch_group_by_future FINAL;
 "
 
@@ -361,10 +369,12 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    -- Merges must run for the ALTER's mutation to apply, but TTL merges stay blocked so the
+    -- patch is consumed on the recalculation path, not dropped.
+    SYSTEM START MERGES t_ttl_patch_group_by_two;
+    SYSTEM STOP TTL MERGES t_ttl_patch_group_by_two;
     ALTER TABLE t_ttl_patch_group_by_two MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
 
-    SYSTEM STOP TTL MERGES t_ttl_patch_group_by_two;
-    SYSTEM START MERGES t_ttl_patch_group_by_two;
     OPTIMIZE TABLE t_ttl_patch_group_by_two FINAL;
 "
 
@@ -412,14 +422,14 @@ run_zero_ttl_case()
     "
     # A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     # added after the patch: the merge still carries a patch part and must recalculate the infos.
+    ${CLICKHOUSE_CLIENT} -q "SYSTEM START MERGES $1;"
+    ${CLICKHOUSE_CLIENT} -q "SYSTEM STOP TTL MERGES $1;"
     if [[ "$3" == rows ]]; then
         ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $1 MODIFY TTL ts;"
     else
         ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $1 MODIFY COLUMN x UInt64 TTL ts;"
     fi
     ${CLICKHOUSE_CLIENT} -q "
-        SYSTEM STOP TTL MERGES $1;
-        SYSTEM START MERGES $1;
         OPTIMIZE TABLE $1 FINAL;
         SYSTEM START TTL MERGES $1;
         OPTIMIZE TABLE $1 FINAL;
@@ -461,14 +471,14 @@ run_zero_ttl_future_case()
     "
     # A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     # added after the patch: the merge still carries a patch part and must recalculate the infos.
+    ${CLICKHOUSE_CLIENT} -q "SYSTEM START MERGES $1;"
+    ${CLICKHOUSE_CLIENT} -q "SYSTEM STOP TTL MERGES $1;"
     if [[ "$3" == rows ]]; then
         ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $1 MODIFY TTL ts;"
     else
         ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $1 MODIFY COLUMN x UInt64 TTL ts;"
     fi
     ${CLICKHOUSE_CLIENT} -q "
-        SYSTEM STOP TTL MERGES $1;
-        SYSTEM START MERGES $1;
         OPTIMIZE TABLE $1 FINAL;
         SYSTEM START TTL MERGES $1;
         OPTIMIZE TABLE $1 FINAL;
