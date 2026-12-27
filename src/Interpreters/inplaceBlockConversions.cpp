@@ -494,28 +494,67 @@ bool convertsNullToDefault(const Block & block, const String & name, const DataT
     return null_as_default && column && isNullableOrLowCardinalityNullable(column->type) && !isNullableOrLowCardinalityNullable(type);
 }
 
-/// The default expressions of the missing columns are evaluated in one expression list, so they share the scope of
-/// the aliases, and a call `f(...)` of a function added here would be resolved to a callable alias `f` in another
-/// default expression (`(x -> 42) AS defaultValueOfTypeName`). Give such aliases other names.
-void renameCallableAliasesOfAddedFunctions(ASTPtr & ast)
+/// The state of building the default expressions of the missing columns.
+struct MissingColumnsDefaults
 {
-    NameSet callable_aliases;
-    collectLambdaBodyLambdaAliases(ast, callable_aliases);
-    for (const String function_name : {"defaultValueOfTypeName", "getSubcolumn", "replicate"})
+    explicit MissingColumnsDefaults(const ColumnsDescription & columns_) : columns(columns_) {}
+
+    const ColumnsDescription & columns;
+    NameSet added_columns;
+    /// The functions called by the expressions added here rather than by the default expressions of the table.
+    NameSet added_functions;
+    /// The `_CAST` of each default expression of the table in the list, with the expression as its first argument.
+    std::vector<ASTPtr> table_defaults;
+    /// The names that a fresh alias must not collide with, see `makeFreshAlias`.
+    std::optional<NameSet> used_names;
+
+    /// The default expressions are evaluated in one expression list, so a top-level alias of one of them is visible in
+    /// the others, and so is a fresh name of such an alias. The list holds only the default expressions of the table and
+    /// the expressions added here, so the fresh name avoids all the names of the defaults of the table.
+    String makeFreshAlias(const String & old_name)
     {
-        if (!callable_aliases.contains(function_name))
-            continue;
+        if (!used_names)
+        {
+            used_names.emplace();
+            for (const auto & [_, column_default] : columns.getDefaults())
+                collectIdentifierNames(column_default.expression, *used_names);
+        }
 
-        NameSet used_names;
-        collectIdentifierNames(ast, used_names);
-        String new_name = "__alias_" + function_name;
-        while (used_names.contains(new_name))
+        String new_name = "__alias_" + old_name;
+        while (used_names->contains(new_name))
             new_name += "_";
+        used_names->insert(new_name);
+        return new_name;
+    }
+};
 
-        renameLambdaParameterReferences(ast, function_name, new_name, {}, /*rename_calls=*/ true, callable_aliases);
-        renameLambdaBodyAliases(ast, function_name, new_name);
-        callable_aliases.erase(function_name);
-        callable_aliases.insert(new_name);
+/// Give another name to the callable alias `old_name` at the top level of `ast` and rename the calls that refer to it.
+void renameTopLevelCallableAlias(ASTPtr & ast, const String & old_name, NameSet & callable_aliases, MissingColumnsDefaults & state)
+{
+    String new_name = state.makeFreshAlias(old_name);
+    renameLambdaParameterReferences(ast, old_name, new_name, {}, /*rename_calls=*/ true, callable_aliases);
+    renameLambdaBodyAliases(ast, old_name, new_name);
+    callable_aliases.erase(old_name);
+    callable_aliases.insert(new_name);
+}
+
+/// A call `f(...)` of a function added to the list would be resolved to a callable alias `f` of a default expression
+/// of the table (`(x -> 42) AS defaultValueOfTypeName`), because they share the scope of the aliases. Give such aliases
+/// other names. Only the functions that were actually added are considered, so a default expression is not rewritten
+/// when no function could be captured.
+void renameCallableAliasesOfAddedFunctions(MissingColumnsDefaults & state)
+{
+    if (state.added_functions.empty())
+        return;
+
+    for (auto & cast : state.table_defaults)
+    {
+        auto & expression = cast->as<ASTFunction &>().arguments->children.at(0);
+        NameSet callable_aliases;
+        collectLambdaBodyLambdaAliases(expression, callable_aliases);
+        for (const auto & function_name : state.added_functions)
+            if (callable_aliases.contains(function_name))
+                renameTopLevelCallableAlias(expression, function_name, callable_aliases, state);
     }
 }
 
@@ -533,7 +572,7 @@ void addDefaultRequiredExpressionsRecursively(
     DataTypePtr required_column_type,
     const ColumnsDescription & columns,
     ASTPtr default_expr_list_accum,
-    NameSet & added_columns,
+    MissingColumnsDefaults & state,
     bool null_as_default,
     const NameToNameMap & nested_sizes_sources)
 {
@@ -542,7 +581,7 @@ void addDefaultRequiredExpressionsRecursively(
     bool is_column_in_query = block.has(required_column_name);
     bool convert_null_to_default = convertsNullToDefault(block, required_column_name, required_column_type, null_as_default);
 
-    if ((is_column_in_query && !convert_null_to_default) || added_columns.contains(required_column_name))
+    if ((is_column_in_query && !convert_null_to_default) || state.added_columns.contains(required_column_name))
         return;
 
     auto column_default = columns.getDefault(required_column_name);
@@ -551,7 +590,6 @@ void addDefaultRequiredExpressionsRecursively(
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
-        renameCallableAliasesOfAddedFunctions(column_default_expr);
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
@@ -592,15 +630,9 @@ void addDefaultRequiredExpressionsRecursively(
                 NameSet callable_aliases;
                 collectLambdaBodyLambdaAliases(column_default_expr, callable_aliases);
                 if (callable_aliases.contains("getSubcolumn"))
-                {
-                    NameSet used_names;
-                    collectIdentifierNames(column_default_expr, used_names);
-                    String new_name = "__alias_getSubcolumn";
-                    while (used_names.contains(new_name))
-                        new_name += "_";
-                    renameLambdaParameterReferences(column_default_expr, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
-                    renameLambdaBodyAliases(column_default_expr, "getSubcolumn", new_name);
-                }
+                    renameTopLevelCallableAlias(column_default_expr, "getSubcolumn", callable_aliases, state);
+                /// The replacement may be captured by a callable alias of another default expression as well.
+                state.added_functions.insert("getSubcolumn");
             }
 
             NameSet callable_names;
@@ -613,6 +645,7 @@ void addDefaultRequiredExpressionsRecursively(
         auto required_type = make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName());
 
         auto expr = makeASTFunction("_CAST", column_default_expr, required_type);
+        state.table_defaults.push_back(expr);
 
         if (is_column_in_query && convert_null_to_default)
         {
@@ -623,7 +656,7 @@ void addDefaultRequiredExpressionsRecursively(
         }
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
 
-        added_columns.emplace(required_column_name);
+        state.added_columns.emplace(required_column_name);
 
         for (const auto & next_required_column_name : required_columns_names)
         {
@@ -632,7 +665,7 @@ void addDefaultRequiredExpressionsRecursively(
             const auto * next_column = columns.tryGet(next_required_column_name);
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, next_column ? next_column->type : required_column_type,
-                columns, default_expr_list_accum, added_columns,
+                columns, default_expr_list_accum, state,
                 null_as_default && next_column, nested_sizes_sources);
         }
     }
@@ -651,12 +684,13 @@ void addDefaultRequiredExpressionsRecursively(
         {
             const auto & sizes_source = sizes_source_it->second;
             auto expr = makeNestedMemberDefault(*array_type, sizes_source);
+            state.added_functions.insert({"defaultValueOfTypeName", "replicate"});
             default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
-            added_columns.emplace(required_column_name);
+            state.added_columns.emplace(required_column_name);
 
             addDefaultRequiredExpressionsRecursively(block,
                 sizes_source, columns.get(sizes_source).type,
-                columns, default_expr_list_accum, added_columns,
+                columns, default_expr_list_accum, state,
                 null_as_default, nested_sizes_sources);
             return;
         }
@@ -668,10 +702,11 @@ void addDefaultRequiredExpressionsRecursively(
         /// the default expressions that depend on this column are evaluated over a different type, and the result of `ifNull`
         /// below can be of a different type too.
         ASTPtr expr = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(column.type->getName()));
+        state.added_functions.insert("defaultValueOfTypeName");
         if (is_column_in_query && convert_null_to_default)
             expr = makeASTFunction("ifNull", make_intrusive<ASTIdentifier>(required_column_name), std::move(expr));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
-        added_columns.emplace(required_column_name);
+        state.added_columns.emplace(required_column_name);
     }
     else if (auto subcolumn = tryGetSubcolumnOfColumn(block, columns, required_column_name))
     {
@@ -679,13 +714,14 @@ void addDefaultRequiredExpressionsRecursively(
         /// also covers subcolumns that differ from the default of their own type, such as `.null` of a `Nullable` column.
         addDefaultRequiredExpressionsRecursively(block,
             subcolumn->column_name, subcolumn->column_type,
-            columns, default_expr_list_accum, added_columns,
+            columns, default_expr_list_accum, state,
             /* null_as_default */ false, nested_sizes_sources);
 
+        state.added_functions.insert("getSubcolumn");
         ASTPtr expr = makeASTFunction("getSubcolumn",
             make_intrusive<ASTIdentifier>(subcolumn->column_name), make_intrusive<ASTLiteral>(subcolumn->subcolumn_name));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
-        added_columns.emplace(required_column_name);
+        state.added_columns.emplace(required_column_name);
     }
 }
 
@@ -696,9 +732,10 @@ ASTPtr defaultRequiredExpressions(
 {
     ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
 
-    NameSet added_columns;
+    MissingColumnsDefaults state(columns);
     for (const auto & column : required_columns)
-        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default, nested_sizes_sources);
+        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, state, null_as_default, nested_sizes_sources);
+    renameCallableAliasesOfAddedFunctions(state);
 
     if (default_expr_list->children.empty())
         return nullptr;
