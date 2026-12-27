@@ -415,3 +415,164 @@ TEST(Marks, CompressedFileConcurrentReadsWhileBitPacking)
     ASSERT_TRUE(marks->getPacked());
     ASSERT_TRUE(replaced);
 }
+
+namespace
+{
+
+/// The content of a marks file that is not compressed: `num_columns` marks per row, then the granularity if `adaptive`.
+String writePlainFile(const PlainMarks & marks, size_t num_columns, bool adaptive)
+{
+    WriteBufferFromOwnString out;
+    for (size_t i = 0; i < marks.size(); ++i)
+    {
+        writeBinaryLittleEndian(static_cast<UInt64>(marks[i].offset_in_compressed_file), out);
+        writeBinaryLittleEndian(static_cast<UInt64>(marks[i].offset_in_decompressed_block), out);
+        if (adaptive && (i + 1) % num_columns == 0)
+            writeBinaryLittleEndian(static_cast<UInt64>(8192), out);
+    }
+    return out.str();
+}
+
+/// Does what a reader of marks that are loaded on demand does. Returns the number of bytes it has read from the file.
+size_t loadMarks(const MarksInCompressedFile & marks, const String & file, size_t begin, size_t end, size_t min_size = 0)
+{
+    auto missing = marks.getMissingFileRange(begin, end, min_size);
+    if (!missing)
+        return 0;
+
+    auto claimed = marks.claimFileRange(*missing);
+    if (!claimed)
+        return 0;
+
+    EXPECT_LE(claimed->end, file.size());
+    marks.addFileRange(*claimed, file.data() + claimed->begin);
+    marks.releaseFileRange(*claimed);
+    return claimed->end - claimed->begin;
+}
+
+}
+
+TEST(Marks, PlainFileLoadedOnDemand)
+{
+    UInt64 seed = randomSeed();
+    SCOPED_TRACE(fmt::format("seed {}", seed));
+    pcg64 rng(seed);
+
+    const size_t block_size = MarksInCompressedFile::PLAIN_FILE_BLOCK_SIZE;
+
+    for (size_t num_columns : {1, 3})
+    {
+        for (bool adaptive : {false, true})
+        {
+            SCOPED_TRACE(fmt::format("{} columns, adaptive {}", num_columns, adaptive));
+
+            /// Five blocks and a part of a block. Marks of 24 bytes cross the boundaries of the blocks, marks of 16 bytes do not.
+            size_t row_size = num_columns * sizeof(MarkInCompressedFile) + (adaptive ? sizeof(UInt64) : 0);
+            size_t num_rows = 5 * block_size / row_size + 7;
+            auto plain = generateMarks(num_rows * num_columns, rng);
+            String file = writePlainFile(plain, num_columns, adaptive);
+            ASSERT_EQ(file.size(), num_rows * row_size);
+
+            auto marks = MarksInCompressedFile::createForPlainFile(num_rows, num_columns, adaptive, "test.mrk");
+            ASSERT_TRUE(marks->isLoadedOnDemand());
+            ASSERT_TRUE(marks->isDecodedOnDemand());
+            ASSERT_EQ(marks->getNumberOfMarks(), plain.size());
+
+            /// One mark takes one block, or two if the mark crosses their boundary.
+            size_t middle = plain.size() / 2;
+            ASSERT_TRUE(marks->getMissingFileRange(middle, middle + 1));
+            size_t bytes_read = loadMarks(*marks, file, middle, middle + 1);
+            ASSERT_GE(bytes_read, block_size);
+            ASSERT_LE(bytes_read, 2 * block_size);
+            ASSERT_FALSE(marks->getMissingFileRange(middle, middle + 1));
+            ASSERT_EQ(marks->get(middle), plain[middle]);
+            ASSERT_TRUE(marks->takeCacheUpdate());
+            ASSERT_FALSE(marks->getPacked());
+
+            /// The first mark with the blocks after it, up to a size: they are not loaded yet.
+            bytes_read += loadMarks(*marks, file, 0, 1, 2 * block_size);
+            ASSERT_FALSE(marks->getMissingFileRange(0, 2 * block_size / row_size * num_columns));
+            ASSERT_TRUE(marks->getMissingFileRange(0, plain.size()));
+
+            /// The other marks in random order, every one with the blocks it needs.
+            std::vector<size_t> order(plain.size());
+            iota(order.data(), order.size(), size_t{0});
+            std::shuffle(order.begin(), order.end(), rng);
+            for (size_t i : order)
+            {
+                bytes_read += loadMarks(*marks, file, i, i + 1);
+                ASSERT_EQ(marks->get(i), plain[i]) << "mark " << i;
+            }
+
+            /// Every block was read once, and now there are the bit-packed marks of the whole file.
+            ASSERT_EQ(bytes_read, file.size());
+            ASSERT_FALSE(marks->getMissingFileRange(0, plain.size()));
+            auto packed = marks->getPacked();
+            ASSERT_TRUE(packed);
+            ASSERT_FALSE(packed->isDecodedOnDemand());
+            ASSERT_EQ(packed.get(), marks->decodeAll().get());
+            ASSERT_EQ(packed->approximateMemoryUsage(), MarksInCompressedFile::create(plain)->approximateMemoryUsage());
+            for (size_t i = 0; i < plain.size(); ++i)
+            {
+                ASSERT_EQ(packed->get(i), plain[i]) << "mark " << i;
+                ASSERT_EQ(marks->get(i), plain[i]) << "mark " << i;
+            }
+        }
+    }
+}
+
+TEST(Marks, PlainFileLoadedOnDemandByManyThreads)
+{
+    UInt64 seed = randomSeed();
+    SCOPED_TRACE(fmt::format("seed {}", seed));
+
+    const size_t num_columns = 2;
+    const size_t row_size = num_columns * sizeof(MarkInCompressedFile) + sizeof(UInt64);
+    const size_t num_rows = 40 * MarksInCompressedFile::PLAIN_FILE_BLOCK_SIZE / row_size + 5;
+    pcg64 main_rng(seed);
+    auto plain = generateMarks(num_rows * num_columns, main_rng);
+    String file = writePlainFile(plain, num_columns, true);
+    auto marks = MarksInCompressedFile::createForPlainFile(num_rows, num_columns, true, "test.mrk3");
+
+    /// The threads ask for the same ranges of marks at the same time, as the threads of a query that starts to read
+    /// a part do. A range is smaller than a block, so every block is asked for many times.
+    const size_t range_size = 1500;
+    const size_t num_ranges = plain.size() / range_size + 1;
+
+    std::atomic<size_t> bytes_read{0};
+    std::atomic<size_t> mismatches{0};
+    std::vector<std::thread> threads;
+    for (size_t thread = 0; thread < 8; ++thread)
+    {
+        threads.emplace_back([&, thread]
+        {
+            /// Two threads have the same order of the ranges.
+            pcg64 rng(seed + thread / 2);
+            std::vector<size_t> order(num_ranges);
+            iota(order.data(), order.size(), size_t{0});
+            std::shuffle(order.begin(), order.end(), rng);
+
+            for (size_t range : order)
+            {
+                size_t begin = range * range_size;
+                size_t end = std::min(plain.size(), begin + range_size);
+                if (begin == end)
+                    continue;
+
+                bytes_read += loadMarks(*marks, file, begin, end);
+                for (size_t idx = begin; idx < end; idx += 97)
+                    if (marks->get(idx) != plain[idx])
+                        ++mismatches;
+            }
+        });
+    }
+    for (auto & thread : threads)
+        thread.join();
+
+    ASSERT_EQ(mismatches, 0);
+    /// A range that is being read is claimed, so no block is read twice.
+    ASSERT_EQ(bytes_read, file.size());
+    ASSERT_TRUE(marks->getPacked());
+    for (size_t i = 0; i < plain.size(); ++i)
+        ASSERT_EQ(marks->get(i), plain[i]) << "mark " << i;
+}

@@ -6,11 +6,11 @@
 #include <condition_variable>
 #include <limits>
 #include <mutex>
-#include <vector>
 #include <base/unaligned.h>
 #include <Common/BitHelpers.h>
 #include <Common/Exception.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Compression/CompressedReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteHelpers.h>
@@ -122,7 +122,7 @@ struct MarksInCompressedFile::CompressedFile
     /// The ranges of the file that are claimed: a caller is reading each of them from the file, see `claimFileRange`.
     std::mutex loading_mutex;
     std::condition_variable loading_finished;
-    std::vector<FileRange> loading_ranges;
+    VectorWithMemoryTracking<FileRange> loading_ranges;
 
     ~CompressedFile()
     {
