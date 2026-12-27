@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel-replicas, no-random-settings
+# Tags: no-fasttest, no-parallel-replicas, no-random-settings, no-random-merge-tree-settings
 
 # Several JSON functions of the same column of a query are evaluated with a single parsing, see `FuseJSONFunctionsPass`.
 # The results must not change, so every query is run with and without the optimization, and the results are compared.
@@ -12,6 +12,7 @@ $CLICKHOUSE_CLIENT -n <<'EOF'
 DROP TABLE IF EXISTS t_fuse_json;
 DROP TABLE IF EXISTS t_fuse_json_nullable;
 DROP TABLE IF EXISTS t_fuse_json_projection;
+DROP TABLE IF EXISTS t_fuse_json_index;
 
 CREATE TABLE t_fuse_json (id UInt32, data String, other String) ENGINE = MergeTree ORDER BY id;
 
@@ -40,6 +41,15 @@ CREATE TABLE t_fuse_json_projection
 )
 ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_fuse_json_projection SELECT id, data FROM t_fuse_json;
+
+CREATE TABLE t_fuse_json_index
+(
+    id UInt32,
+    data String,
+    INDEX idx abs(JSONExtractInt(data, 'a')) TYPE minmax GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 4;
+INSERT INTO t_fuse_json_index SELECT number, format('{{"a": {}, "b": {}, "c": {}}}', number, number * 2, number * 3) FROM numbers(40);
 EOF
 
 # The results of the query are the same with and without the optimization.
@@ -77,6 +87,16 @@ is_fused()
     fi
 }
 
+# The number of granules that the skip index leaves, or that it is not used.
+index_granules()
+{
+    local label="$1"
+    local query="$2"
+    local granules
+    granules=$($CLICKHOUSE_CLIENT --optimize_fuse_json_functions 1 -q "EXPLAIN indexes = 1 $query" | grep -A4 'Name: idx' | grep -o 'Granules: .*')
+    echo "$label: ${granules:-index not used}"
+}
+
 echo "-- values"
 $CLICKHOUSE_CLIENT --optimize_fuse_json_functions 1 -q "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json WHERE id < 4 ORDER BY id"
 
@@ -108,6 +128,18 @@ check "projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(dat
 check "remote" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM remote('127.0.0.{1,2}', currentDatabase(), t_fuse_json) ORDER BY id"
 check "rapidjson" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractRaw(data, 'c'), JSONHas(data, 'd') FROM t_fuse_json ORDER BY id SETTINGS allow_simdjson = 0"
 check "limit" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json ORDER BY id LIMIT 3, 5"
+check "interpolate" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) ORDER BY a WITH FILL INTERPOLATE (b AS b + JSONExtractInt(j, 'a'))"
+check "interpolate group by" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY a, b ORDER BY a WITH FILL INTERPOLATE (b AS b + JSONExtractInt(j, 'a'))"
+check "constant column" "SELECT isConstant(JSONExtractInt(j, 'a')), isConstant(JSONExtractString(j, 'b')) FROM (SELECT '{\"a\": 1, \"b\": \"x\"}' AS j FROM numbers(3))"
+check "constant column aggregated" "SELECT sum(JSONExtractInt(j, 'a')), sum(JSONExtractInt(j, 'b')) FROM (SELECT '{\"a\": 1, \"b\": 2}' AS j FROM numbers(1000))"
+check "shared where" "WITH abs(JSONExtractInt(data, 'a')) AS k SELECT k, JSONExtractInt(data, 'b'), JSONExtractInt(data, 'c') FROM t_fuse_json_index WHERE k = 25 ORDER BY id"
+check "shared prewhere" "WITH abs(JSONExtractInt(data, 'a')) AS k SELECT k, JSONExtractInt(data, 'b'), JSONExtractInt(data, 'c') FROM t_fuse_json_index PREWHERE k = 25 ORDER BY id"
+check "top n" "SELECT id, JSONExtract(data, 'c', 'Array(UInt8)') FROM t_fuse_json ORDER BY JSONExtractInt(data, 'a'), id LIMIT 3"
+check "order by and projection" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json ORDER BY JSONExtractInt(data, 'a'), id"
+check "window and projection" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), row_number() OVER (ORDER BY JSONExtractFloat(data, 'g'), id) FROM t_fuse_json ORDER BY id"
+check "short-circuit" "SELECT id, if(JSONHas(data, 'a'), JSONExtractInt(data, 'a'), JSONExtractInt(data, 'c', 1)), JSONExtractString(data, 'b') FROM t_fuse_json ORDER BY id"
+check "where and other calls" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json WHERE JSONExtractInt(data, 'a') > 0 ORDER BY id"
+check "qualify" "SELECT id, JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b FROM t_fuse_json QUALIFY row_number() OVER (ORDER BY id) < 8 AND a > -10 ORDER BY id"
 
 echo "-- rewritten"
 is_fused "numbers" "SELECT JSONExtractInt(data, 'a'), JSONExtractFloat(data, 'g') FROM t_fuse_json"
@@ -117,6 +149,11 @@ is_fused "order by" "SELECT id FROM t_fuse_json ORDER BY JSONExtractInt(data, 'a
 is_fused "subquery" "SELECT a, b FROM (SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b FROM t_fuse_json)"
 is_fused "two columns" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractInt(other, 'k'), JSONExtractString(other, 'k') FROM t_fuse_json"
 is_fused "lambda uses keys" "SELECT arrayMap(x -> x + JSONExtractInt(data, 'a'), [1]), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g')"
+is_fused "order by and projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json ORDER BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')"
+is_fused "projection next to order by" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json ORDER BY JSONExtractInt(data, 'a')"
+is_fused "window and projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), row_number() OVER (ORDER BY JSONExtractFloat(data, 'g')) FROM t_fuse_json"
+is_fused "shared where and other calls" "WITH abs(JSONExtractInt(data, 'a')) AS k SELECT k, JSONExtractInt(data, 'b'), JSONExtractInt(data, 'c') FROM t_fuse_json_index WHERE k = 25"
+is_fused "where and other calls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json WHERE JSONExtractInt(data, 'a') > 0"
 
 echo "-- not rewritten"
 is_fused "one call" "SELECT JSONExtractInt(data, 'a') FROM t_fuse_json"
@@ -133,6 +170,21 @@ is_fused "lambda" "SELECT arrayMap(x -> JSONExtractInt(x, 'a') + JSONExtractStri
 is_fused "projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM t_fuse_json_projection GROUP BY b, a"
 is_fused "remote" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM remote('127.0.0.{1,2}', currentDatabase(), t_fuse_json)"
 is_fused "call in a lambda" "SELECT arrayMap(x -> x + JSONExtractInt(data, 'a'), [1]), JSONExtractString(data, 'b') FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')"
+is_fused "interpolate" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b FROM values('j String', ('{\"a\": 1, \"b\": 2}')) ORDER BY a WITH FILL INTERPOLATE (b AS b + JSONExtractInt(j, 'a'))"
+is_fused "shared where" "WITH abs(JSONExtractInt(data, 'a')) AS k SELECT k, JSONExtractInt(data, 'b') FROM t_fuse_json_index WHERE k = 25"
+is_fused "shared prewhere" "WITH abs(JSONExtractInt(data, 'a')) AS k SELECT k, JSONExtractInt(data, 'b') FROM t_fuse_json_index PREWHERE k = 25"
+is_fused "top n" "SELECT JSONExtract(data, 'c', 'Array(UInt8)') FROM t_fuse_json ORDER BY JSONExtractInt(data, 'a') LIMIT 1"
+is_fused "window" "SELECT id, sum(JSONExtractInt(data, 'a')) OVER (PARTITION BY JSONExtractString(data, 'b')) FROM t_fuse_json"
+is_fused "short-circuit if" "SELECT if(JSONHas(data, 'a'), JSONExtractInt(data, 'a'), JSONExtractInt(data, 'c', 1)) FROM t_fuse_json"
+is_fused "short-circuit and" "SELECT JSONExtractInt(data, 'a') > 0 AND JSONExtractString(data, 'b') != '' FROM t_fuse_json"
+is_fused "calls of where in projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json WHERE JSONExtractInt(data, 'a') > 0 AND JSONExtractString(data, 'b') != ''"
+is_fused "qualify" "SELECT id, JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b FROM t_fuse_json QUALIFY row_number() OVER (ORDER BY id) < 8 AND a > -10"
+
+echo "-- indexes"
+index_granules "where" "SELECT id FROM t_fuse_json_index WHERE abs(JSONExtractInt(data, 'a')) = 25"
+index_granules "shared where" "WITH abs(JSONExtractInt(data, 'a')) AS k SELECT k, JSONExtractInt(data, 'b'), JSONExtractInt(data, 'c') FROM t_fuse_json_index WHERE k = 25"
+index_granules "shared prewhere" "WITH abs(JSONExtractInt(data, 'a')) AS k SELECT k, JSONExtractInt(data, 'b'), JSONExtractInt(data, 'c') FROM t_fuse_json_index PREWHERE k = 25"
+index_granules "other calls" "SELECT JSONExtractInt(data, 'b'), JSONExtractInt(data, 'c') FROM t_fuse_json_index WHERE abs(JSONExtractInt(data, 'a')) = 25"
 
 echo "-- disabled"
 plan=$($CLICKHOUSE_CLIENT --optimize_fuse_json_functions 0 -q "EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json")
@@ -142,4 +194,5 @@ $CLICKHOUSE_CLIENT -n <<'EOF'
 DROP TABLE t_fuse_json;
 DROP TABLE t_fuse_json_nullable;
 DROP TABLE t_fuse_json_projection;
+DROP TABLE t_fuse_json_index;
 EOF

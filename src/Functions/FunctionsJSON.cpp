@@ -680,7 +680,6 @@ public:
                 calls.push_back(createFusedJSONCall<JSONParser>(
                     descriptions[i].function_name, std::move(descriptions[i].arguments), element_types[i], format_settings));
                 columns.push_back(element_types[i]->createColumn());
-                columns.back()->reserve(input_rows_count);
             }
 
             const auto & first_column = arguments[0];
@@ -700,6 +699,12 @@ public:
             ColumnString::CharsView chars = col_json_string->getChars();
             ColumnString::OffsetsView offsets = col_json_string->getOffsets();
 
+            /// The calls on a constant document are evaluated once, and the result is a constant too, as the result of every
+            /// call alone is: the planner evaluates a constant expression once only if the result is a constant.
+            const size_t rows = col_json_const ? 1 : input_rows_count;
+            for (auto & column : columns)
+                column->reserve(rows);
+
             /// Preallocate memory in parser if necessary.
             JSONParser parser;
             if constexpr (Reservable<JSONParser>)
@@ -717,7 +722,7 @@ public:
                 document_ok = parser.parse(json, document);
             }
 
-            for (size_t i = 0; i < input_rows_count; ++i)
+            for (size_t i = 0; i < rows; ++i)
             {
                 if (!col_json_const)
                 {
@@ -740,6 +745,9 @@ public:
             result_columns.reserve(columns.size());
             for (auto & column : columns)
                 result_columns.push_back(std::move(column));
+
+            if (col_json_const)
+                return ColumnConst::create(ColumnTuple::create(std::move(result_columns)), input_rows_count);
             return ColumnTuple::create(std::move(result_columns));
         }
     };

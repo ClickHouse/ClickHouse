@@ -30,6 +30,18 @@ projection: same
 remote: same
 rapidjson: same
 limit: same
+interpolate: same
+interpolate group by: same
+constant column: same
+constant column aggregated: same
+shared where: same
+shared prewhere: same
+top n: same
+order by and projection: same
+window and projection: same
+short-circuit: same
+where and other calls: same
+qualify: same
 -- rewritten
 numbers: fused
 generic: fused
@@ -38,6 +50,11 @@ order by: fused
 subquery: fused
 two columns: fused
 lambda uses keys: fused
+order by and projection: fused
+projection next to order by: fused
+window and projection: fused
+shared where and other calls: fused
+where and other calls: fused
 -- not rewritten
 one call: not fused
 the same call twice: not fused
@@ -53,5 +70,19 @@ lambda: not fused
 projection: not fused
 remote: not fused
 call in a lambda: not fused
+interpolate: not fused
+shared where: not fused
+shared prewhere: not fused
+top n: not fused
+window: not fused
+short-circuit if: not fused
+short-circuit and: not fused
+calls of where in projection: not fused
+qualify: not fused
+-- indexes
+where: Granules: 1/10
+shared where: Granules: 1/10
+shared prewhere: Granules: 1/10
+other calls: Granules: 1/10
 -- disabled
 not fused
