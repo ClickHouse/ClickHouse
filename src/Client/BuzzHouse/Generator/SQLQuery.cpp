@@ -522,7 +522,8 @@ void StatementGenerator::addRandomRelation(RandomGenerator & rg, const std::opti
         this->next_type_mask = fc.type_mask;
         for (uint32_t i = 0; i < ncols; i++)
         {
-            const uint32_t ncame = col_counter++;
+            const uint32_t ncame = col_counter;
+            ++col_counter;
             auto tp = std::unique_ptr<SQLType>(randomNextType(rg, this->next_type_mask, col_counter, nullptr));
 
             buf += fmt::format(
@@ -2136,7 +2137,8 @@ void StatementGenerator::addCTEs(RandomGenerator & rg, const uint32_t allowed_cl
         {
             /// Use CTE query
             CTEquery * nqcte = scte->mutable_cte_query();
-            const String name = fmt::format("cte{}d{}", this->levels[this->current_level].cte_counter++, this->current_level);
+            const String name = fmt::format("cte{}d{}", this->levels[this->current_level].cte_counter, this->current_level);
+            ++this->levels[this->current_level].cte_counter;
             SQLRelation rel(name);
             const uint32_t ncols = std::max(std::min(remainingWidth(), rg.randomInt<uint32_t>(1, 5)), UINT32_C(1));
             const bool recursive = fc.allow_infinite_tables && this->depth<this->fc.max_depth && this->fc.max_width> this->width + 1
@@ -2182,7 +2184,8 @@ void StatementGenerator::addWindowDefs(RandomGenerator & rg, SelectStatementCore
     for (uint32_t i = 0; i < nclauses; i++)
     {
         WindowDef * wdef = ssc->add_window_defs();
-        const uint32_t nwindow = this->levels[this->current_level].window_counter++;
+        const uint32_t nwindow = this->levels[this->current_level].window_counter;
+        ++this->levels[this->current_level].window_counter;
 
         wdef->mutable_window()->set_window("w" + std::to_string(nwindow));
         generateWindowDefinition(rg, wdef->mutable_win_defn());
@@ -2238,13 +2241,17 @@ bool StatementGenerator::generateStarSelect(
     /// `choice--` would wrap there.
     int32_t choice = static_cast<int32_t>(rg.randomInt<uint32_t>(0, n_choices - 1));
 
-    if (has_t && choice-- == 0)
+    const bool pick_table = has_t && choice == 0;
+    if (has_t)
+        --choice;
+
+    if (pick_table)
     {
         const SQLTable & t = rg.pickRandomly(filterCollection<SQLTable>(table_lambda)).get();
         t.setName(est, false);
         supports_final = t.supportsFinal(true);
     }
-    else if (has_v && choice-- == 0)
+    else if (has_v && choice == 0)
     {
         const SQLView & v = rg.pickRandomly(filterCollection<SQLView>(view_lambda)).get();
         v.setName(est, false);

@@ -260,7 +260,9 @@ Poco::AutoPtr<Poco::XML::Document> getDiskConfigurationFromASTImpl(
         if (startsWith(key, "header") || startsWith(key, "access_header"))
         {
             /// `Poco::Util::XMLConfiguration` names the repeated siblings `header`, `header[1]`, `header[2]`, ...
-            const size_t occurrence = gcs_header_occurrences[key]++;
+            size_t & occurrences = gcs_header_occurrences[key];
+            const size_t occurrence = occurrences;
+            ++occurrences;
             ast_gcs_headers.emplace(occurrence == 0 ? key : fmt::format("{}[{}]", key, occurrence), value_str);
         }
 

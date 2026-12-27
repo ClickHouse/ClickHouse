@@ -1775,7 +1775,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
         for (const auto & try_result : try_results)
         {
             min_worker_protocol_version = std::min(min_worker_protocol_version, try_result->getWorkerClusterFunctionProtocolVersion());
-            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index++ };
+            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index };
+            ++replica_index;
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
                 std::vector<IConnectionPool::Entry>{try_result},

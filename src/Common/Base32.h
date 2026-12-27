@@ -55,24 +55,28 @@ struct Base32<Traits, Base32NaiveTag>
 
         while (ipos < src_length)
         {
-            buffer = (buffer << 8) | src[ipos++];
+            buffer = (buffer << 8) | src[ipos];
+            ++ipos;
             bits_left += 8;
 
             while (bits_left >= 5)
             {
-                dst[opos++] = Traits::encodeChar((buffer >> (bits_left - 5)) & 0x1F);
+                dst[opos] = Traits::encodeChar((buffer >> (bits_left - 5)) & 0x1F);
+                ++opos;
                 bits_left -= 5;
             }
         }
 
         if (bits_left > 0)
         {
-            dst[opos++] = Traits::encodeChar((buffer << (5 - bits_left)) & 0x1F);
+            dst[opos] = Traits::encodeChar((buffer << (5 - bits_left)) & 0x1F);
+            ++opos;
         }
 
         while (opos % 8 != 0)
         {
-            dst[opos++] = Traits::padding_char;
+            dst[opos] = Traits::padding_char;
+            ++opos;
         }
 
         return opos;
@@ -121,7 +125,8 @@ struct Base32<Traits, Base32NaiveTag>
             if (bits >= 8)
             {
                 bits -= 8;
-                dst[dst_pos++] = (buffer >> bits) & 0xFF;
+                dst[dst_pos] = (buffer >> bits) & 0xFF;
+                ++dst_pos;
             }
         }
 

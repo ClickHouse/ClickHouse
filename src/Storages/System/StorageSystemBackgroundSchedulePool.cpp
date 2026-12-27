@@ -37,17 +37,28 @@ void StorageSystemBackgroundSchedulePool::fillData(MutableColumns & res_columns,
         for (const auto & task_info : tasks)
         {
             size_t i = 0;
-            res_columns[i++]->insert(pool_name);
-            res_columns[i++]->insert(task_info.storage.database_name);
-            res_columns[i++]->insert(task_info.storage.table_name);
-            res_columns[i++]->insert(task_info.storage.uuid);
-            res_columns[i++]->insert(task_info.query_id);
-            res_columns[i++]->insert(task_info.elapsed_ms);
-            res_columns[i++]->insert(task_info.log_name);
-            res_columns[i++]->insert(task_info.deactivated);
-            res_columns[i++]->insert(task_info.scheduled);
-            res_columns[i++]->insert(task_info.delayed);
-            res_columns[i++]->insert(task_info.executing);
+            res_columns[i]->insert(pool_name);
+            ++i;
+            res_columns[i]->insert(task_info.storage.database_name);
+            ++i;
+            res_columns[i]->insert(task_info.storage.table_name);
+            ++i;
+            res_columns[i]->insert(task_info.storage.uuid);
+            ++i;
+            res_columns[i]->insert(task_info.query_id);
+            ++i;
+            res_columns[i]->insert(task_info.elapsed_ms);
+            ++i;
+            res_columns[i]->insert(task_info.log_name);
+            ++i;
+            res_columns[i]->insert(task_info.deactivated);
+            ++i;
+            res_columns[i]->insert(task_info.scheduled);
+            ++i;
+            res_columns[i]->insert(task_info.delayed);
+            ++i;
+            res_columns[i]->insert(task_info.executing);
+            ++i;
         }
     };
 

@@ -51,13 +51,20 @@ void StorageSystemInstrumentation::fillData(MutableColumns & res_columns, Contex
     auto instrumented_points = InstrumentationManager::instance().getInstrumentedPoints();
 
     size_t column_index = 0;
-    auto & column_id = assert_cast<ColumnUInt32 &>(*res_columns[column_index++]).getData();
-    auto & column_function_id = assert_cast<ColumnInt32 &>(*res_columns[column_index++]).getData();
-    auto & column_function_name = assert_cast<ColumnLowCardinality &>(*res_columns[column_index++]);
-    auto & column_handler_name = assert_cast<ColumnLowCardinality &>(*res_columns[column_index++]);
-    auto & column_entry_type = *res_columns[column_index++];
-    auto & column_symbol = assert_cast<ColumnLowCardinality &>(*res_columns[column_index++]);
-    auto & column_arguments = assert_cast<ColumnArray &>(*res_columns[column_index++]);
+    auto & column_id = assert_cast<ColumnUInt32 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_function_id = assert_cast<ColumnInt32 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_function_name = assert_cast<ColumnLowCardinality &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_handler_name = assert_cast<ColumnLowCardinality &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_entry_type = *res_columns[column_index];
+    ++column_index;
+    auto & column_symbol = assert_cast<ColumnLowCardinality &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_arguments = assert_cast<ColumnArray &>(*res_columns[column_index]);
+    ++column_index;
 
     for (const auto & ip : instrumented_points)
     {

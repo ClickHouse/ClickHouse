@@ -761,7 +761,10 @@ static void gatherField(
         const size_t row = source_row(i);
         char * dst = destination_row(i);
         if constexpr (nullable)
-            *dst++ = static_cast<char>(null_map[row]);
+        {
+            *dst = static_cast<char>(null_map[row]);
+            ++dst;
+        }
         memcpy(dst, values + row * bytes, bytes);
     }
 }

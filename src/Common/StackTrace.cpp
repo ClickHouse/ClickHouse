@@ -954,7 +954,8 @@ bool readFrameRecord(uintptr_t fp, uintptr_t (&record)[2])
 size_t walkFramePointers(uintptr_t pc, uintptr_t fp, uintptr_t lo, uintptr_t hi, FramePointers & frames)
 {
     size_t size = 0;
-    frames[size++] = reinterpret_cast<void *>(pc);
+    frames[size] = reinterpret_cast<void *>(pc);
+    ++size;
     while (size < FRAMEPOINTER_CAPACITY)
     {
         if (fp < lo || fp >= hi || fp % alignof(uintptr_t) != 0 || hi - fp < 2 * sizeof(uintptr_t))
@@ -967,7 +968,8 @@ size_t walkFramePointers(uintptr_t pc, uintptr_t fp, uintptr_t lo, uintptr_t hi,
         uintptr_t next_fp = pthread_stack_frame_decode_np(reinterpret_cast<uintptr_t>(record), &return_address);
         if (return_address == 0)
             break;
-        frames[size++] = reinterpret_cast<void *>(return_address);
+        frames[size] = reinterpret_cast<void *>(return_address);
+        ++size;
         /// Frames only grow towards higher addresses; anything else is a terminator or garbage.
         if (next_fp <= fp)
             break;
@@ -1280,11 +1282,13 @@ toStringEveryLineImpl([[maybe_unused]] bool fatal, const StackTraceRefTriple & s
         /// Inline frame
         if (!frame.virtual_addr)
         {
-            out << frame_index << "." << inline_frame_index++ << ". ";
+            out << frame_index << "." << inline_frame_index << ". ";
+            ++inline_frame_index;
         }
         else
         {
-            out << frame_index++ << ". ";
+            out << frame_index << ". ";
+            ++frame_index;
             inline_frame_index = 0;
         }
 
@@ -1315,15 +1319,24 @@ toStringEveryLineImpl([[maybe_unused]] bool fatal, const StackTraceRefTriple & s
         /// Only the offset of a frame inside the executable is shown, never its runtime address:
         /// see `forEachFrame`.
         if (frame.physical_addr && shouldShowAddress(frame.physical_addr))
-            callback(fmt::format("{}. ? @ {:#x}", frame_index++, reinterpret_cast<uintptr_t>(frame.physical_addr)));
+        {
+            callback(fmt::format("{}. ? @ {:#x}", frame_index, reinterpret_cast<uintptr_t>(frame.physical_addr)));
+            ++frame_index;
+        }
         else if (frame.virtual_addr)
-            callback(fmt::format("{}. ?", frame_index++));
+        {
+            callback(fmt::format("{}. ?", frame_index));
+            ++frame_index;
+        }
     };
 #else
     auto callback_wrapper = [&](const StackTrace::Frame & frame)
     {
         if (frame.virtual_addr && shouldShowAddress(frame.virtual_addr))
-            callback(fmt::format("{}. {:#x}", frame_index++, reinterpret_cast<uintptr_t>(frame.virtual_addr)));
+        {
+            callback(fmt::format("{}. {:#x}", frame_index, reinterpret_cast<uintptr_t>(frame.virtual_addr)));
+            ++frame_index;
+        }
     };
 #endif
 

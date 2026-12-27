@@ -89,7 +89,8 @@ BackupConcurrencyCheck::~BackupConcurrencyCheck()
             auto it = counters.on_cluster_restores.find(zookeeper_path);
             if (it != counters.on_cluster_restores.end())
             {
-                if (!--it->second)
+                --it->second;
+                if (!it->second)
                     counters.on_cluster_restores.erase(it);
             }
         }
@@ -98,7 +99,8 @@ BackupConcurrencyCheck::~BackupConcurrencyCheck()
             auto it = counters.on_cluster_backups.find(zookeeper_path);
             if (it != counters.on_cluster_backups.end())
             {
-                if (!--it->second)
+                --it->second;
+                if (!it->second)
                     counters.on_cluster_backups.erase(it);
             }
         }

@@ -640,7 +640,9 @@ void FuzzConfig::logRestorePlan(const RandomGenerator & rg, const SQLBase & obj,
         return;
 
     /// Read the original seed without advancing the query generator.
-    writeRestorePlan(restore_plan_log, rg.getSeed() + restore_plan_index++);
+    const uint64_t current_restore_plan_index = restore_plan_index;
+    ++restore_plan_index;
+    writeRestorePlan(restore_plan_log, rg.getSeed() + current_restore_plan_index);
     restore_plan_log.flush();
     if (!restore_plan_log)
         throw DB::Exception(DB::ErrorCodes::BUZZHOUSE_ORACLE, "Cannot write restore plan");

@@ -330,12 +330,14 @@ void collectSymbolsFromProgramHeaders(
                     sym_cnt -= hash[1];
                     hashval = buckets + hash[0] + sym_cnt;
 
-                    do
+                    while (true)
                     {
                         __msan_unpoison(hashval, sizeof(*hashval));
                         ++sym_cnt;
+                        if (*hashval & 1)
+                            break;
+                        ++hashval;
                     }
-                    while (!(*hashval++ & 1));
                 }
 
                 break;

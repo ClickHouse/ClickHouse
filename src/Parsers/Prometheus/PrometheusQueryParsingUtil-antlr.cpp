@@ -112,11 +112,13 @@ namespace
                 size_t cur_line = 1;
                 while (char_index != promql_query.length())
                 {
-                    char c = promql_query[char_index++];
+                    char c = promql_query[char_index];
+                    ++char_index;
                     /// ANTLR4 considers only '\n' as end-of-line (see LexerATNSimulator::consume()).
                     if (c == '\n')
                     {
-                        if (++cur_line == line)
+                        ++cur_line;
+                        if (cur_line == line)
                             break;
                     }
                 }

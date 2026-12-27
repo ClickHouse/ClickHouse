@@ -233,7 +233,10 @@ struct TokenPolicy
         for (size_t i = 0; i < window.size(); ++i)
         {
             if (i)
-                ngram[pos++] = ' ';
+            {
+                ngram[pos] = ' ';
+                ++pos;
+            }
             memcpy(ngram.data() + pos, window[i].data(), window[i].size());
             pos += window[i].size();
         }

@@ -859,7 +859,8 @@ Chunk PuffinMetadataInputFormat::read()
     if (footer.blobs.size() <= blob_index)
         return {};
 
-    const PuffinBlob & blob = footer.blobs[blob_index++];
+    const PuffinBlob & blob = footer.blobs[blob_index];
+    ++blob_index;
 
     auto col_type = ColumnString::create();
     auto col_snap = ColumnInt64::create();
@@ -940,7 +941,8 @@ Chunk PuffinInputFormat::read()
     while (blob_index < footer.blobs.size())
     {
         const size_t current_blob_index = blob_index;
-        const auto & blob = footer.blobs[blob_index++];
+        const auto & blob = footer.blobs[blob_index];
+        ++blob_index;
 
         if (blob.type != PUFFIN_DELETION_VECTOR_BLOB_TYPE)
             continue;

@@ -192,25 +192,39 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
 
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(type);
-    columns[i++]->insert(auth_id);
-    columns[i++]->insert(session_id);
-    columns[i++]->insert(static_cast<UInt16>(DateLUT::instance().toDayNum(event_time).toUnderType()));
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(event_time_microseconds);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(type);
+    ++i;
+    columns[i]->insert(auth_id);
+    ++i;
+    columns[i]->insert(session_id);
+    ++i;
+    columns[i]->insert(static_cast<UInt16>(DateLUT::instance().toDayNum(event_time).toUnderType()));
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(event_time_microseconds);
+    ++i;
 
     chassert((user && user_identified_with) || client_info.interface == ClientInfo::Interface::TCP_INTERSERVER);
-    columns[i++]->insert(user ? Field(*user) : Field());
-    columns[i++]->insert(user_identified_with ? Field(*user_identified_with) : Field());
+    columns[i]->insert(user ? Field(*user) : Field());
+    ++i;
+    columns[i]->insert(user_identified_with ? Field(*user_identified_with) : Field());
+    ++i;
 
-    fillColumnArray(profiles, *columns[i++]);
-    fillColumnArray(roles, *columns[i++]);
+    fillColumnArray(profiles, *columns[i]);
+    ++i;
+    fillColumnArray(roles, *columns[i]);
+    ++i;
 
     {
-        auto & settings_array_col = assert_cast<ColumnArray &>(*columns[i++]);
+        auto & settings_array_col = assert_cast<ColumnArray &>(*columns[i]);
+        ++i;
         auto & settings_tuple_col = assert_cast<ColumnTuple &>(settings_array_col.getData());
         auto & names_col = *settings_tuple_col.getColumnPtr(0)->assumeMutable();
         auto & values_col = assert_cast<ColumnString &>(*settings_tuple_col.getColumnPtr(1)->assumeMutable());
@@ -225,41 +239,63 @@ void SessionLogElement::appendToBlock(MutableColumns & columns) const
         offsets.push_back(settings_tuple_col.size());
     }
 
-    columns[i++]->insertData(IPv6ToBinary(client_info.current_address->host()).data(), 16);
-    columns[i++]->insert(client_info.current_address->port());
+    columns[i]->insertData(IPv6ToBinary(client_info.current_address->host()).data(), 16);
+    ++i;
+    columns[i]->insert(client_info.current_address->port());
+    ++i;
 
-    columns[i++]->insert(client_info.interface);
+    columns[i]->insert(client_info.interface);
+    ++i;
 
-    columns[i++]->insertData(client_info.getClientHostName().data(), client_info.getClientHostName().length());
-    columns[i++]->insertData(client_info.client_name.data(), client_info.client_name.length());
-    columns[i++]->insert(client_info.client_tcp_protocol_version);
-    columns[i++]->insert(client_info.client_version_major);
-    columns[i++]->insert(client_info.client_version_minor);
-    columns[i++]->insert(client_info.client_version_patch);
+    columns[i]->insertData(client_info.getClientHostName().data(), client_info.getClientHostName().length());
+    ++i;
+    columns[i]->insertData(client_info.client_name.data(), client_info.client_name.length());
+    ++i;
+    columns[i]->insert(client_info.client_tcp_protocol_version);
+    ++i;
+    columns[i]->insert(client_info.client_version_major);
+    ++i;
+    columns[i]->insert(client_info.client_version_minor);
+    ++i;
+    columns[i]->insert(client_info.client_version_patch);
+    ++i;
 
-    columns[i++]->insertData(auth_failure_reason.data(), auth_failure_reason.length());
+    columns[i]->insertData(auth_failure_reason.data(), auth_failure_reason.length());
+    ++i;
 
-    fillColumnArray(certificate_subjects, *columns[i++]);
-    columns[i++]->insertData(certificate_serial.data(), certificate_serial.length());
-    columns[i++]->insertData(certificate_issuer.data(), certificate_issuer.length());
+    fillColumnArray(certificate_subjects, *columns[i]);
+    ++i;
+    columns[i]->insertData(certificate_serial.data(), certificate_serial.length());
+    ++i;
+    columns[i]->insertData(certificate_issuer.data(), certificate_issuer.length());
+    ++i;
     if (has_certificate)
     {
         /// The DateTime64(0) columns store seconds since epoch as Int64, so the full X.509 validity
         /// range is preserved without the silent UInt32 narrowing that a DateTime column would do.
-        columns[i++]->insert(DecimalField<DateTime64>(certificate_not_before, 0));
-        columns[i++]->insert(DecimalField<DateTime64>(certificate_not_after, 0));
+        columns[i]->insert(DecimalField<DateTime64>(certificate_not_before, 0));
+        ++i;
+        columns[i]->insert(DecimalField<DateTime64>(certificate_not_after, 0));
+        ++i;
     }
     else
     {
-        columns[i++]->insertDefault();
-        columns[i++]->insertDefault();
+        columns[i]->insertDefault();
+        ++i;
+        columns[i]->insertDefault();
+        ++i;
     }
 
-    columns[i++]->insertData(client_info.tls_sni.data(), client_info.tls_sni.length());
-    columns[i++]->insertData(client_info.tls_version.data(), client_info.tls_version.length());
-    columns[i++]->insertData(client_info.tls_cipher.data(), client_info.tls_cipher.length());
-    columns[i++]->insertData(client_info.tls_group.data(), client_info.tls_group.length());
-    columns[i++]->insertData(client_info.http_host.data(), client_info.http_host.length());
+    columns[i]->insertData(client_info.tls_sni.data(), client_info.tls_sni.length());
+    ++i;
+    columns[i]->insertData(client_info.tls_version.data(), client_info.tls_version.length());
+    ++i;
+    columns[i]->insertData(client_info.tls_cipher.data(), client_info.tls_cipher.length());
+    ++i;
+    columns[i]->insertData(client_info.tls_group.data(), client_info.tls_group.length());
+    ++i;
+    columns[i]->insertData(client_info.http_host.data(), client_info.http_host.length());
+    ++i;
 }
 
 void SessionLog::addLoginSuccess(const UUID & auth_id,

@@ -129,7 +129,13 @@ template <typename... DataTypes>
 ssize_t findDataType(TypeList<DataTypes...>, const IDataType & type)
 {
     ssize_t index = 0;
-    const bool found = ((typeid_cast<const DataTypes *>(&type) ? true : (static_cast<void>(++index), false)) || ...);
+    auto is_found = [&index](bool matches)
+    {
+        if (!matches)
+            ++index;
+        return matches;
+    };
+    const bool found = (is_found(typeid_cast<const DataTypes *>(&type) != nullptr) || ...);
     return found ? index : -1;
 }
 

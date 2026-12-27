@@ -424,46 +424,87 @@ Chunk SystemReplicasSource::generate()
         }
 
         size_t col_num = 0;
-        res_columns[col_num++]->insert((*col_database)[i]);
-        res_columns[col_num++]->insert((*col_table)[i]);
-        res_columns[col_num++]->insert((*col_uuid)[i]);
-        res_columns[col_num++]->insert((*col_engine)[i]);
+        res_columns[col_num]->insert((*col_database)[i]);
+        ++col_num;
+        res_columns[col_num]->insert((*col_table)[i]);
+        ++col_num;
+        res_columns[col_num]->insert((*col_uuid)[i]);
+        ++col_num;
+        res_columns[col_num]->insert((*col_engine)[i]);
+        ++col_num;
 
-        res_columns[col_num++]->insert(status->is_leader);
-        res_columns[col_num++]->insert(status->can_become_leader);
-        res_columns[col_num++]->insert(status->is_readonly);
+        res_columns[col_num]->insert(status->is_leader);
+        ++col_num;
+        res_columns[col_num]->insert(status->can_become_leader);
+        ++col_num;
+        res_columns[col_num]->insert(status->is_readonly);
+        ++col_num;
         if (status->readonly_start_time != 0)
-            res_columns[col_num++]->insert(status->readonly_start_time);
+        {
+            res_columns[col_num]->insert(status->readonly_start_time);
+            ++col_num;
+        }
         else
-            res_columns[col_num++]->insertDefault();
-        res_columns[col_num++]->insert(status->is_session_expired);
-        res_columns[col_num++]->insert(status->queue.future_parts);
-        res_columns[col_num++]->insert(status->parts_to_check);
-        res_columns[col_num++]->insert(status->zookeeper_info.zookeeper_name);
-        res_columns[col_num++]->insert(status->zookeeper_info.path);
-        res_columns[col_num++]->insert(status->zookeeper_info.replica_name);
-        res_columns[col_num++]->insert(status->replica_path);
-        res_columns[col_num++]->insert(status->columns_version);
-        res_columns[col_num++]->insert(status->queue.queue_size);
-        res_columns[col_num++]->insert(status->queue.inserts_in_queue);
-        res_columns[col_num++]->insert(status->queue.merges_in_queue);
-        res_columns[col_num++]->insert(status->queue.part_mutations_in_queue);
-        res_columns[col_num++]->insert(status->queue.queue_oldest_time);
-        res_columns[col_num++]->insert(status->queue.inserts_oldest_time);
-        res_columns[col_num++]->insert(status->queue.merges_oldest_time);
-        res_columns[col_num++]->insert(status->queue.part_mutations_oldest_time);
-        res_columns[col_num++]->insert(status->queue.oldest_part_to_get);
-        res_columns[col_num++]->insert(status->queue.oldest_part_to_merge_to);
-        res_columns[col_num++]->insert(status->queue.oldest_part_to_mutate_to);
-        res_columns[col_num++]->insert(status->log_max_index);
-        res_columns[col_num++]->insert(status->log_pointer);
-        res_columns[col_num++]->insert(status->queue.last_queue_update);
-        res_columns[col_num++]->insert(status->absolute_delay);
-        res_columns[col_num++]->insert(status->total_replicas);
-        res_columns[col_num++]->insert(status->active_replicas);
-        res_columns[col_num++]->insert(status->lost_part_count);
-        res_columns[col_num++]->insert(status->last_queue_update_exception);
-        res_columns[col_num++]->insert(status->zookeeper_exception);
+        {
+            res_columns[col_num]->insertDefault();
+            ++col_num;
+        }
+        res_columns[col_num]->insert(status->is_session_expired);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.future_parts);
+        ++col_num;
+        res_columns[col_num]->insert(status->parts_to_check);
+        ++col_num;
+        res_columns[col_num]->insert(status->zookeeper_info.zookeeper_name);
+        ++col_num;
+        res_columns[col_num]->insert(status->zookeeper_info.path);
+        ++col_num;
+        res_columns[col_num]->insert(status->zookeeper_info.replica_name);
+        ++col_num;
+        res_columns[col_num]->insert(status->replica_path);
+        ++col_num;
+        res_columns[col_num]->insert(status->columns_version);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.queue_size);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.inserts_in_queue);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.merges_in_queue);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.part_mutations_in_queue);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.queue_oldest_time);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.inserts_oldest_time);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.merges_oldest_time);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.part_mutations_oldest_time);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.oldest_part_to_get);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.oldest_part_to_merge_to);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.oldest_part_to_mutate_to);
+        ++col_num;
+        res_columns[col_num]->insert(status->log_max_index);
+        ++col_num;
+        res_columns[col_num]->insert(status->log_pointer);
+        ++col_num;
+        res_columns[col_num]->insert(status->queue.last_queue_update);
+        ++col_num;
+        res_columns[col_num]->insert(status->absolute_delay);
+        ++col_num;
+        res_columns[col_num]->insert(status->total_replicas);
+        ++col_num;
+        res_columns[col_num]->insert(status->active_replicas);
+        ++col_num;
+        res_columns[col_num]->insert(status->lost_part_count);
+        ++col_num;
+        res_columns[col_num]->insert(status->last_queue_update_exception);
+        ++col_num;
+        res_columns[col_num]->insert(status->zookeeper_exception);
+        ++col_num;
 
         Map replica_is_active_values;
         for (const auto & [name, is_active] : status->replica_is_active)
@@ -475,7 +516,8 @@ Chunk SystemReplicasSource::generate()
             replica_is_active_values.emplace_back(std::move(is_replica_active_value));
         }
 
-        res_columns[col_num++]->insert(std::move(replica_is_active_values));
+        res_columns[col_num]->insert(std::move(replica_is_active_values));
+        ++col_num;
 
         rows_added = true;
     }

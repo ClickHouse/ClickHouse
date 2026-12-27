@@ -338,7 +338,8 @@ private:
     {
         PacketHeader header;
         header.offset_in_block = static_cast<Int64>(buffer_offset);
-        header.seqno = context.next_seqno++;
+        header.seqno = context.next_seqno;
+        ++context.next_seqno;
         header.last_packet_in_block = last;
         header.sync_block = sync_block;
         header.data_length = static_cast<Int32>(buffer.size());

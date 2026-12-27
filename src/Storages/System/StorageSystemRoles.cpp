@@ -36,9 +36,12 @@ void StorageSystemRoles::fillData(MutableColumns & res_columns, ContextPtr conte
     std::vector<UUID> ids = access_control.findAll<Role>();
 
     size_t column_index = 0;
-    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index++]).getData();
-    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
 
     auto add_row = [&](const String & name,
                        const UUID & id,

@@ -97,34 +97,45 @@ void StorageSystemUserDefinedFunctions::fillData(
         size_t i = 0;
 
         // ===== System/Non-Config Fields =====
-        res_columns[i++]->insert(load_result.name);
+        res_columns[i]->insert(load_result.name);
+        ++i;
 
         // Map ExternalLoaderStatus to simplified Success/Failed enum
         // Success (0): LOADED, LOADED_AND_RELOADING
         // Failed (1): All other states (NOT_LOADED, FAILED, LOADING, FAILED_AND_RELOADING, NOT_EXIST)
         Int8 simplified_status = (load_result.status == ExternalLoaderStatus::LOADED ||
                                   load_result.status == ExternalLoaderStatus::LOADED_AND_RELOADING) ? 0 : 1;
-        res_columns[i++]->insert(simplified_status);
+        res_columns[i]->insert(simplified_status);
+        ++i;
 
         if (load_result.exception)
-            res_columns[i++]->insert(getExceptionMessage(load_result.exception, false));
+        {
+            res_columns[i]->insert(getExceptionMessage(load_result.exception, false));
+            ++i;
+        }
         else
-            res_columns[i++]->insertDefault();
+        {
+            res_columns[i]->insertDefault();
+            ++i;
+        }
 
         // last_successful_update_time - NULL if never succeeded
         if (simplified_status == 0)  // Success
         {
-            res_columns[i++]->insert(static_cast<UInt64>(
+            res_columns[i]->insert(static_cast<UInt64>(
                 std::chrono::system_clock::to_time_t(load_result.last_successful_update_time)));
+            ++i;
         }
         else
         {
-            res_columns[i++]->insertDefault();  // NULL
+            res_columns[i]->insertDefault();  // NULL
+            ++i;
         }
 
         // loading_duration_ms - convert to milliseconds
-        res_columns[i++]->insert(
+        res_columns[i]->insert(
             std::chrono::duration_cast<std::chrono::milliseconds>(load_result.loading_duration).count());
+        ++i;
 
         // ===== UDF Configuration Fields =====
         const auto udf_ptr = std::dynamic_pointer_cast<const UserDefinedExecutableFunction>(load_result.object);
@@ -136,7 +147,8 @@ void StorageSystemUserDefinedFunctions::fillData(
             const auto & exec_config = coordinator->getConfiguration();
 
             // Type enum: 0 = executable, 1 = executable_pool
-            res_columns[i++]->insert(exec_config.is_executable_pool ? Int8(1) : Int8(0));
+            res_columns[i]->insert(exec_config.is_executable_pool ? Int8(1) : Int8(0));
+            ++i;
 
             // Reconstruct full command with arguments for user visibility
             String full_command = config.command;
@@ -145,35 +157,50 @@ void StorageSystemUserDefinedFunctions::fillData(
                 for (const auto & arg : config.command_arguments)
                     full_command += " " + arg;
             }
-            res_columns[i++]->insert(full_command);
+            res_columns[i]->insert(full_command);
+            ++i;
 
-            res_columns[i++]->insert(exec_config.format);
-            res_columns[i++]->insert(config.result_type->getName());
-            res_columns[i++]->insert(config.result_name);
+            res_columns[i]->insert(exec_config.format);
+            ++i;
+            res_columns[i]->insert(config.result_type->getName());
+            ++i;
+            res_columns[i]->insert(config.result_name);
+            ++i;
 
             Array argument_types_array;
             for (const auto & arg : config.arguments)
                 argument_types_array.push_back(arg.type->getName());
-            res_columns[i++]->insert(argument_types_array);
+            res_columns[i]->insert(argument_types_array);
+            ++i;
 
             Array argument_names_array;
             for (const auto & arg : config.arguments)
                 argument_names_array.push_back(arg.name);
-            res_columns[i++]->insert(argument_names_array);
+            res_columns[i]->insert(argument_names_array);
+            ++i;
 
-            res_columns[i++]->insert(exec_config.max_command_execution_time_seconds);
-            res_columns[i++]->insert(exec_config.command_termination_timeout_seconds);
-            res_columns[i++]->insert(exec_config.command_read_timeout_milliseconds);
-            res_columns[i++]->insert(exec_config.command_write_timeout_milliseconds);
-            res_columns[i++]->insert(exec_config.pool_size);
-            res_columns[i++]->insert(exec_config.send_chunk_header ? 1 : 0);
-            res_columns[i++]->insert(exec_config.execute_direct ? 1 : 0);
+            res_columns[i]->insert(exec_config.max_command_execution_time_seconds);
+            ++i;
+            res_columns[i]->insert(exec_config.command_termination_timeout_seconds);
+            ++i;
+            res_columns[i]->insert(exec_config.command_read_timeout_milliseconds);
+            ++i;
+            res_columns[i]->insert(exec_config.command_write_timeout_milliseconds);
+            ++i;
+            res_columns[i]->insert(exec_config.pool_size);
+            ++i;
+            res_columns[i]->insert(exec_config.send_chunk_header ? 1 : 0);
+            ++i;
+            res_columns[i]->insert(exec_config.execute_direct ? 1 : 0);
+            ++i;
 
             // Lifetime has min/max range for jitter, we use max_sec as representative value
             const auto & lifetime = udf_ptr->getLifetime();
-            res_columns[i++]->insert(lifetime.max_sec);
+            res_columns[i]->insert(lifetime.max_sec);
+            ++i;
 
-            res_columns[i++]->insert(config.is_deterministic ? 1 : 0);
+            res_columns[i]->insert(config.is_deterministic ? 1 : 0);
+            ++i;
         }
         else
         {
@@ -183,7 +210,10 @@ void StorageSystemUserDefinedFunctions::fillData(
             // pool_size, send_chunk_header, execute_direct, lifetime, deterministic
             constexpr size_t config_fields_count = 16;
             for (size_t j = 0; j < config_fields_count; ++j)
-                res_columns[i++]->insertDefault();
+            {
+                res_columns[i]->insertDefault();
+                ++i;
+            }
         }
     }
 }

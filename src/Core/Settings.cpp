@@ -14074,7 +14074,12 @@ String SettingsImpl::changedToPackedString() const
     auto it = by_compatibility.begin();
     for (size_t i = 0; i < num_settings; ++i)
     {
-        const auto * expected = it != by_compatibility.end() && it->index == i ? &*it++ : nullptr;
+        const CompatibilityChanges::Change * expected = nullptr;
+        if (it != by_compatibility.end() && it->index == i)
+        {
+            expected = &*it;
+            ++it;
+        }
         if (!accessor.isValueChanged(*this, i))
         {
             if (expected)
@@ -14500,7 +14505,8 @@ NameToNameMap readQueryParameters(ReadBuffer & in)
         if (name.empty())
             break;
 
-        if (++num_parameters > MAX_SETTINGS_IN_A_SEQUENCE)
+        ++num_parameters;
+        if (num_parameters > MAX_SETTINGS_IN_A_SEQUENCE)
             BaseSettingsHelpers::throwTooManySettings("query parameters");
 
         std::ignore = BaseSettingsHelpers::readFlags(in);

@@ -20,7 +20,8 @@ inline void writeRestorePlan(std::ostream & out, uint64_t seed)
     {
         if (id)
             out << ',';
-        out << R"({"id":)" << ++id << R"(,"epoch":)" << epoch << R"(,"schema":1,"kind":")" << kind << R"(","key":)" << key
+        ++id;
+        out << R"({"id":)" << id << R"(,"epoch":)" << epoch << R"(,"schema":1,"kind":")" << kind << R"(","key":)" << key
             << R"(,"old":)" << nullable(before) << R"(,"new":)" << nullable(after) << R"(,"deleted":)" << (deleted ? "true" : "false") << '}';
     };
 

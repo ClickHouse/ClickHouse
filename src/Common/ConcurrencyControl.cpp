@@ -99,7 +99,9 @@ ConcurrencyControlRoundRobinScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired, 1);
             std::unique_lock lock{mutex};
-            return AcquiredSlotPtr(new Slot(shared_from_this(), last_slot_id++)); // can't use std::make_shared due to private ctor
+            const size_t slot_id = last_slot_id;
+            ++last_slot_id;
+            return AcquiredSlotPtr(new Slot(shared_from_this(), slot_id)); // can't use std::make_shared due to private ctor
         }
     }
     return {}; // avoid unnecessary locking
@@ -334,7 +336,9 @@ ConcurrencyControlFairRoundRobinScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquiredNonCompeting, 1);
             std::unique_lock lock{mutex};
-            return AcquiredSlotPtr(new Slot(shared_from_this(), false, last_slot_id++)); // can't use std::make_shared due to private ctor
+            const size_t slot_id = last_slot_id;
+            ++last_slot_id;
+            return AcquiredSlotPtr(new Slot(shared_from_this(), false, slot_id)); // can't use std::make_shared due to private ctor
         }
     }
 
@@ -346,7 +350,9 @@ ConcurrencyControlFairRoundRobinScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired, 1);
             std::unique_lock lock{mutex};
-            return AcquiredSlotPtr(new Slot(shared_from_this(), true, last_slot_id++)); // can't use std::make_shared due to private ctor
+            const size_t slot_id = last_slot_id;
+            ++last_slot_id;
+            return AcquiredSlotPtr(new Slot(shared_from_this(), true, slot_id)); // can't use std::make_shared due to private ctor
         }
     }
 
@@ -570,7 +576,9 @@ ConcurrencyControlMaxMinFairScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquiredNonCompeting, 1);
             std::unique_lock lock{mutex};
-            return AcquiredSlotPtr(new Slot(shared_from_this(), false, last_slot_id++)); // can't use std::make_shared due to private ctor
+            const size_t slot_id = last_slot_id;
+            ++last_slot_id;
+            return AcquiredSlotPtr(new Slot(shared_from_this(), false, slot_id)); // can't use std::make_shared due to private ctor
         }
     }
 
@@ -581,7 +589,9 @@ ConcurrencyControlMaxMinFairScheduler::Allocation::~Allocation()
         {
             ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsAcquired, 1);
             std::unique_lock lock{mutex};
-            return AcquiredSlotPtr(new Slot(shared_from_this(), true, last_slot_id++)); // can't use std::make_shared due to private ctor
+            const size_t slot_id = last_slot_id;
+            ++last_slot_id;
+            return AcquiredSlotPtr(new Slot(shared_from_this(), true, slot_id)); // can't use std::make_shared due to private ctor
         }
     }
 
@@ -640,7 +650,9 @@ SlotAllocationPtr ConcurrencyControlMaxMinFairScheduler::allocate(std::unique_lo
     SlotCount granted = 0;
     ProfileEvents::increment(ProfileEvents::ConcurrencyControlSlotsGranted, min);
 
-    auto allocation = SlotAllocationPtr(new Allocation(*this, min, max, granted, next_sequence_number++));
+    const UInt64 sequence_number = next_sequence_number;
+    ++next_sequence_number;
+    auto allocation = SlotAllocationPtr(new Allocation(*this, min, max, granted, sequence_number));
 
     if (granted < limit)
     {

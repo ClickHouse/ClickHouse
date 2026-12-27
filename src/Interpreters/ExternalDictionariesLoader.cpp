@@ -555,7 +555,9 @@ void ExternalDictionariesLoader::reloadAllTriedToLoadInOrder() const
                 continue;
             for (const auto & dep : it->second)
             {
-                if (--in_degree[dep] == 0)
+                size_t & degree = in_degree[dep];
+                --degree;
+                if (degree == 0)
                     next_level.push_back(dep);
             }
         }

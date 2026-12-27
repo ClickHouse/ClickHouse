@@ -200,7 +200,9 @@ ActionsDAG buildAboveLimitDAG(
 
             if (frame.next_child < node->children.size())
             {
-                stack.push_back({node->children[frame.next_child++]});
+                const auto * child = node->children[frame.next_child];
+                ++frame.next_child;
+                stack.push_back({child});
                 continue;
             }
 

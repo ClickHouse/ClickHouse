@@ -196,8 +196,9 @@ const ASTIdentifier * CollectJoinOnKeysMatcher::unrollAliases(const ASTIdentifie
             break; /// not an alias. Break to prevent cycle through short names: 'a as b, t1.b as a'
 
         it = aliases.find(identifier->name());
-        if (!max_attempts--)
+        if (!max_attempts)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot unroll aliases for '{}'", identifier->name());
+        --max_attempts;
     }
 
     return identifier;

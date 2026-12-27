@@ -29,7 +29,8 @@ void CounterFields::resetCounter(const UUID & uuid)
 
 void CounterFields::incrementCounter(UUID & uuid)
 {
-    if (++counter == counter_limit) [[unlikely]]
+    ++counter;
+    if (counter == counter_limit) [[unlikely]]
     {
         ++last_timestamp;
         resetCounter(uuid);

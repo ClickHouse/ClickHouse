@@ -96,7 +96,10 @@ namespace
                 i = end;
             }
             else if (key[i] == '\\' && i + 1 < key.size())
-                normalized += key[++i];
+            {
+                ++i;
+                normalized += key[i];
+            }
             else if (key[i] != '.' || (!normalized.empty() && normalized.back() != '.'))
                 normalized += key[i];
         }

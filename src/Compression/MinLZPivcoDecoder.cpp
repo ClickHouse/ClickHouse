@@ -1759,7 +1759,9 @@ private:
     {
         if (num_steps >= MAX_STEPS)
             return nullptr;
-        return &steps[num_steps++];
+        Step * res = &steps[num_steps];
+        ++num_steps;
+        return res;
     }
 
     /// Reads the number of the values that go right.

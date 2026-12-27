@@ -343,7 +343,8 @@ public:
 
             void advanceToVisibleOrEnd()
             {
-                while (++pos < prefix_size)
+                ++pos;
+                while (pos < prefix_size)
                 {
                     ++it;
                     if (isNodeVisible(*it))
@@ -351,6 +352,7 @@ public:
                         ++nodes_observed;
                         return;
                     }
+                    ++pos;
                 }
                 chassert(nodes_observed == node_count);
             }
@@ -606,7 +608,11 @@ public:
                 {
                     auto hash_it = batches[batch_idx].hashes.begin();
                     for (auto it = batches[batch_idx].list.begin(); it != batches[batch_idx].list.end(); ++it, ++hash_it)
-                        std::construct_at(&items[next_position[range_of(*hash_it)]++], it);
+                    {
+                        size_t & position = next_position[range_of(*hash_it)];
+                        std::construct_at(&items[position], it);
+                        ++position;
+                    }
                 }
             });
         }

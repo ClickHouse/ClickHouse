@@ -39,14 +39,22 @@ void StorageSystemMoves::fillData(MutableColumns & res_columns, ContextPtr conte
             continue;
 
         size_t i = 0;
-        res_columns[i++]->insert(move.database);
-        res_columns[i++]->insert(move.table);
-        res_columns[i++]->insert(move.elapsed);
-        res_columns[i++]->insert(move.target_disk_name);
-        res_columns[i++]->insert(move.target_disk_path);
-        res_columns[i++]->insert(move.part_name);
-        res_columns[i++]->insert(move.part_size);
-        res_columns[i++]->insert(move.thread_id);
+        res_columns[i]->insert(move.database);
+        ++i;
+        res_columns[i]->insert(move.table);
+        ++i;
+        res_columns[i]->insert(move.elapsed);
+        ++i;
+        res_columns[i]->insert(move.target_disk_name);
+        ++i;
+        res_columns[i]->insert(move.target_disk_path);
+        ++i;
+        res_columns[i]->insert(move.part_name);
+        ++i;
+        res_columns[i]->insert(move.part_size);
+        ++i;
+        res_columns[i]->insert(move.thread_id);
+        ++i;
     }
 }
 

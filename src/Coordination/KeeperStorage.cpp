@@ -1041,7 +1041,8 @@ KeeperDigest KeeperStorage::getNodesDigest(bool committed, bool lock_transaction
 /// Allocate new session id with the specified timeouts
 int64_t KeeperStorage::getSessionID(int64_t session_timeout_ms)
 {
-    auto result = session_id_counter++;
+    auto result = session_id_counter;
+    ++session_id_counter;
     session_and_timeout.insert_or_assign(result, session_timeout_ms);
     session_expiry_queue.addNewSessionOrUpdate(result, session_timeout_ms);
     return result;

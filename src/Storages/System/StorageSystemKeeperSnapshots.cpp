@@ -60,13 +60,20 @@ void StorageSystemKeeperSnapshots::fillData(MutableColumns & res_columns, Contex
         }
 
         size_t i = 0;
-        res_columns[i++]->insert(entry.last_log_index);
-        res_columns[i++]->insert(entry.path);
-        res_columns[i++]->insert(entry.disk->getName());
-        res_columns[i++]->insert(size_bytes);
-        res_columns[i++]->insert(last_modified_at);
-        res_columns[i++]->insert(static_cast<UInt8>(entry.is_received));
-        res_columns[i++]->insert(static_cast<UInt8>(exists_on_disk));
+        res_columns[i]->insert(entry.last_log_index);
+        ++i;
+        res_columns[i]->insert(entry.path);
+        ++i;
+        res_columns[i]->insert(entry.disk->getName());
+        ++i;
+        res_columns[i]->insert(size_bytes);
+        ++i;
+        res_columns[i]->insert(last_modified_at);
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(entry.is_received));
+        ++i;
+        res_columns[i]->insert(static_cast<UInt8>(exists_on_disk));
+        ++i;
     }
 }
 

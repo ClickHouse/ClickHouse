@@ -142,7 +142,8 @@ namespace
             if (it == r.pools.end())
                 return;
             chassert(it->second.live_workers > 0);
-            if (--it->second.live_workers == 0)
+            --it->second.live_workers;
+            if (it->second.live_workers == 0)
                 r.pools.erase(it);
         }
         catch (...) // NOLINT(bugprone-empty-catch) Ok: diagnostic-only; swallow lock failures, see comment above

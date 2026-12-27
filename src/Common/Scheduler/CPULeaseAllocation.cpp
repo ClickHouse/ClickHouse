@@ -163,7 +163,8 @@ void CPULeaseAllocation::RequestChain::finishKeepingEarliest(size_t consuming)
     for (size_t i = 1; i < consuming; ++i)
     {
         std::swap(it->max_consumed, max_consumed);
-        if (++it == requests.end())
+        ++it;
+        if (it == requests.end())
             it = requests.begin();
     }
 }

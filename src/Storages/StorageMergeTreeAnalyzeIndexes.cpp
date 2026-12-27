@@ -92,17 +92,23 @@ protected:
         {
             size_t src_index = 0;
             size_t res_index = 0;
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(ranges_in_part.data_part->name);
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(ranges_in_part.data_part->name);
+                ++res_index;
+            }
+            ++src_index;
 
             /// ranges
-            if (columns_mask[src_index++])
+            if (columns_mask[src_index])
             {
                 Array field;
                 for (const auto & range : ranges_in_part.ranges)
                     field.push_back(Tuple{range.begin, range.end});
-                res_columns[res_index++]->insert(std::move(field));
+                res_columns[res_index]->insert(std::move(field));
+                ++res_index;
             }
+            ++src_index;
 
             processed_parts.insert(ranges_in_part.data_part->name);
         }
@@ -115,10 +121,18 @@ protected:
 
             size_t src_index = 0;
             size_t res_index = 0;
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(part->name);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insertDefault();
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(part->name);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insertDefault();
+                ++res_index;
+            }
+            ++src_index;
         }
 
         size_t rows = res_columns.front()->size();
