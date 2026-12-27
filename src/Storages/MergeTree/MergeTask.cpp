@@ -13,6 +13,7 @@
 
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Disks/SingleDiskVolume.h>
@@ -424,7 +425,8 @@ static String getColumnNameInStorage(
 }
 
 /// PK columns are sorted and merged, ordinary columns are gathered using info from merge step
-void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColumns(const std::unordered_set<String> & exclude_index_names) const
+void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColumns(
+    const std::unordered_set<String> & exclude_index_names, const NameSet & omitted_columns) const
 {
     const auto & sorting_key_expr = global_ctx->metadata_snapshot->getSortingKey().expression;
     Names sort_key_columns_vec = sorting_key_expr->getRequiredColumns();
@@ -475,10 +477,24 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
     switch (global_ctx->merging_params.mode)
     {
         case MergeTreeData::MergingParams::Summing:
-        case MergeTreeData::MergingParams::Aggregating:
         case MergeTreeData::MergingParams::Coalescing:
             for (const auto & column : global_ctx->storage_columns)
                 key_columns.emplace(column.name);
+            break;
+        case MergeTreeData::MergingParams::Aggregating:
+            for (const auto & column : global_ctx->storage_columns)
+            {
+                /// An expired column holds the type default in every merged row, whatever its aggregate function returns.
+                /// The arrays of a `Nested` structure share their sizes, so they are always merged together.
+                const bool is_nested_array = isArray(column.type) && !Nested::splitName(column.name).second.empty();
+                if (omitted_columns.contains(column.name)
+                    && global_ctx->new_data_part->expired_columns.contains(column.name)
+                    && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName())
+                    && !is_nested_array)
+                    continue;
+
+                key_columns.emplace(column.name);
+            }
             break;
         default:
             /// Other modes either need only key/sign/version columns already collected above,
@@ -489,7 +505,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
 
     /// Snapshot columns required by merge semantics before adding columns used only
     /// to rebuild skip indexes, projections, or TTL filters. This covers defaults
-    /// for `SummingMergeTree`, `CoalescingMergeTree`, and `AggregatingMergeTree`,
+    /// for `SummingMergeTree`, `CoalescingMergeTree`, and `AggregatingMergeTree`
+    /// (except for the omitted `SimpleAggregateFunction` columns skipped above),
     /// and configured rollup columns for `GraphiteMergeTree`.
     /// Expired required columns may later be removed from Wide parts; Compact
     /// parts keep them because per-column file removal is not applicable.
@@ -1072,7 +1089,19 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
     const bool has_block_columns = enabledBlockNumberColumn(global_ctx) && enabledBlockOffsetColumn(global_ctx);
     global_ctx->minmax_idx_columns = MergeTreeData::getMinMaxColumns(*global_ctx->metadata_snapshot, global_ctx->data_settings, has_block_columns ? MergeTreePartMinMaxIndexColumns::WITH_BLOCK_NUMBER_OFFSET : MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
-    extractMergingAndGatheringColumns(exclude_index_names);
+
+    /// The columns that every source part with rows records as omitted with their current type.
+    NameSet omitted_columns;
+    for (const auto & column : global_ctx->storage_columns)
+    {
+        auto it = missing_column_states.find(column.name);
+        if (it != missing_column_states.end()
+            && !missing_columns_to_materialize.contains(column.name)
+            && it->second.marker.type_name == column.type->getName())
+            omitted_columns.insert(column.name);
+    }
+
+    extractMergingAndGatheringColumns(exclude_index_names, omitted_columns);
 
     const auto & expired_columns = global_ctx->new_data_part->expired_columns;
     if (!expired_columns.empty())
