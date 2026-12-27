@@ -929,6 +929,11 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         tokenizer->stringToBloomFilter(value.data(), value.size(), *out.bloom_filter);
         return true;
     }
+    /// With `allow_implicit_string_conversion_in_like`, a LIKE over a non-string column (an `IPv6`
+    /// index holds its raw bytes) matches the textual representation, which the index does not hold.
+    if ((function_name == "like" || function_name == "notLike")
+        && !WhichDataType(BloomFilter::getPrimitiveType(index_data_types[*key_index])).isStringOrFixedString())
+        return false;
     if (function_name == "like")
     {
         out.key_column = *key_index;
