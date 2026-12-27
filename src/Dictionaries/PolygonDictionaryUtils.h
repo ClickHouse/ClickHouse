@@ -10,7 +10,9 @@
 #include <Poco/Logger.h>
 
 #include <array>
+#include <atomic>
 #include <cmath>
+#include <limits>
 #include <numeric>
 
 #include <boost/geometry.hpp>
@@ -236,13 +238,15 @@ private:
   * Both of these parameters are set in the constructor.
   * Once these conditions are fulfilled some index is built and stored in the leaf cells.
   * The ReturnCell class passed in the template parameter is responsible for this.
+  * The grid is built with the deepest maximum depth, at most the given one, whose grid takes at most
+  * kMaxBytesPerPolygonByte times the memory of the polygons; a grid of a single cell is always allowed.
   */
 template <class ReturnCell>
 class GridRoot : public ICell<ReturnCell>
 {
 public:
     GridRoot(size_t min_intersections_, size_t max_depth_, const VectorWithMemoryTracking<Polygon> & polygons_):
-            k_min_intersections(min_intersections_), k_max_depth(max_depth_), polygons(polygons_)
+            k_min_intersections(min_intersections_), polygons(polygons_)
     {
         setBoundingBox();
         VectorWithMemoryTracking<size_t> order(polygons.size());
@@ -257,7 +261,21 @@ public:
             CurrentMetrics::PolygonDictionaryThreadsScheduled,
             128);
 
-        root = makeCell(min_x, min_y, max_x, max_y, order, 0, pool);
+        const size_t budget = kMaxBytesPerPolygonByte * polygonBytes();
+        size_t depth_limit = max_depth_;
+        while (true)
+        {
+            Build build{depth_limit, depth_limit == 0 ? std::numeric_limits<size_t>::max() : budget};
+            auto cell = makeCell(min_x, min_y, max_x, max_y, order, 0, pool, build);
+            if (build.bytes <= build.budget || !build.split)
+            {
+                root = std::move(cell);
+                built_max_depth = depth_limit;
+                break;
+            }
+            /// A smaller limit that is deeper than every split of this build would make the same cells, so it exceeds too.
+            depth_limit = build.deepest_split;
+        }
     }
 
     /** Retrieves the cell containing a given point.
@@ -277,6 +295,10 @@ public:
         return root ? root->getBytesAllocated() : 0;
     }
 
+    [[nodiscard]] size_t getMaxDepth() const { return built_max_depth; }
+
+    static constexpr size_t kMaxBytesPerPolygonByte = 64;
+
     /** Until this depth is reached each row of cells is calculated concurrently in a new thread. */
     static constexpr size_t kMultiProcessingDepth = 2;
 
@@ -288,9 +310,36 @@ private:
     Coord min_x = 0, min_y = 0;
     Coord max_x = 0, max_y = 0;
     const size_t k_min_intersections;
-    const size_t k_max_depth;
+    size_t built_max_depth = 0;
 
     const VectorWithMemoryTracking<Polygon> & polygons;
+
+    /// The state of one build of the grid: `bytes` counts the bytes of the cells built so far.
+    struct Build
+    {
+        const size_t depth_limit = 0;
+        const size_t budget = 0;
+        std::atomic<size_t> bytes{0};
+        std::atomic<size_t> deepest_split{0};
+        std::atomic<bool> split{false};
+    };
+
+    [[nodiscard]] size_t polygonBytes() const
+    {
+        size_t bytes = polygons.size() * sizeof(Polygon);
+        for (const auto & polygon : polygons)
+            bytes += bg::num_points(polygon) * sizeof(Point);
+        return bytes;
+    }
+
+    /// Whether some child gets a part of the side and another child the rest of it.
+    static bool canDivide(const std::array<Coord, DividedCell<ReturnCell>::kSplit + 1> & bounds)
+    {
+        for (size_t bin = 1; bin < DividedCell<ReturnCell>::kSplit; ++bin)
+            if (bounds.front() < bounds[bin] && bounds[bin] < bounds.back())
+                return true;
+        return false;
+    }
 
     static Coord toRatio(Coord v, Coord lo, Coord hi) { return (v - lo) / (hi - lo); }
 
@@ -335,9 +384,12 @@ private:
         return bounds;
     }
 
-    std::unique_ptr<ICell<ReturnCell>> makeCell(Coord current_min_x, Coord current_min_y, Coord current_max_x, Coord current_max_y, VectorWithMemoryTracking<size_t> possible_ids, size_t depth, ThreadPool & pool)
+    /// Returns nullptr when the build exceeds its budget.
+    std::unique_ptr<ICell<ReturnCell>> makeCell(Coord current_min_x, Coord current_min_y, Coord current_max_x, Coord current_max_y, VectorWithMemoryTracking<size_t> possible_ids, size_t depth, ThreadPool & pool, Build & build)
     {
         checkStackSize();
+        if (build.bytes.load(std::memory_order_relaxed) > build.budget)
+            return nullptr;
         auto current_box = Box(Point(current_min_x, current_min_y), Point(current_max_x, current_max_y));
         const BoxF64 current_box_f64 = toBoxF64(current_box);
         PolygonF64 tmp_poly;
@@ -358,15 +410,32 @@ private:
             covered = 1;
         }
 #endif
+        auto make_leaf = [&]
+        {
+            auto cell = std::make_unique<ReturnCell>(possible_ids, polygons, current_box, covered);
+            build.bytes.fetch_add(cell->getBytesAllocated(), std::memory_order_relaxed);
+            return cell;
+        };
         size_t intersections = possible_ids.size() - covered;
-        if (intersections <= k_min_intersections || depth++ == k_max_depth || hasZeroSide())
-            return std::make_unique<ReturnCell>(possible_ids, polygons, current_box, covered);
+        if (intersections <= k_min_intersections || depth == build.depth_limit || hasZeroSide())
+            return make_leaf();
         if (!std::isfinite(max_x - min_x) || !std::isfinite(max_y - min_y))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "PolygonDictionary polygons are too far apart for a grid index: a side of their bounding box exceeds the Float32 range");
-        /// `depth` is now this cell's level, the root's is 1.
-        const auto x_bounds = splitSide(current_min_x, current_max_x, min_x, max_x, depth);
-        const auto y_bounds = splitSide(current_min_y, current_max_y, min_y, max_y, depth);
+        /// `splitSide` takes the level of this cell, the root's is 1.
+        const auto x_bounds = splitSide(current_min_x, current_max_x, min_x, max_x, depth + 1);
+        const auto y_bounds = splitSide(current_min_y, current_max_y, min_y, max_y, depth + 1);
+        if (!canDivide(x_bounds) && !canDivide(y_bounds))
+            return make_leaf();
+
+        build.bytes.fetch_add(
+            sizeof(DividedCell<ReturnCell>) + DividedCell<ReturnCell>::kSplit * DividedCell<ReturnCell>::kSplit * sizeof(std::unique_ptr<ICell<ReturnCell>>),
+            std::memory_order_relaxed);
+        size_t deepest_split = build.deepest_split.load(std::memory_order_relaxed);
+        while (deepest_split < depth && !build.deepest_split.compare_exchange_weak(deepest_split, depth, std::memory_order_relaxed))
+            ;
+        build.split.store(true, std::memory_order_relaxed);
+
         VectorWithMemoryTracking<std::unique_ptr<ICell<ReturnCell>>> children;
         children.resize(DividedCell<ReturnCell>::kSplit * DividedCell<ReturnCell>::kSplit);
 
@@ -374,15 +443,15 @@ private:
         for (size_t i = 0; i < DividedCell<ReturnCell>::kSplit; ++i)
         {
             /// Capturing by reference is fine, all variables outlive runner
-            auto handle_row = [this, &children, &x_bounds, &y_bounds, &possible_ids, &pool, depth, i]()
+            auto handle_row = [this, &children, &x_bounds, &y_bounds, &possible_ids, &pool, &build, depth, i]()
             {
                 for (size_t j = 0; j < DividedCell<ReturnCell>::kSplit; ++j)
                 {
                     children[i * DividedCell<ReturnCell>::kSplit + j] = makeCell(
-                        x_bounds[i], y_bounds[j], x_bounds[i + 1], y_bounds[j + 1], possible_ids, depth, pool);
+                        x_bounds[i], y_bounds[j], x_bounds[i + 1], y_bounds[j + 1], possible_ids, depth + 1, pool, build);
                 }
             };
-            if (depth <= kMultiProcessingDepth)
+            if (depth < kMultiProcessingDepth)
                 runner.enqueueAndKeepTrack(std::move(handle_row));
             else
                 handle_row();
