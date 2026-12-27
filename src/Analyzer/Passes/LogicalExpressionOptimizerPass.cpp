@@ -18,9 +18,11 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -361,13 +363,33 @@ static bool isComparedInTheOrderOfFields(const DataTypePtr & type)
 /// The comparison functions do something else for some pairs of types: a `FixedString` is padded with zero bytes to the
 /// length of the other `FixedString` or `String` (`'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`),
 /// the name of an `Enum` is compared with a `FixedString` without its padding, and a `String` is converted to the `Enum`
-/// it is compared with. A comparison of such a pair decides nothing in the rewrites.
+/// it is compared with. A comparison of such a pair decides nothing in the rewrites. The same holds for such a pair
+/// inside an `Array`, a `Tuple` or a `Map`.
 static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
 {
     const auto expression = removeNullable(removeLowCardinality(expression_type));
     const auto constant = removeNullable(removeLowCardinality(constant_type));
     const WhichDataType which_expression(expression);
     const WhichDataType which_constant(constant);
+    if (which_expression.isArray() && which_constant.isArray())
+        return isConstantComparedInTypeOfExpression(
+            typeid_cast<const DataTypeArray &>(*expression).getNestedType(),
+            typeid_cast<const DataTypeArray &>(*constant).getNestedType());
+    if (which_expression.isMap() && which_constant.isMap())
+        return isConstantComparedInTypeOfExpression(
+            typeid_cast<const DataTypeMap &>(*expression).getNestedType(),
+            typeid_cast<const DataTypeMap &>(*constant).getNestedType());
+    if (which_expression.isTuple() && which_constant.isTuple())
+    {
+        const auto & expression_elements = typeid_cast<const DataTypeTuple &>(*expression).getElements();
+        const auto & constant_elements = typeid_cast<const DataTypeTuple &>(*constant).getElements();
+        if (expression_elements.size() != constant_elements.size())
+            return false;
+        for (size_t i = 0; i < expression_elements.size(); ++i)
+            if (!isConstantComparedInTypeOfExpression(expression_elements[i], constant_elements[i]))
+                return false;
+        return true;
+    }
     if (which_expression.isFixedString() || which_constant.isFixedString() || which_constant.isEnum())
         return expression->equals(*constant);
     if (which_expression.isString())
@@ -1197,6 +1219,15 @@ static AddComparisonFilterResult addComparisonFilter(
     /// A converted constant is not an exact orderable point for a `Variant` expression, so it must not
     /// drive pruning. Staying opaque also vetoes the global fold-to-false collapse.
     if (anyInTypeTree(*expr_type, [](const IDataType & type) { return isVariant(type); }))
+    {
+        filter_map[expression].opaque_filters.push_back(std::move(new_filter));
+        return AddComparisonFilterResult::ADDED;
+    }
+
+    /// The ranges are decided by the order of `Field`, which is not the order of the comparison functions for some types,
+    /// e.g. a `NULL` inside an array is the greatest element for the functions and the least one for `Field`.
+    if (new_filter.function != ComparisonFunction::EQUALS && new_filter.function != ComparisonFunction::NOT_EQUALS
+        && (!isComparedInTheOrderOfFields(expr_type) || !isComparedInTheOrderOfFields(new_filter.constant_node->getResultType())))
     {
         filter_map[expression].opaque_filters.push_back(std::move(new_filter));
         return AddComparisonFilterResult::ADDED;
