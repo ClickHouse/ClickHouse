@@ -1,0 +1,49 @@
+<test>
+    <!-- Keep the filters and grouping above both `ARRAY JOIN` steps so they see the replicated strings. -->
+    <settings>
+        <enable_lazy_columns_replication>1</enable_lazy_columns_replication>
+        <query_plan_lift_up_array_join>0</query_plan_lift_up_array_join>
+        <query_plan_filter_push_down>0</query_plan_filter_push_down>
+        <query_plan_fuse_filter_into_array_join>0</query_plan_fuse_filter_into_array_join>
+    </settings>
+
+    <!-- The first `ARRAY JOIN` repeats each `a` for 16 values of `b`. The second repeats each pair
+         2048 times. Now `a` and `b` have different row indexes and `r` is an ordinary column. -->
+    <create_query>
+        CREATE VIEW replicated_string_keys AS
+        SELECT a, b, r
+        FROM (SELECT leftPad(toString(number), 512, '0') AS a FROM numbers(64))
+        ARRAY JOIN arrayMap(i -> leftPad(toString(i), 512, '0'), range(16)) AS b
+        ARRAY JOIN range(2048) AS r
+    </create_query>
+
+    <!-- `sum` can reuse the aggregate state for a pair of positions. A lone `count` stores
+         the counter in the hash table itself. -->
+    <query>SELECT a, b, sum(r) FROM replicated_string_keys GROUP BY a, b FORMAT Null</query>
+    <query>SELECT a, b, count() FROM replicated_string_keys GROUP BY a, b FORMAT Null</query>
+
+    <!-- Mix a replicated string with a plain string or a fixed-width number. -->
+    <query>SELECT b, toString(r) AS s, count() FROM replicated_string_keys GROUP BY b, s FORMAT Null</query>
+    <query>SELECT a, r % 16 AS g, count() FROM replicated_string_keys GROUP BY a, g FORMAT Null</query>
+
+    <query>SELECT count() FROM replicated_string_keys WHERE a &lt; b FORMAT Null</query>
+    <query>SELECT count() FROM replicated_string_keys WHERE a &lt; toString(r % 10) FORMAT Null</query>
+
+    <!-- The sort interleaves four groups. Each copy of a string reaches the same group, but
+         three other positions separate it from the previous copy. `min` and `max` can skip it. -->
+    <query>
+        SELECT n % 4 AS g, min(s), max(s)
+        FROM
+        (
+            SELECT n, s
+            FROM (SELECT number AS n, leftPad(toString(number), 1025, '0') AS s FROM numbers(1024))
+            ARRAY JOIN range(1024) AS r
+            ORDER BY intDiv(n, 4), r, n
+            LIMIT 1048576
+        )
+        GROUP BY g
+        FORMAT Null SETTINGS query_plan_top_k_through_array_join = 0, optimize_aggregation_in_order = 0
+    </query>
+
+    <drop_query>DROP VIEW IF EXISTS replicated_string_keys</drop_query>
+</test>
