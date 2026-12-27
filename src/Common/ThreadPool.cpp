@@ -448,6 +448,24 @@ namespace
         current_global_worker_took_slot_for_itself = true;
         return true;
     }
+
+    /// Like `takeSlotForCurrentGlobalWorker`, but when no slot is left for another worker, takes back the slots
+    /// held by idle workers of local pools (see `evictIdleGlobalSlotHolderNoLock`) and tries again. It runs under
+    /// the mutex of the list, and an idle worker takes its slot under that mutex too: so a slot taken by an idle
+    /// worker after the counter was read in `reclaimIdleGlobalSlots` is either seen here or reclaimed, and it
+    /// cannot make the current worker be rejected while a reclaimable slot exists.
+    bool reclaimIdleGlobalSlotsAndTakeSlotForCurrentGlobalWorker(std::atomic<int64_t> & slots)
+    {
+        auto & holders = getIdleGlobalSlotHolders();
+        std::lock_guard lock(holders.mutex);
+        while (true)
+        {
+            if (takeSlotForCurrentGlobalWorker(slots))
+                return true;
+            if (!evictIdleGlobalSlotHolderNoLock(holders, slots))
+                return false;
+        }
+    }
 }
 
 class JobWithPriority
@@ -889,8 +907,9 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(
                     /// That is how the startup could still hang: a number of loaders of `Distributed` tables waited
                     /// for the jobs that initialize their directory queues, each of them queued behind the others.
                     /// The counter is checked again when the slot is taken, because concurrent calls may have
-                    /// taken the slots since it was read.
-                    if (!takeSlotForCurrentGlobalWorker(remaining_thread_job_capacity))
+                    /// taken the slots since it was read. An idle worker of a local pool may have taken a slot
+                    /// since then too: its slot is reclaimed, as it does not belong to a long-lived thread.
+                    if (!reclaimIdleGlobalSlotsAndTakeSlotForCurrentGlobalWorker(remaining_thread_job_capacity))
                         return on_only_current_worker_left();
                 }
             }
