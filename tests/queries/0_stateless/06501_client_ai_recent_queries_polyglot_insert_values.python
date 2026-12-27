@@ -25,8 +25,8 @@ client_gone = False
 # The reply of the mock provider: no tool calls, so the agent finishes the turn right away.
 ANSWER = "MOCK-ANSWER"
 
-TABLE = "t_06413_polyglot_insert"
-SECRET = "PRIVATEROW06413SENTINEL"
+TABLE = "t_06501_polyglot_insert"
+SECRET = "PRIVATEROW06501SENTINEL"
 
 requests = []
 
