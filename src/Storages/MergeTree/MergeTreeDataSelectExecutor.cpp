@@ -216,8 +216,7 @@ struct CPUSlotHolder : boost::noncopyable
     UInt64 last_renew_ns = 0;
 };
 
-/// Calls `process_part(part_index, stopped)` for the parts [0, num_parts), until one of the calls returns false or throws.
-/// Then `stopped` is set, so that the calls that are still running can end early.
+/// Calls `process_part(part_index, stopped)` for the parts [0, num_parts), until a call returns false or throws, which sets `stopped`.
 /// The parts are taken in order by the calling thread and by up to `num_threads - 1` threads of a pool.
 ///
 /// With `use_concurrency_control` every thread runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
@@ -1592,7 +1591,6 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
             params.stop_at_first_match,
             ranges.search_hooks);
 
-        /// The ranges can be incomplete, and the caller discards them.
         if (ranges.search_hooks && ranges.search_hooks->stopped.load(std::memory_order_relaxed))
             return false;
 
@@ -1891,8 +1889,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
 
         auto query_status = context->getProcessListElement();
 
-        // These limits are checked while the parts are analyzed, so that we can fail
-        // very quickly if we hit row limits on large datasets. Row counts use an atomic
+        // These limits are checked during the analysis of each part so that we can fail very quickly
+        // if we hit row limits on large datasets. Row counts use an atomic
         // counter as part processing typically uses multiple threads (max_threads)
         auto [limits, leaf_limits] = filter_context.check_row_limits ? getRowLimits(*context, query_info) : RowLimits{};
         std::atomic<size_t> total_rows{0};
@@ -1909,8 +1907,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             bool exceeds_limits = (limits.max_rows && total_rows_estimate > limits.max_rows)
                                || (leaf_limits.max_rows && total_rows_estimate > leaf_limits.max_rows);
 
-            /// Even though we exceeded limits on parent parts, we may be able to use a projection
-            /// mark the result as unusable and return gracefully to analyze projection candidates
+            /// Even though we exceeded limits on parent parts, we may be able to use a projection, so return gracefully to analyze candidates.
             if (exceeds_limits && has_projections)
             {
                 result.exceeded_row_limits = true;
@@ -1921,7 +1918,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             leaf_limits.check(total_rows_estimate, 0, "rows (controlled by 'max_rows_to_read_leaf' setting)", ErrorCodes::TOO_MANY_ROWS);
         };
 
-        /// A range that a skip index can still filter out must not count, and with projections exceeding the limit is not an error.
+        /// A skip index can still filter out the accepted ranges, and with projections exceeding the limit is not an error.
         const bool count_rows_during_search = (limits.max_rows || leaf_limits.max_rows) && skip_indexes.empty() && !has_projections;
 
         /// Precompute the part-independent PK-position -> partition-minmax-slot mapping once for all parts.
@@ -1981,7 +1978,6 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             };
             const size_t stats_offset = settings[Setting::per_part_index_stats] ? num_indexes * part_index : 0;
 
-            /// The rows of the part that are already in `total_rows`.
             size_t counted_rows = 0;
             size_t uncounted_rows = 0;
             size_t uncounted_ranges = 0;
@@ -1991,7 +1987,6 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             {
                 search_hooks.on_accepted_rows = [&](size_t rows)
                 {
-                    /// All threads write to `total_rows`, so do it once per batch of ranges.
                     static constexpr size_t batch_size = 64;
 
                     uncounted_rows += rows;
@@ -2016,7 +2011,6 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
                     std::span(stats.skip_indexes).subspan(stats_offset, num_indexes)))
                 skip_index_used_in_part[part_index] = 1; /// thread-safe
 
-            /// Another part has failed. Its exception is the one to report, so do not throw from here.
             if (stopped.load(std::memory_order_relaxed))
                 return;
 
@@ -2047,7 +2041,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByPrimaryKeyAndSkipInd
             {
                 if (limits.max_rows || leaf_limits.max_rows)
                 {
-                    /// Accepted ranges can be merged across a gap, so the final ranges can have more rows than those counted during the search.
+                    /// Accepted ranges can be merged across a gap, so the final ranges can have more rows than the accepted ones.
                     const size_t part_rows = ranges.getRowsCount();
                     chassert(counted_rows <= part_rows);
                     count_rows(part_rows - counted_rows);
@@ -3443,7 +3437,6 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         bool search_stopped = false;
         auto check_range = [&](const MarkRange & mark_range)
         {
-            /// Without matches, the search drops the remaining ranges one by one and ends.
             if (hooks && hooks->stopped.load(std::memory_order_relaxed))
             {
                 search_stopped = true;

@@ -137,13 +137,11 @@ public:
     static std::vector<std::optional<size_t>> buildPrimaryKeyToMinMaxSlotMapping(
         const StorageMetadataPtr & metadata_snapshot, const MergeTreeSettingsPtr & data_settings);
 
-    /// Lets the caller follow the generic exclusion search over the primary key of a part while it runs.
     struct ExclusionSearchHooks
     {
-        /// Once it is set, the caller discards the result, so the search ends early with an incomplete one.
+        /// Once it is set, the search ends early and its result is incomplete.
         const std::atomic<bool> & stopped;
-        /// If set, called with the rows of ranges that are certain to be in the result, each at most once.
-        /// Not every range is reported. Can throw.
+        /// Gets the rows of ranges that are certain to be in the result, each at most once. Not every range is reported. Can throw.
         std::function<void(size_t rows)> on_accepted_rows;
     };
 
