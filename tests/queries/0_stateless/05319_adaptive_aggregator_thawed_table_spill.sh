@@ -11,18 +11,17 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # partition reads records of the two kinds back from one stream, and drains them next to the staged records
 # that are still in memory.
 #
-# The streams repeat every key a hundred times, so the frozen tables stage records until the thaw verdict sends every
-# thread back to the baseline path. A thread spills its staged records when they hold an eighth of the threshold. With
-# a small external-aggregation threshold the threads spill staged records dozens of times before the thaw, and their
-# tables after it, so the first cells merge spilled staged records and spilled groups together.
-# The records a thread staged after its last spill reach the merge from memory or not, depending on how the blocks
-# fall between the spills and the thaw, so these cells only check that staged records were spilled. In the last cell
-# the repeated keys are followed by unique ones: the threads cannot all reach an eighth of the threshold with the
-# records staged before the thaw, so staged records reach the merge from memory, while the thawed tables grow past the
-# threshold. One thread may still spill, if it takes a large share of the blocks, so this cell checks that fewer
-# records were spilled than staged. Every cell compares the result with the one of the feature off, checks that threads
-# thawed and wrote their tables to disk, and checks where the merge read the staged records from. Each cell runs in its
-# own clickhouse-local process, so the counters in `system.events` belong to it alone.
+# The first four cases repeat each key a hundred times. With four threads, a thread can spill its staged
+# records once their buffers reach an eighth of the threshold. The low threshold makes the threads spill
+# records before thawing and tables afterwards. Whether any records stay in memory depends on how many
+# blocks a thread processes between its last spill and the thaw, so these cases only require a spill.
+#
+# The last case repeats fewer keys so the tables thaw while the buffers are still small. The unique keys
+# that follow make the tables spill. A thread that takes a large share of the blocks can still spill its
+# records, so only some of the staged records have to reach the merge from memory.
+#
+# Each case compares the result with ordinary aggregation, checks that tables thawed and spilled, and runs
+# in a separate `clickhouse-local` process so the counters in `system.events` belong to it alone.
 
 staged_records="(SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'AdaptiveAggregationStagedRecords')"
 spilled_records="(SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'AdaptiveAggregationSpilledRecords')"
@@ -50,5 +49,5 @@ check 'UInt64 key, variable-width argument' 2000000 2000000 'toUInt64(number % 2
     "$spilled_records > 0"
 check 'String key, states with destructors' 2000000 2000000 "concat('key_', toString(number % 20000))" \
     'uniqExact(number % 97)' "$spilled_records > 0"
-check 'Staged records in memory' 64000000 6000000 'if(number < 2000000, number % 20000, number)' 'sum(number)' \
+check 'Staged records in memory' 64000000 6000000 'if(number < 2000000, number % 8192, number)' 'sum(number)' \
     "$staged_records > $spilled_records"
