@@ -102,7 +102,10 @@ void DatabaseMemory::dropTable(
             /// same relative path on their own disk, and not all of them remove it in `drop`. Remove it there
             /// as well, as `DatabaseOnDisk::dropTable` does, otherwise the files of a dropped temporary table
             /// stay on that disk (and, for a `borrow_from_cache` disk, keep their cache space borrowed).
-            for (const auto & disk : table->getDataDisks())
+            /// Honor `dropSkipsDataDirectoryCleanup` as `DatabaseOnDisk::dropTable` does: e.g. a `MergeTree` with
+            /// `leader_election = 1` keeps its data on shared storage that another node may still serve.
+            const bool skip_data_disks_cleanup = table->dropSkipsDataDirectoryCleanup();
+            for (const auto & disk : skip_data_disks_cleanup ? Disks{} : table->getDataDisks())
             {
                 if (!disk || disk == metdata_disk || disk->isReadOnly() || !disk->existsDirectory(table_data_path))
                     continue;
