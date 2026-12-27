@@ -51,7 +51,6 @@
             <allow_distributed_ddl>1</allow_distributed_ddl>
             <allow_drop_detached>1</allow_drop_detached>
             <allow_dynamic_type_in_join_keys>1</allow_dynamic_type_in_join_keys>
-            <allow_experimental_hash_functions>1</allow_experimental_hash_functions>
             <allow_experimental_iceberg_compaction>1</allow_experimental_iceberg_compaction>
             <allow_experimental_nlp_functions>1</allow_experimental_nlp_functions>
             <allow_expire_snapshots>1</allow_expire_snapshots>
