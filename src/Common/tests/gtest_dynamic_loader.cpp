@@ -1525,4 +1525,132 @@ TEST(DynamicLoader, NegativeRelocationAddend)
     loader.close(library);
 }
 
+/// A RELR (packed relative) relocation keeps its addend in the target word, and it may be negative as well, both for
+/// an address entry and for the slots of a bitmap entry.
+TEST(DynamicLoader, PackedNegativeRelocationAddend)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_packed_negative_addend");
+    const fs::path & directory = temporary_directory.path();
+
+    const std::string source = R"(
+        extern const char __ehdr_start[] __attribute__((visibility("hidden")));
+        const char * before[4] = { __ehdr_start - 1, __ehdr_start - 2, __ehdr_start - 3, __ehdr_start - 4 };
+        const char * base(void) { return __ehdr_start; }
+        const char * get_before(int i) { return before[i]; }
+    )";
+    if (!compileSharedObject(compiler, directory, "packed_negative_addend", source, "-Wl,-z,pack-relative-relocs")
+        && !compileSharedObject(compiler, directory, "packed_negative_addend", source, "-fuse-ld=lld -Wl,--pack-dyn-relocs=relr"))
+        GTEST_SKIP() << "cannot compile a shared object with packed relative relocations on this platform";
+
+    DynamicLoader loader;
+    LoadedLibrary * library = loader.open((directory / "packed_negative_addend.so").string());
+
+    auto base = loader.getSymbol<const char * (*)()>(library, "base");
+    auto get_before = loader.getSymbol<const char * (*)(int)>(library, "get_before");
+    ASSERT_NE(base, nullptr);
+    ASSERT_NE(get_before, nullptr);
+
+    for (int i = 0; i < 4; ++i)
+        EXPECT_EQ(reinterpret_cast<uintptr_t>(get_before(i)) + i + 1, reinterpret_cast<uintptr_t>(base()));
+
+    loader.close(library);
+}
+
+/// A relocation may patch a pointer at an unaligned address, e.g. a field of a packed structure.
+TEST(DynamicLoader, UnalignedRelocationTarget)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_unaligned_relocation");
+    const fs::path & directory = temporary_directory.path();
+
+    const std::string source = R"(
+        extern int host_value;
+        static int value = 7;
+        struct __attribute__((packed)) Packed { char tag; int * local_pointer; char other_tag; int * host_pointer; };
+        struct Packed packed = { 1, &value, 2, &host_value };
+        int get_local(void) { return *packed.local_pointer; }
+        int get_host(void) { return *packed.host_pointer; }
+    )";
+    if (!compileSharedObject(compiler, directory, "unaligned_relocation", source))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+
+    static int host_value = 11;
+    DynamicLoader loader;
+    loader.provideSymbol("host_value", static_cast<void *>(&host_value));
+    LoadedLibrary * library = loader.open((directory / "unaligned_relocation.so").string());
+
+    auto get_local = loader.getSymbol<int (*)()>(library, "get_local");
+    auto get_host = loader.getSymbol<int (*)()>(library, "get_host");
+    ASSERT_NE(get_local, nullptr);
+    ASSERT_NE(get_host, nullptr);
+    EXPECT_EQ(get_local(), 7);
+    EXPECT_EQ(get_host(), 11);
+
+    loader.close(library);
+}
+
+/// A consumer bound to a symbol of a sibling dependency (not its own `DT_NEEDED`) may use it from its finalizer, so
+/// the sibling is finalized after it, as with the system dynamic linker.
+TEST(DynamicLoader, SymbolProviderIsFinalizedAfterItsConsumer)
+{
+    std::string compiler = findCompiler();
+    if (compiler.empty())
+        GTEST_SKIP() << "no C compiler available";
+
+    TemporaryDirectory temporary_directory("gtest_dynamic_loader_provider_teardown");
+    const fs::path & directory = temporary_directory.path();
+
+    const std::string consumer_source = R"(
+        extern void host_record(int);
+        extern int provider_state(void);
+        __attribute__((destructor)) static void finalize(void) { host_record(provider_state()); }
+        int consumer_value(void) { return 7; }
+    )";
+    const std::string provider_source = R"(
+        extern void host_record(int);
+        static int state;
+        __attribute__((constructor)) static void initialize(void) { state = 42; }
+        __attribute__((destructor)) static void finalize(void) { state = 0; host_record(-1); }
+        int provider_state(void) { return state; }
+    )";
+    if (!compileSharedObject(compiler, directory, "consumer", consumer_source, "-Wl,-soname,consumer.so")
+        || !compileSharedObject(compiler, directory, "provider", provider_source, "-Wl,-soname,provider.so"))
+        GTEST_SKIP() << "cannot compile a freestanding shared object on this platform";
+    if (!compileSharedObject(compiler, directory, "root", "int root_value(void) { return 0; }",
+            "-Wl,--no-as-needed", (directory / "consumer.so").string() + " " + (directory / "provider.so").string()))
+        GTEST_SKIP() << "cannot link a freestanding shared object against its dependencies";
+
+    const std::vector<int> expected_events{42, -1};
+
+    /// An explicit `close`.
+    {
+        recorded_events.clear();
+        DynamicLoader loader;
+        loader.provideSymbol("host_record", reinterpret_cast<void *>(&hostRecord));
+        loader.addSearchPath(directory.string());
+        LoadedLibrary * library = loader.open((directory / "root.so").string());
+        loader.close(library);
+        EXPECT_EQ(recorded_events, expected_events);
+    }
+
+    /// The loader is destroyed while the library is still open.
+    {
+        recorded_events.clear();
+        {
+            DynamicLoader loader;
+            loader.provideSymbol("host_record", reinterpret_cast<void *>(&hostRecord));
+            loader.addSearchPath(directory.string());
+            loader.open((directory / "root.so").string());
+        }
+        EXPECT_EQ(recorded_events, expected_events);
+    }
+}
+
 #endif

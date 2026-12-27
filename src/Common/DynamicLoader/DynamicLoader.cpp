@@ -137,33 +137,47 @@ namespace
     }
 
     void appendInDependencyOrder(
-        LoadedLibrary * library, std::unordered_set<const LoadedLibrary *> & visited, std::vector<LoadedLibrary *> & order)
+        LoadedLibrary * library, bool follow_relocation_dependencies,
+        std::unordered_set<const LoadedLibrary *> & visited, std::vector<LoadedLibrary *> & order)
     {
         if (!visited.insert(library).second)
             return;
         for (LoadedLibrary * dependency : library->dependencyList())
-            appendInDependencyOrder(dependency, visited, order);
+            appendInDependencyOrder(dependency, follow_relocation_dependencies, visited, order);
+        /// After the `DT_NEEDED` dependencies, so that they take precedence in a cycle, as in the system dynamic linker.
+        /// Every object is owned by the loader, which may modify it: the set holds const pointers only because the
+        /// object that records them never modifies them.
+        if (follow_relocation_dependencies)
+            for (const LoadedLibrary * dependency : library->relocationDependencies())
+                appendInDependencyOrder(const_cast<LoadedLibrary *>(dependency), follow_relocation_dependencies, visited, order);
         order.push_back(library);
     }
 
-    /// The objects reachable from `roots`, ordered so that every object comes after everything it depends on
-    /// (a depth-first post-order). This is the order of initialization; its reverse is the order of teardown.
+    /// The objects reachable from `roots` through `DT_NEEDED`, ordered so that every object comes after everything
+    /// it depends on (a depth-first post-order). This is the order of initialization.
     std::vector<LoadedLibrary *> dependencyOrder(const std::vector<LoadedLibrary *> & roots)
     {
         std::vector<LoadedLibrary *> order;
         std::unordered_set<const LoadedLibrary *> visited;
         for (LoadedLibrary * root : roots)
-            appendInDependencyOrder(root, visited, order);
+            appendInDependencyOrder(root, false, visited, order);
         return order;
     }
 
-    /// `libraries` reordered so that every object comes after those of them it depends on.
-    std::vector<LoadedLibrary *> inDependencyOrder(const std::vector<LoadedLibrary *> & libraries)
+    /// `libraries` reordered so that every object comes after those of them it depends on, either through
+    /// `DT_NEEDED` or through the objects its relocations are bound to. Its reverse is the order of teardown: an
+    /// object bound to a symbol of another one (e.g. a sibling dependency that comes later in the scope) may use it
+    /// from its finalizer, so the provider of the symbol is finalized after it, like the system dynamic linker does.
+    std::vector<LoadedLibrary *> inTeardownOrder(const std::vector<LoadedLibrary *> & libraries)
     {
         std::unordered_set<const LoadedLibrary *> selected(libraries.begin(), libraries.end());
+        std::vector<LoadedLibrary *> order;
+        std::unordered_set<const LoadedLibrary *> visited;
+        for (LoadedLibrary * library : libraries)
+            appendInDependencyOrder(library, true, visited, order);
         std::vector<LoadedLibrary *> result;
         result.reserve(libraries.size());
-        for (LoadedLibrary * library : dependencyOrder(libraries))
+        for (LoadedLibrary * library : order)
             if (selected.contains(library))
                 result.push_back(library);
         return result;
@@ -216,7 +230,7 @@ DynamicLoader::~DynamicLoader()
     remaining.reserve(libraries_by_real_path.size());
     for (const auto & [_, library] : libraries_by_real_path)
         remaining.push_back(library.get());
-    unload(inDependencyOrder(remaining));
+    unload(inTeardownOrder(remaining));
 }
 
 
@@ -472,14 +486,14 @@ LoadedLibrary * DynamicLoader::open(const std::string & path)
 }
 
 
-void DynamicLoader::unload(const std::vector<LoadedLibrary *> & libraries_in_initialization_order) noexcept
+void DynamicLoader::unload(const std::vector<LoadedLibrary *> & libraries_dependencies_first) noexcept
 {
     /// Nothing here allocates: this is also how a failed `open` is rolled back.
 
-    /// First run the finalizers of all of them, in the reverse of the initialization order, which finalizes
-    /// dependents first. Only then unmap anything: a finalizer may call into any object its relocations are bound
+    /// First run the finalizers of all of them in the reverse order, which finalizes dependents (and the objects
+    /// bound to symbols of others) first. Only then unmap anything: a finalizer may call into any object its relocations are bound
     /// to, which is not necessarily its dependency.
-    for (auto it = libraries_in_initialization_order.rbegin(); it != libraries_in_initialization_order.rend(); ++it)
+    for (auto it = libraries_dependencies_first.rbegin(); it != libraries_dependencies_first.rend(); ++it)
     {
         try
         {
@@ -491,7 +505,7 @@ void DynamicLoader::unload(const std::vector<LoadedLibrary *> & libraries_in_ini
         }
     }
 
-    for (LoadedLibrary * library : libraries_in_initialization_order)
+    for (LoadedLibrary * library : libraries_dependencies_first)
         if (auto it = libraries_by_real_path.find(library->path()); it != libraries_by_real_path.end() && it->second.get() == library)
             libraries_by_real_path.erase(it);
 }
@@ -601,7 +615,7 @@ std::vector<LoadedLibrary *> DynamicLoader::collectUnreachable() const
         if (!live.contains(current.get()))
             to_unload.push_back(current.get());
 
-    return inDependencyOrder(to_unload);
+    return inTeardownOrder(to_unload);
 }
 
 }

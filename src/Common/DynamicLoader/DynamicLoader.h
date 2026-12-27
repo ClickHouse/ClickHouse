@@ -141,13 +141,13 @@ private:
     ResolvedSymbol resolveSymbol(
         const std::vector<LoadedLibrary *> & scope, const char * name, const VersionRequirement & version) const;
 
-    /// Unmap `libraries_in_initialization_order` (each object after the objects of the list it depends on),
-    /// running the finalizers of those whose initializers have completed. All the finalizers run, dependents first,
-    /// before anything is unmapped, so a finalizer never runs against unmapped code or data. It does not allocate,
-    /// so a failed `open` can always be rolled back.
-    void unload(const std::vector<LoadedLibrary *> & libraries_in_initialization_order) noexcept;
+    /// Unmap `libraries_dependencies_first` (each object after the objects of the list it depends on or its
+    /// relocations are bound to), running the finalizers of those whose initializers have completed. All the
+    /// finalizers run, dependents first, before anything is unmapped, so a finalizer never runs against unmapped
+    /// code or data. It does not allocate, so a failed `open` can always be rolled back.
+    void unload(const std::vector<LoadedLibrary *> & libraries_dependencies_first) noexcept;
 
-    /// The objects that are neither open nor reachable from an open object, in the order of initialization.
+    /// The objects that are neither open nor reachable from an open object, dependencies first (as `unload` takes).
     [[nodiscard]] std::vector<LoadedLibrary *> collectUnreachable() const;
 };
 

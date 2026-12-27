@@ -50,10 +50,25 @@ namespace
     /// `int64_t` wraps around, which the `unsigned-integer-overflow` sanitizer reports as a fatal error.
     uint64_t addAddend(uint64_t address, int64_t addend)
     {
-        uint64_t result;
+        uint64_t result = 0;
         /// The builtin computes the exact sum and stores it modulo 2^64; wrapping is the intended result here.
         (void)__builtin_add_overflow(address, addend, &result);
         return result;
+    }
+
+    /// Read and write the word that a relocation patches. The ELF specification does not require it to be aligned:
+    /// a pointer field of a packed structure gets an ordinary relocation at an unaligned offset, so access it with
+    /// `memcpy` rather than through a `uint64_t *`, which would be undefined behavior there.
+    uint64_t loadWord(uint64_t address)
+    {
+        uint64_t value = 0;
+        std::memcpy(&value, reinterpret_cast<const void *>(address), sizeof(value));
+        return value;
+    }
+
+    void storeWord(uint64_t address, uint64_t value)
+    {
+        std::memcpy(reinterpret_cast<void *>(address), &value, sizeof(value));
     }
 
     /// The arguments of the process, which glibc passes to the initializers of shared objects as
@@ -1193,7 +1208,7 @@ bool LoadedLibrary::applyOneRelocation(
     const std::function<void(const LoadedLibrary *)> & before_indirect_function_resolver)
 {
     uint32_t type = relocation.type();
-    auto * target = reinterpret_cast<uint64_t *>(load_bias + relocation.offset);
+    uint64_t target = load_bias + relocation.offset;
     /// Every relocation writes into the object itself, and never into its read-only segments (DT_TEXTREL is
     /// rejected). A copy relocation writes the size of its symbol, checked below; every other one writes a word.
     if (type != RelocationType::Copy)
@@ -1201,7 +1216,7 @@ bool LoadedLibrary::applyOneRelocation(
 
     if (type == RelocationType::Relative)
     {
-        *target = addAddend(load_bias, relocation.addend);
+        storeWord(target, addAddend(load_bias, relocation.addend));
     }
     else if (type == RelocationType::IndirectRelative)
     {
@@ -1211,7 +1226,7 @@ bool LoadedLibrary::applyOneRelocation(
         checkExecutable(resolver_address, "the resolver of an indirect function");
         if (before_indirect_function_resolver)
             before_indirect_function_resolver(this);
-        *target = reinterpret_cast<uint64_t>(callIndirectFunctionResolver(resolver_address));
+        storeWord(target, reinterpret_cast<uint64_t>(callIndirectFunctionResolver(resolver_address)));
     }
     else if (type == RelocationType::GlobalData || type == RelocationType::JumpSlot || type == RelocationType::Direct64)
     {
@@ -1225,7 +1240,7 @@ bool LoadedLibrary::applyOneRelocation(
             if (before_indirect_function_resolver)
                 before_indirect_function_resolver(resolved.library);
         }
-        *target = addAddend(reinterpret_cast<uint64_t>(resolved.finalAddress()), relocation.addend);
+        storeWord(target, addAddend(reinterpret_cast<uint64_t>(resolved.finalAddress()), relocation.addend));
     }
     else if (type == RelocationType::Copy)
     {
@@ -1246,19 +1261,19 @@ bool LoadedLibrary::applyOneRelocation(
         /// segments of the defining object.
         uint64_t copy_size = std::min(symbol.size, resolved.symbol->size);
         resolved.library->checkMapped(resolved.address, copy_size, false, "the source of a copy relocation");
-        std::memcpy(target, resolved.address, copy_size);
+        std::memcpy(reinterpret_cast<void *>(target), resolved.address, copy_size);
     }
     else if (type == RelocationType::TLSModuleID)
     {
         /// Symbol index 0 means "this module" (the local-dynamic model).
         if (relocation.symbolIndex() == 0)
-            *target = tls_module_id;
+            storeWord(target, tls_module_id);
         else
         {
             ResolvedSymbol resolved = resolveForRelocation(relocation.symbolIndex(), resolver);
             /// An unresolved weak thread-local reference gets the module id 0, for which the accessor
             /// returns the null address, as for any other unresolved weak reference.
-            *target = resolved.library ? resolved.library->tls_module_id : 0;
+            storeWord(target, resolved.library ? resolved.library->tls_module_id : 0);
         }
     }
     else if (type == RelocationType::TLSModuleOffset)
@@ -1292,7 +1307,7 @@ bool LoadedLibrary::applyOneRelocation(
                 "A thread-local offset relocation in '{}' points to offset {}, outside of the thread-local block "
                 "of {} bytes of '{}'", file_path, offset, module->tls_memory_size, module->file_path);
 
-        *target = offset;
+        storeWord(target, offset);
     }
     else if (type == RelocationType::TLSThreadPointerOffset || type == RelocationType::TLSDescriptor)
     {
@@ -1315,20 +1330,30 @@ void LoadedLibrary::applyCompactRelativeRelocations()
     /// The RELR table is a compact encoding of a long run of R_*_RELATIVE relocations. Each entry is either an
     /// address (low bit clear) that starts a new run, or a bitmap (low bit set) whose bits mark the next 63
     /// pointer-sized slots to be rebased.
-    uint64_t * where = nullptr;
+    /// The addend of a RELR relocation is stored in the target word itself, and it may be negative (e.g. a pointer
+    /// to `__ehdr_start - 1`), so it is added with the same modular arithmetic as the addend of a RELA relocation.
+    auto rebase = [&](uint64_t address)
+    {
+        checkMapped(address, sizeof(uint64_t), true, "the target of a RELR relocation");
+        storeWord(address, addAddend(load_bias, static_cast<int64_t>(loadWord(address))));
+    };
+
+    /// The address of the slot after the last address entry or bitmap: valid once `has_address` is set.
+    uint64_t where = 0;
+    bool has_address = false;
     for (size_t i = 0; i < relr_relocations_count; ++i)
     {
         uint64_t entry = relr_relocations[i];
         if ((entry & 1) == 0)
         {
-            where = reinterpret_cast<uint64_t *>(load_bias + entry);
-            checkMapped(where, sizeof(uint64_t), true, "the target of a RELR relocation");
-            *where += load_bias;
-            ++where;
+            where = load_bias + entry;
+            rebase(where);
+            where += sizeof(uint64_t);
+            has_address = true;
         }
         else
         {
-            if (where == nullptr)
+            if (!has_address)
                 throw Exception(ErrorCodes::CANNOT_PARSE_ELF,
                     "The RELR table of '{}' starts with a bitmap instead of an address", file_path);
 
@@ -1336,12 +1361,9 @@ void LoadedLibrary::applyCompactRelativeRelocations()
             for (uint64_t bit = 0; bitmap != 0; bitmap >>= 1, ++bit)
             {
                 if (bitmap & 1)
-                {
-                    checkMapped(where + bit, sizeof(uint64_t), true, "the target of a RELR relocation");
-                    where[bit] += load_bias;
-                }
+                    rebase(where + bit * sizeof(uint64_t));
             }
-            where += 63;
+            where += 63 * sizeof(uint64_t);
         }
     }
 }
