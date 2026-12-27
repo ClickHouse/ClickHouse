@@ -374,7 +374,7 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
                         return haystack;
                 }
 
-                /// Not by UTF8::seqLength: a row can end in a cut character, and the next row starts right after it.
+                /// The haystack can span several rows, and each row can end in the middle of a UTF-8 character.
                 ++haystack;
                 continue;
             }
