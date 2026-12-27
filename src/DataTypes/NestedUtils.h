@@ -119,7 +119,7 @@ namespace Nested
 }
 
 /// Use this class to extract element columns from columns of nested type in a block, e.g. named Tuple.
-/// The requested name is cut at the first dot: the head names a block column and the tail is a
+/// The requested name is cut at the first dot where the head names a block column and the tail is a
 /// subcolumn of its type, so the result is whatever `SELECT <head>.<tail>` yields for that column.
 class NestedColumnExtractHelper
 {
@@ -142,6 +142,8 @@ private:
     };
 
     const Subcolumns & subcolumnsOf(const ColumnWithTypeAndName & root);
+    std::optional<ColumnWithTypeAndName>
+    extractSubcolumn(const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & column_name, String * name_in_block);
     [[nodiscard]] std::optional<ColumnWithTypeAndName>
     resolveSubcolumn(const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & result_name, String * name_in_block) const;
 
