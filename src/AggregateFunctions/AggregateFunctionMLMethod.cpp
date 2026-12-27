@@ -4,12 +4,15 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnVector.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <base/arithmeticOverflow.h>
+
+#include <array>
 
 
 namespace DB
@@ -554,11 +557,11 @@ void LinearModelData::returnWeights(IColumn & to) const
 
 void LinearModelData::read(ReadBuffer & buf, UInt64 expected_param_num)
 {
-    readBinary(bias, buf);
-    readVectorBinary(weights, buf, expected_param_num);
-    readBinary(iter_num, buf);
-    readVectorBinary(gradient_batch, buf, expected_param_num + 1);
-    readBinary(batch_size, buf);
+    readBinaryLittleEndian(bias, buf);
+    readVectorLittleEndian(weights, buf, expected_param_num);
+    readBinaryLittleEndian(iter_num, buf);
+    readVectorLittleEndian(gradient_batch, buf, expected_param_num + 1);
+    readBinaryLittleEndian(batch_size, buf);
 
     if (weights.size() != expected_param_num)
         throw Exception(
@@ -582,11 +585,11 @@ void LinearModelData::read(ReadBuffer & buf, UInt64 expected_param_num)
 
 void LinearModelData::write(WriteBuffer & buf) const
 {
-    writeBinary(bias, buf);
-    writeBinary(weights, buf);
-    writeBinary(iter_num, buf);
-    writeBinary(gradient_batch, buf);
-    writeBinary(batch_size, buf);
+    writeBinaryLittleEndian(bias, buf);
+    writeVectorLittleEndian(weights, buf);
+    writeBinaryLittleEndian(iter_num, buf);
+    writeVectorLittleEndian(gradient_batch, buf);
+    writeBinaryLittleEndian(batch_size, buf);
     weights_updater->write(buf);
 }
 
@@ -657,14 +660,14 @@ namespace
 
 void Adam::write(WriteBuffer & buf) const
 {
-    writeBinary(average_gradient, buf);
-    writeBinary(average_squared_gradient, buf);
+    writeVectorLittleEndian(average_gradient, buf);
+    writeVectorLittleEndian(average_squared_gradient, buf);
 }
 
 void Adam::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readVectorBinary(average_gradient, buf, expected_size);
-    readVectorBinary(average_squared_gradient, buf, expected_size);
+    readVectorLittleEndian(average_gradient, buf, expected_size);
+    readVectorLittleEndian(average_squared_gradient, buf, expected_size);
     checkUpdaterVectorSize(average_gradient.size(), expected_size);
     checkUpdaterVectorSize(average_squared_gradient.size(), expected_size);
 
@@ -742,13 +745,13 @@ void Adam::addToBatch(
 
 void Nesterov::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readVectorBinary(accumulated_gradient, buf, expected_size);
+    readVectorLittleEndian(accumulated_gradient, buf, expected_size);
     checkUpdaterVectorSize(accumulated_gradient.size(), expected_size);
 }
 
 void Nesterov::write(WriteBuffer & buf) const
 {
-    writeBinary(accumulated_gradient, buf);
+    writeVectorLittleEndian(accumulated_gradient, buf);
 }
 
 void Nesterov::merge(const IWeightsUpdater & rhs, Float64 frac, Float64 rhs_frac)
@@ -809,13 +812,13 @@ void Nesterov::addToBatch(
 
 void Momentum::read(ReadBuffer & buf, UInt64 expected_size)
 {
-    readVectorBinary(accumulated_gradient, buf, expected_size);
+    readVectorLittleEndian(accumulated_gradient, buf, expected_size);
     checkUpdaterVectorSize(accumulated_gradient.size(), expected_size);
 }
 
 void Momentum::write(WriteBuffer & buf) const
 {
-    writeBinary(accumulated_gradient, buf);
+    writeVectorLittleEndian(accumulated_gradient, buf);
 }
 
 void Momentum::merge(const IWeightsUpdater & rhs, Float64 frac, Float64 rhs_frac)
@@ -875,6 +878,28 @@ void IWeightsUpdater::addToBatch(
 
 /// Gradient computers
 
+namespace
+{
+
+/// The feature values of one row: on the stack for up to 64 features, otherwise in a vector.
+class RowValues
+{
+public:
+    explicit RowValues(size_t size) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+        : heap_values(size > stack_size ? size : 0)
+    {
+    }
+
+    [[nodiscard]] Float64 * data() { return heap_values.empty() ? stack_values.data() : heap_values.data(); }
+
+private:
+    static constexpr size_t stack_size = 64;
+    std::array<Float64, stack_size> stack_values;
+    VectorWithMemoryTracking<Float64> heap_values;
+};
+
+}
+
 void LogisticRegression::predict(
     ColumnVector<Float64>::Container & container,
     const ColumnsWithTypeAndName & arguments,
@@ -922,7 +947,8 @@ void LogisticRegression::compute(
 {
     Float64 derivative = bias;
 
-    VectorWithMemoryTracking<Float64> values(weights.size());
+    RowValues row_values(weights.size());
+    Float64 * const values = row_values.data();
 
     for (size_t i = 0; i < weights.size(); ++i)
     {
@@ -997,7 +1023,8 @@ void LinearRegression::compute(
 {
     Float64 derivative = (target - bias);
 
-    VectorWithMemoryTracking<Float64> values(weights.size());
+    RowValues row_values(weights.size());
+    Float64 * const values = row_values.data();
 
 
     for (size_t i = 0; i < weights.size(); ++i)

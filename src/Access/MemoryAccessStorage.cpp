@@ -2,7 +2,7 @@
 #include <Access/AccessChangesNotifier.h>
 #include <base/scope_guard.h>
 #include <boost/container/flat_set.hpp>
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 namespace DB

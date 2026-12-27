@@ -26,9 +26,9 @@ boxes = []
 for element in root.iter():
     if not element.tag.endswith('}path') or 'bar' not in (element.get('class') or '').split():
         continue
-    # The outline of a bar is made of the commands M, H, V, Q and Z with absolute coordinates.
+    # The outline of a bar is made of the commands M, H, V and Z with absolute coordinates.
     xs, ys = [], []
-    for command, arguments in re.findall(r'([MHVQZ])([^MHVQZ]*)', element.get('d')):
+    for command, arguments in re.findall(r'([MHVZ])([^MHVZ]*)', element.get('d')):
         numbers = [float(number) for number in re.findall(r'-?[0-9.]+(?:e-?[0-9]+)?', arguments)]
         if command == 'H':
             xs += numbers

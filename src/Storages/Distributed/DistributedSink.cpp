@@ -38,6 +38,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/createHardLink.h>
 #include <Common/logger_useful.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/scope_guard_safe.h>
 #include <Core/Settings.h>
@@ -365,9 +366,16 @@ void DistributedSink::initWritingJobs(const Block & first_block, size_t start, s
 }
 
 
+void DistributedSink::waitForPool()
+{
+    CPULeaseParkGuard cpu_park;
+    pool->wait();
+}
+
+
 void DistributedSink::waitForJobs()
 {
-    pool->wait();
+    waitForPool();
 
     /// Neither the elapsed-time verdict below nor the job count says anything useful about an insert
     /// that is being cancelled.
@@ -407,6 +415,14 @@ DistributedSink::runWritingJob(JobReplica & job, const Block & current_block, si
         /// Avoid Logical error: 'Pipeline for PushingPipelineExecutor was finished before all data was inserted' (whatever it means)
         if (isCancelled())
             throw Exception(ErrorCodes::ABORTED, "Writing job was cancelled");
+
+        /// The executor keeps its CPU slot between the blocks, so park it when the job ends.
+        if (job.executor)
+            job.executor->unparkCPUSlot();
+        SCOPE_EXIT({
+            if (job.executor)
+                job.executor->parkCPUSlot();
+        });
 
         OpenTelemetry::SpanHolder span(__PRETTY_FUNCTION__);
 
@@ -658,7 +674,7 @@ void DistributedSink::writeSync(const Block & block)
     }
     catch (...)
     {
-        pool->wait();
+        waitForPool();
         throw;
     }
 
@@ -714,13 +730,13 @@ void DistributedSink::onFinish()
         }
         catch (...)
         {
-            pool->wait();
+            waitForPool();
             throw;
         }
 
         try
         {
-            pool->wait();
+            waitForPool();
             log_performance();
         }
         catch (Exception & exception)
@@ -1059,7 +1075,11 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
             const std::string_view header = header_buf.stringView();
             writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
             writeStringBinary(header, out);
-            writePODBinary(CityHash_v1_0_2::CityHash128(header.data(), header.size()), out);
+            /// The checksum is two little-endian numbers, as the checksum of a compressed block:
+            /// the file may be read on a platform with another byte order.
+            const auto header_checksum = CityHash_v1_0_2::CityHash128(header.data(), header.size());
+            writeBinaryLittleEndian(header_checksum.low64, out);
+            writeBinaryLittleEndian(header_checksum.high64, out);
 
             stream.write(block);
 

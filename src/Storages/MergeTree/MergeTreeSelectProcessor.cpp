@@ -13,6 +13,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/PredicateStatisticsLog.h>
+#include <Interpreters/extractStringValueFilters.h>
 #include <Processors/Chunk.h>
 #include <Processors/Merges/Algorithms/MergeTreeReadInfo.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -88,6 +89,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool apply_string_filters_during_scan;
     extern const SettingsUInt64 predicate_statistics_sample_rate;
 }
 
@@ -173,16 +175,56 @@ void MergeTreeIndexBuildContext::addAnalyzedReadRanges(size_t part_index, const 
     part_ranges = std::move(merged);
 }
 
+void MergeTreeIndexBuildContext::setPartsEvaluatedPerTask(const RangesInDataParts & parts)
+{
+    for (const auto & part : parts)
+    {
+        auto it = parts_evaluated_per_task.find(part.part_index_in_query);
+        if (it != parts_evaluated_per_task.end())
+            std::call_once(it->second->decided, [&] { it->second->per_task = true; });
+    }
+}
+
 MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResult(const MergeTreeReadTask & task) const
 {
     const size_t part_index = task.getInfo().part_index_in_query;
     const auto & skip_input = read_ranges.at(part_index);
+    auto & remaining_marks = part_remaining_marks.at(part_index).value;
+    /// When the last task of the part is done with the marks it reads, the result of the part, if any, is released.
+    const size_t task_marks = task.getNumMarksToRead();
+    const auto release_task_marks = [&]
+    {
+        if (remaining_marks.fetch_sub(task_marks, std::memory_order_acq_rel) == task_marks)
+            index_reader_pool->clear(part_index);
+    };
+
+    bool evaluate_for_task = evaluate_skip_indexes_per_task;
+    if (evaluate_for_task && min_marks_to_evaluate_skip_indexes_per_task)
+    {
+        auto & part = *parts_evaluated_per_task.at(part_index);
+        std::call_once(part.decided, [&] { part.per_task = task_marks >= min_marks_to_evaluate_skip_indexes_per_task; });
+        evaluate_for_task = part.per_task;
+    }
+
+    if (evaluate_for_task)
+    {
+        const auto & alter_conversions = task.getInfo().alter_conversions;
+        auto result = index_reader_pool->buildSkipIndexReadResult(
+            task.getInfo().data_part_info,
+            SkipIndexReadInput{task.getMarkRanges(), skip_input.read_hints, skip_input.part_starting_offset_in_query},
+            task.getMainReader().getStorageSnapshot()->metadata,
+            alter_conversions->getColumnsInvalidatingIndexes(),
+            alter_conversions->getValueUpdatedColumns(),
+            task.getSkipIndexReaders());
+        release_task_marks();
+        return result;
+    }
+
     auto it = projection_read_ranges.find(part_index);
     static RangesInDataParts empty_parts_ranges;
     const auto & projection_parts_ranges = it != projection_read_ranges.end() ? it->second : empty_parts_ranges;
-    auto & remaining_marks = part_remaining_marks.at(part_index).value;
 
-    auto storage_snapshot = task.getMainReader().getStorageSnapshot();
+    const auto & storage_snapshot = task.getMainReader().getStorageSnapshot();
     const auto all_updated_columns = task.getInfo().alter_conversions->getColumnsInvalidatingIndexes();
     const auto & value_updated_columns = task.getInfo().alter_conversions->getValueUpdatedColumns();
     auto index_read_result = index_reader_pool->getOrBuildIndexReadResult(
@@ -191,11 +233,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
     /// Atomically subtract the number of marks this task will read from the total remaining marks. If the
     /// remaining marks after subtraction reach zero, this is the last task for the part, and we can trigger
     /// cleanup of any per-part cached resources (e.g., skip index read result or projection index bitmaps).
-    size_t task_marks = task.getNumMarksToRead();
-    bool part_last_task = remaining_marks.fetch_sub(task_marks, std::memory_order_acq_rel) == task_marks;
-
-    if (part_last_task)
-        index_reader_pool->clear(part_index);
+    release_task_marks();
 
     return index_read_result;
 }
@@ -497,13 +535,33 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     return prewhere_actions;
 }
 
+StringValueFiltersPtr MergeTreeSelectProcessor::getStringValueFilters(
+    const PrewhereInfoPtr & prewhere_info, const FilterDAGInfoPtr & row_level_filter, bool has_patch_parts, const Settings & settings)
+{
+    /// The readers check every value of the corresponding String columns and read non-matching values as empty strings.
+    /// This is allowed only when PREWHERE is guaranteed to filter out the non-matching rows (`need_filter`),
+    /// so that the replaced values can never appear in the query result.
+    if (!settings[Setting::apply_string_filters_during_scan] || !prewhere_info || !prewhere_info->need_filter)
+        return nullptr;
+
+    /// Patches are applied to the rows matched by their sorting key values, which must not be substituted.
+    if (has_patch_parts)
+        return nullptr;
+
+    return extractStringValueFilters(
+        prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, row_level_filter ? &row_level_filter->actions : nullptr);
+}
+
 ChunkAndProgress
 MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const
 {
     if (!current_task.getReadersChain().isInitialized())
+    {
+        auto index_read_result = current_task.readIndexes(merge_tree_index_build_context);
         current_task.initializeReadersChain(
-            prewhere_actions, merge_tree_index_build_context, lazy_materializing_rows,
+            prewhere_actions, std::move(index_read_result), lazy_materializing_rows,
             read_steps_performance_counters, reader_settings.collect_predicate_statistics);
+    }
 
     auto res = task_algorithm.readFromTask(current_task);
 

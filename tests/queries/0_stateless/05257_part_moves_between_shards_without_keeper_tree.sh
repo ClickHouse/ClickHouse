@@ -27,7 +27,8 @@ ${CLIENT} -q "KILL PART_MOVE_TO_SHARD WHERE database = currentDatabase()
 # listing really was attempted on the absent path and really was answered with no such node.
 ${CLIENT} -q "SYSTEM FLUSH LOGS zookeeper_log"
 ${CLIENT} -q "SELECT count() > 0 FROM system.zookeeper_log
-              WHERE path = '/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/absent/part_moves_shard'
+              WHERE event_date >= yesterday() AND event_time >= now() - 600
+              AND path = '/clickhouse/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/absent/part_moves_shard'
               AND type = 'Response' AND error = 'ZNONODE'"
 
 ${CLIENT} -q "DROP TABLE no_keeper_tree SYNC"

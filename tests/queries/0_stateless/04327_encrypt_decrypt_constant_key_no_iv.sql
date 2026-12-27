@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: Depends on OpenSSL
-
 -- Encrypting/decrypting with a constant key (and absent or empty IV) must produce exactly
 -- the same result as with a non-constant key, for every row. This guards against any
 -- constant-key specialization diverging from the generic path -- e.g. by reusing a single

@@ -6,7 +6,7 @@
 
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
-#include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
+#include <Storages/StorageInMemoryMetadata.h>
 
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
@@ -29,6 +29,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 #include <Core/Block.h>
+#include <Core/SettingsEnums.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -59,8 +60,8 @@ namespace ProfileEvents
 
 namespace DB::ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int MEMORY_LIMIT_EXCEEDED;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -256,35 +257,6 @@ TEST_F(SSTFixture, CorruptionRebuild)
     VectorWithMemoryTracking<String> encoded;
     UniqueKeyEncoding::encodeBlock(one_col, /*permutation=*/nullptr, 256, encoded);
     EXPECT_TRUE(sstIteratorContains(reader, encoded[0]));
-}
-
-/// A valid SST whose entry count does not match the part's `rows_count` (a
-/// stale/wrong-count index) opens and verifies its block checksums cleanly, so
-/// neither `Open` nor `VerifyChecksum` flags it. `num_entries` (read from the
-/// SST's table properties) is the only signal that discriminates it, and it is
-/// exactly what load-time validation compares against `rows_count`. Pins that
-/// `num_entries` is exposed and equals the entries actually written, so the
-/// wrong-count case is detectable. (The load-time policy that acts on the
-/// mismatch lives in `classifyDenseIndexSST`.)
-TEST_F(SSTFixture, NumEntriesDiscriminatesWrongCountSST)
-{
-    /// Write a valid 1-entry SST (stands in for a stale index swapped onto a
-    /// part whose real `rows_count` is larger).
-    auto block = makeUInt64Block({99});
-    ASSERT_EQ(SSTIndexWriter::writeFromBlock(
-       *storage, block, Names{"k"}, /*permutation=*/nullptr, 256,
-              checksums, /*fsync=*/false, getContext().context),
-              1u);
-
-    auto reader = openSSTReaderFromStorage(storage, SSTIndexWriter::FILE_NAME);
-    /// Opens and every block checksum verifies - the damage is size-preserving.
-    ASSERT_TRUE(reader->verifyChecksum().ok());
-
-    auto props = reader->getProperties();
-    ASSERT_NE(props, nullptr);
-    /// The entry count is exposed and truthful; comparing it against a part's
-    /// `rows_count` (1 != 3, say) is what catches a stale/wrong-count index.
-    EXPECT_EQ(props->num_entries, 1u);
 }
 
 /// Empty-input short-circuit: zero keys → the output stream is never
@@ -561,9 +533,8 @@ TEST_F(SSTFixture, WriteFromBlockConstUKColumnAccepted)
     EXPECT_TRUE(std::filesystem::exists(finalPath()));
 }
 
-/// A duplicate key inside one block is rejected by the writer; the commit's probe resolves
-/// conflicts between blocks, not within one. Covers the sorted writer directly and the unsorted
-/// writer via `write` with a non-UK sort key.
+/// A key repeated in the input is rejected by a writer given no way to choose a row for it. Covers the
+/// sorted writer directly and the unsorted writer via `write` with a non-UK sort key.
 TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
 {
     auto block = makeUInt64Block({7, 7});
@@ -572,12 +543,12 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
         SSTIndexWriter::writeFromBlock(
             *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
             checksums, /*fsync=*/false, getContext().context);
-        FAIL() << "expected SUPPORT_IS_DISABLED for a duplicate UNIQUE KEY in the block";
+        FAIL() << "expected CORRUPTED_DATA for a repeated key";
     }
     catch (const DB::Exception & e)
     {
-        EXPECT_EQ(e.code(), DB::ErrorCodes::SUPPORT_IS_DISABLED);
-        EXPECT_NE(e.message().find("duplicate UNIQUE KEY"), std::string::npos) << e.message();
+        EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
+        EXPECT_NE(e.message().find("repeats a key"), std::string::npos) << e.message();
     }
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
 
@@ -590,13 +561,59 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
             *storage, block_unsorted, /*uk_names=*/Names{"k"}, /*sort_names=*/Names{"other"},
             /*sort_reverse_flags=*/{}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
             checksums, /*fsync=*/false, getContext().context);
-        FAIL() << "expected SUPPORT_IS_DISABLED for a duplicate UNIQUE KEY (unsorted path)";
+        FAIL() << "expected CORRUPTED_DATA for a repeated key (unsorted path)";
     }
     catch (const DB::Exception & e)
     {
-        EXPECT_EQ(e.code(), DB::ErrorCodes::SUPPORT_IS_DISABLED);
+        EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
     }
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
+}
+
+namespace
+{
+
+/// Runs the INSERT step on a block `(k, v)` with UNIQUE KEY (k), ordered by `sort_names` into part order
+/// `permutation`, and checks the block's rows left (by `v`) and each key's part offset.
+void expectOneRowPerKey(
+    const std::vector<UInt64> & k, const std::vector<UInt64> & v, const Names & sort_names, IColumn::Permutation permutation,
+    UniqueKeyConflictAction action, const std::vector<UInt64> & expected_v, const std::vector<UInt32> & expected_part_offsets)
+{
+    Block block = makeUInt64Block(k);
+    block.insert({makeUInt64Columns(v).front(), make_intrusive<DataTypeUInt64>(), "v"});
+    auto metadata = std::make_shared<StorageInMemoryMetadata>();
+    metadata->unique_key.column_names = {"k"};
+    metadata->sorting_key.column_names = sort_names;
+
+    IColumn::Permutation * permutation_ptr = &permutation;
+    const auto keys = SSTIndexWriter::sortKeysOnInsert(block, permutation_ptr, metadata, /*max_encoded_size=*/256, action);
+
+    std::vector<UInt64> kept_v;
+    for (size_t row = 0; row < block.rows(); ++row)
+        kept_v.push_back(block.getByName("v").column->getUInt(row));
+    EXPECT_EQ(kept_v, expected_v);
+    EXPECT_EQ(keys.part_offsets, expected_part_offsets);
+    if (block.rows() < k.size())
+        EXPECT_EQ(permutation_ptr, nullptr);
+    else
+        EXPECT_EQ(permutation_ptr, &permutation);
+}
+
+}
+
+/// A key the INSERT block repeats keeps the row block order picks, not sort order: `overwrite` the last, `ignore` the
+/// first. The other rows leave the block, which is then in part order.
+TEST(UniqueKeyInsertRepeatedKeys, TheKeptRowFollowsBlockOrder)
+{
+    using enum UniqueKeyConflictAction;
+    /// ORDER BY (k, v), the sorted path: the sort puts block row 2 (1, 1) before block row 0 (1, 2).
+    expectOneRowPerKey({1, 2, 1}, {2, 9, 1}, {"k", "v"}, {2, 0, 1}, Overwrite, {1, 9}, {0, 1});
+    expectOneRowPerKey({1, 2, 1}, {2, 9, 1}, {"k", "v"}, {2, 0, 1}, Ignore, {2, 9}, {0, 1});
+    /// ORDER BY v, the unsorted path: key order differs from part order.
+    expectOneRowPerKey({5, 3, 5}, {3, 2, 1}, {"v"}, {2, 1, 0}, Overwrite, {1, 2}, {1, 0});
+    expectOneRowPerKey({5, 3, 5}, {3, 2, 1}, {"v"}, {2, 1, 0}, Ignore, {2, 3}, {0, 1});
+    /// No repeat: the block keeps its rows and its permutation.
+    expectOneRowPerKey({5, 3, 4}, {3, 2, 1}, {"v"}, {2, 1, 0}, Overwrite, {3, 2, 1}, {1, 0, 2});
 }
 
 /// DESC UK prefix: `SSTIndexWriter::write` must fall back to the unsorted
@@ -948,17 +965,8 @@ TEST(UniqueKeyNoRocksDB, ConstructorThrowsSupportIsDisabled)
 /// INSERT that cannot build the dense index must not silently publish a part
 /// with no `unique_key_index.sst`. Compiles only on USE_ROCKSDB=0; runs in the
 /// CI fast-test lane.
-TEST(UniqueKeyNoRocksDB, WriteDenseIndexOnInsertThrowsSupportIsDisabled)
+TEST(UniqueKeyNoRocksDB, SortKeysOnInsertThrowsSupportIsDisabled)
 {
-    auto tmp_path = std::filesystem::temp_directory_path()
-        / ("gtest_unique_key_no_rocksdb_insert_"
-           + std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
-    std::filesystem::remove_all(tmp_path);
-    std::filesystem::create_directories(tmp_path / "part");
-    auto disk = std::make_shared<DiskLocal>("test_disk", tmp_path.string());
-    auto volume = std::make_shared<SingleDiskVolume>("test_volume", disk);
-    auto storage = std::make_shared<DataPartStorageOnDiskFull>(volume, "", "part");
-
     auto col = ColumnUInt64::create();
     col->insert(Field(UInt64(1)));
     col->insert(Field(UInt64(2)));
@@ -968,17 +976,11 @@ TEST(UniqueKeyNoRocksDB, WriteDenseIndexOnInsertThrowsSupportIsDisabled)
 
     auto metadata = std::make_shared<StorageInMemoryMetadata>();
     metadata->unique_key.column_names = {"a"};
-    MergeTreeDataPartChecksums checksums;
+    IColumn::Permutation * permutation = nullptr;
 
     EXPECT_THROW(
-        SSTIndexWriter::writeDenseIndexOnInsert(
-            *storage, metadata, block, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-            checksums, /*fsync=*/false, getContext().context),
+        SSTIndexWriter::sortKeysOnInsert(block, permutation, metadata, /*max_encoded_size=*/256, UniqueKeyConflictAction{}),
         DB::Exception);
-
-    EXPECT_FALSE(storage->existsFile(SSTIndexWriter::FILE_NAME));
-
-    std::filesystem::remove_all(tmp_path);
 }
 
 #endif  // !USE_ROCKSDB

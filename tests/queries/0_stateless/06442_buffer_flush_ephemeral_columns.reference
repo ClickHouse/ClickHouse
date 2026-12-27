@@ -1,0 +1,6 @@
+before the flush	2
+only ephemeral	11
+direct insert	42	UInt32	41
+flush	42	UInt32	41
+flush, given m	42	UInt32	given
+unbuffered	42	UInt32	41
