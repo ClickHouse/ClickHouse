@@ -319,7 +319,8 @@ std::optional<std::string> resolvePath(const std::string & path, Traversal & tra
             continue;
         }
 
-        if (++links_followed > 40)
+        ++links_followed;
+        if (links_followed > 40)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many levels of symbolic links in {}", path);
 
         std::string target(PATH_MAX, '\0');
@@ -1399,7 +1400,8 @@ std::string checkPidFile(const std::string & pid_file, const std::vector<Mount> 
         {
             /// Only root can replace a link owned by root in a directory owned by root that nobody else can write.
             struct stat directory{};
-            if (remaining.empty() || ++links > max_links || st.st_uid != 0 || ::lstat(current.c_str(), &directory) != 0
+            ++links;
+            if (remaining.empty() || links > max_links || st.st_uid != 0 || ::lstat(current.c_str(), &directory) != 0
                 || directory.st_uid != 0 || (directory.st_mode & (S_IWGRP | S_IWOTH)))
                 return fmt::format(
                     "the pid file {} has the symbolic link {} on its way, which code inside could change if the directory "
