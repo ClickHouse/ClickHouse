@@ -3,6 +3,7 @@
 
 -- `_table` and `_database` in a query with a filter that the read applies itself: a `PREWHERE`, or a row policy.
 
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 DROP VIEW IF EXISTS v_virtual;
 DROP VIEW IF EXISTS v_virtual_of_view;
 DROP VIEW IF EXISTS v_virtual_memory;
@@ -23,6 +24,8 @@ CREATE VIEW v_virtual_memory AS SELECT a, b FROM memory_virtual;
 CREATE MATERIALIZED VIEW mv_virtual ENGINE = MergeTree ORDER BY a AS SELECT a, b FROM t_virtual;
 CREATE TABLE merge_virtual (a UInt64, b UInt64) ENGINE = Merge(currentDatabase(), '^memory_virtual$');
 CREATE TABLE buffer_virtual (a UInt64, b UInt64) ENGINE = Buffer(currentDatabase(), memory_virtual, 1, 100, 100, 1000000, 1000000, 100000000, 100000000);
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE VIEW {CLICKHOUSE_DATABASE_1:Identifier}.v_virtual_other AS SELECT a, b FROM t_virtual;
 
 {% for table in ['t_virtual', 'memory_virtual', 'log_virtual'] -%}
 INSERT INTO {{ table }} SELECT number, number % 10 FROM numbers(0, 400);
@@ -41,6 +44,7 @@ SELECT '{{ table }}', _table, count() FROM {{ table }} {{ clause }} b = 1 GROUP 
 SELECT 'view()', _table, count() FROM view(SELECT a, b FROM t_virtual) {{ clause }} b = 1 GROUP BY _table;
 SELECT _database = currentDatabase() AS d, count() FROM v_virtual {{ clause }} b = 1 GROUP BY d;
 SELECT _database = currentDatabase() AS d, count() FROM memory_virtual {{ clause }} b = 1 GROUP BY d;
+SELECT _database = currentDatabase() AS d, count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.v_virtual_other {{ clause }} b = 1 GROUP BY d;
 SELECT _table, count(), sum(a) FROM v_virtual {{ clause }} b = 1 GROUP BY _table;
 SELECT _table, a, b FROM memory_virtual {{ clause }} b = 1 ORDER BY a LIMIT 2;
 
@@ -51,6 +55,8 @@ SELECT '{{ table }}', count() FROM {{ table }} {{ clause }} _table = 'x';
 SELECT '{{ table }}', count(), sum(a) FROM (SELECT * FROM {{ table }} {{ clause }} _database = currentDatabase() AND b = 1) WHERE a >= 500;
 {% endfor -%}
 SELECT _table, count() FROM v_virtual {{ clause }} _table = 'v_virtual' AND b = 1 GROUP BY _table;
+SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.v_virtual_other {{ clause }} _database = currentDatabase();
+SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.v_virtual_other {{ clause }} _database = {CLICKHOUSE_DATABASE_1:String} AND b = 1;
 
 SELECT '{{ clause }} in a join';
 SELECT l._table, count() FROM v_virtual AS l JOIN v_virtual_memory AS r ON l.a = r.a {{ clause }} l.b = 1 GROUP BY l._table;
@@ -59,10 +65,13 @@ SELECT count() FROM v_virtual AS l JOIN v_virtual_memory AS r ON l.a = r.a {{ cl
 SELECT count() FROM v_virtual AS l JOIN v_virtual_memory AS r ON l.a = r.a {{ clause }} r._table = 'v_virtual_memory';
 SELECT l._table, count() FROM memory_virtual AS l JOIN v_virtual AS r ON l.a = r.a {{ clause }} l.b = 1 GROUP BY l._table;
 SELECT count() FROM memory_virtual AS l JOIN v_virtual AS r ON l.a = r.a {{ clause }} r._table = 'v_virtual';
+SELECT count() FROM v_virtual AS l JOIN v_virtual_memory AS r ON l.a = r.a {{ clause }} l._table = 'v_virtual_memory';
+SELECT count() FROM v_virtual AS l JOIN v_virtual_memory AS r ON l.a = r.a {{ clause }} r._table = 'v_virtual';
 
 SELECT '{{ clause }} on two shards';
 SELECT _table, count() FROM remote('127.0.0.{1,2}', currentDatabase(), v_virtual) {{ clause }} b = 1 GROUP BY _table;
 SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), v_virtual) {{ clause }} _table = 'v_virtual';
+SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), v_virtual) {{ clause }} _table = 't_virtual';
 
 {% endfor -%}
 
@@ -72,7 +81,14 @@ SELECT count(), sum(a) FROM
     SELECT l.a AS a FROM t_virtual AS l JOIN (SELECT a FROM v_virtual_memory PREWHERE _table = 'v_virtual_memory' AND b = 1) AS r ON l.a = r.a
 )
 SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
-    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_plan_based = 0;
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_plan_based = 0, automatic_parallel_replicas_mode = 0,
+    make_distributed_plan = 0, log_comment = '06502_prewhere_virtual_columns_of_view_parallel_replicas';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['ParallelReplicasUsedCount'] > 0 FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
+    AND log_comment = '06502_prewhere_virtual_columns_of_view_parallel_replicas' AND type = 'QueryFinish' AND is_initial_query
+ORDER BY event_time_microseconds DESC LIMIT 1
+SETTINGS enable_parallel_replicas = 0;
 
 SELECT 'a row policy on a column, a virtual column is selected';
 DROP ROW POLICY IF EXISTS p_virtual ON v_virtual, memory_virtual, mv_virtual, log_virtual;
@@ -94,6 +110,7 @@ CREATE ROW POLICY p_virtual ON log_virtual USING _table = 'log_virtual' AND b = 
 SELECT count() FROM log_virtual AS l JOIN v_virtual AS r ON l.a = r.a;
 DROP ROW POLICY p_virtual ON log_virtual;
 
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 DROP VIEW v_virtual;
 DROP VIEW v_virtual_of_view;
 DROP VIEW v_virtual_memory;
