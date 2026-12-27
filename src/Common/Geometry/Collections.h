@@ -44,6 +44,31 @@ bool haveOneDimension(std::span<const GeometryView> members);
 /// if they are from more than one member.
 void membersOfOneDimension(std::span<const GeometryView> members, Geometry & result);
 
+/** The members of a collection with all its points as one `MultiPoint` and all its lines as one `MultiLineString`.
+  * The polygons stay as they are: the polygons of a collection can overlap, which the polygons of a `MultiPolygon`
+  * cannot. The members without points are left out.
+  *
+  * It is for a function of two geometries whose result for a union of geometries follows from its results
+  * for the geometries (the distance, an intersection): for two collections it is computed for every pair of their
+  * members, and a collection can have thousands of points, which are one geometry here.
+  */
+class MembersWithMergedPointsAndLines
+{
+public:
+    /// A collection of that many members and more is worth the copy of its points.
+    static constexpr size_t min_members = 8;
+
+    /// The result refers to the object and to the members that were given.
+    std::span<const GeometryView> assign(std::span<const GeometryView> members);
+
+private:
+    Geometry points;
+    Geometry lines;
+    Vector<Part> points_parts;
+    Vector<Part> lines_parts;
+    Vector<GeometryView> views;
+};
+
 /// The lines and the rings of the members as one `MultiLineString` (a ring that is not closed gets its closing point),
 /// and, with `with_points`, every point of the members as a line of one point: what a function that looks only
 /// at the vertices and the segments of a geometry (the Hausdorff distance, the minimum clearance) or only at its lines

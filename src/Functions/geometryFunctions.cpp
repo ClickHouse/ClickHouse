@@ -1977,6 +1977,11 @@ public:
         VectorWithMemoryTracking<size_t> member_indices;
         /// By the position of the argument: the members of a collection as one geometry.
         VectorWithMemoryTracking<Geo::Geometry> merged_members;
+        /// For the functions that are called for the combinations of the members of collections: the members
+        /// by the number of the argument among the ones that are collections, and, by the position of an argument,
+        /// the points and the lines of a large collection as one geometry each.
+        VectorWithMemoryTracking<std::span<const Geo::GeometryView>> fold_members;
+        VectorWithMemoryTracking<Geo::MembersWithMergedPointsAndLines> merged_for_pairs;
         VectorWithMemoryTracking<Geo::Vector<Geo::Part>> merged_parts;
         /// The arrays that a function returns for the members of a collection, put together.
         Geo::Vector<Geo::Geometry> concatenated_geometries;
@@ -2249,9 +2254,30 @@ public:
                         throw Exception(
                             ErrorCodes::LOGICAL_ERROR, "Function {} cannot combine its results for the members of a collection", getName());
 
-                    bool has_members = true;
+                    /// Every combination of the members of two collections is a call, and a collection can have thousands
+                    /// of points. These policies are the ones of the functions whose result for a union of geometries
+                    /// follows from the results for the geometries, so the points and the lines of a large collection
+                    /// are taken as one geometry each.
+                    /// The collection of a constant argument stays as it is for the next rows: the members that
+                    /// the function is called for are kept apart.
+                    fold_members.clear();
                     for (const size_t position : expanded_positions)
-                        has_members = has_members && !collections[position].members.empty();
+                        fold_members.push_back(collections[position].members);
+
+                    if (expanded_positions.size() > 1 && policy != GeometryCollectionPolicy::Sum && policy != GeometryCollectionPolicy::Max)
+                    {
+                        if (merged_for_pairs.empty())
+                            merged_for_pairs.resize(arity);
+                        for (size_t k = 0; k < expanded_positions.size(); ++k)
+                        {
+                            if (fold_members[k].size() >= Geo::MembersWithMergedPointsAndLines::min_members)
+                                fold_members[k] = merged_for_pairs[expanded_positions[k]].assign(fold_members[k]);
+                        }
+                    }
+
+                    bool has_members = true;
+                    for (const std::span<const Geo::GeometryView> & members : fold_members)
+                        has_members = has_members && !members.empty();
 
                     Float64 total_float64 = 0;
                     Int64 total_int64 = 0;
@@ -2268,7 +2294,7 @@ public:
                         for (size_t k = 0; k < expanded_positions.size(); ++k)
                         {
                             const size_t position = expanded_positions[k];
-                            const Geo::GeometryView & member = collections[position].members[member_indices[k]];
+                            const Geo::GeometryView & member = fold_members[k][member_indices[k]];
                             is_taken = is_taken && (masks[position] & kindMask(member.type));
                             if (policy == GeometryCollectionPolicy::AllOfSome)
                                 is_taken = is_taken && !Geo::isEmpty(member);
@@ -2325,7 +2351,7 @@ public:
                         for (; k < expanded_positions.size(); ++k)
                         {
                             ++member_indices[k];
-                            if (member_indices[k] < collections[expanded_positions[k]].members.size())
+                            if (member_indices[k] < fold_members[k].size())
                                 break;
                             member_indices[k] = 0;
                         }

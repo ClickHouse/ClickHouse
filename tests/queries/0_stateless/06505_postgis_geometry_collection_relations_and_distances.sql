@@ -26,6 +26,17 @@ SELECT round(ST_DistanceSphere('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 
 WITH 'POINT(0 0)' AS p, 'GEOMETRYCOLLECTION(POINT(1 0),POINT(0 1.001))' AS c, 'MULTIPOINT(1 0,0 1.001)' AS m
 SELECT round(distanceSpheroid(p, c), 3), round(distanceSpheroid(p, m), 3), round(distanceSpheroid(c, p), 3), round(lengthSpheroid(shortestLineSpheroid(p, c)), 3), dWithinSpheroid(p, c, 111000), dWithinSpheroid(p, m, 111000), dWithinSpheroid(c, p, 111320), dWithinSpheroid(p, m, 111320), dWithinSpheroid('GEOMETRYCOLLECTION EMPTY', p, 1e9), distanceSpheroid('GEOMETRYCOLLECTION EMPTY', p);
 SELECT ST_MaxDistance('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(0 0)'), ST_AsText(ST_LongestLine('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(0 0)'));
+-- Two collections of thousands of members: the points and the lines of each are one geometry for these functions,
+-- and not millions of pairs of members. The results are the ones of the multi-geometries of the same points.
+WITH arrayMap(i -> concat(toString(intHash64(i) % 100000), ' ', toString(intHash64(i + 1000000) % 100000)), range(1000)) AS pa,
+     arrayMap(i -> concat(toString(200000 + intHash64(i + 5000000) % 100000), ' ', toString(intHash64(i + 7000000) % 100000)), range(1000)) AS pb,
+     concat('GEOMETRYCOLLECTION(', arrayStringConcat(arrayMap(x -> concat('POINT(', x, ')'), pa), ','), ')') AS a,
+     concat('GEOMETRYCOLLECTION(', arrayStringConcat(arrayMap(x -> concat('POINT(', x, ')'), pb), ','), ',LINESTRING(400000 0,400000 9),POLYGON((500000 0,500009 0,500009 9,500000 0)))') AS b,
+     concat('MULTIPOINT(', arrayStringConcat(arrayMap(x -> concat('(', x, ')'), pa), ','), ')') AS ma,
+     concat('MULTIPOINT(', arrayStringConcat(arrayMap(x -> concat('(', x, ')'), pb), ','), ')') AS mb
+SELECT ST_Distance(a, b) = ST_Distance(ma, mb), ST_Distance(a, b), ST_AsText(ST_ShortestLine(a, b)) = ST_AsText(ST_ShortestLine(ma, mb)), ST_AsText(ST_ClosestPoint(b, a)) = ST_AsText(ST_ClosestPoint(mb, ma)),
+    ST_DWithin(a, b, ST_Distance(ma, mb)), ST_DWithin(a, b, ST_Distance(ma, mb) - 1), ST_Intersects(a, b), ST_Disjoint(a, b), ST_Intersects(a, concat('GEOMETRYCOLLECTION(', arrayStringConcat(arrayMap(x -> concat('POINT(', x, ')'), arrayReverse(pa)), ','), ')'));
+
 -- Every point of the second argument is within the distance of the first one.
 SELECT ST_DFullyWithin('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(1 1,6 1))', 2), ST_DFullyWithin('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(1 1,6.5 1))', 2), ST_DFullyWithin('GEOMETRYCOLLECTION(POINT(0 0),POINT(10 0))', 'LINESTRING(1 0,9 0)', 4), ST_DFullyWithin('GEOMETRYCOLLECTION(POINT(0 0),POINT(10 0))', 'LINESTRING(1 0,9 0)', 5);
 

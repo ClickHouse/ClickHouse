@@ -52,6 +52,9 @@ public:
 
     [[nodiscard]] Geo::PreparedDistance & getSearch() { return search; }
 
+    /// The points and the lines of large collections as one geometry each, see `findNearestMembers`.
+    std::array<Geo::MembersWithMergedPointsAndLines, 2> merged_members;
+
 private:
     Geo::PreparedDistance search;
 };
@@ -68,7 +71,7 @@ bool closestPoint(const Geo::CollectionView & a, const Geo::CollectionView & b, 
     GeometryView nearest_a;
     GeometryView nearest_b;
     auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceBetween(x, y); };
-    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, nearest_a, nearest_b))
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, state.merged_members, nearest_a, nearest_b))
         return false;
     return state.getSearch().closestPoint(nearest_a, nearest_b, result);
 }
@@ -78,7 +81,7 @@ bool shortestLine(const Geo::CollectionView & a, const Geo::CollectionView & b, 
     GeometryView nearest_a;
     GeometryView nearest_b;
     auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceBetween(x, y); };
-    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, nearest_a, nearest_b))
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, state.merged_members, nearest_a, nearest_b))
         return false;
     return state.getSearch().shortestLine(nearest_a, nearest_b, result);
 }

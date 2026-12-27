@@ -5,6 +5,7 @@
 
 #include <Columns/IColumn.h>
 #include <Common/Geometry/Collection.h>
+#include <Common/Geometry/Collections.h>
 #include <Common/Geometry/Geometry.h>
 
 #include <array>
@@ -585,11 +586,14 @@ struct Parameter<Geo::Geometry &>
 /// The members of two geometries that can be collections that are the nearest to each other, by a function of the distance
 /// between two geometries (it returns nothing if one of them is empty): the functions of the nearest points
 /// of two geometries are computed for them. False if there are no such members.
+/// The points and the lines of a large collection are one member each (`merged` is the memory for them, which
+/// the result refers to), so that two collections of thousands of points are not millions of pairs.
 template <typename Distance>
 bool findNearestMembers(
     const Geo::CollectionView & a,
     const Geo::CollectionView & b,
     Distance && distance,
+    std::array<Geo::MembersWithMergedPointsAndLines, 2> & merged,
     Geo::GeometryView & nearest_a,
     Geo::GeometryView & nearest_b)
 {
@@ -601,10 +605,20 @@ bool findNearestMembers(
         return true;
     }
 
-    std::optional<Float64> nearest;
-    for (const Geo::GeometryView & member_a : a.members)
+    std::span<const Geo::GeometryView> members_a = a.members;
+    std::span<const Geo::GeometryView> members_b = b.members;
+    if (members_a.size() > 1 && members_b.size() > 1)
     {
-        for (const Geo::GeometryView & member_b : b.members)
+        if (members_a.size() >= Geo::MembersWithMergedPointsAndLines::min_members)
+            members_a = merged[0].assign(members_a);
+        if (members_b.size() >= Geo::MembersWithMergedPointsAndLines::min_members)
+            members_b = merged[1].assign(members_b);
+    }
+
+    std::optional<Float64> nearest;
+    for (const Geo::GeometryView & member_a : members_a)
+    {
+        for (const Geo::GeometryView & member_b : members_b)
         {
             Geo::checkInterrupt();
             const std::optional<Float64> current = distance(member_a, member_b);

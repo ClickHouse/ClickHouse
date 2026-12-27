@@ -496,6 +496,25 @@ void collectOfCollections(const CollectionView & first, const CollectionView & s
     }
 }
 
+std::span<const GeometryView> MembersWithMergedPointsAndLines::assign(std::span<const GeometryView> members)
+{
+    membersOfDimension(members, Dimension::Pointlike, points);
+    membersOfDimension(members, Dimension::Linear, lines);
+
+    views.clear();
+    for (const GeometryView & member : members)
+    {
+        checkInterrupt();
+        if (member.dimension == Dimension::Areal && !isEmpty(member))
+            pushBackWithInterrupt(views, member);
+    }
+    if (!points.empty())
+        pushBackWithInterrupt(views, points.view(points_parts));
+    if (!lines.empty())
+        pushBackWithInterrupt(views, lines.view(lines_parts));
+    return std::span<const GeometryView>(views.data(), views.size());
+}
+
 bool collectListOfCollections(std::span<const GeometryView> geometries, GeometryOrCollection & result)
 {
     /// Points, lines or polygons, all of one kind.
