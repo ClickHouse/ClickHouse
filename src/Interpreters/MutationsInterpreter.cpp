@@ -2077,10 +2077,10 @@ void MutationsInterpreter::prepare(bool dry_run)
     }
 
     /// Every mutation of a part rebuilds a broken projection, a missing commit-order projection and a projection that requires
-    /// a column which the mutation adds to the part, so it has to read their columns.
+    /// a column added by a `READ_COLUMN` command, so it has to read their columns.
     if (source.isMutatingDataPart() && !settings.apply_on_fly_for_read)
     {
-        /// The new part stores the columns that the mutation reads, and a projection part without one of them is not used.
+        /// The new part stores the `READ_COLUMN` columns, and reads do not use a projection part that lacks one of them.
         const NameSet read_columns_set(read_columns.begin(), read_columns.end());
         auto requires_added_column = [&](const ProjectionDescription & projection)
         {
