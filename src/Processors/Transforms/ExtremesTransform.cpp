@@ -57,16 +57,16 @@ void ExtremesTransform::work()
         ISimpleTransform::work();
 }
 
-std::vector<UInt8> getComparableColumnsMask(const Block & header)
+VectorWithMemoryTracking<UInt8> getComparableColumnsMask(const Block & header)
 {
-    std::vector<UInt8> result;
+    VectorWithMemoryTracking<UInt8> result;
     result.reserve(header.columns());
     for (const auto & column : header)
         result.push_back(column.type->isComparable());
     return result;
 }
 
-void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, const std::vector<UInt8> & is_comparable_column)
+void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, const VectorWithMemoryTracking<UInt8> & is_comparable_column)
 {
 
     if (chunk.getNumRows() == 0)

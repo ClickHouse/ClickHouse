@@ -1,17 +1,18 @@
 #pragma once
 #include <Processors/ISimpleTransform.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
 
 /// For each column of `header`, whether its type is comparable: extremes of multiple chunks
 /// can be merged only for comparable types.
-std::vector<UInt8> getComparableColumnsMask(const Block & header);
+VectorWithMemoryTracking<UInt8> getComparableColumnsMask(const Block & header);
 
 /// Merges the per-column min/max of `chunk` into `extremes_columns`, which is either empty (nothing
 /// accumulated yet) or fully populated with size-2 columns at every index.
 /// `is_comparable_column` is the result of `getComparableColumnsMask` for the header of the chunks.
-void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, const std::vector<UInt8> & is_comparable_column);
+void accumulateExtremes(MutableColumns & extremes_columns, const Chunk & chunk, const VectorWithMemoryTracking<UInt8> & is_comparable_column);
 
 class ExtremesTransform final : public ISimpleTransform
 {
@@ -34,7 +35,7 @@ protected:
 
 private:
     MutableColumns extremes_columns;
-    std::vector<UInt8> is_comparable_column;
+    VectorWithMemoryTracking<UInt8> is_comparable_column;
 };
 
 }
