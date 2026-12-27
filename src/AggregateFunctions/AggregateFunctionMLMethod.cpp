@@ -243,6 +243,37 @@ FROM train_data
 
 A query like this will fit the model and return its weights - first are weights, which correspond to the parameters of the model, the last one is bias.
 So in the example above the query will return a column with 3 values.
+
+**Getting a good model**
+
+Training makes one pass over the rows and does not check whether the model has converged.
+A bad model is returned without an error, so always test the model on rows that were not used for training.
+
+- Standardize the features: subtract the average and divide by `stddevPop`. Features with different scales can make the weights infinite.
+- Set `learning_rate` and `l2_regularization_coef` explicitly, and compare several values. The defaults often give a poor model.
+- Read the rows in random order. A table sorted by the target gives a biased model.
+- Use at least `mini_batch_size` rows. With fewer rows, all weights stay zero.
+- For a small table, make several passes: `FROM numbers(100) AS n CROSS JOIN train_data`.
+
+The result can depend on `max_threads`: each thread trains on a part of the rows, and then the weights are averaged.
+
+**When to train outside of ClickHouse**
+
+These functions work best for many rows with a small number of features.
+Training in another tool, such as scikit-learn, is often more practical in these cases:
+
+- The features are a long vector, such as an embedding. Every feature is a separate argument, and arrays are not accepted. A query with thousands of features can exceed `max_ast_elements`.
+- The data set is small. A solver that runs until it converges is faster than many passes, and has no learning rate to tune.
+- You need more than two classes, or class weights.
+
+You can still predict in ClickHouse. Pass the trained weights to [`dotProduct`](/reference/functions/regular-functions/tuple-functions#dotProduct):
+
+```sql
+WITH [0.5, -1.2] AS weights, 0.3 AS bias
+SELECT dotProduct([x1, x2], weights) + bias FROM test_data
+```
+
+For logistic regression, apply `sigmoid` to the result to get the probability.
 )";
     FunctionDocumentation::Syntax syntax_linear = "stochasticLinearRegression([learning_rate, l2_regularization_coef, mini_batch_size, method])(target, x1, x2, ...)";
     FunctionDocumentation::Arguments arguments_linear = {
@@ -328,6 +359,8 @@ SELECT length(stochasticLinearRegression(0.01)(target, x1, x2)) FROM train_data
 This function implements stochastic logistic regression.
 It can be used for binary classification problem, supports the same custom parameters as [`stochasticLinearRegression`](/reference/functions/aggregate-functions/stochasticLinearRegression) and works the same way.
 
+The advice there on getting a good model, and on when to train outside of ClickHouse, also applies to this function.
+
 **Usage**
 
 The function is used in two steps:
@@ -349,8 +382,8 @@ INSERT INTO train_data VALUES (-1, 1, 1), (-1, 2, 1), (-1, 3, 2), (1, 8, 9), (1,
 DROP TABLE IF EXISTS your_model;
 
 CREATE TABLE your_model ENGINE = Memory AS SELECT
-stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
-AS state FROM train_data;
+stochasticLogisticRegressionState(0.1, 0.0, 2, 'SGD')(target, x1, x2)
+AS state FROM numbers(100) AS n CROSS JOIN train_data;
 ```
 
 Here, we also need to insert data into the `train_data` table.
@@ -358,7 +391,11 @@ The number of parameters is not fixed, it depends only on the number of argument
 They all must be numeric values.
 Note that the column with target value (which we would like to learn to predict) is inserted as the first argument.
 
-Predicted labels have to be in [-1, 1].
+The labels must be exactly `-1` and `1`.
+The model learns nothing from rows with the label `0`, and no error is reported.
+Convert the labels `0` and `1` with `if(label = 1, 1, -1)`.
+
+The table in this example is very small, so the query reads it 100 times.
 
 2. Predicting
 
@@ -398,7 +435,7 @@ Then the result will be labels.
         {"l2_regularization_coef", "L2 regularization coefficient which may help to prevent overfitting. Default is `0.1`.", {"Float64"}},
         {"mini_batch_size", "Sets the number of elements which gradients will be computed and summed to perform one step of gradient descent. Pure stochastic descent uses one element, however having small batches (about 10 elements) makes gradient steps more stable. Default is `15`.", {"UInt64"}},
         {"method", "Method for updating weights: `Adam` (by default), `SGD`, `Momentum`, `Nesterov`. `Momentum` and `Nesterov` require a little bit more computations and memory, however they happen to be useful in terms of speed of convergence and stability of stochastic gradient methods.", {"String"}},
-        {"target", "Target binary classification labels. Must be in range [-1, 1].", {"Float"}},
+        {"target", "Target binary classification labels. Must be exactly `-1` or `1`. The model learns nothing from rows with the label `0`.", {"Float"}},
         {"x1, x2, ...", "Feature values (independent variables). All must be numeric.", {"Float"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_logistic = {"Returns the trained logistic regression model weights. Use `evalMLMethod` for predictions which returns probabilities of object having label `1`.", {"Array(Float64)"}};
@@ -417,8 +454,8 @@ CREATE TABLE your_model
 ENGINE = MergeTree
 ORDER BY tuple()
 AS SELECT
-stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
-AS state FROM train_data;
+stochasticLogisticRegressionState(0.1, 0.0, 2, 'SGD')(target, x1, x2)
+AS state FROM numbers(100) AS n CROSS JOIN train_data;
 
 SELECT count() FROM your_model
         )",
@@ -438,8 +475,8 @@ CREATE TABLE your_model
 ENGINE = MergeTree
 ORDER BY tuple()
 AS SELECT
-stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
-AS state FROM train_data;
+stochasticLogisticRegressionState(0.1, 0.0, 2, 'SGD')(target, x1, x2)
+AS state FROM numbers(100) AS n CROSS JOIN train_data;
 
 DROP TABLE IF EXISTS test_data;
 
@@ -470,8 +507,8 @@ CREATE TABLE your_model
 ENGINE = MergeTree
 ORDER BY tuple()
 AS SELECT
-stochasticLogisticRegressionState(1.0, 1.0, 10, 'SGD')(target, x1, x2)
-AS state FROM train_data;
+stochasticLogisticRegressionState(0.1, 0.0, 2, 'SGD')(target, x1, x2)
+AS state FROM numbers(100) AS n CROSS JOIN train_data;
 
 DROP TABLE IF EXISTS test_data;
 
@@ -485,7 +522,7 @@ evalMLMethod(model, x1, x2) AS result FROM test_data)
         )",
         R"(
 0
-0
+1
         )"
     }
     };
