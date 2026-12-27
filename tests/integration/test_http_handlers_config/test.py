@@ -123,6 +123,26 @@ def test_dynamic_query_handler():
             == "without_password"
         )
 
+        # The 404 for an unknown path suggests the closest configured rule URL, but never the requested
+        # path itself, and never the URL of a rule that also needs a header.
+        hint = "Maybe you meant /test_dynamic_handler_auth_without_password."
+        res = cluster.instance.http_request("test_dynamic_handler_auth_without_passwor")
+        assert 404 == res.status_code
+        assert hint in res.text
+        res = cluster.instance.http_request(
+            "test_dynamic_handler_auth_without_password", method="POST"
+        )
+        assert 404 == res.status_code
+        assert hint not in res.text
+        res = cluster.instance.http_request(
+            "test_dynamic_handler_auth_without_password?x=1", method="POST"
+        )
+        assert 404 == res.status_code
+        assert hint not in res.text
+        res = cluster.instance.http_request("test_dynamic_handler_ge")
+        assert 404 == res.status_code
+        assert "Maybe you meant /test_dynamic_handler_get." not in res.text
+
 
 def test_dynamic_handler_put_delete_still_readonly():
     # SQL-defined handlers (CREATE HANDLER) may run modifying queries over PUT and DELETE, but that
