@@ -17,7 +17,7 @@ function cname {
 }
 
 # `docker logs` stops where the file logger takes over: the image logs to files, `<console>` off.
-# `docker cp`, not `docker exec cat`: the distroless image has no shell, and an exited container
+# `docker cp`, not `docker exec cat`: the default image has no shell, and an exited container
 # cannot be `exec`ed. The official-images runner discards a failing test's stdout, keeping stderr.
 function dumpServerLogs {
   local cid="$1" tmp log

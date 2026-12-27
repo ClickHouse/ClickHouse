@@ -8,41 +8,32 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse 支持与多个目录 (Unity、Glue、Polaris 等) 集成。在本指南中，我们将逐步说明如何使用 ClickHouse 和 Glue 数据目录查询存储在 S3 存储桶中的数据。
 
 <Note>
   Glue 支持多种不同的表格式，但此集成仅支持 Iceberg 表。
 </Note>
 
-<div id="configuring">
-  ## 在 AWS 中配置 Glue
-</div>
+## 在 AWS 中配置 Glue {#configuring}
 
-要连接到 Glue catalog，您需要：
+要连接到 Glue 目录，您需要：
 
-* catalog 所在的 AWS 区域
-* Access Key ID/Access Secret Key (v25.12+) 或 AWS Role ARN (v26.2+) 
+* 目录 所在的 AWS 区域
+* 访问密钥 ID/Access Secret Key (v25.12+) 或 AWS Role ARN (v26.2+)
 
 如果使用 AWS Role 进行身份验证，AWS Role Session Name 是一个额外的可选字段。
 
 <Note>
-  您需要使用 `SET allow_database_glue_catalog = 1;` 来启用它。
+  自版本 26.12 起，此 目录 默认处于已启用状态。在更早的版本中，或当 `compatibility` 设置被设为早于 26.12 的版本时，请使用以下语句启用：
+  `SET allow_database_glue_catalog = 1;`
 </Note>
 
-<div id="connecting">
-  ## 在 Glue 数据目录与 ClickHouse 之间建立连接
-</div>
+## 在 Glue 数据目录与 ClickHouse 之间建立连接 {#connecting}
 
 配置好 AWS Glue Catalog 后，您就可以完成身份验证，并在
 ClickHouse 与 AWS Glue Catalog 之间建立连接。
 
-<div id="aws-access-key-secret">
-  ### AWS 访问密钥/秘密访问密钥
-</div>
+### AWS 访问密钥/秘密访问密钥 {#aws-access-key-secret}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -54,9 +45,7 @@ SETTINGS
     aws_secret_access_key = '<secret-key>'
 ```
 
-<div id="aws-role">
-  ### AWS Role
-</div>
+### AWS Role {#aws-role}
 
 ```sql title="Query"
 CREATE DATABASE glue
@@ -68,9 +57,7 @@ SETTINGS
     aws_role_session_name = 'clickhouse-glue-session' 
 ```
 
-<div id="query-glue-catalog">
-  ## 使用 ClickHouse 查询 Glue 数据目录
-</div>
+## 使用 ClickHouse 查询 Glue 数据目录 {#query-glue-catalog}
 
 完成连接后，您就可以开始查询 Glue 了：
 
@@ -221,9 +208,7 @@ SHOW CREATE TABLE `iceberg-benchmark.hitsiceberg`;
   └─────────────────────────────────────────────────────────┘
 ```
 
-<div id="loading-data-into-clickhouse">
-  ## 将数据从数据湖加载到 ClickHouse
-</div>
+## 将数据从数据湖加载到 ClickHouse {#loading-data-into-clickhouse}
 
 如果您需要将数据从 Glue 加载到 ClickHouse，请先创建一个
 本地 ClickHouse 表：

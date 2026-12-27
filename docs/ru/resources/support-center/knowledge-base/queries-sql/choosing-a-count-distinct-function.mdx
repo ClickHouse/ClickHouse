@@ -1,0 +1,123 @@
+---
+title: 'Какую функцию использовать для подсчёта уникальных значений в ClickHouse?'
+sidebarTitle: 'Выбор функции для подсчёта уникальных значений'
+slug: /resources/support-center/knowledge-base/queries-sql/choosing-a-count-distinct-function
+description: 'Сравнение функций uniq, uniqExact, uniqCombined, uniqCombined64, uniqHLL12, uniqTheta, uniqUpTo и groupBitmap и рекомендации по выбору функции для подсчёта уникальных значений.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Performance and Optimizations']
+keywords: ['count distinct', 'uniq', 'uniqExact', 'uniqCombined', 'uniqTheta', 'uniqUpTo', 'groupBitmap', 'HyperLogLog', 'cardinality']
+---
+
+Используйте [`uniq`](/ru/reference/functions/aggregate-functions/uniq), если достаточно приблизительного результата, и [`uniqExact`](/ru/reference/functions/aggregate-functions/uniqExact), если нужно точное значение. По умолчанию `COUNT(DISTINCT x)` эквивалентно `uniqExact(x)`. Остальные функции предлагают разные компромиссы между потреблением памяти, точностью и процессорным временем и предназначены для особых случаев.
+
+## Обзор функций {#the-functions-at-a-glance}
+
+| Функция                                                                                   | Результат       | Принцип работы                                                                                                                                                                                                                    | Когда использовать                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`uniqExact`](/ru/reference/functions/aggregate-functions/uniqExact)                         | Точный          | Хеш-таблица всех уникальных значений. Состояние растёт вместе с числом уникальных значений.                                                                                                                                       | Нужно точное число.                                                                                                                                                                      |
+| [`uniq`](/ru/reference/functions/aggregate-functions/uniq)                                   | Приблизительный | Адаптивное сэмплирование: хранит выборку размером до 65536 значений хеша. Очень эффективно использует CPU.                                                                                                                        | Общий случай. Справочник рекомендует её почти во всех сценариях.                                                                                                                         |
+| [`uniqCombined`](/ru/reference/functions/aggregate-functions/uniqCombined)                   | Приблизительный | Массив для небольших множеств, затем хеш-таблица, затем HyperLogLog фиксированного размера. Двоичный логарифм числа ячеек HyperLogLog задаётся необязательным параметром (от 12 до 20, по умолчанию 17).                          | Нужно хранить или передавать много состояний. По сравнению с `uniq` расходует в несколько раз меньше памяти и в несколько раз точнее, но обычно немного медленнее.                       |
+| [`uniqCombined64`](/ru/reference/functions/aggregate-functions/uniqCombined64)               | Приблизительный | То же, что `uniqCombined`, но с 64-битным хешем для всех типов данных. `uniqCombined` использует 32-битный хеш для всех типов, кроме `String`.                                                                                    | Число уникальных значений может превысить `UINT_MAX` (около 4.3 миллиарда).                                                                                                              |
+| [`uniqHLL12`](/ru/reference/functions/aggregate-functions/uniqHLL12)                         | Приблизительный | HyperLogLog с 2^12 ячейками.                                                                                                                                                                                                      | Не рекомендуется. Используйте вместо неё `uniq` или `uniqCombined`.                                                                                                                      |
+| [`uniqTheta`](/ru/reference/functions/aggregate-functions/uniqthetasketch)                   | Приблизительный | Theta-скетч: хранит наименьшие из встреченных значений хеша и оценивает количество по доле хеш-пространства, которую они покрывают. Заявленная в документации относительная погрешность — 3.125% с доверительной вероятностью 95%. | Нужны операции над множествами для состояний: [`uniqThetaUnion`, `uniqThetaIntersect` и `uniqThetaNot`](/ru/reference/functions/regular-functions/uniqtheta-functions).                     |
+| [`uniqUpTo(N)`](/ru/reference/functions/aggregate-functions/parametric-functions#uniquptonx) | Точный до `N`   | Массив не более чем из `N` значений (`N` не больше 100). Возвращает `N + 1`, если уникальных значений больше `N`.                                                                                                                 | Нужно лишь узнать, достигает ли количество небольшого порога.                                                                                                                            |
+| [`groupBitmap`](/ru/reference/functions/aggregate-functions/groupBitmap)                     | Точный          | Roaring битмап. Работает только с целочисленными значениями.                                                                                                                                                                      | Значения — плотные целочисленные идентификаторы, или нужны операции над множествами с помощью [функций для работы с битмапами](/ru/reference/functions/regular-functions/bitmap-functions). |
+
+## Сравнение результатов {#compare-the-results}
+
+Следующий запрос подсчитывает 300000 уникальных значений среди 1000000 строк с помощью каждой из функций:
+
+```sql
+SELECT
+    count(DISTINCT user_id) AS count_distinct,
+    uniqExact(user_id) AS uniq_exact,
+    uniq(user_id) AS uniq,
+    uniqCombined(user_id) AS uniq_combined,
+    uniqCombined64(user_id) AS uniq_combined64,
+    uniqHLL12(user_id) AS uniq_hll12,
+    uniqTheta(user_id) AS uniq_theta,
+    uniqUpTo(10)(user_id) AS uniq_up_to_10,
+    groupBitmap(user_id) AS group_bitmap
+FROM
+(
+    SELECT number % 300000 AS user_id
+    FROM numbers(1000000)
+)
+FORMAT Vertical;
+```
+
+```text
+Row 1:
+──────
+count_distinct:  300000
+uniq_exact:      300000
+uniq:            301750
+uniq_combined:   300800
+uniq_combined64: 300800
+uniq_hll12:      298201
+uniq_theta:      298099
+uniq_up_to_10:   11
+group_bitmap:    300000
+```
+
+## Почему важен размер состояния {#why-the-size-of-the-state-matters}
+
+Каждая функция хранит отдельное состояние для каждой группы в `GROUP BY`. Рассмотрим, например, такой запрос:
+
+```sql
+SELECT url, uniq(user_id)
+FROM page_views
+GROUP BY url;
+```
+
+Различных URL могут быть миллионы, и большинство из них посещают лишь один-два пользователя. Если выделять полноценный HyperLogLog для каждого URL (около 2.5 КБ в `uniqHLL12` и от 80 до 96 КиБ при точности по умолчанию в `uniqCombined`), бо́льшая часть памяти будет расходоваться впустую. Именно поэтому приблизительные функции в ClickHouse представляют собой комбинированные структуры данных: `uniq`, `uniqCombined` и `uniqHLL12` начинают с небольшого массива или хеш-таблицы и переключаются на более крупную структуру, только когда группа накопит достаточно значений.
+
+Кроме того, именно состояние хранится в столбце типа [`AggregateFunction`](/ru/reference/data-types/aggregatefunction) (например, в таблице [`AggregatingMergeTree`](/ru/reference/engines/table-engines/mergetree-family/aggregatingmergetree)) и передаётся между серверами при выполнении распределённого запроса. Следующий запрос показывает размер сериализованного состояния каждой функции в байтах для 2, 100, 10000 и 1000000 уникальных значений `UInt32`:
+
+```sql
+SELECT
+    n,
+    length(CAST(uniqExactState(number) AS String)) AS uniq_exact,
+    length(CAST(uniqState(number) AS String)) AS uniq,
+    length(CAST(uniqCombinedState(number) AS String)) AS uniq_combined,
+    length(CAST(uniqHLL12State(number) AS String)) AS uniq_hll12,
+    length(CAST(uniqThetaState(number) AS String)) AS uniq_theta,
+    length(CAST(uniqUpToState(10)(number) AS String)) AS uniq_up_to_10,
+    length(CAST(groupBitmapState(number) AS String)) AS group_bitmap
+FROM
+(
+    SELECT
+        arrayJoin([2, 100, 10000, 1000000]) AS n,
+        arrayJoin(range(n)) AS number
+)
+GROUP BY n
+ORDER BY n;
+```
+
+```text
+   ┌───────n─┬─uniq_exact─┬───uniq─┬─uniq_combined─┬─uniq_hll12─┬─uniq_theta─┬─uniq_up_to_10─┬─group_bitmap─┐
+1. │       2 │          9 │     11 │            10 │         10 │         33 │             9 │           10 │
+2. │     100 │        401 │    403 │           402 │       2651 │        818 │             1 │           17 │
+3. │   10000 │      40002 │  40004 │         81993 │       2651 │      42547 │             1 │           17 │
+4. │ 1000000 │    4000003 │ 250503 │         81993 │       2651 │      52259 │             1 │          233 │
+   └─────────┴────────────┴────────┴───────────────┴────────────┴────────────┴───────────────┴──────────────┘
+```
+
+Для группы с двумя значениями все состояния невелики (от 9 до 33 байт). По мере роста числа уникальных значений состояние `uniqExact` растёт линейно (4 байта на каждое значение `UInt32`), тогда как размер состояний приблизительных функций остаётся ограниченным. Состояние `uniqUpTo(10)` сокращается до одного байта, как только в группе оказывается более 10 значений. Состояние `groupBitmap` здесь очень маленькое, поскольку значения представляют собой последовательные целые числа — это наилучший случай для Roaring битмапа.
+
+## Изменение поведения COUNT(DISTINCT) {#change-what-count-distinct-does}
+
+Настройка [`count_distinct_implementation`](/ru/reference/settings/session-settings/count-distinct#count_distinct_implementation) определяет, какую функцию использует `COUNT(DISTINCT ...)`. По умолчанию это `uniqExact`. Её можно заменить на приблизительную функцию, не переписывая запросы:
+
+```sql
+SELECT count(DISTINCT number % 300000) AS count_distinct
+FROM numbers(1000000)
+SETTINGS count_distinct_implementation = 'uniqCombined';
+```
+
+```text
+   ┌─count_distinct─┐
+1. │         300800 │
+   └────────────────┘
+```

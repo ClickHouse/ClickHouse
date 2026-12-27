@@ -43,7 +43,7 @@ using JoinedRow = std::pair<Value, Value>;
 
 DataTypePtr valueType(bool nullable)
 {
-    DataTypePtr type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr type = DB::make_intrusive<DataTypeUInt64>();
     return nullable ? makeNullable(type) : type;
 }
 
@@ -87,7 +87,7 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return std::make_shared<DataTypeUInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override { return DB::make_intrusive<DataTypeUInt8>(); }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
@@ -243,13 +243,18 @@ ProbeResult runProbe(
             output_header, data, max_block_size, /*max_block_bytes=*/ 0, 0, 1);
 
         auto next_input = delayed->getInputs().begin();
-        connect(*output_port, *next_input++);
-        connect(unmatched->getPort(), *next_input++);
+        connect(*output_port, *next_input);
+        ++next_input;
+        connect(unmatched->getPort(), *next_input);
+        ++next_input;
 
         auto resize = std::make_shared<ResizeProcessor>(output_header, 2, 1);
         auto next_resize_input = resize->getInputs().begin();
         for (auto & port : delayed->getOutputs())
-            connect(port, *next_resize_input++);
+        {
+            connect(port, *next_resize_input);
+            ++next_resize_input;
+        }
 
         output_port = &resize->getOutputs().front();
         processors->emplace_back(std::move(unmatched));

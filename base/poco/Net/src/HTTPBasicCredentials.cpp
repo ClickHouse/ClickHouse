@@ -15,14 +15,10 @@
 #include "Poco/Net/HTTPBasicCredentials.h"
 #include "Poco/Net/HTTPRequest.h"
 #include "Poco/Net/NetException.h"
-#include "Poco/Base64Encoder.h"
-#include "Poco/Base64Decoder.h"
+#include "Poco/Base64.h"
 #include "Poco/String.h"
-#include <sstream>
 
 
-using Poco::Base64Decoder;
-using Poco::Base64Encoder;
 using Poco::icompare;
 
 
@@ -90,44 +86,26 @@ void HTTPBasicCredentials::setPassword(std::string_view password)
 
 void HTTPBasicCredentials::authenticate(HTTPRequest& request) const
 {
-	std::ostringstream ostr;
-	Base64Encoder encoder(ostr);
-	encoder.rdbuf()->setLineLength(0);
-	encoder << _username << ":" << _password;
-	encoder.close();
-	request.setCredentials(SCHEME, ostr.str());
+	request.setCredentials(SCHEME, Poco::base64Encode(_username + ":" + _password));
 }
 
 
 void HTTPBasicCredentials::proxyAuthenticate(HTTPRequest& request) const
 {
-	std::ostringstream ostr;
-	Base64Encoder encoder(ostr);
-	encoder.rdbuf()->setLineLength(0);
-	encoder << _username << ":" << _password;
-	encoder.close();
-	request.setProxyCredentials(SCHEME, ostr.str());
+	request.setProxyCredentials(SCHEME, Poco::base64Encode(_username + ":" + _password));
 }
 
 
 void HTTPBasicCredentials::parseAuthInfo(const std::string& authInfo)
 {
-	static const int eof = std::char_traits<char>::eof();
+	const std::string decoded = Poco::base64Decode(authInfo, Poco::BASE64_NO_PADDING | Poco::BASE64_STRICT);
 
-	std::istringstream istr(authInfo);
-	Base64Decoder decoder(istr, Poco::BASE64_NO_PADDING);
-	int ch = decoder.get();
-	while (ch != eof && ch != ':')
-	{
-		_username += (char) ch;
-		ch = decoder.get();
-	}
-	if (ch == ':') ch = decoder.get();
-	while (ch != eof)
-	{
-		_password += (char) ch;
-		ch = decoder.get();
-	}
+	// The user name ends at the first colon, the rest is the password.
+	const std::string::size_type colon = decoded.find(':');
+	if (colon == std::string::npos)
+		throw Poco::DataFormatException("Missing user and password separator");
+	_username.append(decoded, 0, colon);
+	_password.append(decoded, colon + 1, std::string::npos);
 }
 
 

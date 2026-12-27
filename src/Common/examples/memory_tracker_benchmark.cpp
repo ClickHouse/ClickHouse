@@ -70,7 +70,8 @@ bool parseArgs(int argc, char ** argv, Options & opts)
         {
             if (i + 1 >= argc)
                 return nullptr;
-            return argv[++i];
+            ++i;
+            return argv[i];
         };
         if (a == "--threads")
         {

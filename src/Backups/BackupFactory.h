@@ -24,6 +24,7 @@
 namespace DB
 {
 class IBackupCoordination;
+struct BaseBackupChain;
 class Context;
 using ContextPtr = std::shared_ptr<const Context>;
 
@@ -38,6 +39,8 @@ public:
         OpenMode open_mode = OpenMode::WRITE;
         BackupInfo backup_info;
         std::optional<BackupInfo> base_backup_info;
+        /// Shared by the backups of a chain of base backups being read, see `BackupImpl::getBaseBackupUnlocked`.
+        std::shared_ptr<BaseBackupChain> base_backup_chain;
         String compression_method;
         int compression_level = -1;
         String password;
@@ -45,8 +48,9 @@ public:
         ContextPtr context;
         bool is_internal_backup = false;
         bool is_lightweight_snapshot = false;
+        /// See BackupSettings::backup_use_packed_format.
+        bool backup_use_packed_format = false;
         BackupDataFileNameGeneratorType data_file_name_generator = BackupDataFileNameGeneratorType::FirstFileName;
-        size_t data_file_name_prefix_length = 3;
         std::shared_ptr<IBackupCoordination> backup_coordination;
         std::optional<UUID> backup_uuid;
         String backup_id;
@@ -61,6 +65,9 @@ public:
         /// with a given name, or with a given size and checksum, and for the size and checksum of a file. So it doesn't
         /// keep the rest of the information about its files, and can't be read from.
         bool for_file_lookups_only = false;
+        /// Download each pack of a packed backup on object storage once, into a temporary file kept until the pack's
+        /// last expected read. Off for a reader that lives as long as a `Backup` database. A base backup inherits it.
+        bool download_packs = true;
         ReadSettings read_settings;
         WriteSettings write_settings;
 #if CLICKHOUSE_CLOUD
@@ -97,6 +104,16 @@ public:
     /// Performs no I/O, so it is also callable as a preflight before a query is distributed or a
     /// database is created.
     void checkSourceAccess(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const;
+
+    /// A location named by a backup's metadata and read with the backup's credentials is authorized on the whole `source`,
+    /// and as an override of `location_keys` under the engine's `spec` when the backup is opened through a named collection.
+    /// A context with no user (a host of `ON CLUSTER`) checks only the override lock: the initiator checked the grants as the user.
+    static void checkSourceAccessForMetadataLocation(
+        const ContextPtr & context,
+        AccessTypeObjects::Source source,
+        const NamedCollectionPtr & collection,
+        const Strings & location_keys,
+        const SecretArgumentsSpec & spec);
 
     using CreatorFn = std::function<BackupMutablePtr(const CreateParams & params)>;
     using DestinationIdentityFn = std::function<Strings(const BackupInfo & backup_info, ContextPtr context)>;

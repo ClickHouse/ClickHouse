@@ -52,7 +52,7 @@ function thread2()
 export -f thread1
 export -f thread2
 
-TIMEOUT=10
+TIMEOUT=5
 
 thread1 0 $TIMEOUT >/dev/null &
 thread1 1 $TIMEOUT >/dev/null &

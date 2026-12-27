@@ -97,6 +97,7 @@ public:
     static InternalProfileEventsQueuePtr getInternalProfileEventsQueue();
 
     static void attachQueryForLog(const String & query_);
+    static void attachQuerySecrets(const Strings & secrets);
 
     /// Makes system calls to update ProfileEvents that contain info from rusage and taskstats
     static void updatePerformanceCounters();
@@ -128,6 +129,8 @@ public:
 
     /// Returns attached query context or nullptr if there is no query context
     static ContextPtr tryGetQueryContext();
+    /// Whether `context` has the owner of the query context of the thread, or is empty if the thread has none. Does not lock it.
+    [[nodiscard]] static bool isQueryContext(const ContextWeakPtr & context);
 
     static std::string_view getQueryId();
 

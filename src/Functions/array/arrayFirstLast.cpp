@@ -286,7 +286,7 @@ Returns the last element in the source array for which a lambda `func(x [, y1, y
         {"Usage example", "SELECT arrayLast(x, y -> x=y, ['a', 'b', 'c'], ['a', 'b', 'c'])", "c"},
         {
             "No match",
-            "SELECT arrayFirst(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)",
+            "SELECT arrayLast(x, y -> x=y, [0, 1, 2], [3, 3, 3]) AS res, toTypeName(res)",
             "0\tUInt8"
         }
     };

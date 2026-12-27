@@ -51,9 +51,9 @@ void testNullWrapperMonotonicity(const String & name, const DataTypes & function
     auto function_base = buildFunction(name, function_args);
     ASSERT_TRUE(function_base->hasInformationAboutMonotonicity());
 
-    const auto nested_type = std::make_shared<DataTypeUInt8>();
+    const auto nested_type = DB::make_intrusive<DataTypeUInt8>();
     const auto nullable_type = makeNullable(nested_type);
-    const auto low_cardinality_nullable_type = std::make_shared<DataTypeLowCardinality>(nullable_type);
+    const auto low_cardinality_nullable_type = DB::make_intrusive<DataTypeLowCardinality>(nullable_type);
 
     /// Unbounded range (right = NULL) is monotonic only for non-Nullable argument types.
     checkMonotonicity(function_base, *nested_type, Field{}, true, true);
@@ -69,27 +69,27 @@ void testNullWrapperMonotonicity(const String & name, const DataTypes & function
 
 TEST(Monotonicity, AssumeNotNull)
 {
-    testNullWrapperMonotonicity("assumeNotNull", {std::make_shared<DataTypeUInt8>()});
+    testNullWrapperMonotonicity("assumeNotNull", {DB::make_intrusive<DataTypeUInt8>()});
 }
 
 TEST(Monotonicity, IfNull)
 {
-    testNullWrapperMonotonicity("ifNull", {std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeUInt8>()});
+    testNullWrapperMonotonicity("ifNull", {DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeUInt8>()});
 }
 
 TEST(Monotonicity, Coalesce)
 {
-    testNullWrapperMonotonicity("coalesce", {std::make_shared<DataTypeUInt8>(), std::make_shared<DataTypeUInt8>()});
+    testNullWrapperMonotonicity("coalesce", {DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeUInt8>()});
 }
 
 TEST(Monotonicity, ToNullable)
 {
     /// `toNullable` only wraps the value, so it is strictly increasing on the whole range of any argument type.
     const DataTypes argument_types = {
-        std::make_shared<DataTypeUInt8>(),
-        std::make_shared<DataTypeString>(),
-        makeNullable(std::make_shared<DataTypeString>()),
-        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+        DB::make_intrusive<DataTypeUInt8>(),
+        DB::make_intrusive<DataTypeString>(),
+        makeNullable(DB::make_intrusive<DataTypeString>()),
+        DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>()),
     };
 
     for (const auto & argument_type : argument_types)

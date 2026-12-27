@@ -15,12 +15,13 @@ public:
   enum {
     NUMBER = 1, STRING = 2, ADD = 3, SUB = 4, MULT = 5, DIV = 6, MOD = 7, 
     POW = 8, AND = 9, OR = 10, UNLESS = 11, ATAN2 = 12, EQ = 13, DEQ = 14, 
-    NE = 15, GT = 16, LT = 17, GE = 18, LE = 19, RE = 20, NRE = 21, BY = 22, 
-    WITHOUT = 23, ON = 24, IGNORING = 25, GROUP_LEFT = 26, GROUP_RIGHT = 27, 
-    OFFSET = 28, BOOL = 29, START = 30, END = 31, AGGREGATION_OPERATOR = 32, 
-    FUNCTION = 33, LEFT_BRACE = 34, RIGHT_BRACE = 35, LEFT_PAREN = 36, RIGHT_PAREN = 37, 
-    LEFT_BRACKET = 38, RIGHT_BRACKET = 39, COMMA = 40, AT = 41, SUBQUERY_RANGE = 42, 
-    SELECTOR_RANGE = 43, METRIC_NAME = 44, LABEL_NAME = 45, WS = 46, SL_COMMENT = 47
+    NE = 15, GT = 16, LT = 17, GE = 18, LE = 19, RE = 20, NRE = 21, TRIM_LOWER = 22, 
+    TRIM_UPPER = 23, BY = 24, WITHOUT = 25, ON = 26, IGNORING = 27, GROUP_LEFT = 28, 
+    GROUP_RIGHT = 29, GROUP_LEFT_PAREN = 30, GROUP_RIGHT_PAREN = 31, OFFSET = 32, 
+    BOOL = 33, START = 34, END = 35, AGGREGATION_OPERATOR = 36, FUNCTION = 37, 
+    LEFT_BRACE = 38, RIGHT_BRACE = 39, LEFT_PAREN = 40, RIGHT_PAREN = 41, 
+    LEFT_BRACKET = 42, RIGHT_BRACKET = 43, COMMA = 44, AT = 45, SUBQUERY_RANGE = 46, 
+    SELECTOR_RANGE = 47, METRIC_NAME = 48, LABEL_NAME = 49, WS = 50, SL_COMMENT = 51
   };
 
   enum {
@@ -33,7 +34,7 @@ public:
     RuleFunction_ = 22, RuleParameter = 23, RuleParameterList = 24, RuleAggregation = 25, 
     RuleBy = 26, RuleWithout = 27, RuleGrouping = 28, RuleOn_ = 29, RuleIgnoring = 30, 
     RuleGroupLeft = 31, RuleGroupRight = 32, RuleLabelName = 33, RuleLabelNameList = 34, 
-    RuleMetricName = 35, RuleKeyword = 36, RuleLiteral = 37
+    RuleMetricName = 35, RuleMetricNameKeyword = 36, RuleKeyword = 37, RuleLiteral = 38
   };
 
   explicit PromQLParser(antlr4::TokenStream *input);
@@ -89,6 +90,7 @@ public:
   class LabelNameContext;
   class LabelNameListContext;
   class MetricNameContext;
+  class MetricNameKeywordContext;
   class KeywordContext;
   class LiteralContext; 
 
@@ -211,6 +213,8 @@ public:
     antlr4::tree::TerminalNode *LT();
     antlr4::tree::TerminalNode *GE();
     antlr4::tree::TerminalNode *LE();
+    antlr4::tree::TerminalNode *TRIM_LOWER();
+    antlr4::tree::TerminalNode *TRIM_UPPER();
     antlr4::tree::TerminalNode *BOOL();
     GroupingContext *grouping();
 
@@ -333,6 +337,8 @@ public:
     TimestampContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode *NUMBER();
+    antlr4::tree::TerminalNode *ADD();
+    antlr4::tree::TerminalNode *SUB();
     antlr4::tree::TerminalNode *START();
     antlr4::tree::TerminalNode *LEFT_PAREN();
     antlr4::tree::TerminalNode *RIGHT_PAREN();
@@ -510,7 +516,6 @@ public:
   public:
     ParameterContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
-    LiteralContext *literal();
     VectorOperationContext *vectorOperation();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -565,7 +570,9 @@ public:
     ByContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode *BY();
+    antlr4::tree::TerminalNode *LEFT_PAREN();
     LabelNameListContext *labelNameList();
+    antlr4::tree::TerminalNode *RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -581,7 +588,9 @@ public:
     WithoutContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode *WITHOUT();
+    antlr4::tree::TerminalNode *LEFT_PAREN();
     LabelNameListContext *labelNameList();
+    antlr4::tree::TerminalNode *RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -615,7 +624,9 @@ public:
     On_Context(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode *ON();
+    antlr4::tree::TerminalNode *LEFT_PAREN();
     LabelNameListContext *labelNameList();
+    antlr4::tree::TerminalNode *RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -631,7 +642,9 @@ public:
     IgnoringContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode *IGNORING();
+    antlr4::tree::TerminalNode *LEFT_PAREN();
     LabelNameListContext *labelNameList();
+    antlr4::tree::TerminalNode *RIGHT_PAREN();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -646,8 +659,10 @@ public:
   public:
     GroupLeftContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
-    antlr4::tree::TerminalNode *GROUP_LEFT();
+    antlr4::tree::TerminalNode *GROUP_LEFT_PAREN();
     LabelNameListContext *labelNameList();
+    antlr4::tree::TerminalNode *RIGHT_PAREN();
+    antlr4::tree::TerminalNode *GROUP_LEFT();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -662,8 +677,10 @@ public:
   public:
     GroupRightContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
-    antlr4::tree::TerminalNode *GROUP_RIGHT();
+    antlr4::tree::TerminalNode *GROUP_RIGHT_PAREN();
     LabelNameListContext *labelNameList();
+    antlr4::tree::TerminalNode *RIGHT_PAREN();
+    antlr4::tree::TerminalNode *GROUP_RIGHT();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -696,8 +713,6 @@ public:
   public:
     LabelNameListContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
-    antlr4::tree::TerminalNode *LEFT_PAREN();
-    antlr4::tree::TerminalNode *RIGHT_PAREN();
     std::vector<LabelNameContext *> labelName();
     LabelNameContext* labelName(size_t i);
     std::vector<antlr4::tree::TerminalNode *> COMMA();
@@ -717,7 +732,7 @@ public:
     MetricNameContext(antlr4::ParserRuleContext *parent, size_t invokingState);
     virtual size_t getRuleIndex() const override;
     antlr4::tree::TerminalNode *METRIC_NAME();
-    KeywordContext *keyword();
+    MetricNameKeywordContext *metricNameKeyword();
 
     virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
     virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
@@ -727,6 +742,30 @@ public:
   };
 
   MetricNameContext* metricName();
+
+  class  MetricNameKeywordContext : public antlr4::ParserRuleContext {
+  public:
+    MetricNameKeywordContext(antlr4::ParserRuleContext *parent, size_t invokingState);
+    virtual size_t getRuleIndex() const override;
+    antlr4::tree::TerminalNode *AND();
+    antlr4::tree::TerminalNode *OR();
+    antlr4::tree::TerminalNode *UNLESS();
+    antlr4::tree::TerminalNode *BY();
+    antlr4::tree::TerminalNode *WITHOUT();
+    antlr4::tree::TerminalNode *OFFSET();
+    antlr4::tree::TerminalNode *START();
+    antlr4::tree::TerminalNode *END();
+    antlr4::tree::TerminalNode *AGGREGATION_OPERATOR();
+    antlr4::tree::TerminalNode *FUNCTION();
+
+    virtual void enterRule(antlr4::tree::ParseTreeListener *listener) override;
+    virtual void exitRule(antlr4::tree::ParseTreeListener *listener) override;
+
+    virtual std::any accept(antlr4::tree::ParseTreeVisitor *visitor) override;
+   
+  };
+
+  MetricNameKeywordContext* metricNameKeyword();
 
   class  KeywordContext : public antlr4::ParserRuleContext {
   public:

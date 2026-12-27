@@ -1,13 +1,13 @@
 #pragma once
 
-#include <sstream>
+#include <string>
 #include <Poco/Exception.h>
-#include <mysqlxx/Types.h>
 
 
 namespace mysqlxx
 {
-/// Common exception class for MySQL library. Functions code() and errnum() return error numbers from MySQL, for details see mysqld_error.h
+/// Common exception class for MySQL library. Functions code() and errnum() return the error number:
+/// the one the server has sent, or the one of the client (see `ClientError` in Protocol.h).
 struct Exception : public Poco::Exception
 {
     explicit Exception(const std::string & msg, int code = 0) : Poco::Exception(msg, code) {}
@@ -66,12 +66,5 @@ struct CannotParseValue : public Exception
     [[nodiscard]] CannotParseValue * clone() const override { return new CannotParseValue(*this); }
     void rethrow() const override { throw *this; } /// NOLINT(bugprone-exception-copy-constructor-throws,cert-err60-cpp)
 };
-
-
-std::string errorMessage(MYSQL * driver, const std::string & query = "");
-
-/// For internal need of library.
-void checkError(MYSQL * driver);
-[[noreturn]] void onError(MYSQL * driver);
 
 }

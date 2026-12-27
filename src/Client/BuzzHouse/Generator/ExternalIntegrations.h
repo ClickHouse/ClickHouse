@@ -8,23 +8,12 @@
 #include <Client/BuzzHouse/Utils/BackgroundWorker.h>
 
 #if USE_MYSQL
-#if __has_include(<mysql.h>)
-#include <mysql.h>
-#else
-#include <mysql/mysql.h>
-#endif
+#include <mysqlxx/Connection.h>
 #endif
 
 #if USE_MONGODB
-#include <bsoncxx/builder/stream/array.hpp>
-#include <bsoncxx/builder/stream/document.hpp>
-#include <bsoncxx/json.hpp>
-#include <bsoncxx/types.hpp>
-#include <mongocxx/client.hpp>
-#include <mongocxx/collection.hpp>
-#include <mongocxx/database.hpp>
-#include <mongocxx/exception/exception.hpp>
-#include <mongocxx/instance.hpp>
+#include <Core/MongoDB/BSON.h>
+#include <Core/MongoDB/Client.h>
 #endif
 
 #if USE_LIBPQXX
@@ -118,14 +107,13 @@ class MySQLIntegration : public ClickHouseIntegratedDatabase
 {
 #if defined USE_MYSQL && USE_MYSQL
 private:
-    static void closeMySQLConnection(MYSQL * mysql);
-    using MySQLUniqueKeyPtr = std::unique_ptr<MYSQL, decltype(&closeMySQLConnection)>;
+    using MySQLConnectionPtr = std::unique_ptr<mysqlxx::Connection>;
 
     const bool is_clickhouse;
-    MySQLUniqueKeyPtr mysql_connection;
+    MySQLConnectionPtr mysql_connection;
 
 public:
-    MySQLIntegration(FuzzConfig & fcc, const ServerCredentials & scc, const bool is_click, MySQLUniqueKeyPtr mcon)
+    MySQLIntegration(FuzzConfig & fcc, const ServerCredentials & scc, const bool is_click, MySQLConnectionPtr mcon)
         : ClickHouseIntegratedDatabase(fcc, scc)
         , is_clickhouse(is_click)
         , mysql_connection(std::move(mcon))
@@ -166,7 +154,7 @@ class PostgreSQLIntegration : public ClickHouseIntegratedDatabase
 {
 #if defined USE_LIBPQXX && USE_LIBPQXX
 private:
-    /// No custom deleter: unlike MYSQL* and sqlite3*, the destructor closes safely.
+    /// No custom deleter: unlike sqlite3*, the destructor closes safely.
     std::unique_ptr<pqxx::connection> postgres_connection;
 
     int sqlstateToInt(std::string_view sqlstate);
@@ -267,22 +255,21 @@ class MongoDBIntegration : public ClickHouseIntegration
 private:
     std::ofstream out_file;
     std::vector<char> binary_data;
-    std::vector<bsoncxx::document::value> documents;
-    mongocxx::client client;
-    mongocxx::database database;
+    std::vector<DB::BSON::Document> documents;
+    std::unique_ptr<DB::MongoDB::Client> client;
 
-    template <typename T>
-    void documentAppendBottomType(RandomGenerator & rg, const String & cname, T & output, SQLType * tp);
+    /// Appends a value to a document (with the name of the element) or to an array (without it).
+    template <typename T, typename... Name>
+    void documentAppendBottomType(RandomGenerator & rg, T & output, SQLType * tp, Name &&... name);
 
-    void documentAppendArray(RandomGenerator & rg, const String & cname, bsoncxx::builder::stream::document & document, ArrayType * at);
-    void documentAppendAnyValue(RandomGenerator & rg, const String & cname, bsoncxx::builder::stream::document & document, SQLType * tp);
+    void documentAppendArray(RandomGenerator & rg, const String & cname, DB::BSON::DocumentBuilder & document, ArrayType * at);
+    void documentAppendAnyValue(RandomGenerator & rg, const String & cname, DB::BSON::DocumentBuilder & document, SQLType * tp);
 
 public:
-    MongoDBIntegration(FuzzConfig & fcc, const ServerCredentials & scc, mongocxx::client & mcon, mongocxx::database & db)
+    MongoDBIntegration(FuzzConfig & fcc, const ServerCredentials & scc, std::unique_ptr<DB::MongoDB::Client> client_)
         : ClickHouseIntegration(fcc, scc)
         , out_file(std::ofstream(scc.query_log_file, std::ios::out | std::ios::trunc))
-        , client(std::move(mcon))
-        , database(std::move(db))
+        , client(std::move(client_))
     {
     }
 

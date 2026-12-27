@@ -13,6 +13,7 @@
         "ko/resources/develop-contribute/build/build",
         "ko/resources/develop-contribute/build/build-osx",
         "ko/resources/develop-contribute/build/build-cross-osx",
+        "ko/resources/develop-contribute/build/build-cross-windows",
         "ko/resources/develop-contribute/build/build-cross-arm",
         "ko/resources/develop-contribute/build/build-cross-riscv",
         "ko/resources/develop-contribute/build/build-cross-s390x",

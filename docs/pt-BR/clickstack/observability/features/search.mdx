@@ -53,6 +53,28 @@ A mesma sintaxe de pesquisa é usada para filtrar eventos em dashboards e gráfi
 * Ao realizar a busca, o intervalo de tempo sempre será convertido no intervalo de tempo interpretado, para
   facilitar a depuração de consultas de tempo.
 * Você também pode selecionar uma barra do histograma para ampliar um intervalo de tempo específico.
+* Os horários na busca e nos dashboards são exibidos e inseridos no fuso horário definido em **User preferences → Time zone**.
+* Para usar outro fuso horário em uma única página, selecione-o em **Time zone** no seletor de tempo.
+* Com **Live tail ranges** ativado no seletor de tempo, o acompanhamento em tempo real pode começar a partir de qualquer predefinição até **Last 6 hours**.
+
+### Histograma {#histogram}
+
+O histograma acima dos resultados mostra o volume de eventos ao longo do tempo.
+
+Para segmentar o volume, use o controle **Agrupar por** acima do histograma:
+
+* **Campos**: selecione um ou mais campos do tipo string, incluindo as chaves de colunas `Map`, como `LogAttributes`.
+* **SQL**: insira uma expressão SQL para usar um campo que não aparece na lista ou um valor calculado.
+
+Clique em **Aplicar** para atualizar o histograma. Para remover o agrupamento, clique em **Limpar** e depois em **Aplicar**. **Redefinir para o padrão** restaura o agrupamento padrão da fonte de dados.
+
+### Barra lateral de filtros {#filter-sidebar}
+
+A barra lateral de filtros lista os campos e seus valores. Selecione um valor para filtrar por ele.
+
+* Por padrão, a barra lateral sugere valores sem levar em conta a busca ou os filtros atuais, então um valor selecionado pode não retornar resultados. Para que as sugestões considerem a busca e os filtros, abra **Filter Settings** (o ícone de engrenagem) e desmarque **Show All Values**.
+* Colunas `Map`, como `LogAttributes` e `ResourceAttributes`, são agrupadas sob o nome da coluna. Grupos grandes têm sua própria caixa **Search keys...**.
+* Cada coluna `Map` obtém suas próprias chaves, para que uma coluna grande não acabe ocupando o espaço das demais. Para ver mais chaves por coluna, aumente o **Filter Keys Fetch Limit** em [Configurações de consulta](/pt-BR/clickstack/observability/managing/config#query-settings).
 
 ### Sintaxe de pesquisa SQL {#sql-syntax}
 
@@ -65,6 +87,12 @@ expressas na sintaxe do Lucene.
 Para especificar as colunas exibidas nos resultados da busca, use o campo de entrada `SELECT`.
 Trata-se de uma expressão SQL `SELECT` com as colunas a serem selecionadas na página de busca.
 No momento, não há suporte a aliases (por exemplo, não é possível usar `column as "alias"`).
+
+### Copiando e exportando linhas {#copy-export-rows}
+
+Selecione linhas na tabela de resultados usando as caixas de seleção que aparecem ao passar o cursor sobre uma linha e clique em uma caixa de seleção com `Shift` pressionado para selecionar um intervalo. Em seguida, abra o menu de seleção acima da tabela (por exemplo, **3 selected**) e escolha **Download CSV**, **Copy as CSV**, **Copy as JSON** ou **Clear selection**.
+
+A exportação inclui apenas as linhas selecionadas e as colunas exibidas no momento. Ao selecionar linhas, o acompanhamento em tempo real é desativado. Faça a exportação antes de executar a busca novamente ou de alterar o intervalo de tempo ou a ordenação, pois essas ações podem limpar a seleção.
 
 ## Buscas salvas {#saved-searches}
 

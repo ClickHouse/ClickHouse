@@ -21,13 +21,13 @@ namespace DB
 JSONCompactEachRowRowInputFormat::JSONCompactEachRowRowInputFormat(
     SharedHeader header_,
     ReadBuffer & in_,
-    Params params_,
+    const Params & params_,
     bool with_names_,
     bool with_types_,
     bool yield_strings_,
     const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes(
-        header_,
+        std::move(header_),
         in_,
         params_,
         false,
@@ -262,6 +262,7 @@ void registerInputFormatJSONCompactEachRow(FormatFactory & factory)
             {
                 return std::make_shared<JSONCompactEachRowRowInputFormat>(std::make_unique<const Block>(sample), buf, std::move(params), with_names, with_types, yield_strings, settings);
             }, /*supports_reset_parser=*/ true);
+            factory.markInputFormatIsText(format_name);
         };
 
         registerWithNamesAndTypes(yield_strings ? "JSONCompactStringsEachRow" : "JSONCompactEachRow", register_func);
@@ -531,6 +532,10 @@ the types from input data will be compared with the types of the corresponding c
 ## Description {#description}
 
 Differs from [`JSONCompactEachRow`](/reference/formats/JSON/JSONCompactEachRow) only in that data fields are output as strings, not as typed JSON values.
+
+A `NULL` field is written as `"ᴺᵁᴸᴸ"`.
+
+Since version 27.1, `"null"` (in any case) is read as text in a column that can hold it, such as `Nullable(String)`. In other columns, such as `Nullable(UInt8)`, it is read as `NULL`.
 
 ## Example usage {#example-usage}
 

@@ -54,18 +54,6 @@ namespace XML
         ~DOMParser();
         /// Destroys the DOMParser.
 
-        void setEncoding(const XMLString & encoding);
-        /// Sets the encoding used by the parser if no
-        /// encoding is specified in the XML document.
-
-        const XMLString & getEncoding() const;
-        /// Returns the name of the encoding used by
-        /// the parser if no encoding is specified in
-        /// the XML document.
-
-        void addEncoding(const XMLString & name, Poco::TextEncoding * pEncoding);
-        /// Adds an encoding to the parser.
-
         void setFeature(const XMLString & name, bool state);
         /// Set the state of a feature.
         ///

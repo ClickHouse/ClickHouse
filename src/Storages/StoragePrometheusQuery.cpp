@@ -1,5 +1,6 @@
 #include <Storages/StoragePrometheusQuery.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
@@ -14,7 +15,7 @@
 #include <Interpreters/convertColumnToType.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/Prometheus/parseTimeSeriesTypes.h>
+#include <Storages/TimeSeries/parseTimeSeriesTypes.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
@@ -95,18 +96,27 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
     {
         if (args.size() == min_num_args)
         {
-            /// prometheusQuery( 'my_time_series_table', ... )
-            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            /// prometheusQuery( '[my_db.]my_time_series_table', ... )
+            auto table_name = getStringConstArgument(args[argument_index], context, "table_name");
+            ++argument_index;
+            auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
+            time_series_storage_id.database_name = qualified_name.database;
+            time_series_storage_id.table_name = qualified_name.table;
         }
         else
         {
             /// prometheusQuery( 'mydb', 'my_time_series_table', ... )
-            time_series_storage_id.database_name = getStringConstArgument(args[argument_index++], context, "database_name");
-            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            time_series_storage_id.database_name = getStringConstArgument(args[argument_index], context, "database_name");
+            ++argument_index;
+            time_series_storage_id.table_name = getStringConstArgument(args[argument_index], context, "table_name");
+            ++argument_index;
         }
     }
 
     time_series_storage_id = context->resolveStorageID(time_series_storage_id);
+    /// The configuration is read from the definition of the TimeSeries table, as `DESCRIBE TABLE` of it does. Checked before the table
+    /// is looked up, so that an error tells nothing about a table without the grant: neither whether it exists nor its version.
+    context->checkAccess(AccessType::SHOW_COLUMNS, time_series_storage_id);
 
     auto time_series_storage = storagePtrToTimeSeries(DatabaseCatalog::instance().getTable(time_series_storage_id, context));
     checkTimeSeriesVersionSupportedByPromQL(*time_series_storage);
@@ -117,7 +127,8 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
 
     UInt32 time_scale = getPromQLResultTimestampScale(table_timestamp_type);
 
-    PrometheusQueryTree promql_query{getStringConstArgument(args[argument_index++], context, "promql_query"), time_scale};
+    PrometheusQueryTree promql_query{getStringConstArgument(args[argument_index], context, "promql_query"), time_scale};
+    ++argument_index;
 
     PrometheusQueryEvaluationMode mode = {};
     DateTime64 start_time;
@@ -127,9 +138,12 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
 
     if (over_range)
     {
-        const auto start_time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
-        const auto end_time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
-        const auto step_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
+        const auto start_time_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
+        const auto end_time_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
+        const auto step_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
 
         mode = PrometheusQueryEvaluationMode::QUERY_RANGE;
         start_time = parseTimeSeriesTimestamp(resolveActiveAlternative(start_time_value), time_scale);
@@ -139,7 +153,8 @@ StoragePrometheusQuery::Configuration StoragePrometheusQuery::getConfiguration(A
     }
     else
     {
-        const auto time_value = evaluateConstantExpressionAsColumn(args[argument_index++], context);
+        const auto time_value = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
 
         mode = PrometheusQueryEvaluationMode::QUERY;
         start_time = parseTimeSeriesTimestamp(resolveActiveAlternative(time_value), time_scale);
@@ -182,8 +197,8 @@ StoragePrometheusQuery::StoragePrometheusQuery(
 VirtualColumnsDescription StoragePrometheusQuery::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -193,6 +208,10 @@ void StoragePrometheusQuery::applySettingsForPrometheusQuery(Context & context)
         context.setSetting("enable_materialized_cte", true);
 
     context.setSetting("empty_result_for_aggregation_by_empty_set", false);
+
+    /// The column `histogram` of an instant vector over a table storing native histograms has a `Nullable(Tuple)` type (see
+    /// getResultColumns), which `CAST` rejects without the setting.
+    context.setSetting("enable_nullable_tuple_type", true);
 }
 
 

@@ -10,9 +10,12 @@
 #include <base/types.h>
 #include <base/defines.h>
 #include <rapidjson/document.h>
+#include <Common/CacheLine.h>
 #include <Common/JSONParsers/ElementTypes.h>
 #include <Common/JSONParsers/RapidJSONMemoryTrackerAllocator.h>
 #include <Common/StringUtils.h>
+
+#include <limits>
 
 namespace DB
 {
@@ -135,10 +138,11 @@ struct RapidJSONParser /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-m
 
         bool find(std::string_view key_, Element & result) const
         {
-            /// Here we have to create a temporary std::string, because it has to be 0-terminated.
-            std::string key{key_};
+            if (key_.size() > std::numeric_limits<rapidjson::SizeType>::max())
+                return false;
 
-            auto it = ptr->FindMember(rapidjson::StringRef(key.c_str(), key.length()));
+            const Value key(rapidjson::StringRef(key_.data(), key_.size()));
+            auto it = ptr->FindMember(key);
             if (it == ptr->MemberEnd())
                 return false;
 
@@ -191,7 +195,8 @@ struct RapidJSONParser /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-m
     bool parse(std::string_view json, Element & result)
     {
         value_pool.Clear();
-        rapidjson::MemoryStream ms(json.data(), json.size());
+        /// Realigns this frame, so the reader in `ParseStream` has the same offset in a cache line for every caller.
+        alignas(CH_CACHE_LINE_SIZE) rapidjson::MemoryStream ms(json.data(), json.size());
         rapidjson::EncodedInputStream<rapidjson::UTF8<>, rapidjson::MemoryStream> is(ms);
         document.ParseStream(is);
         if (document.HasParseError() || (ms.Tell() != json.size()))

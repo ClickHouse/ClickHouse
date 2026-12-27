@@ -1,0 +1,144 @@
+---
+title: 'لماذا يُدرج العرض المُجسَّد الذي يتضمن JOIN سلاسل فارغة أو أصفارًا أو 1970-01-01؟'
+sidebarTitle: 'العرض المُجسَّد الذي يتضمن JOIN يُدرج القيم الافتراضية'
+slug: /resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values
+description: 'يطابق العرض المُجسَّد أعمدة استعلام SELECT الخاص به مع أعمدة جدول الهدف حسب الاسم. وعمود JOIN الذي يحمل اسمًا مثل o.order_id لا يطابق أي عمود، فيتلقى جدول الهدف القيم الافتراضية.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions']
+keywords: ['materialized view', 'JOIN', 'default values', 'empty string', '1970-01-01', 'THERE_IS_NO_COLUMN', 'column alias']
+---
+
+يطابق العرض المُجسَّد الأعمدة التي يُرجعها استعلام `SELECT` الخاص به مع أعمدة جدول الهدف حسب الاسم، لا حسب الموضع. فإذا كان كلا الجدولين المربوطين يحتويان على عمود بالاسم نفسه واخترته من الجدول الأيمن، فسيكون اسم عمود النتيجة `o.order_id` لا `order_id`. ولأنه لا يوجد عمود مستهدف بهذا الاسم، يُملأ العمود المستهدف بالقيمة الافتراضية لنوعه: سلسلة فارغة أو `0` أو `1970-01-01`. ولحل هذه المشكلة، عيّن اسمًا بديلًا لكل عمود في استعلام `SELECT` باستخدام `AS`.
+
+## إعادة إنتاج المشكلة {#reproduce-the-problem}
+
+يحتوي كلٌّ من الجدولين `orders` و`payments` على العمودين `order_id` و`created_at`. ينبغي أن يخزّن العرض كل دفعة مع معرّف الطلب المرتبط بها وتاريخه وعميله:
+
+```sql
+CREATE TABLE orders
+(
+    order_id String,
+    created_at Date,
+    customer String
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+CREATE TABLE payments
+(
+    payment_id UInt64,
+    order_id String,
+    created_at Date,
+    amount Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY payment_id;
+
+CREATE TABLE payments_enriched
+(
+    payment_id UInt64,
+    order_id String,
+    created_at Date,
+    customer String,
+    amount Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY payment_id;
+
+INSERT INTO orders VALUES ('A-100', '2026-03-01', 'Alice');
+
+CREATE MATERIALIZED VIEW payments_enriched_mv TO payments_enriched AS
+SELECT
+    p.payment_id,
+    o.order_id,
+    o.created_at,
+    o.customer,
+    p.amount
+FROM payments AS p
+INNER JOIN orders AS o ON p.order_id = o.order_id;
+```
+
+يتوقف ما يحدث بعد ذلك على الإصدار. فبدءًا من ClickHouse 25.4، تُرفض عبارة `CREATE MATERIALIZED VIEW`، وتُشير رسالة الخطأ إلى طريقة الإصلاح:
+
+```text
+Code: 8. DB::Exception: SELECT query outputs column with name 'o.order_id', which is not found in the target table. Use 'AS' to assign alias that matches a column name. (THERE_IS_NO_COLUMN)
+```
+
+قبل الإصدار 25.4، أو عند تفعيل الإعداد [`allow_materialized_view_with_bad_select`](/ar/reference/settings/session-settings/allow#allow_materialized_view_with_bad_select)، يُنشأ العرض دون أي error. لا يُجرى هذا الفحص إلا عند إنشاء العرض، لذا يظل عرض كهذا يعمل بالطريقة نفسها بعد الترقية. لمتابعة بقية المثال على إصدار حديث، نفّذ `SET allow_materialized_view_with_bad_select = 1` قبل عبارة `CREATE MATERIALIZED VIEW`، ثم أعِد قيمته إلى `0` بعد ذلك.
+
+بعدها، تؤدي كل عملية إدراج في `payments` إلى كتابة صف يحتوي على القيم الافتراضية في `order_id` و`created_at`:
+
+```sql
+INSERT INTO payments VALUES (1, 'A-100', '2026-03-05', 25.50);
+
+SELECT * FROM payments_enriched;
+```
+
+```text
+   ┌─payment_id─┬─order_id─┬─created_at─┬─customer─┬─amount─┐
+1. │          1 │          │ 1970-01-01 │ Alice    │   25.5 │
+   └────────────┴──────────┴────────────┴──────────┴────────┘
+```
+
+## سبب حدوث ذلك {#why-this-happens}
+
+شغّل استعلام `SELECT` الخاص بالعرض منفردًا، ثم تحقّق من أسماء الأعمدة في النتيجة:
+
+```sql
+SELECT
+    p.payment_id,
+    o.order_id,
+    o.created_at,
+    o.customer,
+    p.amount
+FROM payments AS p
+INNER JOIN orders AS o ON p.order_id = o.order_id;
+```
+
+```text
+   ┌─payment_id─┬─o.order_id─┬─o.created_at─┬─customer─┬─amount─┐
+1. │          1 │ A-100      │   2026-03-01 │ Alice    │   25.5 │
+   └────────────┴────────────┴──────────────┴──────────┴────────┘
+```
+
+القيم صحيحة، لكن عمودين يحملان الاسمين `o.order_id` و`o.created_at`. فبما أن `order_id` و`created_at` موجودان في كلا الجدولين، تحتفظ الأعمدة المأخوذة من الجدول الأيمن بالبادئة المؤهِّلة لها في النتيجة (بينما يحمل `p.order_id` الاسم `order_id`). ويتجاهل العرض أي عمود في النتيجة ليس له نظير في جدول الهدف، ويملأ أي عمود مستهدف لا توفره النتيجة بقيمته الافتراضية، حتى لو لم يكن العمود من النوع `Nullable`.
+
+## إصلاح العرض {#fix-the-view}
+
+أضِف اسمًا بديلًا لكل عمود، كي لا تعود الأسماء معتمدة على الطريقة التي يسمّي بها ClickHouse التعبيرات. يمكنك تعديل استعلام عرض موجود باستخدام [`ALTER TABLE ... MODIFY QUERY`](/ar/reference/statements/alter/view):
+
+```sql
+ALTER TABLE payments_enriched_mv MODIFY QUERY
+SELECT
+    p.payment_id AS payment_id,
+    o.order_id AS order_id,
+    o.created_at AS created_at,
+    o.customer AS customer,
+    p.amount AS amount
+FROM payments AS p
+INNER JOIN orders AS o ON p.order_id = o.order_id;
+
+INSERT INTO payments VALUES (2, 'A-100', '2026-03-06', 10.00);
+
+SELECT * FROM payments_enriched ORDER BY payment_id;
+```
+
+```text
+   ┌─payment_id─┬─order_id─┬─created_at─┬─customer─┬─amount─┐
+1. │          1 │          │ 1970-01-01 │ Alice    │   25.5 │
+2. │          2 │ A-100    │ 2026-03-01 │ Alice    │     10 │
+   └────────────┴──────────┴────────────┴──────────┴────────┘
+```
+
+أصبحت الصفوف الجديدة صحيحة. لكن العرض لا يعيد كتابة الصفوف التي كتبها قبل الإصلاح، لذا احذفها من جدول الهدف، ثم أدرج بدلًا منها نتيجة استعلام `SELECT` بعد تصحيحه.
+
+## ما الذي ينبغي التحقق منه أيضًا {#what-else-to-check}
+
+* لا يُجري `ALTER TABLE ... MODIFY QUERY` الفحص الذي يُجريه `CREATE MATERIALIZED VIEW`، إذ يقبل استعلامًا لا تتطابق أسماء الأعمدة فيه مع جدول الهدف، فيعود العرض بعد ذلك إلى كتابة القيم الافتراضية. لذا شغّل استعلام `SELECT` الجديد وقارن أسماء أعمدته بأسماء أعمدة جدول الهدف قبل تطبيقه.
+* أما العمود المستهدف الذي لا يُعيده `SELECT` إطلاقًا، فيُملأ بقيمته الافتراضية دون ظهور أي error. وهذا سلوك مقصود في التصميم، إذ يتيح لك إضافة عمود إلى جدول الهدف قبل تعديل العرض.
+
+## صفحات ذات صلة {#related-pages}
+
+* [`CREATE MATERIALIZED VIEW`](/ar/reference/statements/create/view#materialized-view): كيفية مطابقة الأعمدة حسب الاسم.
+* [أفضل الممارسات لعمليات JOIN في العروض المُجسَّدة](/ar/concepts/features/materialized-views/incremental-materialized-view#join-best-practices)

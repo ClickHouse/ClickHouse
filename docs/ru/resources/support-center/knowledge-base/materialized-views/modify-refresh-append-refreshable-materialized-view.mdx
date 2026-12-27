@@ -1,0 +1,106 @@
+---
+title: 'ALTER TABLE ... MODIFY REFRESH завершается ошибкой для refreshable materialized view в режиме APPEND'
+sidebarTitle: 'Ошибка MODIFY REFRESH для представления в режиме APPEND'
+slug: /resources/support-center/knowledge-base/materialized-views/modify-refresh-append-refreshable-materialized-view
+description: 'Изменение расписания refreshable materialized view в режиме APPEND завершается ошибкой NOT_IMPLEMENTED, если в операторе не указан повторно APPEND. Для смены режима требуется CREATE OR REPLACE.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions']
+keywords: ['refreshable materialized view', 'MODIFY REFRESH', 'APPEND', 'APPEND INCREMENTAL', 'NOT_IMPLEMENTED', 'Changing APPEND or INCREMENTAL is not supported', 'Adding or removing APPEND is not supported', 'CREATE OR REPLACE MATERIALIZED VIEW']
+---
+
+`ALTER TABLE ... MODIFY REFRESH` заменяет секцию `REFRESH` [refreshable materialized view](/ru/concepts/features/materialized-views/refreshable-materialized-view) целиком, а режим обновления входит в эту секцию. Если представление было создано с `APPEND`, а в новой секции он не указан, ClickHouse воспринимает оператор как попытку удалить `APPEND`, что не поддерживается:
+
+```text
+Code: 48. DB::Exception: Changing APPEND or INCREMENTAL is not supported. (NOT_IMPLEMENTED)
+```
+
+Чтобы изменить расписание, повторите `APPEND` в конце новой секции `REFRESH`. Чтобы изменить сам режим, пересоздайте представление с помощью `CREATE OR REPLACE MATERIALIZED VIEW`.
+
+## Воспроизведение ошибки {#reproduce-the-error}
+
+```sql
+CREATE DATABASE demo;
+
+CREATE TABLE demo.events (id UInt64, message String) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE demo.events_copy (id UInt64, message String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO demo.events VALUES (1, 'first'), (2, 'second');
+
+CREATE MATERIALIZED VIEW demo.events_copy_mv
+REFRESH EVERY 1 HOUR APPEND TO demo.events_copy
+AS SELECT id, message FROM demo.events;
+
+ALTER TABLE demo.events_copy_mv MODIFY REFRESH EVERY 3 HOUR;
+```
+
+```text
+Code: 48. DB::Exception: Changing APPEND or INCREMENTAL is not supported. (NOT_IMPLEMENTED)
+```
+
+Оператор, завершившийся ошибкой, ничего не меняет: у представления остаётся прежнее расписание. Обратная операция завершается ошибкой с тем же сообщением: нельзя добавить `APPEND` к представлению, которое было создано без него. В [справочнике](/ru/reference/statements/alter/view#alter-table--modify-refresh-statement) это ограничение описано так: «добавление или удаление `APPEND` не поддерживается».
+
+## Повторите режим в новой секции {#repeat-the-mode-in-the-new-clause}
+
+```sql
+ALTER TABLE demo.events_copy_mv MODIFY REFRESH EVERY 3 HOUR APPEND;
+
+SHOW CREATE TABLE demo.events_copy_mv;
+```
+
+```text
+CREATE MATERIALIZED VIEW demo.events_copy_mv
+REFRESH EVERY 3 HOUR APPEND TO demo.events_copy
+(
+    `id` UInt64,
+    `message` String
+)
+DEFINER = default SQL SECURITY DEFINER
+AS SELECT
+    id,
+    message
+FROM demo.events
+```
+
+То же правило относится ко всем остальным частям секции, поскольку оператор заменяет её целиком:
+
+* Для представления, созданного с `APPEND INCREMENTAL`, нужно указать оба ключевых слова. Одно лишь `APPEND` отклоняется с тем же сообщением.
+* Режим указывается последним — после `RANDOMIZE FOR`, `DEPENDS ON` и `SETTINGS`, например: `MODIFY REFRESH EVERY 3 HOUR RANDOMIZE FOR 10 MINUTE SETTINGS refresh_retries = 5 APPEND`. Если указать `SETTINGS` после `APPEND`, настройки обновления будут интерпретированы как настройки запроса, и оператор завершится ошибкой `Unknown setting 'refresh_retries'. (UNKNOWN_SETTING)`.
+* Для представления, созданного с `SETTINGS all_replicas = 1`, эту настройку необходимо повторить. В противном случае оператор завершится ошибкой `Altering setting 'all_replicas' is not supported. (NOT_IMPLEMENTED)`.
+* `RANDOMIZE FOR`, `DEPENDS ON` и другие настройки обновления, которые вы не указали, удаляются или сбрасываются к значениям по умолчанию без ошибки.
+
+В [`system.view_refreshes`](/ru/reference/system-tables/view_refreshes) нет столбца с режимом обновления. Прежде чем изменять секцию `REFRESH` представления, посмотрите её текущее содержимое с помощью `SHOW CREATE TABLE`.
+
+## Переключение между режимами {#switch-between-the-modes}
+
+Изменить режим представления на месте нельзя. Замените его определение с помощью [`CREATE OR REPLACE MATERIALIZED VIEW`](/ru/reference/statements/create/view#create-or-replace-materialized-view). Если представление записывает данные в таблицу, указанную в секции `TO`, оператор заменяет только само представление, а строки в целевой таблице сохраняются.
+
+Что произойдёт с этими строками дальше, зависит от нового режима. Представление без `APPEND` при каждом обновлении полностью заменяет содержимое своей целевой таблицы, включая строки, которые записало не оно:
+
+```sql
+INSERT INTO demo.events_copy VALUES (999, 'inserted by hand');
+
+CREATE OR REPLACE MATERIALIZED VIEW demo.events_copy_mv
+REFRESH EVERY 3 HOUR TO demo.events_copy
+AS SELECT id, message FROM demo.events;
+
+SYSTEM WAIT VIEW demo.events_copy_mv;
+
+SELECT * FROM demo.events_copy ORDER BY id;
+```
+
+```text
+   ┌─id─┬─message─┐
+1. │  1 │ first   │
+2. │  2 │ second  │
+   └────┴─────────┘
+```
+
+Первое обновление запускается сразу после создания представления, и оно заменило строки, дописанные ранее, а также строку, вставленную вручную. В обратную сторону это тоже работает: представление с `APPEND` при каждом обновлении добавляет полный результат своего `SELECT`, поэтому строки дублируются, если только `SELECT` не возвращает исключительно новые строки. Чтобы пропустить первое обновление сразу после создания, добавьте `EMPTY` в оператор `CREATE OR REPLACE`.
+
+Представление без секции `TO` хранит свои строки во внутренней таблице, и `CREATE OR REPLACE` удаляет эту таблицу вместе со старым представлением.
+
+## Связанные страницы {#related-pages}
+
+* [`ALTER TABLE ... MODIFY REFRESH`](/ru/reference/statements/alter/view#alter-table--modify-refresh-statement)
+* [Refreshable materialized view: синтаксис, режимы и настройки обновления](/ru/reference/statements/create/view#refreshable-materialized-view)
+* [Что происходит с refreshable materialized view при перезапуске сервера](/ru/resources/support-center/knowledge-base/materialized-views/what-happens-to-refreshable-materialized-views-when-the-server-restarts)

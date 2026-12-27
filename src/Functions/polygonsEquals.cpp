@@ -1,9 +1,9 @@
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 
-#include <boost/geometry.hpp>
-#include <boost/geometry/geometries/point_xy.hpp>
-#include <boost/geometry/geometries/polygon.hpp>
+#include <Common/Geometry/Relate.h>
+
 
 #include <Common/logger_useful.h>
 
@@ -23,16 +23,11 @@
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-}
-
 namespace
 {
 
-template <typename Point>
-class FunctionPolygonsEquals final : public IFunction
+template <typename CoordinateSystem>
+class FunctionPolygonsEquals final : public FunctionGeometryDomainChecked
 {
 public:
     static const char * name;
@@ -64,9 +59,18 @@ public:
         return "(Any, Any) -> UInt8";
     }
 
+    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    using FunctionGeometryDomainChecked::getReturnTypeImpl;
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        checkGeometryArgumentsAreNotPoints(getGeometryKind(arguments[0]), getGeometryKind(arguments[1]), getName());
+        return make_intrusive<DataTypeUInt8>();
+    }
+
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
@@ -77,29 +81,16 @@ public:
         auto & res_data = res_column->getData();
         res_data.reserve(input_rows_count);
 
-        callOnTwoGeometryDataTypes<Point>(arguments[0].type, arguments[1].type, [&](const auto & left_type, const auto & right_type)
-        {
-            using LeftConverterType = std::decay_t<decltype(left_type)>;
-            using RightConverterType = std::decay_t<decltype(right_type)>;
+        const GeometryKind left_kind = getGeometryKind(arguments[0].type);
+        const GeometryKind right_kind = getGeometryKind(arguments[1].type);
+        checkGeometryArgumentsAreNotPoints(left_kind, right_kind, getName());
 
-            using LeftConverter = typename LeftConverterType::Type;
-            using RightConverter = typename RightConverterType::Type;
+        const RingCorrection correction = ringCorrectionFor<CoordinateSystem>();
+        ColumnGeometries first(arguments[0].column, left_kind, correction, input_rows_count);
+        ColumnGeometries second(arguments[1].column, right_kind, correction, input_rows_count);
 
-            if constexpr (std::is_same_v<ColumnToPointsConverter<Point>, LeftConverter> || std::is_same_v<ColumnToPointsConverter<Point>, RightConverter>)
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", getName());
-            else
-            {
-                CorrectedGeometries<LeftConverter> first(arguments[0].column);
-                CorrectedGeometries<RightConverter> second(arguments[1].column);
-
-                for (size_t i = 0; i < input_rows_count; ++i)
-                {
-                    /// Main work here.
-                    res_data.emplace_back(boost::geometry::equals(first.get(i), second.get(i)));
-                }
-            }
-        }
-        );
+        for (size_t i = 0; i < input_rows_count; ++i)
+            res_data.push_back(Geo::equals<CoordinateSystem>(first.get(i), second.get(i)));
 
         return res_column;
     }
@@ -111,7 +102,7 @@ public:
 };
 
 template <>
-const char * FunctionPolygonsEquals<CartesianPoint>::name = "polygonsEqualsCartesian";
+const char * FunctionPolygonsEquals<Geo::Cartesian>::name = "polygonsEqualsCartesian";
 
 }
 
@@ -142,7 +133,7 @@ SELECT polygonsEqualsCartesian([[[(1., 1.), (1., 4.), (4., 4.), (4., 1.)]]], [[[
     FunctionDocumentation::Category category = FunctionDocumentation::Category::GeoPolygon;
     FunctionDocumentation function_documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionPolygonsEquals<CartesianPoint>>(function_documentation);
+    factory.registerFunction<FunctionPolygonsEquals<Geo::Cartesian>>(function_documentation);
 }
 
 }
