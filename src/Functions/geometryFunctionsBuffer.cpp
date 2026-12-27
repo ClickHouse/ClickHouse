@@ -1,5 +1,6 @@
 #include <Functions/geometryFunctions.h>
 
+#include <Common/Exception.h>
 #include <Common/Geometry/Buffer.h>
 #include <Common/Geometry/Interrupt.h>
 
@@ -8,6 +9,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 namespace
 {
@@ -72,22 +78,61 @@ void bufferCartesianWithParameters(
     state.engine.buffer(geometry, distance, state.parameters(parameters, Geo::parseBufferParameters), result);
 }
 
-void offsetCurveCartesian(const GeometryView & geometry, Float64 distance, BufferState & state, Geo::Geometry & result)
+/// The offset curve of a geometry that can be a collection. As a geometry, a collection is returned as it is if it has
+/// no points or if the distance is zero, whatever its members are. Otherwise its members are lines, and they are
+/// the lines of one `MultiLineString`, as in PostGIS; a member of another kind, also an empty one, is an exception
+/// there as well.
+void offsetCurveOfCollection(
+    const Geo::CollectionView & geometry, Float64 distance, const Geo::BufferParameters & parameters, BufferState & state,
+    Geo::GeometryOrCollection & result)
 {
-    state.engine.offsetCurve(geometry, distance, Geo::BufferParameters{}, result);
+    if (!geometry.is_collection)
+    {
+        state.engine.offsetCurve(geometry.members.front(), distance, parameters, result.startGeometry());
+        return;
+    }
+
+    if (distance == 0.0 || geometry.empty())
+    {
+        result.startCollection();
+        for (const GeometryView & member : geometry.members)
+        {
+            Geo::checkInterrupt();
+            result.addMember(member.type).assign(member);
+        }
+        return;
+    }
+
+    for (const GeometryView & member : geometry.members)
+    {
+        Geo::checkInterrupt();
+        if (member.dimension != Geo::Dimension::Linear)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The offset curve is defined for lines only");
+    }
+
+    Geo::Geometry lines;
+    Geo::Vector<Geo::Part> parts;
+    Geo::membersOfOneDimension(geometry.members, lines);
+    state.engine.offsetCurve(lines.view(parts), distance, parameters, result.startGeometry());
+}
+
+void offsetCurveCartesian(const Geo::CollectionView & geometry, Float64 distance, BufferState & state, Geo::GeometryOrCollection & result)
+{
+    offsetCurveOfCollection(geometry, distance, Geo::BufferParameters{}, state, result);
 }
 
 void offsetCurveCartesianWithParameters(
-    const GeometryView & geometry, Float64 distance, std::string_view parameters, BufferState & state, Geo::Geometry & result)
+    const Geo::CollectionView & geometry, Float64 distance, std::string_view parameters, BufferState & state,
+    Geo::GeometryOrCollection & result)
 {
     /// As in PostGIS, the parameters are not looked at if the geometry is returned as it is: an empty one, and any
     /// geometry for a zero distance.
-    if (Geo::isEmpty(geometry) || distance == 0.0)
+    if (distance == 0.0 || geometry.empty())
     {
-        state.engine.offsetCurve(geometry, distance, Geo::BufferParameters{}, result);
+        offsetCurveOfCollection(geometry, distance, Geo::BufferParameters{}, state, result);
         return;
     }
-    state.engine.offsetCurve(geometry, distance, state.parameters(parameters, Geo::parseOffsetCurveParameters), result);
+    offsetCurveOfCollection(geometry, distance, state.parameters(parameters, Geo::parseOffsetCurveParameters), state, result);
 }
 
 }
@@ -178,7 +223,7 @@ The optional string is a list of parameters of the form `name=value`, separated 
 
 The names and the values are in lower case. The parameters `endcap` and `side` of `bufferCartesian` are not accepted.
 
-The argument is a `LineString` or a `MultiLineString`. A collection of lines is taken as the `MultiLineString` of them. A geometry of another type is an exception, unless it is returned as it is: an empty geometry of any type, and any geometry if the distance is zero, like in PostGIS. A distance that is NaN or infinite, or so large that the coordinates of the result are not finite, is an exception.
+The argument is a `LineString` or a `MultiLineString`. A collection of lines is taken as the `MultiLineString` of them; a collection of any geometries is returned as it is if it is empty or the distance is zero, as a geometry is. A geometry of another type is an exception, unless it is returned as it is: an empty geometry of any type, and any geometry if the distance is zero, like in PostGIS. A distance that is NaN or infinite, or so large that the coordinates of the result are not finite, is an exception.
 
 In rare cases, for lines that pass along themselves or nearly so, the coordinates differ from the ones of PostGIS in the last digits, or the line is cut into pieces at other points.
 )",
@@ -207,7 +252,7 @@ In rare cases, for lines that pass along themselves or nearly so, the coordinate
              {"The lines of a multi-line",
               "SELECT ST_AsText(offsetCurveCartesian('MULTILINESTRING((0 0,10 0),(0 5,10 5,10 9))', 1))",
               "MULTILINESTRING((0 1,10 1),(0 6,9 6,9 9))"}}),
-        withEmptyCollectionAsItIs(withCollections({}, GeometryCollectionPolicy::Merged)));
+        withCollectionOnlyForCollections({}));
     registerPostGISAliases(factory, "offsetCurveCartesian", {"ST_OffsetCurve"});
 }
 

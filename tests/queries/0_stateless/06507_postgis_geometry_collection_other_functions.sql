@@ -55,7 +55,12 @@ SELECT arrayMap(x -> ST_AsText(x), ST_Split('GEOMETRYCOLLECTION(LINESTRING(0 0,1
 SELECT ST_Split('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),POINT(5 5))', 'LINESTRING(5 -5,5 10)'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_Split('LINESTRING(0 0,10 0)', 'GEOMETRYCOLLECTION(LINESTRING(5 -5,5 10),LINESTRING(7 -5,7 10))'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),LINESTRING(5 -5,5 5))', 1)), ST_AsText(ST_OffsetCurve('MULTILINESTRING((0 0,10 0),(5 -5,5 5))', 1)), ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION(MULTILINESTRING((0 0,10 0),(0 5,10 5)),LINESTRING(0 9,5 9))', 1)), ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0))', 1)), ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION EMPTY', 1));
-SELECT ST_OffsetCurve('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),POINT(0 5))', 1); -- { serverError NOT_IMPLEMENTED }
+SELECT ST_OffsetCurve('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),POINT(0 5))', 1); -- { serverError BAD_ARGUMENTS }
+-- With the distance zero a collection is returned as it is, as every geometry is: its polygons are not united, and its members can be of any kinds.
+WITH 'GEOMETRYCOLLECTION(POLYGON((0 0,4 0,4 4,0 4,0 0)),POLYGON((2 0,6 0,6 4,2 4,2 0)))' AS g, 'GEOMETRYCOLLECTION(POINT(0 5),LINESTRING(0 0,10 0))' AS h
+SELECT ST_AsText(ST_OffsetCurve(g, 0)), ST_AsText(ST_OffsetCurve(g, 0, 'join=round')), ST_AsText(ST_OffsetCurve(h, 0)), ST_AsText(ST_OffsetCurve(readWKTGeometryCollection(g), 0)), ST_AsText(ST_OffsetCurve(readWKT(h), 0, 'quad_segs=2')), ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION(LINESTRING EMPTY)', 1, 'no such parameter'));
+SELECT number, ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),LINESTRING(0 5,10 5))', number::Float64)), ST_AsText(ST_OffsetCurve(materialize('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),LINESTRING(0 5,10 5))'), number::Float64, 'join=mitre')) FROM numbers(3) ORDER BY number;
+SELECT ST_OffsetCurve('GEOMETRYCOLLECTION(POINT(0 5),LINESTRING(0 0,10 0))', if(number = 1, 1., 0.)) FROM numbers(2); -- { serverError BAD_ARGUMENTS }
 SELECT ST_OffsetCurve('GEOMETRYCOLLECTION(POLYGON((0 0,4 0,4 4,0 0)))', 1); -- { serverError BAD_ARGUMENTS }
 
 SELECT '-- Nothing covers an empty geometry';
