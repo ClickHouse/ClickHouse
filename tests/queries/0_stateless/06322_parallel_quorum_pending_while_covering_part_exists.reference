@@ -1,0 +1,28 @@
+merge parts on r2: ['all_0_0_1']
+merge hashes: 2
+merge tried: 1
+merge failed parts: []
+merge hashes: 2
+merge pending quorum: ['all_0_0_0']
+merge rows on r3 after retry: 0
+merge pending quorum after r2 is back: []
+merge failed parts after r2 is back: []
+merge_r1	a	0	1
+merge_r1	b	0	1
+merge_r2	a	0	1
+merge_r2	b	0	1
+merge_r3	a	0	1
+merge_r3	b	0	1
+mutation insert: UNKNOWN_STATUS_OF_INSERT
+mutation parts on r2: ['all_0_0_0_1']
+mutation hashes: 1
+mutation tried: 1
+mutation failed parts: []
+mutation hashes: 1
+mutation pending quorum: ['all_0_0_0']
+mutation rows on r3 after retry: 0
+mutation pending quorum after r2 is back: []
+mutation failed parts after r2 is back: []
+mutation_r1	a	1	1
+mutation_r2	a	1	1
+mutation_r3	a	1	1

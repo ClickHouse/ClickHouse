@@ -1,0 +1,34 @@
+WHERE -> SELECT
+1	0
+2	16
+1	0
+2	16
+1	0
+2	16
+1	0
+2	16
+1	0
+2	20
+2	20
+WHERE -> GROUP BY
+20	1
+HAVING -> SELECT
+1	0
+2	20
+SELECT -> ORDER BY
+1	0
+2	20
+Lambda
+1	5
+[1,1]
+LEFT JOIN
+1	hello	0
+2	world	16
+1	hello	0
+2	world	16
+OR
+1
+1
+Mutation
+0	1	0
+5	1	20

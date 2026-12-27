@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Columns/ColumnVector.h>
 #include <Processors/Sources/BlocksListSource.h>
 #include <DataTypes/DataTypesNumber.h>

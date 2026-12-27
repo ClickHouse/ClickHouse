@@ -41,3 +41,43 @@ SETTINGS webassembly_udf_max_memory = 655360; -- { serverError WASM_ERROR }
 
 SELECT access_data(0 :: UInt32)
 SETTINGS webassembly_udf_max_memory = 6553600;
+
+-- A table is bounded like a linear memory: 1 MiB holds 131072 elements of 8 bytes.
+DROP FUNCTION IF EXISTS table_size_131072;
+DROP FUNCTION IF EXISTS table_size_131073;
+DROP FUNCTION IF EXISTS table64_huge;
+DROP FUNCTION IF EXISTS table_grow;
+DROP FUNCTION IF EXISTS table64_131073;
+DELETE FROM system.webassembly_modules WHERE name = 'table_131072';
+DELETE FROM system.webassembly_modules WHERE name = 'table_131073';
+DELETE FROM system.webassembly_modules WHERE name = 'table64_huge';
+DELETE FROM system.webassembly_modules WHERE name = 'table_grow';
+DELETE FROM system.webassembly_modules WHERE name = 'table64_131073';
+INSERT INTO system.webassembly_modules (name, code) SELECT 'table_131072', unhex('0061736d0100000001060160017f017f030201000406017000808008050401010000071702066d656d6f727902000a7461626c655f73697a6500000a07010500fc10000b');
+INSERT INTO system.webassembly_modules (name, code) SELECT 'table_131073', unhex('0061736d0100000001060160017f017f030201000406017000818008050401010000071702066d656d6f727902000a7461626c655f73697a6500000a07010500fc10000b');
+INSERT INTO system.webassembly_modules (name, code) SELECT 'table64_huge', unhex('0061736d0100000001060160017f017f03020100040a016e04f997f9f7ffff65050401010000071702066d656d6f727902000a7461626c655f73697a6500000a0601040020000b');
+INSERT INTO system.webassembly_modules (name, code) SELECT 'table_grow', unhex('0061736d0100000001060160017f017f03020100040401700001050401010000071702066d656d6f727902000a7461626c655f73697a6500000a0b010900d0702000fc0f000b');
+INSERT INTO system.webassembly_modules (name, code) SELECT 'table64_131073', unhex('0061736d0100000001060160017f017f030201000406016e04818008050401010000071702066d656d6f727902000a7461626c655f73697a6500000a0601040020000b');
+CREATE OR REPLACE FUNCTION table_size_131072 LANGUAGE WASM ABI ROW_DIRECT FROM 'table_131072' :: 'table_size' ARGUMENTS (UInt32) RETURNS Int32;
+CREATE OR REPLACE FUNCTION table_size_131073 LANGUAGE WASM ABI ROW_DIRECT FROM 'table_131073' :: 'table_size' ARGUMENTS (UInt32) RETURNS Int32;
+CREATE OR REPLACE FUNCTION table64_huge LANGUAGE WASM ABI ROW_DIRECT FROM 'table64_huge' :: 'table_size' ARGUMENTS (UInt32) RETURNS Int32;
+CREATE OR REPLACE FUNCTION table_grow LANGUAGE WASM ABI ROW_DIRECT FROM 'table_grow' :: 'table_size' ARGUMENTS (UInt32) RETURNS Int32;
+CREATE OR REPLACE FUNCTION table64_131073 LANGUAGE WASM ABI ROW_DIRECT FROM 'table64_131073' :: 'table_size' ARGUMENTS (UInt32) RETURNS Int32;
+SELECT table_size_131072(0 :: UInt32) SETTINGS webassembly_udf_max_memory = 1048576;
+SELECT table_size_131073(0 :: UInt32) SETTINGS webassembly_udf_max_memory = 1048576; -- { serverError WASM_ERROR }
+SELECT table_size_131073(0 :: UInt32) SETTINGS webassembly_udf_max_memory = 2097152;
+SELECT table64_huge(0 :: UInt32); -- { serverError WASM_ERROR }
+SELECT table64_131073(0 :: UInt32) SETTINGS webassembly_udf_max_memory = 1048576; -- { serverError WASM_ERROR }
+SELECT table64_131073(0 :: UInt32) SETTINGS webassembly_udf_max_memory = 2097152;
+SELECT table_grow(131071 :: UInt32) SETTINGS webassembly_udf_max_memory = 1048576;
+SELECT table_grow(131072 :: UInt32) SETTINGS webassembly_udf_max_memory = 1048576;
+DROP FUNCTION table_size_131072;
+DROP FUNCTION table_size_131073;
+DROP FUNCTION table64_huge;
+DROP FUNCTION table_grow;
+DROP FUNCTION table64_131073;
+DELETE FROM system.webassembly_modules WHERE name = 'table_131072';
+DELETE FROM system.webassembly_modules WHERE name = 'table_131073';
+DELETE FROM system.webassembly_modules WHERE name = 'table64_huge';
+DELETE FROM system.webassembly_modules WHERE name = 'table_grow';
+DELETE FROM system.webassembly_modules WHERE name = 'table64_131073';
