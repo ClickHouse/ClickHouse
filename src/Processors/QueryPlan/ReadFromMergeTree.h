@@ -195,8 +195,6 @@ public:
         UInt64 selected_marks_pk = 0;
         UInt64 total_marks_pk = 0;
         UInt64 selected_rows = 0;
-        UInt64 selected_data_compressed_bytes = 0;
-        UInt64 selected_data_uncompressed_bytes = 0;
         bool has_exact_ranges = false;
         /// `ranges` exclude `exact_ranges`: their rows are counted from the primary key without being read.
         bool exact_ranges_excluded = false;
@@ -230,8 +228,6 @@ public:
             , selected_marks_pk(other.selected_marks_pk)
             , total_marks_pk(other.total_marks_pk)
             , selected_rows(other.selected_rows)
-            , selected_data_compressed_bytes(other.selected_data_compressed_bytes)
-            , selected_data_uncompressed_bytes(other.selected_data_uncompressed_bytes)
             , has_exact_ranges(other.has_exact_ranges)
             , exact_ranges_excluded(other.exact_ranges_excluded)
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
@@ -256,8 +252,6 @@ public:
             , selected_marks_pk(other.selected_marks_pk)
             , total_marks_pk(other.total_marks_pk)
             , selected_rows(other.selected_rows)
-            , selected_data_compressed_bytes(other.selected_data_compressed_bytes)
-            , selected_data_uncompressed_bytes(other.selected_data_uncompressed_bytes)
             , has_exact_ranges(other.has_exact_ranges)
             , exact_ranges_excluded(other.exact_ranges_excluded)
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
@@ -1100,6 +1094,11 @@ private:
     /// ports is a part of the plan: the JOIN above consumes exactly one port per layer and pairs the
     /// ports of its two sides positionally (see `QueryPipelineBuilder::joinPipelinesYShapedByShards`).
     size_t getNumStreamsWhenNothingToRead(const AnalysisResult & result) const;
+
+    /// The size of the data `EXPLAIN ESTIMATE` expects the read of `result` to fetch: the stored columns the reader of each part
+    /// reads, the columns that `FINAL` adds and the inputs of the defaults of the columns the part lacks among them, scaled by
+    /// the share of the rows of the part that are selected.
+    ColumnSize estimateSelectedDataSize(const AnalysisResult & result) const;
 
     Pipe spreadMarkRangesAmongStreams(
         RangesInDataParts && parts_with_ranges,

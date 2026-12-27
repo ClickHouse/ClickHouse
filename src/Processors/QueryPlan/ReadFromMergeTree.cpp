@@ -75,6 +75,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
+#include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
@@ -5131,52 +5132,12 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     size_t sum_marks = 0;
     size_t sum_ranges = 0;
     size_t sum_rows = 0;
-    UInt128 sum_data_compressed_bytes = 0;
-    UInt128 sum_data_uncompressed_bytes = 0;
-    UnorderedSetWithMemoryTracking<String> columns_for_estimation(result.column_names_to_read.begin(), result.column_names_to_read.end());
 
     for (const auto & part : result.parts_with_ranges)
     {
         sum_ranges += part.ranges.size();
         sum_marks += part.getMarksCount();
-        const auto rows_in_part = part.getRowsCount();
-        sum_rows += rows_in_part;
-
-        const auto & data_part = part.data_part;
-        const auto total_rows_in_data_part = data_part->rows_count;
-        if (!total_rows_in_data_part)
-            continue;
-
-        UInt128 part_columns_compressed = 0;
-        UInt128 part_columns_uncompressed = 0;
-        for (const auto & column_name : columns_for_estimation)
-        {
-            const auto column_size = data_part->getColumnSize(column_name);
-            part_columns_compressed += static_cast<UInt128>(column_size.data_compressed);
-            part_columns_uncompressed += static_cast<UInt128>(column_size.data_uncompressed);
-        }
-
-        if (!part_columns_compressed && !part_columns_uncompressed)
-        {
-            const auto total_size = data_part->getTotalColumnsSize();
-            part_columns_compressed = static_cast<UInt128>(total_size.data_compressed);
-            part_columns_uncompressed = static_cast<UInt128>(total_size.data_uncompressed);
-            if (!part_columns_compressed && !part_columns_uncompressed)
-                continue;
-        }
-
-        const auto total_rows_128 = static_cast<UInt128>(total_rows_in_data_part);
-        auto estimate_for_part = [&](UInt128 columns_bytes)
-        {
-            if (!columns_bytes)
-                return UInt128(0);
-            const UInt128 numerator = columns_bytes * static_cast<UInt128>(rows_in_part)
-                + (total_rows_128 - 1);
-            return numerator / total_rows_128;
-        };
-
-        sum_data_compressed_bytes += estimate_for_part(part_columns_compressed);
-        sum_data_uncompressed_bytes += estimate_for_part(part_columns_uncompressed);
+        sum_rows += part.getRowsCount();
     }
 
     if (add_index_stat_row_for_pk_expand)
@@ -5195,11 +5156,6 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     result.selected_marks = sum_marks;
     result.selected_marks_pk = sum_marks_pk;
     result.total_marks_pk = total_marks_pk;
-    const UInt128 max_bytes_value = static_cast<UInt128>(std::numeric_limits<UInt64>::max());
-    result.selected_data_compressed_bytes
-        = sum_data_compressed_bytes > max_bytes_value ? std::numeric_limits<UInt64>::max() : static_cast<UInt64>(sum_data_compressed_bytes);
-    result.selected_data_uncompressed_bytes
-        = sum_data_uncompressed_bytes > max_bytes_value ? std::numeric_limits<UInt64>::max() : static_cast<UInt64>(sum_data_uncompressed_bytes);
     result.selected_rows = sum_rows;
     result.has_exact_ranges = result.selected_parts == 0 || find_exact_ranges;
 
@@ -6533,6 +6489,126 @@ size_t ReadFromMergeTree::getNumStreamsWhenNothingToRead(const AnalysisResult & 
     return result.split_parts.numStreams();
 }
 
+ColumnSize ReadFromMergeTree::estimateSelectedDataSize(const AnalysisResult & result) const
+{
+    Names column_names = result.column_names_to_read.empty() ? all_column_names : result.column_names_to_read;
+
+    /// The merging transform of `FINAL` reads the sorting key and the columns of the merging parameters as well
+    /// (see `spreadMarkRanges`), whether the query selects them or not.
+    if (query_info.isFinal())
+    {
+        NameSet names(column_names.begin(), column_names.end());
+        for (const auto & column : storage_snapshot->metadata->getColumnsRequiredForSortingKey())
+            if (names.emplace(column).second)
+                column_names.push_back(column);
+        for (const auto & column : getMergingParamsColumns(data.merging_params))
+            if (names.emplace(column).second)
+                column_names.push_back(column);
+    }
+
+    const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical)
+        .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
+        .withSubcolumns();
+
+    UInt128 total_compressed = 0;
+    UInt128 total_uncompressed = 0;
+
+    for (const auto & part : result.parts_with_ranges)
+    {
+        const auto & data_part = part.data_part;
+        const size_t total_rows_in_part = data_part->rows_count;
+        const size_t rows_to_read = std::min(part.getRowsCount(), total_rows_in_part);
+        if (rows_to_read == 0)
+            continue;
+
+        /// A projection part carries a fake data version, which makes every mutation look pending,
+        /// so the conversions are not computed for it, as in `injectRequiredColumns`.
+        AlterConversionsPtr alter_conversions;
+        if (mutations_snapshot && !data_part->isProjectionPart())
+            alter_conversions = MergeTreeData::getAlterConversionsForPart(data_part, mutations_snapshot, context
+#if CLICKHOUSE_CLOUD
+                , context->getAccess()->getEnabledMaskingPolicies()
+#endif
+            );
+
+        /// The columns the reader of this part reads: the requested ones the part has, and the inputs of the
+        /// defaults of the ones it lacks.
+        Names part_column_names = column_names;
+        const LoadedMergeTreeDataPartInfoForReader part_info(data_part, alter_conversions);
+        injectRequiredColumns(part_info, storage_snapshot, index_read_tasks, /*with_subcolumns=*/ true, part_column_names);
+
+        /// The subcolumns to read of each stored column of the part, empty if the whole column is read.
+        /// Several subcolumns of one column may share streams, so they are never charged more than the column.
+        UnorderedMapWithMemoryTracking<String, NameSet> subcolumns_by_column;
+        for (const auto & column_name : part_column_names)
+        {
+            const auto column_in_storage = storage_snapshot->tryGetColumn(options, column_name);
+            if (!column_in_storage)
+                continue;
+
+            String name_in_part = column_in_storage->getNameInStorage();
+            if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+                name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+            /// Virtual columns and the columns the part lacks (filled from the defaults) are not read from the part.
+            if (!data_part->getColumnsDescription().tryGetPhysical(name_in_part))
+                continue;
+
+            auto [it, inserted] = subcolumns_by_column.try_emplace(name_in_part);
+            if (!column_in_storage->isSubcolumn())
+            {
+                it->second.clear();
+                it->second.emplace(String{});
+            }
+            else if (!it->second.contains(String{}))
+            {
+                it->second.emplace(Nested::concatenateName(name_in_part, column_in_storage->getSubcolumnName()));
+            }
+        }
+
+        ColumnSize part_size;
+        for (const auto & [name_in_part, subcolumns] : subcolumns_by_column)
+        {
+            const auto column_size = data_part->getColumnSize(name_in_part);
+            ColumnSize size;
+            if (!subcolumns.contains(String{}))
+            {
+                for (const auto & subcolumn : subcolumns)
+                    if (data_part->tryGetColumn(subcolumn))
+                        size.add(data_part->getSubcolumnSize(subcolumn));
+            }
+
+            /// The streams of the subcolumns are unknown (e.g. in a `Compact` part), or they add up to more than the column.
+            if ((!size.data_compressed && !size.data_uncompressed) || size.data_compressed > column_size.data_compressed
+                || size.data_uncompressed > column_size.data_uncompressed)
+                size = column_size;
+
+            part_size.add(size);
+        }
+
+        /// A part that does not store per-column sizes, such as a `Compact` part, is charged for all of its columns.
+        if (!part_size.data_compressed && !part_size.data_uncompressed)
+            part_size = data_part->getTotalColumnsSize();
+
+        auto scale = [&](UInt64 bytes)
+        {
+            return (static_cast<UInt128>(bytes) * rows_to_read + total_rows_in_part - 1) / total_rows_in_part;
+        };
+        total_compressed += scale(part_size.data_compressed);
+        total_uncompressed += scale(part_size.data_uncompressed);
+    }
+
+    auto saturate = [](UInt128 bytes)
+    {
+        return bytes > std::numeric_limits<UInt64>::max() ? std::numeric_limits<UInt64>::max() : static_cast<UInt64>(bytes);
+    };
+
+    ColumnSize size;
+    size.data_compressed = saturate(total_compressed);
+    size.data_uncompressed = saturate(total_uncompressed);
+    return size;
+}
+
 void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineSettings & settings)
 {
     /// Read this task's lanes from this read's own bucket parameter, in the layout
@@ -7003,8 +7079,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     selected_marks = result.selected_marks;
     selected_rows = result.selected_rows;
     selected_parts = result.selected_parts;
-    selected_data_compressed_bytes = result.selected_data_compressed_bytes;
-    selected_data_uncompressed_bytes = result.selected_data_uncompressed_bytes;
+    if (settings.collect_read_estimates)
+    {
+        const auto data_size = estimateSelectedDataSize(result);
+        selected_data_compressed_bytes = data_size.data_compressed;
+        selected_data_uncompressed_bytes = data_size.data_uncompressed;
+    }
     /// Projection, that needed to drop columns, which have appeared by execution
     /// of some extra expressions, and to allow execute the same expressions later.
     /// NOTE: It may lead to double computation of expressions.
