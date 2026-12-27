@@ -3163,7 +3163,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
         throw;
     }
 
-    /// Outside of the `try`: after a local error `receiveResult` has already received the rest of the exchange.
+    /// `receiveResult` rethrows a local error after it has received all packets, so the `catch` above must not handle it.
     if (receive_returning_result)
     {
         receiveResult(parsed_query, /*signals_before_stop=*/ 1, /*partial_result_on_first_cancel=*/ false);
