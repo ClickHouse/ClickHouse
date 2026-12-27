@@ -59,6 +59,7 @@
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 
 #include <Common/DateLUTImpl.h>
+#include <Common/checkStackSize.h>
 #include <Core/Settings.h>
 
 #include <Planner/CollectSets.h>
@@ -1087,6 +1088,8 @@ namespace
 
 bool astContainsSubqueryImpl(const ASTPtr & ast, UnorderedSetWithMemoryTracking<String> & visited_udfs)
 {
+    checkStackSize();
+
     if (!ast)
         return false;
 
@@ -1181,8 +1184,19 @@ ASTPtr parseAdditionalTableFilter(const IStorage & storage, const String & table
 
 bool hiddenFilterMayReadTable(const IStorage & storage, const String & table_expression_alias, const ContextPtr & context)
 {
-    if (auto row_policy_filter = getEffectiveRowPolicyFilter(storage, context);
-        row_policy_filter && astContainsSubquery(row_policy_filter->expression))
+    RowPolicyFilterPtr row_policy_filter;
+    try
+    {
+        row_policy_filter = getEffectiveRowPolicyFilter(storage, context);
+    }
+    catch (const Exception & e)
+    {
+        /// No policy is for this user: reading the table is refused, but a `Merge` may skip it by `_table` or `_database`.
+        if (e.code() != ErrorCodes::ACCESS_DENIED)
+            throw;
+    }
+
+    if (row_policy_filter && astContainsSubquery(row_policy_filter->expression))
         return true;
 
     return astContainsSubquery(parseAdditionalTableFilter(storage, table_expression_alias, context));
