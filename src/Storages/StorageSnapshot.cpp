@@ -153,6 +153,10 @@ Names StorageSnapshot::getColumnNamesForSelectAccessCheck(const Names & column_n
 
 std::optional<NameAndTypePair> StorageSnapshot::tryGetSampleColumn(const String & column_name) const
 {
+    /// A storage reads a stored subcolumn, not an `ALIAS` or `EPHEMERAL` column of the same name.
+    if (auto column = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name))
+        return column;
+
     if (auto column = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
         return column;
 

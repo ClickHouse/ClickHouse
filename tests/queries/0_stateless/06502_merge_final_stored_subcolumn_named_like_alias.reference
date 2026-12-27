@@ -1,0 +1,130 @@
+--- compact
+version_create: FINAL	1	new
+version_create: FINAL	2	new
+version_create: FINAL with the ALIAS	1	new	1	(1000)
+version_create: FINAL with the ALIAS	2	new	1	(1000)
+version_create: FINAL, filter by the ALIAS	1	new
+version_create: FINAL, filter by the ALIAS	2	new
+version_create: merged	1	new	1	(1000)
+version_create: merged	2	new	1	(1000)
+version_alter: FINAL	1	new
+version_alter: FINAL	2	new
+version_alter: FINAL with the ALIAS	1	new	1	(1000)
+version_alter: FINAL with the ALIAS	2	new	1	(1000)
+version_alter: FINAL, filter by the ALIAS	1	new
+version_alter: FINAL, filter by the ALIAS	2	new
+version_alter: merged	1	new	1	(1000)
+version_alter: merged	2	new	1	(1000)
+version_narrow_type: FINAL	1	new
+version_narrow_type: FINAL	2	new
+version_narrow_type: FINAL with the ALIAS	1	new	1	(1000)
+version_narrow_type: FINAL with the ALIAS	2	new	1	(1000)
+version_narrow_type: FINAL, filter by the ALIAS	1	new
+version_narrow_type: FINAL, filter by the ALIAS	2	new
+version_narrow_type: merged	1	new	1	(1000)
+version_narrow_type: merged	2	new	1	(1000)
+version_string: FINAL	1	new
+version_string: FINAL	2	new
+version_string: FINAL with the ALIAS	1	new	1	(1000)
+version_string: FINAL with the ALIAS	2	new	1	(1000)
+version_string: FINAL, filter by the ALIAS	1	new
+version_string: FINAL, filter by the ALIAS	2	new
+version_string: merged	1	new	1	(1000)
+version_string: merged	2	new	1	(1000)
+json_version: FINAL	1	1	new
+json_version: FINAL	2	1	new
+json_version: merged	1	1	new
+json_version: merged	2	1	new
+ephemeral_version: FINAL	1	new
+ephemeral_version: FINAL	2	new
+ephemeral_version: merged	1	new
+ephemeral_version: merged	2	new
+sign: FINAL	2	1	kept
+sign: merged	2	1	kept
+is_deleted: FINAL	2	1	new
+is_deleted: merged	2	1	new
+sorting_key: FINAL	9	a, new
+sorting_key: FINAL	8	b, new
+sorting_key: FINAL	7	c, new
+sorting_key: merged	9	a, new
+sorting_key: merged	8	b, new
+sorting_key: merged	7	c, new
+added_key: FINAL	1	fifty
+added_key: FINAL	1	zero
+added_key: merged	1	fifty	(50)
+added_key: merged	1	zero	(0)
+sampling_key	128	127	0
+only_alias	7
+only_alias	7
+only_alias	7
+only_alias: merged	8	7
+only_alias: merged	8	7
+only_alias: merged	8	7
+pending_rename	7
+pending_rename	7
+pending_rename	7
+--- wide
+version_create: FINAL	1	new
+version_create: FINAL	2	new
+version_create: FINAL with the ALIAS	1	new	1	(1000)
+version_create: FINAL with the ALIAS	2	new	1	(1000)
+version_create: FINAL, filter by the ALIAS	1	new
+version_create: FINAL, filter by the ALIAS	2	new
+version_create: merged	1	new	1	(1000)
+version_create: merged	2	new	1	(1000)
+version_alter: FINAL	1	new
+version_alter: FINAL	2	new
+version_alter: FINAL with the ALIAS	1	new	1	(1000)
+version_alter: FINAL with the ALIAS	2	new	1	(1000)
+version_alter: FINAL, filter by the ALIAS	1	new
+version_alter: FINAL, filter by the ALIAS	2	new
+version_alter: merged	1	new	1	(1000)
+version_alter: merged	2	new	1	(1000)
+version_narrow_type: FINAL	1	new
+version_narrow_type: FINAL	2	new
+version_narrow_type: FINAL with the ALIAS	1	new	1	(1000)
+version_narrow_type: FINAL with the ALIAS	2	new	1	(1000)
+version_narrow_type: FINAL, filter by the ALIAS	1	new
+version_narrow_type: FINAL, filter by the ALIAS	2	new
+version_narrow_type: merged	1	new	1	(1000)
+version_narrow_type: merged	2	new	1	(1000)
+version_string: FINAL	1	new
+version_string: FINAL	2	new
+version_string: FINAL with the ALIAS	1	new	1	(1000)
+version_string: FINAL with the ALIAS	2	new	1	(1000)
+version_string: FINAL, filter by the ALIAS	1	new
+version_string: FINAL, filter by the ALIAS	2	new
+version_string: merged	1	new	1	(1000)
+version_string: merged	2	new	1	(1000)
+json_version: FINAL	1	1	new
+json_version: FINAL	2	1	new
+json_version: merged	1	1	new
+json_version: merged	2	1	new
+ephemeral_version: FINAL	1	new
+ephemeral_version: FINAL	2	new
+ephemeral_version: merged	1	new
+ephemeral_version: merged	2	new
+sign: FINAL	2	1	kept
+sign: merged	2	1	kept
+is_deleted: FINAL	2	1	new
+is_deleted: merged	2	1	new
+sorting_key: FINAL	9	a, new
+sorting_key: FINAL	8	b, new
+sorting_key: FINAL	7	c, new
+sorting_key: merged	9	a, new
+sorting_key: merged	8	b, new
+sorting_key: merged	7	c, new
+added_key: FINAL	1	fifty
+added_key: FINAL	1	zero
+added_key: merged	1	fifty	(50)
+added_key: merged	1	zero	(0)
+sampling_key	128	127	0
+only_alias	7
+only_alias	7
+only_alias	7
+only_alias: merged	8	7
+only_alias: merged	8	7
+only_alias: merged	8	7
+pending_rename	7
+pending_rename	7
+pending_rename	7

@@ -1,0 +1,131 @@
+-- `ReplacingMergeTree(tup.f)` means the stored subcolumn `f` of `tup`, also when the table has an ALIAS column named `tup.f`.
+-- The ALIAS has the opposite order of values, so a merge or FINAL that reads it keeps the wrong row.
+
+{% for layout, layout_settings in [
+    ('compact', "min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000"),
+    ('wide', "min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0")] -%}
+
+SELECT '--- {{ layout }}';
+
+{% for name, alias_in_create, alias in [
+    ('version_create', True, '`tup.f` UInt64 ALIAS public'),
+    ('version_alter', False, '`tup.f` UInt64 ALIAS public'),
+    ('version_narrow_type', False, '`tup.f` UInt8 ALIAS public'),
+    ('version_string', False, '`tup.f` String ALIAS toString(public)')] -%}
+
+CREATE TABLE {{ name }} (id UInt64, public UInt64, s String, tup Tuple(f UInt64){% if alias_in_create %}, {{ alias }}{% endif %})
+ENGINE = ReplacingMergeTree(tup.f) ORDER BY id SETTINGS {{ layout_settings }};
+SYSTEM STOP MERGES {{ name }};
+-- The newest row is in the first part for the first key and in the second part for the second key.
+-- 1000 is less than 767 as a String, and also as a UInt8 (232 and 255).
+INSERT INTO {{ name }} VALUES (1, 1, 'new', tuple(1000)), (2, 5, 'old', tuple(767));
+INSERT INTO {{ name }} VALUES (1, 5, 'old', tuple(767)), (2, 1, 'new', tuple(1000));
+{% if not alias_in_create -%} ALTER TABLE {{ name }} ADD COLUMN {{ alias }}; {%- endif %}
+
+SELECT '{{ name }}: FINAL', id, s FROM {{ name }} FINAL ORDER BY id;
+SELECT '{{ name }}: FINAL with the ALIAS', id, s, tup.f, tup FROM {{ name }} FINAL ORDER BY id;
+SELECT '{{ name }}: FINAL, filter by the ALIAS', id, s FROM {{ name }} FINAL WHERE tup.f = '1' ORDER BY id;
+SYSTEM START MERGES {{ name }};
+OPTIMIZE TABLE {{ name }} FINAL;
+SELECT '{{ name }}: merged', id, s, tup.f, tup FROM {{ name }} ORDER BY id;
+DROP TABLE {{ name }};
+
+{% endfor -%}
+
+CREATE TABLE json_version (id UInt64, public UInt64, s String, j JSON(f UInt64), `j.f` UInt64 ALIAS public)
+ENGINE = ReplacingMergeTree(j.f) ORDER BY id SETTINGS {{ layout_settings }};
+SYSTEM STOP MERGES json_version;
+INSERT INTO json_version VALUES (1, 1, 'new', '{"f" : 20}'), (2, 5, 'old', '{"f" : 10}');
+INSERT INTO json_version VALUES (1, 5, 'old', '{"f" : 10}'), (2, 1, 'new', '{"f" : 20}');
+SELECT 'json_version: FINAL', id, public, s FROM json_version FINAL ORDER BY id;
+SYSTEM START MERGES json_version;
+OPTIMIZE TABLE json_version FINAL;
+SELECT 'json_version: merged', id, public, s FROM json_version ORDER BY id;
+DROP TABLE json_version;
+
+CREATE TABLE ephemeral_version (id UInt64, s String, tup Tuple(f UInt64), `tup.f` UInt64 EPHEMERAL)
+ENGINE = ReplacingMergeTree(tup.f) ORDER BY id SETTINGS {{ layout_settings }};
+SYSTEM STOP MERGES ephemeral_version;
+INSERT INTO ephemeral_version (id, s, tup) VALUES (1, 'new', tuple(20)), (2, 'old', tuple(10));
+INSERT INTO ephemeral_version (id, s, tup) VALUES (1, 'old', tuple(10)), (2, 'new', tuple(20));
+SELECT 'ephemeral_version: FINAL', id, s FROM ephemeral_version FINAL ORDER BY id;
+SYSTEM START MERGES ephemeral_version;
+OPTIMIZE TABLE ephemeral_version FINAL;
+SELECT 'ephemeral_version: merged', id, s FROM ephemeral_version ORDER BY id;
+DROP TABLE ephemeral_version;
+
+CREATE TABLE sign (id UInt64, public Int8, s String, tup Tuple(f Int8), `tup.f` Int8 ALIAS public)
+ENGINE = CollapsingMergeTree(tup.f) ORDER BY id SETTINGS {{ layout_settings }};
+SYSTEM STOP MERGES sign;
+INSERT INTO sign VALUES (1, 1, 'cancelled', tuple(1)), (2, 1, 'kept', tuple(1));
+INSERT INTO sign VALUES (1, 1, 'cancelled', tuple(-1));
+SELECT 'sign: FINAL', id, public, s FROM sign FINAL ORDER BY id;
+SYSTEM START MERGES sign;
+OPTIMIZE TABLE sign FINAL;
+SELECT 'sign: merged', id, public, s FROM sign ORDER BY id;
+DROP TABLE sign;
+
+CREATE TABLE is_deleted (id UInt64, public UInt8, s String, v UInt64, tup Tuple(f UInt8), `tup.f` UInt8 ALIAS public)
+ENGINE = ReplacingMergeTree(v, tup.f) ORDER BY id SETTINGS {{ layout_settings }}, allow_experimental_replacing_merge_with_cleanup = 1;
+SYSTEM STOP MERGES is_deleted;
+INSERT INTO is_deleted VALUES (1, 0, 'deleted', 1, tuple(0)), (2, 1, 'old', 1, tuple(0));
+INSERT INTO is_deleted VALUES (1, 0, 'deleted', 2, tuple(1)), (2, 1, 'new', 2, tuple(0));
+SELECT 'is_deleted: FINAL', id, public, s FROM is_deleted FINAL ORDER BY id;
+SYSTEM START MERGES is_deleted;
+OPTIMIZE TABLE is_deleted FINAL CLEANUP;
+SELECT 'is_deleted: merged', id, public, s FROM is_deleted ORDER BY id;
+DROP TABLE is_deleted;
+
+CREATE TABLE sorting_key (public UInt64, s String, v UInt64, tup Tuple(f UInt64), `tup.f` UInt64 ALIAS public)
+ENGINE = ReplacingMergeTree(v) ORDER BY tup.f SETTINGS {{ layout_settings }};
+SYSTEM STOP MERGES sorting_key;
+INSERT INTO sorting_key VALUES (9, 'a, old', 1, tuple(1)), (8, 'b, old', 1, tuple(2)), (7, 'c, old', 1, tuple(3));
+INSERT INTO sorting_key VALUES (9, 'a, new', 2, tuple(1)), (8, 'b, new', 2, tuple(2)), (7, 'c, new', 2, tuple(3));
+SELECT 'sorting_key: FINAL', public, s FROM sorting_key FINAL ORDER BY s;
+SYSTEM START MERGES sorting_key;
+OPTIMIZE TABLE sorting_key FINAL;
+SELECT 'sorting_key: merged', public, s FROM sorting_key ORDER BY s;
+DROP TABLE sorting_key;
+
+-- The parts do not store the parent of the key subcolumn. `MODIFY ORDER BY` cannot change the direction of `id`.
+CREATE TABLE added_key (id UInt64, public UInt64, s String) ENGINE = ReplacingMergeTree ORDER BY id
+SETTINGS {{ layout_settings }}, force_primary_key_reverse_order = 0;
+SYSTEM STOP MERGES added_key;
+INSERT INTO added_key SELECT 1, 100 - number, 'replaced' FROM numbers(3) SETTINGS optimize_on_insert = 0;
+ALTER TABLE added_key ADD COLUMN tup Tuple(f UInt64), MODIFY ORDER BY (id, tup.f);
+ALTER TABLE added_key ADD COLUMN `tup.f` UInt64 ALIAS public;
+INSERT INTO added_key (id, public, s, tup) VALUES (1, 7, 'zero', tuple(0)), (1, 8, 'fifty', tuple(50));
+SELECT 'added_key: FINAL', id, s FROM added_key FINAL ORDER BY s;
+SYSTEM START MERGES added_key;
+OPTIMIZE TABLE added_key FINAL;
+SELECT 'added_key: merged', id, s, tup FROM added_key ORDER BY s;
+DROP TABLE added_key;
+
+CREATE TABLE sampling_key (public UInt8, tup Tuple(f UInt8), `tup.f` UInt8 ALIAS public)
+ENGINE = MergeTree ORDER BY tup.f SAMPLE BY tup.f SETTINGS {{ layout_settings }};
+INSERT INTO sampling_key SELECT 0, tuple(number) FROM numbers(256);
+SELECT 'sampling_key', count(), max(tupleElement(tup, 'f')), max(public) FROM sampling_key SAMPLE 1 / 2;
+DROP TABLE sampling_key;
+
+-- A part whose only column became an ALIAS still gives the number of rows.
+CREATE TABLE only_alias (a UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS {{ layout_settings }};
+INSERT INTO only_alias SELECT number FROM numbers(3);
+ALTER TABLE only_alias ADD COLUMN b UInt64 DEFAULT 7;
+ALTER TABLE only_alias MODIFY COLUMN a UInt64 ALIAS b + 1;
+SELECT 'only_alias', b FROM only_alias;
+OPTIMIZE TABLE only_alias FINAL;
+SELECT 'only_alias: merged', a, b FROM only_alias;
+DROP TABLE only_alias;
+
+-- `tup.f` is stored in the part, is an ALIAS in the table and, until the RENAME is applied, a subcolumn that the part does not have.
+CREATE TABLE pending_rename (`tup.f` UInt8, x String) ENGINE = MergeTree ORDER BY tuple() SETTINGS {{ layout_settings }};
+INSERT INTO pending_rename SELECT number, repeat('x', 100) FROM numbers(3);
+SYSTEM STOP MERGES pending_rename;
+ALTER TABLE pending_rename ADD COLUMN b UInt64 DEFAULT 7;
+ALTER TABLE pending_rename MODIFY COLUMN `tup.f` UInt8 ALIAS b + 1 SETTINGS alter_sync = 0;
+ALTER TABLE pending_rename ADD COLUMN y Tuple(f UInt8);
+ALTER TABLE pending_rename RENAME COLUMN y TO tup SETTINGS alter_sync = 0;
+SELECT 'pending_rename', b FROM pending_rename;
+DROP TABLE pending_rename;
+
+{% endfor -%}
