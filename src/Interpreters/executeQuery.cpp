@@ -3446,6 +3446,9 @@ static BlockIO executeQueryImpl(
                 checkQueryIsAllowedOnIntrospectionPort(*out_ast, *context);
 
             const bool run_query_in_background_before_settings_from_query = settings[Setting::run_query_in_background].value;
+            /// The dialect that parsed the text. The query's own `SETTINGS dialect = ...` changes the live setting in
+            /// `applySettingsFromQuery` below, but not the way the text was already parsed.
+            const bool parsed_with_polyglot_dialect = settings[Setting::dialect] == Dialect::polyglot;
 
             /// A background run re-parses the original query text (see `executeQueryInBackground`) with a copy of `context`,
             /// which by then carries the query's own `SETTINGS` clause. Remember the settings that governed the parse of the
@@ -3653,9 +3656,10 @@ static BlockIO executeQueryImpl(
             /// the ClickHouse lexer, which does not know the lexical rules of that dialect: a BigQuery line comment
             /// `#comment ) INSERT INTO t` inside a CTE can make a `SELECT` look like an `INSERT`. A query that is not an
             /// `INSERT` does not read the request body, so the body, which would otherwise continue its SQL text, must
-            /// not be silently dropped either.
+            /// not be silently dropped either. The dialect is the one that parsed the text, not the one the query's own
+            /// `SETTINGS` clause may have switched to since.
             const bool foreign_query_ignores_external_data = flags.parse_query_from_initial_buffer
-                && settings[Setting::dialect] == Dialect::polyglot && !out_ast->as<ASTInsertQuery>();
+                && parsed_with_polyglot_dialect && !out_ast->as<ASTInsertQuery>();
             const auto * inline_data_insert = getInsertAST(out_ast);
             if (istr
                 && (foreign_query_ignores_external_data

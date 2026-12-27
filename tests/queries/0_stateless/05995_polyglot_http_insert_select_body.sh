@@ -37,4 +37,9 @@ ${CLICKHOUSE_CURL} -sS --data-binary '+ 1' "${CLICKHOUSE_URL}&enable_polyglot_di
 echo "--- the same SELECT without a body (expect: 10) ---"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&enable_polyglot_dialect=1&dialect=polyglot&polyglot_dialect=bigquery&input_format_max_block_wait_ms=1000&query=WITH%20c%20AS%20(SELECT%201%20%23comment%20)%20INSERT%20INTO%20ignored%0A)%20SELECT%2010"
 
+# The same, when the query's own `SETTINGS` clause switches the `dialect` away from `polyglot`: the check is made for
+# the dialect that parsed the URL query, not for the one the query switched to.
+echo "--- the body is not dropped when the query switches its own dialect (expect: NOT_IMPLEMENTED) ---"
+${CLICKHOUSE_CURL} -sS --data-binary '+ 1' "${CLICKHOUSE_URL}&enable_polyglot_dialect=1&dialect=polyglot&polyglot_dialect=clickhouse&input_format_max_block_wait_ms=1000&query=WITH%20c%20AS%20(SELECT%201%20%23comment%20)%20INSERT%20INTO%20ignored%0A)%20SELECT%2010%20SETTINGS%20dialect%3D%27clickhouse%27" 2>&1 | grep -om1 "NOT_IMPLEMENTED"
+
 $CLICKHOUSE_CLIENT -q "DROP TABLE t"

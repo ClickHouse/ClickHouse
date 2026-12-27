@@ -11,3 +11,5 @@ NOT_IMPLEMENTED
 NOT_IMPLEMENTED
 --- the same SELECT without a body (expect: 10) ---
 10
+--- the body is not dropped when the query switches its own dialect (expect: NOT_IMPLEMENTED) ---
+NOT_IMPLEMENTED

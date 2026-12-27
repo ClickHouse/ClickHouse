@@ -6857,8 +6857,9 @@ String ClientBase::queryTextForAIContext(std::string_view query, const ASTPtr & 
 {
     /// `formatForLogging` hides the secret parts and then applies `wipeSensitiveDataAndCutToLength`.
     /// The inline data of an INSERT is outside the AST, so its secrets can't be hidden: it is left out,
-    /// as in `queryTextForErrorMessage`.
-    if (parsed_query && (parsed_query->hasSecretParts() || getInsertData(parsed_query)))
+    /// as in `queryTextForErrorMessage`. A transpiling parser keeps the inline data in its own query
+    /// text and does not set `data`, so `hasInlineInsertData` is checked rather than `getInsertData`.
+    if (parsed_query && (parsed_query->hasSecretParts() || hasInlineInsertData(parsed_query)))
         return parsed_query->formatForLogging();
     return wipeSensitiveDataAndCutToLength(String(query), /*max_length=*/ 0, /*wipe_sensitive=*/ true);
 }
