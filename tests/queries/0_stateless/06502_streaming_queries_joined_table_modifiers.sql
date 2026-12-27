@@ -35,6 +35,10 @@ SELECT count() FROM a FINAL CROSS JOIN b;
 SELECT count() FROM a FINAL CROSS JOIN b STREAM BOUNDED;
 SELECT count() FROM a FINAL CROSS JOIN c CROSS JOIN b STREAM BOUNDED;
 
+SELECT 'FINAL of the left-most table is applied to all joined tables, but not to a stream';
+SELECT count() FROM a FINAL CROSS JOIN b SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1;
+SELECT count() FROM a FINAL CROSS JOIN b STREAM BOUNDED SETTINGS analyzer_compatibility_apply_final_to_all_joined_tables = 1;
+
 SELECT 'The setting final is not applied to a stream';
 SELECT count() FROM b STREAM BOUNDED SETTINGS final = 1;
 

@@ -60,8 +60,8 @@ std::shared_ptr<const StorageLimitsList> makeReadRoundSizeLimits(const std::shar
 
 SelectQueryInfo makeStreamingSelectQueryInfo(SelectQueryInfo info)
 {
-    /// Without modifiers, the read takes `FINAL` and `SAMPLE` from the query AST, where they belong to the left-most table.
-    info.table_expression_modifiers = TableExpressionModifiers(false, {}, {});
+    info.table_expression_modifiers = std::nullopt;
+    info.apply_query_level_final_if_no_modifiers = false;
 
     info.query_tree.reset();
     info.table_expression.reset();

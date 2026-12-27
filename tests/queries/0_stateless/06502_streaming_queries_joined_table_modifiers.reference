@@ -13,5 +13,8 @@ FINAL of the left-most table
 8
 8
 8
+FINAL of the left-most table is applied to all joined tables, but not to a stream
+6
+8
 The setting final is not applied to a stream
 4
