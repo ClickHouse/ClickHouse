@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <ranges>
 #include <unordered_set>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnConst.h>
@@ -1967,15 +1968,13 @@ void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFuncti
     updateOutputHeader();
 }
 
-void AggregatingStep::replaceAggregatesWithOne(const VectorWithMemoryTracking<bool> & replaced, AggregateDescription replacement)
+void AggregatingStep::replaceAggregatesWithOne(const NameSet & replaced, AggregateDescription replacement)
 {
-    const size_t first = std::ranges::find(replaced, true) - replaced.begin();
-    chassert(replaced.size() == params.aggregates.size() && first < replaced.size());
-
+    auto is_replaced = [&](const auto & aggregate) { return replaced.contains(aggregate.column_name); };
     auto new_index = [&](size_t index)
     {
-        chassert(!replaced[index]);
-        return index - std::count(replaced.begin(), replaced.begin() + index, true) + (index > first ? 1 : 0);
+        chassert(!is_replaced(params.aggregates[index]));
+        return index - std::ranges::count_if(params.aggregates | std::views::take(index), is_replaced);
     };
     if (params.bucket_top_k)
         params.bucket_top_k_rank_index = new_index(params.bucket_top_k_rank_index);
@@ -1986,14 +1985,8 @@ void AggregatingStep::replaceAggregatesWithOne(const VectorWithMemoryTracking<bo
     if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
         params.having_prefilter_count_index = new_index(params.having_prefilter_count_index);
 
-    params.aggregates[first] = std::move(replacement);
-    AggregateDescriptions aggregates;
-    for (size_t i = 0; i < replaced.size(); ++i)
-    {
-        if (i == first || !replaced[i])
-            aggregates.push_back(std::move(params.aggregates[i]));
-    }
-    params.aggregates = std::move(aggregates);
+    std::erase_if(params.aggregates, is_replaced);
+    params.aggregates.push_back(std::move(replacement));
     params.aggregates_size = params.aggregates.size();
 }
 

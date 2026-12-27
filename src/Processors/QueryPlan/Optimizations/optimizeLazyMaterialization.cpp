@@ -594,6 +594,10 @@ static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node *
     {
         if (const auto * expr_step = typeid_cast<ExpressionStep *>(node->step.get()))
         {
+            /// `arrayJoin` changes the number of rows produced by an expression. In the lazy half, which is applied after the
+            /// `LIMIT`, it would expand the already-truncated rows, producing extra rows that should have been part of the
+            /// row pool the `LIMIT` was supposed to cut from. See issue #82279. This is the same condition used by
+            /// `tryExecuteFunctionsAfterSorting` in `liftUpFunctions.cpp`.
             if (expr_step->getExpression().hasArrayJoin() || hasShadowedInputNameCrossingSplit(expr_step->getExpression()))
                 return false;
         }
@@ -610,7 +614,7 @@ static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node *
         }
         else if (typeid_cast<AggregatingStep *>(node->step.get()))
         {
-            /// Checked by `chooseLazyAggregates`.
+            /// Checked by `canHaveLazyAggregates`.
         }
         else
         {
@@ -625,13 +629,13 @@ static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node *
 
 /// Finds what the main half of every step of the chain has to calculate. `required_columns` are the columns of the output of
 /// `node` that are needed before the `LIMIT`; they become the ones of the read. An aggregate of `lazy_aggregates` that is needed
-/// before the `LIMIT` is removed from there. Returns the node of the read, or nullptr if the chain cannot be split.
+/// before the `LIMIT` is removed from there. Returns the node of the read. The chain has only the steps that
+/// `allExpressionsSuitableForLazyMaterialization` accepts.
 static QueryPlan::Node * findRequiredColumns(
     QueryPlan::Node * node,
     VectorWithMemoryTracking<bool> & required_columns,
     NameSet & lazy_aggregates,
-    VectorWithMemoryTracking<PlanStepWithRequiredDAGPositions> & steps_to_split,
-    bool & has_filter)
+    VectorWithMemoryTracking<PlanStepWithRequiredDAGPositions> & steps_to_split)
 {
     /// The columns that the `ARRAY JOIN` steps above the current step change.
     NameSet array_joined_columns;
@@ -646,17 +650,6 @@ static QueryPlan::Node * findRequiredColumns(
         if (const auto * expr_step = typeid_cast<ExpressionStep *>(step))
         {
             const auto & expr = expr_step->getExpression();
-            /// `arrayJoin` changes the number of rows produced by an expression.
-            /// Lazy materialization splits the DAG into a main half (applied before the
-            /// `LIMIT`) and a lazy half (applied after `JoinLazyColumnsStep`, i.e. after
-            /// the `LIMIT`). If `arrayJoin` ends up in the lazy half, it would expand the
-            /// already-truncated rows, producing extra rows that should have been part of
-            /// the row pool the `LIMIT` was supposed to cut from. See issue #82279.
-            /// Bail out conservatively whenever an `ExpressionStep` below the sort
-            /// contains `arrayJoin`; this is the same condition used by
-            /// `tryExecuteFunctionsAfterSorting` in `liftUpFunctions.cpp`.
-            if (expr.hasArrayJoin())
-                return nullptr;
             markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
             /// The number of DAG outputs can be less than the number of columns in the header.
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
@@ -665,15 +658,10 @@ static QueryPlan::Node * findRequiredColumns(
         else if (const auto * filter_step = typeid_cast<FilterStep *>(step))
         {
             const auto & expr = filter_step->getExpression();
-            /// Same reasoning as above: an `arrayJoin` action in a `FilterStep`'s DAG
-            /// can be split into the lazy half and run after the `LIMIT`. See #82279.
-            if (expr.hasArrayJoin())
-                return nullptr;
             updateRequiredColumnsForFilterDAG(required_columns, *filter_step);
             markMainOutputsAsRequired(expr, required_columns, array_joined_columns);
             step_to_split.required_positions.insert(step_to_split.required_positions.end(), required_columns.begin(), required_columns.begin() + expr.getOutputs().size());
             required_columns = getRequiredHeaderPositions(expr, *filter_step->getInputHeaders().front(), std::move(required_columns));
-            has_filter = true;
         }
         else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(step))
         {
@@ -709,7 +697,7 @@ static QueryPlan::Node * findRequiredColumns(
             array_joined_columns.clear();
         }
         else
-            return nullptr;
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected step {} in the chain for lazy materialization", step->getName());
 
         steps_to_split.push_back(std::move(step_to_split));
         node = node->children.front();
@@ -797,6 +785,32 @@ static bool canUseGroupByTopK(
     return !sources || std::ranges::any_of(keys, [&](const auto & key) { return sources->contains(key); });
 }
 
+/// Whether `chooseLazyAggregates` can find any, as far as the aggregation and the steps below it tell.
+static bool canHaveLazyAggregates(const QueryPlan::Node & aggregating_node, const ReadFromMergeTree & reading_step)
+{
+    const auto & aggregating_step = typeid_cast<const AggregatingStep &>(*aggregating_node.step);
+    const auto & params = aggregating_step.getParams();
+    if (std::ranges::none_of(params.aggregates, takesValueOfOneRow))
+        return false;
+
+    /// A partial aggregation or one that merges states does not have the rows of the read, and one in order can stop early.
+    /// Without keys, the aggregation of no rows still has a result.
+    if (!aggregating_step.isFinal() || aggregating_step.inOrder() || aggregating_step.isGroupingSets() || params.only_merge
+        || params.overflow_row || params.keys.empty()
+        || (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::BREAK))
+        return false;
+
+    /// A selective filter saves the same reads, and its selectivity is not known here.
+    if (reading_step.getPrewhereInfo() || reading_step.getRowLevelFilter() || reading_step.isQueryWithFinal())
+        return false;
+    for (const auto * node = aggregating_node.children.front(); !node->children.empty(); node = node->children.front())
+        if (typeid_cast<const FilterStep *>(node->step.get()))
+            return false;
+
+    /// A lazy read makes many small requests, which can be slower than one large request.
+    return std::ranges::none_of(reading_step.getParts(), [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); });
+}
+
 /// Chooses the aggregates to calculate as the index of the row they take their value from: `argMax(s, k)` as
 /// `argMax(row index, k)`, so that `s` is read only for the groups that remain after the `LIMIT`. All of them take the same
 /// row, so they have the same function and comparison key.
@@ -809,19 +823,6 @@ static NameSet chooseLazyAggregates(
 {
     const auto & aggregating_step = typeid_cast<const AggregatingStep &>(*aggregating_node.step);
     const auto & params = aggregating_step.getParams();
-
-    /// A partial aggregation or one that merges states does not have the rows of the read, and one in order can stop early.
-    /// Without keys, the aggregation of no rows still has a result.
-    if (!aggregating_step.isFinal() || aggregating_step.inOrder() || aggregating_step.hasUniqExactInOrder()
-        || aggregating_step.isGroupingSets() || params.only_merge || params.overflow_row || params.keys.empty()
-        || (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::BREAK))
-        return {};
-
-    /// A selective filter saves the same reads, and its selectivity is not known here.
-    for (const auto * node = aggregating_node.children.front(); !node->children.empty(); node = node->children.front())
-        if (typeid_cast<const FilterStep *>(node->step.get()))
-            return {};
-
     const auto & input_header = *aggregating_step.getInputHeaders().front();
     MapWithMemoryTracking<std::pair<String, Names>, NameSet> aggregates_of_row;
     UnorderedMapWithMemoryTracking<String, NameSet> sources;
@@ -840,16 +841,14 @@ static NameSet chooseLazyAggregates(
     }
 
     NameSet best;
-    size_t best_bytes = 0;
+    double best_saved_bytes = 0;
     for (auto & [_, lazy_aggregates] : aggregates_of_row)
     {
         while (!lazy_aggregates.empty())
         {
             auto required_columns_of_read = required_columns;
             VectorWithMemoryTracking<PlanStepWithRequiredDAGPositions> steps_to_split;
-            bool has_filter = false;
-            if (!findRequiredColumns(chain_top_node, required_columns_of_read, lazy_aggregates, steps_to_split, has_filter))
-                return {};
+            findRequiredColumns(chain_top_node, required_columns_of_read, lazy_aggregates, steps_to_split);
 
             NameSet required_names;
             for (const auto [column, required] : std::views::zip(*reading_step.getOutputHeader(), required_columns_of_read))
@@ -867,15 +866,13 @@ static NameSet chooseLazyAggregates(
             if (erased)
                 continue;
 
-            size_t bytes = 0;
-            for (const auto & part : reading_step.getParts())
-                for (const auto & column : lazy_names)
-                    bytes += part.data_part->getColumnSize(column).data_uncompressed;
+            if (lazy_aggregates.empty())
+                break;
 
-            if (!lazy_aggregates.empty() && bytes > best_bytes && isLazyReadWorthwhile(reading_step, lazy_names, limit))
+            if (const double saved_bytes = estimateBytesSavedByLazyRead(reading_step, lazy_columns, limit); saved_bytes > best_saved_bytes)
             {
                 best = lazy_aggregates;
-                best_bytes = bytes;
+                best_saved_bytes = saved_bytes;
             }
             break;
         }
@@ -888,14 +885,7 @@ static NameSet chooseLazyAggregates(
 static QueryPlanStepPtr makeAggregationOfRowIndex(const AggregatingStep & aggregating_step, const NameSet & lazy_aggregates)
 {
     const auto & aggregates = aggregating_step.getParams().aggregates;
-    VectorWithMemoryTracking<bool> replaced;
-    AggregateDescription replacement;
-    for (const auto & aggregate : aggregates)
-    {
-        replaced.push_back(lazy_aggregates.contains(aggregate.column_name));
-        if (replaced.back())
-            replacement = aggregate;
-    }
+    auto replacement = *std::ranges::find_if(aggregates, [&](const auto & aggregate) { return lazy_aggregates.contains(aggregate.column_name); });
 
     auto argument_types = replacement.function->getArgumentTypes();
     argument_types.front() = make_intrusive<DataTypeUInt64>();
@@ -906,7 +896,7 @@ static QueryPlanStepPtr makeAggregationOfRowIndex(const AggregatingStep & aggreg
     replacement.column_name = global_row_index_name;
 
     auto step = cloneStepOfChain(aggregating_step);
-    typeid_cast<AggregatingStep &>(*step).replaceAggregatesWithOne(replaced, std::move(replacement));
+    typeid_cast<AggregatingStep &>(*step).replaceAggregatesWithOne(lazy_aggregates, std::move(replacement));
     return step;
 }
 
@@ -1041,6 +1031,10 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     if (memory_reading_step && !memory_reading_step->canUseLazyMaterialization())
         return false;
 
+    /// Most aggregations have no such aggregate, so this is checked before the chain is copied.
+    if (aggregating_node && !canHaveLazyAggregates(*aggregating_node, *merge_tree_reading_step))
+        return false;
+
     QueryPlan::Nodes chain_copies;
     chain_top_node = mergedChainCopy(*chain_top_node, chain_copies, extra_settings);
 
@@ -1076,11 +1070,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             return false;
     }
 
-    bool has_filter = false;
     VectorWithMemoryTracking<PlanStepWithRequiredDAGPositions> steps_to_split;
-    auto * node = findRequiredColumns(chain_top_node, required_columns, lazy_aggregates, steps_to_split, has_filter);
-    if (!node)
-        return false;
+    auto * node = findRequiredColumns(chain_top_node, required_columns, lazy_aggregates, steps_to_split);
+    bool has_filter = std::ranges::any_of(steps_to_split, [](const auto & split) { return typeid_cast<const FilterStep *>(split.step) != nullptr; });
 
     auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(node->step.get());
     auto * read_from_object_storage = typeid_cast<ReadFromObjectStorageStep *>(node->step.get());

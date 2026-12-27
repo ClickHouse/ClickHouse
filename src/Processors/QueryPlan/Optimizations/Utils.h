@@ -181,9 +181,9 @@ bool isPassthroughExpressionWithRenames(const IQueryPlanStep & step);
 /// needs. Shared by both lazy materialization paths, so that they agree on it.
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 
-/// Whether it is faster to read `lazy_columns` in a second read, only for `max_rows` rows, than for all the rows of `reading`,
-/// whose values an aggregation would copy.
-bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const NameSet & lazy_columns, size_t max_rows);
+/// How many bytes less are read and copied if the aggregation takes the row index instead of `lazy_columns`, which a second read
+/// then reads for `max_rows` rows only. Includes the overhead of that read; not positive if it does not make the query faster.
+double estimateBytesSavedByLazyRead(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows);
 
 template <typename Func1, typename Func2 = NoOp>
 void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter, Func2 && on_leave = {})

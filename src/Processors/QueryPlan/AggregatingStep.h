@@ -268,9 +268,10 @@ public:
     void setProduceResultsInBucketOrder(bool new_value) { should_produce_results_in_order_of_bucket_number = new_value; }
     /// Replaces the function and the arguments of one aggregate; the name and the type of its result column stay.
     void replaceAggregateFunction(size_t aggregate, AggregateFunctionPtr function, Names argument_names);
-    /// Replaces `aggregates[first]` by `replacement` and removes the other aggregates for which `replaced` is true. None of
-    /// them can be the one that the selection of the best groups ranks by.
-    void replaceAggregatesWithOne(const VectorWithMemoryTracking<bool> & replaced, AggregateDescription replacement);
+    /// Removes the aggregates with the names `replaced` and adds `replacement` after the others. None of the removed ones can
+    /// be the one that the selection of the best groups ranks by. The output header is updated with the input header, which has
+    /// to get the arguments of `replacement`.
+    void replaceAggregatesWithOne(const NameSet & replaced, AggregateDescription replacement);
     /// Re-bases the aggregation onto a new input with a different key set; aggregates unchanged.
     void rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys);
     [[nodiscard]] size_t getMaxBlockSize() const noexcept { return max_block_size; }

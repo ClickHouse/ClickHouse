@@ -816,48 +816,41 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
     return true;
 }
 
-bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const NameSet & lazy_columns, size_t max_rows)
+double estimateBytesSavedByLazyRead(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows)
 {
-    /// A selective filter saves the same reads, and its selectivity is not known here.
-    if (reading.getPrewhereInfo() || reading.getRowLevelFilter() || reading.isQueryWithFinal())
-        return false;
-
-    size_t marks = 0;
-    size_t rows = 0;
-    size_t lazy_bytes = 0;
-    size_t compressed_lazy_bytes = 0;
-    for (const auto & part : reading.getParts())
+    const auto & parts = reading.getParts();
+    double lazy_bytes = 0;
+    double compressed_lazy_bytes = 0;
+    for (const auto & part : parts)
     {
-        /// A lazy read makes many small requests, which can be slower than one large request.
-        if (part.data_part->isStoredOnRemoteDisk())
-            return false;
-
-        marks += part.data_part->getMarksCount();
-        rows += part.data_part->rows_count;
+        const auto column_sizes = part.data_part->getColumnSizes();
+        ColumnSize part_size;
         for (const auto & column : lazy_columns)
-        {
-            const auto size = part.data_part->getColumnSize(column);
-            lazy_bytes += size.data_uncompressed;
-            compressed_lazy_bytes += size.data_compressed;
-        }
+            if (const auto it = column_sizes->find(column); it != column_sizes->end())
+                part_size.add(it->second);
+        if (!part_size.data_uncompressed)
+            continue;
+
+        const double selected = static_cast<double>(part.getMarksCount()) / static_cast<double>(part.data_part->getMarksCount());
+        lazy_bytes += static_cast<double>(part_size.data_uncompressed) * selected;
+        compressed_lazy_bytes += static_cast<double>(part_size.data_compressed) * selected;
     }
 
     /// The row index takes the place of the columns in the first read.
-    const size_t row_index_bytes = rows * sizeof(UInt64);
-    if (lazy_bytes <= row_index_bytes)
-        return false;
+    const double saved_read_bytes = lazy_bytes - static_cast<double>(parts.getRowsCountAllParts() * sizeof(UInt64));
+    if (saved_read_bytes <= 0)
+        return 0;
 
     /// The rows can all be in different granules. Measured with 2 to 32 threads: reading a granule on its own costs up to as much
     /// as reading 1 MiB more, and the additional steps of the plan cost up to as much as reading 64 MiB. The copies of the values
     /// that the aggregation makes cost at least as much as reading them, if the read is not cheap because they compress very well.
     static constexpr double granule_overhead_bytes = 1_MiB;
     static constexpr double plan_overhead_bytes = 64_MiB;
-    static constexpr size_t compression_ratio_of_cheap_read = 4;
-    const double granule_bytes = static_cast<double>(lazy_bytes) / static_cast<double>(marks) + granule_overhead_bytes;
-    const size_t saved_read_bytes = lazy_bytes - row_index_bytes;
-    const size_t saved_copy_bytes = std::min(saved_read_bytes, compressed_lazy_bytes * compression_ratio_of_cheap_read);
-    const double saved_bytes = static_cast<double>(saved_read_bytes) + static_cast<double>(saved_copy_bytes);
-    return static_cast<double>(std::min(max_rows, marks)) * granule_bytes + plan_overhead_bytes < saved_bytes;
+    static constexpr double compression_ratio_of_cheap_read = 4;
+    const size_t marks = parts.getMarksCountAllParts();
+    const double granule_bytes = lazy_bytes / static_cast<double>(marks) + granule_overhead_bytes;
+    const double saved_copy_bytes = std::min(saved_read_bytes, compressed_lazy_bytes * compression_ratio_of_cheap_read);
+    return saved_read_bytes + saved_copy_bytes - plan_overhead_bytes - static_cast<double>(std::min(max_rows, marks)) * granule_bytes;
 }
 
 }
