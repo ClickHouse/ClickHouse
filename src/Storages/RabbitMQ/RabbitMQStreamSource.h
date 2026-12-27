@@ -25,7 +25,7 @@ namespace DB
 /// Unlike a direct `SELECT` from the table, this source uses its own connection and does not take
 /// the messages away from the consumers of the table. It starts after the offsets in the cursor of the query:
 ///     {'<queue name>': <offset of the last read message>, ...}
-/// A queue absent in the cursor is read from the beginning.
+/// A queue absent in the cursor is read from the beginning, or, with `TAIL`, from the first message published after the start.
 ///
 /// RabbitMQ does not report the end of a stream queue, so a bounded stream (`STREAM BOUNDED`) finishes
 /// once no message arrives during `poll_timeout_ms`. A chunk is returned once `flush_interval_ms` passes since its start.
@@ -89,6 +89,8 @@ private:
 
     const Block non_virtual_header;
     const Block virtual_header;
+    /// The position of the `_headers` virtual column, absent if the table has its own column `_headers`.
+    const std::optional<size_t> headers_position;
 
     std::unique_ptr<RabbitMQConnection> connection;
     /// The identity of the single channel of the connection, unique for each streaming read, because the delivery tags

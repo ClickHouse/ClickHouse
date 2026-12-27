@@ -46,6 +46,7 @@ RabbitMQStreamSource::RabbitMQStreamSource(
     /// as documented for the engine: their values are never taken from a message, even if it has a matching field.
     , non_virtual_header(storage_snapshot_->metadata->getSampleBlockNonMaterialized())
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
+    , headers_position(virtual_header.findPositionByName("_headers"))
     , channel_id("stream_" + toString(UUIDHelpers::generateV4()))
 {
 }
@@ -93,16 +94,19 @@ void RabbitMQStreamSource::start()
 
     for (const auto & [queue, last_offset] : last_offsets)
     {
+        /// `TAIL` skips the messages that are already in the queue: `next` starts at the first message published after
+        /// the consumer attaches.
+        const String start_offset = last_offset >= 0 ? std::to_string(last_offset + 1) : (stream_settings.tail ? "next" : "first");
+
         AMQP::FieldTable arguments;
         if (last_offset >= 0)
             arguments.addInteger("x-stream-offset", last_offset + 1);
         else
-            arguments.addString("x-stream-offset", "first");
+            arguments.addString("x-stream-offset", start_offset);
 
         queue_by_consumer_tag[amqp.consume(queue, arguments)] = queue;
 
-        LOG_DEBUG(log, "Streaming RabbitMQ queue {} from offset {}", queue,
-            last_offset >= 0 ? std::to_string(last_offset + 1) : "first");
+        LOG_DEBUG(log, "Streaming RabbitMQ queue {} from offset {}", queue, start_offset);
     }
 }
 
@@ -275,6 +279,16 @@ Chunk RabbitMQStreamSource::generate()
         if (is_dead_letter)
             addToDeadLetterQueue(message, *exception_message);
 
+        /// The headers are decoded as in `RabbitMQSource`. The broker adds `x-stream-offset` to every message of a stream queue.
+        Field headers;
+        if (new_rows && headers_position)
+        {
+            Map map;
+            for (const auto & [header_name, header_value] : AMQP::decodeFieldTable(delivery.headers))
+                map.push_back(Field(Tuple{Field(header_name), Field(header_value)}));
+            headers = std::move(map);
+        }
+
         for (size_t i = 0; i < new_rows; ++i)
         {
             for (size_t column_index = 0; column_index < virtual_columns.size(); ++column_index)
@@ -299,6 +313,8 @@ Chunk RabbitMQStreamSource::generate()
                     column->insertData(delivery.body.data(), delivery.body.size());
                 else if (name == "_error" && exception_message)
                     column->insertData(exception_message->data(), exception_message->size());
+                else if (name == "_headers")
+                    column->insert(headers);
                 else
                     column->insertDefault();
             }

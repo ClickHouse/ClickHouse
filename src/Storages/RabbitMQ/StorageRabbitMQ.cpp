@@ -790,8 +790,8 @@ void StorageRabbitMQ::readStream(
     ContextPtr local_context)
 {
     const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
-    if (stream_settings.watermark)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine RabbitMQ");
+    if (stream_settings.time || stream_settings.window)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK and WINDOW are not supported for STREAM from a table with engine RabbitMQ");
 
     auto modified_context = addSettings(local_context);
 
@@ -1842,7 +1842,7 @@ A streaming query (`SELECT ... FROM rabbitmq_table STREAM`, an experimental feat
 SELECT * FROM rabbitmq_table STREAM CURSOR {'1_events': 41}
 ```
 
-A queue without an entry in the cursor is read from the beginning. RabbitMQ does not report the end of a stream queue, so `STREAM BOUNDED` finishes once no message arrives during `stream_poll_timeout_ms`. A table with stream queues can be the source of an incremental refresh of a refreshable materialized view (`APPEND INCREMENTAL`): a message that arrives later is appended by the next refresh. A classic queue does not keep its messages, so a table without stream queues does not support `STREAM`. `WATERMARK` is not supported.
+A queue without an entry in the cursor is read from the beginning, or, with `STREAM TAIL`, from the first message published after the query starts. RabbitMQ does not report the end of a stream queue, so `STREAM BOUNDED` finishes once no message arrives during `stream_poll_timeout_ms`. A table with stream queues can be the source of an incremental refresh of a refreshable materialized view (`APPEND INCREMENTAL`): a message that arrives later is appended by the next refresh. A classic queue does not keep its messages, so a table without stream queues does not support `STREAM`. `WATERMARK` and windows are not supported.
 
 ## Virtual columns {#virtual-columns}
 

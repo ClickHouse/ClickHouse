@@ -3025,6 +3025,7 @@ def test_rabbitmq_stream_cursor(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbitmq (key UInt64, value UInt64, n Nullable(UInt64), m UInt64 MATERIALIZED key + 1)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_stream',
                      rabbitmq_queue_base = '{unique}_stream',
                      rabbitmq_queue_settings_list = 'x-queue-type=stream',
@@ -3147,6 +3148,7 @@ def test_rabbitmq_stream_cursor(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbitmq_dlq (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_stream_dlq',
                      rabbitmq_queue_base = '{unique}_stream_dlq',
                      rabbitmq_queue_settings_list = 'x-queue-type=stream',
@@ -3171,6 +3173,7 @@ def test_rabbitmq_stream_cursor(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbitmq_enum (key UInt64, e Enum8('a' = 1, 'b' = 2))
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_stream_enum',
                      rabbitmq_queue_base = '{unique}_stream_enum',
                      rabbitmq_queue_settings_list = 'x-queue-type=stream',
@@ -3184,12 +3187,65 @@ def test_rabbitmq_stream_cursor(rabbitmq_cluster, db, unique):
         settings={"enable_streaming_queries": 1, "stream_poll_timeout_ms": 1000},
     )
 
+    # `TAIL` skips the messages that are already in the queue: a bounded read returns nothing, and an unbounded read
+    # waits for a message published after it starts.
+    assert query(f"SELECT count() FROM {db}.rabbitmq STREAM BOUNDED TAIL") == "0\n"
+
+    stop_publishing = threading.Event()
+
+    def publish_after_start():
+        connection = pika.BlockingConnection(parameters)
+        channel = connection.channel()
+        while not stop_publishing.wait(0.2):
+            channel.basic_publish(exchange=f"{unique}_stream", routing_key="", body=json.dumps({"key": 5000, "value": 0}))
+        connection.close()
+
+    publisher = threading.Thread(target=publish_after_start)
+    publisher.start()
+    try:
+        assert query(f"SELECT key FROM {db}.rabbitmq STREAM TAIL LIMIT 1") == "5000\n"
+    finally:
+        stop_publishing.set()
+        publisher.join()
+
+    # `_headers` has the headers of a message, so a filter by a header finds it. The broker adds `x-stream-offset`.
+    instance.query(
+        f"""
+        CREATE TABLE {db}.rabbitmq_stream_headers (key UInt64)
+            ENGINE = RabbitMQ
+            SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
+                     rabbitmq_exchange_name = '{unique}_stream_headers',
+                     rabbitmq_queue_base = '{unique}_stream_headers',
+                     rabbitmq_queue_settings_list = 'x-queue-type=stream',
+                     rabbitmq_format = 'JSONEachRow';
+        """
+    )
+    connection = pika.BlockingConnection(parameters)
+    channel = connection.channel()
+    channel.basic_publish(
+        exchange=f"{unique}_stream_headers",
+        routing_key="",
+        properties=pika.BasicProperties(headers={"tenant": "acme"}),
+        body=json.dumps({"key": 7}),
+    )
+    channel.basic_publish(exchange=f"{unique}_stream_headers", routing_key="", body=json.dumps({"key": 8}))
+    connection.close()
+    assert_eq_with_retry(
+        instance,
+        f"SELECT key, _headers['tenant'], has(mapKeys(_headers), 'x-stream-offset') FROM {db}.rabbitmq_stream_headers STREAM BOUNDED ORDER BY ALL",
+        "7\tacme\t1\n8\t\t1\n",
+        settings={"enable_streaming_queries": 1, "stream_poll_timeout_ms": 1000},
+    )
+    assert query(f"SELECT key FROM {db}.rabbitmq_stream_headers STREAM BOUNDED WHERE _headers['tenant'] = 'acme'") == "7\n"
+
     # A classic queue has nothing to stream from.
     instance.query(
         f"""
         CREATE TABLE {db}.rabbitmq_classic (key UInt64, value UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = '{rabbitmq_cluster.rabbitmq_host}:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_classic',
                      rabbitmq_format = 'JSONEachRow';
         """
