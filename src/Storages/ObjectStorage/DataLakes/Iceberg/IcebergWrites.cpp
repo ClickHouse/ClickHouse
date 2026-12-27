@@ -1170,9 +1170,9 @@ IcebergStorageSink::IcebergStorageSink(
     metadata_compression_method = compression_method;
     filename_generator = FileNamesGenerator(
         persistent_table_components.path_resolver.getTableLocation(),
-        (catalog != nullptr && catalog->isTransactional()), metadata_compression_method, write_format);
+        /* use_uuid_in_metadata */ catalog != nullptr, metadata_compression_method, write_format);
 
-    filename_generator.setVersion(last_version + 1);
+    filename_generator.setBaseMetadataFile(last_version, metadata_path);
     /// A commit can advance the version hint, so the source grant is checked for it before anything is written.
     (void)persistent_table_components.path_resolver.resolve(filename_generator.generateVersionHint());
 
@@ -1501,7 +1501,7 @@ bool IcebergStorageSink::initializeMetadata()
             persistent_table_components.path_resolver.checkAccess(metadata_path);
 
             metadata_compression_method = compression_method;
-            filename_generator.setVersion(last_version + 1);
+            filename_generator.setBaseMetadataFile(last_version, metadata_path);
 
             metadata = getMetadataJSONObject(
                 metadata_path,
