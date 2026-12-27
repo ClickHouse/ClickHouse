@@ -207,7 +207,8 @@ private:
             local_context->getReadSettings(),
             /*load_marks_threadpool=*/ nullptr,
             num_columns,
-            local_context->getSettingsRef()[Setting::use_streaming_marks_compression]);
+            local_context->getSettingsRef()[Setting::use_streaming_marks_compression],
+            /*decode_all_marks=*/ true);
     }
 
     ColumnPtr fillMarks(
