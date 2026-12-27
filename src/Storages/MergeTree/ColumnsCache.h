@@ -162,9 +162,9 @@ struct ColumnsCacheEntry
     /// start, see `makeColumnsCacheEntry`.
     std::atomic<bool> owned_by_server{false};
 
-    /// The memory of the `LowCardinality` dictionaries in `column`, set when the cache admits the entry, see
-    /// `ColumnsCache::releasableSizeInBytes`. Held by the entry, because an entry that is replaced or removed leaves
-    /// the cache without a call of `onEntryRemoval`.
+    /// The memory of the `LowCardinality` dictionaries in `column`: set when the cache admits the entry, zero again when it
+    /// evicts it, see `ColumnsCache::releasableSizeInBytes`. An entry that is replaced or removed leaves the cache without a
+    /// call of `onEntryRemoval`, so its amount goes with the entry itself.
     CurrentMetrics::Increment dictionary_bytes{CurrentMetrics::ColumnsCacheDictionaryBytes, 0};
 
     ColumnsCacheEntry() = default;

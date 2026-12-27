@@ -15,6 +15,7 @@
 namespace CurrentMetrics
 {
     extern const Metric ColumnsCacheBytes;
+    extern const Metric ColumnsCacheDictionaryBytes;
     extern const Metric ColumnsCacheEntries;
 }
 
@@ -68,6 +69,16 @@ ColumnsCache::MappedPtr makeSparseEntry(const TestColumn & c, size_t stripe, siz
     sparse->insertRangeFrom(*entry->column, 0, entry->column->size());
     entry->column = std::move(sparse);
     return entry;
+}
+
+/// A dictionary of `LowCardinality(String)` with three values of 100000 bytes each.
+ColumnPtr makeDictionary()
+{
+    auto keys = ColumnString::create();
+    keys->insertDefault();
+    for (char c : {'a', 'b', 'c'})
+        keys->insert(String(100000, c));
+    return DataTypeLowCardinality::createColumnUnique(DataTypeString(), std::move(keys));
 }
 
 ColumnsCache::MappedPtr getOne(ColumnsCache & cache, const TestColumn & c, size_t stripe)
@@ -612,11 +623,7 @@ TEST(ColumnsCache, SharedDictionariesAreNotReleasable)
     TestColumn numbers(low_cardinality.table_uuid, "part_2", "numbers");
     const auto generation = cache.getInvalidationGeneration(low_cardinality.table_uuid);
 
-    auto keys = ColumnString::create();
-    keys->insertDefault();
-    for (char c : {'a', 'b', 'c'})
-        keys->insert(String(100000, c));
-    ColumnPtr dictionary = DataTypeLowCardinality::createColumnUnique(DataTypeString(), std::move(keys));
+    const ColumnPtr dictionary = makeDictionary();
     const size_t dictionary_bytes = dictionary->allocatedBytes();
     ASSERT_GT(dictionary_bytes, 300000u);
 
@@ -659,4 +666,40 @@ TEST(ColumnsCache, SharedDictionariesAreNotReleasable)
 
     cache.clearAll();
     EXPECT_EQ(cache.releasableSizeInBytes(), 0u);
+}
+
+TEST(ColumnsCache, EvictedDictionariesOfAHeldEntryAreNotCounted)
+{
+    const auto metric_before = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+
+    const size_t cache_size = 2 << 20;
+    ASSERT_EQ(ColumnsCache::numberOfShards(cache_size), 1u);
+    auto cache = makeCache(cache_size);
+    TestColumn low_cardinality(UUIDHelpers::generateV4(), "part_1", "low_cardinality");
+    TestColumn numbers(low_cardinality.table_uuid, "part_2", "numbers");
+    const auto generation = cache.getInvalidationGeneration(low_cardinality.table_uuid);
+
+    const ColumnPtr dictionary = makeDictionary();
+    const size_t dictionary_bytes = dictionary->allocatedBytes();
+    {
+        auto entry = makeEntry(low_cardinality, 0, 0, 8);
+        entry->column = ColumnLowCardinality::create(dictionary, ColumnUInt8::create(entry->rows, UInt8(1)), /*is_shared=*/ true);
+        EXPECT_GT(cache.setMany({entry}, generation), 0u);
+    }
+
+    /// A query reads the entry and holds it while other columns take its place in the cache.
+    auto held = getOne(cache, low_cardinality, 0);
+    ASSERT_TRUE(held);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes() - dictionary_bytes);
+
+    for (size_t stripe = 0; stripe < 400; ++stripe)
+        EXPECT_GT(cache.setMany({makeEntry(numbers, stripe, stripe * 8, stripe * 8 + 8)}, generation), 0u);
+
+    ASSERT_FALSE(getOne(cache, low_cardinality, 0));
+    EXPECT_GT(cache.sizeInBytes(), dictionary_bytes);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes());
+
+    /// The amount is subtracted once, not again with the entry.
+    held.reset();
+    EXPECT_EQ(CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes), metric_before);
 }

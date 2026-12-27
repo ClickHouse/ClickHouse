@@ -598,6 +598,9 @@ void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & m
     if (!mapped)
         return;
 
+    /// A reader can hold the entry long after this.
+    mapped->dictionary_bytes.changeTo(0);
+
     if (!mapped->used.load(std::memory_order_relaxed))
     {
         parent.recent_evicted_unused.fetch_add(1, std::memory_order_relaxed);
