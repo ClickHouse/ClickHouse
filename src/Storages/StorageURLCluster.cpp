@@ -93,7 +93,8 @@ StorageURLCluster::StorageURLCluster(
                            std::nullopt,
                            context,
                            glob_caller,
-                           /*check_redirect_access=*/ true)
+                           /*check_redirect_access=*/ true,
+                           /*structure_is_required=*/false)
                            .second;
 
         storage_metadata.setColumns(columns_);
@@ -175,6 +176,7 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
 RemoteQueryExecutor::Extension StorageURLCluster::getTaskIteratorExtension(
     const ActionsDAG::Node * predicate, const ActionsDAG * /* filter */, const ContextPtr & context, ClusterPtr, StorageMetadataPtr metadata) const
 {
+    checkWriteAccessIfErrorsAreRecorded(context);
     const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
     const bool with_globs = urlWithGlobs(uri);
     checkReadAccessForURLGlob(uri, context, tableFunctionURLClusterCaller());
