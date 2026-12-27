@@ -11,7 +11,8 @@ CREATE TABLE t_map_has_subcolumn
     m Map(String, String)
 )
 ENGINE = MergeTree
-ORDER BY id;
+ORDER BY id
+SETTINGS map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
 
 INSERT INTO t_map_has_subcolumn VALUES
     (0, {'service': 'api', 'debug': '1'}),

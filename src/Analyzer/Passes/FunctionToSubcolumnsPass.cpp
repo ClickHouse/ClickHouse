@@ -1,4 +1,6 @@
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
+#include <Access/Common/AccessType.h>
+#include <Access/ContextAccess.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeString.h>
 
@@ -13,6 +15,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
@@ -53,7 +56,9 @@
 #include <Common/SipHash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Field.h>
 #include <Core/Settings.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
@@ -85,6 +90,7 @@ struct SubcolumnSupportAnswers
     std::optional<bool> tuple_element_only;
     std::optional<bool> map_keys_and_values;
     std::optional<bool> bucketed_map_serialization;
+    std::optional<bool> map_key_exists_subcolumn;
 };
 
 using SubcolumnSupportCache = std::unordered_map<const IStorage *, SubcolumnSupportAnswers>;
@@ -93,8 +99,25 @@ SubcolumnSupportAnswers & getSubcolumnSupportAnswers(const IStorage & storage, S
 {
     auto it = cache.find(&storage);
     if (it == cache.end())
-        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt}).first;
+        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt, std::nullopt}).first;
     return it->second;
+}
+
+bool metadataHasKeyOrIndexOnColumn(const StorageInMemoryMetadata & metadata, const String & column_name)
+{
+    auto contains = [&](const Names & columns)
+    {
+        return std::ranges::find(columns, column_name) != columns.end();
+    };
+    if (contains(metadata.getColumnsRequiredForPrimaryKey())
+        || contains(metadata.getColumnsRequiredForSortingKey())
+        || contains(metadata.getColumnsRequiredForPartitionKey()))
+        return true;
+
+    return std::ranges::any_of(metadata.getSecondaryIndices(), [&](const auto & index)
+    {
+        return contains(index.expression->getRequiredColumns());
+    });
 }
 
 struct ColumnContext
@@ -670,16 +693,147 @@ bool optimizeMapFunctionToKeys(FunctionNode & function_node, ColumnContext & ctx
     return true;
 }
 
-void optimizeFunctionMapContainsKey(QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
+bool tryOptimizeMapKeyContainsToSubcolumn(
+    QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx, bool negate)
 {
-    /// Replace `mapContainsKey(map_argument, argument)` with `has(map_argument.keys, argument)`.
+    /// On direct bucketed MergeTree storages, `m.exists_<key>` reads only the single bucket's keys
+    /// stream instead of reassembling `m.keys` across all buckets (and `bucket_indexes`).
+    auto storage = getStorageForColumnSource(ctx.column_source);
+    auto storage_snapshot = getStorageSnapshotForColumnSource(ctx.column_source);
+    if (!storage || !storage_snapshot)
+        return false;
+
+    auto & answers = getSubcolumnSupportAnswers(*storage, ctx.subcolumn_support_cache);
+    if (!answers.map_key_exists_subcolumn)
+        answers.map_key_exists_subcolumn = storage->supportsOptimizationToMapKeyExistsSubcolumn();
+    if (!*answers.map_key_exists_subcolumn)
+        return false;
+
+    /// Preserve existing key and skip-index analysis on `m.keys` by falling back
+    /// to `has(m.keys, ...)` / `notHas(m.keys, ...)`.
+    if (metadataHasKeyOrIndexOnColumn(*storage_snapshot->metadata, ctx.column.name + ".keys"))
+        return false;
+
+    auto & function_arguments_nodes = function_node.getArguments().getNodes();
+    if (function_arguments_nodes.size() != 2)
+        return false;
+
+    /// Dynamic keys have no fixed subcolumn; masked constants must not become visible identifiers.
+    const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
+    if (!second_argument_constant_node || second_argument_constant_node->isMasked())
+        return false;
+
+    const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
+    const auto & key_type = data_type_map.getKeyType();
+
+    /// Dynamic / JSON / Variant keys (including nested inside Tuple / Array / Map) lose active
+    /// alternative or schema info when materialized through `ConstantNode::getValue` (`Field`)
+    /// or text round-tripping; non-comparable types cannot be verified by `compareAt`.
+    if (anyInTypeTree(*key_type, [](const IDataType & t) { return t.hasDynamicStructure() || isVariant(t) || !t.isComparable(); }))
+        return false;
+
+    const Field & raw_value = second_argument_constant_node->getValue();
+    /// `has` uses SQL equality (`NaN != NaN`) while `KeyMatcher` uses `CompareHelper::equals(..., 1)`.
+    if (anyFieldSatisfies(raw_value, [](const Field & f) { return f.isNull() || isNaNField(f); }))
+        return false;
+
+    const auto & format_settings = getDefaultFormatSettings();
+    const DataTypePtr raw_type = removeLowCardinalityAndNullable(second_argument_constant_node->getResultType());
+    const DataTypePtr base_key_type = removeLowCardinality(key_type);
+
+    /// Accept exact key types, lossless integer widenings, and Enum name lookups. Mixed String/FixedString
+    /// comparisons have padding and LowCardinality-dependent rules, so leave those to the `m.keys` path.
+    Field key_value;
+    if (raw_type->equals(*base_key_type))
+    {
+        key_value = raw_value;
+    }
+    else if ((isInteger(base_key_type) && isInteger(raw_type))
+        || (isEnum(base_key_type) && isString(raw_type)))
+    {
+        key_value = tryConvertFieldToType(raw_value, *base_key_type, raw_type.get(), format_settings, /*strict=*/ true);
+        if (key_value.isNull())
+            return false;
+    }
+    else
+    {
+        return false;
+    }
+
+    auto tmp_key_column = key_type->createColumn();
+    if (!tmp_key_column->tryInsert(key_value))
+        return false;
+
+    const auto key_serialization = key_type->getDefaultSerialization();
+    WriteBufferFromOwnString write_buf;
+    key_serialization->serializeText(*tmp_key_column, 0, write_buf, format_settings);
+    String key_text = write_buf.str();
+
+    /// `tryConvertFieldToType` for `Enum` falls back to parsing numeric strings like `'1'` by value,
+    /// whereas `has(Array(Enum), '1')` compares by enum name (`String`). Require an exact name match.
+    if (isEnum(base_key_type) && isString(raw_type) && key_text != raw_value.safeGet<String>())
+        return false;
+
+    /// Verify lossless round-trip through `DataTypeMap::tryParseSubcolumnKey`'s text parser.
+    auto parsed_key_column = key_type->createColumn();
+    ReadBufferFromString read_buf(key_text);
+    if (!key_serialization->tryDeserializeWholeText(*parsed_key_column, read_buf, format_settings) || !read_buf.eof())
+        return false;
+    if (tmp_key_column->compareAt(0, 0, *parsed_key_column, 1) != 0)
+        return false;
+
+    NameAndTypePair column{
+        ctx.column.name + "." + String(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX) + key_text,
+        make_intrusive<DataTypeUInt8>()};
+    if (sourceHasColumn(ctx.column_source, column.name)
+        || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isKeyExistsSubcolumn, column.type))
+        return false;
+
+    /// Only rewrite to `m.exists_<key>` if the caller holds `SELECT` privilege on the rewritten target
+    /// column (matching `ColumnsDescription::getColumnNamesForSelectAccessCheck`). Otherwise fall back so
+    /// queries authorized via an `ALIAS` grant (`GRANT SELECT(a)`) or an explicit subcolumn grant
+    /// (`GRANT SELECT(`m.keys`)`) do not fail with `ACCESS_DENIED`.
+    if (const auto & table_id = storage->getStorageID(); table_id.hasDatabase())
+    {
+        auto required_columns = storage_snapshot->getColumnNamesForSelectAccessCheck({column.name}, ctx.context, table_id);
+        if (!ctx.context->getAccess()->isGranted(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), required_columns))
+            return false;
+    }
+
+    auto exists_column_node = std::make_shared<ColumnNode>(column, ctx.column_source);
+    if (negate)
+    {
+        function_arguments_nodes = {std::move(exists_column_node)};
+        resolveOrdinaryFunctionNodeByName(function_node, "not", ctx.context);
+    }
+    else
+    {
+        node = std::move(exists_column_node);
+    }
+    return true;
+}
+
+void optimizeFunctionMapContainsKey(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    /// On bucketed Maps, replace `mapContainsKey(m, const_key)` with `m.exists_<key>` to read a single
+    /// bucket's keys stream. Otherwise replace with `has(m.keys, key)`.
+    if (tryOptimizeMapKeyContainsToSubcolumn(node, function_node, ctx, /*negate=*/ false))
+        return;
+
     if (optimizeMapFunctionToKeys(function_node, ctx))
         resolveOrdinaryFunctionNodeByName(function_node, "has", ctx.context);
 }
 
-void optimizeFunctionHasForMap(QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
+void optimizeFunctionHasForMap(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
 {
-    /// Replace `has(map_argument, argument)` and `notHas(map_argument, argument)` with the same
+    /// On bucketed Maps, replace `has(m, const_key)` / `notHas(m, const_key)` with `m.exists_<key>` /
+    /// `not(m.exists_<key>)`. `tryOptimizeMapKeyContainsToSubcolumn` only rewrites exact-type keys
+    /// (never wider FixedString needles), so it is also safe for `LowCardinality` Map keys.
+    const auto function_name = function_node.getFunctionName();
+    if (tryOptimizeMapKeyContainsToSubcolumn(node, function_node, ctx, /*negate=*/ function_name == "notHas"))
+        return;
+
+    /// Otherwise replace `has(map_argument, argument)` and `notHas(map_argument, argument)` with the same
     /// function over `map_argument.keys`.
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
 
@@ -690,10 +844,7 @@ void optimizeFunctionHasForMap(QueryTreeNodePtr &, FunctionNode & function_node,
         return;
 
     if (optimizeMapFunctionToKeys(function_node, ctx))
-    {
-        const auto function_name = function_node.getFunctionName();
         resolveOrdinaryFunctionNodeByName(function_node, function_name, ctx.context);
-    }
 }
 
 template <size_t map_element>

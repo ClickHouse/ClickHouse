@@ -566,6 +566,36 @@ void extractKeyValueFromMap(
     extractValuesDispatch(values_column, result, matched_positions);
 }
 
+void extractKeyExistsFromKeysArray(
+    const IColumn & keys_column,
+    ColumnArray::OffsetsView offsets,
+    const IColumn & key,
+    IColumn & result,
+    size_t start,
+    size_t end)
+{
+    PaddedPODArray<size_t> matched_positions;
+    findKeyPositionsDispatch(keys_column, offsets, key, start, end, matched_positions);
+
+    auto & result_data = assert_cast<ColumnUInt8 &>(result).getData();
+    const size_t prev_size = result_data.size();
+    result_data.resize(prev_size + matched_positions.size());
+    for (size_t i = 0; i < matched_positions.size(); ++i)
+        result_data[prev_size + i] = static_cast<UInt8>(matched_positions[i] != KEY_NOT_FOUND);
+}
+
+void extractKeyExistsFromMap(
+    const IColumn & nested_column,
+    const IColumn & key,
+    IColumn & result,
+    size_t start,
+    size_t end)
+{
+    const auto & array_column = assert_cast<const ColumnArray &>(nested_column);
+    const auto & tuple_column = assert_cast<const ColumnTuple &>(array_column.getData());
+    extractKeyExistsFromKeysArray(tuple_column.getColumn(0), array_column.getOffsets(), key, result, start, end);
+}
+
 namespace
 {
 

@@ -655,6 +655,7 @@ public:
 
     bool supportsSubcolumnOptimizationWithFinal() const override;
     bool hasBucketedMapSerialization() const override;
+    bool supportsOptimizationToMapKeyExistsSubcolumn() const override { return hasBucketedMapSerialization(); }
 
     bool supportsTTL() const override { return true; }
 

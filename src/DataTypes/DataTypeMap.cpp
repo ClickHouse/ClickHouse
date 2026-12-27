@@ -9,13 +9,16 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationMapKeyValue.h>
+#include <DataTypes/Serializations/SerializationMapKeysOrValues.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
 #include <DataTypes/Serializations/SerializationInfoSettings.h>
 #include <Parsers/IAST.h>
@@ -180,76 +183,108 @@ DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) con
     return make_intrusive<DataTypeMap>(new_children[0], new_children[1]);
 }
 
-MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const
+std::optional<DataTypeMap::ParsedDynamicSubcolumn> DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const
 {
-    if (!subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX))
-        return nullptr;
+    bool exists_only = false;
+    std::string_view serialized_key;
+    if (subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX))
+    {
+        serialized_key = subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size());
+    }
+    else if (subcolumn_name.starts_with(EXISTS_SUBCOLUMN_PREFIX))
+    {
+        exists_only = true;
+        serialized_key = subcolumn_name.substr(EXISTS_SUBCOLUMN_PREFIX.size());
+    }
+    else
+    {
+        return std::nullopt;
+    }
 
     auto key_column = key_type->createColumn();
-    ReadBufferFromString buf(subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size()));
-    try
-    {
-        key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
-    }
-    catch (...) // Ok: the name simply does not denote a key of this map
-    {
-        return nullptr;
-    }
+    ReadBufferFromString buf(serialized_key);
+    if (!key_type->getDefaultSerialization()->tryDeserializeWholeText(*key_column, buf, getDefaultFormatSettings()) || !buf.eof())
+        return std::nullopt;
 
-    return key_column;
+    return ParsedDynamicSubcolumn{std::move(key_column), exists_only};
 }
 
 bool DataTypeMap::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const
 {
-    return tryParseSubcolumnKey(subcolumn_name) != nullptr;
+    return tryParseSubcolumnKey(subcolumn_name).has_value();
 }
 
-/// Resolves a dynamic subcolumn like `map['key']` by parsing the key from the subcolumn name,
-/// creating a `SerializationMapKeyValue` that reads the bucket of the key (the whole Map when the key
-/// has a float zero or a `JSON` or `Dynamic` value), and optionally pre-extracting the values from an existing column.
-/// The subcolumn name must start with "key_" followed by the text-serialized key value.
+/// Resolves a dynamic subcolumn like `m.key_<k>` (key value) or `m.exists_<k>` (key presence,
+/// reading only keys without values) by parsing the key from the subcolumn name, creating a
+/// `SerializationMapKeyValue` that reads the bucket of the key (or all buckets when the key
+/// has a float zero or a `JSON`/`Dynamic` value), and optionally pre-extracting from an existing column.
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t /*initial_array_level*/, bool throw_if_null) const
 {
-    /// Only subcolumns of the form "key_<serialized_key>" are supported.
-    auto key_column = tryParseSubcolumnKey(subcolumn_name);
-    if (!key_column)
+    /// Only subcolumns of the form `key_<serialized_key>` or `exists_<serialized_key>` are supported.
+    auto parsed = tryParseSubcolumnKey(subcolumn_name);
+    if (!parsed)
     {
         if (throw_if_null)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Type {} doesn't have subcolumn {}", getName(), subcolumn_name);
         return nullptr;
     }
 
+    auto & [key_column, exists_only] = *parsed;
+
     /// Create a serialization that reads the bucket containing the requested key.
     auto map_serialization_ptr = removeNamedSerialization(data.serialization);
     const auto & map_serialization = removeNamedSerializationAndCast<SerializationMap>(map_serialization_ptr);
+    const auto map_version = map_serialization.getMapSerializationVersion();
 
     /// The bucket of a key is the hash of its bits. The two zeros are equal, but their bits differ,
     /// so the other zero may be in another bucket. A key with a float zero at any depth, e.g. in a `Tuple`
-    /// or in a path of a `JSON`, reads the whole Map. So does a key with a `JSON` or `Dynamic` value:
+    /// or in a path of a `JSON`, reads all buckets. So does a key with a `JSON` or `Dynamic` value:
     /// older versions put such keys into buckets by another hash of them.
-    bool read_whole_map = map_serialization.getMapSerializationVersion() == MergeTreeMapSerializationVersion::WITH_BUCKETS
+    bool read_whole_map = map_version == MergeTreeMapSerializationVersion::WITH_BUCKETS
         && (key_type->hasDynamicStructure() || anyFieldSatisfies((*key_column)[0], isFloatZeroField));
 
-    auto key_value_serialization = SerializationMapKeyValue::create(
-        map_serialization.getValueSerialization(),
-        read_whole_map ? map_serialization_ptr : map_serialization.getNestedSerialization(),
-        map_serialization.getMapSerializationVersion(),
-        key_column->getPtr(),
-        read_whole_map ? getPtr() : nested,
-        read_whole_map);
-    auto res = std::make_unique<SubcolumnInfo>();
-    res->data = SubstreamData(key_value_serialization).withType(value_type);
+    DataTypePtr result_type = exists_only ? make_intrusive<DataTypeUInt8>() : value_type;
+    SerializationPtr result_serialization = exists_only ? SerializationNumber<UInt8>::create() : map_serialization.getValueSerialization();
+    DataTypePtr read_nested_type = exists_only ? make_intrusive<DataTypeArray>(key_type) : (read_whole_map ? getPtr() : nested);
+    SerializationPtr read_nested_serialization;
+    if (exists_only)
+    {
+        read_nested_serialization = SerializationArray::create(
+            SerializationNamed::create(map_serialization.getKeySerialization(), "keys", ISerialization::Substream::TupleElement),
+            key_type);
+        if (read_whole_map)
+            read_nested_serialization = SerializationMapKeysOrValues::create(read_nested_serialization, map_version);
+    }
+    else
+    {
+        read_nested_serialization = read_whole_map ? map_serialization_ptr : map_serialization.getNestedSerialization();
+    }
 
-    res->substreams_path.emplace_back(ISerialization::Substream::MapKeyValue);
+    auto subcolumn_serialization = SerializationMapKeyValue::create(
+        result_serialization,
+        read_nested_serialization,
+        map_version,
+        key_column->getPtr(),
+        read_nested_type,
+        read_whole_map,
+        exists_only);
+
+    auto res = std::make_unique<SubcolumnInfo>();
+    res->data = SubstreamData(std::move(subcolumn_serialization)).withType(std::move(result_type));
+
+    res->substreams_path.emplace_back(exists_only ? ISerialization::Substream::MapKeyExists : ISerialization::Substream::MapKeyValue);
     res->substreams_path.back().name_of_substream = subcolumn_name;
 
-    /// If a column is available, pre-extract the values for the requested key.
+    /// If a column is available, pre-extract the values or presence flags for the requested key.
     if (data.column)
     {
         const auto & column_map = assert_cast<const ColumnMap &>(*data.column);
-        auto value_column = value_type->createColumn();
-        extractKeyValueFromMap(*column_map.getNestedColumnPtr(), *key_column->getPtr(), *value_column, 0, data.column->size());
-        res->data.column = std::move(value_column);
+        auto subcolumn = res->data.type->createColumn();
+        if (exists_only)
+            extractKeyExistsFromMap(*column_map.getNestedColumnPtr(), *key_column, *subcolumn, 0, data.column->size());
+        else
+            extractKeyValueFromMap(*column_map.getNestedColumnPtr(), *key_column, *subcolumn, 0, data.column->size());
+        res->data.column = std::move(subcolumn);
     }
 
     return res;
@@ -344,16 +379,19 @@ SELECT CAST(([1, 2, 3], ['Ready', 'Steady', 'Go']), 'Map(UInt8, String)') AS map
 
 ## Reading subcolumns of Map {#reading-subcolumns-of-map}
 
-To avoid reading the entire map, you can use subcolumns `keys` and `values` in some cases.
+To avoid reading the entire map, you can use subcolumns `keys`, `values`, and `exists_<serialized_key>` in some cases.
+
+`exists_<serialized_key>` is a read-only `UInt8` dynamic subcolumn that returns `1` if the map contains the key encoded by `<serialized_key>` (using the key type's default text serialization) and `0` otherwise — including returning `1` when the key is present with the value type's default value. Reading `exists_<serialized_key>` reads only the key streams and skips map values.
 
 **Example**
 
 ```sql title="Query"
 CREATE TABLE tab (m Map(String, UInt64)) ENGINE = Memory;
-INSERT INTO tab VALUES (map('key1', 1, 'key2', 2, 'key3', 3));
+INSERT INTO tab VALUES (map('key1', 0, 'key2', 2, 'key3', 3));
 
-SELECT m.keys FROM tab; --   same as mapKeys(m)
-SELECT m.values FROM tab; -- same as mapValues(m)
+SELECT m.keys FROM tab; --     same as mapKeys(m)
+SELECT m.values FROM tab; --   same as mapValues(m)
+SELECT m.exists_key1, m.exists_missing FROM tab;
 ```
 
 ```text title="Response"
@@ -362,8 +400,12 @@ SELECT m.values FROM tab; -- same as mapValues(m)
 └────────────────────────┘
 
 ┌─m.values─┐
-│ [1,2,3]  │
+│ [0,2,3]  │
 └──────────┘
+
+┌─m.exists_key1─┬─m.exists_missing─┐
+│             1 │                0 │
+└───────────────┴──────────────────┘
 ```
 
 ## Bucketed Map Serialization in MergeTree {#bucketed-map-serialization}
@@ -412,6 +454,8 @@ When a query reads a specific key (`m['key']`), the optimizer rewrites the expre
 The serialization layer computes which bucket the requested key belongs to and reads only that single bucket from disk.
 This rewrite happens only for tables that use `with_buckets` serialization: with `basic` serialization reading a key subcolumn
 reads the whole `Map` anyway.
+
+Similarly, for constant-key presence checks (`mapContains`, `mapContainsKey`, `has`, and `notHas`) on direct `MergeTree` tables with `with_buckets` serialization and `optimize_functions_to_subcolumns = 1`, the optimizer rewrites the predicate to `m.exists_<serialized_key>` (or `not(m.exists_<serialized_key>)`), reading only the target bucket's keys and offsets streams without reading values or `bucket_indexes`. The rewrite falls back to `m.keys` for non-constant keys, `NULL` or `NaN` needles, `Variant`/`Dynamic`/`JSON` or non-round-trip keys, wrapper storages (such as `Merge`, `Buffer`, `Alias`, or materialized views), or when `m.keys` is referenced by a key or skipping index. When `exists_<serialized_key>` is read explicitly for a floating-point zero (`0.0`/`-0.0`) or `Dynamic`/`JSON` key on a `with_buckets` part, keys are scanned across all buckets without reading values.
 
 When the full map is read (e.g., `SELECT m`), all buckets are read and reassembled into the original map. This is slower than `basic` serialization due to the overhead of reading and merging multiple substreams.
 

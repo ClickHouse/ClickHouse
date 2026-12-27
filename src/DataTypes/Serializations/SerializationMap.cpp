@@ -220,6 +220,26 @@ bool SerializationMap::isKeyValueSubcolumn(const SubstreamPath & path)
     return !path.empty() && path.back().type == Substream::MapKeyValue;
 }
 
+bool SerializationMap::isKeyExistsSubcolumn(const SubstreamPath & path)
+{
+    return !path.empty() && path.back().type == Substream::MapKeyExists;
+}
+
+bool SerializationMap::mayBeKeyExistsSubcolumnName(std::string_view subcolumn_name)
+{
+    return subcolumn_name.starts_with(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX)
+        || subcolumn_name.contains(".exists_");
+}
+
+bool SerializationMap::hasMismatchedTypeForKeyExistsSubcolumn(
+    const IDataType & actual_type, const IDataType & requested_type, std::string_view subcolumn_name)
+{
+    if (!mayBeKeyExistsSubcolumnName(subcolumn_name) || actual_type.equals(requested_type))
+        return false;
+    auto info = requested_type.tryGetSubcolumnInfo(subcolumn_name);
+    return info && isKeyExistsSubcolumn(info->substreams_path);
+}
+
 template <typename KeyWriter, typename ValueWriter>
 void SerializationMap::serializeTextImpl(
     const IColumn & column,

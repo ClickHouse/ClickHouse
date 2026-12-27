@@ -6,6 +6,8 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
+#include <base/scope_guard.h>
 
 namespace DB
 {
@@ -21,13 +23,15 @@ SerializationMapKeyValue::SerializationMapKeyValue(
     MergeTreeMapSerializationVersion serialization_version_,
     ColumnPtr key_,
     const DataTypePtr & nested_type_,
-    bool read_whole_map_)
+    bool read_whole_map_,
+    bool exists_only_)
     : SerializationWrapper(value_serialization_)
     , map_nested_serialization(map_nested_serialization_)
     , serialization_version(serialization_version_)
     , key(std::move(key_))
     , nested_type(nested_type_)
     , read_whole_map(read_whole_map_)
+    , exists_only(exists_only_)
 {
 }
 
@@ -37,19 +41,20 @@ SerializationPtr SerializationMapKeyValue::create(
     MergeTreeMapSerializationVersion serialization_version_,
     ColumnPtr key_,
     const DataTypePtr & nested_type_,
-    bool read_whole_map_)
+    bool read_whole_map_,
+    bool exists_only_)
 {
     return std::shared_ptr<ISerialization>(new SerializationMapKeyValue(
-        value_serialization_, map_nested_serialization_, serialization_version_, std::move(key_), nested_type_, read_whole_map_));
+        value_serialization_, map_nested_serialization_, serialization_version_, std::move(key_), nested_type_, read_whole_map_, exists_only_));
 }
 
-/// Deserialization state for reading a single key's value from a Map.
+/// Deserialization state for reading a single key's value or presence from a Map.
 /// For WITH_BUCKETS format, reads only one bucket (the one containing the requested key), unless `read_whole_map` is set.
 struct DeserializeBinaryBulkStateMapKeyValue : public ISerialization::DeserializeBinaryBulkState
 {
     /// The specific bucket that contains the requested key (determined by hashing the key).
     size_t bucket = 0;
-    /// Nested deserialization state for the selected bucket's sub-stream.
+    /// Nested deserialization state for the selected bucket's sub-stream (or whole-Map / all-keys serialization).
     ISerialization::DeserializeBinaryBulkStatePtr nested_state;
 
     ISerialization::DeserializeBinaryBulkStatePtr cloneImpl(ISerialization::DeserializeBinaryBulkStateCloneContext & context) const override
@@ -65,13 +70,13 @@ void SerializationMapKeyValue::enumerateStreams(
 {
     const auto * map_key_value_state = data.deserialize_state ? checkAndGetState<DeserializeBinaryBulkStateMapKeyValue>(data.deserialize_state) : nullptr;
 
+    /// Do not forward `data.serialization_info`: it belongs to the output subcolumn (`UInt8` / `V`), not `nested_type`.
     auto next_data = SubstreamData(map_nested_serialization)
         .withType(data.type ? nested_type : nullptr)
         .withColumn(data.column ? nested_type->createColumn() : nullptr)
-        .withSerializationInfo(data.serialization_info)
         .withDeserializeState(map_key_value_state ? map_key_value_state->nested_state : nullptr);
 
-    /// BASIC format has no bucketing, delegate directly. The same when the whole Map is read.
+    /// BASIC format has no bucketing, delegate directly. The same when all buckets are read via `map_nested_serialization`.
     if (serialization_version == MergeTreeMapSerializationVersion::BASIC || read_whole_map)
     {
         map_nested_serialization->enumerateStreams(settings, callback, next_data);
@@ -120,7 +125,7 @@ void SerializationMapKeyValue::deserializeBinaryBulkStatePrefix(
 {
     auto map_key_value_state = std::make_shared<DeserializeBinaryBulkStateMapKeyValue>();
 
-    /// BASIC format has no bucketing, delegate directly. The same when the whole Map is read.
+    /// BASIC format has no bucketing, delegate directly. The same when all buckets are read via `map_nested_serialization`.
     if (serialization_version == MergeTreeMapSerializationVersion::BASIC || read_whole_map)
     {
         map_nested_serialization->deserializeBinaryBulkStatePrefix(settings, map_key_value_state->nested_state, cache);
@@ -149,17 +154,44 @@ void SerializationMapKeyValue::deserializeBinaryBulkWithMultipleStreams(
     DeserializeBinaryBulkStatePtr & state,
     SubstreamsCache * cache) const
 {
-    ColumnPtr nested_column;
-    size_t num_read_rows = 0;
     auto * map_key_value_state = checkAndGetState<DeserializeBinaryBulkStateMapKeyValue>(state);
 
-    /// For the bucketed format, read only the bucket that contains our key, unless the whole Map is read.
-    bool read_one_bucket = serialization_version == MergeTreeMapSerializationVersion::WITH_BUCKETS && !read_whole_map;
+    /// For the bucketed format, read only the bucket that contains our key, unless all buckets are read via `map_nested_serialization`.
+    const bool read_one_bucket = serialization_version == MergeTreeMapSerializationVersion::WITH_BUCKETS && !read_whole_map;
     if (read_one_bucket)
     {
         settings.path.push_back(SubstreamType::Bucket);
         settings.path.back().bucket = map_key_value_state->bucket;
     }
+    SCOPE_EXIT({
+        if (read_one_bucket)
+            settings.path.pop_back();
+    });
+
+    if (exists_only)
+    {
+        /// Reuse the cached full nested Map column (`Array(Tuple(K, V))`) when `SerializationMap` or
+        /// a `key_<k>` subcolumn already read this range.
+        if (auto cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
+        {
+            extractKeyExistsFromMap(
+                *cached->first, *key, column,
+                cached->first->size() - cached->second, cached->first->size());
+            return;
+        }
+
+        /// Read only `size0` + `keys` (skipping `values` entirely). Do not store `Array(K)` at
+        /// `settings.path`, which belongs to `Array(Tuple(K, V))`; the inner array/key serializations
+        /// cache `size0` and `keys` individually for sibling `exists_<k>` and `key_<k>` reads.
+        auto mutable_keys_array = nested_type->createColumn();
+        map_nested_serialization->deserializeBinaryBulkWithMultipleStreams(*mutable_keys_array, limit, settings, map_key_value_state->nested_state, cache);
+        const auto & keys_array = assert_cast<const ColumnArray &>(*mutable_keys_array);
+        extractKeyExistsFromKeysArray(keys_array.getData(), keys_array.getOffsets(), *key, column, 0, keys_array.size());
+        return;
+    }
+
+    ColumnPtr nested_column;
+    size_t num_read_rows = 0;
 
     /// Reuse the nested Map column from the cache if SerializationMap or another key-value subcolumn already read this range.
     if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
@@ -180,9 +212,6 @@ void SerializationMapKeyValue::deserializeBinaryBulkWithMultipleStreams(
 
     /// Extract the value for the requested key from the deserialized Map data.
     extractKeyValueFromMap(*nested_column, *key, column, nested_column->size() - num_read_rows, nested_column->size());
-
-    if (read_one_bucket)
-        settings.path.pop_back();
 }
 
 

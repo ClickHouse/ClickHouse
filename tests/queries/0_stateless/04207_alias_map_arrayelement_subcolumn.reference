@@ -34,7 +34,9 @@
 1
 -- mapKeys(a1) rewrites to m.keys
 1
--- mapContainsKey(a3, key1) rewrites to has(m.keys, key1)
+-- mapContainsKey(a3, key1) rewrites to m.exists_key1 on bucketed map
+1
+-- mapContainsKey(a3, dynamic) rewrites to has(m.keys, dynamic)
 1
 -- LowCardinality key: some_alias[key1810] rewrites to attributes.key_key1810
 1

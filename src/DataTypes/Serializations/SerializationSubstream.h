@@ -171,6 +171,7 @@ struct SerializationSubstream
         ObjectStructure,
 
         MapKeyValue,
+        MapKeyExists,
         ObjectDistinctPaths,
         ObjectSubObject,
         ObjectCombinedPath,
@@ -199,6 +200,7 @@ struct SerializationSubstream
             case QuantizedCodes:
             case ProductQuantizationCodebook:
             case MapKeyValue:
+            case MapKeyExists:
             case ObjectDistinctPaths:
             case ObjectSubObject:
             case ObjectCombinedPath:

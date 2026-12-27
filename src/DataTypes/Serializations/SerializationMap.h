@@ -66,6 +66,16 @@ public:
     /// Whether a resolved subcolumn is really the value stored under one key (`m.key_<key>`).
     static bool isKeyValueSubcolumn(const SubstreamPath & path);
 
+    /// Whether a resolved subcolumn is really the presence flag of one key (`m.exists_<key>`).
+    static bool isKeyExistsSubcolumn(const SubstreamPath & path);
+    /// Fast O(1) prefix screen for `exists_<key>` subcolumn names (avoids expensive `IDataType::equals`
+    /// or `part_columns` lookups on unrelated subcolumns such as `JSON` typed paths).
+    static bool mayBeKeyExistsSubcolumnName(std::string_view subcolumn_name);
+    /// Returns true if `subcolumn_name` resolves to a `Map` `exists_<key>` subcolumn in `requested_type`
+    /// and `actual_type` differs from `requested_type` (e.g. pending `ALTER MODIFY COLUMN` changing key type).
+    static bool hasMismatchedTypeForKeyExistsSubcolumn(
+        const IDataType & actual_type, const IDataType & requested_type, std::string_view subcolumn_name);
+
     void serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const override;
     void serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
@@ -121,6 +131,7 @@ public:
     static void readMapSafe(DB::IColumn & column, absl::FunctionRef<void()> read_func);
 
     SerializationPtr getNestedSerialization() const { return nested_serialization; }
+    SerializationPtr getKeySerialization() const { return key_serialization; }
     SerializationPtr getValueSerialization() const { return value_serialization; }
     MergeTreeMapSerializationVersion getMapSerializationVersion() const { return serialization_version; }
     static size_t getBucketForKey(const ColumnPtr & key_column, size_t row, size_t buckets);
