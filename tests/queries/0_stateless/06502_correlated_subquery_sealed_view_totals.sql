@@ -57,6 +57,18 @@ FROM (EXPLAIN indexes = 1 SELECT number, (SELECT v FROM merge(currentDatabase(),
 SELECT countIf(explain LIKE '%DropTotalsAndExtremes%'), countIf(explain LIKE '%TotalsHaving%')
 FROM (EXPLAIN SELECT number, (SELECT n FROM (SELECT n, count() FROM (SELECT number AS n FROM numbers(10) GROUP BY n WITH TOTALS) GROUP BY n) WHERE n = t.number) AS s FROM numbers(3) AS t);
 
+-- A view inlined into the plan of a remote query sends the step to the shard.
+DROP VIEW IF EXISTS r_06502;
+CREATE VIEW r_06502 AS SELECT k FROM t_06502
+WHERE EXISTS (SELECT 1 FROM (SELECT v FROM t_06502 WHERE v < 3 GROUP BY v WITH TOTALS) AS s WHERE s.v = t_06502.k);
+
+SELECT countIf(explain LIKE '%DropTotalsAndExtremes%')
+FROM (EXPLAIN distributed = 1 SELECT k FROM remote('127.0.0.2', currentDatabase(), r_06502)
+      SETTINGS serialize_query_plan = 1, analyzer_inline_views = 1);
+SELECT k FROM remote('127.0.0.2', currentDatabase(), r_06502) ORDER BY k
+SETTINGS serialize_query_plan = 1, analyzer_inline_views = 1;
+
+DROP VIEW r_06502;
 DROP TABLE t_06502;
 DROP TABLE m_06502;
 DROP VIEW v_06502;

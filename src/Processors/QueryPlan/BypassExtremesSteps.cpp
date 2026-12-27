@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/BypassExtremesSteps.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -98,7 +99,8 @@ void registerBypassExtremesSteps(QueryPlanStepRegistry & registry)
 {
     registry.registerStep("DetachExtremes", DetachExtremesStep::deserialize);
     registry.registerStep("AttachExtremes", AttachExtremesStep::deserialize);
-    registry.registerStep("DropTotalsAndExtremes", DropTotalsAndExtremesStep::deserialize);
+    registry.registerStep("DropTotalsAndExtremes", DropTotalsAndExtremesStep::deserialize,
+        {{0, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DROP_TOTALS_AND_EXTREMES}});
 }
 
 }
