@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Storages/MergeTree/MergeTreeIOSettings.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
@@ -16,12 +17,28 @@ namespace DB
 class ReadFromTextIndexCount : public ISourceStep
 {
 public:
-    /// The text search query recovered from the index read tasks at plan time.
+    /// A text search query of the index, or `and`, `or`, `not` of such predicates.
+    struct Predicate
+    {
+        enum class Type : uint8_t
+        {
+            Query,
+            And,
+            Or,
+            Not,
+        };
+
+        Type type = Type::Query;
+        TextSearchQueryPtr query;
+        VectorWithMemoryTracking<Predicate> children;
+    };
+
+    /// The text search predicate recovered from the index read tasks at plan time.
     struct ResolvedQuery
     {
         MergeTreeIndexWithCondition index;
         std::shared_ptr<MergeTreeIndexConditionText> condition;
-        TextSearchQueryPtr query;
+        Predicate predicate;
     };
 
     ReadFromTextIndexCount(
