@@ -222,15 +222,15 @@ namespace
 /// Skips the outdated parts whose files the `leader_election` leader may remove at any time, see
 /// `IMergeTreeDataPart::released_to_leader_cleanup`. `get_part` gives the part whose flag decides. A part that was made
 /// active again is not skipped: the flag only matters while the part is not active.
-template <typename GetPart>
-void removePartsReleasedToLeaderCleanup(MergeTreeData::DataPartsVector & parts, MergeTreeData::DataPartStateVector & states, GetPart && get_part)
+template <typename IsReleased>
+void removePartsReleasedToLeaderCleanup(MergeTreeData::DataPartsVector & parts, MergeTreeData::DataPartStateVector & states, IsReleased && is_released)
 {
     chassert(states.size() == parts.size());
     size_t kept = 0;
     for (size_t i = 0; i < parts.size(); ++i)
     {
         if (states[i] != MergeTreeDataPartState::Active
-            && get_part(*parts[i]).released_to_leader_cleanup.load(std::memory_order_relaxed))
+            && is_released(*parts[i]))
             continue;
         if (kept != i)
         {
@@ -260,7 +260,10 @@ StoragesInfo::getParts(MergeTreeData::DataPartStateVector & state, bool has_stat
             ? data->getAllDataPartsVector(&state, need_stop)
             : data->getDataPartsVectorForInternalUsage({State::Active, State::Outdated}, {Kind::Regular, Kind::Patch}, &state, need_stop);
 
-        removePartsReleasedToLeaderCleanup(parts, state, [](const IMergeTreeDataPart & part) -> const IMergeTreeDataPart & { return part; });
+        removePartsReleasedToLeaderCleanup(parts, state, [](const IMergeTreeDataPart & part)
+        {
+            return part.released_to_leader_cleanup.load(std::memory_order_relaxed);
+        });
         return parts;
     }
 
@@ -285,7 +288,10 @@ StoragesInfo::getProjectionParts(MergeTreeData::DataPartStateVector & state, boo
             : data->getProjectionPartsVectorForInternalUsage({State::Active, State::Outdated}, &state, need_stop);
 
         removePartsReleasedToLeaderCleanup(
-            parts.projection_parts, state, [](const IMergeTreeDataPart & part) -> const IMergeTreeDataPart & { return *part.getParentPart(); });
+            parts.projection_parts, state, [](const IMergeTreeDataPart & part)
+            {
+                return part.getParentPart()->released_to_leader_cleanup.load(std::memory_order_relaxed);
+            });
         return parts;
     }
 
