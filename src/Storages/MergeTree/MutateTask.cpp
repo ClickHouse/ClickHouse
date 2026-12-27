@@ -3465,7 +3465,7 @@ private:
     void createBuildTextIndexesTask();
     void calculateProjection(size_t projection_idx, const Block & block, UInt64 starting_offset);
     void writeTempProjectionPart(size_t projection_idx, Chunk chunk);
-    Names getColumnsToOmitFromProjection(const ProjectionDescription & projection) const;
+    [[nodiscard]] Names getColumnsToOmitFromProjection(const ProjectionDescription & projection) const;
     void finalizeTempProjectionsAndIndexes();
     bool iterateThroughAllMergeSubtasks();
     void finalize();

@@ -23,6 +23,30 @@ UInt64 MergeProjectionPartsTask::countPartsInAllLevels() const
     return total;
 }
 
+/// A mutation leaves a column that the table part does not store out of the projection parts (see `getColumnsToOmitFromProjection`).
+/// The merge would compute it from its default and store it, so the column gets no default here: such a column is not stored if none
+/// of the merged parts has it.
+StorageMetadataPtr MergeProjectionPartsTask::getMetadataForMerge(const MergeTreeData::MutableDataPartsVector & parts) const
+{
+    Names absent_columns;
+    for (const auto & column : projection.metadata->getColumns())
+    {
+        if (column.default_desc.expression
+            && std::ranges::none_of(parts, [&](const auto & part) { return part->getColumns().contains(column.name); }))
+            absent_columns.push_back(column.name);
+    }
+    if (absent_columns.empty())
+        return projection.metadata;
+
+    auto columns = projection.metadata->getColumns();
+    for (const auto & column_name : absent_columns)
+        columns.modify(column_name, [](ColumnDescription & column) { column.default_desc = {}; });
+
+    auto metadata = std::make_shared<StorageInMemoryMetadata>(*projection.metadata);
+    metadata->setColumns(std::move(columns));
+    return metadata;
+}
+
 void MergeProjectionPartsTask::updatePartsRemaining(UInt64 in_flight)
 {
     if (parent_merge_list_element)
@@ -102,7 +126,7 @@ bool MergeProjectionPartsTask::executeStep()
 
         auto tmp_part_merge_task = mutator->mergePartsToTemporaryPart(
             projection_future_part,
-            projection.metadata,
+            metadata_for_merge,
             merge_entry,
             std::move(child_merge_list_element),
             *table_lock_holder,
