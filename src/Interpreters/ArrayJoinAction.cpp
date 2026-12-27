@@ -217,6 +217,8 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     /// Wrap array elements as Nullable so that padding/default values become NULL.
     /// For LowCardinality(T) the Nullable goes inside the wrapper, i.e. LowCardinality(Nullable(T)),
     /// so use the low-cardinality-aware conversion for both the type and the column.
+    /// A lazily replicated array (`ColumnReplicated` over a `ColumnArray`) stays lazy: only the elements of its nested
+    /// array are wrapped, so that its copies are not expanded at once (they are cut into windows in `next`).
     auto wrap_array_elements_as_nullable = [](ColumnWithTypeAndName array_col) -> ColumnWithTypeAndName
     {
         const auto & arr_type = assert_cast<const DataTypeArray &>(*array_col.type);
@@ -224,9 +226,16 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
         auto nullable_nested_type = makeNullableOrLowCardinalityNullableSafe(nested_type);
         if (!nullable_nested_type->equals(*nested_type))
         {
-            const auto & col_array = assert_cast<const ColumnArray &>(*array_col.column);
-            auto nullable_data = makeNullableOrLowCardinalityNullableSafe(col_array.getDataPtr());
-            array_col.column = ColumnArray::create(nullable_data->assumeMutable(), col_array.getOffsetsPtr());
+            auto wrap_array = [](const ColumnArray & col_array) -> ColumnPtr
+            {
+                auto nullable_data = makeNullableOrLowCardinalityNullableSafe(col_array.getDataPtr());
+                return ColumnArray::create(nullable_data->assumeMutable(), col_array.getOffsetsPtr());
+            };
+            if (const auto * replicated = typeid_cast<const ColumnReplicated *>(array_col.column.get()))
+                array_col.column = ColumnReplicated::create(
+                    wrap_array(assert_cast<const ColumnArray &>(*replicated->getNestedColumn())), replicated->getIndexesColumn());
+            else
+                array_col.column = wrap_array(assert_cast<const ColumnArray &>(*array_col.column));
             array_col.type = make_intrusive<DataTypeArray>(nullable_nested_type);
         }
         return array_col;
@@ -277,26 +286,11 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
                 non_empty_array_columns[name] = src_col.column;
                 continue;
             }
-            ColumnWithTypeAndName array_col;
-            bool wrap_as_nullable = false;
+            /// emptyArrayToSingle is fine with a replicated input, no need to materialize it.
+            ColumnWithTypeAndName array_col{getArrayJoinColumn(src_col.column->convertToFullColumnIfConst()), getArrayJoinDataType(src_col.type), src_col.name};
+            /// Wrap before emptyArrayToSingle, so that the single element of an empty array is `NULL`.
             if (array_join->array_join_use_nulls)
-            {
-                /// Element types that cannot be inside `Nullable` (`Array`, `Map`, ...) keep their type,
-                /// so do not materialize a lazily replicated column for them.
-                const auto nested_type = getArrayJoinDataType(src_col.type)->getNestedType();
-                wrap_as_nullable = !makeNullableOrLowCardinalityNullableSafe(nested_type)->equals(*nested_type);
-            }
-
-            if (wrap_as_nullable)
-            {
-                /// Wrapping elements as Nullable needs a plain array column.
-                array_col = wrap_array_elements_as_nullable(convertArrayJoinColumn(src_col));
-            }
-            else
-            {
-                /// emptyArrayToSingle is fine with a replicated input, no need to materialize it.
-                array_col = {getArrayJoinColumn(src_col.column->convertToFullColumnIfConst()), getArrayJoinDataType(src_col.type), src_col.name};
-            }
+                array_col = wrap_array_elements_as_nullable(std::move(array_col));
             ColumnsWithTypeAndName tmp_block{array_col};
             non_empty_array_columns[name] = function_builder->build(tmp_block)->execute(tmp_block, array_col.type, array_col.column->size(), /* dry_run = */ false);
         }
