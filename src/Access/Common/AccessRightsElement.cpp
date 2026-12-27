@@ -379,7 +379,9 @@ void AccessRightsElement::makeBackwardCompatible()
         /// Only collapse bidirectional READ|WRITE to the deprecated form.
         /// Collapsing a unidirectional READ or WRITE would cause replaceDeprecated() to
         /// widen it back to READ|WRITE on the next deserialization, losing the granularity.
-        if (access_flags == (AccessType::READ | AccessType::WRITE))
+        /// A grant with a filter (e.g. `READ, WRITE ON FILE('allowed/.*')`) is never collapsed either:
+        /// the deprecated form has no place for the filter, so collapsing it would widen the grant to the whole source.
+        if (access_flags == (AccessType::READ | AccessType::WRITE) && !hasFilter())
         {
             if (anyParameter())
             {

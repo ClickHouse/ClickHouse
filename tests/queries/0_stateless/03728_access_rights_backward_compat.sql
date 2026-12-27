@@ -28,3 +28,15 @@ SELECT formatQuery('GRANT READ ON FILE, SELECT ON db.t, WRITE ON FILE TO x');
 SELECT formatQuery('GRANT WRITE ON S3, READ ON URL, READ ON S3 TO x');
 -- A unidirectional source grant stays precise.
 SELECT formatQuery('GRANT READ ON FILE, SELECT ON db.t TO x');
+
+-- A filtered bidirectional grant keeps its filter instead of collapsing to the deprecated unrestricted form,
+-- also when the two directions are granted separately.
+SELECT formatQuery('GRANT READ, WRITE ON FILE(\'allowed/.*\') TO x');
+SELECT formatQuery('GRANT READ ON FILE(\'allowed/.*\'), SELECT ON db.t, WRITE ON FILE(\'allowed/.*\') TO x');
+
+DROP USER IF EXISTS test_u_03728_filter;
+CREATE USER test_u_03728_filter;
+GRANT READ ON FILE('allowed/.*') TO test_u_03728_filter;
+GRANT WRITE ON FILE('allowed/.*') TO test_u_03728_filter;
+SHOW GRANTS FOR test_u_03728_filter;
+DROP USER test_u_03728_filter;
