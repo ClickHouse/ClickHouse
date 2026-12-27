@@ -3,12 +3,12 @@ all_1_1_0	Wide
 all_2_2_0	Compact
 tuple	[11,11]	[11,11]	[11,11]
 tuple, String	['11','11']	['11','11']	['11','11']
-array size	[3,3]	[3,3]
-null map	[1,1]	[1,1]
-map keys	[['x','y'],['x','y']]	[['x','y'],['x','y']]
+array size	[13,13]	[13,13]
+null map	[10,10]	[10,10]
+map keys	[['y','x'],['y','x']]	[['y','x'],['y','x']]
 JSON path	[11,11]	[11,11]	[11,11]
-with the stored columns	11	11	11	3	3	['x','y']	['x','y']	(777,'field')	[1,2,3]	{'x':1,'y':2}
-with the stored columns	11	11	11	3	3	['x','y']	['x','y']	(777,'field')	[1,2,3]	{'x':1,'y':2}
+with the stored columns	11	11	11	13	13	['y','x']	['y','x']	(777,'field')	[1,2,3]	{'x':1,'y':2}
+with the stored columns	11	11	11	13	13	['y','x']	['y','x']	(777,'field')	[1,2,3]	{'x':1,'y':2}
 PREWHERE on the tuple	11	11	11
 PREWHERE on the tuple	11	11	11
 PREWHERE on the ALIAS	11	11	11
@@ -34,8 +34,11 @@ stored	11	11	11
 4	11	11	11	11	11	11
 Memory	11	11	11
 an omitted stored column	11	11	11
--- an alias of the expression wins over a column, whatever `prefer_column_name_to_alias` is
-2	UInt16	2
+-- in a DEFAULT an alias of the expression wins over a column, whatever `prefer_column_name_to_alias` is
+1	2	UInt16
+2	2	UInt16
+-- an ALIAS is checked and read with the value of the setting in the session
+a2
 -- a name that the expression itself binds still wins over the column, as in a SELECT
 lambda	777	777
 alias	50	50

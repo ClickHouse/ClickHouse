@@ -11,7 +11,7 @@ DROP TABLE IF EXISTS t_insert;
 DROP TABLE IF EXISTS t_memory;
 DROP TABLE IF EXISTS t_json;
 DROP TABLE IF EXISTS t_own_alias;
-DROP TABLE IF EXISTS t_own_alias_refused;
+DROP TABLE IF EXISTS t_alias_setting;
 DROP TABLE IF EXISTS t_bound_by_lambda;
 DROP TABLE IF EXISTS t_bound_by_alias;
 DROP TABLE IF EXISTS t_lambda_reads;
@@ -21,17 +21,17 @@ SELECT '-- a wide and a compact part without the columns';
 CREATE TABLE t_old (id UInt64, public UInt64, tup Tuple(p UInt64, s String), arr Array(UInt64), n Nullable(UInt64), m Map(String, UInt64), j JSON)
 ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 SYSTEM STOP MERGES t_old;
-INSERT INTO t_old VALUES (1, 11, (777, 'field'), [1, 2, 3], NULL, {'x': 1, 'y': 2}, '{"a": 777}');
+INSERT INTO t_old VALUES (1, 11, (777, 'field'), [1, 2, 3], 5, {'x': 1, 'y': 2}, '{"a": 777}');
 ALTER TABLE t_old MODIFY SETTING min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
-INSERT INTO t_old VALUES (2, 11, (777, 'field'), [1, 2, 3], NULL, {'x': 1, 'y': 2}, '{"a": 777}');
+INSERT INTO t_old VALUES (2, 11, (777, 'field'), [1, 2, 3], 5, {'x': 1, 'y': 2}, '{"a": 777}');
 SELECT name, part_type FROM system.parts WHERE database = currentDatabase() AND table = 't_old' AND active ORDER BY name;
 
 ALTER TABLE t_old
     ADD COLUMN `tup.p` UInt64 ALIAS public, ADD COLUMN twin_p UInt64 ALIAS public,
     ADD COLUMN `tup.s` String ALIAS toString(public), ADD COLUMN twin_s String ALIAS toString(public),
-    ADD COLUMN `arr.size0` UInt64 ALIAS length(arr), ADD COLUMN twin_size UInt64 ALIAS length(arr),
-    ADD COLUMN `n.null` UInt8 ALIAS isNull(n), ADD COLUMN twin_null UInt8 ALIAS isNull(n),
-    ADD COLUMN `m.keys` Array(String) ALIAS mapKeys(m), ADD COLUMN twin_keys Array(String) ALIAS mapKeys(m),
+    ADD COLUMN `arr.size0` UInt64 ALIAS length(arr) + 10, ADD COLUMN twin_size UInt64 ALIAS length(arr) + 10,
+    ADD COLUMN `n.null` UInt8 ALIAS isNull(n) + 10, ADD COLUMN twin_null UInt8 ALIAS isNull(n) + 10,
+    ADD COLUMN `m.keys` Array(String) ALIAS arrayReverse(mapKeys(m)), ADD COLUMN twin_keys Array(String) ALIAS arrayReverse(mapKeys(m)),
     ADD COLUMN `j.a` UInt64 ALIAS public;
 ALTER TABLE t_old
     ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_unquoted UInt64 DEFAULT tup.p, ADD COLUMN p_twin UInt64 DEFAULT twin_p,
@@ -134,13 +134,17 @@ CREATE TABLE t_json (public UInt64, j JSON, `j.a` UInt64 DEFAULT public, d_quote
 INSERT INTO t_json (public, j) VALUES (11, '{"a": 777}');
 SELECT 'an omitted stored column', d_quoted, d_unquoted, `j.a` FROM t_json;
 
-SELECT '-- an alias of the expression wins over a column, whatever `prefer_column_name_to_alias` is';
-SET prefer_column_name_to_alias = 1;
+SELECT '-- in a DEFAULT an alias of the expression wins over a column, whatever `prefer_column_name_to_alias` is';
 CREATE TABLE t_own_alias (id UInt64, x String, c DEFAULT (1 AS x) + x) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_own_alias (id, x) VALUES (1, 'a');
-ALTER TABLE t_own_alias ADD COLUMN d UInt16 DEFAULT (1 AS x) + x;
-SELECT c, toTypeName(c), d FROM t_own_alias;
-CREATE TABLE t_own_alias_refused (id UInt64, x UInt64, c DEFAULT concat(('a' AS x), toString(x + 1))) ENGINE = MergeTree ORDER BY id; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SET prefer_column_name_to_alias = 1;
+INSERT INTO t_own_alias (id, x) VALUES (2, 'a');
+SELECT id, c, toTypeName(c) FROM t_own_alias ORDER BY id;
+
+SELECT '-- an ALIAS is checked and read with the value of the setting in the session';
+CREATE TABLE t_alias_setting (id UInt64, x UInt64, c String ALIAS concat(('a' AS x), toString(x + 1))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_alias_setting (id, x) VALUES (1, 1);
+SELECT c FROM t_alias_setting;
 SET prefer_column_name_to_alias = 0;
 
 SELECT '-- a name that the expression itself binds still wins over the column, as in a SELECT';
@@ -189,6 +193,7 @@ DROP TABLE t_insert;
 DROP TABLE t_memory;
 DROP TABLE t_json;
 DROP TABLE t_own_alias;
+DROP TABLE t_alias_setting;
 DROP TABLE t_bound_by_lambda;
 DROP TABLE t_bound_by_alias;
 DROP TABLE t_lambda_reads;
