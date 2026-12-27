@@ -16,6 +16,7 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/WindowNode.h>
 
@@ -70,9 +71,6 @@
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ExpressionElementParsers.h>
-#include <Parsers/TokenIterator.h>
 #include <Parsers/parseIntervalKind.h>
 
 #include <algorithm>
@@ -118,40 +116,6 @@ namespace Setting
 
 namespace
 {
-
-/** Build the interval expression for a string like '30 days' or '1 day 2 hours', the same way the parser
-  * handles `INTERVAL '30 days'`: one `toInterval*` function for a single `<number> <interval kind>` pair, or
-  * a tuple of them for several pairs. Returns nullptr if the string is not such a sequence of pairs.
-  */
-QueryTreeNodePtr tryBuildIntervalFromString(std::string_view value)
-{
-    Tokens tokens(value.data(), value.data() + value.size());
-    IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-    Expected expected;
-
-    QueryTreeNodes intervals;
-    while (pos.isValid())
-    {
-        ASTPtr number;
-        IntervalKind interval_kind;
-        if (!ParserNumber{}.parse(pos, number, expected) || !parseIntervalKind(pos, expected, interval_kind))
-            return nullptr;
-
-        auto interval = std::make_shared<FunctionNode>(interval_kind.toNameOfFunctionToIntervalDataType());
-        interval->getArguments().getNodes().push_back(std::make_shared<ConstantNode>(number->as<ASTLiteral &>().value));
-        intervals.push_back(std::move(interval));
-    }
-
-    if (intervals.empty())
-        return nullptr;
-
-    if (intervals.size() == 1)
-        return intervals.front();
-
-    auto tuple = std::make_shared<FunctionNode>("tuple");
-    tuple->getArguments().getNodes() = std::move(intervals);
-    return tuple;
-}
 
 void checkFunctionNodeHasEmptyNullsAction(FunctionNode const & node)
 {
@@ -3129,11 +3093,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 if (!other_type || !isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(removeNullable(removeLowCardinality(other_type))))
                     continue;
 
-                auto interval = tryBuildIntervalFromString(constant->getValue().safeGet<String>());
+                auto interval = tryParseIntervalString(constant->getValue().safeGet<String>());
                 if (!interval)
                     continue;
 
-                arguments[i] = std::move(interval);
+                arguments[i] = buildQueryTree(interval, scope.context);
                 resolveExpressionNode(arguments[i], scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
                 break;
             }

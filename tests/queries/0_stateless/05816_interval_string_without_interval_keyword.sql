@@ -1,5 +1,5 @@
 -- An interval can be written as a string without the `INTERVAL` keyword, as in PostgreSQL: `date_time + '30 days'`.
--- The rewrite is done by the analyzer.
+-- The rewrite is done by the analyzer, and also by `ExpressionAnalyzer` for expressions such as `TTL` and for the old analyzer.
 SET enable_analyzer = 1;
 
 SELECT 'same as with INTERVAL';
@@ -65,3 +65,17 @@ SELECT 'still alive';
 SELECT 'scoped lambda named plus or minus';
 WITH (d, s) -> s AS plus SELECT plus(toDate('2026-01-01'), '1 day') AS r, toTypeName(r);
 WITH (d, s) -> s AS minus SELECT minus(toDate('2026-01-01'), '1 day') AS r, toTypeName(r);
+
+SELECT 'TTL';
+DROP TABLE IF EXISTS t_interval_string_ttl;
+CREATE TABLE t_interval_string_ttl (ts DateTime('UTC'), v UInt8 TTL ts + '1 day') ENGINE = MergeTree ORDER BY ts TTL ts + '1 day 2 hours' SETTINGS ttl_only_drop_parts = 0;
+INSERT INTO t_interval_string_ttl VALUES ('2000-01-01 00:00:00', 1), (toDateTime('2100-01-01 00:00:00', 'UTC'), 2);
+OPTIMIZE TABLE t_interval_string_ttl FINAL;
+SELECT * FROM t_interval_string_ttl;
+DROP TABLE t_interval_string_ttl;
+
+SELECT 'old analyzer';
+SET enable_analyzer = 0;
+WITH toDateTime('2026-01-01 00:00:00', 'UTC') AS dt
+SELECT dt + '30 days', dt - '1 day 2 hours', '30 days' + dt, dt + '30 days' = dt + INTERVAL '30 days';
+SELECT toDateTime('2026-01-01 00:00:00', 'UTC') + 'abc'; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

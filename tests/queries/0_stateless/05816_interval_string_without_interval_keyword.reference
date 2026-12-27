@@ -24,3 +24,7 @@ still alive
 scoped lambda named plus or minus
 1 day	String
 1 day	String
+TTL
+2100-01-01 00:00:00	2
+old analyzer
+2026-01-31 00:00:00	2025-12-30 22:00:00	2026-01-31 00:00:00	1
