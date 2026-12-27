@@ -297,8 +297,8 @@ public:
         const Columns & key_columns,
         const DataTypes & key_types) const = 0;
 
-    /// Returns whether the default mask from `getColumns` identifies missing keys for any
-    /// nonempty list of attributes. A stored `NULL` must count as a match.
+    /// Returns whether `getColumns` produces one shared mask of missing keys for any nonempty
+    /// list of attributes. A stored `NULL` must count as a match.
     [[nodiscard]] virtual bool hasKeyPresenceInDefaultMask() const { return false; }
 
     virtual bool hasHierarchy() const { return false; }
@@ -464,8 +464,12 @@ public:
         const bool use_default_mask = !attribute_names.empty() && hasKeyPresenceInDefaultMask();
         if (use_default_mask)
         {
+            Filters default_masks;
+            result_columns = getColumns(attribute_names, result_types, key_columns, key_types, default_masks);
+            chassert(default_masks.size() == 1);
+
             /// `getColumns` marks missing keys with 1. A direct join marks matches with 1.
-            result_columns = getColumns(attribute_names, result_types, key_columns, key_types, out_matches);
+            out_matches = std::move(default_masks.front());
             for (auto & missing : out_matches)
                 missing = !missing;
         }
