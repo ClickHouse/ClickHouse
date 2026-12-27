@@ -71,19 +71,25 @@ private:
 /// For a `Wide` part this is one `stat` per column data file. Done serially, a table with many columns
 /// spends nearly all of the query issuing independent, latency-bound syscalls, so the columns are split
 /// into chunks that are handled in parallel on the IO thread pool, as `StorageSystemDetachedParts` does.
-void fillColumnModificationTimes(const MergeTreeData::DataPartPtr & part, VectorWithMemoryTracking<std::optional<time_t>> & times)
+///
+/// The query is checked for cancellation and its time limit before every chunk. Returns false if it
+/// fired, in which case `times` is incomplete and must not be used.
+bool fillColumnModificationTimes(
+    const MergeTreeData::DataPartPtr & part,
+    const QueryStatusPtr & query_status,
+    VectorWithMemoryTracking<std::optional<time_t>> & times)
 {
     const auto & part_columns = part->getColumns();
     times.clear();
     if (part_columns.empty())
-        return;
+        return true;
 
     /// A `Compact` part keeps all of its columns in one file, so they necessarily share its
     /// modification time and a single lookup answers for the whole part.
     if (part->getType() == MergeTreeDataPartType::Compact)
     {
         times.assign(part_columns.size(), part->getColumnModificationTime(part_columns.front().name));
-        return;
+        return true;
     }
 
     const size_t num_columns = part_columns.size();
@@ -107,8 +113,18 @@ void fillColumnModificationTimes(const MergeTreeData::DataPartPtr & part, Vector
                 task_begins.push_back(it);
     }
 
-    auto fill_task = [&part, &task_begins, &times, num_columns](size_t task)
+    /// Set once the query is cancelled or out of time, so that no new chunks are started.
+    std::atomic<bool> stopped = false;
+
+    auto fill_task = [&part, &query_status, &task_begins, &times, &stopped, num_columns](size_t task)
     {
+        if (stopped.load(std::memory_order_relaxed))
+            return;
+        if (query_status && !query_status->checkTimeLimitSoft())
+        {
+            stopped.store(true, std::memory_order_relaxed);
+            return;
+        }
         const size_t end = std::min(num_columns, (task + 1) * columns_per_task);
         auto it = task_begins[task];
         for (size_t i = task * columns_per_task; i < end; ++i, ++it)
@@ -119,7 +135,7 @@ void fillColumnModificationTimes(const MergeTreeData::DataPartPtr & part, Vector
     {
         for (size_t task = 0; task < num_tasks; ++task)
             fill_task(task);
-        return;
+        return !stopped.load();
     }
 
     std::atomic<size_t> next_task = 0;
@@ -136,6 +152,7 @@ void fillColumnModificationTimes(const MergeTreeData::DataPartPtr & part, Vector
         });
     }
     runner.waitForAllToFinishAndRethrowFirstError();
+    return !stopped.load();
 }
 
 }
@@ -314,8 +331,15 @@ void StorageSystemPartsColumns::processPart(
     const auto data_settings = info.data->getSettings();
 
     auto & column_modification_times = state.column_modification_times;
-    if (state.need_column_modification_time)
-        fillColumnModificationTimes(part, column_modification_times);
+    if (state.need_column_modification_time && !fillColumnModificationTimes(part, query_status, column_modification_times))
+    {
+        /// The query was cancelled or ran out of time while the times were being collected. Do not
+        /// emit any rows of this part: with `timeout_overflow_mode = 'break'` they would carry
+        /// incomplete times. `checkTimeLimit` throws unless the query should just stop quietly.
+        if (query_status)
+            query_status->checkTimeLimit();
+        return;
+    }
 
     size_t column_position = 0;
     for (const auto & column : part->getColumns())
