@@ -83,7 +83,10 @@ void splitHostAndPortImpl(const std::string & host_and_port, std::string & out_h
     {
         ++it;
         while (it != end && *it != ']')
-            out_host += *it++;
+        {
+            out_host += *it;
+            ++it;
+        }
         if (it == end)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Malformed IPv6 address");
         ++it;
@@ -91,14 +94,20 @@ void splitHostAndPortImpl(const std::string & host_and_port, std::string & out_h
     else /// Case '<IPv4 or domain name or something else>:<port>'
     {
         while (it != end && *it != ':')
-            out_host += *it++;
+        {
+            out_host += *it;
+            ++it;
+        }
     }
 
     if (it != end && *it == ':')
     {
         ++it;
         while (it != end)
-            port_str += *it++;
+        {
+            port_str += *it;
+            ++it;
+        }
     }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing port number");

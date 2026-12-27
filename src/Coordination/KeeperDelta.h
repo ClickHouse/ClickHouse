@@ -93,6 +93,13 @@ struct SubDeltaEnd
 {
 };
 
+/// The new value of the node of an `Increment` request. It changes nothing by itself: the node is changed by the other deltas
+/// of the request. It tells the value to the processing of the request, and of the requests that follow it in a multi request.
+struct IncrementedValueDelta
+{
+    int64_t value = 0;
+};
+
 struct AddAuthDelta
 {
     int64_t session_id;
@@ -120,6 +127,7 @@ struct KeeperDelta
         AddAuthDelta,
         ErrorDelta,
         SubDeltaEnd,
+        IncrementedValueDelta,
         FailedMultiDelta,
         CloseSessionDelta>;
 

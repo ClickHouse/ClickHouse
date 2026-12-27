@@ -1504,7 +1504,7 @@ ActionResult Editor::linePrevious(UInt32)
         }
     }
     /// There is no line above: it is the previous entry of the history.
-    return historyMove(true);
+    return historyMove(true, /*through_lines=*/ hasNewlines());
 }
 
 ActionResult Editor::lineNext(UInt32)
@@ -1544,20 +1544,25 @@ ActionResult Editor::historyPrevious(UInt32)
     return historyMove(true);
 }
 
-ActionResult Editor::historyMove(bool previous)
+ActionResult Editor::historyMove(bool previous, bool through_lines)
 {
-    /// If no line is recalled yet, the last entry of the history gets the text, so that it is there to return to.
-    if (history.isLast())
-        history.updateLast(data);
     if (history.empty())
         return ActionResult::Continue;
 
-    history.setCurrentScratch(data);
+    /// If no line is recalled yet, the last entry of the history gets the text, so that it is there to return to.
+    if (history.isLast())
+        history.updateLast(data, pos);
+    else
+    {
+        /// An unchanged text passed line by line opens at its end again, or the way back would go through all its lines.
+        const bool only_passed = through_lines && data == history.currentOriginal();
+        history.setCurrentScratch(data, only_passed ? History::END_OF_TEXT : pos);
+    }
     if (!history.move(previous))
         return ActionResult::Continue;
 
     data = history.current();
-    pos = length();
+    pos = std::min(history.currentCursor(), length());
     history_recalled = true;
     hint_context_length = -1;
     refreshLine(HintAction::Regenerate, true);
@@ -1616,18 +1621,20 @@ ActionResult Editor::historyRestore(UInt32)
 
 ActionResult Editor::historyJump(bool to_first)
 {
+    if (history.empty())
+        return ActionResult::Continue;
+
     if (history.isLast())
-        history.updateLast(data);
-    if (!history.empty())
-    {
-        history.setCurrentScratch(data);
-        history.jump(to_first);
-        data = history.current();
-        pos = length();
-        history_recalled = true;
-        hint_context_length = -1;
-        refreshLine(HintAction::Regenerate, true);
-    }
+        history.updateLast(data, pos);
+    else
+        history.setCurrentScratch(data, pos);
+    const bool moved = history.jump(to_first);
+
+    data = history.current();
+    pos = moved ? std::min(history.currentCursor(), length()) : length();
+    history_recalled = true;
+    hint_context_length = -1;
+    refreshLine(HintAction::Regenerate, true);
     return ActionResult::Continue;
 }
 
@@ -2019,9 +2026,9 @@ ActionResult Editor::incrementalHistorySearch(UInt32 start_key)
 
     /// The text that is edited is a part of the history, so that the search covers it too.
     if (history.isLast())
-        history.updateLast(data);
+        history.updateLast(data, pos);
     else
-        history.setCurrentScratch(data);
+        history.setCurrentScratch(data, pos);
     history.savePosition();
     int history_line_position = pos;
 
