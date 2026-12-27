@@ -60,3 +60,11 @@ Two calls of arrayJoin or of a function that is not deterministic remain two cal
 1
 A key that has the conversion is used when the setting is not changed
 523776
+An alias shared by arrayJoin and another expression
+16
+A GROUP BY key read by a function that is not deterministic
+2	1
+The setting of a subquery
+1
+0
+1

@@ -82,3 +82,26 @@ SETTINGS index_granularity = 64;
 INSERT INTO t_wrapped_key SELECT toUInt8(intDiv(number, 1024)), toString(intDiv(number, 1024)), toUInt32(number % 1024) FROM numbers(8192);
 SELECT sum(k) FROM t_wrapped_key WHERE sipHash64(ifNull(p, 0)) = sipHash64(toUInt8(3)) SETTINGS force_primary_key = 1;
 DROP TABLE t_wrapped_key;
+
+SELECT 'An alias shared by arrayJoin and another expression';
+SET optimize_redundant_conversions = 1;
+SELECT count() FROM (WITH arrayConcat(a, ifNull(a, [])) AS b SELECT arrayJoin(arrayConcat(a, a)) AS x, arrayJoin(b) AS y, b FROM (SELECT [1, 2] AS a));
+
+SELECT 'A GROUP BY key read by a function that is not deterministic';
+DROP TABLE IF EXISTS t_grouped_strings;
+CREATE TABLE t_grouped_strings (s String) ENGINE = Memory;
+INSERT INTO t_grouped_strings VALUES ('a'), ('b');
+SELECT count(), rand(length(toString(s))) >= 0 FROM t_grouped_strings GROUP BY length(toString(s));
+DROP TABLE t_grouped_strings;
+
+SELECT 'The setting of a subquery';
+DROP TABLE IF EXISTS t_scoped_key;
+CREATE TABLE t_scoped_key (s String) ENGINE = MergeTree ORDER BY length(toString(s));
+INSERT INTO t_scoped_key VALUES ('a');
+SELECT count() FROM (SELECT s FROM t_scoped_key WHERE length(toString(s)) = 1 SETTINGS optimize_redundant_conversions = 0, force_primary_key = 1);
+SET optimize_redundant_conversions = 0;
+SELECT countIf(explain LIKE '%function_name: toString,%') AS to_string
+FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT toString(s) FROM t_scoped_key SETTINGS optimize_redundant_conversions = 1));
+SELECT countIf(explain LIKE '%function_name: toString,%') AS to_string
+FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT toString(s) FROM t_scoped_key));
+DROP TABLE t_scoped_key;
