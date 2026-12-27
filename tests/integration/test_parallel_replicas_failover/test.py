@@ -103,7 +103,8 @@ def test_skip_replicas_without_table_of_in_set(start_cluster):
 
     The subquery of the set runs without parallel replicas, so the read of `tt` is the only read with them: the failpoint
     fires once, and a read it does not cover cancels an unused replica, possibly before that replica reports the missing
-    table."""
+    table. The condition is on `value`, which is not in the key: a set built for the index analysis of `tt` would be
+    shipped as its values, and then no replica would need the table of the set."""
     cluster_name = "test_1_shard_3_replicas"
     create_tables(cluster_name, "tt", skip_last_replica=False)
     create_tables(cluster_name, "st", skip_last_replica=True)
@@ -112,7 +113,7 @@ def test_skip_replicas_without_table_of_in_set(start_cluster):
     log_comment = uuid.uuid4()
     assert (
         node1.query(
-            "SELECT key, count() FROM tt WHERE key IN (SELECT key FROM st WHERE key < 2 SETTINGS enable_parallel_replicas = 0) GROUP BY key ORDER BY key",
+            "SELECT key, count() FROM tt WHERE value IN (SELECT value FROM st WHERE key < 2 SETTINGS enable_parallel_replicas = 0) GROUP BY key ORDER BY key",
             settings={
                 "enable_parallel_replicas": 2,
                 "max_parallel_replicas": 3,

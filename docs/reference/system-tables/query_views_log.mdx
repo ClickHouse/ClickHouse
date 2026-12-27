@@ -2,7 +2,6 @@
 description: 'System table containing information about the dependent views executed
   when running a query, for example, the view type or the execution time.'
 keywords: ['system table', 'query_views_log']
-slug: /operations/system-tables/query_views_log
 title: 'system.query_views_log'
 doc_type: 'reference'
 ---
@@ -50,6 +49,7 @@ It is safe to truncate or drop this table at any time.
 - `written_bytes` ([UInt64](/reference/data-types/int-uint)) — Number of written bytes.
 - `peak_memory_usage` ([Int64](/reference/data-types/int-uint)) — The maximum difference between the amount of allocated and freed memory in context of this view.
 - `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/reference/data-types/map)) — ProfileEvents that measure different metrics. The description of them could be found in the table system.events.
+- `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/reference/data-types/map)) — Settings that were changed for the insert into the view's target table. To log them, set the log_query_settings parameter to 1.
 - `status` ([Enum8('QueryStart' = 1, 'QueryFinish' = 2, 'ExceptionBeforeStart' = 3, 'ExceptionWhileProcessing' = 4)](/reference/data-types/enum)) — Status of the view. Values: 'QueryStart' = 1 — Successful start the view execution. Should not appear, 'QueryFinish' = 2 — Successful end of the view execution, 'ExceptionBeforeStart' = 3 — Exception before the start of the view execution., 'ExceptionWhileProcessing' = 4 — Exception during the view execution.
 - `exception_code` ([Int32](/reference/data-types/int-uint)) — Code of an exception.
 - `exception` ([String](/reference/data-types/string)) — Exception message.
@@ -59,6 +59,8 @@ It is safe to truncate or drop this table at any time.
 
 - `ProfileEvents.Names` — Alias for `mapKeys(ProfileEvents)`.
 - `ProfileEvents.Values` — Alias for `mapValues(ProfileEvents)`.
+- `Settings.Names` — Alias for `mapKeys(Settings)`.
+- `Settings.Values` — Alias for `mapValues(Settings)`.
 
 ## Example {#example}
 

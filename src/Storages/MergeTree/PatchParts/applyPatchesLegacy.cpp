@@ -9,7 +9,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/typeid_cast.h>
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <shared_mutex>
 #include <unordered_map>
 
@@ -350,8 +350,10 @@ PatchIndicesPtr applyPatchMerge(const Block & result_block, const Block & patch_
             }
             else
             {
-                patch_indices->patch_row_indices.push_back(patch_it++);
-                patch_indices->result_row_indices.push_back(result_it++);
+                patch_indices->patch_row_indices.push_back(patch_it);
+                ++patch_it;
+                patch_indices->result_row_indices.push_back(result_it);
+                ++result_it;
             }
         }
     }
@@ -398,12 +400,12 @@ PatchIndicesPtr applyPatchJoin(const Block & result_block, const PatchJoinCache:
 
     UInt64 prev_block_number = std::numeric_limits<UInt64>::max();
     /// Mapping from block number to iterator in offsets map.
-    absl::flat_hash_map<UInt64, IteratorsPair, HashCRC32<UInt64>> offsets_iterators;
+    AbslFlatHashMap<UInt64, IteratorsPair, HashCRC32<UInt64>> offsets_iterators;
     IteratorsPair * current_offset_iterators = nullptr;
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
     /// Check that offsets are sorted within each block number.
-    absl::flat_hash_map<UInt64, UInt64> last_offset_by_block_number;
+    AbslFlatHashMap<UInt64, UInt64> last_offset_by_block_number;
 #endif
 
     for (size_t row = 0; row < num_rows; ++row)

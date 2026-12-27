@@ -12,6 +12,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# The arguments below are subqueries, which a new definition may only have with this setting.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --allow_nondeterministic_engine_arguments 1"
+
 user="user_06185_${CLICKHOUSE_DATABASE}"
 user_client="$CLICKHOUSE_CLIENT --user $user --password password --enable_materialized_postgresql_table 1"
 db="${CLICKHOUSE_DATABASE}"

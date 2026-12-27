@@ -399,7 +399,7 @@ DROP TABLE inner_aj_narrow;
 -- merge-based algorithm joins on, so substituting one side's key for the other would let a bit-sensitive
 -- predicate drop a matching row. A nested float is no different, and `Array` is used for the second shape
 -- because the wrapper-stripping predicates that cover `Nullable` do not look inside it. `join_algorithm` is
--- pinned at query level because the hash algorithms hash the key bitwise and never match the pair at all.
+-- pinned at query level to a merge-based one, which matches the pair whatever the hash algorithms do with `-0.0`.
 -- The flat shape uses `LEFT JOIN`, whose cross-type registration is older than the plain `INNER` one, so
 -- there a dropped right row surfaces as a defaulted `r.x`; the nested shape stays on `INNER`.
 
@@ -535,3 +535,92 @@ SET join_use_nulls = 0;
 
 DROP TABLE inner_lc_grouped;
 DROP TABLE inner_str_probe;
+
+-- A float, `JSON` or `Dynamic` key is just as unsafe to substitute when both keys have the same type. Every
+-- algorithm matches `-0.0` with `+0.0` in a plain or nested float, but the hash algorithms output `r.x` rebuilt
+-- from `l.a` and do not match them inside a `Dynamic`, so only the cases that read just `l.a` pin no algorithm.
+
+DROP TABLE IF EXISTS eq_f64_l;
+DROP TABLE IF EXISTS eq_f64_r;
+CREATE TABLE eq_f64_l (a Float64) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE eq_f64_r (x Float64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO eq_f64_l VALUES (-0.), (3.5);
+INSERT INTO eq_f64_r VALUES (0.), (3.5);
+
+SELECT 'INNER JOIN ON, equal-typed float equi-key under a sign-sensitive predicate: result';
+SELECT l.a FROM eq_f64_l AS l INNER JOIN eq_f64_r AS r ON l.a = r.x
+WHERE 1 / l.a < 0 ORDER BY 1;
+
+SELECT 'INNER JOIN ON, equal-typed float equi-key under a sign-sensitive predicate, merge join: result';
+SELECT l.a, r.x FROM eq_f64_l AS l INNER JOIN eq_f64_r AS r ON l.a = r.x
+WHERE 1 / l.a < 0 ORDER BY 1
+SETTINGS join_algorithm = 'full_sorting_merge';
+
+SELECT 'INNER JOIN ON, equal-typed float equi-key under a sign-sensitive predicate on the right key: result';
+SELECT l.a, r.x FROM eq_f64_l AS l INNER JOIN eq_f64_r AS r ON l.a = r.x
+WHERE toString(r.x) = '0' ORDER BY 1
+SETTINGS join_algorithm = 'full_sorting_merge';
+
+DROP TABLE eq_f64_l;
+DROP TABLE eq_f64_r;
+
+DROP TABLE IF EXISTS eq_af64_l;
+DROP TABLE IF EXISTS eq_af64_r;
+CREATE TABLE eq_af64_l (a Array(Float64)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE eq_af64_r (x Array(Float64)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO eq_af64_l VALUES ([-0.]), ([3.5]);
+INSERT INTO eq_af64_r VALUES ([0.]), ([3.5]);
+
+SELECT 'INNER JOIN ON, equal-typed equi-key with a nested float: result';
+SELECT l.a FROM eq_af64_l AS l INNER JOIN eq_af64_r AS r ON l.a = r.x
+WHERE reinterpretAsUInt64(l.a[1]) != 0 ORDER BY 1;
+
+DROP TABLE eq_af64_l;
+DROP TABLE eq_af64_r;
+
+DROP TABLE IF EXISTS eq_json_l;
+DROP TABLE IF EXISTS eq_json_r;
+CREATE TABLE eq_json_l (a JSON(max_dynamic_paths = 2)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE eq_json_r (x JSON(max_dynamic_paths = 2)) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO eq_json_l VALUES ('{"p":1}'), ('{"q":1}'), ('{"x":1}');
+INSERT INTO eq_json_r VALUES ('{"x":1}');
+
+SELECT 'INNER JOIN ON, equal-typed JSON equi-key with a path in shared data on one side: result';
+SELECT l.a FROM eq_json_l AS l INNER JOIN eq_json_r AS r ON l.a = r.x
+WHERE NOT has(JSONDynamicPaths(l.a), 'x') ORDER BY 1;
+
+DROP TABLE eq_json_l;
+DROP TABLE eq_json_r;
+
+DROP TABLE IF EXISTS eq_dyn_l;
+DROP TABLE IF EXISTS eq_dyn_r;
+CREATE TABLE eq_dyn_l (a Dynamic) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE eq_dyn_r (x Dynamic) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO eq_dyn_l VALUES (toFloat32(-0.)), (toFloat32(3.5));
+INSERT INTO eq_dyn_r VALUES (toFloat32(0.)), (toFloat32(3.5));
+
+SELECT 'INNER JOIN ON, equal-typed Dynamic equi-key holding a float: result';
+SELECT l.a, r.x FROM eq_dyn_l AS l INNER JOIN eq_dyn_r AS r ON l.a = r.x
+WHERE reinterpretAsUInt32(assumeNotNull(dynamicElement(l.a, 'Float32'))) != 0 ORDER BY toString(r.x)
+SETTINGS allow_dynamic_type_in_join_keys = 1, join_algorithm = 'full_sorting_merge';
+
+DROP TABLE eq_dyn_l;
+DROP TABLE eq_dyn_r;
+
+-- A comparison on such a key still reaches both `MergeTree` indexes.
+
+DROP TABLE IF EXISTS eq_pk_l;
+DROP TABLE IF EXISTS eq_pk_r;
+CREATE TABLE eq_pk_l (a Float64) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+CREATE TABLE eq_pk_r (x Float64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi';
+INSERT INTO eq_pk_l SELECT toFloat64(number) FROM numbers(100000);
+INSERT INTO eq_pk_r SELECT toFloat64(number) FROM numbers(100000);
+
+SELECT 'INNER JOIN ON, equal-typed float equi-key under a comparison: both MergeTree inputs prune granules';
+SELECT count() FROM (
+    EXPLAIN PLAN indexes = 1
+    SELECT count() FROM eq_pk_l AS l INNER JOIN eq_pk_r AS r ON l.a = r.x WHERE l.a = 5
+) WHERE explain LIKE '%Granules: 1/%';
+
+DROP TABLE eq_pk_l;
+DROP TABLE eq_pk_r;

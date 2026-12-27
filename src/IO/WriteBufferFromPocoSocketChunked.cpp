@@ -54,7 +54,7 @@ void WriteBufferFromPocoSocketChunked::finishChunk()
     if (!chunked)
         return;
 
-    if (pos <= reinterpret_cast<Position>(chunk_size_ptr) + sizeof(*chunk_size_ptr))
+    if (pos - reinterpret_cast<Position>(chunk_size_ptr) <= static_cast<std::ptrdiff_t>(sizeof(*chunk_size_ptr)))
     {
         /// Prevent duplicate finish chunk (and finish chunk right after enableChunked())
         if (chunk_size_ptr == last_finish_chunk)
@@ -172,7 +172,7 @@ void WriteBufferFromPocoSocketChunked::nextImpl()
         chunk_size_ptr = reinterpret_cast<decltype(chunk_size_ptr)>(working_buffer.begin());
         nextimpl_working_buffer_offset = sizeof(*chunk_size_ptr);
 
-        last_finish_chunk = nullptr;
+        last_finish_chunk = chunk_size_ptr;
 
         if (flush_event != ProfileEvents::end())
             ProfileEvents::increment(flush_event);

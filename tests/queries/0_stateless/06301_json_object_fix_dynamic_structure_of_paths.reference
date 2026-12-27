@@ -1,0 +1,5 @@
+Array(Nullable(Int64))	Array(Nullable(Int64))	12288
+Int64	Int64	4096
+Array(Dynamic)	12288
+Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))	2048
+Array(Nullable(Int64))	2048

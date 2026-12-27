@@ -135,10 +135,12 @@ public:
     /// `SETTINGS name = DEFAULT`), where a violation must not throw. `names` is reduced to the resets that
     /// may be performed as written; a reset clamped by a `MIN` / `MAX` constraint is moved to
     /// `clamped_changes` as an assignment of the clamped value; a forbidden one is dropped altogether.
+    /// `unchanged_names` gets the resets dropped from `names` because they keep the current value, not because they are forbidden.
     void clampResetToDefault(
         const Settings & current_settings,
         std::vector<String> & names,
         SettingsChanges & clamped_changes,
+        std::vector<String> & unchanged_names,
         SettingSource source) const;
 
     /// Checks whether `change` violates these constraints and throws an exception if so. (setting short name is expected inside `changes`)

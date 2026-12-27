@@ -4,7 +4,7 @@
 #include <Core/UUID.h>
 #include <Interpreters/SystemLog.h>
 #include <Storages/ColumnsDescription.h>
-#include <Common/ProfileEvents.h>
+#include <Common/ProfileEventsNonZeroCounters.h>
 #include <Storages/MergeTree/MergeAlgorithm.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
 #include <Storages/MergeTree/MergeType.h>
@@ -94,7 +94,7 @@ struct PartLogElement
     /// Mutation IDs for MUTATE_PART events (array of all mutation IDs applied)
     Strings mutation_ids;
 
-    std::optional<ProfileEvents::Counters::Snapshot> profile_counters;
+    std::optional<ProfileEvents::NonZeroCounters> profile_counters;
 
     std::map<String, UInt64> projections_duration_ms;
 
