@@ -1,5 +1,8 @@
 #pragma once
 
+#include <base/defines.h>
+#include <base/types.h>
+
 #include <limits>
 
 #include <Processors/IProcessor.h>
@@ -104,19 +107,48 @@ private:
     /// once with its indexes kept. Empty for the others.
     VectorWithMemoryTracking<ColumnPtr> replicated_sources;
 
+    /// Where the copying from a sparse column stands: its offsets, its values and the first offset that no run has passed
+    /// yet. The rows of a source only advance, so a run goes on from there instead of searching for its start.
+    struct SparseCursor
+    {
+        const UInt64 * offsets = nullptr;
+        const IColumn * values = nullptr;
+        size_t num_offsets = 0;
+        size_t next = 0;
+    };
+
     /// A column of a cursor as the merge inserts from it, found once.
     struct Source
     {
         const IColumn * column = nullptr;
         bool holds_sparse = false;
-        bool all_default = false;
+        /// `column` is a sparse column itself, not a `Tuple` holding sparse ones.
+        bool plain_sparse = false;
+        SparseCursor sparse_cursor;
+        /// One for every sparse column of the `Tuple` that `column` is, in the order they are met.
+        VectorWithMemoryTracking<SparseCursor> tuple_cursors;
     };
 
     /// For every cursor and column.
     VectorWithMemoryTracking<Source> sources;
     size_t column_count = 0;
 
-    const Source & sourceOf(size_t cursor, size_t position);
+    Source & sourceOf(size_t cursor, size_t position);
+
+    /// Appends the rows [start, start + length) of a source to `merged`, a full column: the default rows of a sparse
+    /// column are counted up in `defaults`, the other rows are copied as they come.
+    static void insertRowsFromSource(IColumn & merged, Source & source, size_t start, size_t length, size_t & defaults);
+    static void insertRowsMaterializing(IColumn & merged, Source & source, size_t start, size_t length);
+    static void insertRowsFromSparseColumn(
+        IColumn & merged,
+        const IColumn & column,
+        size_t start,
+        size_t length,
+        size_t & defaults,
+        VectorWithMemoryTracking<SparseCursor> & cursors,
+        size_t & next_cursor);
+    static ALWAYS_INLINE void insertRowsFromPlainSparse(
+        IColumn & merged, SparseCursor & cursor, size_t start, size_t length, size_t & defaults);
 
     void initFixedSizeColumns();
 
