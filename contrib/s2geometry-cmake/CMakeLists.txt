@@ -37,9 +37,7 @@ set(S2_SRCS
 add_library(_s2 ${S2_SRCS})
 add_library(ch_contrib::s2 ALIAS _s2)
 
-if (TARGET OpenSSL::SSL)
-    target_link_libraries(_s2 PRIVATE OpenSSL::Crypto OpenSSL::SSL)
-endif()
+target_link_libraries(_s2 PRIVATE OpenSSL::Crypto OpenSSL::SSL)
 
 # Copied from contrib/s2geometry/CMakeLists
 target_link_libraries(_s2 PRIVATE

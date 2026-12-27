@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Common/ThreadPool.h>
@@ -323,5 +319,3 @@ TEST(ZooKeeperClient, AuthRejectionKeepsItsError)
         EXPECT_TRUE(e.message().contains("Error received in reply to auth request")) << e.message();
     }
 }
-
-#endif

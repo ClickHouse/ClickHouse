@@ -4,25 +4,19 @@
 
 #include <boost/container/flat_set.hpp>
 
-#include "config.h"
-
-#if USE_SSL
-#    include <openssl/bio.h>
-#    include <openssl/crypto.h>
-#    include <openssl/err.h>
-#    include <openssl/pem.h>
-#    include <openssl/x509.h>
-#    include <openssl/x509v3.h>
-#    include <Common/OpenSSLHelpers.h>
-#endif
+#include <openssl/bio.h>
+#include <openssl/crypto.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <openssl/x509v3.h>
+#include <Common/OpenSSLHelpers.h>
 
 #include <memory>
 
 namespace DB
 {
 
-
-#if USE_SSL
 class X509Certificate
 {
     using BIO_ptr = std::unique_ptr<BIO, decltype(&BIO_free)>;
@@ -98,6 +92,5 @@ public:
 private:
     X509 * certificate;
 };
-#endif
 
 }

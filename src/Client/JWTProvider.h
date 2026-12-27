@@ -1,7 +1,8 @@
 #pragma once
 
-#if USE_JWT_CPP && USE_SSL
 #include <config.h>
+
+#if USE_JWT_CPP
 
 #include <Client/OAuthDeviceFlow.h>
 

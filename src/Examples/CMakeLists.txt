@@ -97,9 +97,7 @@ if (ENABLE_HIVE)
     list(APPEND EXAMPLES_SOURCES ../Common/examples/hive_metastore_client.cpp)
 endif()
 
-if (ENABLE_SSL)
-    list(APPEND EXAMPLES_SOURCES ../Common/examples/encrypt_decrypt.cpp)
-endif()
+list(APPEND EXAMPLES_SOURCES ../Common/examples/encrypt_decrypt.cpp)
 
 if (TARGET ch_contrib::icu)
     list(APPEND EXAMPLES_SOURCES ../Common/examples/utf8_upper_lower.cpp)

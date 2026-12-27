@@ -115,7 +115,7 @@ echo 'port'
 $CLICKHOUSE_BENCHMARK -i 1 --query "SELECT 1" --config $CONFIG --connection test_port |& grep -F -o -e 'Connection refused' -e '(localhost:0)'
 $CLICKHOUSE_BENCHMARK -i 1 --query "SELECT 1" --config $CONFIG --connection test_port --port $TEST_PORT |& grep -F -o Exception
 echo 'secure'
-$CLICKHOUSE_BENCHMARK -i 1 --query "SELECT 1" --config $CONFIG --connection test_secure |& grep -m1 -F -o -e 'SSL routines::wrong version number' -e 'tcp_secure protocol is disabled because poco library was built without NetSSL support.' -e 'certificate verify failed'
+$CLICKHOUSE_BENCHMARK -i 1 --query "SELECT 1" --config $CONFIG --connection test_secure |& grep -m1 -F -o -e 'SSL routines::wrong version number' -e 'certificate verify failed'
 echo 'database'
 $CLICKHOUSE_BENCHMARK -i 1 --query "SELECT * FROM one" --config $CONFIG --connection test_database |& grep -F -e Exception
 echo 'user'

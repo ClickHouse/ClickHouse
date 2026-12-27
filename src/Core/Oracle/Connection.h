@@ -1,7 +1,5 @@
 #pragma once
 
-#include "config.h"
-
 #include <Core/Oracle/Protocol.h>
 #include <Common/Logger_fwd.h>
 #include <Common/WakeupFd.h>
@@ -15,9 +13,7 @@
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/Timespan.h>
 
-#if USE_SSL
 #include <Poco/Net/Context.h>
-#endif
 
 #include <boost/noncopyable.hpp>
 
@@ -57,10 +53,8 @@ struct ConnectionSettings
     bool verify_certificate = true;
     /// Certificates of the authorities in the PEM format to verify the server with, instead of the system ones.
     String ca_certificates_pem;
-#if USE_SSL
     /// Created from the settings above by `prepareTLSContext`, to be shared by the connections of a pool.
     Poco::Net::Context::Ptr tls_context;
-#endif
 
     Poco::Timespan connect_timeout{10, 0};
     Poco::Timespan read_write_timeout{300, 0};
@@ -91,7 +85,7 @@ struct ColumnInfo
 
 using ColumnInfos = VectorWithMemoryTracking<ColumnInfo>;
 
-/// Creates the TLS context of the settings if they ask for TLS. Throws if ClickHouse is built without TLS support.
+/// Creates the TLS context of the settings if they ask for TLS.
 void prepareTLSContext(ConnectionSettings & settings);
 
 /// The name of a type for messages.

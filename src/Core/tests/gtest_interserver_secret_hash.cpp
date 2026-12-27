@@ -1,7 +1,3 @@
-#include "config.h"
-
-#if USE_SSL
-
 #include <gtest/gtest.h>
 
 #include <Client/Connection.h>
@@ -183,5 +179,3 @@ TEST(InterserverSecretHash, InitiatorHelloDeclaresV3AndMarksTheSalt)
     EXPECT_EQ(salt.size(), 32);
     EXPECT_TRUE(salt.starts_with(INTERSERVER_SALT_MARKER_V3));
 }
-
-#endif

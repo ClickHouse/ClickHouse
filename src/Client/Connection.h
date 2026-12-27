@@ -79,7 +79,7 @@ public:
         Protocol::Secure secure_,
         const String & tls_sni_override_,
         const String & bind_host_
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
         , std::shared_ptr<JWTProvider> jwt_provider_ = nullptr
 #endif
         , SocketFactory socket_factory_ = &Connection::defaultSocketFactory
@@ -263,7 +263,7 @@ private:
     SSHKey ssh_private_key;
 #endif
     String quota_key;
-#if USE_JWT_CPP && USE_SSL
+#if USE_JWT_CPP
     String jwt;
     std::shared_ptr<JWTProvider> jwt_provider;
 #endif
@@ -410,9 +410,7 @@ private:
     void sendAddendum();
     void receiveHello();
 
-#if USE_SSL
     void sendClusterNameAndSalt();
-#endif
     bool ping(const ConnectionTimeouts & timeouts);
 
     /// Whether the connection can no longer serve a request, checked without a round trip.

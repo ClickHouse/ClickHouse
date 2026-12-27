@@ -894,7 +894,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogReadWrite)
     EXPECT_EQ(10, entries_from_range->size());
 }
 
-#if USE_SSL
 /// Without `force_sync`, a flush on `DiskEncrypted` must still pass the encrypted records to the file.
 TEST_P(CoordinationTestWithCompression, ChangelogTestEncryptedDisk)
 {
@@ -941,7 +940,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestEncryptedDisk)
     changelog.init(0, 0);
     append_and_read(changelog, 200);
 }
-#endif
 
 TEST_P(CoordinationTestWithCompression, ChangelogWriteAt)
 {
@@ -7949,7 +7947,6 @@ TYPED_TEST(CoordinationChangelogTest, PrefillNextFileNoRecordsTruncateFails)
 
 /// A latest log disk that is not a local disk: no prefiller, no spare, whatever the setting says. (`force_sync` is off here, which is what
 /// a non-local latest log disk allows.)
-#if USE_SSL
 TYPED_TEST(CoordinationChangelogTest, PrefillNextFileOffForNonLocalDisk)
 {
     if (this->enable_compression)
@@ -7983,7 +7980,6 @@ TYPED_TEST(CoordinationChangelogTest, PrefillNextFileOffForNonLocalDisk)
     auto changelog = openZeroTailChangelog(this->log, this->keeper_context, settings, /*force_serial=*/true);
     expectPrefillEntries(*changelog, 12);
 }
-#endif
 
 /// `force_sync` is not a gate: a local latest log disk is enough. The file of a rotation is a spare, and everything is read back.
 TYPED_TEST(CoordinationChangelogTest, PrefillNextFileWithoutForceSync)

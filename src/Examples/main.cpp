@@ -59,9 +59,7 @@ std::pair<std::string_view, MainFunc> examples[] =
     {"hive_metastore_client", mainEntryExampleHiveMetastoreClient},
 #endif
     {"interval_tree", mainEntryExampleIntervalTree},
-#if USE_SSL
     {"encrypt_decrypt", mainEntryExampleEncryptDecrypt},
-#endif
     {"check_pointer_valid", mainEntryExampleCheckPointerValid},
     {"memory_tracker_benchmark", mainEntryExampleMemoryTrackerBenchmark},
 #if USE_LIBRSEQ

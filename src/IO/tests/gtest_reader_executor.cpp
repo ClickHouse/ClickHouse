@@ -26,14 +26,11 @@
 #include <string>
 #include <vector>
 
-#include "config.h"
-#if USE_SSL
 #include <IO/ReaderExecutorDecryptor.h>
 #include <IO/FileEncryptionCommon.h>
 #include <IO/WriteBufferFromString.h>
 #include <latch>
 #include <thread>
-#endif
 
 namespace ProfileEvents
 {
@@ -1985,8 +1982,6 @@ TEST_F(ReaderExecutorTest, FetchStopsBeforeDemandInNextAppendOnlyCell)
     EXPECT_EQ(tg.get(ProfileEvents::ReaderExecutorBytesFromSource), 1024u + 3072u);   /// [0, 1K) and [4K, 7K)
 }
 
-#if USE_SSL
-
 /// Encrypt `plaintext` with the given key/iv at stream offset 0 using AES_128_CTR. CTR is
 /// symmetric -- encryption and decryption are the same operation.
 String aesCtrEncrypt(const SecretString & key, FileEncryption::InitVector iv, const String & plaintext)
@@ -2387,7 +2382,5 @@ TEST(ReaderExecutorDecryptor, ConcurrentDecryptIsReentrant)
     for (size_t t = 0; t < num_threads; ++t)
         EXPECT_EQ(got[t], reference[t]) << "concurrent decrypt mismatch at thread " << t;
 }
-
-#endif
 
 }

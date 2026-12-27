@@ -192,11 +192,9 @@
 #    include <Common/hasLinuxCapability.h>
 #endif
 
-#if USE_SSL
-#    include <Poco/Net/SecureServerSocket.h>
-#    include <Server/CertificateReloader.h>
-#    include <Server/ACME/Client.h>
-#endif
+#include <Poco/Net/SecureServerSocket.h>
+#include <Server/CertificateReloader.h>
+#include <Server/ACME/Client.h>
 
 #if USE_SSH && defined(OS_LINUX)
 #    include <Server/SSH/SSHPtyHandlerFactory.h>
@@ -3339,9 +3337,7 @@ try
 #endif
             }
 
-#if USE_SSL
             CertificateReloader::instance().tryReloadAll(config());
-#endif
             CompressionCodecEncrypted::Configuration::instance().tryLoad(config(), "encryption_codecs");
             global_context->reloadStatelessWorkersConfig(config());
             NamedCollectionFactory::instance().reloadFromConfig(config());
@@ -3442,10 +3438,8 @@ try
         }
         /// Initialize certificates before Keeper RAFT so that NuRaft SSL contexts
         /// can register with CertificateReloader for hot-reload support.
-#if USE_SSL
         CertificateReloader::instance().tryLoad(config());
         CertificateReloader::instance().tryLoadClient(config());
-#endif
 
         /// Initialize keeper RAFT.
         global_context->initializeKeeperDispatcher(can_initialize_keeper_async);
@@ -3494,7 +3488,6 @@ try
                 servers_to_start_before_tables,
                 [&](UInt16 port) -> ProtocolServerAdapter
                 {
-#if USE_SSL
                     Poco::Net::SecureServerSocket socket;
                     auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
                     socket.setReceiveTimeout(Poco::Timespan(server_settings[ServerSetting::keeper_server_socket_receive_timeout_sec], 0));
@@ -3515,10 +3508,6 @@ try
                             socket,
                             makeServerParams(server_settings)),
                         /* supports_runtime_reconfiguration = */ false);
-#else
-                    UNUSED(port);
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-#endif
                 });
 
             /// HTTP control endpoints
@@ -3562,15 +3551,12 @@ try
             port_name = "keeper_server.http_control.secure_port";
             if (!config().getString(port_name, "").empty())
             {
-#if USE_SSL
                 auto handler_factory = createKeeperHTTPHandlerFactory(
                     *this, config_getter(), global_context->getKeeperDispatcher(), "KeeperHTTPSHandler-factory");
-#endif
                 createServer(config(), listen_host, port_name, listen_try, /* start_server: */ false,
                 servers_to_start_before_tables,
                 [&](UInt16 port) -> ProtocolServerAdapter
                 {
-#if USE_SSL
                     auto http_context = httpContext();
                     Poco::Timespan keep_alive_timeout(server_settings[ServerSetting::keep_alive_timeout].totalSeconds(), 0);
                     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
@@ -3595,10 +3581,6 @@ try
                             socket,
                             http_params),
                         /* supports_runtime_reconfiguration = */ false);
-#else
-                    UNUSED(port);
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS control protocol is disabled because Poco library was built without NetSSL support.");
-#endif
                 });
             }
         }
@@ -3625,7 +3607,6 @@ try
             /* start_servers= */ false);
     }
 
-#if USE_SSL
     /// We may notice that try to reload certificates twice within this function.
     /// First time here before starting the `servers_to_start_before_tables`, and then
     /// one more time before starting the `servers`. The problem we're trying to avoid is:
@@ -3636,7 +3617,6 @@ try
     /// 5. Items (2) and (4) are not synchronized, so there might be a data race for example (see https://github.com/ClickHouse/ClickHouse/issues/85412).
     CertificateReloader::instance().tryLoad(config());
     CertificateReloader::instance().tryLoadClient(config());
-#endif
 
     {
         std::lock_guard lock(servers_lock);
@@ -3648,12 +3628,10 @@ try
         }
     }
 
-#if USE_SSL
     /// ACME client is necessary for CertificateReloader to work in case Let's Encrypt is configured,
     /// but can not start before Keeper server can be initialized (in case of embedded Keeper).
     /// Let's try deferring until servers are started.
     ACME::Client::instance().initialize(config());
-#endif
 
     const auto & cache_disk_name = server_settings[ServerSetting::temporary_data_in_cache].value;
     const auto & tmp_policy_name = server_settings[ServerSetting::tmp_policy].value;
@@ -4081,11 +4059,9 @@ try
                              "No servers started (add valid listen_host and 'tcp_port' or 'http_port' "
                              "to configuration file.)");
 
-#if USE_SSL
         ACME::Client::instance().initialize(config());
         CertificateReloader::instance().tryLoad(config());
         CertificateReloader::instance().tryLoadClient(config());
-#endif
 
         main_config_reloader->start();
         access_control.startPeriodicReloading();
@@ -4158,13 +4134,6 @@ try
         if (config().has("startup_scripts"))
             loadStartupScripts(config(), server_settings, global_context, log);
 
-        auto stop_acme_instance = []{
-#if USE_SSL
-            /// Stop ACME tasks.
-            ACME::Client::instance().shutdown();
-#endif
-        };
-
         /// Wrapping the call to OOM canary stop in a lambda lets us write
         /// the OS_LINUX guard outside the SCOPE_EXIT_SAFE macro argument list,
         /// avoiding -Wembedded-directive.
@@ -4208,7 +4177,8 @@ try
             main_config_reloader.reset();
             access_control.stopPeriodicReloading();
 
-            stop_acme_instance();
+            /// Stop ACME tasks.
+            ACME::Client::instance().shutdown();
 
             is_cancelled = true;
 
@@ -4669,22 +4639,14 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
             return TCPServerConnectionFactory::Ptr(new TCPHandlerFactory(*this, false, false, ProfileEvents::InterfaceNativeReceiveBytes, ProfileEvents::InterfaceNativeSendBytes, default_session_user));
 
         if (type == "tls")
-#if USE_SSL
             return TCPServerConnectionFactory::Ptr(new TLSHandlerFactory(*this, conf_name));
-#else
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-#endif
 
         if (type == "proxy1")
             return TCPServerConnectionFactory::Ptr(new ProxyV1HandlerFactory(*this, conf_name));
         if (type == "mysql")
             return TCPServerConnectionFactory::Ptr(new MySQLHandlerFactory(*this, server_settings[ServerSetting::mysql_require_secure_transport], ProfileEvents::InterfaceMySQLReceiveBytes, ProfileEvents::InterfaceMySQLSendBytes, default_session_user));
         if (type == "postgres")
-#if USE_SSL
             return TCPServerConnectionFactory::Ptr(new PostgreSQLHandlerFactory(*this, server_settings[ServerSetting::postgresql_require_secure_transport], conf_name + ".", ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, default_session_user));
-#else
-            return TCPServerConnectionFactory::Ptr(new PostgreSQLHandlerFactory(*this, server_settings[ServerSetting::postgresql_require_secure_transport], ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes, default_session_user));
-#endif
         if (type == "http")
         {
             /// Allow custom http_handlers configuration for this protocol endpoint.
@@ -4948,12 +4910,9 @@ void Server::createServers(
             port_name = "https_port";
             if (!config.getString(port_name, "").empty())
             {
-#if USE_SSL
                 auto handler_factory = createHandlerFactory(*this, config, async_metrics, "HTTPSHandler-factory");
-#endif
                 createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
                 {
-#if USE_SSL
                     Poco::Net::SecureServerSocket socket;
                     auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
                     socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
@@ -4965,10 +4924,6 @@ void Server::createServers(
                         "https://" + address.toString(),
                         std::make_unique<HTTPServer>(
                             httpContext(), handler_factory, server_pool, socket, http_params, connection_filter, ProfileEvents::InterfaceHTTPReceiveBytes, ProfileEvents::InterfaceHTTPSendBytes));
-#else
-                    UNUSED(port);
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS protocol is disabled because Poco library was built without NetSSL support.");
-#endif
                 });
             }
         }
@@ -5050,7 +5005,6 @@ void Server::createServers(
             port_name = "tcp_port_secure";
             createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
-    #if USE_SSL
                 Poco::Net::SecureServerSocket socket;
                 auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
                 socket.setReceiveTimeout(settings[Setting::receive_timeout]);
@@ -5066,10 +5020,6 @@ void Server::createServers(
                         socket,
                         makeServerParams(server_settings),
                         connection_filter));
-    #else
-                UNUSED(port);
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-    #endif
             });
         }
 
@@ -5145,21 +5095,12 @@ void Server::createServers(
                     port_name,
                     ServerType::Type::POSTGRESQL,
                     "PostgreSQL compatibility protocol: " + address.toString(),
-#if USE_SSL
                     std::make_unique<TCPServer>(
                          new PostgreSQLHandlerFactory(*this, secure_required, Poco::Net::SSLManager::CFG_SERVER_PREFIX, ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes),
                          server_pool,
                          socket,
                          makeServerParams(server_settings),
                          connection_filter));
-#else
-                    std::make_unique<TCPServer>(
-                         new PostgreSQLHandlerFactory(*this, secure_required, ProfileEvents::InterfacePostgreSQLReceiveBytes, ProfileEvents::InterfacePostgreSQLSendBytes),
-                         server_pool,
-                         socket,
-                         makeServerParams(server_settings),
-                         connection_filter));
-#endif
             });
         }
 
@@ -5265,9 +5206,8 @@ void Server::createServers(
                 if (has_catalog_secure_port)
                 {
                     port_name = "iceberg_rest_catalog.secure_port";
-                    createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&]([[maybe_unused]] UInt16 port) -> ProtocolServerAdapter
+                    createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
                     {
-#if USE_SSL
                         Poco::Net::SecureServerSocket socket;
                         auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
                         socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
@@ -5279,9 +5219,6 @@ void Server::createServers(
                             "Iceberg REST catalog: https://" + address.toString(),
                             std::make_unique<HTTPServer>(
                                 httpContext(), handler_factory, server_pool, socket, http_params, nullptr, ProfileEvents::InterfaceHTTPReceiveBytes, ProfileEvents::InterfaceHTTPSendBytes));
-#else
-                        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "HTTPS for the Iceberg REST catalog is disabled because Poco library was built without NetSSL support.");
-#endif
                     });
                 }
             }
@@ -5345,7 +5282,6 @@ void Server::createInterserverServers(
             port_name = "interserver_https_port";
             createServer(config, interserver_listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
-#if USE_SSL
                 Poco::Net::SecureServerSocket socket;
                 auto address = socketBindListen(server_settings, socket, interserver_listen_host, port, /* secure = */ true);
                 socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
@@ -5364,10 +5300,6 @@ void Server::createInterserverServers(
                         nullptr,
                         ProfileEvents::InterfaceInterserverReceiveBytes,
                         ProfileEvents::InterfaceInterserverSendBytes));
-#else
-                UNUSED(port);
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "SSL support for TCP protocol is disabled because Poco library was built without NetSSL support.");
-#endif
             });
         }
     }

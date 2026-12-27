@@ -5,21 +5,16 @@
 #include <Server/TCPServerConnectionFactory.h>
 #include <Common/ProfileEvents.h>
 
-#include "config.h"
-
 #include <atomic>
 #include <mutex>
 #include <optional>
 
-#if USE_SSL
-#    include <Common/Crypto/KeyPair.h>
-#endif
+#include <Common/Crypto/KeyPair.h>
 
 namespace DB
 {
 class TCPServer;
 
-#if USE_SSL
 /// The RSA key pair of the `sha256_password` authentication, with which a client encrypts its password on a
 /// connection without TLS: the private key of the server certificate, or a generated one if there is none.
 /// It is obtained on first use rather than at startup, where generating it took about 0.1 s of CPU for every
@@ -36,7 +31,6 @@ private:
     std::once_flag initialized;
     std::optional<KeyPair> key_pair;
 };
-#endif
 
 class MySQLHandlerFactory : public TCPServerConnectionFactory
 {
@@ -44,13 +38,9 @@ private:
     IServer & server;
     LoggerPtr log;
 
-#if USE_SSL
     MySQLKeyPairHolder keypair;
 
     bool ssl_enabled = true;
-#else
-    bool ssl_enabled = false;
-#endif
 
     bool secure_required = false;
 

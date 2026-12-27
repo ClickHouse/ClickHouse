@@ -2,7 +2,7 @@
 
 #include "config.h"
 
-#if USE_AWS_S3 && USE_SILK && USE_SSL
+#if USE_AWS_S3 && USE_SILK
 
 #include <Common/RemoteHostFilter.h>
 #include <Common/Silk/FiberScheduler.h>

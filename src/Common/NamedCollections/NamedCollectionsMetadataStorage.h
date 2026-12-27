@@ -7,7 +7,7 @@
 #include <Parsers/ASTDropNamedCollectionQuery.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Interpreters/Context_fwd.h>
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
 #include <Core/KMS.h>
 #endif
 
@@ -17,7 +17,7 @@
 namespace DB
 {
 
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
 /// The key of an encrypted storage, see NamedCollectionsMetadataStorage::getEncryptionKeyInfo.
 struct NamedCollectionsEncryptionKeyInfo
 {
@@ -76,7 +76,7 @@ public:
     /// Whether the entries are encrypted at rest.
     [[nodiscard]] bool isEncrypted() const;
 
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
     /// Describes the key an encrypted storage encrypts with, as captured when the key was loaded:
     /// the storage keeps that key, so a later configuration reload does not change what this
     /// returns. Loads the key if it is not loaded yet, failing if it cannot be loaded (e.g. the

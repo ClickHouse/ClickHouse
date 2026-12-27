@@ -45,7 +45,7 @@
 #include <IO/copyData.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Poco/Util/XMLConfiguration.h>
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
 #include <Backups/BackupEncryptionSidecar.h>
 #endif
 #include <Common/OpenSSLHelpers.h>
@@ -400,7 +400,7 @@ void BackupImpl::open()
 {
     std::lock_guard lock{mutex};
 
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
     encryption_sidecar = std::make_unique<BackupEncryptionSidecar>(*this);
 #endif
 
@@ -875,7 +875,7 @@ void BackupImpl::writeBackupMetadata()
     out->finalize();
 
     uncompressed_size = size_of_entries + out->count();
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
     uncompressed_size += encryption_sidecar->getFileSize();
 #endif
 
@@ -898,9 +898,7 @@ void BackupImpl::recalculateMetadataCounters()
     });
 
     uncompressed_size = size_of_entries + writer->getFileSize(METADATA_FILE_NAME);
-#if USE_SSL
     uncompressed_size += encryption_sidecar->getFileSize();
-#endif
 }
 #endif
 
@@ -1268,7 +1266,7 @@ void BackupImpl::readBackupMetadata()
 
     uncompressed_size = size_of_entries + metadata_in.count();
 
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
     /// A backup written with an encryption config file next to it carries the TDE key information of that
     /// file (a backup created from this one may carry it further, see `BACKUP FROM SNAPSHOT`), and counts
     /// the file in its sizes the same way as when it was written.
@@ -1295,7 +1293,7 @@ void BackupImpl::checkBackupDoesntExist() const
 
     if (writer->fileExists(file_name_to_check_existence))
         throw Exception(ErrorCodes::BACKUP_ALREADY_EXISTS, "Backup {} already exists", backup_name_for_logging);
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
     if (encryption_sidecar->existsInDestination())
         throw Exception(ErrorCodes::BACKUP_ALREADY_EXISTS, "Backup {} already exists", backup_name_for_logging);
 #endif
@@ -2381,11 +2379,9 @@ void BackupImpl::finalizeWriting()
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_before_writing_metadata is triggered");
         });
         started_writing_metadata = true;
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
         if (!isArchive())
             uncompressed_size += encryption_sidecar->write();
-#endif
-#if CLICKHOUSE_CLOUD
         /// A continued attempt whose manifest is already in the destination republishes nothing; it only
         /// recomputes the counters it reports.
         if (params.resume && params.resume->metadata_published())
@@ -2393,7 +2389,7 @@ void BackupImpl::finalizeWriting()
         else
 #endif
             writeBackupMetadata();
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
         if (isArchive())
             uncompressed_size += encryption_sidecar->write();
 #endif
@@ -2412,7 +2408,7 @@ void BackupImpl::finalizeWriting()
         /// initiator writes the manifest.
         if (!params.is_internal_backup)
         {
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
             /// Payload, not metadata: written outside the archive and not a backup entry, so no other
             /// sync covers it, and the data files do not decrypt without it. Key infos exist iff it does.
             if (!encryption_sidecar->getKeyInfos().empty())
@@ -2454,7 +2450,7 @@ void BackupImpl::setCompressedSize()
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_fail_reading_archive_size is triggered");
         });
         compressed_size = writer ? writer->getFileSize(archive_params.archive_name) : reader->getFileSize(archive_params.archive_name);
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
         /// The encryption config file is written outside of the archive, so its size must be added
         /// to the size of the archive to get the physical footprint of the backup.
         compressed_size += encryption_sidecar->getFileSize();
@@ -2557,7 +2553,7 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
                 files_to_remove.push_back(getBackupPackObjectName(pack_id));
         }
 
-#if CLICKHOUSE_CLOUD && USE_SSL
+#if CLICKHOUSE_CLOUD
         /// The encryption config file is written outside of the archive, so it must be removed in both cases.
         if (!encryption_sidecar->getKeyInfos().empty())
             files_to_remove.push_back(encryption_sidecar->fileName());

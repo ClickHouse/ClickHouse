@@ -508,11 +508,7 @@ void BaseDaemon::initializeImpl(Application & self)
     /// It decrypts the encrypted elements of the configuration, so that the values read from `config` below are
     /// plain. It also writes the preprocessed configuration into the `path` of the configuration file, which may be
     /// hidden by the isolation of the filesystem in `beforeStartingThreads`.
-    ConfigProcessor(config_path).savePreprocessedConfig(loaded_config, ""
-#if USE_SSL
-    , true // skip loading encryption keys from ZK
-#endif
-    );
+    ConfigProcessor(config_path).savePreprocessedConfig(loaded_config, "", /* skip_zk_encryption_keys = */ true);
 
     /// No thread but the background threads of jemalloc has been started up to this point, and `Jemalloc::setup`
     /// below configures them.
