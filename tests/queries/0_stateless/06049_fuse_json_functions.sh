@@ -150,6 +150,11 @@ check "limit after" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') 
 check "grouped top n" "SELECT JSONExtract(data, 'c', 'Array(UInt8)'), count() FROM t_fuse_json GROUP BY data ORDER BY JSONExtractInt(data, 'a'), data LIMIT 3"
 check "grouped having" "SELECT JSONExtract(data, 'c', 'Array(UInt8)'), count() FROM t_fuse_json GROUP BY data HAVING JSONExtractInt(data, 'a') > 0 ORDER BY data"
 check "grouped projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY data ORDER BY data"
+check "rollup" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, count() FROM t_fuse_json GROUP BY ROLLUP(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')) ORDER BY ALL"
+check "rollup uses nulls" "SELECT j, JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b, arrayMap(x -> x + JSONExtractInt(j, 'a'), [1]) AS r, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY j, JSONExtractInt(j, 'a'), JSONExtractInt(j, 'b') WITH ROLLUP ORDER BY ALL SETTINGS group_by_use_nulls = 1"
+check "rollup uses nulls without the document" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b, arrayMap(x -> x + JSONExtractInt(j, 'a'), [1]) AS r, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY JSONExtractInt(j, 'a'), JSONExtractInt(j, 'b') WITH ROLLUP ORDER BY ALL SETTINGS group_by_use_nulls = 1"
+check "cube uses nulls" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, count() FROM t_fuse_json GROUP BY CUBE(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')) ORDER BY ALL SETTINGS group_by_use_nulls = 1"
+check "grouping sets uses nulls" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, count() FROM t_fuse_json GROUP BY GROUPING SETS ((JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')), (JSONExtractInt(data, 'a')), ()) ORDER BY ALL SETTINGS group_by_use_nulls = 1"
 check "many calls" "SELECT id${many_calls} FROM t_fuse_json ORDER BY id"
 
 echo "-- rewritten"
@@ -166,6 +171,7 @@ is_fused "window and projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractS
 is_fused "shared where and other calls" "WITH abs(JSONExtractInt(data, 'a')) AS k SELECT k, JSONExtractInt(data, 'b'), JSONExtractInt(data, 'c') FROM t_fuse_json_index WHERE k = 25"
 is_fused "where and other calls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json WHERE JSONExtractInt(data, 'a') > 0"
 is_fused "grouped projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY data"
+is_fused "rollup" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY ROLLUP(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'))"
 is_fused "many calls" "SELECT id${many_calls} FROM t_fuse_json"
 
 echo "-- not rewritten"
@@ -195,6 +201,8 @@ is_fused "qualify" "SELECT id, JSONExtractInt(data, 'a') AS a, JSONExtractString
 is_fused "limit until" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY a, b ORDER BY a LIMIT UNTIL a >= 3"
 is_fused "grouped top n" "SELECT JSONExtract(data, 'c', 'Array(UInt8)') FROM t_fuse_json GROUP BY data ORDER BY JSONExtractInt(data, 'a') LIMIT 1"
 is_fused "grouped having" "SELECT JSONExtract(data, 'c', 'Array(UInt8)') FROM t_fuse_json GROUP BY data HAVING JSONExtractInt(data, 'a') = 1"
+is_fused "rollup uses nulls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY ROLLUP(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')) SETTINGS group_by_use_nulls = 1"
+is_fused "cube uses nulls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY CUBE(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')) SETTINGS group_by_use_nulls = 1"
 
 echo "-- indexes"
 index_granules "where" "SELECT id FROM t_fuse_json_index WHERE abs(JSONExtractInt(data, 'a')) = 25"

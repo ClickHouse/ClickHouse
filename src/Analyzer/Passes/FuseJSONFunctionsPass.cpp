@@ -42,6 +42,7 @@ namespace Setting
 {
     extern const SettingsBool optimize_fuse_json_functions;
     extern const SettingsBool optimize_use_projections;
+    extern const SettingsBool group_by_use_nulls;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
 }
 
@@ -425,6 +426,13 @@ public:
 
         /// The expressions of `INTERPOLATE` are matched to the columns of the query by the nodes, which would not be there.
         if (query_node->hasInterpolate())
+            return;
+
+        /// With `group_by_use_nulls` the analyzer makes the expressions that are equal to a key `Nullable` where they are used,
+        /// so a call is not equal to the same call in the key any more. A key that is replaced would not be found by the other
+        /// expressions, which are matched to the keys by the nodes, and they would be evaluated from the document again.
+        if (settings[Setting::group_by_use_nulls]
+            && (query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets()))
             return;
 
         CollectCallsVisitor collector(getContext());
