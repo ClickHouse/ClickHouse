@@ -181,7 +181,7 @@ class CompiledSortDescriptionFunctionHolder final : public CompiledExpressionCac
 public:
     explicit CompiledSortDescriptionFunctionHolder(CompiledSortDescriptionFunction compiled_function_, std::shared_ptr<CHJIT> jit_owner_)
         : CompiledExpressionCacheEntry(compiled_function_.compiled_module.size)
-        , compiled_sort_description_function(compiled_function_)
+        , compiled_sort_description_function(std::move(compiled_function_))
         , jit_owner(std::move(jit_owner_))
     {}
 

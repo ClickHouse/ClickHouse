@@ -92,7 +92,6 @@ namespace Setting
 {
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
-    extern const SettingsUInt64 output_format_avro_rows_in_file;
     extern const SettingsMilliseconds stream_flush_interval_ms;
     extern const SettingsMilliseconds stream_poll_timeout_ms;
 }
@@ -560,7 +559,7 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Can't write to Kafka table with multiple topics");
 
     KafkaConfigLoader::ProducerConfigParams config_params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()}, brokers, client_id};
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()}, brokers, client_id};
     auto producer_configuration = KafkaConfigLoader::getProducerConfiguration(*this, config_params);
 
     const Settings & settings = getContext()->getSettingsRef();
@@ -582,17 +581,13 @@ StorageKafka2::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapsho
 
     LOG_TRACE(log, "Kafka producer created");
 
-    size_t max_rows = max_rows_per_message;
-    /// Need for backward compatibility.
-    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     auto format_header = std::make_shared<const Block>(std::move(payload_split.format_header));
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(std::move(header)),
         format_header,
         std::move(payload_split.format_column_indices),
         getFormatName(),
-        max_rows,
+        max_rows_per_message,
         std::move(producer),
         getName(),
         modified_context);
@@ -720,7 +715,7 @@ KafkaConsumer2Ptr StorageKafka2::createKafkaConsumer(size_t consumer_number)
 KafkaConsumer2::Configuration StorageKafka2::getConsumerConfiguration(size_t consumer_number)
 {
     KafkaConfigLoader::ConsumerConfigParams params{
-        {getContext()->getConfigRef(), collection_name, topics, log, getContext()},
+        {getContext()->getConfigRefSlow(), collection_name, topics, log, getContext()},
         brokers,
         group,
         num_consumers > 1,

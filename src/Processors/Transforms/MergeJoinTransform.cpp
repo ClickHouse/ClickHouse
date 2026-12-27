@@ -903,10 +903,16 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
             size_t i = 0;
             /// Copy left block
             for (const auto & col : left_range.chunk.getColumns())
-                result_cols[i++]->insertRangeFrom(*col, left_range.begin, left_range.length);
+            {
+                result_cols[i]->insertRangeFrom(*col, left_range.begin, left_range.length);
+                ++i;
+            }
             /// And replicate current right column
             for (const auto & col : right_range.chunk.getColumns())
-                result_cols[i++]->insertManyFrom(*col, right_range.current, left_range.length);
+            {
+                result_cols[i]->insertManyFrom(*col, right_range.current, left_range.length);
+                ++i;
+            }
             bool valid = all_join_state->next();
             if (!valid)
                 break;
@@ -940,7 +946,10 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinStat
         left_rows_data.push_back(left_cursor.getRow());
         size_t i = num_left_columns;
         for (const auto & col : asof_join_state.value.getColumns())
-            result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
+        {
+            result_cols[i]->insertFrom(*col, asof_join_state.value_row);
+            ++i;
+        }
         chassert(i == result_cols.size());
         ++stat.matched_rows.left;
         left_cursor.next();
@@ -1295,7 +1304,10 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                 left_rows_data.push_back(lpos);
                 size_t i = num_left_columns;
                 for (const auto & col : right_columns)
-                    result_cols[i++]->insertFrom(*col, rpos);
+                {
+                    result_cols[i]->insertFrom(*col, rpos);
+                    ++i;
+                }
                 chassert(i == result_cols.size());
                 ++stat.matched_rows.left;
 
@@ -1327,7 +1339,10 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                     left_rows_data.push_back(lpos);
                     size_t i = num_left_columns;
                     for (const auto & col : asof_join_state.value.getColumns())
-                        result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
+                    {
+                        result_cols[i]->insertFrom(*col, asof_join_state.value_row);
+                        ++i;
+                    }
                     chassert(i == result_cols.size());
                     ++stat.matched_rows.left;
                 }
@@ -1357,7 +1372,10 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                 left_rows_data.push_back(lpos);
                 size_t i = num_left_columns;
                 for (const auto & col : asof_join_state.value.getColumns())
-                    result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
+                {
+                    result_cols[i]->insertFrom(*col, asof_join_state.value_row);
+                    ++i;
+                }
                 chassert(i == result_cols.size());
                 ++stat.matched_rows.left;
                 left_cursor.next();
@@ -1536,7 +1554,7 @@ MergeJoinTransform::MergeJoinTransform(
         UInt64 limit_hint_)
     : IMergingTransform<MergeJoinAlgorithm>(
         input_headers,
-        output_header,
+        std::move(output_header),
         /* have_all_inputs_= */ true,
         limit_hint_,
         /* always_read_till_end_= */ false,
@@ -1555,7 +1573,7 @@ MergeJoinTransform::MergeJoinTransform(
         UInt64 limit_hint_)
     : IMergingTransform<MergeJoinAlgorithm>(
         input_headers,
-        output_header,
+        std::move(output_header),
         /* have_all_inputs_= */ true,
         limit_hint_,
         /* always_read_till_end_= */ false,
