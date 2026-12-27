@@ -30,10 +30,20 @@ FROM aj_sort_work ARRAY JOIN items AS item
 SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
     log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_reverse_sort';
 
+-- A reduction must run once even when another expression needs the joined element.
+SELECT sum(arrayMax(items)), sum(arrayMax(items) + item)
+FROM aj_sort_work ARRAY JOIN items AS item
+SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
+    log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_max';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06429_reverse_sort';
+
+SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06429_max';
 
 -- A joined element captured by the lambda still requires bounded windows.
 CREATE TEMPORARY TABLE aj_dependent (items Array(UInt64));
