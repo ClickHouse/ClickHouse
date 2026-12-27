@@ -2,6 +2,7 @@
 #include <Storages/NestedInsertSink.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/PartitionCommands.h>
+#include <Storages/StorageDistributed.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -23,6 +24,7 @@
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
+#include <Common/logger_useful.h>
 
 
 namespace DB
@@ -31,6 +33,8 @@ namespace DB
 namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
+    extern const SettingsBool optimize_throw_if_noop;
+    extern const SettingsUInt64 parallel_distributed_insert_select;
 }
 
 namespace ErrorCodes
@@ -40,6 +44,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
     extern const int ACCESS_DENIED;
+    extern const int CANNOT_ASSIGN_OPTIMIZE;
 }
 
 namespace
@@ -273,12 +278,20 @@ SinkToStoragePtr StorageAlias::write(
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::INSERT});
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
 
+    /// A MATERIALIZED column without an expression is computed by the storage behind the target, which rejects an explicit value.
+    /// The other MATERIALIZED columns are already computed by the outer `INSERT` (possibly from EPHEMERAL columns that are not forwarded).
+    auto sample_block = target_metadata->getSampleBlock();
+    Block insert_header = sample_block;
+    const auto & columns = target_metadata->getColumns();
+    for (const auto & column : columns.getMaterialized())
+        if (!columns.hasDefault(column.name))
+            insert_header.erase(column.name);
+
     /// Execute a full nested INSERT into the target, so it triggers the materialized views of the target.
     return std::make_shared<NestedInsertSink>(
-        std::make_shared<const Block>(target_metadata->getSampleBlock()),
+        std::make_shared<const Block>(std::move(sample_block)),
         target_storage->getStorageID(),
-        target_metadata->getSampleBlockNonMaterialized().getNames(),
-        /*explicit_column_list=*/ false,
+        insert_header.getNames(),
         local_context,
         async_insert);
 }
@@ -416,7 +429,7 @@ void StorageAlias::truncate(
 
 bool StorageAlias::optimize(
     const ASTPtr & query,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & metadata_snapshot,
     const ASTPtr & partition,
     bool final,
     bool deduplicate,
@@ -438,6 +451,21 @@ bool StorageAlias::optimize(
                 local_context,
                 StorageID(target_database, target_table)));
     }
+
+    /// `deduplicate_by_columns` were resolved against `metadata_snapshot`, read before the target was resolved again here.
+    if (deduplicate && !deduplicate_by_columns.empty() && metadata_snapshot
+        && metadata_snapshot->getColumns().getNamesOfPhysical() != target_metadata->getColumns().getNamesOfPhysical())
+    {
+        constexpr auto message = "Cannot OPTIMIZE table: {}";
+        constexpr auto reason = "The table columns or projections changed while OPTIMIZE with DEDUPLICATE was running";
+        LOG_INFO(getLogger("StorageAlias"), message, reason);
+
+        if (local_context->getSettingsRef()[Setting::optimize_throw_if_noop])
+            throw Exception(ErrorCodes::CANNOT_ASSIGN_OPTIMIZE, message, reason);
+
+        return false;
+    }
+
     return target_storage->optimize(query, target_metadata, partition, final, deduplicate,
                                     deduplicate_by_columns, cleanup, local_context);
 }
@@ -596,6 +624,11 @@ void StorageAlias::updateExternalDynamicMetadataIfExists(ContextPtr local_contex
 
 std::optional<QueryPipeline> StorageAlias::distributedWrite(const ASTInsertQuery & query, ContextPtr local_context)
 {
+    /// The target checks its own views, not the views of this alias.
+    if (local_context->getSettingsRef()[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
+        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
+        return {};
+
     return getTargetTable(TargetAccess{local_context, AccessType::INSERT})->distributedWrite(query, local_context);
 }
 
@@ -772,7 +805,8 @@ void registerStorageAlias(StorageFactory & factory)
     },
     SecretArgumentsSpec{},
     {
-        .supports_schema_inference = true
+        .supports_schema_inference = true,
+        .stores_no_table_data = true,
     },
     Documentation{
         .description = R"DOCS_MD(

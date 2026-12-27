@@ -24,14 +24,12 @@ NestedInsertSink::NestedInsertSink(
     SharedHeader header,
     StorageID target_table_id_,
     Names columns_to_insert_,
-    bool explicit_column_list_,
     ContextPtr context_,
     bool async_insert_)
     : SinkToStorage(std::move(header))
     , WithContext(context_)
     , target_table_id(std::move(target_table_id_))
     , columns_to_insert(std::move(columns_to_insert_))
-    , explicit_column_list(explicit_column_list_)
     , async_insert(async_insert_)
 {
     for (const auto & name : columns_to_insert)
@@ -65,15 +63,12 @@ void NestedInsertSink::onStart()
     /// The grants on the target table are already checked by the `write` method of the forwarding storage.
     auto insert = make_intrusive<ASTInsertQuery>();
     insert->table_id = target_table_id;
-    if (explicit_column_list)
-    {
-        auto list_of_columns = make_intrusive<ASTExpressionList>();
-        list_of_columns->children.reserve(columns_to_insert.size());
-        for (const auto & name : columns_to_insert)
-            list_of_columns->children.push_back(make_intrusive<ASTIdentifier>(name));
-        insert->columns = list_of_columns;
-        insert->children.push_back(insert->columns);
-    }
+    auto list_of_columns = make_intrusive<ASTExpressionList>();
+    list_of_columns->children.reserve(columns_to_insert.size());
+    for (const auto & name : columns_to_insert)
+        list_of_columns->children.push_back(make_intrusive<ASTIdentifier>(name));
+    insert->columns = list_of_columns;
+    insert->children.push_back(insert->columns);
     ASTPtr query_ptr = insert;
 
     auto insert_context = Context::createCopy(getContext());
@@ -95,14 +90,16 @@ void NestedInsertSink::onStart()
     /// matches a direct insert: async batches select async dedup settings and skip the
     /// strict block-limit squashing that would slice their multi-token DeduplicationInfo and
     /// break its row/offset invariant.
-    /// Under strict limits the outer insert already squashed these chunks before attaching their deduplication info.
-    const bool already_squashed_strictly
-        = !async_insert && insert_context->getSettingsRef()[Setting::use_strict_insert_block_limits];
+    /// A direct INSERT has already squashed these chunks, and groups squashed after the fan-out depend on scheduling, so a retry
+    /// would hash differently. Under strict limits the chunks of a view are also squashed before getting their deduplication info.
+    const bool fed_by_view = getContext()->getInsertSource() == InsertSource::MaterializedView;
+    const bool already_squashed
+        = !fed_by_view || (!async_insert && insert_context->getSettingsRef()[Setting::use_strict_insert_block_limits]);
     InterpreterInsertQuery interpreter(
         query_ptr,
         insert_context,
-        /* allow_materialized */ false,
-        /* no_squash */ already_squashed_strictly,
+        /* allow_materialized */ true,
+        /* no_squash */ already_squashed,
         /* no_destination */ false,
         /* async_insert */ async_insert);
 
