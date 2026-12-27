@@ -1242,9 +1242,9 @@ static ColumnWithTypeAndName replaceNestedNullsWithDefaults(const ColumnWithType
             auto result = dst_type->createColumn();
             result->reserve(null_map.size());
             size_t casted_row = 0;
-            for (size_t row = 0; row < null_map.size(); ++row)
+            for (const auto is_null : null_map)
             {
-                if (null_map[row])
+                if (is_null)
                     dst_type->insertDefaultInto(*result);
                 else
                     result->insertFrom(*casted, casted_row++);
