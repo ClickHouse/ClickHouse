@@ -80,9 +80,9 @@ ColumnsDescription StorageSystemIcebergHistory::getColumnsDescription()
 }
 
 void StorageSystemIcebergHistory::fillData(
-    [[maybe_unused]] MutableColumns & res_columns,
-    [[maybe_unused]] ContextPtr context,
-    [[maybe_unused]] const ActionsDAG::Node * predicate,
+    MutableColumns & res_columns,
+    ContextPtr context,
+    const ActionsDAG::Node * predicate,
     std::vector<UInt8>) const
 {
 #if USE_AVRO
@@ -135,23 +135,33 @@ void StorageSystemIcebergHistory::fillData(
         for (auto & iceberg_history_item : iceberg_history_items)
         {
             size_t column_index = 0;
-            res_columns[column_index++]->insert(database_name);
-            res_columns[column_index++]->insert(table_name);
-            res_columns[column_index++]->insert(iceberg_history_item.made_current_at);
-            res_columns[column_index++]->insert(iceberg_history_item.snapshot_id);
-            res_columns[column_index++]->insert(iceberg_history_item.parent_id);
-            res_columns[column_index++]->insert(iceberg_history_item.is_current_ancestor);
+            res_columns[column_index]->insert(database_name);
+            ++column_index;
+            res_columns[column_index]->insert(table_name);
+            ++column_index;
+            res_columns[column_index]->insert(iceberg_history_item.made_current_at);
+            ++column_index;
+            res_columns[column_index]->insert(iceberg_history_item.snapshot_id);
+            ++column_index;
+            res_columns[column_index]->insert(iceberg_history_item.parent_id);
+            ++column_index;
+            res_columns[column_index]->insert(iceberg_history_item.is_current_ancestor);
+            ++column_index;
 
             if (!iceberg_history_item.snapshot_summary)
             {
-                res_columns[column_index++]->insert(Int8(-1));
-                res_columns[column_index++]->insertDefault();
+                res_columns[column_index]->insert(Int8(-1));
+                ++column_index;
+                res_columns[column_index]->insertDefault();
+                ++column_index;
             }
             else
             {
                 const auto & snapshot_summary = iceberg_history_item.snapshot_summary;
-                res_columns[column_index++]->insert(snapshot_summary->getOperation());
-                res_columns[column_index++]->insert(snapshot_summary->toMap());
+                res_columns[column_index]->insert(snapshot_summary->getOperation());
+                ++column_index;
+                res_columns[column_index]->insert(snapshot_summary->toMap());
+                ++column_index;
             }
         }
     };
@@ -251,6 +261,8 @@ void StorageSystemIcebergHistory::fillData(
 
         try_add_history_record(database_name, table_name, storage);
     }
+#else
+    UNUSED(res_columns, context, predicate);
 #endif
 }
 Block StorageSystemIcebergHistory::getFilterSampleBlock() const

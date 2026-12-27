@@ -609,13 +609,14 @@ QueryProfilerBase<ProfilerImpl>::QueryProfilerBase(
 
 
 template <typename ProfilerImpl>
-void QueryProfilerBase<ProfilerImpl>::setPeriod([[maybe_unused]] UInt64 period_)
+void QueryProfilerBase<ProfilerImpl>::setPeriod(UInt64 period_)
 {
 #if defined(SIGEV_THREAD_ID) && defined(OS_HAS_SIGNAL_HANDLERS)
     timer.set(period_);
 #elif defined(OS_DARWIN)
     ProfilerSampler::instance().setThreadPeriod(pthread_self(), pause_signal, period_);
 #else
+    UNUSED(period_);
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "QueryProfiler requires SIGEV_THREAD_ID");
 #endif
 }
