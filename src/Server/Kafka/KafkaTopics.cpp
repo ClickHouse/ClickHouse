@@ -215,11 +215,11 @@ TopicResolution makeTopic(
         /// A produced record is written with its partition converted to the type of the partition column, so a partition
         /// that the type cannot represent (e.g. 256 for `UInt8`) would wrap around into another one.
         const auto & partition_type = partition_key.data_types[0];
-        Int64 max_num_partitions = std::numeric_limits<Int32>::max();
+        Int64 max_num_partitions = MAX_NUM_PARTITIONS;
         if (isBool(partition_type))
             max_num_partitions = 2;
         else if (const size_t size = partition_type->getSizeOfValueInMemory(); size < sizeof(Int32))
-            max_num_partitions = Int64(1) << (size * 8 - (isUInt(partition_type) ? 0 : 1));
+            max_num_partitions = std::min<Int64>(max_num_partitions, Int64(1) << (size * 8 - (isUInt(partition_type) ? 0 : 1)));
 
         Int64 num_partitions = 1;
         for (const auto & constraint_ast : metadata->getConstraints().getConstraints())
@@ -248,6 +248,9 @@ TopicResolution makeTopic(
             if (!partition)
                 return fail(fmt::format("Table {} has the partition {}, which is not a non-negative 32-bit integer, so it is not a Kafka topic",
                     table_id.getNameForLogs(), partition_id));
+            if (*partition >= MAX_NUM_PARTITIONS)
+                return fail(fmt::format("Table {} has the partition {}, which is not less than the limit of {} partitions of a Kafka topic",
+                    table_id.getNameForLogs(), partition_id, MAX_NUM_PARTITIONS));
             num_partitions = std::max<Int64>(num_partitions, static_cast<Int64>(*partition) + 1);
         }
 
@@ -1233,6 +1236,9 @@ void createTopic(
         num_partitions = 1;
     if (num_partitions <= 0)
         throw Error(ErrorCode::INVALID_PARTITIONS, ErrorCodes::BAD_ARGUMENTS, "The number of partitions must be positive");
+    if (num_partitions > MAX_NUM_PARTITIONS)
+        throw Error(ErrorCode::INVALID_PARTITIONS, ErrorCodes::BAD_ARGUMENTS,
+            "The number of partitions {} is larger than the limit of {}", num_partitions, MAX_NUM_PARTITIONS);
 
     auto context = make_context();
     StorageID table_id = topicTableId(name, settings, context);
@@ -1247,7 +1253,7 @@ void createTopic(
         if (config_name == "retention.ms")
         {
             Int64 retention_ms = 0;
-            if (!tryParse(retention_ms, *config_value))
+            if (!tryParse(retention_ms, *config_value) || retention_ms < -1)
                 throw Error(ErrorCode::INVALID_CONFIG, ErrorCodes::BAD_ARGUMENTS, "Invalid value of `retention.ms`: {}", *config_value);
             /// A record without a timestamp (-1 in Kafka) is stored as a time before 1970, which would make it expired
             /// as soon as it is written, so its retention is counted from the time it was written, as in Kafka,
@@ -1255,9 +1261,9 @@ void createTopic(
             /// `TTL` is checked with a precision of one second: the expiry time in milliseconds is rounded up to a whole
             /// second, so a record is never deleted before `retention.ms` passes, and at most one second later.
             /// A retention of more than 3000 years (such as `Long.MAX_VALUE`) never expires a record, and the sum would
-            /// overflow, so there is no `TTL` then.
+            /// overflow, so there is no `TTL` then. As in Kafka, -1 is no limit, and 0 expires the records at the next merge.
             static constexpr Int64 max_retention_ms = 100'000'000'000'000;
-            if (retention_ms > 0 && retention_ms < max_retention_ms)
+            if (retention_ms >= 0 && retention_ms < max_retention_ms)
                 ttl = fmt::format(
                     " TTL toDateTime64(intDiv(toUnixTimestamp64Milli(if(toUnixTimestamp64Milli(timestamp) < 0, append_time, timestamp))"
                     " + {} + 999, 1000), 0)",

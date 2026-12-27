@@ -1,0 +1,14 @@
+fetch boundary timestamps: 0 [b'v0', b'v1']
+retention 0: 0
+retention -1: 0
+retention -2 rejected: True
+10001 partitions rejected: True
+2147483647 partitions rejected: True
+10000 partitions: 0
+constraint, partition 9999: 0
+constraint, partition 10000 rejected: True
+part in partition 20000 is not a topic: True
+retention 0 rows	0
+retention -1 has TTL	0
+not created	0
+9999	a

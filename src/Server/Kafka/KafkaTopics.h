@@ -130,6 +130,12 @@ constexpr bool isValidTopicName(std::string_view name)
     return !name.empty() && name.size() <= 249;
 }
 
+/// The limit of the number of partitions of a topic. Every request for the metadata of a topic lists all its partitions,
+/// so a topic with an arbitrary number of them (up to 2^31 - 1 in the protocol) would make a tiny request build a huge response.
+/// `CreateTopics` rejects a larger number, a `CHECK` constraint of a table does not advertise more partitions,
+/// and a table with a part in a partition beyond the limit is not a topic.
+constexpr Int32 MAX_NUM_PARTITIONS = 10'000;
+
 TopicResolution resolveTopic(const String & name, const BrokerSettings & settings, ContextPtr context);
 
 /// The names of the topics in the default database, which the user is allowed to see.
