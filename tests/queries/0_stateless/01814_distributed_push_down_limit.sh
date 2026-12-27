@@ -53,11 +53,16 @@ function test_distributed_push_down_limit_with_query_log()
     #   about optimize_aggregation_in_order,
     # - limit push down can be checked only with optimize_aggregation_in_order,
     #   since otherwise the query will be canceled too early, and read_rows will be
-    #   small; for the same reason the aggregation must not stop early by itself.
+    #   small; for the same reason the aggregation must not stop early by itself,
+    # - each shard reads in one stream: without the limit on groups of
+    #   optimize_trivial_group_by_limit_query the read in order is split into
+    #   layers of disjoint keys that are read in parallel, and the LIMIT takes the
+    #   rows of whichever layer comes first, so read_rows would depend on timing.
     local settings_and_opts=(
         --query_id "$query_id"
 
         --max_block_size 20
+        --max_threads 1
         --optimize_aggregation_in_order 1
         --optimize_trivial_group_by_limit_query 0
         --log_queries 1
