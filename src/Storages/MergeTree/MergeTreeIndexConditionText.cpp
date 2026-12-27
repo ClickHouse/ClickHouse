@@ -2297,9 +2297,9 @@ static bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, cons
     return true;
 }
 
-/// The result of the sub-DAG on the default value of its single input column, i.e. for a row with a missing map key
-/// or JSON path. Unknown (null) if it throws on the default value, e.g. `toUInt64(m['key'])` on an empty string,
-/// as in `filterResultForNotMatchedRows` for JOIN.
+/// The result of the predicate `node` (null if unknown) on the default value of the single input column of the sub-DAG,
+/// i.e. for a row with a missing map key or JSON path. Unknown if the predicate throws on the default value,
+/// e.g. `toUInt64(m['key'])` on an empty string, as in `filterResultForNotMatchedRows` for JOIN.
 static ColumnPtr evaluateSubDAGOnDefaultValue(const ActionsDAG & subdag, const ActionsDAG::Node & node)
 {
     const auto * input = subdag.getInputs().front();
@@ -2316,9 +2316,7 @@ static ColumnPtr evaluateSubDAGOnDefaultValue(const ActionsDAG & subdag, const A
     }
 }
 
-/// Whether the predicate of the sub-DAG may be true on the default value of its single input column.
-/// The text-search functions inside it must not be true there either: an index on the values can rewrite them to false,
-/// which makes a predicate like `NOT hasPhrase(m['key'], ...)` true.
+/// Checks the text-search functions inside as well: an index on the values can rewrite them to false, which makes `NOT f` true.
 static bool mayBeTrueOnDefaultValue(const ActionsDAG & subdag)
 {
     auto nodes = subdag.getOutputs();

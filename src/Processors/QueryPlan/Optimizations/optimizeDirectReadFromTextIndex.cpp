@@ -535,7 +535,6 @@ public:
         const auto * filter_node = filter_column_name.empty() ? nullptr : &actions_dag.findInOutputs(filter_column_name);
 
         /// Copy pointers to nodes to avoid the modification of nodes in the dag while iterating over them.
-        /// Children come first, so that the predicate a hint keeps can include the rewrites of its arguments.
         ActionsDAG::NodeRawConstPtrs nodes_ptrs;
         visitNodesPostOrder(actions_dag.getNodesPointers(), [&](const ActionsDAG::Node * node) { nodes_ptrs.push_back(node); });
 
@@ -548,7 +547,6 @@ public:
 
         if (replacements.empty())
         {
-            /// Remove the nodes of a rewrite that `processTextIndexFunction` dropped.
             if (actions_dag.getNodes().size() != nodes_ptrs.size())
                 actions_dag.removeUnusedActions(original_inputs);
 
@@ -614,7 +612,6 @@ private:
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
-    /// Text-search functions rewritten by `processTextIndexFunction`, by the original node.
     NodesReplacementMap rewritten_functions;
 
     VectorWithMemoryTracking<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context)
@@ -652,8 +649,7 @@ private:
                 continue;
 
             /// The search query is built from the canonicalized subtree, but the rewrites below apply to
-            /// the original node, so check that node as well. A key-existence query does not use the tokenizer argument:
-            /// it is kept for the missing-key check in `processTextIndexFunction`, but adds no hint.
+            /// the original node, so check that node as well.
             const auto function_name = function_node.function_base->getName();
             const bool can_answer = text_index_condition.canAnswerFunctionNode(function_node);
             const bool ignores_tokenizer_argument = MergeTreeIndexConditionText::needApplyTokenizer(function_name) && search_query->getFunctionName() != function_name;
@@ -718,7 +714,7 @@ private:
             if (node != &function_node)
             {
                 rewritten_functions[&function_node] = node;
-                /// Do not rewrite the arguments again: the function gives the same result with and without an enclosing predicate.
+                /// `replaceNodes` must not rewrite the arguments of a rewritten function.
                 rewritten_functions[node] = node;
             }
         }
@@ -740,8 +736,7 @@ private:
 
         auto function_name = function_node.function_base->getName();
 
-        /// A key-existence query (`mapContainsKey`, `JSONPathExists`) comes from an index on the keys or paths,
-        /// not on the searched value, so its transforms do not apply.
+        /// A `mapContainsKey` or `JSONPathExists` query comes from an index on the keys or paths: its transforms do not apply to the value.
         const SelectedCondition * condition = nullptr;
         for (const auto & selected_condition : selected_conditions)
         {
@@ -984,9 +979,8 @@ private:
         if (!new_function_node->result_type->equals(*function_node.result_type))
             new_function_node = &actions_dag.addCast(*new_function_node, function_node.result_type, "", context);
 
-        /// The other selected conditions are key-existence ones: the index skipped granules and adds hints assuming that
-        /// this predicate and the ones enclosing it are false for a missing key or path. Rewrite only if the value for
-        /// a missing key or path stays the same.
+        /// An index on the keys or paths skips granules and adds hints assuming that this predicate and the ones enclosing it
+        /// are false for a missing key or path, so the rewrite must not change the value there.
         if (selected_conditions.size() > 1)
         {
             auto default_value = condition_text.evaluateOnDefaultValue(function_node);
@@ -1102,7 +1096,6 @@ private:
                 children.push_back(hint);
             }
 
-            /// The predicate keeps the rewrites of the text-search functions in its arguments.
             if (!has_exact_search)
                 children.push_back(replaceNodes(actions_dag, &function_node, rewritten_functions));
 

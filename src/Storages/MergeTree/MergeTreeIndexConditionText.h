@@ -192,8 +192,7 @@ public:
     /// Returns the name of the virtual column that replaces the function node of the query,
     /// or nothing if the query is not one of this condition or cannot be read directly.
     [[nodiscard]] std::optional<String> tryGetVirtualColumnName(const TextSearchQuery & query, const String & index_name) const;
-    /// The value of the node for a row with a missing map key or JSON path, i.e. on the default value of its single input.
-    /// Nothing if it cannot be evaluated.
+    /// The value of the node on the default value of its single input (a missing map key or JSON path), or nothing if unknown.
     [[nodiscard]] std::optional<Field> evaluateOnDefaultValue(const ActionsDAG::Node & node) const;
 
     [[nodiscard]] TextIndexTokensCachePtr tokensCache() const { return tokens_cache; }
