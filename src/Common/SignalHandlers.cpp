@@ -91,9 +91,10 @@ static constexpr int unwind_fault_signals[] = {
 };
 
 
-void call_default_signal_handler([[maybe_unused]] int sig)
+void call_default_signal_handler(int sig)
 {
 #if !defined(OS_HAS_SIGNAL_HANDLERS)
+    UNUSED(sig);
     /// Nothing to restore, and nothing to raise it with.
     return;
 #else
@@ -298,7 +299,11 @@ static DISABLE_SANITIZER_INSTRUMENTATION void appendToSanitizerReport(const char
 {
     unsigned long i = sanitizer_report_size;
     while (*str != '\0' && i < sizeof(sanitizer_report) - 1)
-        sanitizer_report[i++] = *str++;
+    {
+        sanitizer_report[i] = *str;
+        ++i;
+        ++str;
+    }
     sanitizer_report_size = i;
 }
 
@@ -554,10 +559,12 @@ void SignalListener::run()
     while (true)
     {
         {
+#if defined(OS_LINUX)
             /// A daemon's process-directed signals are delivered to this thread only, and only while it waits for a record.
             std::optional<BlockSignalsScope> take_process_signals;
             if (daemon)
                 take_process_signals.emplace(processDirectedHandledSignals(), SIG_UNBLOCK);
+#endif
             if (in.eof())
                 break;
         }

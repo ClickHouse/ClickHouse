@@ -65,7 +65,8 @@ bool AllocationQueue::insertAllocation(ResourceAllocation & allocation, Resource
     }
 
     // Prepare allocation
-    allocation.unique_id = ++last_unique_id;
+    ++last_unique_id;
+    allocation.unique_id = last_unique_id;
 
     if (pending) // Enqueue as a pending new allocation
     {
@@ -380,7 +381,8 @@ bool AllocationQueue::moveExemptToFront() // TSA_REQUIRES(mutex)
     auto first_held = pending_allocations.begin();
     for (auto it = pending_allocations.begin(); it != pending_allocations.end();)
     {
-        auto current = it++;
+        auto current = it;
+        ++it; // Advance before moving
         if (!current->exempt_from_admission_threshold)
             continue;
         if (current == first_held)

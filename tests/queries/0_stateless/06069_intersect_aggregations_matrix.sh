@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-msan
 # no-fasttest: uniqTheta requires datasketches
+# no-msan: ~300 statements cost ~280 s under MSan; 05899 and 06070 run intersectAggregations under MSan
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

@@ -75,3 +75,54 @@ DROP DICTIONARY d_dep;
 DROP TABLE t_dep_src;
 SELECT 'source droppable after the successful drop', count() FROM system.tables WHERE database = currentDatabase() AND name IN ('d_dep', 't_dep_src');
 "
+
+# The same for a table that failed to load at startup, which DROP removes without loading it.
+# Every clickhouse-local run is a restart.
+data_dir="${CLICKHOUSE_TMP}/data_${CLICKHOUSE_DATABASE}"
+rm -rf "$data_dir"
+${CLICKHOUSE_LOCAL} --path "$data_dir" --query "
+CREATE DATABASE d;
+CREATE TABLE d.src (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k);
+CREATE TABLE d.t (k UInt64, v UInt64 DEFAULT joinGet('d.src', 'v', k)) ENGINE = Memory SETTINGS max_rows_to_keep = 100;
+"
+# A setting value that this version does not know makes the table fail to load.
+sed -i "s/max_rows_to_keep = 100/max_rows_to_keep = 'from_a_newer_version'/" "$(find "$data_dir/store" -name 't.sql')"
+${CLICKHOUSE_LOCAL} --path "$data_dir" --query "
+SYSTEM ENABLE FAILPOINT drop_table_fail_before_metadata_drop;
+DROP TABLE d.t; -- { serverError FAULT_INJECTED }
+SELECT 'unloadable table: source still protected after the failed drop';
+DROP TABLE d.src; -- { serverError HAVE_DEPENDENT_OBJECTS }
+
+SYSTEM ENABLE FAILPOINT drop_table_fail_after_metadata_drop;
+DROP TABLE d.t; -- { serverError FAULT_INJECTED }
+DROP TABLE d.src;
+SELECT 'unloadable table: source droppable once the table is gone', count() FROM system.tables WHERE database = 'd';
+"
+
+# The restored dependencies follow the name: repair the table in the same process
+# (DETACH, fix its metadata file, ATTACH), give it a dependent, and exchange it with another table.
+rm -rf "$data_dir"
+${CLICKHOUSE_LOCAL} --path "$data_dir" --query "
+CREATE DATABASE d;
+CREATE TABLE d.src (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k);
+CREATE TABLE d.t (k UInt64, v UInt64 DEFAULT joinGet('d.src', 'v', k)) ENGINE = Memory SETTINGS max_rows_to_keep = 100;
+CREATE TABLE d.u (k UInt64, v UInt64) ENGINE = Memory;
+"
+metadata="$(find "$data_dir/store" -name 't.sql')"
+cp "$metadata" "$data_dir/t.sql.good"
+sed -i "s/max_rows_to_keep = 100/max_rows_to_keep = 'from_a_newer_version'/" "$metadata"
+${CLICKHOUSE_LOCAL} --path "$data_dir" --query "
+SYSTEM ENABLE FAILPOINT drop_table_fail_before_metadata_drop;
+DROP TABLE d.t; -- { serverError FAULT_INJECTED }
+DETACH TABLE d.t;
+INSERT INTO FUNCTION file('$metadata', 'RawBLOB') SELECT * FROM file('$data_dir/t.sql.good', 'RawBLOB')
+SETTINGS engine_file_truncate_on_insert = 1;
+ATTACH TABLE d.t;
+CREATE DICTIONARY d.dict (k UInt64, v UInt64) PRIMARY KEY k SOURCE(CLICKHOUSE(TABLE 't' DB 'd')) LAYOUT(FLAT()) LIFETIME(0);
+EXCHANGE TABLES d.t AND d.u;
+SELECT 'repaired and exchanged: the table with the dependent is protected';
+DROP TABLE d.t; -- { serverError HAVE_DEPENDENT_OBJECTS }
+DROP TABLE d.u;
+SELECT 'repaired and exchanged: the other table is droppable', count() FROM system.tables WHERE database = 'd' AND name = 'u';
+"
+rm -rf "$data_dir"

@@ -28,6 +28,9 @@ public:
     Strings default_settings;
     NameToNameVector query_parameters;
 
+    /// `query_parameters` as a map: the last binding of a repeated name wins, as in `ReplaceQueryParameterVisitor`.
+    NameToNameMap getQueryParametersMap() const;
+
     /** Get the text that identifies this element. */
     String getID(char) const override { return "Set"; }
 

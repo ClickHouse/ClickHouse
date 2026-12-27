@@ -265,6 +265,12 @@
       "/clickstack/observability/features/dashboards/overview"
     ]
   ],
+  "/clickstack/features/dashboards/promql": [
+    [
+      "Open Source",
+      "/clickstack/features/dashboards/promql"
+    ]
+  ],
   "/clickstack/features/dashboards/release-markers": [
     [
       "Open Source",
@@ -2667,6 +2673,25 @@
       ]
     ]
   },
+  "/clickstack/demo-days/2026/2026-12-10": {
+    "observabilityOnly": [
+      "observability-apps-improvements-ahead-of-beta",
+      "api-key-access-for-clickhouse-observability",
+      "usage-dashboard-with-ingestion-limits-and-alerts",
+      "pagerduty-eu-endpoint"
+    ],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-12-10"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-12-10"
+      ]
+    ]
+  },
   "/clickstack/observability/demo-days/2026/2026-04-03": {
     "observabilityOnly": [
       "rbac-for-predefined-dashboards"
@@ -3131,6 +3156,25 @@
       [
         "ClickHouse Observability",
         "/clickstack/observability/demo-days/2026/2026-12-04"
+      ]
+    ]
+  },
+  "/clickstack/observability/demo-days/2026/2026-12-10": {
+    "observabilityOnly": [
+      "observability-apps-improvements-ahead-of-beta",
+      "api-key-access-for-clickhouse-observability",
+      "usage-dashboard-with-ingestion-limits-and-alerts",
+      "pagerduty-eu-endpoint"
+    ],
+    "openSourceOnly": [],
+    "variants": [
+      [
+        "Open Source",
+        "/clickstack/demo-days/2026/2026-12-10"
+      ],
+      [
+        "ClickHouse Observability",
+        "/clickstack/observability/demo-days/2026/2026-12-10"
       ]
     ]
   }
