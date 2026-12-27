@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Core/QueryProcessingStage.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <optional>
 
 namespace DB
