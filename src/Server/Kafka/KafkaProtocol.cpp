@@ -2,12 +2,12 @@
 #include <Server/Kafka/KafkaError.h>
 
 #include <IO/CompressionMethod.h>
+#include <IO/Deflate/Checksums.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/Exception.h>
 
-#include <crc32c/crc32c.h>
 #include <snappy.h>
 
 #include <bit>
@@ -67,6 +67,13 @@ void writeBigEndian(String & out, T x)
 Int64 wrappingAdd(Int64 a, Int64 b)
 {
     return static_cast<Int64>(static_cast<UInt64>(a) + static_cast<UInt64>(b));
+}
+
+/// The difference of two values, which wraps around instead of overflowing, as `wrappingAdd` on the reading side.
+/// A client restores the value as the sum of the base and the delta with the same wrapping arithmetic of `long` in Java.
+Int64 wrappingSub(Int64 a, Int64 b)
+{
+    return static_cast<Int64>(static_cast<UInt64>(a) - static_cast<UInt64>(b));
 }
 
 /// The memory taken by the decoded records of one batch: the decompressed data and the parsed records.
@@ -452,7 +459,7 @@ std::string_view readRecordBatchHeader(Reader & reader, RecordBatch & batch, Int
             "Unsupported Kafka message format version {}, only version 2 is supported", static_cast<int>(magic));
 
     UInt32 crc = batch_reader.uint32();
-    UInt32 computed_crc = crc32c::Crc32c(batch_data.data() + 9, batch_data.size() - 9);
+    UInt32 computed_crc = Deflate::crc32c(0, batch_data.data() + 9, batch_data.size() - 9);
     if (crc != computed_crc)
         throw Error(ErrorCode::CORRUPT_MESSAGE, ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED,
             "Checksum mismatch in a Kafka record batch: expected {}, computed {}", crc, computed_crc);
@@ -608,7 +615,7 @@ void writeRecordBatch(String & out, const std::vector<Record> & records)
         body.clear();
         Writer body_writer(body);
         body_writer.int8(0); /// attributes
-        body_writer.varLong(record.timestamp - base_timestamp);
+        body_writer.varLong(wrappingSub(record.timestamp, base_timestamp));
         body_writer.varInt(static_cast<Int32>(record.offset - base_offset));
         writeVarBytes(body, record.key);
         writeVarBytes(body, record.value);
@@ -624,7 +631,7 @@ void writeRecordBatch(String & out, const std::vector<Record> & records)
     }
 
     patchBigEndian(out, batch_start + 8, static_cast<UInt32>(out.size() - batch_start - 12));
-    patchBigEndian(out, crc_pos, crc32c::Crc32c(out.data() + crc_start, out.size() - crc_start));
+    patchBigEndian(out, crc_pos, Deflate::crc32c(0, out.data() + crc_start, out.size() - crc_start));
 }
 
 void writeEmptyRecordBatch(String & out, Int64 last_offset)
@@ -649,7 +656,7 @@ void writeEmptyRecordBatch(String & out, Int64 last_offset)
     writer.int32(0); /// number of records
 
     patchBigEndian(out, batch_start + 8, static_cast<UInt32>(out.size() - batch_start - 12));
-    patchBigEndian(out, crc_pos, crc32c::Crc32c(out.data() + crc_start, out.size() - crc_start));
+    patchBigEndian(out, crc_pos, Deflate::crc32c(0, out.data() + crc_start, out.size() - crc_start));
 }
 
 ErrorCode getCurrentExceptionKafkaErrorCode()
