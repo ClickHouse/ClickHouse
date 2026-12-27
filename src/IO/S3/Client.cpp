@@ -42,6 +42,7 @@
 #include <Poco/Exception.h>
 
 #include <IO/Expect404ResponseScope.h>
+#include <IO/S3NoSlowDownRetryScope.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3/PocoHTTPClientFactory.h>
 #include <IO/S3/AWSLogger.h>
@@ -130,6 +131,9 @@ Client::RetryStrategy::RetryStrategy(const PocoHTTPClientConfiguration::RetryStr
 bool Client::RetryStrategy::ShouldRetry(const Aws::Client::AWSError<Aws::Client::CoreErrors>& error, long attemptedRetries) const
 {
     if (error.GetResponseCode() == Aws::Http::HttpResponseCode::MOVED_PERMANENTLY)
+        return false;
+
+    if (S3NoSlowDownRetryScope::isActive() && isSlowDownError(static_cast<Aws::S3::S3Errors>(error.GetErrorType())))
         return false;
 
     if (attemptedRetries >= config.max_retries)

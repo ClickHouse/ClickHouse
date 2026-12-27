@@ -1,0 +1,10 @@
+plain read
+shuffled
+every shard is read once
+1000000	10	1	10
+two-level aggregation
+5000	200	200	49999500000
+merged several buckets
+totals completed on the shards
+0	100000
+not shuffled

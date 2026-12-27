@@ -812,6 +812,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
             MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
             {
+                .data = reading->getMergeTreeData(),
                 .metadata_snapshot = reading->getStorageMetadata(),
                 .mutations_snapshot = reading->getMutationsSnapshot(),
                 .query_info = query_info,
@@ -1127,6 +1128,9 @@ UseProjectionsResult optimizeUseNormalProjections(
         union_node.step = std::make_unique<UnionStep>(std::move(input_headers));
         union_node.children = {iter->node->children[iter->next_child - 1], next_node};
         iter->node->children[iter->next_child - 1] = &union_node;
+
+        if (auto * projection_read = typeid_cast<ReadFromMergeTree *>(projection_reading_node.step.get()))
+            projection_read->setSplitFrom(*reading);
     }
 
     /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection

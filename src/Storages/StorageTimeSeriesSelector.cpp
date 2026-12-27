@@ -1147,11 +1147,9 @@ namespace
         auto & select_list = select_list_exp->children;
         ASTs where_conditions;
 
-        /// _CAST(id, '<id type>') AS id
-        /// The same type of `id` for every value of `return_columns` lets join the results of the table function by `id`.
-        ASTPtr id = make_cast(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID), config.table_id_type);
+        ASTPtr id = make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID);
 
-        /// timeSeriesStoreTags(_CAST(id, '<id type>'), tags, '__name__', metric_name, ...) AS id
+        /// timeSeriesStoreTags(id, tags, '__name__', metric_name, ...)
         /// The function returns `id` and registers the tags of the time series, once per time series.
         /// `tags` here is the map made below, or the column of the tags table with the setting `prefer_column_name_to_alias`,
         /// so the metric name and the tag columns are passed too.
@@ -1162,7 +1160,10 @@ namespace
             id = makeASTFunction("timeSeriesStoreTags", std::move(store_tags_args));
         }
 
-        select_list.push_back(std::move(id));
+        /// _CAST(<id>, '<id type>') AS id
+        /// The same type of `id` for every value of `return_columns` lets join the results of the table function by `id`.
+        /// The cast is the last: timeSeriesStoreTags returns its argument without LowCardinality.
+        select_list.push_back(make_cast(std::move(id), config.table_id_type));
         select_list.back()->setAlias(TimeSeriesColumnNames::ID);
 
         if (config.return_columns == ReturnColumns::Tags)

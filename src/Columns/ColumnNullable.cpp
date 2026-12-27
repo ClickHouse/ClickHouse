@@ -289,6 +289,33 @@ void ColumnNullable::updateHashFast(SipHash & hash) const
     nested_column->updateHashFast(hash);
 }
 
+VectorWithMemoryTracking<MutableColumnPtr> ColumnNullable::scatter(size_t num_columns, SelectorView selector) const
+{
+    VectorWithMemoryTracking<MutableColumnPtr> parts = nested_column->scatter(num_columns, selector);
+    for (auto & part : parts)
+        part = ColumnNullable::create(std::move(part));
+
+    /// Only the parts that receive a NULL get a null map, as with `insertFrom`.
+    if (const auto map = tryGetNullMapData())
+    {
+        VectorWithMemoryTracking<size_t> positions(num_columns);
+        VectorWithMemoryTracking<UInt8 *> part_null_maps(num_columns);
+        for (size_t row = 0; row < selector.size(); ++row)
+        {
+            const size_t part = selector[row];
+            if (const UInt8 is_null = (*map)[row])
+            {
+                if (!part_null_maps[part])
+                    part_null_maps[part] = assert_cast<ColumnNullable &>(*parts[part]).getNullMapData().data();
+                part_null_maps[part][positions[part]] = is_null;
+            }
+            ++positions[part];
+        }
+    }
+
+    return parts;
+}
+
 MutableColumnPtr ColumnNullable::cloneResized(size_t new_size) const
 {
     MutableColumnPtr new_nested_col = nested_column->cloneResized(new_size);
@@ -1544,7 +1571,7 @@ bool ColumnNullable::dynamicStructureEquals(const IColumn & rhs) const
     return rhs_nullable && nested_column->dynamicStructureEquals(rhs_nullable->getNestedColumn());
 }
 
-void ColumnNullable::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnNullable::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
     nested_source_columns.reserve(source_columns.size());
@@ -1556,7 +1583,7 @@ void ColumnNullable::takeOrCalculateStatisticsFrom(const VectorWithMemoryTrackin
 
         nested_source_columns.push_back(source_nullable->getNestedColumnPtr());
     }
-    nested_column->takeOrCalculateStatisticsFrom(nested_source_columns);
+    nested_column->takeOrCalculateStatisticsFrom(nested_source_columns, settings);
 }
 
 void ColumnNullable::gatherFromRows(const RowPointers & rows, size_t field_offset, size_t field_size, size_t begin, size_t count, PaddedPODArray<UInt8> *)
