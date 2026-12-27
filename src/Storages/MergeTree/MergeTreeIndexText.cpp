@@ -766,10 +766,23 @@ struct PatternScanBudget
     size_t max_decoded_bytes = std::numeric_limits<size_t>::max();
 };
 
+/// Number of tokens in the dictionary block `block_idx`, read from the start of the block.
+size_t readDictionaryBlockTokenCount(const DictionarySparseIndex & sparse_index, MergeTreeIndexReaderStream & dictionary_stream, size_t block_idx)
+{
+    dictionary_stream.seekToMark({sparse_index.getOffsetInFile(block_idx), 0});
+    auto & istr = *dictionary_stream.getDataBuffer();
+
+    UInt64 tokens_format = 0;
+    readVarUInt(tokens_format, istr);
+    UInt64 num_tokens = 0;
+    readVarUInt(num_tokens, istr);
+    return num_tokens;
+}
+
 /// Up to which bytes of decoded tokens the dictionary scan over `block_ranges` costs less than reading the rows that
 /// are still readable in the columns the index is built on. The scan decodes and matches every token of the blocks,
-/// so its cost has two parts: the per-token cost, estimated from the number of blocks times the dictionary block size
-/// of the index, and the per-byte cost of the decoded tokens, which the matcher reads. The cost of the rows is their
+/// so its cost has two parts: the per-token cost, estimated from the tokens counted in the part's own
+/// dictionary blocks, and the per-byte cost of the decoded tokens, which the matcher reads. The cost of the rows is their
 /// uncompressed bytes, estimated from the sizes of the indexed columns, which are known only for wide parts; for other
 /// parts, the total size of all columns is the estimate. The scan decodes each token once for all `num_pattern_queries`
 /// queries, and the filter reads each row once for all of them, but both match the bytes separately for every pattern,
@@ -790,6 +803,7 @@ struct PatternScanBudget
 PatternScanBudget getPatternScanBudget(
     const DictionarySparseIndex & sparse_index,
     const DictionaryBlockRanges & block_ranges,
+    MergeTreeIndexReaderStream & dictionary_stream,
     const MergeTreeIndexDeserializationState & state,
     size_t num_pattern_queries)
 {
@@ -831,7 +845,6 @@ PatternScanBudget getPatternScanBudget(
 
     size_t blocks_to_scan = 0;
     size_t compressed_bytes_to_scan = 0;
-    const size_t dictionary_block_size = typeid_cast<const MergeTreeIndexText &>(state.index).getParams().dictionary_block_size;
     for (const auto & [range_begin, range_end] : block_ranges)
     {
         blocks_to_scan += range_end - range_begin;
@@ -842,7 +855,17 @@ PatternScanBudget getPatternScanBudget(
             compressed_bytes_to_scan += end_offset - begin_offset;
     }
 
-    const size_t tokens_to_scan = blocks_to_scan * dictionary_block_size;
+    /// The ranges are ascending, so only the last one can hold the last block, which may be partial.
+    /// Read the first block last, so a scan that is kept starts in the block that is already decompressed.
+    double tokens_to_scan = 0;
+    if (!block_ranges.empty() && block_ranges.back().second == sparse_index.size() && !sparse_index.empty())
+    {
+        tokens_to_scan += static_cast<double>(readDictionaryBlockTokenCount(sparse_index, dictionary_stream, sparse_index.size() - 1));
+        --blocks_to_scan;
+    }
+    if (blocks_to_scan != 0)
+        tokens_to_scan += static_cast<double>(blocks_to_scan)
+            * static_cast<double>(readDictionaryBlockTokenCount(sparse_index, dictionary_stream, block_ranges.front().first));
 
     const auto & index_granularity = part_info.getIndexGranularity();
     size_t readable_rows = 0;
@@ -852,7 +875,7 @@ PatternScanBudget getPatternScanBudget(
     const double readable_bytes = static_cast<double>(indexed_columns_bytes) * static_cast<double>(readable_rows) / static_cast<double>(total_rows);
     const double cost_per_byte = 1.0 + static_cast<double>(std::max<size_t>(num_pattern_queries, 1)) / PATTERN_MATCH_COST_RATIO;
     const double filter_cost = readable_bytes * cost_per_byte;
-    const double tokens_cost = static_cast<double>(tokens_to_scan) * PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES;
+    const double tokens_cost = tokens_to_scan * PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES;
 
     double max_decoded_bytes = (filter_cost - tokens_cost) / cost_per_byte;
     if (tokens_to_scan < MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN)
@@ -1158,7 +1181,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     /// The scan also stops, with the same result, as soon as the decoded tokens exceed this budget.
     PatternScanBudget scan_budget;
     if (!intersect_dictionary)
-        scan_budget = getPatternScanBudget(sparse_index, block_ranges, state, analyzer->getNumPatternQueries());
+        scan_budget = getPatternScanBudget(sparse_index, block_ranges, dictionary_stream, state, analyzer->getNumPatternQueries());
 
     if (scan_budget.skip)
     {
