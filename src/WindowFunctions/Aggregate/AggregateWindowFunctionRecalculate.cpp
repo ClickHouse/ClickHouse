@@ -40,13 +40,15 @@ public:
                 covered_end = frame_start;
             }
 
+            Int64 added_rows = 0;
             if (covered_end < frame_end)
             {
                 state.add(function, arguments, covered_end, frame_end);
+                added_rows = frame_end - covered_end;
                 covered_end = frame_end;
             }
 
-            state.insertResultInto(function, result);
+            state.insertResultInto(function, result, frame_end - frame_start, added_rows);
             state.repeatLastResult(result, to - from - 1);
             from = to;
         }

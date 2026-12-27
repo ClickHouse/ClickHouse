@@ -1435,6 +1435,21 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
     return estimator_builder.getEstimator();
 }
 
+ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics(
+    const RangesInDataParts & parts, ContextPtr local_context) const
+{
+    if (!local_context->getSettingsRef()[Setting::use_statistics] || parts.empty())
+        return nullptr;
+
+    if (std::ranges::none_of(parts, [](const RangesInDataPart & part) { return part.data_part->hasAnyStatistics(); }))
+        return nullptr;
+
+    ConditionSelectivityEstimatorBuilder estimator_builder(local_context);
+    for (const auto & part : parts)
+        estimator_builder.incrementRowCount(part.data_part->rows_count);
+    return estimator_builder.getEstimatorWithoutColumnStatistics();
+}
+
 void MergeTreeData::loadStatisticsOfPartsInParallel(
     size_t num_parts,
     size_t max_threads,
@@ -3170,6 +3185,33 @@ std::optional<UInt64> MergeTreeData::totalRowsByPartitionPredicateImpl(
     return res;
 }
 
+void MergeTreeData::MergingParams::checkNestedArraySizes(
+    const Block & merged_block, const NamesAndTypesList & stored_columns, const MergeTreeSettings & settings) const
+{
+    /// Merges of the other modes keep whole rows.
+    if ((mode != Aggregating && mode != Summing && mode != Coalescing) || !settings[MergeTreeSetting::share_nested_offsets])
+        return;
+
+    Block nested_arrays;
+    for (const auto & column : stored_columns)
+        if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
+            nested_arrays.insert(merged_block.getByName(column.name));
+
+    try
+    {
+        Nested::validateArraySizes(nested_arrays);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(
+            "while merging rows of {}MergeTree. A merge calculates each array on its own, but the arrays of a Nested structure "
+            "share their sizes in a data part, so the part is not written. If an array has a DEFAULT of another size, remove it with "
+            "ALTER TABLE ... MODIFY COLUMN ... REMOVE DEFAULT. Otherwise, copy the data with INSERT SELECT into a table with setting "
+            "share_nested_offsets = 0", getModeName());
+        throw;
+    }
+}
+
 String MergeTreeData::MergingParams::getModeName() const
 {
     switch (mode)
@@ -3968,7 +4010,7 @@ static bool isCreationRolledBack(IMergeTreeDataPart & part, LoggerPtr log)
     }
 }
 
-void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
+MergeTreeData::MutableDataPartsVector MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
 {
     auto component_guard = Coordination::setCurrentComponent("MergeTreeData::loadDataParts");
     Stopwatch watch;
@@ -4111,6 +4153,7 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
 
     MutableDataPartsVector broken_parts_to_detach;
     MutableDataPartsVector duplicate_parts_to_remove;
+    MutableDataPartsVector broken_rolled_back_parts;
 
     size_t suspicious_broken_parts = 0;
     size_t suspicious_broken_parts_bytes = 0;
@@ -4137,9 +4180,7 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
                 const bool part_storage_is_writable = !is_static_storage && !is_table_readonly && !res.part->isStoredOnReadonlyDisk();
                 if (hasUniqueKey() && part_storage_is_writable && isCreationRolledBack(*res.part, log.load()))
                 {
-                    LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
-                        res.part->getDataPartStorage().getFullPath());
-                    res.part->remove();
+                    broken_rolled_back_parts.push_back(res.part);
                     continue;
                 }
 
@@ -4394,6 +4435,8 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
         if (!leader_election_follower_refresh)
             refresh_parts_task->scheduleAfter(refresh_parts_interval);
     }
+
+    return broken_rolled_back_parts;
 }
 
 bool MergeTreeData::mayRetirePartsFromMemory(bool strict_takeover) const
@@ -5152,6 +5195,14 @@ catch (...)
 }
 
 void MergeTreeData::loadOutdatedDataParts(bool is_async)
+{
+    std::exception_ptr sync_retryable_exception;
+    loadOutdatedDataPartsImpl(is_async, sync_retryable_exception);
+    if (sync_retryable_exception)
+        std::rethrow_exception(sync_retryable_exception);
+}
+
+void MergeTreeData::loadOutdatedDataPartsImpl(bool is_async, std::exception_ptr & sync_retryable_exception)
 try
 {
     /// Started before the metadata commit of a `table_readonly` 1 -> 0 `ALTER`, see `StorageMergeTree::alter`.
@@ -5403,9 +5454,13 @@ try
 
     if (has_retryable_exception)
     {
-        /// Synchronous loading (on table drop) has no task to retry with, so it fails fast as before.
+        /// Synchronous loading (on table drop) has no task to retry with, so the caller gets the error.
+        /// It is not rethrown here: the handler below terminates the server.
         if (!is_async)
-            std::rethrow_exception(retryable_exception);
+        {
+            sync_retryable_exception = retryable_exception;
+            return;
+        }
 
         LOG_WARNING(log, "Loading of outdated data parts was interrupted by a retryable error, will retry later. "
             "Loaded {} parts, {} left unloaded. Error: {}",
@@ -14049,11 +14104,20 @@ MergeTreeData::DataPartsVector MergeTreeData::getDataPartsVectorForInternalUsage
                     }
 
                     if (it == range.end())
-                        res.push_back(*buf_it++);
+                    {
+                        res.push_back(*buf_it);
+                        ++buf_it;
+                    }
                     else if (buf_it == buf.end() || !LessDataPart()(*buf_it, *it))
-                        res.push_back(*it++);
+                    {
+                        res.push_back(*it);
+                        ++it;
+                    }
                     else
-                        res.push_back(*buf_it++);
+                    {
+                        res.push_back(*buf_it);
+                        ++buf_it;
+                    }
                 }
             }
             else
@@ -18158,8 +18222,12 @@ void MergeTreeData::removeQueryIdNoLock(const String & query_id) const
     auto it = query_id_set.find(query_id);
     if (it == query_id_set.end())
         LOG_WARNING(log, "We have query_id removed but it's not recorded. This is a bug");
-    else if (--it->second == 0)
-        query_id_set.erase(it);
+    else
+    {
+        --it->second;
+        if (it->second == 0)
+            query_id_set.erase(it);
+    }
 }
 
 std::shared_ptr<QueryIdHolder> MergeTreeData::getQueryIdHolder(const String & query_id, UInt64 max_concurrent_queries) const

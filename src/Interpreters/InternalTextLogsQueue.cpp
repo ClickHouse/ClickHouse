@@ -71,14 +71,22 @@ void InternalTextLogsQueue::pushMessage(int priority, std::string_view source, c
     const auto now = std::chrono::system_clock::now().time_since_epoch();
 
     size_t i = 0;
-    columns[i++]->insert(static_cast<UInt64>(std::chrono::duration_cast<std::chrono::seconds>(now).count()));
-    columns[i++]->insert(static_cast<UInt64>(std::chrono::duration_cast<std::chrono::microseconds>(now).count() % 1000000));
-    columns[i++]->insert(DNSResolver::instance().getHostName());
-    columns[i++]->insert(query_id);
-    columns[i++]->insert(static_cast<UInt64>(0)); /// thread_id
-    columns[i++]->insert(static_cast<Int64>(priority));
-    columns[i++]->insert(String(source));
-    columns[i++]->insert(text);
+    columns[i]->insert(static_cast<UInt64>(std::chrono::duration_cast<std::chrono::seconds>(now).count()));
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(std::chrono::duration_cast<std::chrono::microseconds>(now).count() % 1000000));
+    ++i;
+    columns[i]->insert(DNSResolver::instance().getHostName());
+    ++i;
+    columns[i]->insert(query_id);
+    ++i;
+    columns[i]->insert(static_cast<UInt64>(0)); /// thread_id
+    ++i;
+    columns[i]->insert(static_cast<Int64>(priority));
+    ++i;
+    columns[i]->insert(String(source));
+    ++i;
+    columns[i]->insert(text);
+    ++i;
 
     pushOrDrop(std::move(columns));
 }
