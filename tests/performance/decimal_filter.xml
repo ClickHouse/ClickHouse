@@ -1,0 +1,38 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>
+        CREATE TABLE decimal_filter (p UInt8, d32 Decimal32(2), d64 Decimal64(2), d128 Decimal128(2), t DateTime64(3))
+        ENGINE = Memory
+    </create_query>
+    <fill_query>
+        INSERT INTO decimal_filter
+        SELECT sipHash64(number) % 100, number % 100000, number % 100000, number, toDateTime64(number, 3) FROM numbers(20000000)
+    </fill_query>
+
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>d32</value>
+                <value>d64</value>
+                <value>d128</value>
+                <value>t</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>percent</name>
+            <values>
+                <value>5</value>
+                <value>50</value>
+                <value>90</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <query><![CDATA[SELECT max({column}) FROM decimal_filter WHERE p < {percent}]]></query>
+
+    <drop_query>DROP TABLE decimal_filter</drop_query>
+</test>

@@ -18,6 +18,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnCompressed.h>
+#include <Columns/CompressBlock.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 #include <Columns/IColumnImpl.h>
@@ -504,6 +505,11 @@ ColumnPtr ColumnDecimal<T>::filter(IColumn::FilterView filt, ssize_t result_size
     static constexpr size_t SIMD_BYTES = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_BYTES * SIMD_BYTES;
 
+#if defined(__SSSE3__) || CH_SIMD_ARM
+    if constexpr (sizeof(T) <= 8)
+        doFilterAlignedShuffle<T, Container, SIMD_BYTES>(filt_pos, filt_end_aligned, data_pos, res_data);
+#endif
+
     while (filt_pos < filt_end_aligned)
     {
         UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
@@ -558,6 +564,14 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
     */
     static constexpr size_t SIMD_BYTES = 64;
     const UInt8 * filt_end_aligned = filt_pos + size / SIMD_BYTES * SIMD_BYTES;
+
+#if defined(__SSSE3__) || CH_SIMD_ARM
+    if constexpr (sizeof(T) <= 8)
+    {
+        for (; filt_pos < filt_end_aligned; filt_pos += SIMD_BYTES, data_pos += SIMD_BYTES)
+            res_size += compressBlock<T, SIMD_BYTES>(bytes64MaskToBits64Mask(filt_pos), data_pos, res_data + res_size);
+    }
+#endif
 
     while (filt_pos < filt_end_aligned)
     {
