@@ -18,6 +18,8 @@ SELECT * FROM format(TSV, '2020-01-01\n[]\n');
 SELECT 'Complete alternatives are kept';
 DESCRIBE format(CSV, '"2020-01-01"\n"[1]"\n');
 SELECT * FROM format(CSV, '"2020-01-01"\n"[1]"\n');
+DESCRIBE format(CSV, '"[[1], [\'a\']]"\n"[[1], []]"\n');
+SELECT * FROM format(CSV, '"[[1], [\'a\']]"\n"[[1], []]"\n');
 DESCRIBE format(JSONEachRow, '{"a" : "2020-01-01"}\n{"a" : []}\n');
 SELECT * FROM format(JSONEachRow, '{"a" : "2020-01-01"}\n{"a" : []}\n');
 
