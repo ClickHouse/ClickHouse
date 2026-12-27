@@ -443,7 +443,7 @@ bool canUseFastPath(const LeftBlockState & left_block_state)
     return std::ranges::all_of(
         left_block_state.disjuncts,
         [](const DisjunctState & disjunct)
-        { return !disjunct.columns.null_map && disjunct.columns.join_mask_column.getKind() == JoinCommon::JoinMask::Kind::AllTrue; });
+        { return !disjunct.columns.rowNullMap() && disjunct.columns.join_mask_column.getKind() == JoinCommon::JoinMask::Kind::AllTrue; });
 }
 
 }

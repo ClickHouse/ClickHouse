@@ -25,13 +25,8 @@ class MatchedRowsStats;
 
 struct JoinOnKeyColumns
 {
-    Names key_names;
-
-    Columns materialized_keys_holder;
     ColumnRawPtrs key_columns;
-
     std::optional<NullMapView> null_map;
-    ColumnPtr null_map_holder;
 
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
@@ -46,14 +41,14 @@ struct JoinOnKeyColumns
 
     JoinOnKeyColumns(
         const ScatteredBlock & block,
-        const Names & key_names_,
+        const Names & key_names,
         const String & cond_column_name,
         bool keep_lowcardinality = false,
         bool reads_replicated_keys = false);
 
-    /// Treat the stored positions as the input rows for the hash table probe.
-    /// Keep the null map but apply the original `ON` mask later, in logical row order.
-    [[nodiscard]] JoinOnKeyColumns ofValues() const;
+    /// With indexed keys, `ValuesLookup` has already recorded a miss for every `NULL`
+    /// position. Only the `ON` mask can still differ between copies of one key.
+    [[nodiscard]] std::optional<NullMapView> rowNullMap() const { return key_value_indexes ? std::nullopt : null_map; }
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per
@@ -61,9 +56,13 @@ struct JoinOnKeyColumns
     /// 1 = skip). Without an ON-section condition it returns the null map itself, with no
     /// copy, or nullptr when the keys are not nullable either: then no row is skipped.
     /// With a condition it fills `buffer` with the merged null-and-mask bytes of every
-    /// row of the block. For indexed keys, the probe of `ofValues` handles the null map
+    /// row of the block. For indexed keys, `ValuesLookup` handles the null map
     /// and only the mask remains to check when replaying matches.
     const UInt8 * buildRowSkipData(IColumn::Filter & buffer) const;
+
+private:
+    Columns materialized_keys_holder;
+    ColumnPtr null_map_holder;
 };
 
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.

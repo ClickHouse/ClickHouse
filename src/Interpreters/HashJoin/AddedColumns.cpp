@@ -13,12 +13,11 @@ namespace DB
 
 JoinOnKeyColumns::JoinOnKeyColumns(
     const ScatteredBlock & block,
-    const Names & key_names_,
+    const Names & key_names,
     const String & cond_column_name,
     bool keep_lowcardinality,
     bool reads_replicated_keys)
-    : key_names(key_names_)
-    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
+    : join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
 {
     const Block & source_block = block.getSourceBlock();
 
@@ -52,15 +51,6 @@ JoinOnKeyColumns::JoinOnKeyColumns(
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_keys_holder);
     null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
-}
-
-JoinOnKeyColumns JoinOnKeyColumns::ofValues() const
-{
-    chassert(key_value_indexes);
-    JoinOnKeyColumns values = *this;
-    values.key_value_indexes.reset();
-    values.join_mask_column = JoinCommon::JoinMask(true, key_columns.front()->size());
-    return values;
 }
 
 namespace
@@ -110,9 +100,7 @@ const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCo
 
 const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer) const
 {
-    /// `ValuesLookup` has already recorded each `NULL` position as a miss. Only the
-    /// `ON` mask can still differ between rows with the same position.
-    return DB::buildRowSkipData(key_value_indexes ? std::nullopt : null_map, join_mask_column, buffer);
+    return DB::buildRowSkipData(rowNullMap(), join_mask_column, buffer);
 }
 
 void LazyOutput::addRef(UInt64 ref_word)

@@ -24,9 +24,10 @@ SELECT count(), sum(cityHash64(x.s, y.v)) FROM (SELECT k, s FROM (SELECT if(n % 
 INNER JOIN r AS y ON x.k = y.k SETTINGS join_algorithm = 'hash';
 
 -- Copies of one `UInt128` key share a lookup, but only one copy satisfies the `ON` condition.
+-- Resume the probe across output blocks so the mask also applies to cached matches.
 SELECT count(), sum(cityHash64(x.s, y.v)) FROM (SELECT u, a, s FROM (SELECT toUInt128(n % 50) AS u, s FROM t) ARRAY JOIN range(3) AS a) AS x
 LEFT JOIN (SELECT toUInt128(number % 50) AS u, toString(number) AS v FROM numbers(200)) AS y ON x.u = y.u AND x.a = 0
-SETTINGS join_algorithm = 'hash';
+SETTINGS join_algorithm = 'hash', max_joined_block_size_rows = 128;
 
 -- The `LIMIT` keeps the runtime filter above the probe's `ARRAY JOIN` without
 -- discarding rows. Only keys ending in 1 pass the filter.

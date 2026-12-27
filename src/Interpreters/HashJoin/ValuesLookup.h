@@ -16,6 +16,34 @@ extern const Event ReplicatedColumnsRepeatedRowsSkipped;
 namespace DB::JoinProbe
 {
 
+/// One probe over all stored keys. The columns and null map have one entry per
+/// position. The `ON` mask and the cached state of the row loop stay with the caller.
+struct FindValuesArgs
+{
+    const HashJoinTable & table;
+    const ColumnRawPtrs & columns;
+    std::optional<NullMapView> null_map;
+    ProbeRows rows;
+    bool enable_prefetch;
+};
+
+inline const UInt8 * skipBytesOf(const FindValuesArgs & args)
+{
+    return args.null_map ? args.null_map->data() : nullptr;
+}
+
+/// This getter is used once, even when the row loop resumes in several output batches.
+template <typename KeyGetter, bool is_asof_join>
+ALWAYS_INLINE KeyGetter keyGetterOf(const FindValuesArgs & args, [[maybe_unused]] bool prefetches)
+{
+    static_assert(!is_asof_join);
+    ColumnsHashing::RowRange range;
+    if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
+        range = joinKeyRows<KeyGetter>(
+            args.null_map, JoinCommon::JoinMask(true, args.rows.size), ScatteredBlock::Selector(args.rows.size), prefetches);
+    return createJoinKeyGetter<KeyGetter, is_asof_join>(args.columns, args.table.keySizes(), args.table.keyRange(), range);
+}
+
 /// Probe the referenced positions once per left block, then deliver the results in row order.
 ///
 ///     stored keys  = [Paris, Rome]
@@ -79,13 +107,13 @@ private:
         using FindResult = Result<Maps>;
         static_assert(std::is_same_v<FindResult, typename KeyGetterForType<TYPE, const JoinMapOf<TYPE, Maps>>::Type::FindResult>);
 
-        /// Probe the compact keys as ordinary rows using their own null map.
-        DisjunctState values(args.keys().ofValues());
-        const size_t num_values = values.columns.key_columns.front()->size();
+        const auto & keys = args.keys();
+        const size_t num_values = keys.key_columns.front()->size();
         auto results = std::make_shared<VectorWithMemoryTracking<FindResult>>(num_values);
-        const FindKeysArgs values_args{
+        const FindValuesArgs values_args{
             .table = args.table,
-            .disjunct = values,
+            .columns = keys.key_columns,
+            .null_map = keys.null_map,
             .rows = {.first = 0, .rows = nullptr, .size = num_values},
             .enable_prefetch = args.enable_prefetch};
 
@@ -95,12 +123,12 @@ private:
             if (result.isFound())
                 (*results)[value] = result;
         };
-        if (values.columns.null_map)
+        if (values_args.null_map)
             PrefetchingLookup::run<TYPE, Maps, /*fast_path=*/false, /*row_list=*/false>(values_args, store);
         else
             PrefetchingLookup::run<TYPE, Maps, /*fast_path=*/true, /*row_list=*/false>(values_args, store);
 
-        const size_t num_rows = args.keys().key_value_indexes->size();
+        const size_t num_rows = keys.key_value_indexes->size();
         chassert(num_rows >= num_values);
         ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - num_values);
         return results;

@@ -18,7 +18,7 @@ struct PrefetchingLookup
     static constexpr bool supports = true;
 
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, bool row_list, typename OnRow>
-    ALWAYS_INLINE static size_t run(const FindKeysArgs & args, OnRow && on_row)
+    ALWAYS_INLINE static size_t run(const auto & args, OnRow && on_row)
     {
         using Map = const JoinMapOf<TYPE, Maps>;
         using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
@@ -26,7 +26,7 @@ struct PrefetchingLookup
         constexpr bool is_asof_join = std::is_same_v<Maps, HashJoin::MapsAsof>;
 
         chassert(row_list == (args.rows.rows != nullptr));
-        const Map & map = args.table.mapOf<TYPE, Maps>();
+        const Map & map = args.table.template mapOf<TYPE, Maps>();
 
         constexpr bool can_prefetch = join_prefetch_supported<KeyGetter, Map>;
 
