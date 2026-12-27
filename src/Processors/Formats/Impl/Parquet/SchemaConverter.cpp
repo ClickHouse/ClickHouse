@@ -63,6 +63,20 @@ SchemaConverter::SchemaConverter(
             }
         }
     }
+
+    /// The older `ClickHouse v...` spelling needs no match: no writer that emitted it had OPTIONAL groups.
+    if (std::string_view(file_metadata.created_by).starts_with("ClickHouse version "))
+    {
+        nullable_group_levels_trusted = false;
+        for (const auto & kv : file_metadata.key_value_metadata)
+        {
+            if (kv.key == "clickhouse.nullable_group_def_levels")
+            {
+                nullable_group_levels_trusted = true;
+                break;
+            }
+        }
+    }
 }
 
 bool SchemaConverter::isAbsentFromFile(const String & path) const
@@ -229,6 +243,7 @@ void SchemaConverter::prepareForReading()
         missing_output.missing_column_default = std::move(missing_column_default);
     }
 
+    planGroupNullMapDerivation();
 }
 
 NamesAndTypesList SchemaConverter::inferSchema()
@@ -903,12 +918,9 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
     primitive.name = node.name;
     primitive.levels = levels;
     primitive.output_nullable = output_nullable || (output_nullable_if_not_json && !typeid_cast<const DataTypeObject *>(inferred_type.get()));
+    primitive.nullable_group_defs = nullable_group_defs;
     primitive.output_holds_null = output_holds_null;
     primitive.is_requested_column = node.is_requested_column;
-    /// Leaf of a physically-nullable struct read as Nullable(Tuple(...)): its def-level null map is
-    /// the group null map. Keep that null map (don't throw on the group-null rows) and fill defaults
-    /// there; the group null map wraps the ColumnTuple in Reader::formOutputColumn.
-    primitive.group_nullable = nullable_tuple_group_depth > 0;
     primitive.decoder = std::move(decoder);
     primitive.decoded_type = decoded_type;
     for (const auto & level : levels)
@@ -1470,37 +1482,25 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     /// The requested type may wrap the tuple in Nullable (e.g. `Nullable(Tuple(...))` is a legal
     /// type). Unwrap it, match elements against the inner Tuple, and restore the wrapper below.
     ///
-    /// Two eligible cases, both requiring no optional/nullable STRUCT-group ancestor. Only Nullable
-    /// levels nested below the innermost array count: a Nullable level at or before it is the
-    /// optional wrapper of a LIST/MAP, whose nulls are normalized to empty collections by
-    /// processRepDefLevelsForArray and never reach the inner tuple null-map.
-    ///  1. REQUIRED or REPEATED group: always defined, so the outer Nullable is always-non-null.
-    ///     Restored via outer_type_hint (needs_cast) as an all-non-null wrapper.
-    ///  2. OPTIONAL group with an all-REQUIRED, non-array subtree: physically nullable struct. No
-    ///     descendant adds a definition level, so every leaf's def-level null map equals the group
-    ///     null map. We mark the leaves and the output so the assembled ColumnTuple is wrapped in
-    ///     ColumnNullable using that reconstructed null map (see OutputColumnInfo::nullable_group).
-    /// Otherwise keep the hint wrapped and let the check below reject it with TYPE_MISMATCH rather
-    /// than lose nulls. For an OPTIONAL group, processSubtree has already pushed this group's own
-    /// (non-array) level as levels.back(); exclude it when scanning for an ancestor.
-    size_t innermost_array_idx = 0;
-    for (size_t i = 0; i < levels.size(); ++i)
-        if (levels[i].is_array)
-            innermost_array_idx = i;
+    /// Where its nulls come from: 1. REPEATED, or REQUIRED below an array or the root: never NULL, restored by outer_type_hint.
+    /// 2. OPTIONAL: NULL where a definition level is below the group's own, which processSubtree pushed as levels.back().
+    /// 3. REQUIRED inside a nullable struct (as a subcolumn of one reads): NULL where that struct is, at levels.back().
     const bool group_is_optional = node.element->repetition_type == parq::FieldRepetitionType::OPTIONAL;
-    const size_t ancestor_end = levels.size() - (group_is_optional ? 1 : 0);
-    bool has_optional_ancestor = false;
-    for (size_t i = innermost_array_idx + 1; i < ancestor_end; ++i)
-        has_optional_ancestor |= !levels[i].is_array;
+    const UInt8 group_def = levels.back().def;
     bool nullable_group = false;
-    if (node.type_hint && node.type_hint->isNullable() && !has_optional_ancestor)
+    DataTypePtr nullable_group_type_hint;
+    if (node.type_hint && node.type_hint->isNullable())
     {
-        if (!group_is_optional)
-            node.type_hint = assert_cast<const DataTypeNullable &>(*node.type_hint).getNestedType();
-        else if (group_is_optional && tupleSubtreeIsAllRequired(file_metadata.schema, schema_idx - 1))
+        nullable_group_type_hint = node.type_hint;
+        if (group_is_optional)
         {
             node.type_hint = assert_cast<const DataTypeNullable &>(*node.type_hint).getNestedType();
             nullable_group = true;
+        }
+        else
+        {
+            node.type_hint = assert_cast<const DataTypeNullable &>(*node.type_hint).getNestedType();
+            nullable_group = !levels.back().is_array;
         }
     }
     /// Case 2 in schema inference mode (sample_block is null only there), where only the type is
@@ -1511,25 +1511,33 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
         && !node.type_hint
         && node.requested
         && group_is_optional
-        && !has_optional_ancestor
         && node.schema_context != SchemaContext::MapTuple
         && node.schema_context != SchemaContext::MapKey
         && options.format.schema_inference_allow_nullable_tuple_type
-        && !options.schema_inference_force_not_nullable
-        && tupleSubtreeIsAllRequired(file_metadata.schema, schema_idx - 1);
+        && !options.schema_inference_force_not_nullable;
 
-    /// Mark leaves recursed below as belonging to a physically-nullable group (case 2 above).
-    nullable_tuple_group_depth += nullable_group ? 1 : 0;
-    SCOPE_EXIT({ nullable_tuple_group_depth -= nullable_group ? 1 : 0; });
+    /// An equal level means an enclosing group already tracks it (case 3 directly inside case 2): one map serves both.
+    const bool track_group = nullable_group && (nullable_group_defs.empty() || nullable_group_defs.back() != group_def);
+    if (track_group)
+        nullable_group_defs.push_back(group_def);
+    SCOPE_EXIT({ if (track_group) nullable_group_defs.pop_back(); });
 
     /// In an all-REQUIRED subtree each leaf's definition levels are the null map of its root group, a parent's NULL included.
-    /// A Tuple read with input_format_null_as_default = 0 needs it where it can be NULL, unless an enclosing group reads it.
+    /// A Tuple read with input_format_null_as_default = 0 needs it where it can be NULL, unless an enclosing group reads one at its level.
     const bool group_null_map_from_leaf = sample_block && node.requested
         && (nullable_group
-            || (!options.format.null_as_default && group_null_map_leaves_depth == 0 && levels.size() > 1 && !levels.back().is_array
+            || (!options.format.null_as_default && group_null_map_leaves_def < group_def && !levels.back().is_array
                 && tupleSubtreeIsAllRequired(file_metadata.schema, tuple_schema_idx)));
-    group_null_map_leaves_depth += group_null_map_from_leaf ? 1 : 0;
-    SCOPE_EXIT({ group_null_map_leaves_depth -= group_null_map_from_leaf ? 1 : 0; });
+    const UInt8 enclosing_group_null_map_leaves_def = group_null_map_leaves_def;
+    if (group_null_map_from_leaf)
+    {
+        group_null_map_leaves_depth += 1;
+        group_null_map_leaves_def = group_def;
+    }
+    SCOPE_EXIT({
+        group_null_map_leaves_depth -= group_null_map_from_leaf ? 1 : 0;
+        group_null_map_leaves_def = enclosing_group_null_map_leaves_def;
+    });
 
     const DataTypeTuple * tuple_type_hint = typeid_cast<const DataTypeTuple *>(node.type_hint.get());
     if (node.type_hint && !tuple_type_hint && !typeid_cast<const DataTypeObject *>(node.type_hint.get()))
@@ -1794,10 +1802,10 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             output_type = makeNullable(output_type);
     }
 
-    /// Physically-nullable struct (OPTIONAL group, case 2 above): the assembled ColumnTuple must be
+    /// Nullable group (cases 2 and 3 above): the assembled ColumnTuple must be
     /// wrapped in ColumnNullable using the group null map. Make input_type Nullable(Tuple(...)) so
     /// the outer restore in processSubtree sees no type change (needs_cast stays off); the wrapping
-    /// is done in Reader::formOutputColumn keyed by OutputColumnInfo::nullable_group.
+    /// is done in Reader::formOutputColumn keyed by OutputColumnInfo::nullable_group_def.
     /// Read a leaf for the group null map when no requested element is in the file or no element read rejects group NULLs.
     bool no_leaf_rejects_group_nulls = !nullable_group && tuple_type_hint;
     for (size_t i = primitive_start; i < primitive_columns.size() && no_leaf_rejects_group_nulls; ++i)
@@ -1808,7 +1816,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     if (nullable_group && primitive_start == primitive_columns.size())
         throw Exception(ErrorCodes::TYPE_MISMATCH,
             "Requested type of column {} doesn't match parquet schema: physically nullable Tuple has no leaf to read its null "
-            "map from; requested type is {}", node.getNameForLogging(), node.type_hint->getName());
+            "map from; requested type is {}", node.getNameForLogging(), nullable_group_type_hint->getName());
     if (nullable_group)
         output_type = makeNullable(output_type);
 
@@ -1820,7 +1828,62 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     output.input_type = std::move(output_type);
     output.output_type = output.input_type;
     output.nested_columns = elements;
-    output.nullable_group = nullable_group;
+    output.nullable_group_def = nullable_group ? group_def : 0;
+    if (nullable_group)
+    {
+        output.nullable_group_source = primitive_start;
+        bool source_is_clean = false;
+        for (size_t i = primitive_start; i < primitive_columns.size(); ++i)
+        {
+            if (primitive_columns[i].levels.back().def == group_def)
+            {
+                output.nullable_group_source = i;
+                source_is_clean = true;
+                break;
+            }
+        }
+
+        if (!source_is_clean && !nullable_group_levels_trusted)
+            throw Exception(ErrorCodes::TYPE_MISMATCH,
+                "Requested type of column {} doesn't match parquet schema: parquet type is Tuple, requested type is {}. "
+                "The file was written by a ClickHouse version that encoded the null map of this group ambiguously; "
+                "read an element whose path under the group is non-nullable and non-repeated, or rewrite the file",
+                node.getNameForLogging(), nullable_group_type_hint->getName());
+    }
+}
+
+void SchemaConverter::planGroupNullMapDerivation()
+{
+    for (OutputColumnInfo & output : output_columns)
+    {
+        if (output.nullable_group_def == 0)
+            continue;
+        auto & derive_group_defs = primitive_columns.at(output.nullable_group_source).derive_group_defs;
+        output.nullable_group_map_idx = derive_group_defs.size();
+        derive_group_defs.push_back(output.nullable_group_def);
+    }
+
+    if (options.format.null_as_default)
+        return;
+
+    for (OutputColumnInfo & output : output_columns)
+    {
+        if (output.nullable_group_def == 0)
+            continue;
+        for (size_t i = output.primitive_start; i < output.primitive_end; ++i)
+        {
+            PrimitiveColumnInfo & primitive = primitive_columns[i];
+            if (primitive.output_nullable || primitive.output_holds_null || primitive.element_nulls_checked_by_group
+                || primitive.nullable_group_defs.empty()
+                || primitive.nullable_group_defs.back() != output.nullable_group_def)
+                continue;
+            /// Below an array a NULL group leaves no value in the leaf, so every null the leaf has there is the element's own.
+            if (primitive.max_array_def > output.nullable_group_def)
+                continue;
+            primitive.element_nulls_checked_by_group = true;
+            output.element_null_check_leaves.push_back(i);
+        }
+    }
 }
 
 /// Decodes the values as stored, ignoring the logical type, whose conversion can reject valid values.
@@ -1883,7 +1946,8 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
         const LeafInArray & leaf = leaves_in_arrays[i];
         const parq::SchemaElement & element = file_metadata.schema[leaf.schema_idx];
         const UInt8 cost = (element.type == parq::Type::BYTE_ARRAY ? 4 : 0) + (leaf.levels.back().rep > arrays ? 2 : 0)
-            + (read_column_idxs.contains(leaf.column_idx) ? 1 : 0);
+            + (read_column_idxs.contains(leaf.column_idx) ? 1 : 0)
+            + (group_nulls && !nullable_group_levels_trusted && leaf.levels.back().def != levels.back().def ? 8 : 0);
         PageDecoderInfo leaf_decoder;
         DataTypePtr leaf_type;
         if ((best && cost >= best_cost) || !setPhysicalValuesDecoder(element, leaf_decoder, leaf_type))
@@ -1909,8 +1973,11 @@ std::optional<size_t> SchemaConverter::addLevelsOnlyPrimitive(
     primitive.column_idx = leaf.column_idx;
     primitive.schema_idx = leaf.schema_idx;
     primitive.name = name;
-    primitive.output_nullable = !group_nulls && !leaf.levels.back().is_array;
-    primitive.group_nullable = group_nulls && nullable_tuple_group_depth > 0;
+    /// A non-Nullable group's NULLs are checked like those of its other leaves.
+    const bool nulls_are_values = !group_nulls || (!nullable_group_defs.empty() && nullable_group_defs.back() == levels.back().def);
+    primitive.output_nullable = nulls_are_values && !leaf.levels.back().is_array;
+    if (group_nulls)
+        primitive.nullable_group_defs = nullable_group_defs;
     primitive.decoder = std::move(decoder);
     primitive.decoded_type = decoded_type;
     primitive.output_type = primitive.decoded_type;

@@ -161,13 +161,11 @@ struct Reader
         DataTypePtr decoded_type; // what decoder outputs, not Nullable
         DataTypePtr output_type; // maybe Nullable
         bool output_nullable = false;
-        /// This leaf is inside a Tuple group that is requested as Nullable(Tuple(...)) and is
-        /// eligible for it (the OPTIONAL group has no optional/nullable ancestor and an all-REQUIRED,
-        /// non-array subtree). Then this leaf's definition-level null map is exactly the group's null
-        /// map. We keep that null map (instead of throwing CANNOT_INSERT_NULL) and fill defaults at
-        /// the null rows; the group null map is later used to wrap the assembled ColumnTuple in
-        /// ColumnNullable. See OutputColumnInfo::nullable_group.
-        bool group_nullable = false;
+        /// Definition levels of the enclosing groups read as Nullable(Tuple(...)), outermost first.
+        VectorWithMemoryTracking<UInt8> nullable_group_defs;
+        /// Levels of the group null maps this leaf derives, one per consuming output, so entries may repeat.
+        VectorWithMemoryTracking<UInt8> derive_group_defs;
+        bool element_nulls_checked_by_group = false;
         /// The decoded type cannot be Nullable, but the requested type holds NULL itself (`Geometry`,
         /// `Dynamic`, `Variant`), so a NULL of the leaf itself is neither an error nor a missing value.
         bool output_holds_null = false;
@@ -264,12 +262,12 @@ struct Reader
         bool report_as_missing = false;
         bool needs_cast = false; // if output_type is different from input_type
 
-        /// If set, the assembled column (a ColumnTuple) is wrapped in ColumnNullable using the group
-        /// null map reconstructed from the leaves' definition levels. Used to read a physically
-        /// nullable parquet struct (OPTIONAL group) as Nullable(Tuple(...)). Only set when the group
-        /// has no optional/nullable ancestor and an all-REQUIRED, non-array subtree, so every leaf's
-        /// null map equals the group null map. `needs_cast` (if any) is applied after wrapping.
-        bool nullable_group = false;
+        /// If nonzero, the ColumnTuple is wrapped in ColumnNullable with the null map at this definition level (0 is always defined).
+        UInt8 nullable_group_def = 0;
+        size_t nullable_group_source = 0;
+        size_t nullable_group_map_idx = 0;
+        /// Non-Nullable leaves in this group: a null where the group is not NULL is the element's own and is rejected.
+        VectorWithMemoryTracking<size_t> element_null_check_leaves;
 
         /// If type is Array, this is the repetition level of that array.
         /// `rep - 1` is index in ColumnChunk::arrays_offsets.
@@ -365,6 +363,7 @@ struct Reader
         bool use_dictionary_filter = false;
         bool use_column_index = false;
         bool need_null_map = false;
+        bool need_group_null_map = false;
         /// The output column this primitive column belongs to is served from the columns cache in
         /// this row group, so its data is neither prefetched nor decoded.
         bool served_from_cache = false;
@@ -447,13 +446,8 @@ struct Reader
 
         MutableColumnPtr null_map;
 
-        /// For a leaf of a physically-nullable struct read as Nullable(Tuple(...)) (see
-        /// PrimitiveColumnInfo::group_nullable): the group's definition-level null map, moved here
-        /// in decodePrimitiveColumn before any leaf-level Nullable wrapping can consume `null_map`.
-        /// formOutputColumn reads it from the group's first leaf to wrap the assembled ColumnTuple
-        /// in ColumnNullable. Kept separate from `null_map` so it survives even when the leaf itself
-        /// is materialized as Nullable(...) (which moves `null_map` into the leaf's ColumnNullable).
-        MutableColumnPtr group_null_map;
+        /// Null maps of the groups in PrimitiveColumnInfo::derive_group_defs, one entry per group instance.
+        MutableColumns group_null_maps;
 
         /// If set, `column` is a `ColumnUInt32` of indexes into these values.
         ColumnPtr dictionary_values;
@@ -996,6 +990,9 @@ struct Reader
     /// Take back out of the columns cache the columns of the row groups that were not read to the end,
     /// e.g. because of `LIMIT`. Called when the reading is finished or abandoned.
     void withdrawColumnsCacheWrites();
+
+    void checkElementNullsUnderNullableGroup(
+        const RowSubgroup & row_subgroup, const OutputColumnInfo & output_info, const IColumn & group_null_map) const;
 
     void applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_group, size_t step_idx);
     /// `applyPrewhere`, and adds what a measured step cost and rejected to the store of `prewhere_step_order`.
