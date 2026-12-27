@@ -420,6 +420,18 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
     }
     size_t reused_directories = 0;
 
+    /// The files of a directory in the implicit form are its blobs, so a file added to it does not change its `prefix.path`,
+    /// and the base would keep the old list of files. A directory declared with `registerPathSharedWithOtherServers` is
+    /// written by another server, which adds files to it directly (e.g. the entries of mutations of a `MergeTree` table
+    /// with `leader_election`), so its files are always listed again: one more listing per such directory.
+    UnorderedSetWithMemoryTracking<std::string> directories_to_relist;
+    if (shared_with_other_servers.load(std::memory_order_relaxed))
+    {
+        std::lock_guard lock(shared_paths_mutex);
+        for (const auto & shared_path : shared_paths)
+            directories_to_relist.insert(shared_path.path);
+    }
+
     /// A removal that has been committed but not finished leaves its objects under a reserved name
     /// (see `PlainRewritableLayout::REMOVED_NAME_PREFIX`) and a marker object for that name. Only a name that
     /// has a marker is a leftover of a removal: a name of the same shape without one is ordinary data, possibly
@@ -731,6 +743,7 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                     it != base_by_remote_path.end()
                     && directory.metadata->isEtagUsableAsCacheKey()
                     && !directories_with_pending_replaces.contains(directory.remote_path)
+                    && !directories_to_relist.contains(it->second->first)
                     && it->second->second.etag == directory.metadata->etag)
                 {
                     remote_layout[it->second->first] = it->second->second;
