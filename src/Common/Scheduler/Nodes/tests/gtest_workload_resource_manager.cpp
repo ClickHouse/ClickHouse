@@ -1000,7 +1000,7 @@ TEST(SchedulerWorkloadResourceManager, AcquireWhileWorkloadsChange)
                         continue;
                     }
                     ++attached;
-                    EXPECT_GE(classifier->getWorkloadSettings("io").weight, 1);
+                    EXPECT_EQ(classifier->getWorkloadSettings("io").weight, classifier->getWorkloadSettings("memory").weight);
 
                     if (i % 4 == 0)
                     {
@@ -1059,6 +1059,27 @@ TEST(SchedulerWorkloadResourceManager, AcquireWorkloadWithChildren)
 
         t.query("DROP WORKLOAD child");
         EXPECT_TRUE(t.manager->acquire("all")->has(resource));
+    }
+}
+
+// The scheduler thread may be busy or wait for a CPU, so `acquire` must not wait for it
+TEST(SchedulerWorkloadResourceManager, AcquireDoesNotWaitForSchedulerThread)
+{
+    const std::pair<String, String> resources[] = {{"io", "READ DISK d, WRITE DISK d"}, {"memory", "MEMORY RESERVATION"}};
+    for (const auto & [resource, operations] : resources)
+    {
+        ResourceTest t;
+
+        t.query(fmt::format("CREATE RESOURCE {} ({})", resource, operations));
+        t.query("CREATE WORKLOAD all");
+
+        std::future<ClassifierPtr> acquired; // Outlives the lambda: its destructor waits for `acquire`
+        t.executeFromScheduler(resource, [&]
+        {
+            acquired = std::async(std::launch::async, [&] { return t.manager->acquire("all"); });
+            EXPECT_EQ(acquired.wait_for(std::chrono::seconds(30)), std::future_status::ready) << resource;
+        });
+        EXPECT_TRUE(acquired.get()->has(resource));
     }
 }
 
