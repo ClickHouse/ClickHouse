@@ -108,6 +108,17 @@ FROM (
     GROUP BY col2, lookup
 )
 WHERE lookup = '';
+-- With `prefer_column_name_to_alias` the shard would resolve `number` in the pushed predicate to the column of `l`,
+-- not to `l.number + 1`: the predicate is not pushed.
+SELECT *
+FROM
+(
+    SELECT l.number + 1 AS number
+    FROM remote('127.0.0.{1,2}', numbers(3)) AS l
+    LEFT JOIN (SELECT toUInt64(1) AS k) AS r ON l.number = r.k
+)
+WHERE number = 2
+SETTINGS prefer_column_name_to_alias = 1;
 
 DROP TABLE t_left_join_pushdown_left;
 DROP TABLE t_left_join_pushdown_right;
