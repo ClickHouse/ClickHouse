@@ -15,11 +15,14 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Interpreters/FileCache/FileCacheKey.h>
 
 namespace DB
 {
 
 class SchemaCache;
+
+FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token);
 
 struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
