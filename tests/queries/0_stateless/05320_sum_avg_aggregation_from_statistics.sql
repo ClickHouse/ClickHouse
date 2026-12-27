@@ -9,6 +9,8 @@ SET optimize_syntax_fuse_functions = 1, optimize_arithmetic_operations_in_aggreg
 -- `use_statistics_for_min_max_aggregation` and `use_statistics_for_sum_avg_aggregation` keep their defaults, because
 -- `compatibility` below does not change settings that were set explicitly.
 SET materialize_statistics_on_insert = 1, mutations_sync = 2;
+-- The checked plans keep `count(column)`, which `optimize_normalize_count_variants` turns into `count()` for a non-nullable column.
+SET optimize_normalize_count_variants = 0;
 
 DROP TABLE IF EXISTS t_sum;
 DROP TABLE IF EXISTS t_late_column;

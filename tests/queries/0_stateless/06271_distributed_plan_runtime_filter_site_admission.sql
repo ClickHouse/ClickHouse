@@ -35,6 +35,9 @@ SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0
 -- apply has to land in the PREWHERE of the probe scan: only there is the site key column named
 -- `pk`, which is how the column statistics of the read are keyed.
 SET use_statistics = 0, optimize_move_to_prewhere = 1;
+-- `count(v)` must keep reading `v`, so that the scan has a second column for the PREWHERE, and
+-- `optimize_normalize_count_variants` would turn it into `count()` for the non-nullable column.
+SET optimize_normalize_count_variants = 0;
 
 SELECT '-- 1000 estimated build keys, 10 distinct values of the site key: transport refused';
 SET param__internal_join_table_stat_hints =
