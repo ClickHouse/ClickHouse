@@ -7,6 +7,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
+#include <vector>
 
 namespace DB
 {
@@ -19,7 +21,7 @@ extern const int NOT_IMPLEMENTED;
 }
 
 /// Serialization of the typed shared data of a JSON column: the typed paths declared SHARED, stored inside a MergeTree
-/// part in one of two layouts. Paths are sorted by name and everything on disk refers to a path by its position in
+/// part in one of three layouts. Paths are sorted by name and everything on disk refers to a path by its position in
 /// this order. The stream ObjectTypedSharedDataHeader (.header) starts with <layout>, written by the prefix once per
 /// Wide part and per granule in Compact parts.
 ///
@@ -42,6 +44,19 @@ extern const int NOT_IMPLEMENTED;
 /// marks, and caches the columns; the others take them from the substreams cache. The whole column decodes every
 /// granule sequentially. Every reader's prefix registers its paths in the structure state shared by the readers of a
 /// column.
+///
+/// Layout REGIONS, written in Wide parts with object_typed_shared_data_serialization_version v2: the streams of the
+/// layout PLAIN and the regions, unless spilled data was lost while writing them. The suffix appends <has regions> to
+/// the header, then the record of PLAIN if it is 0, or else per path <number of substreams> and per substream <name>
+/// <compressed bytes> <uncompressed bytes> <marks slice bytes> of its region and marks slice.
+/// - ObjectTypedSharedDataPathsRegionData (.paths_region_data): per path, per substream of the path serialized like a
+///   column of a Wide part with one state for the part, its region: the substream's bytes cut into blocks as a Wide
+///   part's file is. A mark the path's serialization stores in its data is <granule index, uncompressed offset from the
+///   granule's start>.
+/// - ObjectTypedSharedDataPathsRegionMarks (.paths_region_marks): per substream, its marks slice: a mark per granule and
+///   the final mark, relative to the region's start, in blocks of its own.
+/// Readers of some paths read a path over its regions like a column of a Wide part whose files are views of the region
+/// streams. The whole column, and a path that another reader of it needs from the plain layout, are read as in PLAIN.
 class SerializationObjectTypedSharedData final : public SimpleTextSerialization
 {
 public:
@@ -99,39 +114,80 @@ public:
     {
         PLAIN = 1,
         SEPARATE = 2,
+        REGIONS = 3,
+    };
+
+    /// Where a substream of a path is in a part with regions: its region in .paths_region_data and its marks slice in
+    /// .paths_region_marks, each a block-aligned byte range read through a file view. Compressed offsets.
+    struct SubstreamRegion
+    {
+        /// getSubstreamName of the substream.
+        String name;
+        Substream::SizeHint size = {};
+        size_t region_begin = 0;
+        size_t marks_begin = 0;
+        size_t marks_end = 0;
     };
 
     /// The header, read once per part and shared by all readers of the column.
+    /// Per path, written by the suffix of a Wide part (empty in Compact parts): its bytes always, and the regions of its
+    /// substreams only in a part with regions.
+    struct PathRecord
+    {
+        Substream::SizeHint size = {};
+        std::vector<SubstreamRegion> substreams;
+    };
+
     struct Header
     {
         Layout layout = Layout::PLAIN;
-        /// Per path, the bytes of its data in the part; written by the suffix of a Wide part, empty in Compact parts.
-        std::vector<Substream::SizeHint> path_sizes;
+        /// Layout REGIONS only: the regions are written; false in a part with the plain layout alone.
+        bool has_regions = false;
+        std::vector<PathRecord> path_records;
     };
     using HeaderPtr = std::shared_ptr<const Header>;
 
-    /// A path some reader of the call reads whole, with what the first reader needs to decode it.
-    struct RequestedPath
+    /// The read state of one SHARED path: its type and serialization, and the remainder of a granule a previous call of
+    /// the plain layout cut.
+    struct PathState
     {
         String name;
         DataTypePtr type;
         SerializationPtr serialization;
-        /// The granule the previous call cut, decoded whole; the rows after remainder_consumed of the state are pending.
-        ColumnPtr remainder;
+        /// The granule the previous call cut, decoded whole; the rows after remainder_consumed are pending.
+        ColumnPtr remainder = {};
+        /// Rows of this path's remainder returned already. The plain layout's paths are cut at the same row, each
+        /// advances its own.
+        size_t remainder_consumed = 0;
+        /// Set at the prefix by a reader of the plain layout (the whole column, or a sub-object with more paths than the
+        /// threshold): every reader of the path then reads it from the plain layout, so that it is not read from both.
+        bool read_from_plain_layout = false;
+        /// With regions: the view of each region of the path, in the order of its record's substreams.
+        std::vector<std::shared_ptr<const Substream::StreamView>> region_views = {};
     };
 
-    /// Shared by all readers of one column: the header, the paths they read and the remainders of a cut granule.
+    /// The deserialize state of one JSON column's typed shared data, shared by the readers of its SHARED paths (the
+    /// per-path readers, the sub-object reader, the whole-data reader), so the header is read once and the plain layout
+    /// is decoded once. Created from the header and cached under the .header path.
     struct DeserializeBinaryBulkStateObjectTypedSharedDataStructure : public DeserializeBinaryBulkState
     {
         HeaderPtr header;
         size_t num_paths = 0;
-        /// By the path's position among the sorted SHARED paths, which is the decode order of a granule.
-        std::map<size_t, RequestedPath> requested_paths;
-        /// Rows of the remainders the previous calls returned already; the remainders of all paths advance together.
-        size_t remainder_consumed = 0;
+        /// The read state of each path a reader asked for, by its position among the sorted SHARED paths (the decode
+        /// order of a granule).
+        std::map<size_t, PathState> requested_paths;
 
-        void requestPath(size_t path_index, const SharedTypedPath & path);
-        [[nodiscard]] bool allPathsRequested() const { return requested_paths.size() == num_paths; }
+        /// Records the path as read; with from_plain_layout every reader of the path reads it from the plain layout.
+        void requestPath(size_t path_index, const SharedTypedPath & path, bool from_plain_layout);
+        /// A part with the layout REGIONS has the regions of the paths' substreams, so a narrow read goes through them
+        /// instead of the plain layout.
+        [[nodiscard]] bool hasRegions() const { return header && header->has_regions; }
+        /// The path is read from its regions: the part has regions and no reader of the path needs the plain layout. The
+        /// prefixes of all readers come before any data, so this does not change while the data is read.
+        [[nodiscard]] bool readsFromRegions(size_t path_index) const
+        {
+            return hasRegions() && !requested_paths.at(path_index).read_from_plain_layout;
+        }
 
         DeserializeBinaryBulkStatePtr cloneImpl(DeserializeBinaryBulkStateCloneContext &) const override
         {
@@ -148,29 +204,65 @@ public:
     /// substreams cache; it is skipped in file names.
     static Substream getPathElement(const String & path);
 
-    /// The three streams behind settings.path, the data stream with the size hint when given.
+    /// The streams behind settings.path: the three of the layout PLAIN (the data stream with the size hint when given),
+    /// and, with with_regions, the two region streams of the layout REGIONS.
     static void enumerateTypedSharedDataStreams(
-        EnumerateStreamsSettings & settings, const StreamCallback & callback, std::optional<Substream::SizeHint> data_size_hint);
+        EnumerateStreamsSettings & settings,
+        const StreamCallback & callback,
+        std::optional<Substream::SizeHint> data_size_hint,
+        bool with_regions = false);
 
     /// The bytes of the paths [first_path_index, first_path_index + num_paths) from the header's size record; nothing
-    /// without a structure state or a record.
+    /// without a shared state or a record.
     static std::optional<Substream::SizeHint>
-    pathsSizeHint(const DeserializeBinaryBulkStatePtr & structure_state, size_t first_path_index, size_t num_paths);
+    pathsSizeHint(const DeserializeBinaryBulkStatePtr & shared_state, size_t first_path_index, size_t num_paths);
 
     /// The shortcut of every reader: copies the call's rows of the path from the substreams cache. False when the
     /// first reader of the call has not decoded them yet. settings.path ends with the ObjectTypedSharedData element.
     static bool insertPathFromCache(IColumn & column, const String & path, DeserializeBinaryBulkSettings & settings, SubstreamsCache * cache);
 
-    /// The work of the first reader of a call: decodes the call's rows of every requested path of the structure state
-    /// and caches each path's column under its element. A path the caller owns is decoded straight into the column
-    /// own_destination returns for it, the others into columns of the call. settings.path ends with the
+    /// The work of the first reader of the plain layout in a call: decodes the call's rows of every requested path not
+    /// read from its regions and caches each path's column under its element. A path the caller owns is decoded straight
+    /// into the column own_destination returns for it, the others into columns of the call. settings.path ends with the
     /// ObjectTypedSharedData element.
-    static void deserializeRequestedPaths(
+    static void deserializePlainLayoutPaths(
         size_t limit,
         DeserializeBinaryBulkSettings & settings,
-        DeserializeBinaryBulkStateObjectTypedSharedDataStructure & structure_state,
+        DeserializeBinaryBulkStateObjectTypedSharedDataStructure & shared_state,
         SubstreamsCache * cache,
         const std::function<IColumn *(size_t path_index)> & own_destination);
+
+    /// The name of a substream of a path in the region record: the stream name of a substream path of the path's
+    /// serialization, which starts after the path's identity element, rendered without a column name.
+    static String getSubstreamName(std::span<const Substream> path_substream_path);
+
+    /// Over the regions, a path is read like a column of a Wide part by `path_serialization` (of the path,
+    /// or of a subcolumn of the path type) with the state `path_state`, every substream through the view of its region:
+    /// the prefix, the streams with the state, the data. settings.path ends with the path's identity element.
+    static void deserializePathRegionsPrefix(
+        DeserializeBinaryBulkSettings & settings,
+        const DeserializeBinaryBulkStateObjectTypedSharedDataStructure & shared_state,
+        size_t path_index,
+        const ISerialization & path_serialization,
+        DeserializeBinaryBulkStatePtr & path_state,
+        SubstreamsDeserializeStatesCache * cache);
+
+    static void enumeratePathRegionsStreams(
+        EnumerateStreamsSettings & settings,
+        const StreamCallback & callback,
+        const DeserializeBinaryBulkStateObjectTypedSharedDataStructure & shared_state,
+        size_t path_index,
+        const SubstreamData & path_data);
+
+    static void deserializePathRegions(
+        IColumn & column,
+        size_t limit,
+        DeserializeBinaryBulkSettings & settings,
+        const DeserializeBinaryBulkStateObjectTypedSharedDataStructure & shared_state,
+        size_t path_index,
+        const ISerialization & path_serialization,
+        DeserializeBinaryBulkStatePtr & path_state,
+        SubstreamsCache * cache);
 
 private:
     explicit SerializationObjectTypedSharedData(SharedTypedPaths paths_);
