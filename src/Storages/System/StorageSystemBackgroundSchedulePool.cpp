@@ -15,17 +15,17 @@ ColumnsDescription StorageSystemBackgroundSchedulePool::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"pool", std::make_shared<DataTypeString>(), "Pool name. Possible values: `schedule` (general purpose schedule pool), `buffer_flush` (pool for flushing Buffer table data), `distributed` (pool for distributed table operations), `message_broker` (pool for message broker operations), `streaming` (pool for streaming queries background jobs), `iceberg` (pool for Iceberg table metadata refresh)."},
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name."},
-        {"table_uuid", std::make_shared<DataTypeUUID>(), "Table UUID."},
-        {"query_id", std::make_shared<DataTypeString>(), "Query ID (if executing now). Note: this is not a real query, but a randomly generated ID for matching logs in `system.text_log`."},
-        {"elapsed_ms", std::make_shared<DataTypeUInt64>(), "Task execution time (if executing now)."},
-        {"log_name", std::make_shared<DataTypeString>(), "Log name for the task."},
-        {"deactivated", std::make_shared<DataTypeUInt8>(), "Whether the task is deactivated (always false, since deactivated tasks are removed from the pool)."},
-        {"scheduled", std::make_shared<DataTypeUInt8>(), "Whether the task is scheduled for execution."},
-        {"delayed", std::make_shared<DataTypeUInt8>(), "Whether the task is scheduled with delay."},
-        {"executing", std::make_shared<DataTypeUInt8>(), "Whether the task is currently executing."},
+        {"pool", make_intrusive<DataTypeString>(), "Pool name. Possible values: `schedule` (general purpose schedule pool), `buffer_flush` (pool for flushing Buffer table data), `distributed` (pool for distributed table operations), `message_broker` (pool for message broker operations), `streaming` (pool for streaming queries background jobs), `iceberg` (pool for Iceberg table metadata refresh)."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name."},
+        {"table_uuid", make_intrusive<DataTypeUUID>(), "Table UUID."},
+        {"query_id", make_intrusive<DataTypeString>(), "Query ID (if executing now). Note: this is not a real query, but a randomly generated ID for matching logs in `system.text_log`."},
+        {"elapsed_ms", make_intrusive<DataTypeUInt64>(), "Task execution time (if executing now)."},
+        {"log_name", make_intrusive<DataTypeString>(), "Log name for the task."},
+        {"deactivated", make_intrusive<DataTypeUInt8>(), "Whether the task is deactivated (always false, since deactivated tasks are removed from the pool)."},
+        {"scheduled", make_intrusive<DataTypeUInt8>(), "Whether the task is scheduled for execution."},
+        {"delayed", make_intrusive<DataTypeUInt8>(), "Whether the task is scheduled with delay."},
+        {"executing", make_intrusive<DataTypeUInt8>(), "Whether the task is currently executing."},
     };
 }
 
@@ -37,17 +37,28 @@ void StorageSystemBackgroundSchedulePool::fillData(MutableColumns & res_columns,
         for (const auto & task_info : tasks)
         {
             size_t i = 0;
-            res_columns[i++]->insert(pool_name);
-            res_columns[i++]->insert(task_info.storage.database_name);
-            res_columns[i++]->insert(task_info.storage.table_name);
-            res_columns[i++]->insert(task_info.storage.uuid);
-            res_columns[i++]->insert(task_info.query_id);
-            res_columns[i++]->insert(task_info.elapsed_ms);
-            res_columns[i++]->insert(task_info.log_name);
-            res_columns[i++]->insert(task_info.deactivated);
-            res_columns[i++]->insert(task_info.scheduled);
-            res_columns[i++]->insert(task_info.delayed);
-            res_columns[i++]->insert(task_info.executing);
+            res_columns[i]->insert(pool_name);
+            ++i;
+            res_columns[i]->insert(task_info.storage.database_name);
+            ++i;
+            res_columns[i]->insert(task_info.storage.table_name);
+            ++i;
+            res_columns[i]->insert(task_info.storage.uuid);
+            ++i;
+            res_columns[i]->insert(task_info.query_id);
+            ++i;
+            res_columns[i]->insert(task_info.elapsed_ms);
+            ++i;
+            res_columns[i]->insert(task_info.log_name);
+            ++i;
+            res_columns[i]->insert(task_info.deactivated);
+            ++i;
+            res_columns[i]->insert(task_info.scheduled);
+            ++i;
+            res_columns[i]->insert(task_info.delayed);
+            ++i;
+            res_columns[i]->insert(task_info.executing);
+            ++i;
         }
     };
 

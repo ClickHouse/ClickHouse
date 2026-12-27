@@ -1,0 +1,159 @@
+---
+slug: /clickstack/observability/integration-partners/encore
+title: 'إرسال بيانات OpenTelemetry إلى ClickHouse Observability باستخدام Encore'
+sidebarTitle: 'Encore'
+description: 'تصدير بيانات التتبّع والسجلات والمقاييس من التطبيقات المنشورة باستخدام Encore إلى ClickHouse Observability المُدار بالكامل عبر OTLP، مع تهيئة مستقلة لكل بيئة'
+doc_type: 'guide'
+keywords: ['Encore', 'ClickHouse Observability', 'OpenTelemetry', 'OTLP', 'التتبّع', 'السجلات', 'المقاييس', 'وكلاء الذكاء الاصطناعي']
+---
+
+import { PartnerBadge } from "/snippets/ar/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+<Info>
+  **باختصار**
+
+  يوضح هذا الدليل كيفية إرسال بيانات القياس عن بُعد من التطبيقات المنشورة باستخدام Encore إلى ClickHouse Observability. ستتعلم كيفية:
+
+  * نسخ نقطة نهاية OTLP ومفتاح API من ClickHouse Observability
+  * إضافة ClickHouse Observability بوصفها وجهة لإمكانية المراقبة في Encore
+  * تحديد الإشارات التي ترسلها كل بيئة
+  * التحقق من التتبّعات والسجلات والمقاييس في ClickHouse Observability
+
+  تُصدِّر التطبيقات المنشورة باستخدام Encore بيانات القياس عن بُعد مباشرةً من بيئات AWS أو Google Cloud الخاصة بك عبر بروتوكول OTLP/HTTP القياسي، فلا حاجة إلى تشغيل جامع بيانات أو إضافة تهيئة للمُصدِّر إلى تطبيقك.
+
+  الوقت المطلوب: 5-10 دقائق
+</Info>
+
+{/* vale off */}
+
+## ما هو Encore؟ {#what-is-encore}
+
+{/* vale on */}
+
+تتيح [Encore](https://encore.dev) للفرق الهندسية ووكلاء الذكاء الاصطناعي التابعين لها إنشاء التطبيقات والتحقق من صحتها ونشرها في بيئات AWS أو Google Cloud الخاصة بها، دون الحاجة إلى إدارة البنية التحتية.
+
+تتكوّن Encore من جزأين:
+
+* **Cloud SDK**: تتيح للمطورين والوكلاء تعريف الخدمات وقواعد البيانات وقوائم الانتظار مباشرةً في شفرة التطبيق.
+* **منصة Encore**: تحوّل هذه التعريفات إلى بنية تحتية جاهزة للعمل في حساب AWS أو Google Cloud الخاص بك، وتتولى أتمتة تجهيز الموارد والشبكات والأمان والصلاحيات وعمليات النشر.
+
+تأتي التطبيقات المنشورة باستخدام Encore مزوّدة بالتتبّع التلقائي افتراضيًا، إذ تلتقط بيانات التتبّع والسجلات والمقاييس داخل بيئتك السحابية، ثم تصدّرها إلى أي وجهة OTLP تهيّئها.
+
+{/* vale off */}
+
+## لماذا Encore + ClickHouse Observability؟ {#why-encore-clickhouse-observability}
+
+{/* vale on */}
+
+يُسرّع الوكلاء كتابة البرمجيات كثيراً، لكن الفرق تظل مسؤولة عن تشغيل ما يُطلَق منها. ينشر Encore تطبيقاتك في بيئة AWS أو Google Cloud الخاصة بك دون أي عمل يدوي على البنية التحتية، فيما يخزّن ClickHouse Observability بيانات القياس عن بُعد الناتجة عنها لتتمكن أنت ووكلاؤك من البحث فيها وتحليلها على نطاق واسع.
+
+يتيح لك هذا التكامل:
+
+* تتبّع الطلبات عبر الخدمات باستخدام التتبّع الموزّع
+* التحقيق في الأخطاء واستدعاءات قاعدة البيانات البطيئة
+* تتبّع المشكلات وصولاً إلى البيئة وعملية النشر التي تسببت فيها
+* اختيار الإشارات التي ترسلها كل بيئة، بحيث تُصدِّر بيئة الإنتاج كل شيء بينما تظل بيئات المعاينة هادئة
+
+تبقى أحمال العمل في حساب AWS أو Google Cloud الخاص بك، وتتحكم أنت في الإشارات التي ترسلها كل بيئة إلى ClickHouse Observability.
+
+<Tip>
+  **أبرز النقاط**
+
+  * **ينشر Encore تطبيقاتك ويزوّدها تلقائياً بأدوات الرصد في حساب AWS أو Google Cloud الخاص بك دون الحاجة إلى إدارة البنية التحتية**
+  * **يخزّن ClickHouse Observability بيانات التتبّع والسجلات والمقاييس التي تنتجها خدماتك ويتيح الاستعلام عنها**
+</Tip>
+
+## المتطلبات المسبقة {#prerequisites}
+
+* [خدمة ClickHouse Observability مُدارة بالكامل](/ar/clickstack/observability/getting-started)
+* **نقطة نهاية OTLP عبر HTTP** و**مفتاح API** الخاصان بك، وتجدهما في **إعدادات الفريق → البيانات → بيانات القياس عن بُعد المُدارة**
+* حساب على Encore ([سجّل في encore.dev](https://encore.dev)) وتطبيق منشور باستخدام Encore في بيئة واحدة على الأقل
+* صلاحية تعديل إعدادات تطبيقك في Encore
+
+<Note>
+  تُرسل وجهة ClickHouse Observability في Encore البيانات إلى نقطة نهاية OTLP المُدارة بالكامل. لإرسال البيانات إلى عملية نشر مُدارة ذاتيًا أو إلى ClickStack Open Source، راجع [عمليات النشر المُدارة ذاتيًا](#self-managed-deployments).
+</Note>
+
+{/* vale off */}
+
+## دمج ClickHouse Observability مع Encore {#integrate-encore-clickhouse-observability}
+
+{/* vale on */}
+
+<Steps>
+  <Step title="احصل على بيانات الاتصال" id="get-connection-details">
+    في ClickHouse Observability، افتح خدمتك وانتقل إلى **إعدادات الفريق ← بيانات ← بيانات القياس عن بُعد المُدارة**. انسخ **نقطة نهاية OTLP عبر HTTP** و**مفتاح API**.
+
+    استخدم نقطة نهاية HTTPS الكاملة، بما في ذلك المنفذ `4318`، دون مسار إشارة مثل `/v1/traces`، إذ يُلحق Encore مسارات الإشارات بنفسه. لمزيد من التفاصيل، راجع [استيعاب البيانات باستخدام OpenTelemetry](/ar/clickstack/observability/ingesting-data/opentelemetry#sending-otel-data).
+  </Step>
+
+  <Step title="أضف ClickHouse Observability بوصفها وجهة" id="add-destination">
+    1. افتح تطبيقك في [منصة Encore](https://app.encore.dev) وانتقل إلى **Settings → Integrations → Observability**.
+    2. انقر على **Add destination** واختر **ClickHouse Observability**.
+    3. املأ النموذج:
+       * **Name**: اسم يميّز الوجهة، مثل `ClickHouse Observability`.
+       * **نقطة نهاية**: نقطة نهاية OTLP عبر HTTP التي نسختها من بيانات القياس عن بُعد المُدارة.
+       * **مفتاح API**: مفتاح API الذي نسخته من بيانات القياس عن بُعد المُدارة. يخزّن Encore المفتاح بوصفه سرًّا ويرسله بالصيغة `Authorization: Bearer <API_KEY>`، لذا الصق المفتاح وحده دون البادئة `Bearer`.
+    4. انقر على **Save destination**.
+
+    <div className="ch-image-md">
+      <Frame>
+        ![نموذج إضافة ClickHouse Observability في Encore، ويتضمن حقولاً للاسم ونقطة النهاية ومفتاح API](/images/clickstack/encore/encore-add-destination.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="اختر الإشارات لكل بيئة" id="choose-signals">
+    تُعرَّف الوجهات مرة واحدة لكل تطبيق، وتُفعَّل في كل بيئة على حدة.
+
+    1. افتح البيئة التي تريد التصدير منها، مثل `production`.
+    2. في قسم **Observability** الخاص بها، حدّد **التتبّع** و**السجلات** و**المقاييس** لـ **ClickHouse Observability**.
+
+    تحتفظ كل بيئة باختياراتها الخاصة، لذا يمكنك إرسال الإشارات الثلاث جميعها من بيئة الإنتاج، والاكتفاء بالتتبّع أو عدم إرسال أي شيء من بيئات التطوير والمعاينة.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![قسم Observability لإحدى البيئات في Encore، مع تفعيل التتبّع والسجلات والمقاييس لـ ClickHouse Observability](/images/clickstack/encore/encore-environment-signals.webp)
+      </Frame>
+    </div>
+  </Step>
+
+  <Step title="النشر" id="deploy">
+    تسري تغييرات الوجهات عند النشر التالي إلى البيئة. انشر كما تفعل عادةً، كأن تدفع التغييرات إلى الفرع الذي تتتبّعه البيئة. ولتطبيق التغيير دون شيفرة جديدة، انقر على **Reapply destinations** في قسم **Observability** الخاص بالبيئة.
+
+    بعد اكتمال النشر، استدعِ إحدى نقاط نهاية API لديك لتوليد حركة مرور.
+  </Step>
+
+  <Step title="تحقّق من بيانات القياس عن بُعد في ClickHouse Observability" id="verify-telemetry">
+    1. افتح ClickHouse Observability لخدمتك في [وحدة تحكم ClickHouse Cloud](https://console.clickhouse.cloud).
+    2. في صفحة [بحث](/ar/clickstack/observability/features/search)، اختر **التتبّع** أو **السجلات**، وحدّد نطاقاً زمنياً يشمل طلباتك الاختبارية، ثم ابحث عن اسم إحدى خدماتك.
+    3. افتح أحد التتبّعات لمتابعة مسار الطلب عبر الخدمات واستدعاءات قاعدة البيانات، واستخدم **مستكشف المخططات** لعرض المقاييس.
+
+    إذا لم تظهر البيانات، فتأكّد من اكتمال النشر، ومن تطابق نقطة النهاية تماماً مع ما يظهر في بيانات القياس عن بُعد المُدارة، ومن أن مفتاح API لا يزال صالحاً. يمكنك استخدام **Send a Test Log** في بيانات القياس عن بُعد المُدارة للتأكد من أن الخدمة تستقبل البيانات.
+  </Step>
+</Steps>
+
+## التهيئة المتقدمة {#advanced-configuration}
+
+### عمليات النشر المُدارة ذاتيًا {#self-managed-deployments}
+
+في حالة ClickHouse Observability المُدار ذاتيًا أو ClickStack Open Source، شغّل [توزيعة ClickStack من جامع البيانات](/ar/clickstack/self-configured/ingesting-data/collector#configuring-the-collector-self-configured) وأضِفه بدلًا من ذلك في Encore كوجهة من نوع **Custom OTLP**. اضبط نقطة النهاية على نقطة نهاية OTLP عبر HTTP الخاصة بجامع البيانات، واستخدم للتحقق من الهوية قيمة `OTLP_AUTH_TOKEN` التي عيّنتها على جامع البيانات. يجب أن يكون الوصول إلى جامع البيانات ممكنًا من حساب AWS أو Google Cloud الذي نُشر عليه تطبيقك.
+
+### وجهات متعددة {#multiple-destinations}
+
+يمكن للتطبيق إرسال البيانات إلى عدة وجهات في آنٍ واحد. إذ يظل التتبّع المدمج في Encore يعمل جنبًا إلى جنب مع ClickHouse Observability، ويمكنك إضافة وجهات OTLP أخرى، كإرسال البيانات إلى نظامين خلفيين أثناء الترحيل مثلًا. وتحدد كل بيئة الإشارات التي ترسلها إلى كل وجهة على حدة.
+
+## الخطوات التالية {#next-steps}
+
+* **استكشف بيانات التتبّع** عبر خدماتك في ClickHouse Observability
+* **أنشئ لوحات معلومات** لمعدلات الطلبات وأزمنة الاستجابة والأخطاء
+* **اضبط التنبيهات** للحالات الحرجة في بيئة الإنتاج
+* **اربط وكلاءك** بـ [خادم ClickStack MCP](/ar/clickstack/observability/mcp)، ليتمكّن الوكيل الذي يبني تطبيقك وينشره باستخدام Encore من الاستعلام أيضًا عن سلوكه في بيئة الإنتاج
+
+## لمزيد من المعلومات {#read-more}
+
+* [وثائق Encore](https://encore.dev/docs)
+* [استيعاب البيانات باستخدام OpenTelemetry](/ar/clickstack/observability/ingesting-data/opentelemetry)
+* [البدء مع ClickHouse Observability](/ar/clickstack/observability/getting-started)

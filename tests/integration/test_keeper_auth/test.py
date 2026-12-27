@@ -350,8 +350,12 @@ def test_partial_auth(started_cluster, get_zk):
         with pytest.raises(NoAuthError):
             auth_connection.get_children("/test_partial_acl")
 
-        # exists works without read perm
-        assert auth_connection.exists("/test_partial_acl") is not None
+        if get_zk is get_fake_zk:
+            with pytest.raises(NoAuthError):
+                auth_connection.exists("/test_partial_acl")
+        else:
+            # ZooKeeper checks Read in exists since 3.8.4 and 3.9.2 (ZOOKEEPER-2590); this image is older.
+            assert auth_connection.exists("/test_partial_acl") is not None
 
         auth_connection.create(
             "/test_partial_acl_create",

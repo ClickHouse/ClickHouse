@@ -27,87 +27,86 @@ namespace DB
 ColumnsDescription ErrorLogElement::getColumnsDescription()
 {
     ParserCodec codec_parser;
-    DataTypePtr symbolized_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()));
+    DataTypePtr symbolized_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()));
     return ColumnsDescription {
         {
                 "hostname",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Hostname of the server executing the query."
             },
         {
                 "clickhouse_version",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Version of the ClickHouse server that produced the row."
             },
         {
                 "system_processor",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "CPU architecture of the ClickHouse server that produced the row."
             },
         {
                 "event_date",
-                std::make_shared<DataTypeDate>(),
+                make_intrusive<DataTypeDate>(),
                 parseQuery(codec_parser, "(Delta(2), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Event date."
             },
         {
                 "event_time",
-                std::make_shared<DataTypeDateTime>(),
+                make_intrusive<DataTypeDateTime>(),
                 parseQuery(codec_parser, "(Delta(4), ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Event time."
             },
         {
                 "code",
-                std::make_shared<DataTypeInt32>(),
+                make_intrusive<DataTypeInt32>(),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Error code."
             },
         {
                 "error",
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Error name."
             },
         {
                 "value",
-                std::make_shared<DataTypeUInt64>(),
+                make_intrusive<DataTypeUInt64>(),
                 parseQuery(codec_parser, "(ZSTD(3))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Number of errors happened in time interval."
             },
         {
                 "remote",
-                std::make_shared<DataTypeUInt8>(),
+                make_intrusive<DataTypeUInt8>(),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Remote exception (i.e. received during one of the distributed queries)."
             },
         {
                 "last_error_time",
-                std::make_shared<DataTypeDateTime>(),
+                make_intrusive<DataTypeDateTime>(),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "The time when the last error happened."
             },
         {
                 "last_error_message",
-                std::make_shared<DataTypeString>(),
+                make_intrusive<DataTypeString>(),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Message for the last error."
             },
             {
                 "last_error_query_id",
-                std::make_shared<DataTypeString>(),
+                make_intrusive<DataTypeString>(),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
                 "Id of a query that caused the last error (if available)."
             },
         {
                 "last_error_trace",
-                std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()),
+                make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()),
                 parseQuery(codec_parser, "(ZSTD(1))", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
-                "A stack trace of the last error. On ELF platforms except FreeBSD, addresses inside the main ClickHouse binary "
-                "are stored as physical file offsets, and other addresses are virtual memory addresses inside the ClickHouse "
-                "server process."
+                "A stack trace of the last error. Except on FreeBSD, addresses inside the main ClickHouse binary "
+                "are stored as physical file offsets, and frames outside it (shared libraries, JIT code) are stored as 0."
             },
         {
                 "last_error_symbols",
@@ -128,23 +127,42 @@ void ErrorLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t column_idx = 0;
 
-    columns[column_idx++]->insert(getFQDNOrHostName());
-    columns[column_idx++]->insert(VERSION_STRING);
-    columns[column_idx++]->insert(SYSTEM_PROCESSOR);
-    columns[column_idx++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[column_idx++]->insert(event_time);
-    columns[column_idx++]->insert(code);
-    columns[column_idx++]->insert(ErrorCodes::getName(code));
-    columns[column_idx++]->insert(value);
-    columns[column_idx++]->insert(remote);
-    columns[column_idx++]->insert(last_error_time);
-    columns[column_idx++]->insert(last_error_message);
-    columns[column_idx++]->insert(last_error_query_id);
+    columns[column_idx]->insert(getFQDNOrHostName());
+    ++column_idx;
+    columns[column_idx]->insert(VERSION_STRING);
+    ++column_idx;
+    columns[column_idx]->insert(SYSTEM_PROCESSOR);
+    ++column_idx;
+    columns[column_idx]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++column_idx;
+    columns[column_idx]->insert(event_time);
+    ++column_idx;
+    columns[column_idx]->insert(code);
+    ++column_idx;
+    columns[column_idx]->insert(ErrorCodes::getName(code));
+    ++column_idx;
+    columns[column_idx]->insert(value);
+    ++column_idx;
+    columns[column_idx]->insert(remote);
+    ++column_idx;
+    columns[column_idx]->insert(last_error_time);
+    ++column_idx;
+    columns[column_idx]->insert(last_error_message);
+    ++column_idx;
+    columns[column_idx]->insert(last_error_query_id);
+    ++column_idx;
 
-    columns[column_idx++]->insert(Array(last_error_trace.begin(), last_error_trace.end()));
+    Array trace_array;
+    trace_array.reserve(last_error_trace.size());
+    for (UInt64 addr : last_error_trace)
+        trace_array.emplace_back(StackTrace::resolveAddressForStorage(reinterpret_cast<const void *>(addr)));
+    columns[column_idx]->insert(std::move(trace_array));
+    ++column_idx;
 
-    IColumn & symbols_column = *columns[column_idx++];
-    IColumn & lines_column = *columns[column_idx++];
+    IColumn & symbols_column = *columns[column_idx];
+    ++column_idx;
+    IColumn & lines_column = *columns[column_idx];
+    ++column_idx;
 
 #if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
     if (!last_error_trace.empty())
@@ -209,7 +227,7 @@ void ErrorLog::stepFunction(TimePoint current_time)
         std::vector<UInt64> addrs;
         addrs.reserve(trace.size());
         for (auto * ptr : trace)
-            addrs.push_back(StackTrace::resolveAddressForStorage(ptr));
+            addrs.push_back(reinterpret_cast<UInt64>(ptr));
         return addrs;
     };
 

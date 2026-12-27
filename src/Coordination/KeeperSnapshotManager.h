@@ -2,15 +2,21 @@
 #include "config.h"
 
 #include <atomic>
+#include <deque>
 #include <Common/CopyableAtomic.h>
+#include <Common/ThreadPool_fwd.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Coordination/ACLMap.h>
 #include <Coordination/KeeperCommon.h>
 #include <Coordination/KeeperConstants.h>
 #include <Coordination/KeeperStorage.h>
+#include <exception>
 #include <functional>
 #include <libnuraft/nuraft.hxx>
 #include <IO/WriteBuffer.h>
+#include <unordered_map>
 #include <vector>
 
 #include <mutex>
@@ -47,6 +53,26 @@ enum SnapshotVersion : uint8_t
 
 static constexpr auto MAX_SUPPORTED_SNAPSHOT_VERSION = SnapshotVersion::V9;
 
+/// The compressed bytes of a snapshot, in memory or in a file on a disk, read by ranges.
+class SnapshotSource
+{
+public:
+    /// Reads ranges of the source, for one thread at a time.
+    class RangeReader
+    {
+    public:
+        virtual ~RangeReader() = default;
+        /// The bytes [offset, offset + n): into the source if it is in memory, else valid until the next `read`.
+        [[nodiscard]] virtual std::string_view read(size_t offset, size_t n) = 0;
+    };
+
+    virtual ~SnapshotSource() = default;
+    [[nodiscard]] virtual size_t size() const = 0;
+    [[nodiscard]] virtual std::unique_ptr<RangeReader> makeRangeReader() const = 0;
+    [[nodiscard]] virtual bool inMemory() const = 0;
+    [[nodiscard]] virtual bool isRemote() const = 0;
+};
+
 struct KeeperSnapshotReader
 {
     struct Stream
@@ -57,19 +83,49 @@ struct KeeperSnapshotReader
         void readNodePathAndDataSize(char * out_path, size_t path_size, size_t & out_data_size);
         void readNodeDataAndStats(std::string_view path, char * out_data, size_t data_size, KeeperNodeStats & out_stats);
 
+        /// The index of the chunk of the last node that `readNodePathSize` started, for a chunked
+        /// stream. The nodes of a chunk are consecutive nodes of the snapshot, and the chunks are in
+        /// the order of the snapshot, so (chunk, order within the stream) gives the node order.
+        [[nodiscard]] size_t currentChunk() const { return current_chunk; }
+
+        ~Stream();
+
     private:
         friend struct KeeperSnapshotReader;
 
         KeeperSnapshotReader & parent;
         ReadBuffer * in = nullptr;
         size_t nodes_read = 0;
-        /// TODO: Deferred ACL usage updates, etc.
 
-        /// TODO: For chunked snapshots, readNodePathAndDataSize would lazily initialize `in`
-        ///       instead, by grabbing the next available chunk using an atomic counter in `parent`,
-        ///       advancing to next chunk when current one is exhausted, stopping only when the
-        ///       atomic counter reaches the end of the array of chunks.
-        explicit Stream(KeeperSnapshotReader & parent_) : parent(parent_), in(parent.in.get()) {}
+        /// A chunked stream takes the next chunk that no stream has taken yet (`parent.next_chunk`)
+        /// when its current chunk ends, and stops when there are no chunks left. It decompresses
+        /// the chunk from the bytes that `chunk_reader` (or an entry of `pending_chunks`) read.
+        const bool chunked = false;
+        std::unique_ptr<ReadBuffer> chunk_in;
+        std::unique_ptr<SnapshotSource::RangeReader> chunk_reader;
+        size_t current_chunk = 0;
+        size_t nodes_left_in_chunk = 0;
+        /// ACL usage of the nodes read by a chunked stream, added to `parent.acl_map` by
+        /// `finishStreams`, so that the streams do not contend for the map.
+        UnorderedMapWithMemoryTracking<ACLId, uint64_t> acl_usage;
+
+        /// A chunk that the stream took ahead of the one that it decompresses, read on a thread of its own.
+        struct PendingChunk
+        {
+            size_t chunk = 0;
+            std::unique_ptr<SnapshotSource::RangeReader> reader;
+            /// Null if no thread could be started: the chunk was then read by the stream itself.
+            std::unique_ptr<ThreadFromGlobalPool> thread;
+            /// Points into the memory of `reader` once `thread` is joined.
+            std::string_view bytes;
+            std::exception_ptr exception;
+        };
+        void startReadAhead();
+        std::deque<std::unique_ptr<PendingChunk>> pending_chunks;
+        bool read_ahead_off = false;
+        std::vector<std::unique_ptr<SnapshotSource::RangeReader>> spare_readers;
+
+        Stream(KeeperSnapshotReader & parent_, bool chunked_) : parent(parent_), in(chunked_ ? nullptr : parent.in.get()), chunked(chunked_) {}
     };
 
     KeeperSnapshotReader(std::unique_ptr<ReadBuffer> in_, KeeperContextPtr keeper_context_);
@@ -91,10 +147,9 @@ struct KeeperSnapshotReader
     /// path, each stream will see nodes sorted by path, but not necessarily consecutive.
     /// If you don't want to implement multithreaded loading, just use createStreams(1).
     ///
-    /// TODO: For chunked snapshots no API change should be needed, Stream would point either to
-    ///       the same main ReadBuffer as KeeperSnapshotReader (if not chunked) or to a Stream-owned
-    ///       ReadBuffer decompressing a Stream-owned memory buffer populated by
-    ///       KeeperSnapshotReader::compressed_file::readBigAt for the chunk's whole range, or something.
+    /// Several streams are created only for a chunked snapshot (see `KeeperStorageSnapshot::serializeChunked`),
+    /// whose nodes are in independent ZSTD frames. Each stream then reads whole chunks. Otherwise,
+    /// and also for createStreams(1), one stream reads all nodes sequentially from the main buffer.
 
     /// These must be called in exactly this order (as shown above) and can't be skipped (but you
     /// can stop early and destroy the KeeperSnapshotReader, e.g. just read metadata).
@@ -102,6 +157,15 @@ struct KeeperSnapshotReader
     void readACLMapAndNodeCount();
     /// Creates sub-readers that can be used from different threads in parallel.
     std::vector<std::unique_ptr<Stream>> createStreams(size_t n);
+    /// The number of chunks that the streams read, or 0 if the streams are not chunked.
+    [[nodiscard]] size_t numStreamChunks() const { return chunked_streams ? chunks.size() : 0; }
+    [[nodiscard]] size_t numPrefetchedChunks() const { return prefetched_chunks.load(std::memory_order_relaxed); }
+    /// How many chunks a stream may read ahead, and the most chunks that one stream held ahead at a time.
+    [[nodiscard]] size_t readAheadChunks() const { return read_ahead_chunks; }
+    [[nodiscard]] size_t maxChunksAhead() const { return max_chunks_ahead.load(std::memory_order_relaxed); }
+    static size_t chooseReadAheadChunks(UInt64 configured, bool remote_source) { return configured != 0 ? configured : (remote_source ? 4 : 1); }
+    /// Called when a stream fails: the other streams then take no new chunk.
+    void stopTakingChunks() { next_chunk.store(chunks.size(), std::memory_order_relaxed); }
     /// Finalizes acl_map.
     void finishStreams(std::vector<std::unique_ptr<Stream>> streams);
     void readSessionsAndClusterConfig(KeeperStorage & storage);
@@ -140,7 +204,37 @@ struct KeeperSnapshotReader
 private:
     friend class KeeperSnapshotManager;
 
+    /// Reads the chunk index of a chunked ZSTD snapshot in `source_`. Returns false, and keeps the
+    /// snapshot sequential, if there is no index or if the index does not describe the frames of the
+    /// snapshot exactly. Never throws because of the content of an in-memory source; on a disk, the chunk
+    /// and tail frames are checked only when they are read.
+    bool detectChunks(std::shared_ptr<const SnapshotSource> source_);
+
     std::unique_ptr<ReadBuffer> in;
+
+    struct ChunkInfo
+    {
+        size_t offset = 0;
+        size_t compressed_size = 0;
+        size_t nodes = 0;
+    };
+
+    /// Set by `detectChunks` for a chunked snapshot.
+    std::shared_ptr<const SnapshotSource> source;
+    VectorWithMemoryTracking<ChunkInfo> chunks;
+    size_t tail_offset = 0;
+    size_t tail_compressed_size = 0;
+    /// Set by `detectChunks`. Reads the tail frame, and is kept while `in` reads it.
+    std::unique_ptr<SnapshotSource::RangeReader> tail_reader;
+
+    /// Set by `createStreams`.
+    bool chunked_streams = false;
+    size_t num_chunked_streams = 0;
+    /// `snapshot_load_read_ahead_chunks` for a source not in memory, else 0.
+    size_t read_ahead_chunks = 0;
+    std::atomic<size_t> next_chunk{0};
+    std::atomic<size_t> prefetched_chunks{0};
+    std::atomic<size_t> max_chunks_ahead{0};
 };
 
 /// Misc metadata from a snapshot
@@ -178,6 +272,11 @@ public:
     KeeperStorageSnapshot(KeeperStorageSnapshot &&) = default;
 
     static void serialize(const KeeperStorageSnapshot & snapshot, WriteBuffer & out, KeeperContextPtr keeper_context);
+
+    /// Writes the snapshot into `out` as a chunked ZSTD snapshot (see `KeeperSnapshotReader`), with
+    /// at most `nodes_per_chunk` nodes in each chunk. Returns the number of uncompressed bytes.
+    static size_t serializeChunked(
+        const KeeperStorageSnapshot & snapshot, WriteBuffer & out, KeeperContextPtr keeper_context, int zstd_level, size_t nodes_per_chunk);
 
     KeeperStorage * storage;
 
@@ -297,7 +396,7 @@ public:
     SnapshotDeserializationResult restoreFromLatestSnapshot(KeeperStorage & storage);
 
     /// Compress snapshot and serialize it to buffer
-    nuraft::ptr<nuraft::buffer> serializeSnapshotToBuffer(const KeeperStorageSnapshot & snapshot) const;
+    [[nodiscard]] nuraft::ptr<nuraft::buffer> serializeSnapshotToBuffer(const KeeperStorageSnapshot & snapshot) const;
 
     /// Write helpers do disk I/O under a fresh unique name and do not publish metadata.
     SnapshotFileInfoPtr writeSnapshotFile(const KeeperStorageSnapshot & snapshot);
@@ -309,7 +408,7 @@ public:
 
     /// Returns the already-registered entry for `up_to_log_idx` so the caller can skip rewriting.
     /// Returns nullptr if nothing is registered.
-    SnapshotFileInfoPtr tryReuseRegisteredSnapshot(uint64_t up_to_log_idx) const;
+    [[nodiscard]] SnapshotFileInfoPtr tryReuseRegisteredSnapshot(uint64_t up_to_log_idx) const;
 
     /// Publish `written`, retire it if a race was lost, run inline maintenance, and return the
     /// published metadata. Used by write-from-scratch and receive paths (not by
@@ -345,20 +444,26 @@ public:
     /// Serialize snapshot directly to disk
     SnapshotFileInfoPtr serializeSnapshotToDisk(const KeeperStorageSnapshot & snapshot);
 
-    std::unique_ptr<KeeperSnapshotReader> makeSnapshotReader(nuraft::ptr<nuraft::buffer> buffer) const;
+    [[nodiscard]] std::unique_ptr<KeeperSnapshotReader> makeSnapshotReader(nuraft::ptr<nuraft::buffer> buffer) const;
 
     /// `allow_orphaned_nodes_removal` must be set only when loading a snapshot from the local disk
     /// during server startup; see `KeeperSnapshotReader::allow_orphaned_nodes_removal`.
     SnapshotDeserializationResult deserializeSnapshotFromBuffer(
         nuraft::ptr<nuraft::buffer> buffer, KeeperStorage & storage, bool allow_orphaned_nodes_removal = false) const;
 
-    SnapshotMetadataPtr deserializeSnapshotMetadataFromBuffer(nuraft::ptr<nuraft::buffer> buffer) const;
+    [[nodiscard]] SnapshotMetadataPtr deserializeSnapshotMetadataFromBuffer(nuraft::ptr<nuraft::buffer> buffer) const;
+
+    /// The same, reading the snapshot file by ranges instead of into memory as a whole. A read error can
+    /// throw in the middle of the load: the caller must then discard `storage`.
+    [[nodiscard]] std::unique_ptr<KeeperSnapshotReader> makeSnapshotReader(const SnapshotFileInfo & snapshot_info) const;
+    SnapshotDeserializationResult deserializeSnapshotFromDisk(
+        const SnapshotFileInfo & snapshot_info, KeeperStorage & storage, bool allow_orphaned_nodes_removal = false) const;
 
     /// Deserialize pinned snapshot from disk into compressed nuraft buffer.
-    nuraft::ptr<nuraft::buffer> deserializeSnapshotBufferFromDisk(const SnapshotFileInfo & snapshot_info) const;
+    [[nodiscard]] nuraft::ptr<nuraft::buffer> deserializeSnapshotBufferFromDisk(const SnapshotFileInfo & snapshot_info) const;
 
     /// Deserialize snapshot with log index up_to_log_idx from disk into compressed nuraft buffer.
-    nuraft::ptr<nuraft::buffer> deserializeSnapshotBufferFromDisk(uint64_t up_to_log_idx) const;
+    [[nodiscard]] nuraft::ptr<nuraft::buffer> deserializeSnapshotBufferFromDisk(uint64_t up_to_log_idx) const;
 
     /// Deserialize latest snapshot from disk into compressed nuraft buffer.
     nuraft::ptr<nuraft::buffer> deserializeLatestSnapshotBufferFromDisk();
@@ -367,19 +472,19 @@ public:
     void removeSnapshot(uint64_t log_idx);
 
     /// Total amount of snapshots
-    size_t totalSnapshots() const { return existing_snapshots.size(); }
+    [[nodiscard]] size_t totalSnapshots() const { return existing_snapshots.size(); }
 
     /// The most fresh snapshot log index we have
-    size_t getLatestSnapshotIndex() const;
+    [[nodiscard]] size_t getLatestSnapshotIndex() const;
 
-    SnapshotFileInfoPtr getLatestSnapshotInfo() const;
+    [[nodiscard]] SnapshotFileInfoPtr getLatestSnapshotInfo() const;
 
-    std::map<uint64_t, SnapshotFileInfoPtr> getExistingSnapshots(const std::lock_guard<std::mutex> & /*snapshots_lock*/) const;
+    [[nodiscard]] std::map<uint64_t, SnapshotFileInfoPtr> getExistingSnapshots(const std::lock_guard<std::mutex> & /*snapshots_lock*/) const;
 
     /// Return the map entry for `log_idx`, or `nullptr` if absent. Holding the
     /// result pins the file against unlink and cross-disk moves.
     /// Caller must hold `KeeperStateMachine::snapshots_lock`.
-    SnapshotFileInfoPtr getSnapshotPin(uint64_t log_idx) const;
+    [[nodiscard]] SnapshotFileInfoPtr getSnapshotPin(uint64_t log_idx) const;
 
     /// Protect this log index from retention — the file backing `latest_snapshot_meta` must
     /// stay servable to NuRaft. 0 = none. Caller must hold `KeeperStateMachine::snapshots_lock`.
@@ -408,10 +513,10 @@ private:
 
     /// Build a `shared_ptr<SnapshotFileInfo>` whose deleter unlinks only when
     /// `retired_for_removal` is set.
-    SnapshotFileInfoPtr makeManagedSnapshotFileInfo(std::string path, DiskPtr disk, uint64_t log_idx) const;
+    [[nodiscard]] SnapshotFileInfoPtr makeManagedSnapshotFileInfo(std::string path, DiskPtr disk, uint64_t log_idx) const;
 
-    DiskPtr getDisk() const;
-    DiskPtr getLatestSnapshotDisk() const;
+    [[nodiscard]] DiskPtr getDisk() const;
+    [[nodiscard]] DiskPtr getLatestSnapshotDisk() const;
 
     /// Checks first 4 buffer bytes to became sure that snapshot compressed with
     /// ZSTD codec.

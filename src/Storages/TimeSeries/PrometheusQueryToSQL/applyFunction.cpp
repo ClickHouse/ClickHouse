@@ -4,19 +4,22 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyClampFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyDateTimeFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionAbsent.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionDoubleExponentialSmoothing.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionIntegral.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionPredictLinear.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionQuantileOverTime.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionScalar.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionSort.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionTimestamp.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionVector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyHistogramQuantile.h>
-#include <Storages/TimeSeries/PrometheusQueryToSQL/applyLabelManipulationFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyMinMaxOfFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOneArgumentMathFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyRoundFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromFunctionPi.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromFunctionTime.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/fromQueryContextFunction.h>
 
 
 namespace DB::ErrorCodes
@@ -38,6 +41,9 @@ SQLQueryPiece applyFunction(
 
     if (isFunctionScalar(function_name))
         return applyFunctionScalar(function_node, std::move(arguments), context);
+
+    if (isQueryContextFunction(function_name))
+        return fromQueryContextFunction(function_node, std::move(arguments), context);
 
     if (isFunctionTime(function_name))
         return fromFunctionTime(function_node, std::move(arguments), context);
@@ -63,8 +69,8 @@ SQLQueryPiece applyFunction(
     if (isFunctionPi(function_name))
         return fromFunctionPi(function_node, std::move(arguments), context);
 
-    if (isLabelManipulationFunction(function_name))
-        return applyLabelManipulationFunction(function_node, std::move(arguments), context);
+    /// The functions `label_replace` and `label_join` aren't handled here: the converter applies a chain of such functions
+    /// at once by calling `applyLabelManipulationFunction`.
 
     if (isFunctionPredictLinear(function_name))
         return applyFunctionPredictLinear(function_node, std::move(arguments), context);
@@ -81,7 +87,16 @@ SQLQueryPiece applyFunction(
     if (isHistogramQuantile(function_name))
         return applyHistogramQuantile(function_node, std::move(arguments), context);
 
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Function {} is not implemented", function_name);
+    if (isFunctionDoubleExponentialSmoothing(function_name))
+        return applyFunctionDoubleExponentialSmoothing(function_node, std::move(arguments), context);
+
+    if (isFunctionIntegral(function_name))
+        return applyFunctionIntegral(function_node, std::move(arguments), context);
+
+    if (isFunctionSort(function_name))
+        return applyFunctionSort(function_node, std::move(arguments), context);
+
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "{} is not implemented", function_node->getTypeAndName());
 }
 
 }

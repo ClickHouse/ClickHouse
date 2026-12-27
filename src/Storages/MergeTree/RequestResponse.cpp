@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/RequestResponse.h>
 
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 #include <IO/WriteHelpers.h>
@@ -122,6 +123,24 @@ void ParallelReadResponse::deserialize(ReadBuffer & in, UInt64 replica_pr_protoc
         readStringBinary(stream_id, in);
 }
 
+void ParallelReplicasDataflowStatistics::serialize(WriteBuffer & out) const
+{
+    writeIntBinary(key, out);
+    writeVarUInt(statistics.input_bytes, out);
+    writeVarUInt(statistics.duplicated_bytes, out);
+    writeVarUInt(statistics.output_bytes, out);
+    writeVarUInt(statistics.total_rows_to_read, out);
+}
+
+void ParallelReplicasDataflowStatistics::deserialize(ReadBuffer & in)
+{
+    readIntBinary(key, in);
+    readVarUInt(statistics.input_bytes, in);
+    readVarUInt(statistics.duplicated_bytes, in);
+    readVarUInt(statistics.output_bytes, in);
+    readVarUInt(statistics.total_rows_to_read, in);
+}
+
 
 void InitialAllRangesAnnouncement::serialize(
     WriteBuffer & out, UInt64 initiator_pr_protocol_version, UInt64 initiator_tcp_protocol_version) const
@@ -143,6 +162,8 @@ void InitialAllRangesAnnouncement::serialize(
         writeIntBinary(min_marks_per_request, out);
     if (initiator_pr_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID)
         writeStringBinary(stream_id, out);
+    if (initiator_pr_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANALYZED_RANGES_REQUEST)
+        writeBinary(wants_analyzed_ranges, out);
 }
 
 
@@ -183,7 +204,13 @@ InitialAllRangesAnnouncement InitialAllRangesAnnouncement::deserialize(ReadBuffe
     String stream_id;
     if (replica_pr_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID)
         readStringBinary(stream_id, in);
-    return InitialAllRangesAnnouncement{mode, description, replica_num, mark_segment_size, min_marks_per_request, std::move(stream_id)};
+
+    bool wants_analyzed_ranges = false;
+    if (replica_pr_protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANALYZED_RANGES_REQUEST)
+        readBinary(wants_analyzed_ranges, in);
+
+    return InitialAllRangesAnnouncement{
+        mode, description, replica_num, mark_segment_size, min_marks_per_request, std::move(stream_id), wants_analyzed_ranges};
 }
 
 

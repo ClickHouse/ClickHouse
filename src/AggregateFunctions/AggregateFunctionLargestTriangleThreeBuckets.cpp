@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadHelpers.h>
 #include <Common/assert_cast.h>
+#include <Common/NaNUtils.h>
 #include <Common/PODArray.h>
 #include <Common/iota.h>
 #include <base/types.h>
@@ -180,50 +181,19 @@ public:
 
     static DataTypePtr createResultType(const DataTypes & arguments)
     {
-        TypeIndex x_type = arguments[0]->getTypeId();
-        TypeIndex y_type = arguments[1]->getTypeId();
+        DataTypes types = {getResultElementType(arguments[0]), getResultElementType(arguments[1])};
 
-        UInt32 x_scale = 0;
-        UInt32 y_scale = 0;
+        auto tuple = make_intrusive<DataTypeTuple>(std::move(types));
 
-        if (const auto * datetime64_type = typeid_cast<const DataTypeDateTime64 *>(arguments[0].get()))
-        {
-            x_scale = datetime64_type->getScale();
-        }
-
-        if (const auto * datetime64_type = typeid_cast<const DataTypeDateTime64 *>(arguments[1].get()))
-        {
-            y_scale = datetime64_type->getScale();
-        }
-
-        DataTypes types = {getDataTypeFromTypeIndex(x_type, x_scale), getDataTypeFromTypeIndex(y_type, y_scale)};
-
-        auto tuple = std::make_shared<DataTypeTuple>(std::move(types));
-
-        return std::make_shared<DataTypeArray>(tuple);
+        return make_intrusive<DataTypeArray>(tuple);
     }
 
-    static DataTypePtr getDataTypeFromTypeIndex(TypeIndex type_index, UInt32 scale)
+    /// Date and time arguments keep their own type, so the time zone and the scale of `DateTime64` are preserved.
+    static DataTypePtr getResultElementType(const DataTypePtr & type)
     {
-        DataTypePtr data_type;
-        switch (type_index)
-        {
-            case TypeIndex::Date:
-                data_type = std::make_shared<DataTypeDate>();
-                break;
-            case TypeIndex::Date32:
-                data_type = std::make_shared<DataTypeDate32>();
-                break;
-            case TypeIndex::DateTime:
-                data_type = std::make_shared<DataTypeDateTime>();
-                break;
-            case TypeIndex::DateTime64:
-                data_type = std::make_shared<DataTypeDateTime64>(scale);
-                break;
-            default:
-                data_type = std::make_shared<DataTypeNumber<Float64>>();
-        }
-        return data_type;
+        if (isDateOrDate32(type) || isDateTime(type) || isDateTime64(type))
+            return type;
+        return make_intrusive<DataTypeNumber<Float64>>();
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -269,6 +239,51 @@ public:
         sample.read(buf, arena);
         if (sample.x.size() != sample.y.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Sizes of x and y do not match in the state of {}", getName());
+        checkStateValues(sample.x, x_type, 0);
+        checkStateValues(sample.y, y_type, 1);
+    }
+
+    template <typename T>
+    static std::pair<Float64, Float64> getFloat64Range()
+    {
+        return {static_cast<Float64>(std::numeric_limits<T>::lowest()), static_cast<Float64>(std::numeric_limits<T>::max())};
+    }
+
+    /// A state read from outside can hold any Float64, but the result column of a date or time
+    /// argument can only take the values that `add` produces from that type.
+    template <typename Sample>
+    void checkStateValues(const Sample & values, TypeIndex type_index, size_t argument_index) const
+    {
+        std::pair<Float64, Float64> range;
+        switch (type_index)
+        {
+            case TypeIndex::Date:
+                range = getFloat64Range<UInt16>();
+                break;
+            case TypeIndex::Date32:
+                range = getFloat64Range<Int32>();
+                break;
+            case TypeIndex::DateTime:
+                range = getFloat64Range<UInt32>();
+                break;
+            case TypeIndex::DateTime64:
+                /// The upper bound is 2^63, to which the largest ticks round.
+                range = getFloat64Range<Int64>();
+                break;
+            default:
+                return;
+        }
+
+        for (Float64 value : values)
+        {
+            if (!(value >= range.first && value <= range.second) || value != std::trunc(value))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Value {} is not a valid value of type {} in the state of {}",
+                    value,
+                    argument_types[argument_index]->getName(),
+                    getName());
+        }
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -317,7 +332,13 @@ public:
                 return [](IColumn & column, Float64 value)
                 {
                     auto & col = assert_cast<ColumnDateTime64 &>(column);
-                    col.getData().push_back(static_cast<Int64>(value));
+                    /// The state keeps the tick as Float64, and a tick near Int64's bounds rounds outside them,
+                    /// where narrowing back is undefined; saturate instead. Date, Date32 and DateTime ticks are
+                    /// exactly representable in Float64, so those arms need no check.
+                    Int64 converted = canConvertTo<Int64>(value)
+                        ? static_cast<Int64>(value)
+                        : (value < 0 ? std::numeric_limits<Int64>::lowest() : std::numeric_limits<Int64>::max());
+                    col.getData().push_back(converted);
                 };
             default:
                 return [](IColumn & column, Float64 value)
@@ -379,7 +400,7 @@ largestTriangleThreeBuckets(n)(x, y)
     FunctionDocumentation::Parameters parameters = {
         {"n", "Number of points in the resulting series.", {"UInt64"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of tuples with two elements..", {"Array(Tuple(Float64, Float64))"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of tuples with two elements. `Date`, `Date32`, `DateTime` and `DateTime64` coordinates keep the type of the argument, including the time zone; other coordinates are returned as `Float64`.", {"Array(Tuple(Float64, Float64))"}};
     FunctionDocumentation::Examples examples = {
     {
         "Downsampling time series data",

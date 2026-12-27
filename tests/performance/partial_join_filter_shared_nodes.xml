@@ -1,0 +1,55 @@
+<test>
+    <!--
+        Planning of a filter that reads both sides of a JOIN through a chain of expressions that reuse a
+        subexpression. The filter is one DAG with shared nodes: 13 levels of `concat(x, x, x, x)` have
+        4^13 paths to the columns but only a few dozen nodes. Extracting the part of the filter that one
+        side of the JOIN can compute must visit each node once. The data is tiny, so the time is planning.
+    -->
+    <settings>
+        <use_join_disjunctions_push_down>1</use_join_disjunctions_push_down>
+        <enable_join_runtime_filters>1</enable_join_runtime_filters>
+        <join_runtime_filter_min_probe_rows>0</join_runtime_filter_min_probe_rows>
+    </settings>
+
+    <!-- A filter in WHERE above the JOIN. -->
+    <query><![CDATA[
+WITH
+    q0 AS (SELECT l.s AS x, r.k AS y FROM (SELECT number AS k, toString(number) AS s FROM numbers(10)) AS l INNER JOIN (SELECT number AS k FROM numbers(10)) AS r ON l.k = r.k),
+    q1 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q0),
+    q2 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q1),
+    q3 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q2),
+    q4 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q3),
+    q5 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q4),
+    q6 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q5),
+    q7 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q6),
+    q8 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q7),
+    q9 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q8),
+    q10 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q9),
+    q11 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q10),
+    q12 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q11),
+    q13 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q12)
+SELECT count() FROM q13 WHERE length(x) > y
+FORMAT Null
+    ]]></query>
+
+    <!-- A runtime filter of the JOIN above, moved down to the JOIN at the bottom of the chain. -->
+    <query><![CDATA[
+WITH
+    q0 AS (SELECT l.s AS x, r.k AS y FROM (SELECT number AS k, toString(number) AS s FROM numbers(10)) AS l INNER JOIN (SELECT number AS k FROM numbers(10)) AS r ON l.k = r.k),
+    q1 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q0),
+    q2 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q1),
+    q3 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q2),
+    q4 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q3),
+    q5 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q4),
+    q6 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q5),
+    q7 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q6),
+    q8 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q7),
+    q9 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q8),
+    q10 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q9),
+    q11 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q10),
+    q12 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q11),
+    q13 AS (SELECT substring(concat(x, x, x, x), 1, 4) AS x, y FROM q12)
+SELECT count() FROM q13 AS a INNER JOIN (SELECT number AS k, repeat(toString(number), 4) AS s FROM numbers(10)) AS b ON tuple(a.x, a.y) = tuple(b.s, b.k)
+FORMAT Null
+    ]]></query>
+</test>

@@ -24,7 +24,7 @@ ColumnPtr makeSparseUInt64(size_t size)
 
 Block makeTupleBlock(ColumnPtr nested, DataTypePtr nested_type)
 {
-    auto type = std::make_shared<DataTypeTuple>(DataTypes{std::move(nested_type)});
+    auto type = DB::make_intrusive<DataTypeTuple>(DataTypes{std::move(nested_type)});
     return Block{ColumnWithTypeAndName{ColumnTuple::create(Columns{std::move(nested)}), std::move(type), "t"}};
 }
 
@@ -36,7 +36,7 @@ Block makeTupleBlock(ColumnPtr nested, DataTypePtr nested_type)
 GTEST_TEST(BlockStructure, NestedSparseIsCompatibleWithFull)
 {
     const size_t size = 3;
-    auto uint64_type = std::make_shared<DataTypeUInt64>();
+    auto uint64_type = DB::make_intrusive<DataTypeUInt64>();
 
     Block sparse = makeTupleBlock(makeSparseUInt64(size), uint64_type);
     Block full = makeTupleBlock(ColumnUInt64::create(size, 0), uint64_type);
@@ -51,7 +51,7 @@ GTEST_TEST(BlockStructure, NestedSparseIsCompatibleWithFull)
 GTEST_TEST(BlockStructure, NestedSparseIsNotCompatibleWithAnotherColumn)
 {
     const size_t size = 3;
-    auto uint64_type = std::make_shared<DataTypeUInt64>();
+    auto uint64_type = DB::make_intrusive<DataTypeUInt64>();
 
     Block sparse = makeTupleBlock(makeSparseUInt64(size), uint64_type);
     /// The declared type is the same, only the column inside the tuple is a different one.
