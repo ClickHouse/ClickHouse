@@ -200,18 +200,69 @@ int ALWAYS_INLINE totallyCompare(FullMergeJoinCursor & lhs, FullMergeJoinCursor 
 
 ColumnPtr indexColumn(const ColumnPtr & column, const DataTypePtr & type, PaddedSpan<const UInt64> indices)
 {
+    /// Runs of at least this many rows are inserted with one call, shorter runs row by row.
+    static constexpr size_t min_run = 8;
+
+    /// Repeated and consecutive rows of columns with `LowCardinality` inside are inserted row by row.
+    bool has_low_cardinality = column->lowCardinality();
+    column->forEachSubcolumnRecursively([&](const IColumn & subcolumn) { has_low_cardinality |= subcolumn.lowCardinality(); });
+    const size_t min_run_of_rows = has_low_cardinality ? std::numeric_limits<size_t>::max() : min_run;
+
     auto new_col = column->cloneEmpty();
     new_col->reserve(indices.size());
-    for (size_t idx : indices)
+    const size_t rows = column->size();
+    const size_t count = indices.size();
+    for (size_t i = 0; i < count;)
     {
+        const UInt64 idx = indices[i];
+        size_t j = i + 1;
         /// Rows where a default should be inserted have index == size. Fill them through the
         /// data type: types whose default is not all-zero (e.g. Enum, whose default is the
         /// first member) must not get a raw zero. Every non-joined-row fill in this file goes
         /// through the data type for the same reason.
-        if (idx < column->size())
-            new_col->insertFrom(*column, idx);
+        if (idx >= rows)
+        {
+            while (j < count && indices[j] >= rows)
+                ++j;
+            if (j - i >= min_run)
+            {
+                type->insertManyDefaultsInto(*new_col, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    type->insertDefaultInto(*new_col);
+            }
+        }
+        else if (j < count && indices[j] == idx)
+        {
+            while (j < count && indices[j] == idx)
+                ++j;
+            if (j - i >= min_run_of_rows)
+            {
+                new_col->insertManyFrom(*column, idx, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    new_col->insertFrom(*column, idx);
+            }
+        }
         else
-            type->insertDefaultInto(*new_col);
+        {
+            while (j < count && indices[j] == indices[j - 1] + 1 && indices[j] < rows)
+                ++j;
+            if (j - i >= min_run_of_rows)
+            {
+                new_col->insertRangeFrom(*column, idx, j - i);
+            }
+            else
+            {
+                for (size_t k = i; k < j; ++k)
+                    new_col->insertFrom(*column, indices[k]);
+            }
+        }
+        i = j;
     }
     return new_col;
 }
@@ -481,7 +532,7 @@ void FullMergeJoinCursor::setChunk(Chunk && chunk)
         ColumnPtr null_map = nullptr;
         if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(column.get()))
         {
-            null_map = column_nullable->getNullMapColumnPtr();
+            null_map = column_nullable->tryGetNullMapColumnPtr();
             column = column_nullable->getNestedColumnPtr();
         }
         null_maps.push_back(std::move(null_map));
@@ -833,10 +884,16 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAllJoinState
             size_t i = 0;
             /// Copy left block
             for (const auto & col : left_range.chunk.getColumns())
-                result_cols[i++]->insertRangeFrom(*col, left_range.begin, left_range.length);
+            {
+                result_cols[i]->insertRangeFrom(*col, left_range.begin, left_range.length);
+                ++i;
+            }
             /// And replicate current right column
             for (const auto & col : right_range.chunk.getColumns())
-                result_cols[i++]->insertManyFrom(*col, right_range.current, left_range.length);
+            {
+                result_cols[i]->insertManyFrom(*col, right_range.current, left_range.length);
+                ++i;
+            }
             bool valid = all_join_state->next();
             if (!valid)
                 break;
@@ -866,9 +923,15 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinStat
     {
         size_t i = 0;
         for (const auto & col : left_columns)
-            result_cols[i++]->insertFrom(*col, left_cursor.getRow());
+        {
+            result_cols[i]->insertFrom(*col, left_cursor.getRow());
+            ++i;
+        }
         for (const auto & col : asof_join_state.value.getColumns())
-            result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
+        {
+            result_cols[i]->insertFrom(*col, asof_join_state.value_row);
+            ++i;
+        }
         chassert(i == result_cols.size());
         ++stat.matched_rows.left;
         left_cursor.next();
@@ -879,7 +942,10 @@ std::optional<MergeJoinAlgorithm::Status> MergeJoinAlgorithm::handleAsofJoinStat
         /// return row with default values at right side
         size_t i = 0;
         for (const auto & col : left_columns)
-            result_cols[i++]->insertFrom(*col, left_cursor.getRow());
+        {
+            result_cols[i]->insertFrom(*col, left_cursor.getRow());
+            ++i;
+        }
         for (; i < result_cols.size(); ++i)
             /// Type-aware default (Enum -> first member) rather than a raw zero.
             output_types[i]->insertDefaultInto(*result_cols[i]);
@@ -1222,9 +1288,15 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                 /// matches asof join condition the best
                 size_t i = 0;
                 for (const auto & col : left_columns)
-                    result_cols[i++]->insertFrom(*col, lpos);
+                {
+                    result_cols[i]->insertFrom(*col, lpos);
+                    ++i;
+                }
                 for (const auto & col : right_columns)
-                    result_cols[i++]->insertFrom(*col, rpos);
+                {
+                    result_cols[i]->insertFrom(*col, rpos);
+                    ++i;
+                }
                 chassert(i == result_cols.size());
                 ++stat.matched_rows.left;
 
@@ -1255,9 +1327,15 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                 {
                     size_t i = 0;
                     for (const auto & col : left_columns)
-                        result_cols[i++]->insertFrom(*col, lpos);
+                    {
+                        result_cols[i]->insertFrom(*col, lpos);
+                        ++i;
+                    }
                     for (const auto & col : asof_join_state.value.getColumns())
-                        result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
+                    {
+                        result_cols[i]->insertFrom(*col, asof_join_state.value_row);
+                        ++i;
+                    }
                     chassert(i == result_cols.size());
                     ++stat.matched_rows.left;
                 }
@@ -1269,7 +1347,10 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                         /// return row with default values at right side
                         size_t i = 0;
                         for (const auto & col : left_columns)
-                            result_cols[i++]->insertFrom(*col, lpos);
+                        {
+                            result_cols[i]->insertFrom(*col, lpos);
+                            ++i;
+                        }
                         for (; i < result_cols.size(); ++i)
                             output_types[i]->insertDefaultInto(*result_cols[i]);
                         chassert(i == result_cols.size());
@@ -1287,9 +1368,15 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
             {
                 size_t i = 0;
                 for (const auto & col : left_columns)
-                    result_cols[i++]->insertFrom(*col, lpos);
+                {
+                    result_cols[i]->insertFrom(*col, lpos);
+                    ++i;
+                }
                 for (const auto & col : asof_join_state.value.getColumns())
-                    result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
+                {
+                    result_cols[i]->insertFrom(*col, asof_join_state.value_row);
+                    ++i;
+                }
                 chassert(i == result_cols.size());
                 ++stat.matched_rows.left;
                 left_cursor.next();
@@ -1307,7 +1394,10 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                 /// return them with default values at right side
                 size_t i = 0;
                 for (const auto & col : left_columns)
-                    result_cols[i++]->insertRangeFrom(*col, lpos, num);
+                {
+                    result_cols[i]->insertRangeFrom(*col, lpos, num);
+                    ++i;
+                }
                 for (; i < result_cols.size(); ++i)
                     output_types[i]->insertManyDefaultsInto(*result_cols[i], num);
                 chassert(i == result_cols.size());
@@ -1470,7 +1560,7 @@ MergeJoinTransform::MergeJoinTransform(
         UInt64 limit_hint_)
     : IMergingTransform<MergeJoinAlgorithm>(
         input_headers,
-        output_header,
+        std::move(output_header),
         /* have_all_inputs_= */ true,
         limit_hint_,
         /* always_read_till_end_= */ false,
@@ -1489,7 +1579,7 @@ MergeJoinTransform::MergeJoinTransform(
         UInt64 limit_hint_)
     : IMergingTransform<MergeJoinAlgorithm>(
         input_headers,
-        output_header,
+        std::move(output_header),
         /* have_all_inputs_= */ true,
         limit_hint_,
         /* always_read_till_end_= */ false,

@@ -20,6 +20,7 @@ def started_cluster():
         cluster.add_instance(
             "node1",
             main_configs=["configs/config.d/named_collections.xml"],
+            user_configs=["configs/users.xml"],
             with_azurite=True,
             stay_alive=True,
         )
