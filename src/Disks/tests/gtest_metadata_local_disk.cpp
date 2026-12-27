@@ -90,7 +90,8 @@ public:
 private:
     void injectFault(const std::set<size_t> & armed, size_t & calls, std::string_view method, const std::string & path) const
     {
-        if (!armed.contains(++calls))
+        ++calls;
+        if (!armed.contains(calls))
             return;
 
         if (faults.memory_limit)
