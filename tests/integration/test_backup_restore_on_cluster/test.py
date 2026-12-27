@@ -1495,6 +1495,38 @@ def test_system_named_collections_key_mismatch():
     node1.query("DROP NAMED COLLECTION backup_nc_mismatch")
 
 
+# The initiator of RESTORE ON CLUSTER is not among the hosts of the cluster and has another named-collections encryption key. It
+# checks the definition of the database without reading the named collection that the hosts restore and that the definition uses.
+def test_restore_database_with_named_collection_from_initiator_with_other_key():
+    node1.query(
+        "CREATE NAMED COLLECTION backup_nc AS host = '127.0.0.1', port = 5432, database = 'db', user = 'user', password = 'password'"
+    )
+    assert_eq_with_retry(
+        node2,
+        "SELECT count() FROM system.named_collections WHERE name = 'backup_nc'",
+        "1\n",
+    )
+    node1.query(
+        "CREATE DATABASE mydb ON CLUSTER 'cluster' ENGINE = PostgreSQL(backup_nc, schema = 'public')"
+    )
+    backup_name = new_backup_name()
+    node1.query(
+        f"BACKUP DATABASE mydb, TABLE system.named_collections ON CLUSTER 'cluster' TO {backup_name}"
+    )
+    node1.query("DROP DATABASE mydb ON CLUSTER 'cluster' SYNC")
+    node1.query("DROP NAMED COLLECTION backup_nc")
+
+    node3.query(
+        f"RESTORE DATABASE mydb, TABLE system.named_collections ON CLUSTER 'cluster' FROM {backup_name}"
+    )
+
+    for node in (node1, node2):
+        assert (
+            node.query("SELECT engine FROM system.databases WHERE name = 'mydb'")
+            == "PostgreSQL\n"
+        )
+
+
 def test_system_named_collections_distinct_sources():
     # A backup taken from hosts whose named-collections storages are not shared holds the
     # collections of each host in its own directory of the backup. Restoring it onto hosts

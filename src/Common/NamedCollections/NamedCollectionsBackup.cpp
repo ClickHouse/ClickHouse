@@ -567,8 +567,7 @@ NamedCollectionsInBackup readNamedCollectionsToRestore(RestorerFromBackup & rest
 
     const auto storage_properties = NamedCollectionFactory::instance().getMetadataStorageProperties();
 
-    /// The directories that `restoreNamedCollections` reads. The initiating host of `RESTORE ... ON CLUSTER` checks without a
-    /// coordination, and reads the directory of the host that it checks for.
+    /// The directories that `restoreNamedCollections` reads.
     Strings data_paths;
     if (const auto restore_coordination = restorer.getRestoreCoordination(); storage_properties.is_replicated && restore_coordination)
         data_paths = restore_coordination->getReplicatedNamedCollectionsDirs(storage_properties.replication_id);

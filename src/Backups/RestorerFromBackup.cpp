@@ -30,6 +30,7 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/ProcessList.h>
+#include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDictionary.h>
 #include <Parsers/ASTFunction.h>
@@ -41,6 +42,7 @@
 #include <Storages/StreamingSQLSecurity.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/FailPoint.h>
+#include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersBackup.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
@@ -800,11 +802,20 @@ void RestorerFromBackup::checkDefinitionsOfDatabasesToCreate()
     }
 
     /// The named collections are restored after the checks and before the databases are created, so a definition is checked with
-    /// a collection that the restore installs. The backup is read only when a definition first names such a collection: the
-    /// initiating host of `ON CLUSTER` may not be able to read the entries that the hosts restore.
+    /// a collection that the restore installs. The backup is read only when a definition first names such a collection.
     std::optional<NamedCollectionsInBackup> named_collections_to_restore;
     const GetNamedCollectionFn get_named_collection = [&](const String & collection_name) -> NamedCollectionPtr
     {
+        /// The initiating host of `ON CLUSTER` may have other collections than the hosts, and may not have the key to decrypt those
+        /// that they restore. So it checks a definition as if the collection stored no keys: `checkAccessForObjectsFoundInBackup`
+        /// has required the right to override any key, the constraints apply to every value that the definition can get, and the
+        /// hosts, which check the definition too, reject an override of a key that is `NOT OVERRIDABLE`.
+        if (mode == Mode::CHECK_ACCESS_ONLY)
+        {
+            ASTCreateNamedCollectionQuery create_query;
+            create_query.collection_name = collection_name;
+            return NamedCollectionFromSQL::create(create_query);
+        }
         if (!doesRestoreInstallNamedCollection(restore_settings, collection_name))
             return nullptr;
         if (!named_collections_to_restore)
