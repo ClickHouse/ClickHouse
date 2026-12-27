@@ -13,6 +13,7 @@
 #include <Storages/MergeTree/MergeProjectionPartsTask.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeIndexBloomFilter.h>
+#include <Storages/MergeTree/MergeTreeIndexBloomFilterText.h>
 #include <Storages/MergeTree/MergeTreeIndices.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/ColumnsSubstreams.h>
@@ -359,6 +360,37 @@ std::optional<UInt64> boundRegroupedSkipIndexData(
     return bound;
 }
 
+/// An upper bound of the data a merge writes into a skip index whose granules have a size fixed by the index
+/// definition, over `output_granules` data granules, or nullopt for other index types. A `tokenbf_v1`, `ngrambf_v1`
+/// or `sparse_grams` granule stores one filter of `filter_size` bytes per column, and a `minmax` granule over
+/// fixed-size values stores two values per column. The bound is derived from the current definition, not from the
+/// source index files: an index dropped and added again under the same name (e.g. with a pending `DROP INDEX`
+/// mutation killed in between) leaves files of the previous definition in the source parts, which do not bound the
+/// data of the current one.
+std::optional<UInt64> boundFixedGranuleSkipIndexData(
+    const IndexDescription & index_description,
+    const IMergeTreeIndex & index,
+    UInt64 output_granules)
+{
+    UInt64 granule_bytes = 0;
+    if (const auto * bloom_filter_text = typeid_cast<const MergeTreeIndexBloomFilterText *>(&index))
+    {
+        granule_bytes = saturatingStreamsTimesBuffer(index_description.column_names.size(), bloom_filter_text->params.filter_size);
+    }
+    else if (index_description.type == "minmax" && !isRegroupedSkipIndexDataUnbounded(index_description))
+    {
+        for (const auto & type : index_description.data_types)
+            granule_bytes = saturatingAdd(granule_bytes, saturatingStreamsTimesBuffer(2, type->getSizeOfValueInMemory()));
+    }
+    else
+        return std::nullopt;
+
+    /// An index granule spans `granularity` data granules, and the last one of the part can be shorter.
+    const UInt64 granularity = std::max<UInt64>(index_description.granularity, 1);
+    const UInt64 index_granules = output_granules / granularity + (output_granules % granularity != 0);
+    return saturatingStreamsTimesBuffer(index_granules, granule_bytes);
+}
+
 /// With `packed_skip_index_max_bytes > 0` every substream of a non-text skip index is written through a
 /// `SizeAdaptiveSpoolBuffer` for its data file and another one for its marks file (see
 /// `MergeTreeDataPartWriterOnDisk::initSkipIndices`). Each of them keeps everything written into it in an
@@ -373,7 +405,10 @@ std::optional<UInt64> boundRegroupedSkipIndexData(
 /// bytes (data and marks), doubled for the same capacity growth, which keeps a table with many small
 /// skip indexes (`add_minmax_index_for_numeric_columns`) from reserving megabytes per index for a small
 /// merge. A `set` index, a `minmax` index over a variable-size value and a `bloom_filter` index are not bounded by
-/// their source files, so their data is also bounded by `boundRegroupedSkipIndexData`. When the merge writes more
+/// their source files, so their data is also bounded by `boundRegroupedSkipIndexData`. The data files of the other
+/// index types may have been written by a previous definition of an index with the same name, so their data is
+/// bounded by `boundFixedGranuleSkipIndexData` instead, and an index type without such a bound is priced at the
+/// worst case. When the merge writes more
 /// granules than the source parts have (a finer granularity), the source data and marks are scaled to them.
 /// An index some source part lacks is materialized by this merge with an unknown volume, and the sizes of a projection part are calculated
 /// against the parent table's indexes, so both are priced at the worst case, and so is a merge that applies
@@ -472,6 +507,24 @@ UInt64 estimatePackedSkipIndexAccumulators(
                 /// bound of the data.
                 if (auto data_bound = boundRegroupedSkipIndexData(index_description, index, source_parts, output_granules))
                     source_index_bytes = saturatingAdd(source_index_bytes, *data_bound);
+                else
+                    stored_in_every_part = false;
+            }
+            else if (stored_in_every_part)
+            {
+                /// The source files of an index with the same name may have been written by a previous definition
+                /// of it, so they do not bound the data. Use the bound of the current definition instead, and the
+                /// worst case for an index type that has none.
+                if (auto data_bound = boundFixedGranuleSkipIndexData(index_description, index, output_granules))
+                {
+                    /// The bound is of the uncompressed data; a codec can expand incompressible data a little (by
+                    /// less than 1/128 for `LZ4` and `ZSTD`), and every compressed block adds its checksum and header.
+                    const UInt64 compressed_blocks = *data_bound / std::max<UInt64>(compress_block_size, 1) + 1;
+                    const UInt64 encoded_data_bound = saturatingAdd(
+                        saturatingAdd(*data_bound, *data_bound / 128),
+                        saturatingStreamsTimesBuffer(compressed_blocks, 64));
+                    source_index_bytes = saturatingAdd(encoded_data_bound, std::max(source_marks_bytes, output_marks_bytes));
+                }
                 else
                     stored_in_every_part = false;
             }
