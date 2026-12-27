@@ -1,0 +1,12 @@
+-- with SELECT on the TimeSeries table:
+saved: 1
+saved_q: 1
+saved_r: 1
+-- without SELECT on the TimeSeries table:
+saved: grant SELECT ON db.ts (ACCESS_DENIED)
+saved_q: grant SELECT ON db.ts (ACCESS_DENIED)
+saved_r: grant SELECT ON db.ts (ACCESS_DENIED)
+-- with SHOW COLUMNS on the TimeSeries table:
+saved: grant SELECT ON db.ts (ACCESS_DENIED)
+saved_q: grant SELECT ON db.ts (ACCESS_DENIED)
+saved_r: grant SELECT ON db.ts (ACCESS_DENIED)
