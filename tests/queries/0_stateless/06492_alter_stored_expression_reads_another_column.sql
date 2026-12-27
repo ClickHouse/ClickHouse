@@ -590,6 +590,16 @@ INSERT INTO t_matcher_add VALUES (2, 'a', '', 'this value is too long for the co
 ALTER TABLE t_matcher_add DROP PROJECTION p, DROP CONSTRAINT r, RENAME COLUMN s TO open_secret, ADD PROJECTION p (SELECT id, length(toString(tuple(COLUMNS('^open')))) AS x ORDER BY x);
 SELECT * FROM t_matcher_add;
 
+SELECT 'accepted: a list has its own order';
+
+CREATE TABLE t_position_list (id UInt64, a String, b String, PROJECTION p (SELECT id, tuple(COLUMNS(b, a)).1 AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_position_list MODIFY COLUMN b String FIRST;
+CREATE TABLE t_position_list_check (id UInt64, a String, b String, CONSTRAINT r CHECK tuple(COLUMNS(b, a)).1 = 'b') ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_position_list_check MODIFY COLUMN b String FIRST;
+ALTER TABLE t_position_list_check RENAME COLUMN b TO c;
+INSERT INTO t_position_list_check (id, a, c) VALUES (1, 'a', 'b');
+SELECT id, a, c FROM t_position_list_check;
+
 SELECT 'accepted: the matcher only copies the columns, or selects the fields of a column';
 
 CREATE TABLE t_matcher_copy (id UInt64, a String, m String MATERIALIZED upper(a), tup Tuple(p String, q String),
@@ -633,4 +643,4 @@ DROP TABLE t_index, t_projection, t_projection_index, t_default, t_member, t_ren
     t_matcher_projection_index, t_matcher_check, t_matcher_add, t_matcher_copy,
     t_alias_same_alter, t_type_of_alias, t_type_of_alias_default, t_type_of_alias_nested, t_type_in_matcher, t_type_in_matcher_alias, t_type_in_matcher_lambda,
     t_type_from_matcher, t_type_from_matcher_lambda, t_type_from_matcher_apply, t_except, t_subquery_table,
-    t_position_matcher, t_position_matcher_check, t_position_index, t_position_default, t_position_projection, t_exact_or_qualified, t_exact_or_field, t_exact_or_nested, t_type_of_two;
+    t_position_matcher, t_position_matcher_check, t_position_index, t_position_default, t_position_projection, t_exact_or_qualified, t_exact_or_field, t_exact_or_nested, t_type_of_two, t_position_list, t_position_list_check;

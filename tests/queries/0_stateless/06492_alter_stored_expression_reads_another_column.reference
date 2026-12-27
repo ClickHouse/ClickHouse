@@ -52,6 +52,8 @@ i	length(public)
 i	length(tup.p)
 accepted: APPLY gets a new column, or the definition is written again
 1	a	this value is too long for the constraint	b
+accepted: a list has its own order
+1	a	b
 accepted: the matcher only copies the columns, or selects the fields of a column
 1	a	m	('p','q')
 accepted: EXCEPT and FROM do not name a column to read

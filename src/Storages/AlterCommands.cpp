@@ -2271,6 +2271,15 @@ Names getColumnsOfMatcher(
         return {};
 
     Names result;
+    /// `COLUMNS(b, a)` reads them in this order, and not in the order of the table.
+    if (matcher_node.getMatcherType() == MatcherNodeType::COLUMNS_LIST)
+    {
+        for (const auto & identifier : matcher_node.getColumnsIdentifiers())
+            if (const auto & name = identifier.getFullName(); columns.tryGetColumn(visible_columns, name) && !matcher_node.isColumnDiscardedByTransformers(name))
+                result.push_back(name);
+        return result;
+    }
+
     for (const auto & column : columns.get(id.first == PROJECTION && matcher_node.isAsteriskMatcher() ? GetColumnsOptions::Ordinary : visible_columns))
         if (matcher_node.isMatchingColumn(column.name) && !matcher_node.isColumnDiscardedByTransformers(column.name))
             result.push_back(column.name);
