@@ -47,9 +47,9 @@ SETTINGS log_comment = 'index_read_oracle_4_no_bloom_atom' FORMAT Null;
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken'))
 SETTINGS ignore_data_skipping_indices = 'idx_x', log_comment = 'index_read_oracle_5_mixed_or' FORMAT Null;
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']) AND 1)
-SETTINGS log_comment = 'index_read_oracle_6_and_true' FORMAT Null;
+SETTINGS force_data_skipping_indices = 'idx', log_comment = 'index_read_oracle_6_and_true' FORMAT Null;
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']) OR 0)
-SETTINGS log_comment = 'index_read_oracle_7_or_false' FORMAT Null;
+SETTINGS force_data_skipping_indices = 'idx', log_comment = 'index_read_oracle_7_or_false' FORMAT Null;
 
 SYSTEM FLUSH LOGS query_log;
 
