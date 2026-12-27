@@ -2317,6 +2317,16 @@ namespace
             && StorageFactory::instance().getStorageFeatures(storage.engine->name).source_access_type.has_value();
     }
 
+    /// With the `restore_replace_external_table_functions_to_null` setting, a table function that is not read-only is replaced
+    /// with the `Null` table engine, see `setEngine`.
+    bool isTableFunctionReplacedWithNull(const ASTFunction & table_function, bool enabled)
+    {
+        if (!enabled)
+            return false;
+        auto properties = TableFunctionFactory::instance().tryGetProperties(table_function.name);
+        return !properties || !properties->allow_readonly;
+    }
+
     void replaceExternalEngineWithNullIfNeeded(ASTStorage & storage, bool enabled)
     {
         if (isExternalEngineReplacedWithNull(storage, enabled))
@@ -2464,13 +2474,10 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 {
     if (create.as_table_function)
     {
-        if (getContext()->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null])
+        if (isTableFunctionReplacedWithNull(
+                create.as_table_function->as<ASTFunction &>(),
+                getContext()->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null]))
         {
-            const auto & factory = TableFunctionFactory::instance();
-
-            auto properties = factory.tryGetProperties(create.as_table_function->as<ASTFunction>()->name);
-            if (properties && properties->allow_readonly)
-                return;
             if (!create.storage)
             {
                 auto storage_ast = make_intrusive<ASTStorage>();
@@ -5050,17 +5057,22 @@ BlockIO InterpreterCreateQuery::execute()
 
     /// So are the arguments of the table function that a table is created from: the access to its source is checked for
     /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
+    /// A definition that `RESTORE` replaces with the `Null` table engine keeps nothing of them, and what they name (e.g. a
+    /// named collection or a cluster) may be absent where the table is restored.
+    const auto & settings = getContext()->getSettingsRef();
     if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
     {
         auto & function = create.as_table_function->as<ASTFunction &>();
-        if (auto table_function = TableFunctionFactory::instance().tryGet(function.name, getContext()))
-            table_function->evaluateArgumentsOfTableDefinition(function, getContext());
+        if (!isTableFunctionReplacedWithNull(function, settings[Setting::restore_replace_external_table_functions_to_null]))
+            if (auto table_function = TableFunctionFactory::instance().tryGet(function.name, getContext()))
+                table_function->evaluateArgumentsOfTableDefinition(function, getContext());
     }
 
     /// And so are the arguments of the `Remote` table engine, which takes the arguments of the `remote` table function.
     /// The `Remote` database engine has the same name, but it is not this engine.
     if (create.table && create.storage && create.storage->engine
         && (create.storage->engine->name == "Remote" || create.storage->engine->name == "RemoteSecure")
+        && !isExternalEngineReplacedWithNull(*create.storage, settings[Setting::restore_replace_external_engines_to_null])
         && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
     {
         TableFunctionRemote::evaluateArgumentsOfRemoteEngine(
