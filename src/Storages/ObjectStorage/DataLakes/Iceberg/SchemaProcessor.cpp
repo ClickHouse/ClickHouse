@@ -12,6 +12,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
+#include <Poco/String.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <Common/Exception.h>
@@ -238,6 +239,9 @@ String canonicalizeTypeSpacing(const String & s)
 /// canonicalizeTypeSpacing, then resolve the names catalogs report instead of the spec ones: AWS Glue
 /// reports `binary` as the Redshift `varbyte` / `varbyte(N)` (a maximum length, no ClickHouse
 /// counterpart), and Hive 3 reports `timestamptz` as `timestamp with local time zone`.
+/// Also resolve `bigint` to `long`, write the geography algorithm in lower case and drop it when it is the default `spherical`,
+/// resolve the geo types that spell out the default CRS to the short name, and write the length of `fixed[N]`
+/// as a plain integer (`fixed[04]` is `fixed[4]`).
 String canonicalizeTypeName(const String & s)
 {
     String result = canonicalizeTypeSpacing(s);
@@ -245,7 +249,31 @@ String canonicalizeTypeName(const String & s)
         return f_binary;
     if (result == f_timestamp_with_local_time_zone)
         return f_timestamptz;
+    if (result == f_bigint)
+        return f_long;
+    if (result.starts_with("fixed[") && result.ends_with(']'))
+    {
+        /// Malformed lengths stay as written and are rejected by `getSimpleType`.
+        ReadBufferFromString buf(std::string_view(result.begin() + 6, result.end() - 1));
+        size_t n = 0;
+        if (tryReadIntText(n, buf) && buf.eof())
+            return fmt::format("fixed[{}]", n);
+    }
+    if (size_t comma = result.find(','); result.starts_with("geography(") && result.ends_with(')') && comma != String::npos)
+    {
+        const String algorithm = Poco::toLower(result.substr(comma + 1, result.size() - comma - 2));
+        result = result.substr(0, comma) + (algorithm == "spherical" ? ")" : "," + algorithm + ")");
+    }
+    if (result == "geometry(OGC:CRS84)" || result == "geography(OGC:CRS84)")
+        return result.substr(0, result.find('('));
     return result;
+}
+
+/// Iceberg v3 also allows promoting a date to a timestamp. Such a change is not rejected; the column keeps its old type and is read without a cast.
+bool isDateToTimestampPromotion(const String & old_type, const String & new_type)
+{
+    const String new_type_name = canonicalizeTypeName(new_type);
+    return canonicalizeTypeName(old_type) == f_date && (new_type_name == f_timestamp || new_type_name == f_timestamp_ns);
 }
 
 /// Calls `callback(id, type)` for `field_id` and for the ids of the fields, list elements and map keys/values nested in it.
@@ -777,8 +805,9 @@ void collectInitialDefaults(
     }
 }
 
-/// `type_name` is canonical. The geo types are `geometry`, `geometry(<crs>)`, `geography`, `geography(<crs>)`
-/// and `geography(<crs>,<algorithm>)`, with a non-empty `<crs>`.
+/// The geo types are `geometry`, `geometry(<crs>)`, `geography`, `geography(<crs>)` and `geography(<crs>,<algorithm>)`,
+/// with a non-empty `<crs>`. `type_name` has canonical spacing but otherwise the metadata's spelling, so a violation
+/// names the type as written: canonicalizeTypeName would turn `geography(,spherical)` into `geography()`.
 std::optional<String> findGeoTypeViolation(const String & type_name)
 {
     const bool is_geometry = type_name.starts_with(f_geometry);
@@ -841,10 +870,10 @@ std::optional<String> findTypeViolation(
     checkStackSize();
     if (type.type() != typeid(Poco::JSON::Object::Ptr))
     {
-        String kind = type.isString() ? canonicalizeTypeName(type.extract<String>()) : type.toString();
-        if (auto violation = findGeoTypeViolation(kind))
+        const String written = type.isString() ? canonicalizeTypeSpacing(type.extract<String>()) : type.toString();
+        if (auto violation = findGeoTypeViolation(written))
             return fmt::format("field '{}': {}", path, *violation);
-        index[id] = {std::move(kind), required, parent, path};
+        index[id] = {type.isString() ? canonicalizeTypeName(written) : written, required, parent, path};
         return {};
     }
 
@@ -1608,7 +1637,7 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     {
         if (!allow_geo_parser)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Using geometry/geography types is not allowed without enabled allow_geo_types_in_iceberg flag");
-        if (auto violation = findGeoTypeViolation(type_name))
+        if (auto violation = findGeoTypeViolation(canonicalizeTypeSpacing(type_name_arg)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *violation);
         return DataTypeFactory::instance().get("Geometry");
     }
@@ -1728,10 +1757,10 @@ DataTypePtr IcebergSchemaProcessor::getFieldType(
 **/
 bool IcebergSchemaProcessor::allowPrimitiveTypeConversion(const String & old_type_arg, const String & new_type_arg)
 {
-    /// Match the whitespace-insensitive rules of the comparison and the parser: a whitespace-only
-    /// difference in a parameterized type string denotes the identical type.
-    const String old_type = canonicalizeTypeSpacing(old_type_arg);
-    const String new_type = canonicalizeTypeSpacing(new_type_arg);
+    /// Match the rules of the comparison and the parser: a whitespace-only difference in a parameterized
+    /// type string, or another name of the same type, denotes the identical type.
+    const String old_type = canonicalizeTypeName(old_type_arg);
+    const String new_type = canonicalizeTypeName(new_type_arg);
 
     bool allowed_type_conversion = (old_type == new_type);
     allowed_type_conversion |= (old_type == f_int) && (new_type == f_long);
@@ -1755,9 +1784,15 @@ Poco::Dynamic::Var IcebergSchemaProcessor::getTypeWithOldPrimitives(
     if (!new_holder->isObject(key))
     {
         auto old_type = old_holder->get(key);
-        if (!old_holder->isObject(key) && new_type.isString() && old_type.isString()
-            && allowPrimitiveTypeConversion(old_type.extract<String>(), new_type.extract<String>()))
-            return old_type;
+        if (!old_holder->isObject(key) && new_type.isString() && old_type.isString())
+        {
+            const auto & old_type_name = old_type.extract<String>();
+            const auto & new_type_name = new_type.extract<String>();
+            if (allowPrimitiveTypeConversion(old_type_name, new_type_name))
+                return old_type;
+            if (!isDateToTimestampPromotion(old_type_name, new_type_name))
+                throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Can't cast type {} to type {}", old_type_name, new_type_name);
+        }
         return new_type;
     }
     if (!old_holder->isObject(key))
@@ -1881,8 +1916,8 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
 
                 const ActionsDAG::Node * node = old_node;
                 /// Parameterized primitive types (decimal, geography, ...) can be serialized with
-                /// different spacing across metadata files, so compare ignoring ASCII whitespace:
-                /// a whitespace-only difference is the same type and needs only a rename, not a cast.
+                /// different spacing across metadata files, and some types have other names, so compare
+                /// canonical names: such a difference is the same type and needs only a rename, not a cast.
                 if (canonicalizeTypeName(old_type) == canonicalizeTypeName(new_type))
                 {
                     /// Nullability is carried by the separate `required` key, so equal type strings
@@ -1901,6 +1936,17 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                 else if (allowPrimitiveTypeConversion(old_type, new_type))
                 {
                     node = &dag->addCast(*old_node, getFieldType(field, f_type, required), name, nullptr);
+                }
+                else if (!isDateToTimestampPromotion(old_type, new_type))
+                {
+                    throw Exception(
+                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                        "Can't cast type {} to type {}, field id is {}, old schema id is {}, new schema id is {}",
+                        old_type,
+                        new_type,
+                        id,
+                        old_id,
+                        new_id);
                 }
                 outputs.push_back(node);
             }
