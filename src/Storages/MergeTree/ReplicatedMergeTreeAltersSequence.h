@@ -58,6 +58,9 @@ public:
 
     /// Just returns smallest alter version in sequence (first entry)
     int getHeadAlterVersion(std::unique_lock<SharedMutex> & /*state_lock*/) const;
+
+    /// Remove all alters from sequence.
+    void clear(std::unique_lock<SharedMutex> & /*state_lock*/);
 };
 
 }
