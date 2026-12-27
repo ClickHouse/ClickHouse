@@ -349,8 +349,8 @@ GraceHashJoin::GraceHashJoin(
     size_t max_threads_)
     : log{getLogger("GraceHashJoin")}
     , table_join{std::move(table_join_)}
-    , left_sample_block{left_sample_block_}
-    , right_sample_block{right_sample_block_}
+    , left_sample_block{std::move(left_sample_block_)}
+    , right_sample_block{std::move(right_sample_block_)}
     , any_take_last_row{any_take_last_row_}
     , initial_num_buckets(initial_num_buckets_)
     , max_num_buckets(max_num_buckets_)
@@ -903,7 +903,8 @@ public:
         join.addBlockToJoinImpl(
             std::move(block), JoinBuildContext::forStream(*stream.build_stream, num_build_streams), /*parallel_load=*/ true);
 
-        if (--stream.blocks_left == 0)
+        --stream.blocks_left;
+        if (stream.blocks_left == 0)
         {
             stream.reader.reset();
             num_loaded_parts.fetch_add(1, std::memory_order_relaxed);

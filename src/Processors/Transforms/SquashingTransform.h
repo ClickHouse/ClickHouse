@@ -41,9 +41,11 @@ public:
     /// Non-zero max bounds stop merging before the merged chunks' total rows or bytes would exceed them; a single chunk is never split.
     /// The byte bound is an estimate: it sums the input chunks, and concatenation can change a column's representation.
     /// With `pass_first_rows_` the first chunk with rows passes at once, for a consumer that waits for a row before it starts.
+    /// With `pass_replicated_and_sparse_` a chunk with a replicated or sparse column passes as it is: its compact size is not what is materialized.
     explicit SimpleSquashingChunksTransform(
         SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-        size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool pass_first_rows_ = false);
+        size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool pass_first_rows_ = false,
+        bool pass_replicated_and_sparse_ = false);
 
     String getName() const override { return "SimpleSquashingTransform"; }
 
@@ -59,10 +61,12 @@ private:
 
     const size_t max_block_size_rows;
     const size_t max_block_size_bytes;
+    const bool pass_replicated_and_sparse;
     /// `squashedBytes` of the chunks buffered in `squashing`; valid only while it is non-empty.
     size_t buffered_bytes = 0;
-    /// Buffered data emitted ahead of a chunk that would overflow a max bound, or the first chunk with rows.
+    /// Buffered data emitted ahead of a chunk that would overflow a max bound or that passes as it is, or the first chunk with rows.
     Chunk flushed_chunk;
+    Chunk passed_chunk;
     bool pass_first_rows;
 };
 

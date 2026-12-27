@@ -14,6 +14,7 @@ Converted from stateless tests (which must not modify the server's data on disk)
   - 05229_zero_length_columns_txt_replicated.sh
 """
 
+import base64
 import shlex
 
 import pytest
@@ -548,6 +549,109 @@ def test_text_index_corrupted_postings_rank_cursor(started_cluster):
     finally:
         bash(node1, f"rm -f {pst_backup} {pos_backup}")
         node1.query("DROP TABLE IF EXISTS t_pst SYNC")
+
+
+def test_text_index_cached_segment_of_another_token(started_cluster):
+    # The postings cache keys a segment by its offset in the .pst file, while the row range of the segment comes from
+    # the token in the dictionary. A dictionary that points two tokens with different row ranges at one segment must
+    # be rejected for the second token also when the first token has put the segment into the cache.
+    node1.query("DROP TABLE IF EXISTS t_alias SYNC")
+
+    node1.query(
+        """
+        CREATE TABLE t_alias
+        (
+            n UInt32,
+            s String,
+            INDEX txt(s) TYPE text(tokenizer = splitByNonAlpha, posting_list_codec = 'bitpacking', posting_list_block_size = 256)
+        )
+        ENGINE = MergeTree ORDER BY n
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+                 replace_long_file_name_to_hash = 0, min_bytes_for_full_part_storage = 0
+        """,
+        settings={"enable_full_text_index": 1},
+    )
+
+    dct_backup = "/tmp/t_alias_dictionary.orig"
+    dct_patched = "/tmp/t_alias_dictionary.patched"
+    try:
+        # 'aaa' is in rows 8191 and 8194..8692, 'bbb' in rows 8192 and 8194..8692. Each has two segments, of 256 and
+        # 244 rows, and their first segments differ only in the first row id.
+        node1.query(
+            "INSERT INTO t_alias SELECT number, multiIf(number = 8191, 'aaa', number = 8192, 'bbb',"
+            " number BETWEEN 8194 AND 8692, 'aaa bbb', '') FROM numbers(10000)"
+        )
+
+        dct = get_active_part_path(node1, "t_alias") + "skp_idx_txt.dct.idx"
+        bash(node1, f"cp {dct} {dct_backup}")
+        raw = base64.b64decode(bash(node1, f"/usr/bin/clickhouse compressor --decompress < {dct} | base64 -w0"))
+
+        def varint(offset):
+            value, shift = 0, 0
+            while True:
+                byte = raw[offset]
+                offset += 1
+                value |= (byte & 0x7F) << shift
+                shift += 7
+                if byte < 0x80:
+                    return value, offset
+
+        # The dictionary block: its format and the number of tokens, the front-coded tokens, then for each token
+        # the header, the cardinality and the number of segments, and the offset, the first and the last row id of
+        # each segment, one varint each.
+        tokens = bytes([1, 2, 3]) + b"aaa" + bytes([0, 3]) + b"bbb"
+        assert raw.startswith(tokens)
+        offset = len(tokens)
+        infos = []
+        for _ in range(2):
+            info = []
+            for _ in range(9):
+                value, end = varint(offset)
+                info.append((value, offset, end))
+                offset = end
+            infos.append(info)
+
+        values = [[value for value, _, _ in info] for info in infos]
+        assert values[0][1:6] == [500, 2, 0, 8191, 8448]
+        assert values[1][1:3] == [500, 2] and values[1][3] > 0 and values[1][4:6] == [8192, 8448]
+
+        # Points the first segment of 'bbb' at the first segment of 'aaa'. The recompressed block is written over
+        # the start of the file, so the size of the file, which the part keeps, does not change.
+        _, begin, end = infos[1][3]
+        patched = raw[:begin] + b"\x00" + raw[end:]
+        bash(
+            node1,
+            f"echo {base64.b64encode(patched).decode()} | base64 -d | /usr/bin/clickhouse compressor > {dct_patched}",
+        )
+        assert file_size(node1, dct_patched) <= file_size(node1, dct)
+        bash(node1, f"dd if={dct_patched} of={dct} conv=notrunc status=none")
+
+        query_aaa = "SELECT count(), min(n), max(n) FROM t_alias WHERE hasToken(s, 'aaa')"
+        # The read starts at row 8192, the first row of the second granule.
+        query_bbb = "SELECT count(), min(n), max(n) FROM t_alias WHERE hasToken(s, 'bbb') AND n >= 8192"
+        error = "while its row range is [8192, 8448]"
+
+        for mode in ["lazy", "materialize"]:
+            settings = {
+                "text_index_posting_list_apply_mode": mode,
+                "use_query_condition_cache": 0,
+                "use_text_index_header_cache": 0,
+                "use_text_index_tokens_cache": 0,
+            }
+
+            # Without the cache, 'bbb' reads the segment of 'aaa' itself.
+            assert error in cold_query_error(node1, query_bbb, {**settings, "use_text_index_postings_cache": 0})
+
+            # 'aaa' puts its segment into the cache, and 'bbb' takes it from there.
+            assert cold_query(node1, query_aaa, settings) == "500\t8191\t8692"
+            assert error in node1.query_and_get_error(query_bbb, settings=settings)
+
+        # Restored: the query works again, so the failures came from the dictionary, not a broken table.
+        bash(node1, f"cp {dct_backup} {dct}")
+        assert cold_query(node1, query_bbb, {}) == "500\t8192\t8692"
+    finally:
+        bash(node1, f"rm -f {dct_backup} {dct_patched}")
+        node1.query("DROP TABLE IF EXISTS t_alias SYNC")
 
 
 def test_packed_part_fetch_checksum(started_cluster):

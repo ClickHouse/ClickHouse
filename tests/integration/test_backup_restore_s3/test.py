@@ -7,6 +7,8 @@ from typing import Dict
 import pytest
 
 from ast import literal_eval
+from minio.versioningconfig import ENABLED, VersioningConfig
+
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import TSV, assert_eq_with_retry
 from helpers.config_cluster import minio_secret_key
@@ -1214,6 +1216,64 @@ def test_restore_from_s3_archive_ignores_prefixed_archive(cluster):
     )
 
     assert "BACKUP_NOT_FOUND" in error, error
+
+
+def test_restore_from_s3_archive_version(cluster):
+    node = cluster.instances["node"]
+    minio_client = cluster.minio_client
+    bucket = "versioned"
+    if not minio_client.bucket_exists(bucket):
+        minio_client.make_bucket(bucket)
+    minio_client.set_bucket_versioning(bucket, VersioningConfig(ENABLED))
+    archive_key = f"test_restore_from_s3_archive_version-{uuid.uuid4()}.tar.gz"
+
+    def archive(version_id=None):
+        query = f"?versionId={version_id}" if version_id is not None else ""
+        return f"S3('http://minio1:9001/{bucket}/{archive_key}{query}', 'minio', '{minio_secret_key}')"
+
+    try:
+        # The table and the archive are both on S3, so the data must not be copied by S3 itself,
+        # which does not take the version into account.
+        node.query(
+            """
+            DROP TABLE IF EXISTS versioned_data SYNC;
+            CREATE TABLE versioned_data (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS storage_policy = 'policy_s3';
+            """
+        )
+        # A rejected BACKUP must not leave a lock file behind, it would block the BACKUP below.
+        error = node.query_and_get_error(
+            f"BACKUP TABLE versioned_data TO {archive(uuid.uuid4())}"
+        )
+        assert "a version can only be read" in error, error
+
+        version_ids = {}
+        for value in [1, 2]:
+            node.query("TRUNCATE TABLE versioned_data SYNC")
+            node.query(f"INSERT INTO versioned_data VALUES ({value})")
+            node.query(f"BACKUP TABLE versioned_data TO {archive()}")
+            version_ids[value] = minio_client.stat_object(bucket, archive_key).version_id
+            # BACKUP does not overwrite an existing archive. In a versioned bucket this only adds a delete marker.
+            minio_client.remove_object(bucket, archive_key)
+        assert version_ids[1] and version_ids[2] and version_ids[1] != version_ids[2]
+
+        for value, version_id in version_ids.items():
+            node.query("DROP TABLE IF EXISTS versioned_data_restored SYNC")
+            node.query(
+                f"RESTORE TABLE versioned_data AS versioned_data_restored FROM {archive(version_id)}"
+            )
+            assert node.query("SELECT x FROM versioned_data_restored") == f"{value}\n"
+
+        error = node.query_and_get_error(
+            f"RESTORE TABLE versioned_data AS versioned_data_restored2 FROM {archive()}"
+        )
+        assert "BACKUP_NOT_FOUND" in error, error
+    finally:
+        node.query(
+            """
+            DROP TABLE IF EXISTS versioned_data SYNC;
+            DROP TABLE IF EXISTS versioned_data_restored SYNC;
+            """
+        )
 
 
 def test_backup_to_tar(cluster):

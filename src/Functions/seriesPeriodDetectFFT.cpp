@@ -11,8 +11,11 @@
 
 #    pragma clang diagnostic pop
 
+#    include <algorithm>
 #    include <cmath>
+#    include <complex>
 #    include <limits>
+#    include <type_traits>
 #    include <Columns/ColumnArray.h>
 #    include <Columns/ColumnsNumber.h>
 #    include <DataTypes/DataTypeArray.h>
@@ -120,10 +123,50 @@ public:
             return true;
         }
 
+        // FFT round-off can produce nonzero magnitudes even for a constant series.
+        const T first = src_vec[start];
+        if (std::isfinite(first) && std::all_of(src_vec.begin() + start + 1, src_vec.begin() + end, [first](T value) { return value == first; }))
+        {
+            period = 0;
+            return true;
+        }
+
+        /// Integers are kept as they are until the offset is subtracted: `Float64` would round the large ones.
+        using Value = std::conditional_t<std::is_floating_point_v<T>, Float64, T>;
+        using Limits = std::numeric_limits<Value>;
+        Value min = Limits::has_infinity ? Limits::infinity() : Limits::max();
+        Value max = Limits::has_infinity ? -Limits::infinity() : Limits::lowest();
+        for (size_t i = start; i < end; ++i)
+        {
+            min = std::min(min, static_cast<Value>(src_vec[i]));
+            max = std::max(max, static_cast<Value>(src_vec[i]));
+        }
+
+        /// A constant offset affects only the zero frequency, which is not used, but the FFT round-off it causes
+        /// can exceed a weak signal. The value of the range closest to zero is subtracted: it does not increase any
+        /// magnitude, so integers cannot overflow and an outlier cannot make the small samples lose precision.
+        const bool is_finite = std::isfinite(min) && std::isfinite(max);
+        const Value offset = is_finite ? std::clamp(Value(0), min, max) : Value(0);
+        auto subtract_offset = [offset](Value value) { return static_cast<Float64>(static_cast<Value>(value - offset)); };
+
         VectorWithMemoryTracking<Float64> src;
         src.reserve(len);
         for (size_t i = start; i < end; ++i)
-            src.push_back(static_cast<Float64>(src_vec[i]));
+            src.push_back(subtract_offset(static_cast<Value>(src_vec[i])));
+
+        if (is_finite)
+        {
+            /// Scale extreme inputs by a common power of two before FFT butterflies can overflow
+            /// or the Nyquist adjustment can underflow. Only relative amplitudes matter.
+            const double peak = std::max(std::abs(subtract_offset(min)), std::abs(subtract_offset(max)));
+            if (peak > 0 && (peak > 0x1p500 || peak < 0x1p-500))
+            {
+                const int exponent = std::ilogb(peak);
+                for (auto & value : src)
+                    value = std::scalbn(value, -exponent);
+            }
+        }
+
         VectorWithMemoryTracking<std::complex<double>> out((len / 2) + 1);
 
         pocketfft::shape_t shape{len};
@@ -140,11 +183,21 @@ public:
 
         size_t spec_end = len / 2 + 1;
 
+        /// Only the even-length Nyquist bin has no negative-frequency partner among nonzero frequencies:
+        /// halve it to compare amplitudes on the same scale as the other bins.
+        if (len % 2 == 0)
+            out[len / 2] *= 0.5;
+
         double max_mag = 0;
         size_t idx = 1;
         for (size_t i = 1; i < spec_end; ++i)
         {
-            double magnitude = sqrt(out[i].real() * out[i].real() + out[i].imag() * out[i].imag());
+            /// The sum bounds the magnitude, so only potential peaks need a hypot calculation.
+            if (std::abs(out[i].real()) + std::abs(out[i].imag()) < max_mag)
+                continue;
+
+            /// `std::abs` does not overflow or underflow on the squares of large or tiny components.
+            double magnitude = std::abs(out[i]);
             if (magnitude > max_mag)
             {
                 max_mag = magnitude;
@@ -152,8 +205,6 @@ public:
             }
         }
 
-        // In case all FFT values are zero, it means the input signal is flat.
-        // It implies the period of the series should be 0.
         if (max_mag == 0)
         {
             period = 0;

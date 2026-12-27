@@ -404,7 +404,11 @@ void DatabaseOnDisk::detachTablePermanently(ContextPtr query_context, const Stri
     waitDatabaseStarted();
 
     auto table = detachTable(query_context, table_name);
+    markTableDetachedPermanently(query_context, table_name);
+}
 
+void DatabaseOnDisk::markTableDetachedPermanently(ContextPtr query_context, const String & table_name)
+{
     fs::path detached_permanently_flag(getObjectMetadataPath(table_name) + detached_suffix);
     try
     {
@@ -1040,6 +1044,7 @@ ASTPtr DatabaseOnDisk::getCreateQueryFromMetadata(const String & table_name, boo
         /// A stored TimeSeries definition without `version` is version 0; a CREATE query without it gets the latest version.
         if (ast_create_query.is_time_series_table && !hasExplicitTimeSeriesVersion(ast_create_query))
             setTimeSeriesVersion(ast_create_query, 0);
+        rewriteStoredDataTypes(ast_create_query);
         ast_create_query.setDatabase(getDatabaseName());
     }
 

@@ -9,7 +9,8 @@ SET join_runtime_filter_size_from_hash_table_stats = 0, collect_hash_table_stats
 SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
 SET join_algorithm = 'hash';
 SET enable_parallel_replicas = 0;
-SET max_threads = 4;
+-- With one thread, nothing is probed while the join decides on and builds its filter.
+SET max_threads = 1;
 -- Small blocks and granules leave most probe rows for the filter to check.
 SET max_block_size = 8192;
 -- The test runner may add statistics to the tables. The distinct counts come from the hints below.

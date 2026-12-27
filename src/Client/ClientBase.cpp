@@ -954,6 +954,42 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
 void ClientBase::adjustQueryEnd(
     const char *& this_query_end, const char * all_queries_end, uint32_t max_parser_depth, uint32_t max_parser_backtracks)
 {
+    if (client_context->getSettingsRef()[Setting::dialect] == Dialect::promql)
+    {
+        /// The SQL lexer treats `#` comments differently from PromQL (e.g. it ends them only at LF),
+        /// so it can swallow the next PromQL statement after a CR-terminated comment.
+        /// Skip the trailing semicolons and find the next statement with PromQL comment rules.
+        const char * pos = this_query_end;
+        const char * next_query_begin = all_queries_end;
+        while (pos < all_queries_end)
+        {
+            if (isWhitespaceASCII(*pos))
+            {
+                ++pos;
+            }
+            else if (*pos == ';')
+            {
+                ++pos;
+                this_query_end = pos;
+            }
+            else if (*pos == '#')
+            {
+                pos = find_first_symbols<'\r', '\n'>(pos, all_queries_end);
+            }
+            else
+            {
+                next_query_begin = pos;
+                break;
+            }
+        }
+
+        /// Include the trailing same-line comment, as for SQL below.
+        const char * newline = find_first_symbols<'\r', '\n'>(this_query_end, all_queries_end);
+        if (newline <= next_query_begin)
+            this_query_end = newline;
+        return;
+    }
+
     // We have to skip the trailing semicolon that might be left
     // after VALUES parsing or just after a normal semicolon-terminated query.
     Tokens after_query_tokens(this_query_end, all_queries_end);
@@ -1170,6 +1206,25 @@ void ClientBase::resynchronizeConnectionAfterError()
     connection_needs_resynchronization = false;
     if (!connection->checkConnected(connection_parameters.timeouts))
         connect();
+}
+
+
+std::unique_ptr<Exception> ClientBase::getCurrentExceptionForClient() const
+{
+    try
+    {
+        throw;
+    }
+    catch (const Exception & e)
+    {
+        if (e.isRemoteException())
+            return std::make_unique<Exception>(Exception::createDeprecated(
+                getCurrentExceptionMessage(print_stack_trace), e.code(), /*remote_=*/ true));
+    }
+    catch (...) // NOLINT(bugprone-empty-catch) Ok: only a DB::Exception can be remote
+    {
+    }
+    return std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
 }
 
 
@@ -1581,13 +1636,15 @@ void ClientBase::initLogsOutputStream()
     }
 }
 
-void ClientBase::checkPagerIsSupported([[maybe_unused]] const String & pager_command)
+void ClientBase::checkPagerIsSupported(const String & pager_command)
 {
 #if defined(OS_WINDOWS)
     /// The pager is started through `ShellCommand`, which is not implemented on Windows. Reject it
     /// when it is set rather than at the first query result.
     if (!pager_command.empty())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The pager is not supported on Windows");
+#else
+    UNUSED(pager_command);
 #endif
 }
 
@@ -2288,8 +2345,12 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
             /// Retry when the server said "Client should retry" and no rows
             /// has been received yet.
-            if (processed_rows_from_blocks == 0 && e.code() == ErrorCodes::DEADLOCK_AVOIDED && --retries_left)
+            if (processed_rows_from_blocks == 0 && e.code() == ErrorCodes::DEADLOCK_AVOIDED)
             {
+                --retries_left;
+                if (!retries_left)
+                    throw;
+
                 error_stream << "Got a transient error from the server, will"
                         << " retry (" << retries_left << " retries left)" << flush;
             }
@@ -2728,8 +2789,7 @@ void ClientBase::resetOutput()
     {
         if (!have_error)
         {
-            client_exception
-                = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+            client_exception = getCurrentExceptionForClient();
             have_error = true;
         }
     };
@@ -3497,7 +3557,7 @@ bool ClientBase::receiveEndOfQueryForInsert(ASTPtr parsed_query)
     }
 }
 
-bool ClientBase::sendCancel(std::exception_ptr exception_ptr)
+bool ClientBase::sendCancel(const std::exception_ptr & exception_ptr)
 {
     if (!connection->isConnected())
     {
@@ -3611,6 +3671,10 @@ void ClientBase::processParsedSingleQuery(
         Settings old_settings = client_context->getSettingsRef();
         /// The timeouts are overridden by the query settings below, restore them together with the settings.
         const ConnectionTimeouts old_timeouts = connection_parameters.timeouts;
+        /// `applySettingsFromQuery` adds the `param_x` of `INSERT ... SETTINGS` for this query only.
+        std::optional<NameToNameMap> old_query_parameters;
+        if (InterpreterSetQuery::queryAddsQueryParameters(parsed_query))
+            old_query_parameters = client_context->getQueryParameters();
         SCOPE_EXIT_SAFE({
             connection_parameters.timeouts = old_timeouts;
             try
@@ -3620,15 +3684,17 @@ void ClientBase::processParsedSingleQuery(
                 /// and it can lead to data race with `setSettings`
                 resetOutput();
             }
-            catch (...)
+            catch (...) // Ok: saved as `client_exception`
             {
                 if (!have_error)
                 {
-                    client_exception = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+                    client_exception = getCurrentExceptionForClient();
                     have_error = true;
                 }
             }
             resetClientContextAfterQuery(old_settings);
+            if (old_query_parameters)
+                client_context->setQueryParameters(*old_query_parameters);
             connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         });
         /// Capture the dialect this query was parsed with, and whether it is a SQL `SET` escape, *before*
@@ -3850,7 +3916,7 @@ void ClientBase::processParsedSingleQuery(
             for (const auto & [name, value] : set_query->query_parameters)
                 query_parameters.insert_or_assign(name, value);
 
-            client_context->addQueryParameters(NameToNameMap{set_query->query_parameters.begin(), set_query->query_parameters.end()});
+            client_context->addQueryParameters(set_query->getQueryParametersMap());
         }
         if (parsed_query->as<ASTUseQuery>())
         {
@@ -4053,6 +4119,28 @@ MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
             {
                 /// Malformed input (e.g. an unterminated string): let the parser report it properly.
             }
+        }
+        else if (client_context->getSettingsRef()[Setting::dialect] == Dialect::promql)
+        {
+            /// The SQL lexer rejects PromQL comments without a space after '#'.
+            /// Check for comment-only input using PromQL's line comment rules,
+            /// but let the PromQL parser handle any other SQL lexer errors.
+            const char * pos = this_query_begin;
+            while (pos < all_queries_end)
+            {
+                while (pos < all_queries_end && isWhitespaceASCII(*pos))
+                    ++pos;
+                if (pos == all_queries_end || *pos != '#')
+                    break;
+                pos = find_first_symbols<'\r', '\n'>(pos, all_queries_end);
+            }
+            /// The SQL lexer can consume the query after a CR-terminated '#!' or '# ' comment.
+            /// Rely on the PromQL scan, which recognizes both CR and LF as comment terminators.
+            only_comments_left = pos == all_queries_end;
+            /// Start parsing after leading PromQL comments. Otherwise tryParseQuery still sees the
+            /// SQL lexer's EndOfStream token when a comment ends at CR instead of LF.
+            if (!only_comments_left)
+                this_query_begin = pos;
         }
         if (only_comments_left)
             return MultiQueryProcessingStage::QUERIES_END;
@@ -4360,6 +4448,9 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                 if (const auto * insert = parsed_query->as<ASTInsertQuery>())
                     insert_query_without_data_length = insert->data - query_to_execute.data();
 
+                const char * parsed_query_end = this_query_end;
+                const Dialect query_dialect = client_context->getSettingsRef()[Setting::dialect];
+
                 // Try to include the trailing comment with test hints. It is just
                 // a guess for now, because we don't yet know where the query ends
                 // if it is an INSERT query with inline data. We will do it again
@@ -4410,7 +4501,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                         is_async_insert_with_inlined_data,
                         insert_query_without_data_length);
                 }
-                catch (...)
+                catch (...) // Ok: saved as `client_exception`
                 {
                     // Surprisingly, this is a client error. A server error would
                     // have been reported without throwing (see onReceiveExceptionFromServer()).
@@ -4419,7 +4510,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                     // so a purely local failure before anything has been sent to the server does
                     // not force a round trip - and a possible reconnection that would lose the
                     // session state - before the next query.
-                    client_exception = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+                    client_exception = getCurrentExceptionForClient();
                     have_error = true;
                 }
 
@@ -4549,9 +4640,14 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                 // , where the inline data is delimited by semicolon and not by a
                 // newline.
                 auto * insert_ast = parsed_query->as<ASTInsertQuery>();
-                if (insert_ast && insert_ast->data && !is_async_insert_with_inlined_data)
+                const bool has_inline_data = insert_ast && insert_ast->data && !is_async_insert_with_inlined_data;
+                /// SET takes effect after the initial scan. The SQL lexer may have skipped the first
+                /// PromQL statement after a CR-terminated comment, so scan again from the parsed end.
+                const bool entered_promql = query_dialect != Dialect::promql
+                    && client_context->getSettingsRef()[Setting::dialect] == Dialect::promql;
+                if (has_inline_data || entered_promql)
                 {
-                    this_query_end = insert_ast->end;
+                    this_query_end = has_inline_data ? insert_ast->end : parsed_query_end;
                     adjustQueryEnd(
                         this_query_end,
                         all_queries_end,

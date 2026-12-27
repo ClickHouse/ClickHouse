@@ -171,7 +171,7 @@ public:
 
         // Write the zero count
         writeBinary(enc.FlagZeroCountVarFloat.byte, buf);
-        writeBinary(zero_count, buf);
+        writeBinaryLittleEndian(zero_count, buf);
     }
 
     void deserialize(ReadBuffer & buf)
@@ -209,7 +209,7 @@ public:
         {
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid flag for zero count");
         }
-        readBinary(zero_count, buf);
+        readBinaryLittleEndian(zero_count, buf);
         if (!std::isfinite(zero_count) || zero_count < 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid zero_count in DDSketch: {}", zero_count);
 
@@ -286,7 +286,8 @@ private:
                 int iterations = 0;
                 for (; new_index <= max_new_key && new_mapping->lowerBound(new_index) < in_upper_bound; ++new_index)
                 {
-                    if (++iterations > max_remap_iterations)
+                    ++iterations;
+                    if (iterations > max_remap_iterations)
                         throw Exception(ErrorCodes::INCORRECT_DATA, "Too many iterations in DDSketch changeMapping");
 
                     Float64 out_lower_bound = new_mapping->lowerBound(new_index);

@@ -38,7 +38,7 @@ struct ObjectInfo
         : relative_path_with_metadata(RelativePathWithMetadata(relative_path_))
     {
     }
-    explicit ObjectInfo(RelativePathWithMetadata relative_path_with_metadata_)
+    explicit ObjectInfo(const RelativePathWithMetadata & relative_path_with_metadata_)
         : relative_path_with_metadata(relative_path_with_metadata_)
     {
     }
@@ -100,6 +100,9 @@ struct ObjectInfo
 };
 
 using ObjectInfoPtr = std::shared_ptr<ObjectInfo>;
+
+/// The size of the object if it is known without a request: from the table metadata or the listing.
+[[nodiscard]] std::optional<size_t> getKnownObjectSize(const ObjectInfo & object_info);
 
 /// An object whose size the table metadata records.
 struct ObjectInfoWithFileSizeHint : public ObjectInfo
@@ -237,7 +240,11 @@ public:
         {
             std::lock_guard lock(mutex);
             if (next_peeked_object < peeked_objects.size())
-                return peeked_objects[next_peeked_object++];
+            {
+                ObjectInfoPtr res = peeked_objects[next_peeked_object];
+                ++next_peeked_object;
+                return res;
+            }
         }
         return iterator->next(id);
     }
@@ -314,6 +321,7 @@ public:
         StorageObjectStorageConfigurationPtr configuration_,
         ObjectStoragePtr object_storage_,
         const ContextPtr & context_,
+        std::shared_ptr<const std::atomic<UInt64>> min_worker_protocol_version_,
         const StorageID & storage_id_ = StorageID::createEmpty(),
         FormatFilterInfoPtr format_filter_info_ = nullptr);
 
@@ -331,6 +339,7 @@ private:
     StorageID storage_id;
     FormatFilterInfoPtr format_filter_info;
     QueryConditionCachePtr query_condition_cache;
+    const std::shared_ptr<const std::atomic<UInt64>> min_worker_protocol_version;
 
     std::mutex mutex;
     std::condition_variable objects_split_cv;

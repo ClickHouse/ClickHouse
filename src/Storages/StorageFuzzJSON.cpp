@@ -275,7 +275,8 @@ String fuzzString(UInt64 min_length, UInt64 max_length, pcg64 & rnd, const Strin
         switch (action)
         {
             case FA::Skip: {
-                result.push_back(source[i++]);
+                result.push_back(source[i]);
+                ++i;
             }
             break;
             case FA::Edit: {
@@ -414,9 +415,17 @@ void fuzzJSONObject(
     if (should_fuzz)
         fuzzSingleJSONNode(*next_node, config, rnd, depth, node_count);
 
+    /// Constructing `FormatSettings` is not cheap, and this function is called for every JSON node.
+    static const FormatSettings format_settings = []
+    {
+        FormatSettings settings;
+        settings.json.escape_forward_slashes = false;
+        return settings;
+    }();
+
     if (next_node->key)
     {
-        writeDoubleQuoted(*next_node->key, out);
+        writeJSONString(*next_node->key, out, format_settings);
         out << fuzzJSONStructure(config, rnd, ":");
     }
 
@@ -426,8 +435,6 @@ void fuzzJSONObject(
     {
         if (val.fixed->getType() == Field::Types::Which::String)
         {
-            FormatSettings format_settings;
-            format_settings.json.escape_forward_slashes = false;
             WriteBufferFromOwnString escaped;
             writeJSONString(val.fixed->safeGet<String>(), escaped, format_settings);
             const String & quoted = escaped.str();

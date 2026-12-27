@@ -67,8 +67,13 @@ workflow = Workflow.Config(
     enable_slack_feed=True,
     enable_report=True,
     enable_cidb=False,
-    # 11:45 UTC daily, matching the legacy `45 11 * * *` schedule.
-    cron_schedules=["45 11 * * *"],
+    # 05:45 UTC daily. Off-peak on purpose: `push_master_bump` in
+    # ci/jobs/scripts/create_release.py pushes the post-release version bump
+    # directly to master, and every such move of the master tip makes GitHub's
+    # merge queue re-run CI for all queued pull requests. Firing during European
+    # working hours (the previous 11:45 UTC) burned a full round of merge-queue
+    # runs; 05:45 UTC is the quiet window (Europe pre-workday, US offline).
+    cron_schedules=["45 5 * * *"],
     inputs=[
         Workflow.Config.InputConfig(
             name="dry-run",
