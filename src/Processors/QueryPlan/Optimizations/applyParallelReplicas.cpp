@@ -743,6 +743,14 @@ public:
             auto merging_sorted_step = std::make_unique<SortingStep>(
                 new_split_node.step->getOutputHeader(), sort_description, sorting_step->getSettings(), limit, read_till_end);
             merging_sorted_step->setStepDescription("merge sorted streams from replicas");
+
+            /// Buffer the streams of the replicas, as `addMergeSortingStep` does for query-based parallel replicas. The initiator
+            /// reads the requests for read tasks of a replica from the same connection as its rows, so without buffering a
+            /// replica whose rows the merge does not need yet waits for the answers to its requests.
+            const auto & sort_settings = sorting_step->getSettings();
+            if (limit == 0 && sort_settings.read_in_order_use_buffering && !sort_settings.read_in_order_use_virtual_row_per_block)
+                merging_sorted_step->enableBuffering();
+
             parent_node->step = std::move(merging_sorted_step);
             parent_node->children = {&new_split_node};
             return;
