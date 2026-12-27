@@ -77,7 +77,7 @@ public:
     ~IcebergWriteSession() override;
 
     SinkToStoragePtr createSink() override;
-    void commit() override;
+    void commit(const QuerySnapshotPtr & snapshot) override;
 
     struct PartitionWriter
     {
@@ -126,7 +126,7 @@ private:
     bool write_column_sketches = false;
 
     /// Commits the files of `writers` in one snapshot. Called with `commit_mutex` locked.
-    void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
+    void commitWriters(std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor);
     IcebergColumnSketches::Finished finishColumnSketches(IcebergColumnSketches & sketches) const;
     /// Best-effort removal of the data files of a writer, at most once; never throws.
     void removeDataFiles(PartitionWriter & partition_writer);
@@ -137,11 +137,13 @@ private:
     Iceberg::Manifest createManifest();
     /// Writes `manifest` for `snapshot` and appends its manifest-list entry to `written_manifests`.
     void writeManifest(Iceberg::Manifest manifest, const Poco::JSON::Object::Ptr & snapshot);
+    /// Best-effort removal of the written manifests, before they are written again on top of another parent snapshot.
+    void removeWrittenManifests();
     /// Reads the latest committed metadata: when the session begins to write the data files with it,
     /// after a commit lost to a concurrent commit to make it the base of the next attempt.
     void readLatestMetadata();
     /// One commit attempt. Returns false if the attempt lost to a concurrent commit.
-    bool initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches);
+    bool initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor);
     /// Waits `delay_ms` before the next commit attempt. Throws if the insert is cancelled or runs out of time meanwhile.
     void waitBeforeCommitRetry(UInt64 delay_ms);
 
@@ -176,8 +178,7 @@ private:
     Strings manifest_entries_in_storage;
     /// Staged statistics eligible for cleanup before a commit or after a confirmed rejection.
     std::optional<String> statistics_file_path;
-    /// The manifests are written once and reused on commit retries. Only their manifest-list entries are kept, not the
-    /// entries of their data files.
+    /// The manifests of the current commit attempt. Only their manifest-list entries are kept, not the entries of their data files.
     std::vector<Iceberg::ManifestListEntry> written_manifests;
 
     std::shared_ptr<DataLake::ICatalog> catalog;

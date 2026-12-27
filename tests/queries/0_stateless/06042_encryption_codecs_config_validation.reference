@@ -1,0 +1,18 @@
+two_keys_with_the_same_id
+exit code is non-zero: 1, timed out: 0
+BAD_ARGUMENTS
+no_key_at_all
+exit code is non-zero: 1, timed out: 0
+BAD_ARGUMENTS
+two_keys_without_current_key_id
+exit code is non-zero: 1, timed out: 0
+BAD_ARGUMENTS
+one_key_with_a_non_zero_id
+exit code is non-zero: 1, timed out: 0
+BAD_ARGUMENTS
+current_key_id_without_its_key
+exit code is non-zero: 1, timed out: 0
+BAD_ARGUMENTS
+nonce_hex_of_the_wrong_size
+exit code is non-zero: 1, timed out: 0
+BAD_ARGUMENTS

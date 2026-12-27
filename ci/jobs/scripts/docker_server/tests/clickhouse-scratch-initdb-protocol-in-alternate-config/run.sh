@@ -11,7 +11,7 @@ source "$dir/../lib.sh"
 
 image="$1"
 name="$(cname)"
-protocol_dir="$dir/../clickhouse-scratch-initdb-protocol-in-config"
+protocol_dir="$dir/../clickhouse-initdb-protocol-in-config"
 
 # The alternate file is the image's own `config.xml`; the protocol is merged into it from `alternate.d`,
 # which the default `config.xml` does not read.
@@ -38,7 +38,7 @@ remoteQuery() {
     clickhouse-client --host clickhouse --port 19003 --connect_timeout 2 --query "$*"
 }
 
-# Wait until the init script runs: its slow query keeps the temporary server up.
+# Wait until the init script runs: it keeps the temporary server up until the table `initdb_checked` is created.
 for _ in $(seq 1 120); do
   docker logs "$cid" 2>&1 | grep -F 'initdb.sql' > /dev/null && break
   [ "$(docker inspect -f '{{.State.Running}}' "$cid")" = true ] || { echo "the container stopped" >&2; exit 1; }
@@ -46,7 +46,7 @@ for _ in $(seq 1 120); do
 done
 docker logs "$cid" 2>&1 | grep -F 'initdb.sql' > /dev/null
 
-# The query runs for 30 seconds, so the temporary server is still the one serving here.
+# The init script waits for the table, so the temporary server is still the one serving here.
 if remoteQuery 'SELECT 1' > /dev/null 2>&1; then
   echo "the temporary server accepts remote connections on a protocol from the configuration file selected by the server arguments during the initialization" >&2
   exit 1
@@ -55,6 +55,9 @@ if [ "$(docker inspect -f '{{.State.Running}}' "$cid")" != true ]; then
   echo "the container stopped during the initialization" >&2
   exit 1
 fi
+
+# The temporary server accepts local connections: let the init script finish.
+docker exec "$cid" clickhouse-client --query 'CREATE TABLE default.initdb_checked (x UInt8) ENGINE = Memory'
 
 # Afterwards, the server listens on the network, as the configuration requests: this also shows that the protocol
 # is defined in the file the server loads.

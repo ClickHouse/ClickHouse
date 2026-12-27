@@ -44,6 +44,8 @@ done
 # So a phase is one process: a warm-up query that is not measured, then the `Map` arm, then the
 # `String` arm, with the counter read between them. The warm-up pays the once-per-process and
 # once-per-directory costs, and the two deltas that follow differ by the column type alone.
+# `t_map` is loaded in the background, and a debug build reads a sample of every `Map` column of a
+# part without `columns_substreams.txt` while loading it, so the warm-up also waits for `t_map`.
 #
 # A measured query that fails must not be read as a measurement: its status does not reach `set -e`
 # through the assignment below, and the readings printed before it would still subtract into a
@@ -60,6 +62,7 @@ phase() {
     local dir=$1 warmup=$2 query_map=$3 query_str=$4 out r0 r1 r2 ok_map ok_str
     if ! out=$(${CLICKHOUSE_LOCAL} --path "${dir}/db" --config-file "${dir}/config.xml" --multiquery --query "
         ${warmup} FORMAT Null;
+        EXISTS TABLE t_map FORMAT Null;
         SELECT value FROM system.events WHERE event = 'FileOpen';
         ${query_map} FORMAT Null;
         SELECT value FROM system.events WHERE event = 'FileOpen';
