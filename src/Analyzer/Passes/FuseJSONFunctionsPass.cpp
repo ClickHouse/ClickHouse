@@ -71,10 +71,18 @@ enum class Stage : uint8_t
 
 constexpr size_t stages_count = 4;
 
-/// Whether the tree reads from a table that is not on this server.
-class RemoteStorageVisitor : public InDepthQueryTreeVisitor<RemoteStorageVisitor, true>
+/// Whether the predicate holds for the storage of a table or of a table function in the tree, the subqueries included.
+template <typename Predicate>
+class AnyStorageVisitor : public InDepthQueryTreeVisitor<AnyStorageVisitor<Predicate>, true>
 {
 public:
+    explicit AnyStorageVisitor(Predicate predicate_)
+        : predicate(std::move(predicate_))
+    {
+    }
+
+    bool needChildVisit(const QueryTreeNodePtr & /*parent*/, const QueryTreeNodePtr & /*child*/) { return !found; }
+
     void visitImpl(const QueryTreeNodePtr & node)
     {
         StoragePtr storage;
@@ -83,11 +91,14 @@ public:
         else if (const auto * table_function_node = node->as<TableFunctionNode>())
             storage = table_function_node->getStorage();
 
-        if (storage && storage->isRemote())
-            has_remote_storage = true;
+        if (storage && predicate(*storage))
+            found = true;
     }
 
-    bool has_remote_storage = false;
+    bool found = false;
+
+private:
+    Predicate predicate;
 };
 
 /// Whether an expression of a key of a table calls a function that can be fused.
@@ -100,6 +111,18 @@ bool hasFusableCall(const ASTPtr & ast)
         return true;
 
     return std::any_of(ast->children.begin(), ast->children.end(), [](const ASTPtr & child) { return hasFusableCall(child); });
+}
+
+/// Whether the planner can match the expressions of the query with the expressions of the storage: the projections and the keys
+/// of a table, that a fused call would not match. The storages that read other tables and the views are not looked into.
+bool isStorageMatchedByExpressions(const IStorage & storage, const ContextPtr & context)
+{
+    if (storage.readsFromOtherTables() || storage.isView())
+        return true;
+
+    auto metadata = storage.getInMemoryMetadataPtr(context, false);
+    const bool has_projections = context->getSettingsRef()[Setting::optimize_use_projections] && !metadata->projections.empty();
+    return has_projections || hasFusableCall(metadata->getSortingKeyAST()) || hasFusableCall(metadata->getPartitionKeyAST());
 }
 
 /// A call that can be evaluated by `__JSONFused`: a function of the document, which is a string column of a table,
@@ -287,19 +310,17 @@ public:
     std::unordered_map<QueryTreeNodePtrWithHashIgnoreAliases, Stage> call_to_stage;
 
 private:
-    /// The projections and the sorting key (to read and aggregate in its order) are matched by the expressions of the query,
-    /// which would not match a fused call.
+    /// The projections and the keys of the tables (to read and aggregate in the order of the sorting key, and to aggregate the
+    /// partitions independently) are matched by the expressions of the query, which would not match a fused call. The planner
+    /// matches them through the subqueries and the views, so the tables that the source reads are all looked into.
     bool isMatchedByExpressions(const QueryTreeNodePtr & source)
     {
         auto [it, inserted] = source_is_matched_by_expressions.emplace(source.get(), false);
         if (inserted)
         {
-            if (const auto * table_node = source->as<TableNode>())
-            {
-                auto metadata = table_node->getStorage()->getInMemoryMetadataPtr(context, false);
-                const bool has_projections = context->getSettingsRef()[Setting::optimize_use_projections] && !metadata->projections.empty();
-                it->second = has_projections || hasFusableCall(metadata->getSortingKeyAST());
-            }
+            AnyStorageVisitor visitor([this](const IStorage & storage) { return isStorageMatchedByExpressions(storage, context); });
+            visitor.visit(source);
+            it->second = visitor.found;
         }
         return it->second;
     }
@@ -479,9 +500,9 @@ void FuseJSONFunctionsPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr c
 
     /// A query that reads from a remote table is converted to the text and sent to the other servers, which can run
     /// a version that does not know `__JSONFused`.
-    RemoteStorageVisitor remote_storage_visitor;
+    AnyStorageVisitor remote_storage_visitor([](const IStorage & storage) { return storage.isRemote(); });
     remote_storage_visitor.visit(query_tree_node);
-    if (remote_storage_visitor.has_remote_storage)
+    if (remote_storage_visitor.found)
         return;
 
     FuseJSONFunctionsVisitor visitor(std::move(context));

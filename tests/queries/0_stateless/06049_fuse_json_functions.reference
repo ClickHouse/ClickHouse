@@ -55,6 +55,14 @@ grouping sets uses nulls: same
 totals: same
 totals uses nulls: same
 totals uses nulls in a lambda: same
+view: same
+view of a table with a projection: same
+subquery of a table with a projection: same
+materialized view of a table with a projection: same
+sorting key: same
+view of a table with a sorting key: same
+partition key: same
+merge: same
 many calls: same
 -- rewritten
 numbers: fused
@@ -72,6 +80,7 @@ where and other calls: fused
 grouped projection: fused
 rollup: fused
 totals: fused
+view: fused
 many calls: fused
 -- not rewritten
 one call: not fused
@@ -103,6 +112,13 @@ grouped having: not fused
 rollup uses nulls: not fused
 cube uses nulls: not fused
 totals uses nulls: not fused
+view of a table with a projection: not fused
+subquery of a table with a projection: not fused
+materialized view of a table with a projection: not fused
+sorting key: not fused
+view of a table with a sorting key: not fused
+partition key: not fused
+merge: not fused
 -- indexes
 where: Granules: 1/10
 shared where: Granules: 1/10

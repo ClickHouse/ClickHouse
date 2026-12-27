@@ -9,6 +9,12 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CURDIR"/../shell_config.sh
 
 $CLICKHOUSE_CLIENT -n <<'EOF'
+DROP TABLE IF EXISTS t_fuse_json_mv;
+DROP TABLE IF EXISTS t_fuse_json_view;
+DROP TABLE IF EXISTS t_fuse_json_projection_view;
+DROP TABLE IF EXISTS t_fuse_json_sorting_view;
+DROP TABLE IF EXISTS t_fuse_json_sorting;
+DROP TABLE IF EXISTS t_fuse_json_partition;
 DROP TABLE IF EXISTS t_fuse_json;
 DROP TABLE IF EXISTS t_fuse_json_nullable;
 DROP TABLE IF EXISTS t_fuse_json_projection;
@@ -50,6 +56,17 @@ CREATE TABLE t_fuse_json_index
 )
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 4;
 INSERT INTO t_fuse_json_index SELECT number, format('{{"a": {}, "b": {}, "c": {}}}', number, number * 2, number * 3) FROM numbers(40);
+
+CREATE VIEW t_fuse_json_view AS SELECT * FROM t_fuse_json;
+CREATE VIEW t_fuse_json_projection_view AS SELECT * FROM t_fuse_json_projection;
+CREATE MATERIALIZED VIEW t_fuse_json_mv TO t_fuse_json_projection AS SELECT id, data FROM t_fuse_json;
+
+CREATE TABLE t_fuse_json_sorting (id UInt32, data String) ENGINE = MergeTree ORDER BY (JSONExtractInt(data, 'a'), JSONExtractInt(data, 'b'));
+INSERT INTO t_fuse_json_sorting SELECT id, data FROM t_fuse_json;
+CREATE VIEW t_fuse_json_sorting_view AS SELECT * FROM t_fuse_json_sorting;
+
+CREATE TABLE t_fuse_json_partition (id UInt32, data String) ENGINE = MergeTree PARTITION BY JSONExtractInt(data, 'a') % 3 ORDER BY id;
+INSERT INTO t_fuse_json_partition SELECT id, data FROM t_fuse_json;
 EOF
 
 # The results of the query are the same with and without the optimization.
@@ -158,6 +175,14 @@ check "grouping sets uses nulls" "SELECT JSONExtractInt(data, 'a') AS a, JSONExt
 check "totals" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, count() FROM t_fuse_json GROUP BY a, b WITH TOTALS ORDER BY a, b"
 check "totals uses nulls" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY a, b WITH TOTALS ORDER BY a, b SETTINGS group_by_use_nulls = 1"
 check "totals uses nulls in a lambda" "SELECT arrayMap(x -> x + JSONExtractInt(j, 'a'), [1]) AS r, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY j, JSONExtractInt(j, 'a'), JSONExtractInt(j, 'b') WITH TOTALS ORDER BY r SETTINGS group_by_use_nulls = 1"
+check "view" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json_view ORDER BY id"
+check "view of a table with a projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM t_fuse_json_projection_view GROUP BY b, a ORDER BY b, a"
+check "subquery of a table with a projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM (SELECT * FROM t_fuse_json_projection) GROUP BY b, a ORDER BY b, a"
+check "materialized view of a table with a projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM t_fuse_json_mv GROUP BY b, a ORDER BY b, a"
+check "sorting key" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractInt(data, 'b') AS b FROM t_fuse_json_sorting ORDER BY a, b LIMIT 5"
+check "view of a table with a sorting key" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractInt(data, 'b') AS b FROM t_fuse_json_sorting_view ORDER BY a, b LIMIT 5"
+check "partition key" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, count() FROM t_fuse_json_partition GROUP BY a, b ORDER BY a, b SETTINGS allow_aggregate_partitions_independently = 1"
+check "merge" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM merge(currentDatabase(), '^t_fuse_json\$') ORDER BY id"
 check "many calls" "SELECT id${many_calls} FROM t_fuse_json ORDER BY id"
 
 echo "-- rewritten"
@@ -176,6 +201,7 @@ is_fused "where and other calls" "SELECT JSONExtractInt(data, 'a'), JSONExtractS
 is_fused "grouped projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY data"
 is_fused "rollup" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY ROLLUP(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'))"
 is_fused "totals" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') WITH TOTALS"
+is_fused "view" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json_view"
 is_fused "many calls" "SELECT id${many_calls} FROM t_fuse_json"
 
 echo "-- not rewritten"
@@ -208,6 +234,13 @@ is_fused "grouped having" "SELECT JSONExtract(data, 'c', 'Array(UInt8)') FROM t_
 is_fused "rollup uses nulls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY ROLLUP(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')) SETTINGS group_by_use_nulls = 1"
 is_fused "cube uses nulls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY CUBE(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')) SETTINGS group_by_use_nulls = 1"
 is_fused "totals uses nulls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') WITH TOTALS SETTINGS group_by_use_nulls = 1"
+is_fused "view of a table with a projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM t_fuse_json_projection_view GROUP BY b, a"
+is_fused "subquery of a table with a projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM (SELECT * FROM t_fuse_json_projection) GROUP BY b, a"
+is_fused "materialized view of a table with a projection" "SELECT JSONExtractString(data, 'b') AS b, JSONExtractInt(data, 'a') AS a, count() FROM t_fuse_json_mv GROUP BY b, a"
+is_fused "sorting key" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractInt(data, 'b') AS b FROM t_fuse_json_sorting ORDER BY a, b"
+is_fused "view of a table with a sorting key" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractInt(data, 'b') AS b FROM t_fuse_json_sorting_view ORDER BY a, b"
+is_fused "partition key" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b FROM t_fuse_json_partition"
+is_fused "merge" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM merge(currentDatabase(), '^t_fuse_json\$')"
 
 echo "-- indexes"
 index_granules "where" "SELECT id FROM t_fuse_json_index WHERE abs(JSONExtractInt(data, 'a')) = 25"
@@ -220,6 +253,12 @@ plan=$($CLICKHOUSE_CLIENT --optimize_fuse_json_functions 0 -q "EXPLAIN SYNTAX ru
 if [[ "$plan" == *__JSONFused* ]]; then echo "fused"; else echo "not fused"; fi
 
 $CLICKHOUSE_CLIENT -n <<'EOF'
+DROP TABLE t_fuse_json_mv;
+DROP TABLE t_fuse_json_view;
+DROP TABLE t_fuse_json_projection_view;
+DROP TABLE t_fuse_json_sorting_view;
+DROP TABLE t_fuse_json_sorting;
+DROP TABLE t_fuse_json_partition;
 DROP TABLE t_fuse_json;
 DROP TABLE t_fuse_json_nullable;
 DROP TABLE t_fuse_json_projection;
