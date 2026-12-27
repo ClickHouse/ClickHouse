@@ -375,6 +375,11 @@ public:
     virtual void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type);
     virtual void transformTypesFromDifferentFilesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) { transformTypesIfNeeded(type, new_type); }
 
+    /// The schema reader that actually reads the data: a wrapper (such as the one that converts a
+    /// `UTF-16` / `UTF-32` input with a BOM to `UTF-8`) returns the wrapped reader, so a caller can
+    /// inspect its class.
+    [[nodiscard]] virtual const ISchemaReader & getUnderlyingSchemaReader() const { return *this; }
+
     virtual ~ISchemaReader() = default;
 
 protected:

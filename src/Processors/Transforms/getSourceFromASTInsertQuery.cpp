@@ -2343,6 +2343,10 @@ std::optional<size_t> getRowsReachedFromParseErrorMessage(std::string_view messa
     /// of templated expressions fails: the failing row is unknown there, but all N rows were read.
     forEachRowNumberAfter(message, " in one of the first ", " rows", [&](size_t rows) { consider(rows); });
 
+    /// `ExcelInputFormat` (`XLSX` / `XLS`) appends "of row N of the range", where N is the 1-based number
+    /// of the failing data row (the header excluded, as in `ExcelSchemaReader`).
+    forEachRowNumberAfter(message, "of row ", " of the range", [&](size_t rows) { consider(std::max<size_t>(rows, 1)); });
+
     return rows_reached;
 }
 
