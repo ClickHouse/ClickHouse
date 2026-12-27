@@ -1854,10 +1854,10 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     {
         std::string buf(it, end); /// Copying is needed to ensure the string is 0-terminated.
         char * str_end = nullptr;
-        errno = 0;    /// Functions strto* don't clear errno.
         /// The usage of strtod is needed, because we parse hex floating point literals as well.
         Float64 float_value = std::strtod(buf.c_str(), &str_end);
-        bool overflow = (errno == ERANGE && !std::isfinite(float_value));
+        /// musl does not set errno when a hexadecimal number rounds to infinity.
+        bool overflow = pos->type == TokenType::Number && !std::isfinite(float_value);
         if (str_end == buf.c_str() + buf.size() && !overflow)
         {
             if (float_value < 0)
@@ -1906,12 +1906,15 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         return false;
     }
 
-    /** Maximum length of number. 319 symbols is enough to write maximum double in decimal form.
+    /** Maximum length of number. 319 symbols is enough to write maximum double in decimal form,
+      * and 1026 symbols with the `0b` prefix in binary form.
       * Copy is needed to use strto* functions, which require 0-terminated string.
       */
     static constexpr size_t MAX_LENGTH_OF_NUMBER = 319;
+    static constexpr size_t MAX_LENGTH_OF_BINARY_NUMBER = 1026;
 
-    char buf[MAX_LENGTH_OF_NUMBER + 1];
+    const size_t max_length = tokenText(pos).starts_with("0b") ? MAX_LENGTH_OF_BINARY_NUMBER : MAX_LENGTH_OF_NUMBER;
+    char buf[MAX_LENGTH_OF_BINARY_NUMBER + 1];
 
     size_t buf_size = 0;
     for (const auto * it = pos->begin; it != pos->end; ++it)
@@ -1921,7 +1924,7 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             buf[buf_size] = *it;
             ++buf_size;
         }
-        if (unlikely(buf_size > MAX_LENGTH_OF_NUMBER))
+        if (unlikely(buf_size > max_length))
         {
             expected.add(pos, name);
             return false;
