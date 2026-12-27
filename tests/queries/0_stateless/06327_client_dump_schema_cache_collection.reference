@@ -1,0 +1,6 @@
+CREATE DATABASE d_cache
+CREATE TABLE d_cache.src
+CREATE MATERIALIZED VIEW d_cache.cached
+Warning: d_cache.cached uses a named collection whose name is masked. Make sure it exists before replaying.
+Warning: d_cache.cached has credentials masked as [HIDDEN] in its stored CREATE; replaying this dump would create it with that literal instead of the real value.
+Warning: re-run with a session allowed to see secrets to dump those objects faithfully.

@@ -1,0 +1,16 @@
+Cannot dump d_a.aaa for --dump-schema: mergeTreeAnalyzeIndexesUUID references UUID <uuid>, which has no CREATE statement in the dump. (NOT_IMPLEMENTED)
+rc=48
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_a
+CREATE DATABASE d_b
+CREATE TABLE d_a.base
+CREATE TABLE d_b.zzz_src
+CREATE MATERIALIZED VIEW d_a.aaa
+CREATE VIEW d_a.aab
+1
+dump rc=0
+replay rc=0
+re-dump equal
+0

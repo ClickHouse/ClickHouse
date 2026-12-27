@@ -1,0 +1,2 @@
+Cannot dump to `--dump-schema-dir`: databases d_X and d_x would be written to the same file on a case-insensitive filesystem. (BAD_ARGUMENTS)
+rc=36
