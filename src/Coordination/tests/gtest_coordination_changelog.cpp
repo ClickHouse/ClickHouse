@@ -5,8 +5,10 @@
 
 #include <Coordination/InMemoryLogStore.h>
 #include <Coordination/KeeperLogStore.h>
+#include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
+#include <IO/ZstdDeflatingAppendableWriteBuffer.h>
 #include <Coordination/ChangelogPrefiller.h>
 #include <Disks/DiskEncrypted.h>
 #include <base/defines.h>
@@ -5882,9 +5884,6 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadOutOfScopeCompressionDoesNotFor
 // dispatch path, not reported as an unsupported changelog version or trigger a huge allocation.
 TYPED_TEST(CoordinationChangelogTest, StartupReadGarbageTailIsTruncated)
 {
-    if (this->enable_compression)
-        GTEST_SKIP() << "garbage is appended to a raw changelog file";
-
     struct GarbageTail
     {
         std::string name;
@@ -5898,6 +5897,9 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadGarbageTailIsTruncated)
         {"unknown_version_huge_blob", 255, 1ULL << 62, 64},
         {"current_version_huge_blob", static_cast<uint8_t>(DB::CURRENT_CHANGELOG_VERSION), 1ULL << 62, 64},
         {"current_version_bad_checksum", static_cast<uint8_t>(DB::CURRENT_CHANGELOG_VERSION), 16, 16},
+        /// The allocator of `nuraft::buffer` adds its bookkeeping to the size without an overflow check.
+        {"unknown_version_overflowing_blob", 200, std::numeric_limits<uint64_t>::max() - 15, 65536},
+        {"current_version_overflowing_blob", static_cast<uint8_t>(DB::CURRENT_CHANGELOG_VERSION), std::numeric_limits<uint64_t>::max() - 15, 65536},
     };
 
     for (const auto & tail : tails)
@@ -5909,7 +5911,7 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadGarbageTailIsTruncated)
             ChangelogDirTest test("./logs");
             this->setLogDirectory("./logs");
 
-            const DB::LogFileSettings settings{.force_sync = false, .compress_logs = false, .rotate_interval = 10};
+            const DB::LogFileSettings settings{.force_sync = false, .compress_logs = this->enable_compression, .rotate_interval = 10};
 
             {
                 DB::Changelog writer(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
@@ -5919,10 +5921,22 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadGarbageTailIsTruncated)
                 writer.flush();
             }
 
-            ASSERT_TRUE(fs::exists("./logs/changelog_21_30.bin"));
+            const std::string last_log_path = "./logs/changelog_21_30.bin" + this->extension;
+            ASSERT_TRUE(fs::exists(last_log_path));
 
             {
-                DB::WriteBufferFromFile plain_buf("./logs/changelog_21_30.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_WRONLY);
+                /// For a compressed log, the garbage is appended to the decompressed stream, as the writer appends records.
+                std::unique_ptr<DB::WriteBuffer> out_buf;
+                auto file_buf = std::make_unique<DB::WriteBufferFromFile>(last_log_path, DB::DBMS_DEFAULT_BUFFER_SIZE, O_APPEND | O_WRONLY);
+                if (this->enable_compression)
+                    out_buf = std::make_unique<DB::ZstdDeflatingAppendableWriteBuffer>(
+                        std::move(file_buf),
+                        /* compression level = */ 3,
+                        /* append_to_existing_file_ = */ true,
+                        [last_log_path] { return std::make_unique<DB::ReadBufferFromFile>(last_log_path); });
+                else
+                    out_buf = std::move(file_buf);
+                DB::WriteBuffer & plain_buf = *out_buf;
                 const uint64_t checksum = 0xDEADBEEFCAFEBABEULL;
                 const uint64_t index = 26;
                 const uint64_t term = 0x1234567890ABCDEFULL;
@@ -5935,7 +5949,7 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadGarbageTailIsTruncated)
                 DB::writeIntBinary(tail.blob_size, plain_buf);
                 for (size_t i = 0; i < tail.payload_size; ++i)
                     DB::writeIntBinary(static_cast<uint8_t>(i * 37 + 11), plain_buf);
-                plain_buf.finalize();
+                out_buf->finalize();
             }
 
             DB::Changelog reader(this->log, settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);

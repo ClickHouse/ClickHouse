@@ -16,7 +16,6 @@
 #include <Coordination/KeeperCommon.h>
 #include <Disks/DiskLocal.h>
 #include <IO/ReadBufferFromFile.h>
-#include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
@@ -32,6 +31,7 @@
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
+#include <Common/PODArray.h>
 #include <Common/SipHash.h>
 #include <Common/memory.h>
 #include <Common/filesystemHelpers.h>
@@ -916,23 +916,35 @@ struct ChangelogReadResult
     bool zero_tail{false};
 };
 
-/// Number of bytes left in the file after the current position, if it can be determined.
-/// Unknown for compressed logs, where positions in the decompressed stream don't map to the file.
-std::optional<size_t> tryGetRemainingBytesInFile(ReadBuffer & read_buf)
+/// Blobs up to this size are allocated before reading. Larger ones are read in growing chunks first (see `readRecordBlob`).
+constexpr size_t MAX_RECORD_BLOB_SIZE_TO_ALLOCATE_UPFRONT = 1024 * 1024;
+
+/// Reads a blob of `blob_size` bytes. The record header is not validated yet when this is called (its checksum covers
+/// the blob too): a torn or garbage tail (e.g. zero-filled blocks decrypted by `DiskEncrypted`) yields an arbitrary
+/// `blob_size`. So a large blob is read in chunks of geometrically growing size and allocated only after the data
+/// is actually read: a garbage size fails with an end-of-file error instead of a huge or overflowing allocation.
+/// This doesn't depend on knowing the file size, which is unknown for compressed logs and costly to query per record.
+nuraft::ptr<nuraft::buffer> readRecordBlob(ReadBuffer & read_buf, uint64_t blob_size)
 {
-    auto * file_buf = dynamic_cast<ReadBufferFromFileBase *>(&read_buf);
-    if (!file_buf)
-        return std::nullopt;
+    if (blob_size <= MAX_RECORD_BLOB_SIZE_TO_ALLOCATE_UPFRONT)
+    {
+        auto buffer = nuraft::buffer::alloc(blob_size);
+        read_buf.readStrict(reinterpret_cast<char *>(buffer->data_begin()), blob_size);
+        return buffer;
+    }
 
-    auto file_size = file_buf->tryGetFileSize();
-    if (!file_size)
-        return std::nullopt;
+    PODArray<char> data;
+    while (data.size() < blob_size)
+    {
+        const size_t old_size = data.size();
+        const size_t chunk_size = std::min<uint64_t>(blob_size - old_size, std::max(old_size, MAX_RECORD_BLOB_SIZE_TO_ALLOCATE_UPFRONT));
+        data.resize(old_size + chunk_size);
+        read_buf.readStrict(data.data() + old_size, chunk_size);
+    }
 
-    const auto position = file_buf->getPosition();
-    if (position < 0)
-        return std::nullopt;
-
-    return *file_size > static_cast<size_t>(position) ? *file_size - static_cast<size_t>(position) : 0;
+    auto buffer = nuraft::buffer::alloc(blob_size);
+    memcpy(buffer->data_begin(), data.data(), blob_size);
+    return buffer;
 }
 
 /// Reads the rest of a record whose checksum is already read. The header fields come from `header_buf` and the blob
@@ -949,26 +961,9 @@ readChangelogRecordAfterChecksum(Checksum record_checksum, ReadBuffer & header_b
     readIntBinary(record.header.value_type, header_buf);
     readIntBinary(record.header.blob_size, header_buf);
 
-    /// The header is not validated yet: a torn or garbage tail (e.g. zero-filled blocks decrypted by
-    /// `DiskEncrypted`) yields an arbitrary `blob_size`, so don't allocate more than the file can hold.
-    if (auto remaining_bytes = tryGetRemainingBytesInFile(read_buf); remaining_bytes && record.header.blob_size > *remaining_bytes)
-        throw Exception(
-            ErrorCodes::CORRUPTED_DATA,
-            "Record in log {} (version {}), index {} has blob_size {} which exceeds the remaining {} bytes in the file",
-            filepath,
-            static_cast<uint8_t>(record.header.version),
-            record.header.index,
-            record.header.blob_size,
-            *remaining_bytes);
-
     /// Read data
     if (record.header.blob_size != 0)
-    {
-        auto buffer = nuraft::buffer::alloc(record.header.blob_size);
-        auto * buffer_begin = reinterpret_cast<char *>(buffer->data_begin());
-        read_buf.readStrict(buffer_begin, record.header.blob_size);
-        record.blob = buffer;
-    }
+        record.blob = readRecordBlob(read_buf, record.header.blob_size);
     else
         record.blob = nullptr;
 
