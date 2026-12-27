@@ -343,7 +343,14 @@ namespace
         if (!hosts)
             return;
 
+        /// The formatter writes `NONE` for an empty value, and only `ANY` when any host is allowed (it covers the
+        /// other descriptors), so `HOST ANY HOST LOCAL` is formatted as `HOST ANY`: fold nothing else in these cases.
+        hash_state.update(hosts->empty());
+        if (hosts->empty())
+            return;
         hash_state.update(hosts->containsAnyHost());
+        if (hosts->containsAnyHost())
+            return;
         hash_state.update(hosts->containsLocalHost());
 
         const auto & addresses = hosts->getAddresses();
