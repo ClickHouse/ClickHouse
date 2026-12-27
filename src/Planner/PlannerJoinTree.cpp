@@ -2623,6 +2623,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             planner_context->isViewSourceInSubqueries(),
                             /*check_access_rights=*/ true);
                         checkCustomKeyQueryTreeReadsOnlyRow(custom_key_query_tree, custom_key_ast);
+                        /// The replicas get the filter as an ordinary `WHERE` condition, so only the initiator can reject a nullable key.
+                        checkCustomKeyFilterType(custom_key_query_tree->getResultType(), settings[Setting::parallel_replicas_custom_key].value);
 
                         planner_context->getMutableQueryContext()->setSetting("distributed_group_by_no_merge", 2);
                         /// We disable prefer_localhost_replica because if one of the replicas is local it will create a single local plan
@@ -3009,6 +3011,9 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                     planner_context->isViewSourceInSubqueries(),
                                     /*check_access_rights=*/ true);
                                 checkCustomKeyQueryTreeReadsOnlyRow(custom_key_query_tree, custom_key_ast);
+                                checkCustomKeyFilterType(
+                                    custom_key_query_tree->getResultType(),
+                                    inner_context->getSettingsRef()[Setting::parallel_replicas_custom_key].value);
                             }
 
                             /// Replace the view's table expression in the outer query with the
@@ -3292,6 +3297,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                 planner_context->isViewSourceInSubqueries(),
                                 /*check_access_rights=*/ true);
                             checkCustomKeyQueryTreeReadsOnlyRow(custom_key_query_tree, custom_key_ast);
+                            checkCustomKeyFilterType(custom_key_query_tree->getResultType(), settings[Setting::parallel_replicas_custom_key].value);
 
                             planner_context->getMutableQueryContext()->setSetting("prefer_localhost_replica", Field{0});
                             auto modified_query_info = select_query_info;
