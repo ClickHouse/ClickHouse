@@ -1546,6 +1546,12 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
         settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = params.min_bytes_before_external_group_by;
 
+    /// The aggregate functions are serialized by name, and the adapter that skips NaN values has the name of its
+    /// function, so the peer adds the adapter by this setting. A peer that does not know the name rejects the plan
+    /// instead of processing NaN values, because the setting is `IMPORTANT`.
+    if (std::ranges::any_of(params.aggregates, [](const auto & aggregate) { return isAggregateFunctionSkippingNaN(*aggregate.function); }))
+        settings[QueryPlanSerializationSetting::aggregate_functions_skip_nan] = true;
+
     /// From this version the step carries the hash version and the choice of the methods in its bytes (see
     /// `serializeAggregationMethods`), and the settings below are not needed.
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION)
@@ -1568,12 +1574,6 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     if (params.enable_fixed_and_packed_string_keys
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
-
-    /// The aggregate functions are serialized by name, and the adapter that skips NaN values has the name of its
-    /// function, so the peer adds the adapter by this setting. A peer that does not know the name rejects the plan
-    /// instead of processing NaN values, because the setting is `IMPORTANT`.
-    if (std::ranges::any_of(params.aggregates, [](const auto & aggregate) { return isAggregateFunctionSkippingNaN(*aggregate.function); }))
-        settings[QueryPlanSerializationSetting::aggregate_functions_skip_nan] = true;
 
     /// A peer below this version has `AggregationHashVersion::Initial`: it takes a serialized method for nullable keys,
     /// which this server takes the methods of fixed-width keys and one `String` key for, and numbers the two-level
