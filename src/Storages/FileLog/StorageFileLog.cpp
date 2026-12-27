@@ -243,7 +243,6 @@ StorageFileLog::StorageFileLog(
 
         loadMetaFiles(expectsExistingState(mode));
         loadFiles();
-        syncFileStatistics();
 
         chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
         chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
@@ -258,6 +257,9 @@ StorageFileLog::StorageFileLog(
 
         auto thread = getContext()->getSchedulePool()->createTask(getStorageID(), log->name(), [this] { threadFunc(); });
         task = std::make_shared<TaskContext>(std::move(thread));
+
+        /// The last step: without the task, a table attached in spite of an exception would never read.
+        syncFileStatistics();
     }
     catch (...)
     {
@@ -1586,6 +1588,9 @@ void StorageFileLog::setFilesException(VectorWithMemoryTracking<UInt64> inodes, 
     std::lock_guard lock(file_statistics_mutex);
     for (auto & [inode, statistics] : file_statistics)
     {
+        /// Such a file is stuck already, and its own error says why.
+        if (statistics.open_failed)
+            continue;
         /// A round can fail before it reads, while files with new data are not part of it yet.
         if (!std::ranges::binary_search(inodes, inode))
         {

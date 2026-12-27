@@ -114,7 +114,7 @@ printf '{"a":0}\n' > "${dir_4}/bad.jsonl"
 printf '{"a":7}\n' > "${target_4}"
 ln -s "${target_4}" "${dir_4}/link.jsonl"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE file_log_4 (a UInt64) ENGINE = FileLog('${dir_4}/', 'JSONEachRow')
-    SETTINGS poll_directory_watch_events_backoff_init = 500, poll_directory_watch_events_backoff_max = 1000"
+    SETTINGS poll_directory_watch_events_backoff_init = 3000, poll_directory_watch_events_backoff_max = 3000"
 mv "${target_4}" "${target_4}.old"
 ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE dst_4 (a UInt64) ENGINE = MergeTree ORDER BY a;
@@ -122,6 +122,9 @@ ${CLICKHOUSE_CLIENT} -q "
 "
 wait_for_file_state file_log_4 bad.jsonl stuck
 wait_for_file_state file_log_4 link.jsonl stuck
+# Before the next round opens the files again, link.jsonl still shows its own error.
+${CLICKHOUSE_CLIENT} -q "SELECT file_name, last_exception LIKE '%Cannot open file%', last_exception LIKE '%zero record%'
+    FROM system.filelog_files WHERE database = currentDatabase() AND table = 'file_log_4' ORDER BY file_name"
 mv "${target_4}.old" "${target_4}"
 start=$EPOCHSECONDS
 until [ "$(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM dst_4")" = 1 ]; do
