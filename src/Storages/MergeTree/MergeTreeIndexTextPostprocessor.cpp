@@ -4,6 +4,7 @@
 #include <Columns/ColumnString.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/hasPhrase.h>
 #include <Interpreters/ActionsDAG.h>
@@ -34,6 +35,23 @@ constexpr char postprocessor_element_arg[] = "__text_index_element";
 
 /// Bounds the per-granule token map state a filter can create; larger sets use the general vectorized path.
 constexpr size_t max_filter_set_size = 8192;
+
+ASTPtr makeTokensAST(ASTPtr value, const String & tokenizer_description, const DataTypePtr & col_type, bool has_preprocessor)
+{
+    const auto * array_type = typeid_cast<const DataTypeArray *>(col_type.get());
+    const auto & value_type = array_type ? array_type->getNestedType() : col_type;
+
+    /// A preprocessor can change nullability. Check its result, including inside an `arrayMap` lambda.
+    /// Otherwise `tokens` can expose the zero bytes stored under a NULL `FixedString` as real tokens.
+    ASTPtr is_null;
+    if (has_preprocessor || isNullableOrLowCardinalityNullable(value_type))
+        is_null = makeASTFunction("isNull", value->clone());
+
+    ASTPtr tokens = makeASTFunction("tokens", std::move(value), make_intrusive<ASTLiteral>(Field(tokenizer_description)));
+    if (is_null)
+        return makeASTFunction("if", std::move(is_null), make_intrusive<ASTLiteral>(Field(Array{})), std::move(tokens));
+    return tokens;
+}
 
 bool isEmptyStringLiteral(const ASTPtr & ast)
 {
@@ -249,14 +267,13 @@ ActionsDAG MergeTreeIndexTextPostprocessor::getOriginalActionsDAG(
         tokens_ast = makeASTFunction("arrayFlatten",
             makeASTFunction("arrayMap",
                 makeASTLambda({postprocessor_element_arg},
-                    makeASTFunction("tokens",
-                        make_intrusive<ASTIdentifier>(postprocessor_element_arg),
-                        make_intrusive<ASTLiteral>(Field(tokenizer_description)))),
+                    makeTokensAST(
+                        make_intrusive<ASTIdentifier>(postprocessor_element_arg), tokenizer_description, col_type, source_ast != nullptr)),
                 std::move(tokens_ast)));
     }
     else
     {
-        tokens_ast = makeASTFunction("tokens", std::move(tokens_ast), make_intrusive<ASTLiteral>(Field(tokenizer_description)));
+        tokens_ast = makeTokensAST(std::move(tokens_ast), tokenizer_description, col_type, source_ast != nullptr);
     }
 
     /// arrayMap(x -> postprocessor(x), <tokens>)
@@ -283,9 +300,7 @@ ActionsDAG MergeTreeIndexTextPostprocessor::getPhraseActionsDAG(
 
     ASTPtr element_tokens = makeASTFunction("arrayMap",
         makeASTLambda({postprocessor_lambda_arg}, std::move(expr)),
-        makeASTFunction("tokens",
-            make_intrusive<ASTIdentifier>(postprocessor_element_arg),
-            make_intrusive<ASTLiteral>(Field(tokenizer_description))));
+        makeTokensAST(make_intrusive<ASTIdentifier>(postprocessor_element_arg), tokenizer_description, col_type, source_ast != nullptr));
 
     ASTPtr column = source_ast ? source_ast->clone() : ASTPtr(make_intrusive<ASTIdentifier>(col_name));
     ASTPtr sequences = makeASTFunction("arrayMap",
