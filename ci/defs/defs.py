@@ -463,6 +463,7 @@ class JobNames:
     # Utils.normalize_string, and '+' is not a valid id character.
     SQLANCER_PP = "SQLancerPP"
     DATALAKE_FUZZER = "Data lake fuzzer"
+    UNIQUE_KEY_RANDOM = "UNIQUE KEY random test"
     LLVM_COVERAGE = "LLVM Coverage"
     PROMQL_COMPLIANCE = "PromQL Compliance"
     BUILD_PROFILE_DIFF = "Build profile diff"
