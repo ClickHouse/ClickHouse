@@ -78,6 +78,12 @@ struct NameAbs
 using FunctionAbs = FunctionUnaryArithmetic<AbsImpl, NameAbs, false>;
 
 template <>
+bool FunctionAbs::isIdempotent(const ColumnsWithTypeAndName &) const
+{
+    return true;
+}
+
+template <>
 struct FunctionUnaryArithmeticMonotonicity<NameAbs>
 {
     static bool has() { return true; }

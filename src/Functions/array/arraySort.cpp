@@ -4,6 +4,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsDateTime.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/array/arraySort.h>
 #include <Functions/array/arraySortKeys.h>
@@ -283,6 +284,22 @@ ColumnPtr trySortNumericValues(const ColumnArray & array)
     return nullptr;
 }
 
+}
+
+template <bool positive, bool is_partial>
+bool ArraySortImpl<positive, is_partial>::isIdempotent(const ColumnsWithTypeAndName & arguments)
+{
+    if (is_partial || arguments.size() != 1)
+        return false;
+
+    /// The sort is not stable, so the elements that compare equal must be the same value. It is not so for `0.` and `-0.`.
+    const auto * array_type = typeid_cast<const DataTypeArray *>(arguments[0].type.get());
+    if (!array_type)
+        return false;
+
+    const auto & element_type = array_type->getNestedType();
+    return !element_type->lowCardinality() && element_type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion()
+        && !hasTypeThatCanContainFloat(element_type);
 }
 
 template <bool positive, bool is_partial>

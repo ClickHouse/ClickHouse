@@ -58,6 +58,12 @@ using FunctionByteSwap = FunctionUnaryArithmetic<ByteSwapImpl, NameByteSwap, tru
 }
 
 template <>
+bool FunctionByteSwap::isInvolution(const ColumnsWithTypeAndName & sample_columns) const
+{
+    return isInteger(removeLowCardinalityAndNullable(sample_columns[0].type));
+}
+
+template <>
 struct FunctionUnaryArithmeticMonotonicity<NameByteSwap>
 {
     static bool has() { return false; }

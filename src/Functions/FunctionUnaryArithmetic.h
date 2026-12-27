@@ -207,6 +207,8 @@ public:
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return is_injective; }
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName &) const override { return false; }
+    [[nodiscard]] bool isInvolution(const ColumnsWithTypeAndName &) const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
     {
         return false;
