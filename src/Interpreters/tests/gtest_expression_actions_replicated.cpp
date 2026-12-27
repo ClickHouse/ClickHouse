@@ -41,6 +41,29 @@ TEST(ExpressionActions, MaterializationIsLocalToTheCall)
     EXPECT_EQ(result[1], replicated);
 }
 
+TEST(ExpressionActions, SplitsOnlyReferencedStringsAfterSelectiveFilter)
+{
+    tryRegisterFunctions();
+    const auto type = DB::make_intrusive<DataTypeString>();
+    const Block header{ColumnWithTypeAndName(type, "s")};
+    ActionsDAG dag;
+    const auto & s = dag.addInput("s", type);
+    const auto & split = dag.addFunction(FunctionFactory::instance().get("splitByWhitespace", getContext().context), {&s}, "words");
+    dag.getOutputs() = {&split};
+    ExpressionActions actions(std::move(dag));
+
+    auto values = ColumnString::create();
+    values->insertManyDefaults(7);
+    values->insert("two words");
+    ColumnPtr input = ColumnReplicated::create(ColumnPtr(std::move(values)), ColumnUInt8::create(2, UInt8{7}));
+    size_t rows = 2;
+    auto result = actions.executeOnColumns({input}, header, actions.getInputPositions(header), rows);
+    const auto & words = assert_cast<const ColumnReplicated &>(*result.front());
+    ASSERT_EQ(words.getNestedColumn()->size(), 1);
+    EXPECT_EQ(words.getIndexes().getIndexAt(1), 0);
+    EXPECT_EQ(words[1], Field(Array{"two", "words"}));
+}
+
 TEST(ExpressionActions, ArrayJoinKeepsSharedIndexesAcrossInputsAndResults)
 {
     const auto type = DB::make_intrusive<DataTypeString>();

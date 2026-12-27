@@ -815,6 +815,12 @@ ColumnPtr IExecutableFunction::execute(
 ColumnPtr IExecutableFunction::executeOnReplicatedValues(
     const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnReplicated & first, bool dry_run) const
 {
+    /// A comparison can follow the indexes directly. After a selective filter this visits
+    /// fewer strings than scanning the dictionary and avoids copying the selected strings.
+    const size_t stored_rows = first.getNestedColumn()->size();
+    if (stored_rows > first.size() && canExecuteOnReplicatedRows(arguments))
+        return executeOnRows(arguments, result_type, first.size(), dry_run);
+
     DataTypesWithConstInfo argument_types;
     argument_types.reserve(arguments.size());
     for (const auto & argument : arguments)
@@ -824,11 +830,15 @@ ColumnPtr IExecutableFunction::executeOnReplicatedValues(
     /// block reads `'42'`. Evaluating `toUInt64` on both entries would throw on a value
     /// the query never reads. Apply the same selection to arguments and lambda captures,
     /// then use the remapped indexes for the result.
+    ///
+    /// Even a nonthrowing function such as `splitByWhitespace` can allocate an array
+    /// for every unused string. Allow for the cost of gathering arguments and remapping
+    /// indexes by requiring at least three avoided evaluations per selected value.
     std::optional<ColumnIndex::Compaction> compaction;
-    if (canThrow(argument_types))
+    if (first.size() <= stored_rows / 4 || canThrow(argument_types))
         compaction = first.buildCompaction();
 
-    const size_t num_values = compaction ? compaction->compact_size : first.getNestedColumn()->size();
+    const size_t num_values = compaction ? compaction->compact_size : stored_rows;
     const auto to_values = [&](const ColumnPtr & column) -> ColumnPtr
     {
         if (const auto * constant = typeid_cast<const ColumnConst *>(column.get()))

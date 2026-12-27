@@ -50,6 +50,9 @@
          values; functions with a full argument make a replicated one full once per block; a lazy argument of `if` and
          a lambda whose capture reads the same rows as its array run once per value. -->
     <query>SELECT sum(length(concat(URL, Title))) FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE r % 2 = 0 FORMAT Null</query>
+    <!-- A selective filter leaves many titles unused. Splitting only referenced strings
+         avoids allocating words for rows that the filter discarded. -->
+    <query>SELECT sum(cityHash64(splitByWhitespace(Title))) FROM hits_10m_single ARRAY JOIN range(2) AS r WHERE r = 1 AND UserID % 64 = 0 FORMAT Null</query>
     <query>SELECT sum(position(URL, toString(UserID % 10))), sum(position(URL, toString(UserID % 7))), sum(position(URL, toString(UserID % 3))) FROM hits_10m_single ARRAY JOIN range(4) AS r FORMAT Null</query>
     <query>SELECT sum(length(if(CounterID % 2 = 0, upper(URL), ''))) FROM hits_10m_single ARRAY JOIN range(4) AS r FORMAT Null</query>
     <query>SELECT sum(length(arrayStringConcat(arrayMap(e -> concat(toString(e), URL), arr)))) FROM (SELECT URL, range(CounterID % 4) AS arr FROM hits_10m_single) ARRAY JOIN range(4) AS r FORMAT Null</query>
