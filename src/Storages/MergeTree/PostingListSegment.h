@@ -32,6 +32,8 @@ struct PostingListSegment
     UInt8 min_dl_byte = 0xFF;
     /// Max saturating `(weight - 1)` across the segment (`255` is the "max weight >= 256" sentinel).
     UInt8 max_weight_minus_one = 0;
+    /// Number of bytes of the weights after the Index Section, 0 without weights.
+    UInt64 weights_bytes = 0;
     /// Block codec used to compress this segment's packed blocks.
     IPostingListCodec::Type codec_type = IPostingListCodec::Type::Bitpacking;
 
@@ -45,5 +47,16 @@ struct PostingListSegment
 };
 
 using PostingListSegmentPtr = std::shared_ptr<const PostingListSegment>;
+
+class ReadBuffer;
+struct TokenPostingsInfo;
+
+/// Reads the `segment_idx`-th segment of the posting list of `info` from `in`, which must be at the start of the segment.
+/// `scoring` is the scoring kind of the weights stored in the posting list (`None` if it stores no weights). The weights are not read.
+/// Checks only the segment itself: callers compare it with the row range of the token, see `TokenPostingsInfo::checkSegmentRowRange`.
+PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsInfo & info, size_t segment_idx, TextIndexScoringKind scoring);
+
+/// Steps over the Index Section of a segment with `cardinality` row ids: the number of blocks, then the last row id and the offset of each block.
+void skipPostingsBlockIndex(ReadBuffer & in, UInt64 cardinality);
 
 }
