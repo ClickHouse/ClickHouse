@@ -32,6 +32,7 @@ constexpr size_t COMPRESS_MAX_OVERWRITE = COMPRESS_ROWS<ELEMENT_WIDTH> * ELEMENT
 template <typename T, size_t SIMD_ELEMENTS>
 ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
 {
+    static_assert(SIMD_ELEMENTS == 64 && (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8));
     static constexpr size_t ELEMENT_WIDTH = sizeof(T);
     static constexpr size_t ROWS = COMPRESS_ROWS<ELEMENT_WIDTH>;
     static constexpr size_t BYTES = ROWS * ELEMENT_WIDTH;
@@ -118,6 +119,17 @@ void doFilterAlignedShuffle(const UInt8 *& filt_pos, const UInt8 *& filt_end_ali
         data_pos += SIMD_ELEMENTS;
     }
     res_data.resize_exact(current_offset);
+}
+
+/// Filters whole blocks of `SIMD_ELEMENTS` rows in place: `res` is the start of the values at `data_pos`. Returns the number of
+/// values kept.
+template <typename T, size_t SIMD_ELEMENTS>
+size_t doFilterAlignedShuffleInPlace(const UInt8 *& filt_pos, const UInt8 * filt_end_aligned, const T *& data_pos, T * res)
+{
+    size_t count = 0;
+    for (; filt_pos < filt_end_aligned; filt_pos += SIMD_ELEMENTS, data_pos += SIMD_ELEMENTS)
+        count += compressBlock<T, SIMD_ELEMENTS>(bytes64MaskToBits64Mask(filt_pos), data_pos, res + count);
+    return count;
 }
 
 #endif

@@ -903,10 +903,7 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
 
 #if defined(__SSSE3__) || CH_SIMD_ARM
     if constexpr (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8)
-    {
-        for (; filt_pos < filt_end_aligned; filt_pos += SIMD_ELEMENTS, data_pos += SIMD_ELEMENTS)
-            result_size += compressBlock<T, SIMD_ELEMENTS>(bytes64MaskToBits64Mask(filt_pos), data_pos, result_data + result_size);
-    }
+        result_size = doFilterAlignedShuffleInPlace<T, SIMD_ELEMENTS>(filt_pos, filt_end_aligned, data_pos, result_data);
     else
 #endif
     {

@@ -4,12 +4,12 @@
     </settings>
 
     <create_query>
-        CREATE TABLE decimal_filter (p UInt8, d32 Decimal32(2), d64 Decimal64(2), d128 Decimal128(2), t DateTime64(3))
+        CREATE TABLE decimal_filter (p UInt8, d32 Decimal32(2), d64 Decimal64(2), t DateTime64(3))
         ENGINE = Memory
     </create_query>
     <fill_query>
         INSERT INTO decimal_filter
-        SELECT sipHash64(number) % 100, number % 100000, number % 100000, number, toDateTime64(number, 3) FROM numbers(20000000)
+        SELECT sipHash64(number) % 100, number % 100000, number % 100000, toDateTime64(number, 3) FROM numbers(20000000)
     </fill_query>
 
     <substitutions>
@@ -18,7 +18,6 @@
             <values>
                 <value>d32</value>
                 <value>d64</value>
-                <value>d128</value>
                 <value>t</value>
             </values>
         </substitution>

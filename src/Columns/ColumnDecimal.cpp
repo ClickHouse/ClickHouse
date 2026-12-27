@@ -567,10 +567,7 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
 
 #if defined(__SSSE3__) || CH_SIMD_ARM
     if constexpr (sizeof(T) <= 8)
-    {
-        for (; filt_pos < filt_end_aligned; filt_pos += SIMD_BYTES, data_pos += SIMD_BYTES)
-            res_size += compressBlock<T, SIMD_BYTES>(bytes64MaskToBits64Mask(filt_pos), data_pos, res_data + res_size);
-    }
+        res_size = doFilterAlignedShuffleInPlace<T, SIMD_BYTES>(filt_pos, filt_end_aligned, data_pos, res_data);
 #endif
 
     while (filt_pos < filt_end_aligned)
