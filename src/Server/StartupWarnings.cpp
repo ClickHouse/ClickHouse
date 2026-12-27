@@ -4,6 +4,7 @@
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/ThreadFuzzer.h>
+#include <Common/logger_useful.h>
 #include <Common/filesystemHelpers.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -25,6 +26,7 @@
 
 #if defined(OS_LINUX)
 #    include <glibc-rseq/rseq.h>
+#    include <sys/prctl.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -195,9 +197,23 @@ void addEnvironmentWarnings(ContextPtr context, const Poco::Logger & logger, con
     {
         const char * filename = "/sys/kernel/mm/transparent_hugepage/enabled";
         if (readLine(filename).contains("[always]"))
-            context->addOrUpdateWarningMessage(
-                Context::WarningType::LINUX_TRANSPARENT_HUGEPAGES_SET_TO_ALWAYS,
-                PreformattedMessage::create("Linux transparent hugepages are set to \"always\". Check {}", String(filename)));
+        {
+            /// Disabled for this process by the `transparent_huge_pages` setting or inherited from the parent process.
+            /// The result is 1 if THP is completely disabled, or 3 if it is disabled except where requested with `madvise`.
+            if (prctl(PR_GET_THP_DISABLE, 0, 0, 0, 0) > 0)
+                LOG_DEBUG(
+                    &logger,
+                    "Linux transparent hugepages are set to \"always\" system-wide, but are disabled for this process "
+                    "(usually the `transparent_huge_pages` setting)");
+            else
+                context->addOrUpdateWarningMessage(
+                    Context::WarningType::LINUX_TRANSPARENT_HUGEPAGES_SET_TO_ALWAYS,
+                    PreformattedMessage::create(
+                        "Linux transparent hugepages are set to \"always\", which can greatly increase memory usage. "
+                        "Set `transparent_huge_pages` to `disabled` in the server configuration or set {} to \"madvise\". "
+                        "See the \"Huge Pages\" section of the operational recommendations in the documentation",
+                        String(filename)));
+        }
     }
     catch (const std::exception &) // NOLINT(bugprone-empty-catch)
     {

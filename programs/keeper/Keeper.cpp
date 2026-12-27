@@ -33,6 +33,7 @@
 #include <pwd.h>
 
 #include <Common/Jemalloc.h>
+#include <Common/TransparentHugePages.h>
 
 #include <Interpreters/Context.h>
 
@@ -101,6 +102,7 @@ namespace ErrorCodes
 
 namespace ServerSetting
 {
+    extern const ServerSettingsTransparentHugePagesMode transparent_huge_pages;
     extern const ServerSettingsBool jemalloc_enable_global_profiler;
     extern const ServerSettingsBool jemalloc_collect_global_profile_samples_in_trace_log;
     extern const ServerSettingsBool jemalloc_enable_background_threads;
@@ -337,6 +339,9 @@ try
 {
     ServerSettings server_settings;
     server_settings.loadSettingsFromConfig(config());
+
+    applyTransparentHugePagesMode(server_settings[ServerSetting::transparent_huge_pages], &logger());
+
 #if USE_JEMALLOC
     Jemalloc::verifySetup(
         server_settings[ServerSetting::jemalloc_enable_global_profiler],
