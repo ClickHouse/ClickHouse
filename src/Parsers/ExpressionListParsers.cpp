@@ -4018,7 +4018,19 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     /// collide with any identifier it references or alias it defines
                     /// (otherwise the lambda parameter would shadow the identifier
                     /// or conflict with the alias).
+                    ///
+                    /// An alias in `argument`, at its top or nested in it, would belong to the
+                    /// lambda's scope there, hidden from the rest of the query, while `= SOME`
+                    /// (lowered to `has`) keeps it visible. Such an `argument` stays outside the
+                    /// lambda instead, replicated to a second array of the same length:
+                    /// `arrayExists((_a, _b) -> _b OP _a, arr, replicate(argument, arr))`.
+                    /// The lambda body then holds only its parameters, which are looked up
+                    /// before any alias, so their names need no search. `argument` and `arr`
+                    /// are still computed once per row, since the analyzer merges the two equal
+                    /// copies of `arr`. Every other `argument` keeps the one-array form, so
+                    /// its column names and stored definitions do not change.
                     UnorderedSetWithMemoryTracking<String> used_identifiers;
+                    bool argument_has_alias = false;
                     std::function<void(const IAST *)> collect_identifiers = [&](const IAST * node)
                     {
                         if (!node)
@@ -4026,7 +4038,10 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                         /// The operand can be as deep as a chain of operators in it.
                         checkStackSize();
                         if (auto alias = node->tryGetAlias(); !alias.empty())
+                        {
                             used_identifiers.insert(alias);
+                            argument_has_alias = true;
+                        }
                         if (const auto * ident = node->as<ASTIdentifier>())
                         {
                             /// Record the full name and every part. A compound identifier
@@ -4041,10 +4056,6 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                             collect_identifiers(child.get());
                     };
                     collect_identifiers(argument.get());
-
-                    String lambda_var = "_a";
-                    for (size_t suffix = 1; used_identifiers.contains(lambda_var); ++suffix)
-                        lambda_var = "_a" + std::to_string(suffix);
 
                     /// `LIKE` / `SIMILAR TO` (and their variants) accept a trailing `ESCAPE 'char'`
                     /// clause after the array quantifier: `expr SIMILAR TO SOME(arr) ESCAPE '#'`.
@@ -4066,12 +4077,30 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                         }
                     }
 
-                    auto body = escape_ast
-                        ? makeASTOperator(prev_op.function_name, argument, make_intrusive<ASTIdentifier>(lambda_var), escape_ast)
-                        : makeASTOperator(prev_op.function_name, argument, make_intrusive<ASTIdentifier>(lambda_var));
-                    auto lambda = makeASTLambda({lambda_var}, std::move(body));
                     const char * fn_name = some_kw ? "arrayExists" : "arrayAll";
-                    function = makeASTFunction(fn_name, std::move(lambda), tmp);
+                    if (argument_has_alias)
+                    {
+                        ASTPtr left = make_intrusive<ASTIdentifier>("_b");
+                        ASTPtr right = make_intrusive<ASTIdentifier>("_a");
+                        auto body = escape_ast
+                            ? makeASTOperator(prev_op.function_name, std::move(left), std::move(right), escape_ast)
+                            : makeASTOperator(prev_op.function_name, std::move(left), std::move(right));
+                        auto lambda = makeASTLambda({"_a", "_b"}, std::move(body));
+                        auto replicated = makeASTFunction("replicate", argument, tmp->clone());
+                        function = makeASTFunction(fn_name, std::move(lambda), tmp, std::move(replicated));
+                    }
+                    else
+                    {
+                        String lambda_var = "_a";
+                        for (size_t suffix = 1; used_identifiers.contains(lambda_var); ++suffix)
+                            lambda_var = "_a" + std::to_string(suffix);
+
+                        auto body = escape_ast
+                            ? makeASTOperator(prev_op.function_name, argument, make_intrusive<ASTIdentifier>(lambda_var), escape_ast)
+                            : makeASTOperator(prev_op.function_name, argument, make_intrusive<ASTIdentifier>(lambda_var));
+                        auto lambda = makeASTLambda({lambda_var}, std::move(body));
+                        function = makeASTFunction(fn_name, std::move(lambda), tmp);
+                    }
                 }
             }
 
