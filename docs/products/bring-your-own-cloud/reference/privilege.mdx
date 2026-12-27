@@ -71,7 +71,7 @@ Onboarding with the [Terraform module for Azure](https://registry.terraform.io/m
 
 - **Networking**: Manage the VNet, subnets, public IPs, NAT gateways, network security groups, and Private Link services that host your BYOC infrastructure.
 - **Cluster**: Manage AKS clusters and node pools.
-- **Storage**: Manage the storage accounts and blob containers used for ClickHouse data, backups, and monitoring data. No deletion of storage accounts or containers.
+- **Storage**: Manage the storage accounts and blob containers used for ClickHouse data, backups, and monitoring data. No direct delete actions on storage accounts or containers, but the role can delete the resource groups that contain them. See [BYOC privilege on Azure](/products/bring-your-own-cloud/reference/privilege-azure#onboarding-service-principal) for the effective access.
 - **Identity**: Manage user-assigned managed identities and their federated identity credentials.
 - **Authorization**: Manage custom role definitions and role assignments.
 
