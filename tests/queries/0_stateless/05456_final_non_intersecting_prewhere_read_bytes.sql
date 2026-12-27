@@ -19,6 +19,13 @@ SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 0, log_comment = 
 SELECT count(), sum(length(payload)) FROM t_final_prewhere_bytes FINAL WHERE v = 7
 SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 1, log_comment = '05456_on';
 
+-- The cheap condition is applied before the heavy one in front of it, like in the WHERE, so the heavy one reads `payload`
+-- only for the rows that pass `v = 7`. It needs separate PREWHERE steps for the two conditions.
+SELECT count(), sum(length(payload)) FROM t_final_prewhere_bytes FINAL WHERE startsWithCaseInsensitive(payload, '1') AND v = 7
+SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 0, log_comment = '05456_reorder_off';
+SELECT count(), sum(length(payload)) FROM t_final_prewhere_bytes FINAL WHERE startsWithCaseInsensitive(payload, '1') AND v = 7
+SETTINGS optimize_move_to_prewhere_if_final_non_intersecting = 1, enable_multiple_prewhere_read_steps = 1, log_comment = '05456_reorder_on';
+
 SYSTEM FLUSH LOGS query_log;
 
 SELECT
@@ -37,6 +44,17 @@ FROM
         ProfileEvents['SelectedMarksFinalMerged'] AS marks_merged
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05456_off' AND event_date >= yesterday()
+) AS off;
+
+SELECT on.read_bytes * 5 < off.read_bytes
+FROM
+(
+    SELECT read_bytes FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05456_reorder_on' AND event_date >= yesterday()
+) AS on,
+(
+    SELECT read_bytes FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05456_reorder_off' AND event_date >= yesterday()
 ) AS off;
 
 DROP TABLE t_final_prewhere_bytes;

@@ -405,6 +405,25 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * atom)
     });
 }
 
+/// The left most atom of the AND chain that can be moved to the front of the chain, if only heavy atoms precede it.
+/// A heavy atom is evaluated only on the rows that passed the atoms split before it. If a cheap atom follows it,
+/// split the cheap one first. The atoms that are not moved keep their relative order.
+/// A cheap atom is never moved in front of another cheap atom: it does not save anything, while the written order
+/// may put the more selective condition first, as in `notEmpty(s) AND s < 'x'`. Columns and constants are passed over.
+static const ActionsDAG::Node * findAtomMovedToTheFrontOfAndChain(const ActionsDAG::NodeRawConstPtrs & atoms)
+{
+    for (const auto * atom : atoms)
+    {
+        if (isTrivialSubtree(atom))
+            continue;
+        if (canBeMovedToTheFrontOfAndChain(atom))
+            return atom;
+        if (!isHeavyAndChainAtom(atom) || hasOrderSensitiveFunctions(atom))
+            break;
+    }
+    return nullptr;
+}
+
 /// Try to split the left most AND atom to a separate DAG.
 /// With `reorder`, the left most atom that can be moved to the front of the chain is preferred.
 /// A column of the chain that is not split yet (not in `split_names`) is split in its place, like an atom.
@@ -448,21 +467,10 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(
         return {};
     }
 
-    /// A heavy atom is evaluated only on the rows that passed the atoms split before it. If a cheap atom follows it,
-    /// split the cheap one first. The atoms that are not moved keep their relative order.
-    /// A cheap atom is never moved in front of another cheap atom: it does not save anything, while the written order
-    /// may put the more selective condition first, as in `notEmpty(s) AND s < 'x'`.
     /// This is decided once per pipeline, not per block, so the profile event `ShortCircuitArgumentsReordered` is not incremented here.
     if (reorder)
-    {
-        for (const auto * atom : atoms)
-        {
-            if (canBeMovedToTheFrontOfAndChain(atom))
-                return splitSingleAndFilter(dag, atom);
-            if (!isHeavyAndChainAtom(atom) || hasOrderSensitiveFunctions(atom))
-                break;
-        }
-    }
+        if (const auto * atom = findAtomMovedToTheFrontOfAndChain(atoms))
+            return splitSingleAndFilter(dag, atom);
 
     return splitSingleAndFilter(dag, first_conjunct);
 }
@@ -677,6 +685,24 @@ static AndChainSplitMode getAndChainSplitMode(ShortCircuitFunctionEvaluation sho
 {
     const bool lazy = short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE;
     return {.reorder = lazy && reorder_arguments, .short_circuit = short_circuit_function_evaluation};
+}
+
+ActionsDAG::NodeRawConstPtrs getAndChainEvaluationOrder(
+    ActionsDAG::NodeRawConstPtrs atoms, ShortCircuitFunctionEvaluation short_circuit_function_evaluation, bool reorder_arguments)
+{
+    if (!getAndChainSplitMode(short_circuit_function_evaluation, reorder_arguments).reorder)
+        return atoms;
+
+    ActionsDAG::NodeRawConstPtrs order;
+    order.reserve(atoms.size());
+    while (!atoms.empty())
+    {
+        const auto * moved = findAtomMovedToTheFrontOfAndChain(atoms);
+        auto it = moved ? std::ranges::find(atoms, moved) : atoms.begin();
+        order.push_back(*it);
+        atoms.erase(it);
+    }
+    return order;
 }
 
 static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, AndChainSplitMode mode)

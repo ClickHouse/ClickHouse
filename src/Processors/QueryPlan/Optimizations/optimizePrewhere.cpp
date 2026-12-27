@@ -47,6 +47,8 @@ namespace Setting
     extern const SettingsBool optimize_move_to_prewhere_if_final;
     extern const SettingsBool optimize_move_to_prewhere_if_final_non_intersecting;
     extern const SettingsBool optimize_prewhere_after_pushdown;
+    extern const SettingsShortCircuitFunctionEvaluation short_circuit_function_evaluation;
+    extern const SettingsBool short_circuit_function_evaluation_reorder_arguments;
     extern const SettingsBool use_statistics;
     extern const SettingsBool vector_search_with_rescoring;
 }
@@ -738,10 +740,12 @@ bool optimizePrewhere(
         existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
 
     /// The WHERE evaluates a condition only on the rows that passed the conditions before it, e.g. `toUInt64(s) > 0` in
-    /// `WHERE s != 'bad' AND toUInt64(s) > 0`. Keep that: apply early the conditions in the order of the WHERE, up to the
-    /// first one that is applied neither early on these ranges nor as the PREWHERE of all ranges, or that can throw. The WHERE
-    /// may also evaluate a cheap condition before one that can throw (`short_circuit_function_evaluation_reorder_arguments`),
-    /// so a condition that can throw is applied early only if it is the only condition, and there is no other PREWHERE.
+    /// `WHERE s != 'bad' AND toUInt64(s) > 0`. Keep that: apply early the conditions in the order in which the WHERE evaluates
+    /// them, up to the first one that is not applied early on these ranges, or that can throw. The conditions moved to the
+    /// PREWHERE of all ranges are evaluated before all others. With `short_circuit_function_evaluation_reorder_arguments`, the
+    /// WHERE evaluates a cheap condition before the heavy ones in front of it, so that `v = 0` in
+    /// `WHERE startsWithCaseInsensitive(s, 'ab') AND v = 0` drops rows before the comparison of strings, and so does PREWHERE.
+    /// A condition that can throw is applied early only if it is the only condition, and there is no other PREWHERE.
     if (!non_intersecting_final_conditions.empty())
     {
         const auto & filter_dag = filter_step->getExpression();
@@ -761,13 +765,18 @@ bool optimizePrewhere(
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> non_intersecting(non_intersecting_final_conditions.begin(), non_intersecting_final_conditions.end());
         non_intersecting_final_conditions.clear();
         const bool has_prewhere = existing_prewhere_info || !optimize_result.prewhere_nodes.empty();
+        const bool is_single_condition = atoms.size() == 1;
         const NameSet existing_prewhere_conditions = getPrewhereConditionNames(existing_prewhere_info.get());
+        std::erase_if(atoms, [&](const ActionsDAG::Node * atom)
+        {
+            return optimize_result.prewhere_nodes.contains(atom)
+                || (atom->type == ActionsDAG::ActionType::INPUT && existing_prewhere_conditions.contains(atom->result_name));
+        });
+        atoms = getAndChainEvaluationOrder(
+            std::move(atoms), settings[Setting::short_circuit_function_evaluation], settings[Setting::short_circuit_function_evaluation_reorder_arguments]);
         for (const auto * atom : atoms)
         {
-            if (optimize_result.prewhere_nodes.contains(atom)
-                || (atom->type == ActionsDAG::ActionType::INPUT && existing_prewhere_conditions.contains(atom->result_name)))
-                continue;
-            if (!non_intersecting.contains(atom) || ((atoms.size() != 1 || has_prewhere) && !canBeEvaluatedOnMoreRows(atom)))
+            if (!non_intersecting.contains(atom) || ((!is_single_condition || has_prewhere) && !canBeEvaluatedOnMoreRows(atom)))
                 break;
             /// A condition that shares a computation with another column of the WHERE, e.g. `notEmpty(extractAll(s, 'x'))`
             /// in `SELECT length(extractAll(s, 'x')) ... WHERE notEmpty(extractAll(s, 'x'))`, or that is a part of a returned

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/ShortCircuitFunctionEvaluation.h>
 #include <Processors/QueryPlan/ITransformingStep.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -20,6 +21,11 @@ struct FilterDAGOutputPruningResult
 
 /// Can the atom be evaluated before the atoms that precede it in the AND chain? See the definition.
 bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * node);
+
+/// The order in which `FilterStep` evaluates the atoms of an AND chain, given from left to right. With short-circuit evaluation
+/// and `short_circuit_function_evaluation_reorder_arguments`, a cheap atom is evaluated before the heavy atoms in front of it.
+ActionsDAG::NodeRawConstPtrs getAndChainEvaluationOrder(
+    ActionsDAG::NodeRawConstPtrs atoms, ShortCircuitFunctionEvaluation short_circuit_function_evaluation, bool reorder_arguments);
 
 /// Implements WHERE, HAVING operations. See FilterTransform.
 class FilterStep : public ITransformingStep
