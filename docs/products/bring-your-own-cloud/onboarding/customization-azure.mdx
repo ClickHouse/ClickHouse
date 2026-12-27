@@ -17,7 +17,7 @@ import { PrivatePreviewBadge } from "/snippets/components/PrivatePreviewBadge/Pr
 Bring-your-own virtual network (BYO-VNet) for Azure is in private preview. Contact ClickHouse Support to enable it for your organization before following the steps below.
 </Note>
 
-If you prefer to deploy ClickHouse BYOC into an existing Azure virtual network (VNet) instead of having ClickHouse Cloud provision a new one, follow the steps below. This approach provides greater control over your network configuration and allows you to integrate ClickHouse BYOC into your existing network infrastructure. ClickHouse only reads the VNet and joins its subnets — it never creates, modifies, or deletes the network — so the onboarding role does not need `Microsoft.Network` write access.
+If you prefer to deploy ClickHouse BYOC into an existing Azure virtual network (VNet) instead of having ClickHouse Cloud provision a new one, follow the steps below. This approach provides greater control over your network configuration and allows you to integrate ClickHouse BYOC into your existing network infrastructure. ClickHouse only reads the VNet and joins its subnets — it never creates, modifies, or deletes the VNet, its subnets, or their NAT egress path — so you onboard the subscription with VNet write permissions disabled (see [Configure your Azure subscription](#configure-azure-subscription)). The onboarding role still needs some `Microsoft.Network` write and delete permissions for the networking resources ClickHouse creates and manages itself: network security groups and their rules, and the Private Link service that fronts the private AKS API server.
 
 <Steps>
 <Step title="Configure your existing virtual network" id="configure-existing-vnet">
@@ -45,3 +45,41 @@ Outbound internet access (directly or via the NAT gateway / firewall) is require
 
 **DNS Resolution**
 Ensure your VNet has working DNS resolution and doesn't block, interfere with, or overwrite standard DNS names. ClickHouse BYOC relies on DNS to resolve Tailscale control servers and ClickHouse service endpoints. If DNS is unavailable or misconfigured, BYOC services may fail to connect or operate properly.
+</Step>
+<Step title="Configure your Azure subscription" id="configure-azure-subscription">
+The initial BYOC setup uses the [Azure Terraform module](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) to create a multitenant Enterprise Application (service principal) in your tenant and assign it a custom role scoped to the target subscription, enabling BYOC controllers from ClickHouse Cloud to manage your infrastructure. See [standard onboarding](/products/bring-your-own-cloud/onboarding/standard#account-setup) for the general flow.
+
+When deploying for a BYO-VNet setup, set `include_vpc_write_permissions` to `false`. It defaults to `true`, which lets ClickHouse create and delete virtual networks, subnets, public IP addresses, and NAT gateways in the subscription:
+
+```hcl
+module "clickhouse_onboarding" {
+  source                        = "ClickHouse/byoc-onboarding/azurerm"
+  version                       = "<version>"
+  include_vpc_write_permissions = false
+}
+```
+
+Replace `<version>` with the latest version from the [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/azurerm) or the module's [releases page](https://github.com/ClickHouse/terraform-azurerm-byoc-onboarding/releases) — always use the latest release.
+
+With `include_vpc_write_permissions = false`, the role keeps only the read and join permissions on your VNet, subnets, public IP addresses, and NAT gateways. It still includes the write and delete permissions on network security groups, security rules, and Private Link services listed above, because ClickHouse creates and manages those resources for the deployment; removing them causes provisioning to fail.
+
+<Note>
+Storage accounts, the Kubernetes cluster, and compute resources required for running ClickHouse aren't included in this initial setup. They will be provisioned in a later step.
+</Note>
+</Step>
+<Step title="Set up BYOC infrastructure" id="set-up-byoc-infrastructure">
+<Note>
+When you click **Set up Infrastructure**, ClickHouse Cloud automatically runs [pre-flight validation](/products/bring-your-own-cloud/onboarding/standard#preflight-validation) before provisioning. It validates the VNet you bring: that the network and subnets resolve, that each subnet is large enough and correctly delegated, that the Private Link subnet disables network policies, that the service CIDR does not overlap, and that the egress path matches your outbound type. If anything is missing, setup halts with the specific issues to fix.
+</Note>
+
+In the ClickHouse Cloud console, configure the following when setting up new infrastructure:
+
+1. Under **VPC configuration**, select **Use existing VPC**.
+2. Enter the resource ID of your **VNet**.
+3. Enter the resource IDs of the **node**, **pod**, **apiserver**, and **privatelink** subnets you configured earlier.
+4. Select the **outbound type** that matches the egress path you attached: `userAssignedNATGateway` or `userDefinedRouting`.
+5. Click **Set up Infrastructure** to begin provisioning.
+</Step>
+</Steps>
+
+For private connectivity to your BYOC deployment, see [Azure private networking](/products/bring-your-own-cloud/onboarding/network-azure).
