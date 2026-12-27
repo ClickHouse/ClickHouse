@@ -550,12 +550,14 @@ void checkSessionMayUseServerIdentity([[maybe_unused]] const IObjectStorage & ob
 }
 
 void checkSessionMayUseServerIdentityIgnoringSharedFlag(
-    [[maybe_unused]] const IObjectStorage & object_storage, [[maybe_unused]] const ContextPtr & context)
+    const IObjectStorage & object_storage, const ContextPtr & context)
 {
 #if USE_AZURE_BLOB_STORAGE
     if (object_storage.getType() == ObjectStorageType::Azure)
         object_storage.getAzureBlobStorageConnectionParams()->checkSessionMayUseServerIdentityIgnoringSharedFlag(
             context->shouldRestrictUserQueryS3Credentials());
+#else
+    UNUSED(object_storage, context);
 #endif
 }
 
