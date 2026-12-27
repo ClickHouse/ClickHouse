@@ -6,8 +6,7 @@
 namespace DB::PrometheusQueryToSQL
 {
 
-/// Returns whether the function gives one result series, with the same labels, for each series of its range vector.
-/// Most of such functions drop the metric name, see `functionOverRangeKeepsMetricName`.
+/// Whether the function gives one result series, with the same labels except maybe `__name__`, for each series of its range vector.
 bool isLabelPreservingRangeFunction(std::string_view function_name);
 
 /// Applies a prometheus function.

@@ -50,8 +50,7 @@ public:
     /// Returns the schema version of this table (the `version` setting, see TimeSeriesVersion.h).
     UInt64 getVersion() const;
 
-    /// Whether the time series with the same tags always get the same identifier. It's not so if the DEFAULT expression
-    /// of the `id` column calls a non-deterministic function, such as `generateUUIDv4`, or if it was altered after this table was created.
+    /// Whether the same tags always get the same identifier: not if the DEFAULT of `id` is non-deterministic or was altered.
     bool hasDeterministicIDs(const ContextPtr & local_context) const;
 
     /// Returns the target table (works for both inner and external targets).

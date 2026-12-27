@@ -44,7 +44,6 @@ namespace
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
 
-        /// The tags to store if the query doesn't use all of them.
         const auto stored_tags = getStoredTags(node, context);
         const bool stores_no_tags = stored_tags && stored_tags->keep && stored_tags->tags.empty();
 
@@ -61,9 +60,7 @@ namespace
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
         ///                         return_columns = 'timestamp_and_value', store_tags_in_context = true)
         ///
-        /// If the query uses only some of the tags, then the table function has also the arguments
-        /// `stored_tags_scope = <scope>, keep_tags = <tags>` or `stored_tags_scope = <scope>, remove_tags = <tags>`,
-        /// and the group is `timeSeriesIdToGroup((<scope>, id))`.
+        /// With `stored_tags`: `timeSeriesIdToGroup((<scope>, id))` and `stored_tags_scope = <scope>, keep_tags | remove_tags = <tags>`.
         ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
         /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'samples' too: the table function doesn't read its histograms. For a
@@ -256,7 +253,6 @@ SQLQueryPiece fromSelectorSampleTimestamps(const PrometheusQueryTree::InstantSel
     auto range_selector = fromRangeSelector(
         instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
 
-    /// The queries below read the column `group`.
     chassert(!range_selector.group_from_id);
 
     /// Replaces the value of every sample with its timestamp. Stale markers are kept so that last_over_time() can still

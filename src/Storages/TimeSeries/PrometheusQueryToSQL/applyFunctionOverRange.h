@@ -12,7 +12,6 @@ namespace DB::PrometheusQueryToSQL
 /// Examples: rate(), idelta(), last_over_time().
 bool isFunctionOverRange(std::string_view function_name);
 
-/// Returns whether the specified function over range keeps the metric name, as last_over_time() does.
 bool functionOverRangeKeepsMetricName(std::string_view function_name);
 
 /// Applies a prometheus function taking a range vector.

@@ -30,8 +30,7 @@ namespace
         return std::ranges::find(labels, label) != labels.end();
     }
 
-    /// Returns the tags of the result of the aggregation operator applied to the selector, maybe through a function over range,
-    /// for example `sum by (job) (m)` or `sum by (job) (rate(m[5m]))`. Returns nullopt if there is no such aggregation operator.
+    /// Returns the tags of the result of the aggregation operator in `sum by (job) (m)` or `sum by (job) (rate(m[5m]))`, if there is one.
     std::optional<StoredTags> getTagsForAggregation(const Node * selector_node)
     {
         const Node * node = selector_node;
@@ -70,8 +69,7 @@ namespace
         return res;
     }
 
-    /// Whether the metric name of the time series of the selector can be returned by the query or can affect its result.
-    /// The answer for a node not listed here is always `true`.
+    /// Whether the metric name can be returned by the query or can affect its result; `true` if it's not known.
     bool isMetricNameUsed(const Node * selector_node)
     {
         for (const Node * node = selector_node; node->parent; node = node->parent)
@@ -159,10 +157,9 @@ UInt64 StoredTags::getScope() const
 
 std::optional<StoredTags> getStoredTags(const Node * selector_node, const ConverterContext & context)
 {
-    /// A table of an earlier version stores one sample per row, so the tags would be looked up for each sample.
-    /// If the time series with the same tags can have different identifiers, the samples must be grouped by the tags.
     if (context.time_series_version < TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
         return {};
+    /// If the time series with the same tags can have different identifiers, the samples must be grouped by the tags.
     if (!context.has_deterministic_ids)
         return {};
 

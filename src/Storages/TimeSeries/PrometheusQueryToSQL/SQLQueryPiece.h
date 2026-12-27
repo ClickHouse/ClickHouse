@@ -142,9 +142,8 @@ struct SQLQueryPiece
     /// If `store_method` is CONST_SCALAR or CONST_STRING then the SELECT query is not used.
     ASTPtr select_query;
 
-    /// `group_from_id` is used only if `store_method` is SAMPLES: if it's set then `select_query` outputs the column `id` instead of
-    /// `group`, and this expression calculates `group` from `id`. Multiple time series can have the same `group` in this case,
-    /// so their samples must be grouped by `id`, see groupSamplesBySeries().
+    /// Only for SAMPLES: if it's set then `select_query` outputs `id` instead of `group`, and this expression calculates `group` from `id`.
+    /// Multiple time series can have the same `group` in this case, so their samples must be grouped by `id`.
     ASTPtr group_from_id;
 
     /// Whether `group` is already the group of the result of the aggregation operator applied to this piece.

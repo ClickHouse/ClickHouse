@@ -425,8 +425,6 @@ StorageTimeSeriesSelector::Configuration StorageTimeSeriesSelector::getConfigura
         store_tags_in_context = store_tags_value.getBool();
     }
 
-    /// The arguments `stored_tags_scope` and `keep_tags` or `remove_tags` choose the tags registered with `store_tags_in_context`,
-    /// all of them by default.
     std::optional<Configuration::StoredTags> stored_tags;
     auto scope_arg = find_named_arg("stored_tags_scope");
     auto keep_tags_arg = find_named_arg("keep_tags");
@@ -854,12 +852,7 @@ namespace
         return args;
     }
 
-    /// Makes the expression which returns `id` and registers the tags of a time series for `timeSeriesIdToTags`:
-    ///
-    /// timeSeriesStoreTags(id, tags, '__name__', metric_name, <tag_name>, <tag_column>, ...)
-    ///
-    /// or, to register only the tags chosen by `stored_tags`, where the names and columns of the other tags are omitted:
-    ///
+    /// Returns `id` and registers the tags: timeSeriesStoreTags(id, tags, '__name__', metric_name, ...), or with `stored_tags`
     /// tupleElement(timeSeriesStoreTags((<scope>, id), mapFilter((k, v) -> [NOT] has(<tags>, k), tags), <tag_name>, <tag_column>, ...), 2)
     ASTPtr makeStoreTagsFunction(
         const std::unordered_map<String, String> & column_name_by_tag_name,

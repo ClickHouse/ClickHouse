@@ -68,12 +68,10 @@ public:
         /// of the table function); the returned rows don't depend on it.
         bool store_tags_in_context = false;
 
-        /// The tags to register if not all of them: the arguments `stored_tags_scope` and `keep_tags` or `remove_tags`.
+        /// The arguments `stored_tags_scope` and `keep_tags` or `remove_tags`: the tags are registered for `(scope, id)` instead of `id`.
         struct StoredTags
         {
-            /// The tags are registered for the identifier `(scope, id)` instead of `id`, see `timeSeriesScopedIDToAST`.
             UInt64 scope = 0;
-            /// Whether to register only `tags` or all tags except `tags`.
             bool keep = false;
             Strings tags;
         };

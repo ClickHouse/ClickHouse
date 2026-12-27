@@ -220,7 +220,6 @@ namespace
             return false;
         }
 
-        /// The identifiers `(scope, id)` with the default type of `id`, see the argument `stored_tags_scope` of `timeSeriesSelector`.
         if (const auto * second_tuple = typeid_cast<const ColumnTuple *>(&second_column); second_tuple && (second_tuple->tupleSize() == 2))
         {
             const auto * nested_uint64 = typeid_cast<const ColumnUInt64 *>(&second_tuple->getColumn(0));
