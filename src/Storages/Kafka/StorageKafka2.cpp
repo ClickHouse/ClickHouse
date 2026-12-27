@@ -560,7 +560,7 @@ void StorageKafka2::readStream(
         throw Exception(ErrorCodes::ABORTED, "Table is detached");
 
     const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
-    if (stream_settings.watermark)
+    if (stream_settings.time)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine Kafka");
 
     auto modified_context = Context::createCopy(query_context);
