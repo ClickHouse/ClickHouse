@@ -78,6 +78,8 @@ private:
     void tryDetectHeader(VectorWithMemoryTracking<String> & column_names, VectorWithMemoryTracking<String> & type_names);
 
 protected:
+    void setReadBufferWithoutBOMWrapping(ReadBuffer & in_);
+
     bool with_names;
     bool with_types;
 

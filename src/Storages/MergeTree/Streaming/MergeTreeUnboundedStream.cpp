@@ -197,7 +197,7 @@ IProcessor::Status MergeTreeUnboundedStream::prepare()
     }
 
     const auto [safe_block_numbers, subscription_updated] = subscription->snapshot();
-    const auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+    const auto classification = classifyPartitions(read_state, safe_block_numbers);
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
@@ -216,7 +216,7 @@ void MergeTreeUnboundedStream::work()
         return;
 
     auto [safe_block_numbers, subscription_updated] = subscription->snapshot();
-    auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+    auto classification = classifyPartitions(read_state, safe_block_numbers);
     if (subscription_updated)
         read_state.updatePartitionSet(classification);
 
@@ -234,7 +234,7 @@ void MergeTreeUnboundedStream::work()
 
 std::tuple<int, uint32_t, Int64> MergeTreeUnboundedStream::scheduleForEvent()
 {
-    Int64 timeout_ms = read_state.calculateTimeToNextIdle(stream_settings);
+    Int64 timeout_ms = read_state.calculateTimeToNextIdle();
 
     if (read_budget.hasLimits())
     {

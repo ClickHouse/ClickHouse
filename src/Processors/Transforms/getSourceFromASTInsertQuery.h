@@ -19,6 +19,7 @@ namespace DB
 {
 
 class Pipe;
+class ColumnsDescription;
 
 /// Resolves the input format for an INSERT query, including `input_format` / `format` setting overrides.
 String getInputFormatNameFromASTInsertQuery(const ASTPtr & ast, const ContextPtr & context);
@@ -34,8 +35,8 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
 /// Prepares a pipe from input format got from ASTInsertQuery,
 /// which produce data containing in INSERT query.
 Pipe getSourceFromInputFormat(
-    const ASTPtr & ast,
     InputFormatPtr format,
+    const std::shared_ptr<ColumnsDescription> & columns,
     ContextPtr context,
     const ASTPtr & input_function);
 
