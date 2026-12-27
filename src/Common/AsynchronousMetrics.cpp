@@ -139,7 +139,7 @@ AsynchronousMetrics::AsynchronousMetrics(
     const ProtocolServerMetricsFunc & protocol_server_metrics_func_,
     bool update_jemalloc_epoch_,
     bool update_rss_,
-    [[maybe_unused]] bool collect_psi_metrics)
+    bool collect_psi_metrics)
     : update_period(update_period_seconds)
     , log(getLogger("AsynchronousMetrics"))
     , protocol_server_metrics_func(protocol_server_metrics_func_)
@@ -212,6 +212,8 @@ AsynchronousMetrics::AsynchronousMetrics(
     openBlockDevices();
     openEDAC();
     openSensorsChips();
+#else
+    UNUSED(collect_psi_metrics);
 #endif
 }
 
@@ -2644,7 +2646,8 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
                     {
                         if (it == parts.end())
                             throw Exception(ErrorCodes::CORRUPTED_DATA, "Cannot parse SigQ from /proc/self/status: {} {}", key, value);
-                        *signal_queue_part = *it++;
+                        *signal_queue_part = *it;
+                        ++it;
                     }
 
                     break;

@@ -83,19 +83,32 @@ ColumnsDescription AggregatedZooKeeperLogElement::getColumnsDescription()
 void AggregatedZooKeeperLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(session_id);
-    columns[i++]->insert(parent_path);
-    columns[i++]->insert(operation);
-    columns[i++]->insert(static_cast<UInt8>(is_subrequest));
-    columns[i++]->insert(count);
-    errors.dumpToMapColumn(&typeid_cast<DB::ColumnMap &>(*columns[i++]));
-    columns[i++]->insert(static_cast<Float64>(total_latency_microseconds) / count);
-    columns[i++]->insert(component.view());
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(session_id);
+    ++i;
+    columns[i]->insert(parent_path);
+    ++i;
+    columns[i]->insert(operation);
+    ++i;
+    columns[i]->insert(static_cast<UInt8>(is_subrequest));
+    ++i;
+    columns[i]->insert(count);
+    ++i;
+    errors.dumpToMapColumn(&typeid_cast<DB::ColumnMap &>(*columns[i]));
+    ++i;
+    columns[i]->insert(static_cast<Float64>(total_latency_microseconds) / count);
+    ++i;
+    columns[i]->insert(component.view());
+    ++i;
 }
 
 void AggregatedZooKeeperLog::stepFunction(TimePoint current_time)
