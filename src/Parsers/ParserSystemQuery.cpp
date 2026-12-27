@@ -127,7 +127,8 @@ enum class SystemQueryTargetType : uint8_t
     }
     else
     {
-        ParserIdentifier identifier_parser;
+        ParserIdentifier identifier_parser(
+            false, target_type == SystemQueryTargetType::Function ? Highlight::builtin_name : Highlight::identifier);
         ASTPtr identifier;
 
         if (!identifier_parser.parse(pos, identifier, expected))

@@ -339,7 +339,11 @@ void normalizeQueryToPODArray(const char * begin, const char * end, PaddedPODArr
 }
 
 void renameIdentifiers(
-    const char * begin, const char * end, const SetWithMemoryTracking<HighlightedRange> & highlights, PaddedPODArray<UInt8> & res_data)
+    const char * begin,
+    const char * end,
+    const SetWithMemoryTracking<HighlightedRange> & highlights,
+    PaddedPODArray<UInt8> & res_data,
+    const std::function<void(const Token &)> & on_token)
 {
     UnorderedMapWithMemoryTracking<std::string_view, size_t> numbers;
     auto range = highlights.begin();
@@ -347,6 +351,8 @@ void renameIdentifiers(
 
     for (Token token = lexer.nextToken(); !token.isEnd() && !token.isError(); token = lexer.nextToken())
     {
+        on_token(token);
+
         const bool is_quoted = token.type == TokenType::QuotedIdentifier;
         bool is_identifier = false;
 

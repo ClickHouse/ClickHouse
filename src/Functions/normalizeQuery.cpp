@@ -13,12 +13,10 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
     extern const int MEMORY_LIMIT_EXCEEDED;
-    extern const int QUERY_WAS_CANCELLED;
-    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
-    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace
@@ -103,6 +101,7 @@ private:
 
         const std::function<void()> check_cancellation = makeCancellationCheck(name);
         CancellationBudget budget(check_cancellation);
+        const std::function<void(const Token &)> on_token = [&budget](const Token & token) { budget.chargeParsedBytes(token.size()); };
         PaddedPODArray<UInt8> renamed;
 
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -114,7 +113,9 @@ private:
             const char * end = begin + query.size();
 
             renamed.clear();
-            renameIdentifiers(begin, end, collectHighlights(begin, end, budget), renamed);
+            renameIdentifiers(begin, end, collectHighlights(begin, end, budget), renamed, on_token);
+
+            budget.chargeParsedBytes(renamed.size());
 
             /// The new names have to be kept: `id100` looks like a complex alias.
             const char * renamed_begin = reinterpret_cast<const char *>(renamed.data());
@@ -126,7 +127,13 @@ private:
     static SetWithMemoryTracking<HighlightedRange> collectHighlights(const char * begin, const char * end, CancellationBudget & budget)
     {
         Tokens tokens(begin, end, /* max_query_size = */ 0, /* skip_insignificant = */ true);
-        tokens.setOnTokenLexed([&budget](const Token & token) { budget.chargeParsedBytes(token.size()); });
+        bool interrupted = false;
+        tokens.setOnTokenLexed([&](const Token & token)
+        {
+            interrupted = true;
+            budget.chargeParsedBytes(token.size());
+            interrupted = false;
+        });
 
         /// The limits do not come from the settings, so the result depends only on the text.
         IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
@@ -144,8 +151,7 @@ private:
         {
             /// The parser reports a malformed text with many different codes, and a malformed IP address with an exception of Poco.
             /// The ranges collected before the error are enough then.
-            if (e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED || e.code() == ErrorCodes::TIMEOUT_EXCEEDED
-                || e.code() == ErrorCodes::QUERY_WAS_CANCELLED || e.code() == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT
+            if (interrupted || e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED || e.code() == ErrorCodes::CANNOT_ALLOCATE_MEMORY
                 || e.code() == ErrorCodes::LOGICAL_ERROR)
                 throw;
         }
@@ -162,7 +168,7 @@ REGISTER_FUNCTION(NormalizeQuery)
 Replaces literals, sequences of literals and complex aliases (containing whitespace, more than two digits or at least 36 bytes long such as UUIDs) with placeholder `?`.
 
 If `rename_identifiers` is `true`, the function also replaces identifiers with the names `id1`, `id2`, and so on.
-Equal names in a query get the same number.
+Names with the same spelling get the same number.
 Complex aliases are numbered as well, instead of being replaced with `?`.
 
 These names are not replaced:
@@ -172,7 +178,8 @@ These names are not replaced:
 - Function names, including the names of user-defined functions.
 - Names of data types, engines, formats, and settings, including custom settings.
 
-If the query has a syntax error or is truncated, a name that is also a keyword, such as `name` or `type`, can stay as it is.
+If the query has a syntax error or is truncated, the result is approximate after the place of the error.
+There, some of the names listed above can be replaced, and a name that is also a keyword, such as `name` or `type`, can stay as it is.
     )";
     FunctionDocumentation::Syntax normalizeQuery_syntax = "normalizeQuery(x[, rename_identifiers])";
     FunctionDocumentation::Arguments normalizeQuery_arguments = {

@@ -4165,6 +4165,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
     {
         if (is_array_constructor)
         {
+            expected.highlight({pos->begin, pos->end, Highlight::builtin_name});
             ++pos;
             ++pos;
             layers.push_back(std::make_unique<ArrayLayer>());

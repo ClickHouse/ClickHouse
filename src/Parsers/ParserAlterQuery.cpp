@@ -1111,7 +1111,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
             {
                 command->type = ASTAlterCommand::EXECUTE_COMMAND;
 
-                ParserIdentifier command_name_parser;
+                ParserIdentifier command_name_parser(false, Highlight::builtin_name);
                 ASTPtr command_name_ast;
                 if (!command_name_parser.parse(pos, command_name_ast, expected))
                     return false;

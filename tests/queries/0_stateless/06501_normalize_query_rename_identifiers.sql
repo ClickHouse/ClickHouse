@@ -30,6 +30,15 @@ SELECT normalizeQuery('ALTER TABLE t MODIFY SETTING index_granularity = 1; ALTER
 SELECT normalizeQuery('CREATE USER u SETTINGS max_threads = 1 MIN 1 MAX 2; ALTER USER u DROP SETTINGS max_threads; SHOW SETTING max_threads', true);
 SELECT normalizeQuery('SELECT x FROM t SETTINGS max_threads = 1, custom_x = 2 FORMAT JSONEachRow', true);
 SELECT normalizeQuery('INSERT INTO t (a, b) FORMAT CSV aa,bb', true);
+SELECT normalizeQuery('CREATE FUNCTION my_func AS (x) -> x + other_func(x)', true);
+SELECT normalizeQuery('DROP FUNCTION my_func; SYSTEM RELOAD FUNCTION my_func', true);
+SELECT normalizeQuery('CREATE FUNCTION f LANGUAGE WASM ARGUMENTS (a Int32) RETURNS UInt64 FROM ''m'' ABI ROW_DIRECT', true);
+SELECT normalizeQuery('CREATE FUNCTION f ARGUMENTS (a Int32) RETURNS Int32 ENGINE = Driver(image = ''i'') AS ''code''', true);
+SELECT normalizeQuery('ALTER TABLE t EXECUTE expire_snapshots(''2024-01-01'')', true);
+SELECT normalizeQuery('COPY t (a) TO STDOUT WITH (FORMAT csv, HEADER true)', true);
+SELECT normalizeQuery('COPY t FROM STDIN CSV', true);
+SELECT normalizeQuery('SELECT ARRAY[a, b]', true);
+SELECT normalizeQuery('CREATE TABLE t (j JSON(SHARED a.b UInt8))', true);
 
 -- Other places where a name is declared or used.
 SELECT normalizeQuery('WITH c AS (SELECT 1 AS z) SELECT c.z, arrayMap(v -> v + z, arr), sum(z) OVER w FROM c JOIN (SELECT k FROM d) AS s USING (k) WINDOW w AS (PARTITION BY p)', true);

@@ -20,6 +20,15 @@ ALTER TABLE id1 MODIFY SETTING index_granularity = ?; ALTER TABLE id1 RESET SETT
 CREATE USER id1 SETTINGS max_threads = ? MIN ? MAX ?; ALTER USER id1 DROP SETTINGS max_threads; SHOW SETTING max_threads
 SELECT id1 FROM id2 SETTINGS max_threads = ?, custom_x = ? FORMAT JSONEachRow
 INSERT INTO id1 (id2, id3) FORMAT CSV id4,id5
+CREATE FUNCTION my_func AS (id1) -> id1 + other_func(id1)
+DROP FUNCTION my_func; SYSTEM RELOAD FUNCTION my_func
+CREATE FUNCTION f LANGUAGE WASM ARGUMENTS (id1 Int32) RETURNS UInt64 FROM ? ABI ROW_DIRECT
+CREATE FUNCTION f ARGUMENTS (id1 Int32) RETURNS Int32 ENGINE = Driver(image = ?) AS ?
+ALTER TABLE id1 EXECUTE expire_snapshots(?)
+COPY id1 (id2) TO STDOUT WITH (FORMAT csv, HEADER true)
+COPY id1 FROM STDIN CSV
+SELECT ARRAY[id1, id2]
+CREATE TABLE id1 (id2 JSON(SHARED id3.id4 UInt8))
 WITH id1 AS (SELECT ? AS id2) SELECT id1.id2, arrayMap(id3 -> id3 + id2, id4), sum(id2) OVER id5 FROM id1 JOIN (SELECT id6 FROM id7) AS id8 USING (id6) WINDOW id5 AS (PARTITION BY id9)
 SELECT {p:UInt8}, {p:Array(String)}, id1 FROM {t:Identifier} AS {a:Identifier}; SET param_p = ?
 SELECT id1 FROM id2; SELECT id3, id1

@@ -225,7 +225,7 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     }
     else
     {
-        ParserIdentifier s_output_identifier;
+        ParserIdentifier s_output_identifier(false, Highlight::builtin_name);
         ASTPtr output_name;
         if (!s_output_identifier.parse(pos, output_name, expected))
             return false;
@@ -311,6 +311,7 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     {
         if (pos->type == TokenType::BareWord)
         {
+            expected.highlight({pos->begin, pos->end, Highlight::keyword});
             String word(pos->begin, pos->end);
             String lower = toLowerCopy(word);
             /// `DELIMITER`, `NULL` and `QUOTE` accept only string-literal values. In particular, do not let a
@@ -341,6 +342,7 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
                     node->unsupported_option = "a FORMAT without a name";
                     break;
                 }
+                expected.highlight({pos->begin, pos->end, Highlight::builtin_name});
                 setCopyFormat(node, String(pos->begin, pos->end));
                 pending = PendingOption::None;
             }

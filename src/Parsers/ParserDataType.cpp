@@ -221,6 +221,7 @@ private:
                 && type_parser.parse(pos, shared_type, expected))
             {
                 shared = true;
+                expected.highlight({begin->begin, begin->end, Highlight::builtin_name});
                 identifier = std::move(shared_identifier);
                 type = std::move(shared_type);
             }
