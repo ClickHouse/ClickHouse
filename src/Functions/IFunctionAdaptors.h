@@ -135,6 +135,14 @@ public:
 
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override;
 
+    bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override;
+    bool isInvolution(const ColumnsWithTypeAndName & sample_columns) const override;
+
+    ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & arguments_, size_t input_rows_count) const override
+    {
+        return function->getPossibleResults(arguments_, input_rows_count);
+    }
+
     ComparisonOrderDomain getComparisonOrderDomain() const override
     {
         return function->getComparisonOrderDomain(arguments);
@@ -145,6 +153,9 @@ public:
     bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
 
     bool isServerConstant() const override  { return function->isServerConstant(); }
+
+    bool dependsOnArgumentNames() const override { return function->dependsOnArgumentNames(); }
+    std::optional<Names> getUsedArgumentNames() const override { return function->getUsedArgumentNames(); }
 
     bool isShortCircuit(ShortCircuitSettings & settings, size_t /*number_of_arguments*/) const override
     {
@@ -183,6 +194,8 @@ public:
     FunctionOverloadResolverPtr recreateOverloadResolver() const override;
 
 private:
+    bool canBeAppliedTwice(const ColumnsWithTypeAndName & sample_columns) const;
+
     std::shared_ptr<IFunction> function;
     DataTypes arguments;
     DataTypePtr result_type;
