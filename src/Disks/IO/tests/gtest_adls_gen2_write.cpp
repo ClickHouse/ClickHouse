@@ -23,6 +23,7 @@
 
 #include <Poco/AutoPtr.h>
 #include <Poco/Channel.h>
+#include <Poco/Exception.h>
 #include <Poco/Logger.h>
 #include <Poco/StreamChannel.h>
 
@@ -133,7 +134,18 @@ public:
             body->ReadToEnd(Azure::Core::Context{});
 
         if (transport_failures.contains(op))
-            throw Azure::Core::Http::TransportException("scripted transport failure");
+        {
+            /// As `PocoAzureHTTPClient` does: the text carries the stack trace of the network error.
+            try
+            {
+                throw Poco::TimeoutException("scripted transport failure");
+            }
+            catch (const Poco::TimeoutException &)
+            {
+                transport_failure_text = getCurrentExceptionMessageAndPattern(/*with_stacktrace=*/ true).text;
+                throw Azure::Core::Http::TransportException(transport_failure_text);
+            }
+        }
 
         ScriptedResponse response{successStatus(op), {}, {}};
         auto it = scripted.find(op);
@@ -148,6 +160,7 @@ public:
     }
 
     std::vector<RecordedRequest> requests;
+    String transport_failure_text;
 
 private:
     static Azure::Core::Http::HttpStatusCode successStatus(Op op)
@@ -756,7 +769,10 @@ TEST(AdlsGen2Write, PublishOutcomeClassification)
             /// The explanation of a transport failure is not in `Message`, and it has no status code.
             EXPECT_NE(message.find("scripted transport failure"), String::npos) << message;
             EXPECT_EQ(message.find("HTTP 0"), String::npos) << message;
+            EXPECT_EQ(message.find("Stack trace"), String::npos) << message;
         }
+        EXPECT_NE(fixture.transport->transport_failure_text.find("Stack trace"), String::npos)
+            << "the transport text must carry a stack trace for the check above to prove anything";
         EXPECT_EQ(fixture.requestsOf(Op::Rename).size(), 1u);
     }
 

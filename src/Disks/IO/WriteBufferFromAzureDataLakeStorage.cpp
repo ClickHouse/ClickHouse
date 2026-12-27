@@ -67,11 +67,14 @@ bool isAmbiguousAzureFailure(const Azure::Core::RequestFailedException & e)
         || e.StatusCode >= Azure::Core::Http::HttpStatusCode::InternalServerError;
 }
 
-/// A transport failure has no HTTP status, and its explanation is in `what`, not in `Message`.
+/// A transport failure has no HTTP status, and its explanation is in `what`, followed by a stack trace.
 String describeAzureFailure(const Azure::Core::RequestFailedException & e)
 {
     if (dynamic_cast<const Azure::Core::Http::TransportException *>(&e))
-        return fmt::format("transport error: {}", e.what());
+    {
+        const std::string_view what = e.what();
+        return fmt::format("transport error: {}", what.substr(0, what.find(", Stack trace")));
+    }
     return fmt::format("HTTP {}: {}", static_cast<int>(e.StatusCode), e.Message);
 }
 
