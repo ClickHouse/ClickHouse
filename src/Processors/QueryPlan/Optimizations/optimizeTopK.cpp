@@ -362,14 +362,27 @@ bool supportsExtremumPruning(const ActionsDAG & dag)
         if (name != "equals" && name != "notEquals" && name != "less" && name != "greater"
             && name != "lessOrEquals" && name != "greaterOrEquals")
             return false;
-        if (action.children.size() != 2 || !action.children[0]->result_type->equals(*action.children[1]->result_type))
+        DataTypesWithConstInfo arguments;
+        arguments.reserve(action.children.size());
+        for (const auto * child : action.children)
+            arguments.push_back({child->result_type, child->column != nullptr});
+        if (action.function_base->canThrow(arguments))
             return false;
     }
     return true;
 }
 
-void tryOptimizeFilteredExtremum(QueryPlan::Node & parent, QueryPlan::Nodes & nodes, const AggregatingStep & aggregation)
+}
+
+void tryOptimizeFilteredExtremum(QueryPlan::Node & parent, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
+    if (parent.children.size() != 1)
+        return;
+    const auto * aggregation_step = typeid_cast<const AggregatingStep *>(parent.step.get());
+    if (!aggregation_step)
+        return;
+
+    const auto & aggregation = *aggregation_step;
     const auto & params = aggregation.getParams();
     if (!aggregation.isFinal() || !params.keys.empty() || aggregation.isGroupingSets() || params.aggregates.size() != 1)
         return;
@@ -390,13 +403,16 @@ void tryOptimizeFilteredExtremum(QueryPlan::Node & parent, QueryPlan::Nodes & no
 
     auto column = argument;
     auto * node = parent.children.front();
-    bool filtered = false;
+    FilterStep * closest_filter = nullptr;
+    SipHash cache_key;
+    cache_key.update("FilteredExtremum");
     while (node->children.size() == 1)
     {
         const ActionsDAG * dag;
-        if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
+        if (auto * filter = typeid_cast<FilterStep *>(node->step.get()))
         {
-            filtered = true;
+            closest_filter = filter;
+            cache_key.update(filter->getFilterColumnName());
             dag = &filter->getExpression();
         }
         else if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
@@ -406,6 +422,7 @@ void tryOptimizeFilteredExtremum(QueryPlan::Node & parent, QueryPlan::Nodes & no
         if (!supportsExtremumPruning(*dag))
             return;
 
+        cache_key.update(dag->getHash());
         const auto * output = dag->tryFindInOutputs(column);
         while (output && output->type == ActionsDAG::ActionType::ALIAS)
             output = output->children.front();
@@ -425,7 +442,7 @@ void tryOptimizeFilteredExtremum(QueryPlan::Node & parent, QueryPlan::Nodes & no
         return;
 
     const auto & prewhere = read->getPrewhereInfo();
-    if (!filtered && !prewhere)
+    if (!closest_filter && !prewhere)
         return;
     if (prewhere && (!supportsExtremumPruning(prewhere->prewhere_actions)
         || (prewhere->prewhere_actions.tryFindInOutputs(column) && !isSortKeyPassThrough(prewhere->prewhere_actions, column))))
@@ -443,9 +460,22 @@ void tryOptimizeFilteredExtremum(QueryPlan::Node & parent, QueryPlan::Nodes & no
     if (!tracker)
         return;
 
-    /// A skipped granule can contain matching rows. Do not cache it as empty for other reads.
-    read->disableQueryConditionCache();
-    read->setTopKColumn(TopKFilterInfo{column, type, 1, 1, order.direction, /*where_clause=*/ true, tracker});
+    /// The threshold depends on every filter between the read and the aggregate. Keep these
+    /// decisions separate from plain predicates, ordinary TopK reads and the opposite extremum.
+    cache_key.update(topKPlanHash(column, type, 1, 1, order));
+    if (prewhere)
+        cache_key.update(prewhere->prewhere_actions.getHash());
+    read->setTopKColumn(TopKFilterInfo{column, type, 1, 1, order.direction, /*where_clause=*/ true, tracker, cache_key.get64()});
+
+    /// The plain WHERE key was attached before projection selection. As in the GROUP BY TopK
+    /// pass, use the final salt (including the part set) or drop the key if TopK caching is off.
+    if (closest_filter)
+    {
+        if (settings.use_query_condition_cache_for_top_k)
+            closest_filter->saltConditionForQueryConditionCache(read->getTopKFilterInfo()->condition_hash);
+        else
+            closest_filter->resetConditionForQueryConditionCache();
+    }
 
     auto & publisher = nodes.emplace_back();
     publisher.step = std::make_unique<PublishExtremumStep>(header, argument, std::move(tracker));
@@ -453,9 +483,7 @@ void tryOptimizeFilteredExtremum(QueryPlan::Node & parent, QueryPlan::Nodes & no
     parent.children.front() = &publisher;
 }
 
-}
-
-size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
+size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes*/, const Optimization::ExtraSettings & settings)
 {
     /// The dynamic-filtering path injects an internal `__topKFilter` function that
     /// is created on demand with a runtime threshold tracker and is not registered
@@ -463,16 +491,6 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, 
     /// `TopKThresholdTracker` shared between `SortingStep` and `ReadFromMergeTree`.
     /// Under make_distributed_plan, only select the skip index; each worker adds the rest.
     const bool plan_will_be_shipped = settings.make_distributed_plan;
-
-    if (!plan_will_be_shipped && settings.use_skip_indexes_for_top_k && settings.use_skip_indexes_on_data_read
-        && parent_node->children.size() == 1)
-    {
-        if (const auto * aggregation = typeid_cast<const AggregatingStep *>(parent_node->step.get()))
-        {
-            tryOptimizeFilteredExtremum(*parent_node, nodes, *aggregation);
-            return 0;
-        }
-    }
 
     QueryPlan::Node * node = parent_node;
 

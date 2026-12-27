@@ -5,19 +5,20 @@ CREATE TABLE filtered_extrema
 (
     k UInt64,
     v UInt64,
-    flag UInt8,
+    flag UInt32,
+    event LowCardinality(String),
     INDEX v_idx v TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
 
-INSERT INTO filtered_extrema SELECT number, 200000 - number, number % 3 = 1 FROM numbers(200000);
+INSERT INTO filtered_extrema SELECT number, 200000 - number, number % 3 = 1, if(number % 3 = 1, 'hit', 'miss') FROM numbers(200000);
 
 SET max_threads = 1, max_block_size = 1024, use_skip_indexes_for_top_k = 1, use_skip_indexes_on_data_read = 1;
 SET use_query_condition_cache = 0, log_queries = 1, log_queries_probability = 1;
 
 -- The first row has both unfiltered extrema and fails the predicate.
-SELECT min(k) FROM filtered_extrema WHERE flag = 1 SETTINGS log_comment = 'filtered_extrema_pk';
-SELECT max(v) FROM filtered_extrema PREWHERE flag = 1 SETTINGS log_comment = 'filtered_extrema_idx';
+SELECT min(k) FROM filtered_extrema WHERE event = 'hit' SETTINGS log_comment = 'filtered_extrema_pk';
+SELECT max(v) FROM filtered_extrema PREWHERE event = 'hit' SETTINGS log_comment = 'filtered_extrema_idx';
 SELECT max(k) FROM filtered_extrema WHERE flag = 1;
 SELECT min(v) FROM filtered_extrema WHERE flag = 1;
 SELECT min(v) FROM filtered_extrema WHERE flag = 2;
@@ -35,9 +36,33 @@ WHERE type = 'QueryFinish' AND current_database = currentDatabase()
 ORDER BY log_comment, event_time_microseconds DESC
 LIMIT 1 BY log_comment;
 
-SET use_query_condition_cache = 1;
+-- A warm predicate cache must stay usable, without leaking a threshold to count() or max().
+SET use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 1;
+SELECT count() FROM filtered_extrema PREWHERE flag = 1;
+SELECT min(k) FROM filtered_extrema PREWHERE flag = 1 SETTINGS log_comment = 'filtered_extrema_cached';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['QueryConditionCacheHits'] > 0
+FROM system.query_log
+WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = 'filtered_extrema_cached'
+ORDER BY event_time_microseconds DESC LIMIT 1;
+
+SET optimize_move_to_prewhere = 0;
 SELECT min(k) FROM filtered_extrema WHERE flag = 1;
 SELECT count() FROM filtered_extrema WHERE flag = 1;
 SELECT max(k) FROM filtered_extrema WHERE flag = 1;
 
 DROP TABLE filtered_extrema;
+
+-- The running threshold must not hide the read from aggregate projection selection.
+DROP TABLE IF EXISTS filtered_extrema_proj;
+CREATE TABLE filtered_extrema_proj
+(
+    g UInt8,
+    k UInt64,
+    PROJECTION agg (SELECT g, min(k), max(k) GROUP BY g)
+)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
+INSERT INTO filtered_extrema_proj SELECT number % 100, number FROM numbers(200000);
+SELECT max(k) FROM filtered_extrema_proj WHERE g = 7
+SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, optimize_move_to_prewhere = 1;
+DROP TABLE filtered_extrema_proj;
