@@ -240,6 +240,11 @@ void ASTSystemQuery::setTable(const String & name)
 
 ASTPtr ASTSystemQuery::getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const
 {
+    /// Without `FROM DATABASE` or `FROM ZKPATH`, the command applies to all `Replicated` databases.
+    /// Adding the worker's default database would turn it into a single-database drop.
+    if (type == Type::DROP_DATABASE_REPLICA)
+        return removeOnCluster<ASTSystemQuery>(clone());
+
     auto query_ptr = removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
     if (type == Type::FLUSH_ASYNC_INSERT_QUEUE && !params.default_database.empty())
         for (auto & entry : query_ptr->as<ASTSystemQuery &>().tables)
@@ -323,14 +328,14 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             print_keyword(" FROM ZKPATH ") << quoteString(full_replica_zk_path);
         }
 
-        /// `WITH TABLES` (only parsed for `DROP DATABASE REPLICA`) must be emitted, otherwise it is
-        /// lost on a format -> parse round-trip: the folded `with_tables` flag would then differ
-        /// between the original and the re-parsed AST and break the tree-hash consistency check.
-        /// It is emitted here rather than inside the `FROM DATABASE` branch above because
-        /// `parseDropReplica` gates the clause on its `database` *mode* argument, not on a parsed
-        /// database name — so `SYSTEM DROP DATABASE REPLICA 'r' FROM ZKPATH '/p' WITH TABLES` also
-        /// sets the flag while leaving `database` unset.
-        if (with_tables)
+        /// This function also formats `SYSTEM DROP REPLICA` and `SYSTEM DROP CATALOG REPLICA`, but the parser
+        /// accepts `WITH TABLES` only for `SYSTEM DROP DATABASE REPLICA` (in each of its forms), and only
+        /// `DropReplicaCommands::dropDatabaseReplica` reads the flag. Printing it for the other two queries
+        /// would produce a text that cannot be parsed back and that promises more than the query does.
+        /// It must be emitted for every form of `SYSTEM DROP DATABASE REPLICA` (including `FROM ZKPATH`),
+        /// otherwise the folded `with_tables` flag is lost on a format -> parse round-trip and breaks the
+        /// tree-hash consistency check.
+        if (with_tables && type == Type::DROP_DATABASE_REPLICA)
             print_keyword(" WITH TABLES");
     };
 
@@ -1165,6 +1170,13 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`SYSTEM DROP DATABASE REPLICA` cannot have a 'table' target during AST JSON deserialization");
     with_tables = r.getBool("with_tables");
+    /// The parser sets `with_tables` only for `SYSTEM DROP DATABASE REPLICA`, and only
+    /// `DropReplicaCommands::dropDatabaseReplica` reads it. For any other query type `formatImpl`
+    /// does not print it and nothing executes it, so a `clickhouse_json` payload carrying it there
+    /// asks for something that will not happen. Reject the parser-impossible combination.
+    if (with_tables && type != Type::DROP_DATABASE_REPLICA)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'with_tables' is only allowed for `SYSTEM DROP DATABASE REPLICA` during AST JSON deserialization");
     storage_policy = r.getString("storage_policy");
     volume = r.getString("volume");
     disk = r.getString("disk");

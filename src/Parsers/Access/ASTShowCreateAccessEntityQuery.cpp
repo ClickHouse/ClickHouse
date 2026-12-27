@@ -3,6 +3,7 @@
 #include <Parsers/Access/ASTRowPolicyName.h>
 #include <Parsers/Access/parseAccessEntityName.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <IO/Operators.h>
 
@@ -11,14 +12,27 @@ namespace DB
 {
 namespace
 {
-    void formatNames(const Strings & names, WriteBuffer & ostr)
+    /// `ParserShowCreateAccessEntityQuery` reads these bare words as the current user or quota, so such a name must stay quoted.
+    bool isCurrentEntityKeyword(AccessEntityType type, std::string_view name)
+    {
+        if (type == AccessEntityType::USER)
+            return equalsCaseInsensitive(name, "CURRENT_USER") || equalsCaseInsensitive(name, "CURRENTUSER");
+        if (type == AccessEntityType::QUOTA)
+            return equalsCaseInsensitive(name, "CURRENT");
+        return false;
+    }
+
+    void formatNames(const Strings & names, AccessEntityType type, WriteBuffer & ostr)
     {
         bool need_comma = false;
         for (const auto & name : names)
         {
             if (std::exchange(need_comma, true))
                 ostr << ',';
-            ostr << ' ' << backQuoteAccessEntityNameIfNeed(name);
+            if (isCurrentEntityKeyword(type, name))
+                ostr << ' ' << backQuote(name);
+            else
+                ostr << ' ' << backQuoteAccessEntityNameIfNeed(name);
         }
     }
 }
@@ -79,7 +93,7 @@ void ASTShowCreateAccessEntityQuery::formatQueryImpl(WriteBuffer & ostr, const F
     ostr << "SHOW CREATE " << getKeyword();
 
     if (!names.empty())
-        formatNames(names, ostr);
+        formatNames(names, type, ostr);
 
     if (row_policy_names)
     {
