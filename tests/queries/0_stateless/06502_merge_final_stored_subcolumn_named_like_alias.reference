@@ -31,6 +31,12 @@ version_string: FINAL, filter by the ALIAS	1	new
 version_string: FINAL, filter by the ALIAS	2	new
 version_string: merged	1	new	1	(1000)
 version_string: merged	2	new	1	(1000)
+prewhere_same_type: FINAL PREWHERE	1	new
+prewhere_same_type: FINAL PREWHERE	2	new
+prewhere_string: FINAL PREWHERE	1	new
+prewhere_string: FINAL PREWHERE	2	new
+prewhere_ephemeral: FINAL PREWHERE	1	new
+prewhere_ephemeral: FINAL PREWHERE	2	new
 json_version: FINAL	1	1	new
 json_version: FINAL	2	1	new
 json_version: merged	1	1	new
@@ -51,9 +57,12 @@ sorting_key: merged	8	b, new
 sorting_key: merged	7	c, new
 added_key: FINAL	1	fifty
 added_key: FINAL	1	zero
+added_key: FINAL with a DEFAULT that reads the ALIAS	1	fifty	8
+added_key: FINAL with a DEFAULT that reads the ALIAS	1	zero	7
 added_key: merged	1	fifty	(50)
 added_key: merged	1	zero	(0)
 sampling_key	128	127	0
+sampling_key: PREWHERE	128
 only_alias	7
 only_alias	7
 only_alias	7
@@ -96,6 +105,12 @@ version_string: FINAL, filter by the ALIAS	1	new
 version_string: FINAL, filter by the ALIAS	2	new
 version_string: merged	1	new	1	(1000)
 version_string: merged	2	new	1	(1000)
+prewhere_same_type: FINAL PREWHERE	1	new
+prewhere_same_type: FINAL PREWHERE	2	new
+prewhere_string: FINAL PREWHERE	1	new
+prewhere_string: FINAL PREWHERE	2	new
+prewhere_ephemeral: FINAL PREWHERE	1	new
+prewhere_ephemeral: FINAL PREWHERE	2	new
 json_version: FINAL	1	1	new
 json_version: FINAL	2	1	new
 json_version: merged	1	1	new
@@ -116,9 +131,12 @@ sorting_key: merged	8	b, new
 sorting_key: merged	7	c, new
 added_key: FINAL	1	fifty
 added_key: FINAL	1	zero
+added_key: FINAL with a DEFAULT that reads the ALIAS	1	fifty	8
+added_key: FINAL with a DEFAULT that reads the ALIAS	1	zero	7
 added_key: merged	1	fifty	(50)
 added_key: merged	1	zero	(0)
 sampling_key	128	127	0
+sampling_key: PREWHERE	128
 only_alias	7
 only_alias	7
 only_alias	7

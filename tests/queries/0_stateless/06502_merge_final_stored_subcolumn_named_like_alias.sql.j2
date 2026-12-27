@@ -32,6 +32,25 @@ DROP TABLE {{ name }};
 
 {% endfor -%}
 
+-- `d` is missing in the old parts and its DEFAULT names `tup.f`, so a PREWHERE on `d` reads `tup.f` before the merge asks for it.
+{% for name, alias in [
+    ('prewhere_same_type', '`tup.f` UInt64 ALIAS public'),
+    ('prewhere_string', '`tup.f` String ALIAS toString(public)'),
+    ('prewhere_ephemeral', '`tup.f` UInt64 EPHEMERAL')] -%}
+
+CREATE TABLE {{ name }} (id UInt64, public UInt64, s String, tup Tuple(f UInt64))
+ENGINE = ReplacingMergeTree(tup.f) ORDER BY id SETTINGS {{ layout_settings }};
+SYSTEM STOP MERGES {{ name }};
+INSERT INTO {{ name }} (id, public, s, tup) VALUES (1, 1, 'new', tuple(1000)), (2, 5, 'old', tuple(767));
+INSERT INTO {{ name }} (id, public, s, tup) VALUES (1, 5, 'old', tuple(767)), (2, 1, 'new', tuple(1000));
+ALTER TABLE {{ name }} ADD COLUMN {{ alias }};
+ALTER TABLE {{ name }} ADD COLUMN d String DEFAULT toString(`tup.f`);
+INSERT INTO {{ name }} (id, public, s, tup) VALUES (1, 9, 'oldest', tuple(1));
+SELECT '{{ name }}: FINAL PREWHERE', id, s FROM {{ name }} FINAL PREWHERE d != 'x' ORDER BY id;
+DROP TABLE {{ name }};
+
+{% endfor -%}
+
 CREATE TABLE json_version (id UInt64, public UInt64, s String, j JSON(f UInt64), `j.f` UInt64 ALIAS public)
 ENGINE = ReplacingMergeTree(j.f) ORDER BY id SETTINGS {{ layout_settings }};
 SYSTEM STOP MERGES json_version;
@@ -94,8 +113,10 @@ SYSTEM STOP MERGES added_key;
 INSERT INTO added_key SELECT 1, 100 - number, 'replaced' FROM numbers(3) SETTINGS optimize_on_insert = 0;
 ALTER TABLE added_key ADD COLUMN tup Tuple(f UInt64), MODIFY ORDER BY (id, tup.f);
 ALTER TABLE added_key ADD COLUMN `tup.f` UInt64 ALIAS public;
+ALTER TABLE added_key ADD COLUMN d String DEFAULT toString(`tup.f`);
 INSERT INTO added_key (id, public, s, tup) VALUES (1, 7, 'zero', tuple(0)), (1, 8, 'fifty', tuple(50));
 SELECT 'added_key: FINAL', id, s FROM added_key FINAL ORDER BY s;
+SELECT 'added_key: FINAL with a DEFAULT that reads the ALIAS', id, s, d FROM added_key FINAL ORDER BY s;
 SYSTEM START MERGES added_key;
 OPTIMIZE TABLE added_key FINAL;
 SELECT 'added_key: merged', id, s, tup FROM added_key ORDER BY s;
@@ -105,6 +126,8 @@ CREATE TABLE sampling_key (public UInt8, tup Tuple(f UInt8), `tup.f` UInt8 ALIAS
 ENGINE = MergeTree ORDER BY tup.f SAMPLE BY tup.f SETTINGS {{ layout_settings }};
 INSERT INTO sampling_key SELECT 0, tuple(number) FROM numbers(256);
 SELECT 'sampling_key', count(), max(tupleElement(tup, 'f')), max(public) FROM sampling_key SAMPLE 1 / 2;
+ALTER TABLE sampling_key ADD COLUMN d String DEFAULT toString(`tup.f`);
+SELECT 'sampling_key: PREWHERE', count() FROM sampling_key SAMPLE 1 / 2 PREWHERE d != 'x';
 DROP TABLE sampling_key;
 
 -- A part whose only column became an ALIAS still gives the number of rows.

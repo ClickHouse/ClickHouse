@@ -564,7 +564,8 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
-            if (additional_columns.has(it->name))
+            /// A default can add an `ALIAS` column with the name of a requested subcolumn: a missing subcolumn is taken from its parent.
+            if (additional_columns.has(it->name) && (res_columns[pos] || !it->isSubcolumn()))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;
                 continue;

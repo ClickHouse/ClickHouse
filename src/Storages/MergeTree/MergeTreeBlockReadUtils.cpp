@@ -619,11 +619,15 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     auto injected_options = requested_options;
     injected_options.kind = GetColumnsOptions::All;
 
+    const NameSet requested_names(required_columns.begin(), required_columns.end());
     auto get_columns = [&](const Names & names, const NameSet & injected_names)
     {
         NamesAndTypesList columns;
         for (const auto & name : names)
-            columns.push_back(storage_snapshot->getColumn(injected_names.contains(name) ? injected_options : requested_options, name));
+        {
+            const bool is_only_injected = injected_names.contains(name) && !requested_names.contains(name);
+            columns.push_back(storage_snapshot->getColumn(is_only_injected ? injected_options : requested_options, name));
+        }
         return columns;
     };
 
