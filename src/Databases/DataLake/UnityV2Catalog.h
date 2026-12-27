@@ -25,14 +25,18 @@ public:
     UnityV2Catalog(
         const std::string & catalog_,
         const std::string & base_url_,
-        const std::string & catalog_credential_,
+        std::string_view catalog_credential_,
         const std::string & auth_scope_,
-        const std::string & auth_header_,
+        std::string_view auth_header_,
         const std::string & oauth_server_uri_,
         DB::ContextPtr context_,
         DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode_);
 
     ~UnityV2Catalog() override;
+
+    /// Forwarded to the inner Iceberg REST catalog, including the ones rebuilt after a token refresh.
+    /// Call it right after construction, before the catalog is shared.
+    void setVendedCredentials(bool vended_credentials_) { vended_credentials = vended_credentials_; }
 
     bool empty() const override;
     CatalogTables getTables() const override;
@@ -90,6 +94,8 @@ public:
     /// Without this, a write would leave metadata files in the table location before failing.
     bool isTransactional() const override { return true; }
 
+    [[nodiscard]] bool supportsMetadataUpdates() const override { return true; }
+
     /// Iceberg commits are forwarded to the Iceberg REST endpoint. Delta writes commit through `_delta_log` and never get here.
     bool updateMetadata(
         const String & namespace_name,
@@ -122,11 +128,12 @@ private:
     /// Auth state: a user-supplied header, or a Bearer token (static or minted via OAuth).
     std::optional<DB::HTTPHeaderEntry> auth_header;
     std::string client_id;
-    std::string client_secret;
+    DB::SecretString client_secret;
     std::string auth_scope;
     std::string oauth_server_uri;
     bool use_oauth = false;
     const DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode;
+    bool vended_credentials = true;
 
     /// Guards the token and everything derived from it, because `iceberg_rest_catalog` embeds the token in its auth header.
     mutable std::mutex token_mutex;
@@ -153,15 +160,18 @@ private:
     /// The `table_type` field of the table, such as `MANAGED` or `EXTERNAL`.
     String getTableType(const String & full_table_name) const;
 
-    std::string getBearerToken(bool force_refresh = false) const;
+    DB::SecretString getBearerToken(bool force_refresh = false) const;
 
     /// `auth_header` when set, otherwise the Bearer token.
     DB::HTTPHeaderEntries getAuthHeaders(bool force_refresh) const;
 
     /// Uses `auth_header_` only when `catalog_credential_` is empty, as in `RestCatalog`.
-    void maybeSetAuthHeader(const std::string & catalog_credential_, const std::string & auth_header_);
+    void maybeSetAuthHeader(std::string_view catalog_credential_, std::string_view auth_header_);
 
     void checkNamespaceExists(const std::string & schema_name) const;
+
+    /// Whether the catalog `warehouse` has the schema `schema_name`; any error other than 404 propagates.
+    [[nodiscard]] bool schemaExists(const std::string & schema_name) const;
 
     /// Fetches a token from the OAuth server.
     AccessToken retrieveAccessToken() const;
@@ -174,6 +184,10 @@ private:
 
     ICatalog::Namespaces getSchemas(const std::string & base_prefix, size_t limit = 0) const;
     CatalogTables getTablesForSchema(const std::string & schema, size_t limit = 0) const;
+
+    /// Like `getTablesForSchema`, but a schema that does not exist (for example, dropped after it was
+    /// listed) has no tables instead of being an error.
+    [[nodiscard]] CatalogTables getTablesForSchemaIfExists(const std::string & schema, size_t limit = 0) const;
 
     DataLakeTableFormat detectTableFormat(const Poco::JSON::Object::Ptr & table_json) const;
 

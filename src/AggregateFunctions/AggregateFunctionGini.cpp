@@ -1,4 +1,5 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <IO/ArraysLittleEndian.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/Helpers.h>
 
@@ -107,7 +108,7 @@ struct AggregateFunctionGiniData
     {
         checkArraySize(array.size());
         writeVarUInt(array.size(), buf);
-        buf.write(reinterpret_cast<const char *>(array.data()), array.size() * sizeof(array[0]));
+        writeArrayLittleEndian(array.data(), array.size(), buf);
     }
 
     void deserialize(ReadBuffer & buf)
@@ -116,7 +117,7 @@ struct AggregateFunctionGiniData
         readVarUInt(size, buf);
         checkArraySize(size);
         array.resize(size);
-        buf.readStrict(reinterpret_cast<char *>(array.data()), size * sizeof(array[0]));
+        readArrayLittleEndian(array.data(), size, buf);
 
         for (const auto & value : array)
         {
@@ -177,14 +178,14 @@ private:
     using ColVecType = ColumnVectorOrDecimal<Value>;
 
 public:
-    String getName() const override { return "gini"; }
+    [[nodiscard]] String getName() const override { return "gini"; }
 
     explicit AggregateFunctionGini(const DataTypePtr & argument_type)
         : IAggregateFunctionDataHelper<AggregateFunctionGiniData<Value>, AggregateFunctionGini<Value>>(
-            {argument_type}, {}, std::make_shared<DataTypeFloat64>())
+            {argument_type}, {}, make_intrusive<DataTypeFloat64>())
     {}
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, const size_t row_num, Arena *) const override
     {
@@ -233,6 +234,7 @@ AggregateFunctionPtr createAggregateFunctionGini(const std::string & name, const
     if (which.idx == TypeIndex::Decimal64) return std::make_shared<AggregateFunctionGini<Decimal64>>(argument_type);
     if (which.idx == TypeIndex::Decimal128) return std::make_shared<AggregateFunctionGini<Decimal128>>(argument_type);
     if (which.idx == TypeIndex::Decimal256) return std::make_shared<AggregateFunctionGini<Decimal256>>(argument_type);
+    if (which.idx == TypeIndex::Decimal512) return std::make_shared<AggregateFunctionGini<Decimal512>>(argument_type);
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "Illegal type {} of argument of aggregate function {}, must be a number",

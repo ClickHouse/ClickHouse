@@ -29,6 +29,7 @@ enum Capability
     CLIENT_SECURE_CONNECTION = 0x00008000,
     CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA = 0x00200000,
     CLIENT_PLUGIN_AUTH = 0x00080000,
+    CLIENT_CONNECT_ATTRS = 0x00100000,
     CLIENT_DEPRECATE_EOF = 0x01000000,
 };
 
@@ -87,7 +88,7 @@ public:
     String info;
 
 protected:
-    size_t getPayloadSize() const override;
+    [[nodiscard]] size_t getPayloadSize() const override;
 
     void readPayloadImpl(ReadBuffer & payload) override;
 
@@ -108,7 +109,7 @@ public:
     int status_flags;
 
 protected:
-    size_t getPayloadSize() const override;
+    [[nodiscard]] size_t getPayloadSize() const override;
 
     void readPayloadImpl(ReadBuffer & payload) override;
 
@@ -129,7 +130,7 @@ public:
     String error_message;
 
 protected:
-    size_t getPayloadSize() const override;
+    [[nodiscard]] size_t getPayloadSize() const override;
 
     void readPayloadImpl(ReadBuffer & payload) override;
 
@@ -191,7 +192,7 @@ class LengthEncodedNumber : public IMySQLWritePacket
 protected:
     uint64_t value;
 
-    size_t getPayloadSize() const override;
+    [[nodiscard]] size_t getPayloadSize() const override;
 
     void writePayloadImpl(WriteBuffer & buffer) const override;
 

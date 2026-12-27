@@ -50,13 +50,13 @@ public:
         , result_columns(result_columns_)
     {}
 
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override;
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override;
 
-    String getName() const override { return function_name; }
+    [[nodiscard]] String getName() const override { return function_name; }
 
 private:
     const char * function_name;
@@ -236,7 +236,7 @@ FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName 
     }
 
     bool effective_or_null = or_null || storage_join->useNulls();
-    auto return_type = storage_join->joinGetCheckAndGetReturnType(data_types, attr_name, effective_or_null);
+    auto return_type = storage_join->joinGetCheckAndGetReturnType(data_types, attr_name, effective_or_null, getContext());
     auto table_lock = storage_join->lockForShare(getContext()->getInitialQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     const char * effective_name = effective_or_null ? "joinGetOrNull" : "joinGet";

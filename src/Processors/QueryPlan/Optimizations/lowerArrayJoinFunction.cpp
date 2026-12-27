@@ -6,6 +6,7 @@
 #include <Interpreters/ArrayJoin.h>
 #include <Functions/IFunction.h>
 #include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::QueryPlanOptimizations
 {
@@ -48,11 +49,7 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
     if (!dag.hasArrayJoin())
         return 0;
 
-    /// a stateful function sees other blocks after the step
-    if (settings.legacy_array_join_function_nondeterministic_evaluation && dag.hasStatefulFunctions())
-        return 0;
-
-    auto extracted = dag.extractFirstArrayJoin(settings.legacy_array_join_function_nondeterministic_evaluation);
+    auto extracted = dag.extractFirstArrayJoin();
     if (!extracted)
         return 0;
 
@@ -98,7 +95,7 @@ void lowerArrayJoinFunctions(QueryPlan::Node & root, QueryPlan::Nodes & nodes, c
     if (!settings.lower_array_join_function)
         return;
 
-    std::vector<QueryPlan::Node *> stack{&root};
+    VectorWithMemoryTracking<QueryPlan::Node *> stack{&root};
     while (!stack.empty())
     {
         auto * node = stack.back();
