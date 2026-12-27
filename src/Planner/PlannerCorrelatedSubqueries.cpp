@@ -53,11 +53,13 @@
 #include <Processors/QueryPlan/FractionalOffsetStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitByStep.h>
+#include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 
@@ -744,17 +746,35 @@ void fillEmptyGroupAfterResultJoin(QueryPlan & query_plan, const CorrelatedSubqu
 
 QueryPlan decorrelateQueryPlan(DecorrelationContext & context, QueryPlan::Node * node);
 
+bool planMayProduceTotals(const QueryPlan & plan);
+
 /// Whether the subplan of `node` may produce a totals stream.
-bool subplanMayProduceTotals(const QueryPlan::Node * node)
+/// Steps such as `ReadFromSealedView` hold nested plans outside of `node->children` and pass their totals
+/// through, so the nested plans are walked too. Some steps build their nested plans on demand instead:
+/// `ReadFromMerge` after the filter push-down, so asking it now would plan them without the pushed-down
+/// filters, and `LazyReadReplacingFinal` only for `EXPLAIN`. For these, only the plans already built are walked.
+bool subplanMayProduceTotals(QueryPlan::Node * node)
 {
-    if (typeid_cast<const TotalsHavingStep *>(node->step.get()))
+    IQueryPlanStep * step = node->step.get();
+    if (typeid_cast<const TotalsHavingStep *>(step))
         return true;
-    if (const auto * cache_step = typeid_cast<const ReadFromQueryResultCacheStep *>(node->step.get()); cache_step && cache_step->hasTotals())
+    if (const auto * cache_step = typeid_cast<const ReadFromQueryResultCacheStep *>(step); cache_step && cache_step->hasTotals())
         return true;
-    for (const auto * child : node->children)
+    for (auto * child : node->children)
         if (subplanMayProduceTotals(child))
             return true;
+    const bool builds_child_plans_on_demand
+        = dynamic_cast<const SourceStepWithFilter *>(step) || typeid_cast<const LazyReadReplacingFinalStep *>(step);
+    const auto child_plans = builds_child_plans_on_demand ? step->getBuiltChildPlans() : step->getChildPlans(/*for_explain=*/ false);
+    for (const auto * child_plan : child_plans)
+        if (planMayProduceTotals(*child_plan))
+            return true;
     return false;
+}
+
+bool planMayProduceTotals(const QueryPlan & plan)
+{
+    return plan.isInitialized() && subplanMayProduceTotals(plan.getRootNode());
 }
 
 /// Extract the subplan of `node`, which does not use correlated columns, to be joined by decorrelation.
