@@ -15,6 +15,8 @@
         CREATE TABLE fact_with_weak_projection (k UInt64, v UInt8, PROJECTION p (SELECT k, sum(v), count(), avg(v) GROUP BY k))
         ENGINE = MergeTree ORDER BY k
     </create_query>
+    <!-- The projection is added after most of the rows were written, with a key per row: these rows would be aggregated under the join. -->
+    <create_query>CREATE TABLE fact_with_late_projection (k UInt64, v UInt8) ENGINE = MergeTree ORDER BY k</create_query>
     <create_query>CREATE TABLE dim_of_fact (id UInt32, name String, weight UInt8) ENGINE = MergeTree ORDER BY id</create_query>
 
     <!-- A group of the projection has about 833 rows of 100 distinct users, so the states of `uniq` are small compared to the rows they stand for.
@@ -24,6 +26,10 @@
     <fill_query>OPTIMIZE TABLE fact_with_projection FINAL</fill_query>
     <fill_query>INSERT INTO fact_with_weak_projection SELECT intDiv(number, 2), number % 4 FROM numbers_mt(20000000)</fill_query>
     <fill_query>OPTIMIZE TABLE fact_with_weak_projection FINAL</fill_query>
+    <fill_query>SYSTEM STOP MERGES fact_with_late_projection</fill_query>
+    <fill_query>INSERT INTO fact_with_late_projection SELECT number, number % 4 FROM numbers_mt(18000000)</fill_query>
+    <fill_query>ALTER TABLE fact_with_late_projection ADD PROJECTION p (SELECT k, sum(v), count(), avg(v) GROUP BY k)</fill_query>
+    <fill_query>INSERT INTO fact_with_late_projection SELECT 18000000 + intDiv(number, 64), number % 4 FROM numbers_mt(2000000)</fill_query>
 
     <!-- The aggregate projection of the table under the join is read in place of the table. -->
     <query>SELECT d.name, sum(f.value), count() FROM fact_with_projection AS f INNER JOIN dim_of_fact AS d ON f.dim_id = d.id GROUP BY d.name FORMAT Null</query>
@@ -32,8 +38,12 @@
     <!-- The projection reads half of the marks of the table, but reading its states and passing them through the join costs more
          than reading the table, so the table is read. -->
     <query>SELECT d.id % 10 AS name, sum(f.v), count(), avg(f.v) FROM fact_with_weak_projection AS f INNER JOIN dim_of_fact AS d ON f.k = d.id * 200 GROUP BY name FORMAT Null</query>
+    <!-- Most rows are in the parts without the projection, with a key per row: aggregating them under the join costs more than
+         reading the table, so the table is read. -->
+    <query>SELECT d.id % 10 AS name, sum(f.v), count(), avg(f.v) FROM fact_with_late_projection AS f LEFT JOIN dim_of_fact AS d ON f.k = d.id * 1000 GROUP BY name FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS fact_with_projection</drop_query>
+    <drop_query>DROP TABLE IF EXISTS fact_with_late_projection</drop_query>
     <drop_query>DROP TABLE IF EXISTS fact_with_weak_projection</drop_query>
     <drop_query>DROP TABLE IF EXISTS dim_of_fact</drop_query>
 </test>
