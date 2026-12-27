@@ -207,7 +207,7 @@ Pipe StorageNull::read(
     if (stream_settings.cursor)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "A Null table does not store anything, so a streaming query from it cannot start at a CURSOR");
-    if (stream_settings.watermark)
+    if (stream_settings.time)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine Null");
 
     /// A bounded stream reads what the table has now: nothing.
