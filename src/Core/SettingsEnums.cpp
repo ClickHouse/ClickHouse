@@ -18,6 +18,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_MYSQL_DATATYPES_SUPPORT_LEVEL;
     extern const int UNKNOWN_UNION;
+    extern const int UNKNOWN_FORMAT;
 }
 
 template <typename Type>
@@ -26,7 +27,10 @@ constexpr auto getEnumValues()
     std::array<std::pair<std::string_view, Type>, magic_enum::enum_count<Type>()> enum_values{};
     size_t index = 0;
     for (auto value : magic_enum::enum_values<Type>())
-        enum_values[index++] = std::pair{magic_enum::enum_name(value), value};
+    {
+        enum_values[index] = std::pair{magic_enum::enum_name(value), value};
+        ++index;
+    }
     return enum_values;
 }
 
@@ -618,7 +622,14 @@ IMPLEMENT_SETTING_ENUM(
 IMPLEMENT_SETTING_ENUM(
     MergeTreeObjectTypedSharedDataSerializationVersion,
     ErrorCodes::BAD_ARGUMENTS,
-    {{"v1", MergeTreeObjectTypedSharedDataSerializationVersion::V1}})
+    {{"v1", MergeTreeObjectTypedSharedDataSerializationVersion::V1},
+     {"v2", MergeTreeObjectTypedSharedDataSerializationVersion::V2}})
+
+IMPLEMENT_SETTING_ENUM(
+    MergeTreeSerializationSpillErrorMode,
+    ErrorCodes::BAD_ARGUMENTS,
+    {{"throw", MergeTreeSerializationSpillErrorMode::THROW},
+     {"skip", MergeTreeSerializationSpillErrorMode::SKIP}})
 
 IMPLEMENT_SETTING_ENUM(
     MergeTreePatchPartsVersion,
@@ -720,4 +731,6 @@ IMPLEMENT_SETTING_ENUM(
     ErrorCodes::BAD_ARGUMENTS,
     {{"wildcard", FileLikeEngineDefaultPartitionStrategy::WILDCARD},
      {"hive", FileLikeEngineDefaultPartitionStrategy::HIVE}})
+
+IMPLEMENT_SETTING_AUTO_ENUM(FramingOutputFormat, ErrorCodes::UNKNOWN_FORMAT)
 }
