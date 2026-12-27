@@ -1,0 +1,7 @@
+<clickhouse>
+  <profiles>
+    <bg>
+      <custom_bg_marker>'v1'</custom_bg_marker>
+    </bg>
+  </profiles>
+</clickhouse>

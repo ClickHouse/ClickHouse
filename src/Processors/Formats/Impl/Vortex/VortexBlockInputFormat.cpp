@@ -392,9 +392,16 @@ bool VortexBlockInputFormat::applyFilterSteps(DeliveredPiece & piece) const
         if (kept.empty())
             kept.assign(mask.begin(), mask.end());
         else
+        {
             for (size_t row = 0, step_row = 0; row < num_rows; ++row)
+            {
                 if (kept[row])
-                    kept[row] = mask[step_row++];
+                {
+                    kept[row] = mask[step_row];
+                    ++step_row;
+                }
+            }
+        }
         rows = passed;
     }
 
@@ -955,7 +962,8 @@ VortexBlockInputFormat::readMinMaxFromStatistics(const VectorWithMemoryTracking<
 Chunk VortexBlockInputFormat::takePendingPiece()
 {
     auto & split = *pending_split;
-    DeliveredPiece piece = std::move(split.pieces[split.next_piece++]);
+    DeliveredPiece piece = std::move(split.pieces[split.next_piece]);
+    ++split.next_piece;
 
     if (split.next_piece == split.pieces.size())
     {

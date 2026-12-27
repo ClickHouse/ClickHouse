@@ -5,7 +5,11 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 
 #include <IO/ReadSettings.h>
+#include <IO/HashingReadBuffer.h>
 #include <IO/HashingWriteBuffer.h>
+#include <IO/PackedFilesReader.h>
+#include <IO/PackedFilesWriter.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/WriteSettings.h>
 
@@ -19,11 +23,34 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int FILE_DOESNT_EXIST;
+    extern const int CORRUPTED_DATA;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace DeleteBitmapFileOps
 {
+
+namespace
+{
+
+/// The digits up to the first `_` are the version, the rest is the target.
+BitmapFile parseMemberName(const String & member)
+{
+    BitmapFile file;
+    const auto separator = member.find('_');
+    if (separator == String::npos || separator + 1 == member.size() || !tryParse(file.version, member.data(), separator))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "{} has a member '{}' that is not a delete bitmap", PACKED_FILE_NAME, member);
+
+    file.target = member.substr(separator + 1);
+    return file;
+}
+
+}
+
+std::string BitmapFile::memberName() const
+{
+    return fmt::format("{}_{}", version, target);
+}
 
 std::string BitmapFile::toString() const
 {
@@ -39,37 +66,51 @@ void sortByVersion(std::vector<BitmapFile> & files)
     });
 }
 
-std::vector<BitmapFile> enumerateFiles(const IDataPartStorage & storage)
+std::vector<BitmapFile> enumerateFiles(const PackedFilesReader * pack)
 {
     std::vector<BitmapFile> result;
-    for (auto it = storage.iterate(); it->isValid(); it->next())
-    {
-        const auto & file_name = it->name();
-        if (DeleteBitmap::isStagedBitmapFile(file_name))
-            result.push_back({/*version=*/0, DeleteBitmap::parseStagedTargetFromFileName(file_name)});
-        else if (DeleteBitmap::isCarriedBitmapFile(file_name))
-        {
-            auto carried = DeleteBitmap::parseCarriedFromFileName(file_name);
-            result.push_back({carried.csn, std::move(carried.target_part_name)});
-        }
-    }
+    if (pack)
+        for (const auto & [member, _] : pack->getIndex())
+            result.push_back(parseMemberName(member));
     return result;
 }
 
-namespace
+void checkPack(const IMergeTreeDataPart & part)
 {
+    const auto & storage = part.getDataPartStorage();
+    if (!storage.existsFile(PACKED_FILE_NAME))
+        return;
+
+    auto in = storage.readFile(PACKED_FILE_NAME, ReadSettings{}, /*read_hint=*/{});
+    HashingReadBuffer hashing(*in);
+    hashing.ignoreAll();
+    const auto listed = part.checksums.files.find(PACKED_FILE_NAME);
+    if (listed == part.checksums.files.end() || listed->second.file_size != hashing.count()
+        || listed->second.file_hash != hashing.getHash())
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "{} of part {} does not match its entry in checksums.txt", PACKED_FILE_NAME, part.name);
+}
+
+void addBitmap(PackedFilesWriter & pack, const BitmapFile & file, const DeleteBitmap & bitmap)
+{
+    auto out = pack.writeFile(file.memberName());
+    bitmap.serialize(*out);
+    out->finalize();
+}
 
 /// The file goes straight to its final name: it is written into a part nothing can see before `publish`, and
-/// each name at most once, so a crash leaves a torn file only in a temporary part.
-template <typename WriteBody>
-MergeTreeDataPartChecksum writeBitmapFile(IDataPartStorage & storage, const String & file_name, bool sync, WriteBody && write_body)
+/// at most once, so a crash leaves a torn file only in a temporary part.
+MergeTreeDataPartChecksum writePack(IDataPartStorage & holder, const PackedFilesWriter & pack, bool sync)
 {
+    /// A pack hardlinked from another part would be truncated in place, damaging that part too.
+    if (holder.existsFile(PACKED_FILE_NAME))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Part {} already has {}", holder.getPartDirectory(), PACKED_FILE_NAME);
+
     /// Syncs the directory on scope exit, after the file is written and synced.
-    auto sync_guard = sync ? storage.getDirectorySyncGuard() : nullptr;
+    auto sync_guard = sync ? holder.getDirectorySyncGuard() : nullptr;
     WriteSettings write_settings;
-    auto buf = storage.writeFile(file_name, /*buf_size=*/4096, WriteMode::Rewrite, write_settings);
+    auto buf = holder.writeFile(PACKED_FILE_NAME, /*buf_size=*/4096, WriteMode::Rewrite, write_settings);
     HashingWriteBuffer hashing(*buf);
-    write_body(hashing);
+    pack.finalize(hashing, /*files_order_hint=*/{}, PackedFilesIO::VERSION_WITHOUT_UNCOMPRESSED_SIZE);
     hashing.finalize();
     const MergeTreeDataPartChecksum checksum{hashing.count(), hashing.getHash()};
     if (sync)
@@ -79,58 +120,27 @@ MergeTreeDataPartChecksum writeBitmapFile(IDataPartStorage & storage, const Stri
     return checksum;
 }
 
-DeleteBitmapPtr openAndDeserialize(const IDataPartStorage & storage, const String & file_name)
+DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const PackedFilesReader * pack, const BitmapFile & file)
 {
-    ReadSettings read_settings;
-    auto buf = storage.readFile(file_name, read_settings, /*read_hint=*/{});
-    return DeleteBitmap::deserialize(*buf);
-}
-
-/// Opens without an `existsFile` first, and catches instead: a check-then-read is a TOCTOU
-/// against anything that can make the file vanish between the two calls, and the check would
-/// pass while the open still throws from the disk layer.
-DeleteBitmapPtr tryReadBitmapFile(const IDataPartStorage & storage, const String & file_name)
-{
-    try
-    {
-        return openAndDeserialize(storage, file_name);
-    }
-    catch (const Exception & e)
-    {
-        if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
-            throw;
+    const auto name = file.memberName();
+    if (!pack || !pack->exists(name))
         return nullptr;
-    }
+
+    const auto member = pack->getFileOffsetAndSize(name);
+    /// The buffer is no larger than what is read, as `PackedFilesReader` bounds it.
+    auto in = holder.readFile(
+        PACKED_FILE_NAME, PackedFilesReader::disableDirectIOAndMmap(ReadSettings{}).adjustBufferSize(member.size), {});
+    return DeleteBitmap::deserialize(*PackedFilesReader::viewMember(std::move(in), name, member.offset, member.size));
 }
 
-}
-
-MergeTreeDataPartChecksum stageBitmap(
-    IDataPartStorage & holder,
-    const BitmapFile & file,
-    const DeleteBitmap & bitmap,
-    bool sync)
-{
-    return writeBitmapFile(holder, file.fileName(), sync, [&](WriteBuffer & buf) { bitmap.serialize(buf); });
-}
-
-DeleteBitmapPtr tryReadBitmap(const IDataPartStorage & holder, const BitmapFile & file)
-{
-    return tryReadBitmapFile(holder, file.fileName());
-}
-
-std::vector<BitmapFile> removeClonedBitmaps(IMergeTreeDataPart & clone, bool sync)
+void removeClonedBitmaps(IMergeTreeDataPart & clone, bool sync)
 {
     auto & storage = clone.getDataPartStorage();
-    auto files = enumerateFiles(storage);
-    if (files.empty())
-        return files;
+    if (!storage.existsFile(PACKED_FILE_NAME))
+        return;
 
-    for (const auto & file : files)
-    {
-        storage.removeFile(file.fileName());
-        clone.checksums.remove(file.fileName());
-    }
+    storage.removeFile(PACKED_FILE_NAME);
+    clone.checksums.remove(PACKED_FILE_NAME);
 
     {
         auto out = storage.writeFile("checksums.txt", /*buf_size=*/4096, WriteSettings{});
@@ -141,7 +151,6 @@ std::vector<BitmapFile> removeClonedBitmaps(IMergeTreeDataPart & clone, bool syn
     }
 
     clone.setBytesOnDisk(clone.checksums.getTotalSizeOnDisk());
-    return files;
 }
 
 }

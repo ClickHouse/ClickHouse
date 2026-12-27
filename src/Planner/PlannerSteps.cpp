@@ -1088,9 +1088,11 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
 
     bool produces_mergeable_state = false;
 
+    /// Walk every entry rather than gating on size() == 1: ARRAY JOIN / JOIN / subqueries
+    /// each add an entry, but only TableNode/TableFunctionNode entries set producesMergeableState.
     const auto & table_expression_node_to_data = planner_context->getTableExpressionNodeToData();
-    if (table_expression_node_to_data.size() == 1)
-        produces_mergeable_state = table_expression_node_to_data.begin()->second.producesMergeableState();
+    for (const auto & [_, table_expression_data] : table_expression_node_to_data)
+        produces_mergeable_state |= table_expression_data.producesMergeableState();
 
     auto merging_aggregated = std::make_unique<MergingAggregatedStep>(
         query_plan.getCurrentHeader(),

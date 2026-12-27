@@ -326,6 +326,10 @@ private:
         IdentifierResolveScope & scope,
         const QueryTreeNodePtr & expression_with_aliases = {});
 
+    /// Count the nodes of a copy of a lambda and `created_nodes` new nodes against `max_expanded_ast_elements` of the whole query,
+    /// and check the memory limit
+    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
+
     struct ArgumentsAsWritten;
 
     static std::shared_ptr<ArgumentsAsWritten> keepArgumentsAsWritten(const FunctionNode & function_node);
