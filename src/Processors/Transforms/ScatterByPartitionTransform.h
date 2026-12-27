@@ -17,7 +17,14 @@ struct ScatterByPartitionTransform : IProcessor
 {
     /// `hash_cast_types` (one entry per key, optional) selects a type to cast each key to
     /// before hashing. Casting is internal to routing; output rows are unchanged.
-    ScatterByPartitionTransform(SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, DataTypes hash_cast_types_ = {});
+    /// `hash_rotation` rotates the key hash left by this number of bits before it selects the output. Two scatters by the
+    /// same keys, one after the other, need different rotations: otherwise the second one sends its rows to few outputs.
+    ScatterByPartitionTransform(
+        SharedHeader header,
+        size_t output_size_,
+        ColumnNumbers key_columns_,
+        DataTypes hash_cast_types_ = {},
+        UInt32 hash_rotation_ = 0);
 
     /// Round-robin mode: each input chunk goes whole to the next output in turn, starting
     /// at `start_bucket`. For distribution without a placement requirement.
@@ -43,6 +50,7 @@ private:
     ColumnNumbers key_columns;
     DataTypes hash_input_types;
     DataTypes hash_cast_types;
+    UInt32 hash_rotation;
     /// When set, chunks are routed round-robin starting from this output instead of by key hash.
     std::optional<size_t> round_robin_bucket;
     /// When set, every row goes to a random output.

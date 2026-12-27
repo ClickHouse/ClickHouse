@@ -12,6 +12,7 @@
 #include <Common/randomSeed.h>
 
 #include <algorithm>
+#include <bit>
 
 namespace DB
 {
@@ -20,11 +21,13 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-ScatterByPartitionTransform::ScatterByPartitionTransform(SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, DataTypes hash_cast_types_)
+ScatterByPartitionTransform::ScatterByPartitionTransform(
+    SharedHeader header, size_t output_size_, ColumnNumbers key_columns_, DataTypes hash_cast_types_, UInt32 hash_rotation_)
     : IProcessor(InputPorts{header}, OutputPorts{output_size_, header})
     , output_size(output_size_)
     , key_columns(std::move(key_columns_))
     , hash_cast_types(std::move(hash_cast_types_))
+    , hash_rotation(hash_rotation_)
     , hash(0)
 {
     if (!hash_cast_types.empty() && hash_cast_types.size() != key_columns.size())
@@ -243,6 +246,11 @@ void ScatterByPartitionTransform::generateOutputChunks()
         else
             replaceNegativeZeros(column)->computeHashInto(0, num_rows, hash.data(), false);
     }
+
+    /// `mapToRange` uses the high bits of the hash.
+    if (hash_rotation)
+        for (auto & value : hash)
+            value = std::rotl(value, static_cast<int>(hash_rotation));
 
     selector.resize(num_rows);
     mapToRange(hash.data(), num_rows, static_cast<UInt32>(output_size), selector.data());
