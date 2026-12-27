@@ -51,7 +51,6 @@ If you just started using ClickHouse, consider the following scenario:
 - You can grant permissions for databases and tables even if they don't exist.
 - If a table is deleted, all the privileges that correspond to this table aren't revoked. This means that even if you create a new table with the same name later, all the privileges remain valid. To revoke privileges corresponding to the deleted table, you need to execute, for example, the `REVOKE ALL PRIVILEGES ON db.table FROM ALL` query.
 - There are no lifetime settings for privileges.
-- Changes of access rights, such as revoked privileges and new or changed row policies, are not applied to the query results which are already stored in the [query cache](/concepts/features/performance/caches/query-cache#changes-of-access-rights). A user can receive the cached result of a query after the privileges required to run the query were revoked, until the cache entry expires or is removed.
 - A write that ClickHouse applies later, such as the flush of a [Buffer](/reference/engines/table-engines/special/buffer) table or of an [asynchronous insert](/concepts/features/operations/insert/asyncinserts), is checked again when it's applied, against the privileges current then. If the user who inserted the data has lost a required privilege by that time, the data isn't written.
 
 ### User account {#user-account-management}
@@ -112,10 +111,8 @@ Row policy is a filter that defines which of the rows are available to a user or
 
 A row policy applies where the table data is read locally. For a [Distributed](/reference/engines/table-engines/special/distributed) table, or another table that delegates reading to remote servers, define the policy on the underlying tables on each server: a policy on the remote-backed table itself cannot be applied to the shipped query, and reads through it are rejected instead. Such a policy on an underlying table is not applied when the initiator ships an already-built read plan, so keep [`serialize_query_plan = 0`](/reference/settings/session-settings/serialize#serialize_query_plan) for users whose row policies must be enforced (see [issue #112891](https://github.com/ClickHouse/ClickHouse/issues/112891)).
 
-A row policy filters the rows that a query returns. It does not hide row counts: table metadata, such as `total_rows` in [`system.tables`](/reference/system-tables/tables) and `rows` in [`system.parts`](/reference/system-tables/parts), and query statistics, such as [`EXPLAIN ESTIMATE`](/reference/statements/explain#explain-estimate), `read_rows` in query progress and the [`max_rows_to_read`](/reference/settings/session-settings/max-rows#max_rows_to_read) limit, can include rows that the policy hides.
-
 <Note>
-Row policies should only be relied on for users with read-only access across the server. Write or DDL privileges, even on other tables, can provide ways to bypass row policies.
+Row policies makes sense only if you have readonly access. If you can modify table or copy partitions between tables, it defeats the restrictions of row policies.
 </Note>
 
 Management queries:

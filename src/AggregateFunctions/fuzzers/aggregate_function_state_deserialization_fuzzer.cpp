@@ -1,6 +1,5 @@
 #include <base/types.h>
 
-#include <IO/NullWriteBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 
@@ -11,7 +10,6 @@
 #include <Common/MemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 #include <Interpreters/Context.h>
 
@@ -167,11 +165,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         /// The input format is as follows:
         /// - the aggregate function name on the first line, possible with parameters, then data types of the arguments,
         ///   example: quantile(0.5), Float64
-        /// - the serialized aggregation state,
-        /// - optionally, a second serialized state right after the first one.
-        /// The states are read and written with the version of the type, as a column of this type does. The first state
-        /// is merged with itself, and with the second one in both orders, each time into a new state. The first state and
-        /// the merged ones are serialized and finalized, as `finalizeAggregation` does.
+        /// - the serialized aggregation state for the rest of the input.
 
         /// Compile the code as follows:
         ///   mkdir build_asan_fuzz
@@ -220,74 +214,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             return 0;
         }
 
-        const auto & aggregate_type = assert_cast<const DataTypeAggregateFunction &>(*type);
-        AggregateFunctionPtr func = aggregate_type.getFunction();
-        const size_t version = aggregate_type.getVersion();
+        AggregateFunctionPtr func = assert_cast<const DataTypeAggregateFunction &>(*type).getFunction();
 
         Arena arena;
-        VectorWithMemoryTracking<AggregateDataPtr> places;
-        places.reserve(5); /// so that registering a created state never allocates
-        SCOPE_EXIT({
-            for (auto * place : places)
-                func->destroy(place);
-        });
-
-        auto create_state = [&]
-        {
-            AggregateDataPtr place = arena.alignedAlloc(func->sizeOfData(), func->alignOfData());
-            func->create(place);
-            places.push_back(place);
-            return place;
-        };
-
-        auto deserialize_state = [&]
-        {
-            AggregateDataPtr place = create_state();
-            func->deserialize(place, in, version, &arena);
-            return place;
-        };
-
-        NullWriteBuffer out;
-
-        auto attempt = [](auto && step)
-        {
-            try
-            {
-                step();
-            }
-            catch (const Exception &) // NOLINT(bugprone-empty-catch) Ok: a malformed state is rejected with an exception.
-            {
-            }
-        };
-
-        auto serialize_and_finalize = [&](AggregateDataPtr place)
-        {
-            attempt([&] { func->serialize(place, out, version); });
-            MutableColumnPtr result = func->getResultType()->createColumn();
-            func->insertMergeResultInto(place, *result, &arena);
-        };
-
-        auto merge_into_new = [&](ConstAggregateDataPtr lhs, ConstAggregateDataPtr rhs)
-        {
-            AggregateDataPtr merged = create_state();
-            func->merge(merged, lhs, &arena);
-            func->merge(merged, rhs, &arena);
-            serialize_and_finalize(merged);
-        };
-
-        AggregateDataPtr first = deserialize_state();
-        attempt([&] { merge_into_new(first, first); });
-        serialize_and_finalize(first);
-
-        if (!in.eof())
-        {
-            AggregateDataPtr second = deserialize_state();
-            attempt([&] { merge_into_new(first, second); });
-            attempt([&] { merge_into_new(second, first); });
-        }
+        char * place = arena.alignedAlloc(func->sizeOfData(), func->alignOfData());
+        func->create(place);
+        SCOPE_EXIT(func->destroy(place));
+        func->deserialize(place, in, {}, &arena);
     }
-    catch (const Exception &) // NOLINT(bugprone-empty-catch) Ok: malformed input is rejected with an exception.
+    catch (...)
     {
+        // Ok
     }
 
     return 0;

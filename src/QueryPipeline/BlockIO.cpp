@@ -1,7 +1,6 @@
 #include <QueryPipeline/BlockIO.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
-#include <Common/LockMemoryExceptionInThread.h>
 #include <Interpreters/ProcessList.h>
 
 #include <string_view>
@@ -65,20 +64,15 @@ BlockIO & BlockIO::operator= (BlockIO && rhs) /// NOLINT(hicpp-noexcept-move,per
     finalize_query_pipeline = std::move(rhs.finalize_query_pipeline);
     finish_callbacks        = std::move(rhs.finish_callbacks);
     exception_callbacks     = std::move(rhs.exception_callbacks);
-    cancel_callbacks        = std::move(rhs.cancel_callbacks);
 
     null_format             = rhs.null_format;
     dispatched              = rhs.dispatched;
-    query_scope             = std::move(rhs.query_scope);
-    result_progress_reported = rhs.result_progress_reported;
 
     return *this;
 }
 
 BlockIO::~BlockIO()
 {
-    /// The teardown allocates, and an exception must not leave a destructor.
-    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     reset();
 }
 
@@ -101,8 +95,7 @@ void BlockIO::onFinish(std::chrono::system_clock::time_point finish_time)
 
     if (finalize_query_pipeline)
     {
-        QueryPipelineFinalizedInfo query_pipeline_finalized_info = finalize_query_pipeline(std::move(pipeline));
-        query_pipeline_finalized_info.result_progress_reported = result_progress_reported;
+        const QueryPipelineFinalizedInfo query_pipeline_finalized_info = finalize_query_pipeline(std::move(pipeline));
         for (const auto & callback : finish_callbacks)
             callback(query_pipeline_finalized_info, finish_time);
     }
@@ -132,10 +125,6 @@ void BlockIO::onCancelOrConnectionLoss()
     /// pointers to `MemoryReservation` and call `syncWithMemoryTracker` between processors.
     resetPipeline(/*cancel=*/true);
     releaseWorkloadResources();
-
-    /// After the pipeline has been stopped, so that its threads have flushed their counters.
-    for (const auto & callback : cancel_callbacks)
-        callback();
 }
 
 void BlockIO::setAllDataSent() const

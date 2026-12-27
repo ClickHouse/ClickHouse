@@ -26,8 +26,9 @@ do
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&send_progress_in_http_headers=1&http_headers_progress_interval_ms=0" \
         -d "BACKUP TABLE t $partition TO Null SETTINGS id = '${id_prefix}_backup_progress_$i' ASYNC FORMAT Null"
 
-    # `readonly` with `cancel_http_readonly_queries_on_client_close` adds the check of the client connection.
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&readonly=2&cancel_http_readonly_queries_on_client_close=1" \
+    # `cancel_http_readonly_queries_on_client_close` is off: on this release the handler cancels the query
+    # after it sends the response, and that also cancels `BACKUP ... ASYNC`.
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&readonly=2&cancel_http_readonly_queries_on_client_close=0" \
         -d "BACKUP TABLE t $partition TO Null SETTINGS id = '${id_prefix}_backup_readonly_$i' ASYNC FORMAT Null"
 
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&send_progress_in_http_headers=1&http_headers_progress_interval_ms=0" \

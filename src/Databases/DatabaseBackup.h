@@ -8,7 +8,7 @@
 #include <Databases/IDatabase.h>
 #include <Databases/DatabaseOrdinary.h>
 
-#include <Common/SecretString.h>
+#include <Backups/BackupInfo.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
@@ -26,7 +26,7 @@ public:
     struct Configuration
     {
         std::string database_name;
-        SecretString backup_info;
+        BackupInfo backup_info;
         /// The SHA-256 of the metadata of the backup and of its base backups, the backup first, as they were authorized
         /// when the definition was introduced (setting `backup_metadata_sha256`). Empty for a definition stored before
         /// the pin existed.
@@ -47,9 +47,6 @@ public:
     /// Removes the pin from the definition of a `Backup` database; returns whether there was one.
     [[nodiscard]] static bool tryRemovePinnedBackupChain(ASTCreateQuery & create);
     [[nodiscard]] static bool hasBuiltinSetting(std::string_view name);
-    /// A storage policy with a `DiskBackup` reads the backup of a `Backup` database, so only the tables of the database
-    /// that registered it may use it. Throws for any other table.
-    static void checkStoragePolicyOwner(const IStoragePolicy & storage_policy, const StorageID & table_id);
 
     String getEngineName() const override { return "Backup"; }
 
