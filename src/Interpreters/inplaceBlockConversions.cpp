@@ -501,7 +501,7 @@ void renameCallableAliasesOfAddedFunctions(ASTPtr & ast)
 {
     NameSet callable_aliases;
     collectLambdaBodyLambdaAliases(ast, callable_aliases);
-    for (const String function_name : {"defaultValueOfTypeName", "getSubcolumn"})
+    for (const String function_name : {"defaultValueOfTypeName", "getSubcolumn", "replicate"})
     {
         if (!callable_aliases.contains(function_name))
             continue;
@@ -517,6 +517,13 @@ void renameCallableAliasesOfAddedFunctions(ASTPtr & ast)
         callable_aliases.erase(function_name);
         callable_aliases.insert(new_name);
     }
+}
+
+ASTPtr makeNestedMemberDefault(const DataTypeArray & type, const String & sizes_source)
+{
+    auto default_value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(type.getNestedType()->getName()));
+    auto replicate = makeASTFunction("replicate", std::move(default_value), make_intrusive<ASTIdentifier>(sizes_source));
+    return makeASTFunction("_CAST", std::move(replicate), make_intrusive<ASTLiteral>(type.getName()));
 }
 
 /// Add all required expressions for missing columns calculation
@@ -643,10 +650,7 @@ void addDefaultRequiredExpressionsRecursively(
         if (!is_column_in_query && array_type && nested_name != required_column_name && sizes_source_it != nested_sizes_sources.end())
         {
             const auto & sizes_source = sizes_source_it->second;
-            const auto & nested_type = array_type->getNestedType();
-            auto default_value = makeASTFunction("defaultValueOfTypeName", make_intrusive<ASTLiteral>(nested_type->getName()));
-            auto replicate = makeASTFunction("replicate", std::move(default_value), make_intrusive<ASTIdentifier>(sizes_source));
-            auto expr = makeASTFunction("_CAST", std::move(replicate), make_intrusive<ASTLiteral>(column.type->getName()));
+            auto expr = makeNestedMemberDefault(*array_type, sizes_source);
             default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
             added_columns.emplace(required_column_name);
 
@@ -1003,6 +1007,35 @@ NameToNameMap getNestedSizesSources(
         }
     }
     return result;
+}
+
+void addNestedSizesDefaults(ColumnsDescription & columns, const Block & header)
+{
+    if (!columns.hasDefaults())
+        return;
+
+    auto sizes_sources = getNestedSizesSources(/*block=*/ {}, header.getNamesAndTypesList(), columns, /*null_as_default=*/ false);
+    if (sizes_sources.empty())
+        return;
+
+    for (const auto & name : header.getNames())
+    {
+        String nested_name = Nested::extractTableName(name);
+        auto sizes_source_it = sizes_sources.find(nested_name);
+        if (nested_name == name || sizes_source_it == sizes_sources.end())
+            continue;
+
+        const auto * column = columns.tryGet(name);
+        const auto * array_type = column ? typeid_cast<const DataTypeArray *>(column->type.get()) : nullptr;
+        if (!array_type || column->default_desc.expression)
+            continue;
+
+        columns.modify(name, [&](ColumnDescription & member)
+        {
+            member.default_desc.kind = ColumnDefaultKind::Default;
+            member.default_desc.expression = makeNestedMemberDefault(*array_type, sizes_source_it->second);
+        });
+    }
 }
 
 /// Checks that a type-directed `enumerateStreams` walk over `column` cannot meet a column class
