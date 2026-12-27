@@ -185,6 +185,8 @@ private:
         size_t offset{};
         size_t length{};
         double memory_amplification = 1;
+        /// Whether the read may fetch ahead to the end of the range in `read_ahead_ranges` (in mode SeekAndRead).
+        bool read_ahead = false;
 
         /// TODO [parquet]: If the range is long, it may make sense to have multiple subtasks reading parts of
         ///       the range in parallel (into subranges of one buffer). E.g. if there's a big column
@@ -256,7 +258,8 @@ private:
     DequeWithMemoryTracking<RangeSet> range_sets;
 
     std::atomic<bool> ranges_finalized {false};
-    /// Contiguous ranges of projected data, immutable once finalized.
+    /// Contiguous ranges of projected data registered with `read_ahead`, with gaps shorter than `min_bytes_for_seek` filled.
+    /// Immutable once finalized.
     ByteRangeSet read_ahead_ranges;
 
     /// (One mutex for all tasks because it's not used frequently.)

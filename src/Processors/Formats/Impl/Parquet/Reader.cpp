@@ -2212,11 +2212,18 @@ std::shared_ptr<const VectorWithMemoryTracking<size_t>> Reader::collectSortedMet
 
 void Reader::initializePrefetches()
 {
-    /// An unfiltered projection knows its data ranges before individual read tasks are admitted.
-    const bool read_ahead = !format_filter_info->filter_actions_dag && !format_filter_info->key_condition
-        && !format_filter_info->prewhere_info && !format_filter_info->row_level_filter
-        && !format_filter_info->rows_to_read && !format_filter_info->top_k_filter
-        && !format_filter_info->join_runtime_filter_predicate && !format_filter_info->min_max_from_statistics;
+    /// Let the reads fetch ahead over the data ranges when the scan reads each of them in full. Not when something can still
+    /// skip a registered range, because the read ahead would fetch it anyway:
+    ///  * row groups ruled out by a bloom filter, a dictionary filter or the TopN threshold;
+    ///  * pages pruned by the column index, by the JOIN runtime filter, or by `rows_to_read`;
+    ///  * with PREWHERE or a row-level filter, the column chunks read after the filter, which a selective filter skips.
+    ///    A filter over the only column that is read has nothing to skip.
+    /// Row groups that `key_condition` rules out by statistics are not registered at all, so a plain WHERE keeps it.
+    const bool read_ahead = !format_filter_info->rows_to_read && !format_filter_info->top_k_filter
+        && !format_filter_info->join_runtime_filter_predicate
+        && ((!format_filter_info->prewhere_info && !format_filter_info->row_level_filter) || primitive_columns.size() == 1)
+        && std::ranges::none_of(primitive_columns, &PrimitiveColumnInfo::use_bloom_filter)
+        && !columnIndexCanPruneRows();
     bool use_offset_index = options.format.parquet.use_offset_index || format_filter_info->prewhere_info || format_filter_info->row_level_filter
         || format_filter_info->rows_to_read
         || (format_filter_info->top_k_filter && format_filter_info->top_k_filter->filter_rows && top_k_column_is_read)

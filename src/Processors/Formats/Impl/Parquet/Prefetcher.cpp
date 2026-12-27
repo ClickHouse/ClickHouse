@@ -287,6 +287,10 @@ void Prefetcher::finalizeRanges()
         else
             chassert(s == RequestState::State::Cancelled);
     }
+    /// Gaps shorter than a seek, e.g. the column chunk metadata between the data of two row groups, would end the read ahead
+    /// at every row group. Read them, as the tasks would if they coalesced these ranges.
+    if (min_bytes_for_seek > 0)
+        read_ahead_ranges = read_ahead_ranges.mergeGapsUpTo(min_bytes_for_seek - 1);
 
     /// If everything the reads cover with the cache seek threshold is in a local cache, the cache thresholds replace the file's.
     if ((cache_min_bytes_for_seek < min_bytes_for_seek || cache_min_bytes_for_page_read < min_bytes_for_page_read)
@@ -724,6 +728,9 @@ Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * init
     Task & task = tasks.emplace_back();
     task.offset = picked.start_offset;
     task.length = picked.end_offset - task.offset;
+    /// The pages of a split range, or a subrange of a short one, are what remained after pruning the range. The range is still in
+    /// `read_ahead_ranges`, and reading ahead would fetch the pruned pages.
+    task.read_ahead = !splitting && initial_req->range_set_idx == 0;
     /// All covered ranges can be empty, e.g. column chunks with zero length in a malformed file. Then
     /// the ratio would be NaN or infinity, which is UB to convert to size_t in `startPrefetch`. The
     /// memory usage of such requests is their length, i.e. zero.
@@ -894,7 +901,7 @@ Prefetcher::Task::State Prefetcher::runTask(Task * task)
         else
         {
             task->buf.resize_exact(task->length);
-            readImpl(task->buf.data(), task->length, task->offset, /*read_ahead=*/ true);
+            readImpl(task->buf.data(), task->length, task->offset, task->read_ahead);
         }
     }
     catch (...)
