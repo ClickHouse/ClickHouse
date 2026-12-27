@@ -9,6 +9,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/formatIPv6.h>
 #include <Common/quoteString.h>
+#include <Common/StringUtils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
@@ -1480,15 +1481,36 @@ private:
                 return !date_part.isNull();
             };
 
+            /// The number of significant (not counting trailing zeros) fractional digits of the seconds in the time part.
+            auto significant_fractional_digits = [&]
+            {
+                const String & str = string_value.safeGet<String>();
+                size_t colon_pos = str.find(':', str.find_first_of(" T"));
+                size_t dot_pos = str.find('.', colon_pos);
+                if (dot_pos == String::npos)
+                    return size_t(0);
+                size_t digits = 0;
+                for (size_t i = dot_pos + 1; i < str.size() && isNumericASCII(str[i]); ++i)
+                    if (str[i] != '0')
+                        digits = i - dot_pos;
+                return digits;
+            };
+
             if (converted.isNull() && is_date_with_time())
             {
                 /// The string cannot be parsed as Date/Date32, but it contains a date with a time: '2026-01-01 00:00:00'.
-                /// Parse it as DateTime64 with the scale 6 - it is enough for fractional seconds up to microseconds,
-                /// and extra digits are ignored by parsing. DateTime64 is used instead of DateTime because parsing
-                /// of the latter clamps values outside the [1970, 2106] years range, while DateTime64 covers
-                /// the whole range of Date32. The default time zone is used, as for a DateTime64 literal.
-                DataTypePtr datetime_type = make_intrusive<DataTypeDateTime64>(6);
-                converted = tryConvertFieldToType(string_value, *datetime_type, type_string, params.format_settings);
+                /// Parse it as DateTime64. DateTime64 is used instead of DateTime because parsing of the latter clamps
+                /// values outside the [1970, 2106] years range. The scale 6 covers the whole range of Date32 and fractional
+                /// seconds up to microseconds. A string with more significant fractional digits is parsed with the scale 9,
+                /// because parsing drops the digits that do not fit into the scale, which would turn e.g.
+                /// '2026-01-01 00:00:00.000000001' into midnight and make it equal to the date. The scale 9 does not cover
+                /// years after 2262, and then the conversion fails with an exception instead of silently losing the digits.
+                /// The default time zone is used, as for a DateTime64 literal.
+                UInt32 scale = significant_fractional_digits() > 6 ? 9 : 6;
+                DataTypePtr datetime_type = make_intrusive<DataTypeDateTime64>(scale);
+                converted = scale == 9
+                    ? convertFieldToType(string_value, *datetime_type, type_string, params.format_settings)
+                    : tryConvertFieldToType(string_value, *datetime_type, type_string, params.format_settings);
                 if (!converted.isNull())
                     string_conversion_type = datetime_type;
             }
