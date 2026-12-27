@@ -273,7 +273,7 @@ private:
     /// The value of the node `disk:{disk}` of a part of this replica.
     [[nodiscard]] String getSharedDiskNodeValue(const DataPartPtr & part) const;
     /// A part that the replica writes to a shared disk is recorded there by the transaction that adds the part to the common set.
-    void fillSharedDisksOfNewPart(PartEntry & entry, const DataPartPtr & part) const override;
+    void fillSharedDisksOfNewPart(PartEntry & entry, const DataPartPtr & part, const String & new_part_name) const override;
     /// A part that the replica has produced or fetched is recorded on its shared disk by the transaction that registers the replica.
     void addRequestsOfRegisteredPart(
         Coordination::Requests & ops, const String & path, const PartEntryInKeeper & current,

@@ -5272,10 +5272,17 @@ Every modification of the table is one atomic transaction in ClickHouse Keeper t
   and the identifiers of the inserted blocks of the removed parts are removed, so the removed data can be inserted again.
 
 Block numbers are common for all partitions of a table, as in a non-replicated `MergeTree` table.
-A block number is allocated in the same transaction that adds the data it is allocated for, by a compare-and-swap of a single node.
-There are no nodes for block numbers that are allocated but not committed.
+A block number is allocated in the same transaction that adds the data it is allocated for, by the `Increment` request of ClickHouse Keeper:
+it increments the value of a single node, and ClickHouse Keeper puts the new value into the names of the nodes that the transaction creates.
+So the replicas that insert at the same time do not conflict with each other, and there are no nodes for block numbers that are allocated but not committed.
 The transaction also records its block number in the node of the replica. If the connection with ClickHouse Keeper is lost during the transaction,
 the replica finds out from the record whether the transaction was committed, so the query is neither lost nor done twice.
+
+<Note>
+The engine requires ClickHouse Keeper with the `increment` feature flag enabled (`keeper_server.feature_flags.increment` in the configuration of ClickHouse Keeper).
+The feature flag is not enabled by default: enable it when all servers of the ClickHouse Keeper cluster have a version that supports the request.
+ZooKeeper is not supported.
+</Note>
 
 A table uses one node in ClickHouse Keeper for every data part, regardless of the number of replicas.
 
@@ -5536,7 +5543,7 @@ does not have to be stored by other replicas. Such a part belongs to the replica
 - A replica that stores a part keeps it when more replicas than required have it (for example, after a replica that was considered lost has returned).
 - The merges with `TTL` are not assigned for the parts that the replica does not have.
 - A part that is only on a shared disk (the replica that has written it does not work) is read by the queries, but it is not merged.
-- The limitations of `SimpleReplicatedMergeTree` apply.
+- The limitations of `SimpleReplicatedMergeTree` apply: in particular, ClickHouse Keeper with the `increment` feature flag is required.
 )DOCS_MD",
         .syntax = "ENGINE = DistributedMergeTree('zoo_path', 'replica_name') ORDER BY expr",
         .related = {"SimpleReplicatedMergeTree", "ReplicatedMergeTree", "MergeTree"}});

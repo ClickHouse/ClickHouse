@@ -1132,14 +1132,16 @@ String StorageDistributedMergeTree::getSharedDiskNodeValue(const DataPartPtr & p
     return replica_name + "\n" + part->getDataPartStorage().getRelativePath();
 }
 
-void StorageDistributedMergeTree::fillSharedDisksOfNewPart(PartEntry & entry, const DataPartPtr & part) const
+void StorageDistributedMergeTree::fillSharedDisksOfNewPart(PartEntry & entry, const DataPartPtr & part, const String & new_part_name) const
 {
     const String disk_name = part->getDataPartStorage().getDiskName();
     if (!getSharedDisks().contains(disk_name))
         return;
 
+    /// The part is a temporary part: it is moved to its place in the directory of the table after the transaction,
+    /// so the record has the path that the part will have there, as `getSharedDiskNodeValue` for a part at its place.
     entry.shared_disks.push_back(disk_name);
-    entry.shared_disk_values.push_back(getSharedDiskNodeValue(part));
+    entry.shared_disk_values.push_back(replica_name + "\n" + (fs::path(getRelativeDataPath()) / new_part_name / "").generic_string());
 }
 
 void StorageDistributedMergeTree::addRequestsOfRegisteredPart(

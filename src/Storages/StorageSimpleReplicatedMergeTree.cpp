@@ -41,7 +41,9 @@
 #include <Common/ProfileEventsScope.h>
 #include <Common/ThreadStatus.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/KeeperException.h>
+#include <Common/ZooKeeper/KeeperFeatureFlags.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
@@ -106,7 +108,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_ASSIGN_ALTER;
     extern const int CHECKSUM_DOESNT_MATCH;
-    extern const int DUPLICATE_DATA_PART;
     extern const int INCOMPATIBLE_COLUMNS;
     extern const int INCORRECT_DATA;
     extern const int INTERSERVER_SCHEME_DOESNT_MATCH;
@@ -118,6 +119,7 @@ namespace ErrorCodes
     extern const int NO_ZOOKEEPER;
     extern const int REPLICA_ALREADY_EXISTS;
     extern const int REPLICA_IS_ALREADY_ACTIVE;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
     extern const int TABLE_WAS_NOT_DROPPED;
@@ -493,9 +495,27 @@ String StorageSimpleReplicatedMergeTree::getAddressOfThisReplica() const
     return getReplicaAddress(getContext(), getStorageID());
 }
 
+namespace
+{
+
+/// The block numbers are allocated by the `Increment` request, see `commitWithBlockNumbers`.
+void checkIncrementIsSupported(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    if (!zookeeper->isFeatureEnabled(KeeperFeatureFlag::INCREMENT))
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The table allocates block numbers with the `Increment` request of ClickHouse Keeper, and Keeper does not support it. "
+            "Enable the `increment` feature flag in the configuration of ClickHouse Keeper (`keeper_server.feature_flags.increment`) "
+            "when all servers of the Keeper cluster have a version that supports it");
+}
+
+}
+
 void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
     const zkutil::ZooKeeperPtr & zookeeper, bool has_local_parts, bool need_check_structure)
 {
+    /// A table that cannot be written is not created.
+    checkIncrementIsSupported(zookeeper);
+
     const auto metadata_snapshot_handle = getInMemoryMetadataPtr(getContext(), false);
     StorageMetadataPtr metadata_snapshot = metadata_snapshot_handle;
 
@@ -1887,7 +1907,8 @@ void StorageSimpleReplicatedMergeTree::reconcileParts(const zkutil::ZooKeeperPtr
             /// so the parts are not in the common set in memory, and a task cannot register the replica for such a part.
             /// The range is not needed anymore, unless a part inside it is being obtained right now, and only the range tells
             /// that the part must not be added to the working set:
-            /// - a part that was inserted just before the marker is being added to the working set;
+            /// - a part that was inserted just before the marker is being added to the working set
+            ///   (its name is not known yet if the query is counted in `commits_with_unknown_part_names`);
             /// - a part is being fetched: it is added to the working set according to the state in memory, which can be obsolete;
             /// - a part is being loaded from the shared storage, and the replica has already registered itself for it;
             /// - a source part of a merge is being fetched: such a part is not in the common set, so nothing else is checked for it;
@@ -1898,7 +1919,8 @@ void StorageSimpleReplicatedMergeTree::reconcileParts(const zkutil::ZooKeeperPtr
                 return containsPart(marker_info, MergeTreePartInfo::fromPartName(name, format_version));
             };
 
-            bool has_part_being_obtained = std::ranges::any_of(parts_being_committed, is_inside_range)
+            bool has_part_being_obtained = commits_with_unknown_part_names > 0
+                || std::ranges::any_of(parts_being_committed, is_inside_range)
                 || std::ranges::any_of(currently_fetching_parts, is_inside_range)
                 || std::ranges::any_of(missing_parts, [&](const auto & missing_part)
                 {
@@ -2945,39 +2967,58 @@ void StorageSimpleReplicatedMergeTree::unregisterReplicaForPart(const zkutil::Zo
 /// Block numbers
 /// ---------------------------------------------------------------------------------------------------------------------
 
+String StorageSimpleReplicatedMergeTree::makeNameWithPlaceholder(const String & name_with_zero, const String & name_with_one, const String & placeholder)
+{
+    if (name_with_zero.size() != name_with_one.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected names for a block number: {} and {}", name_with_zero, name_with_one);
+
+    String res;
+    bool has_placeholder = false;
+    for (size_t i = 0; i < name_with_zero.size(); ++i)
+    {
+        if (name_with_zero[i] == name_with_one[i])
+        {
+            res += name_with_zero[i];
+        }
+        else if (name_with_zero[i] == '0' && name_with_one[i] == '1')
+        {
+            res += placeholder;
+            has_placeholder = true;
+        }
+        else
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected names for a block number: {} and {}", name_with_zero, name_with_one);
+    }
+
+    if (!has_placeholder)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The name {} does not have a block number", name_with_zero);
+
+    return res;
+}
+
 Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
     size_t count,
-    const std::function<bool(Int64 first_block_number, Coordination::Requests & requests)> & make_requests,
+    const std::function<void(size_t index, const String & placeholder, Coordination::Requests & requests)> & make_requests,
     Int64 & first_block_number,
-    size_t & failed_request_index,
-    const std::function<void()> & undo_requests)
+    size_t & failed_request_index)
 {
+    chassert(count > 0);
+
     const String block_number_path = zkutil::joinZooKeeperPath(zookeeper_path, "block_number");
     const String last_commit_path = zkutil::joinZooKeeperPath(replica_path, "last_commit");
 
-    std::lock_guard lock(commit_mutex);
+    /// Keeper puts the block number instead of the placeholder into the requests that follow the allocation of the block number.
+    /// The placeholder is random, so it is not found in anything else that the requests have: the names and the values
+    /// of the nodes have what the users choose, for example, the identifiers of the partitions.
+    const String placeholder = fmt::format("block_number_{:016x}{:016x}", thread_local_rng(), thread_local_rng());
 
-    /// An `INSERT` moves its parts to their places with the names that have the block numbers of the attempt.
-    /// If the block numbers are not allocated, the next query chooses the same names,
-    /// so the parts are returned back before the mutex is unlocked.
-    bool is_transaction_committed = false;
-    SCOPE_EXIT_MEMORY_SAFE({
-        if (!is_transaction_committed && undo_requests)
-            undo_requests();
-    });
+    /// The record of the last transaction that was abandoned, see below.
+    static const String abandoned_record = "abandoned";
+
+    std::lock_guard lock(commit_mutex);
 
     /// How many times to try again when the result of the transaction is unknown because of a lost connection with Keeper.
     constexpr size_t max_tries_after_connection_loss = 10;
     size_t tries_after_connection_loss = 0;
-
-    /// The block number that could not be used, because the replica already has parts with it.
-    std::optional<Int64> unusable_block_number;
-
-    /// The allocation is a compare-and-swap of one node, so the allocations of all replicas take turns: a transaction that was prepared
-    /// with an obsolete block number fails, and it is prepared again. If the replicas that insert at the same time repeated
-    /// their transactions at once, most of them would fail again, and a failed transaction is written to the log of Keeper
-    /// as every other one. So a transaction that has failed is repeated after a random pause.
-    ConflictBackoff backoff;
 
     while (true)
     {
@@ -2989,12 +3030,8 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
         assertNotReadonly();
         auto zookeeper = getZooKeeper();
 
-        if (!cached_block_number)
-        {
-            Coordination::Stat stat;
-            String value = zookeeper->get(block_number_path, &stat);
-            cached_block_number.emplace(parse<Int64>(value), stat.version);
-        }
+        /// Keeper closes the session of a request that it does not support, so it is checked for every session.
+        checkIncrementIsSupported(zookeeper);
 
         if (!cached_last_commit_version)
         {
@@ -3003,29 +3040,42 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
             cached_last_commit_version = stat.version;
         }
 
-        auto [last_block_number, version] = *cached_block_number;
-        first_block_number = last_block_number + 1;
         const Int32 last_commit_version = *cached_last_commit_version;
 
-        /// The requests of this function go first, see the indices of the failed requests below.
+        /// A block number is allocated by its own request, and the requests that use it follow: the placeholder is replaced
+        /// with the value of the last `Increment` request before the request.
         Coordination::Requests ops;
-        ops.emplace_back(zkutil::makeSetRequest(block_number_path, toString(last_block_number + static_cast<Int64>(count)), version));
-        /// The record of the transaction: it tells whether the transaction was committed if the connection with Keeper is lost.
-        /// The node is written only by this replica, and only with the mutex locked.
-        ops.emplace_back(zkutil::makeSetRequest(last_commit_path, toString(first_block_number), last_commit_version));
-        constexpr size_t num_own_requests = 2;
+        /// The number of the requests of this function before every request.
+        VectorWithMemoryTracking<size_t> num_own_requests_before;
+        /// Whether the request is a request of this function.
+        VectorWithMemoryTracking<UInt8> is_own_request;
+        size_t num_own_requests = 0;
+        size_t last_commit_request_index = 0;
 
-        if (!make_requests(first_block_number, ops))
+        auto add_own_request = [&](Coordination::RequestPtr request)
         {
-            /// The block numbers were allocated by another replica, so the cached block number is obsolete: read it again.
-            /// If the block number is the same once again, the replica has parts that are not known in Keeper.
-            if (unusable_block_number == first_block_number)
-                throw Exception(ErrorCodes::DUPLICATE_DATA_PART,
-                    "The replica has a part with the block number {}, but this block number is not allocated in Keeper", first_block_number);
+            ops.emplace_back(std::move(request));
+            num_own_requests_before.push_back(num_own_requests);
+            is_own_request.push_back(1);
+            ++num_own_requests;
+        };
 
-            unusable_block_number = first_block_number;
-            cached_block_number.reset();
-            continue;
+        for (size_t i = 0; i < count; ++i)
+        {
+            add_own_request(zkutil::makeIncrementRequest(block_number_path, placeholder));
+
+            /// The record of the transaction: it tells whether the transaction was committed if the connection with Keeper is lost,
+            /// and what block numbers it has got. The node is written only by this replica, and only with the mutex locked.
+            if (i == 0)
+            {
+                last_commit_request_index = ops.size();
+                add_own_request(zkutil::makeSetRequest(last_commit_path, placeholder, last_commit_version));
+            }
+
+            make_requests(i, placeholder, ops);
+
+            num_own_requests_before.resize(ops.size(), num_own_requests);
+            is_own_request.resize(ops.size(), 0);
         }
 
         Coordination::Responses responses;
@@ -3051,7 +3101,6 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
         }
         catch (const Coordination::Exception & e)
         {
-            cached_block_number.reset();
             /// The version is not known until the result of the transaction is known.
             cached_last_commit_version.reset();
 
@@ -3060,16 +3109,14 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
 
             /// The result of the transaction is unknown, and the transaction can even be committed later, if its request is still on its way.
             /// The nodes that the transaction creates cannot tell the result: they can be removed by the other replicas
-            /// before this replica looks at them (a part by `DROP PARTITION`, a marker of a removed range when all replicas have processed it).
+            /// before this replica looks at them (a part by `DROP PARTITION`, a marker of a removed range when all replicas have processed it),
+            /// and their names are not known, because they have the block numbers of the transaction.
             /// So the result is decided by a write to the record of the last transaction of this replica with a check of the version
             /// that the transaction has checked: only one of the two writes can succeed.
             /// - If this write succeeds, the transaction was not committed, and it will never be: it can be done again.
-            /// - Otherwise the version was changed by the transaction, so it was committed, and the record has its block number.
+            /// - Otherwise the version was changed by the transaction, so it was committed, and the record has its first block number.
             /// The mutex is still locked, so nothing else writes the record from this replica.
             LOG_WARNING(log, "The connection with Keeper was lost during a transaction, will find out if it was committed: {}", e.message());
-
-            const String committed_record = toString(first_block_number);
-            const String abandoned_record = "abandoned " + committed_record;
 
             String last_error = e.message();
             while (true)
@@ -3108,16 +3155,20 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
                     if (abandon_code != Coordination::Error::ZBADVERSION)
                         throw Coordination::Exception::fromPath(abandon_code, last_commit_path);
 
-                    /// The record was written by the transaction, or by this write itself if the connection was lost once again.
+                    /// The record was written by the transaction, or by this write itself if the connection was lost once again:
+                    /// one of them has made the next version of the node.
                     String record = new_zookeeper->get(last_commit_path, &stat);
-                    if (record == committed_record)
+                    Int64 committed_block_number = 0;
+                    const bool is_committed = tryParse<Int64>(committed_block_number, record);
+
+                    if (stat.version == last_commit_version + 1 && is_committed)
                     {
                         cached_last_commit_version = stat.version;
-                        is_transaction_committed = true;
+                        first_block_number = committed_block_number;
                         return Coordination::Error::ZOK;
                     }
 
-                    if (record == abandoned_record)
+                    if (stat.version == last_commit_version + 1 && record == abandoned_record)
                     {
                         cached_last_commit_version = stat.version;
                         break;
@@ -3127,7 +3178,7 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
                         "Unknown status of a transaction in Keeper, it may be committed or not: the record of the last transaction "
                         "of the replica at {} was changed by something else, it is '{}' with the version {}, and the version {} was expected. "
                         "It can happen if another server works as the same replica",
-                        last_commit_path, record, stat.version, last_commit_version);
+                        last_commit_path, record, stat.version, last_commit_version + 1);
                 }
                 catch (const Coordination::Exception & check_exception)
                 {
@@ -3143,32 +3194,20 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
 
         if (code == Coordination::Error::ZOK)
         {
-            const auto & set_response = dynamic_cast<const Coordination::SetResponse &>(*responses[0]);
-            cached_block_number.emplace(last_block_number + static_cast<Int64>(count), set_response.stat.version);
-            const auto & last_commit_response = dynamic_cast<const Coordination::SetResponse &>(*responses[1]);
+            first_block_number = dynamic_cast<const Coordination::IncrementResponse &>(*responses[0]).value;
+            const auto & last_commit_response = dynamic_cast<const Coordination::SetResponse &>(*responses[last_commit_request_index]);
             cached_last_commit_version = last_commit_response.stat.version;
-            is_transaction_committed = true;
             return code;
         }
 
-        size_t failed_op_index = zkutil::getFailedOpIndex(code, responses);
-        if (failed_op_index == 0)
+        const size_t failed_op_index = zkutil::getFailedOpIndex(code, responses);
+        if (!is_own_request[failed_op_index])
         {
-            /// The block number was allocated by another replica.
-            if (code != Coordination::Error::ZBADVERSION)
-                throw Coordination::Exception::fromPath(code, block_number_path);
-
-            cached_block_number.reset();
-
-            /// The parts of an `INSERT` do not keep the names with the block numbers of another replica during the pause.
-            if (undo_requests)
-                undo_requests();
-
-            backoff.sleep();
-            continue;
+            failed_request_index = failed_op_index - num_own_requests_before[failed_op_index];
+            return code;
         }
 
-        if (failed_op_index == 1)
+        if (failed_op_index == last_commit_request_index)
         {
             /// The record is written only by this replica, so it can be a transaction whose result has remained unknown
             /// (see `UNKNOWN_STATUS_OF_INSERT` above) and that was committed after all. Read the version again.
@@ -3179,8 +3218,8 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
             continue;
         }
 
-        failed_request_index = failed_op_index - num_own_requests;
-        return code;
+        /// The node of the block number is not a number, or the structure of the table in Keeper was removed.
+        throw Coordination::Exception::fromPath(code, block_number_path);
     }
 }
 
@@ -3403,7 +3442,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             /// either the part is being added to the working set right now, or the replica failed after it had registered itself, or the part was lost.
             {
                 std::lock_guard lock(state_mutex);
-                if (parts_being_committed.contains(part_name))
+                if (mayBeBeingCommitted(part_name))
                     continue;
             }
 
@@ -3428,7 +3467,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
                 /// in `currently_fetching_parts`. The part is marked here in the same way, so the query does not start in between,
                 /// and the checks above are repeated under the lock.
                 std::lock_guard lock(state_mutex);
-                if (parts_being_committed.contains(part_name)
+                if (mayBeBeingCommitted(part_name)
                     || getPartIfExists(info, {DataPartState::PreActive, DataPartState::Active})
                     || !currently_fetching_parts.insert(part_name).second)
                     continue;
@@ -4110,7 +4149,7 @@ bool StorageSimpleReplicatedMergeTree::tryUseExistingLocalPart(
     /// The part must not be obtained by a query or by another task of this replica at the same time.
     {
         std::lock_guard lock(state_mutex);
-        if (parts_being_committed.contains(part_name) || !currently_fetching_parts.insert(part_name).second)
+        if (mayBeBeingCommitted(part_name) || !currently_fetching_parts.insert(part_name).second)
             return false;
     }
 
