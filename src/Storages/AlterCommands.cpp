@@ -40,7 +40,6 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTConstraintDeclaration.h>
-#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>

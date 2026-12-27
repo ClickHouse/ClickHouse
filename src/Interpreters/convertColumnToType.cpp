@@ -13,7 +13,6 @@
 #include <Core/callOnTypeIndex.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDynamic.h>
-#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnObject.h>
