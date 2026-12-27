@@ -90,4 +90,26 @@ TEST(TableMetadataLocation, S3WithVirtualHostedEndpoint)
     EXPECT_EQ(metadata.getMetadataLocation("s3://lake/warehouse/t/metadata/v1.metadata.json"), "metadata/v1.metadata.json");
 }
 
+TEST(TableMetadataLocation, HDFSWithWarehouseEndpoint)
+{
+    TableMetadata metadata;
+    metadata.withLocation();
+    metadata.setLocation("hdfs://namenode:9000/warehouse/ns/t");
+    metadata.setEndpoint("hdfs://namenode:9000/warehouse");
+
+    EXPECT_EQ(metadata.getLocation(), "hdfs://namenode:9000/warehouse/ns/t/");
+    EXPECT_EQ(metadata.getLocationWithEndpoint("hdfs://other:8020/warehouse/"), "hdfs://other:8020/warehouse/ns/t/");
+    EXPECT_EQ(metadata.getLocationWithEndpoint("hdfs://other:8020"), "hdfs://other:8020/warehouse/ns/t/");
+    EXPECT_EQ(metadata.getLocationWithEndpoint("hdfs://other:8020/warehouse/ns/t"), "hdfs://other:8020/warehouse/ns/t/");
+}
+
+TEST(TableMetadataLocation, HDFSOnlyMatchesWholePathSegments)
+{
+    TableMetadata metadata;
+    metadata.withLocation();
+    metadata.setLocation("hdfs://namenode:9000/warehouse2/ns/t");
+
+    EXPECT_EQ(metadata.getLocationWithEndpoint("hdfs://other:8020/warehouse"), "hdfs://other:8020/warehouse/warehouse2/ns/t/");
+}
+
 }
