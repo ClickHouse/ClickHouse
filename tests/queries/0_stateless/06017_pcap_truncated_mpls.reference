@@ -1,0 +1,4 @@
+truncated_mpls.pcap	1	38	ETHERNET_II	['ETHERNET_II','MPLS','MPLS','RAW']	MPLS	\N	4	64	TCP	::ffff:192.0.2.1	38
+truncated_mpls.pcap	2	50	ETHERNET_II	['ETHERNET_II','DOT1Q','MPLS','MPLS','RAW']	MPLS	7	6	64	UDP	2001:db8::1	50
+truncated_mpls.pcap	3	20	ETHERNET_II	['ETHERNET_II','MPLS','RAW']	MPLS	\N	\N	\N		\N	20
+truncated_sll_mpls.pcap	1	40	SLL	['SLL','MPLS','MPLS','RAW']		\N	4	64	UDP	::ffff:192.0.2.1	40

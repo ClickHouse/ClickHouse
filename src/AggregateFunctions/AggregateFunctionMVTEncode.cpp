@@ -263,12 +263,12 @@ private:
         return points;
     }
 
-    /// MVT geometry parameters are zig-zagged deltas packed into a `uint32` field, so each delta must fit in `Int32`
-    /// (the zig-zag of any `Int32` fits in `uint32`). Two individually in-range vertices can still differ by more than
-    /// `Int32` can hold, so validate the delta before encoding it.
+    /// MVT geometry parameters are zig-zagged deltas packed into a `uint32` field, and the specification supports
+    /// magnitudes up to 2^31 - 1 (so not -2^31). Two individually in-range vertices can still differ by more than that,
+    /// so validate the delta before encoding it.
     static UInt64 zigZagDelta(Int64 delta)
     {
-        if (delta < std::numeric_limits<Int32>::min() || delta > std::numeric_limits<Int32>::max())
+        if (delta < -std::numeric_limits<Int32>::max() || delta > std::numeric_limits<Int32>::max())
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Aggregate function MVTEncode produced a geometry delta ({}) outside the range of the MVT command "
@@ -440,7 +440,7 @@ public:
         const DataTypes & argument_types_, const Array & parameters_, String layer_name_, UInt32 extent_,
         const String & feature_id_name_, bool stringify_)
         : IAggregateFunctionDataHelper<AggregateFunctionMVTEncodeData, AggregateFunctionMVTEncode>(
-              argument_types_, parameters_, std::make_shared<DataTypeString>())
+              argument_types_, parameters_, make_intrusive<DataTypeString>())
         , layer_name(std::move(layer_name_))
         , extent(extent_)
         , has_properties(argument_types_.size() == 2)
@@ -667,7 +667,8 @@ public:
         {
             if (pos >= end)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Corrupted MVTEncode aggregate state: truncated feature");
-            const UInt8 geometry_type = static_cast<UInt8>(*pos++);
+            const UInt8 geometry_type = static_cast<UInt8>(*pos);
+            ++pos;
 
             UInt64 geometry_length = 0;
             pos = readVarUInt(geometry_length, pos, end - pos);
@@ -682,7 +683,8 @@ public:
             {
                 if (pos >= end)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Corrupted MVTEncode aggregate state: truncated feature id");
-                const bool present = *pos++ != 0;
+                const bool present = *pos != 0;
+                ++pos;
                 if (present)
                 {
                     pos = readVarUInt(feature_id, pos, end - pos);
@@ -695,7 +697,8 @@ public:
             {
                 if (pos >= end)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Corrupted MVTEncode aggregate state: truncated property");
-                const bool present = *pos++ != 0;
+                const bool present = *pos != 0;
+                ++pos;
                 if (!present)
                     continue;
 
@@ -894,7 +897,7 @@ SETTINGS allow_suspicious_types_in_group_by = 1;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
     factory.registerFunction("MVTEncode", {createAggregateFunctionMVTEncode, documentation, properties});
-    factory.registerAlias("ST_AsMVT", "MVTEncode");
+    factory.registerAlias("ST_AsMVT", "MVTEncode", AggregateFunctionFactory::Case::Insensitive);
 }
 
 }

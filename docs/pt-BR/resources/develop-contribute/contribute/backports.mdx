@@ -10,16 +10,16 @@ Este documento descreve a política de backport do ClickHouse e o sistema automa
 
 ## Modelo de lançamento {#release-model}
 
-As versões do ClickHouse seguem o formato `YY.M.patch.build-type`, em que `YY` é o ano com dois dígitos, `M` é o mês do lançamento (sem zero à esquerda), `patch` é o número do patch dentro da branch, `build` é um número de build que cresce monotonamente, e `type` é `stable` ou `lts`.
+As versões do ClickHouse seguem o formato `YY.M.patch.build-type`, em que `YY` é o ano com dois dígitos, `M` é o mês do lançamento (sem zero à esquerda), `patch` é o número do patch dentro da branch, `build` é o número de commits desde o incremento de versão anterior (a contagem recomeça a cada lançamento de patch), e `type` é `stable` ou `lts`.
 
 Exemplo: `25.3.8.23-lts` — LTS de março de 2025, patch 8, build 23.
 
 Há dois canais de lançamento:
 
-* As versões **Stable** são publicadas aproximadamente uma vez por mês. As três versões stable mais recentes recebem patches, o que garante aproximadamente três meses de suporte ativo para cada versão.
-* As versões **LTS (Long-Term Support)** são publicadas em março e agosto de cada ano. Duas versões LTS têm suporte simultaneamente, cada uma por pelo menos 12 meses.
+* Os lançamentos **Estáveis** são publicados aproximadamente uma vez por mês. Os três lançamentos estáveis mais recentes recebem patches, o que garante aproximadamente três meses de suporte ativo para cada lançamento.
+* Os lançamentos **LTS (Long-Term Support)** são publicados em março e agosto de cada ano. Duas versões LTS têm suporte simultaneamente, cada uma por pelo menos 12 meses.
 
-Recomenda-se que os usuários que executam workloads de produção usem a versão stable mais recente ou uma versão LTS e atualizem rapidamente para novas versões de patch, já que versões de patch não introduzem mudanças incompatíveis.
+Recomenda-se que os usuários que executam workloads de produção usem o lançamento estável mais recente ou um lançamento LTS e atualizem rapidamente para novas versões de patch, já que lançamentos de patch não introduzem mudanças incompatíveis.
 
 ## Política de backport {#backport-policy}
 

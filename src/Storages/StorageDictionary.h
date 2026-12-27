@@ -53,10 +53,13 @@ public:
         Location location_,
         ContextPtr context_);
 
+    /// A dictionary created by a query. `sql_security_` is the SQL security clause of the query, if any:
+    /// it says who runs the queries of a `ClickHouse` source on this server that names no credentials.
     StorageDictionary(
         const StorageID & table_id_,
         LoadablesConfigurationPtr dictionary_configuration_,
-        ContextPtr context_);
+        ContextPtr context_,
+        const ASTPtr & sql_security_ = nullptr);
 
     std::string getName() const override { return "Dictionary"; }
 
@@ -81,6 +84,7 @@ public:
     bool supportsColumnsWithDynamicStructure() const override { return true; }
     void shutdown(bool is_drop) override;
     void startup() override;
+    void drop() override;
 
     void renameInMemory(const StorageID & new_table_id) override;
 

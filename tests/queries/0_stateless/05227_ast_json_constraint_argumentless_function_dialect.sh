@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database
-# Tag no-replicated-database: the DDL worker re-parses the DDL with the session `dialect`
 # The `clickhouse_json` dialect runs a restored constraint declaration as DDL, which `formatQueryFromJSON`
 # (05226) never reaches. Without the boundary check the server does not fail these payloads, it dies on
 # them, so the closing liveness query is part of the assertion. The payloads go over HTTP rather than
@@ -44,9 +42,9 @@ ${CLICKHOUSE_CURL} -sS "$JSON_URL" --data-binary \
 ${CLICKHOUSE_CLIENT} --query "SHOW CREATE TABLE tc" | grep -om1 'CONSTRAINT cc CHECK a > 0'
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE tc"
 
-# The rejection walks `IAST::children`, and `ASTColumnsApplyTransformer` owns its `lambda` outside that
-# vector, so the walk cannot reach a function nested there. That slot carries its own screen, because a
-# lambda body restored into a SELECT and reached through `EXPLAIN AST optimize = 1` is a crash (05233).
+# The rejection walks `IAST::children`, which hold the `lambda` of `ASTColumnsApplyTransformer` too. That slot
+# also carries its own screen, because a lambda body restored into a SELECT and reached through
+# `EXPLAIN AST optimize = 1` is a crash (05233).
 send "$(payload "CREATE TABLE tc (a UInt8, CONSTRAINT cc CHECK COLUMNS(''a'') APPLY (x -> x > 0)) ENGINE = MergeTree ORDER BY a" "$ARGS_X_0")"
 
 # The server survived every rejection.

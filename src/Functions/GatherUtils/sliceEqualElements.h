@@ -38,4 +38,14 @@ inline ALWAYS_INLINE bool sliceEqualElements(const GenericArraySlice & first, co
     return first.elements->compareAt(first_ind + first.begin, second_ind + second.begin, *second.elements, -1) == 0;
 }
 
+/// `sliceEqualElements` as a function object, for the templates of the search algorithms.
+struct SliceEqualElements
+{
+    template <typename FirstSliceType, typename SecondSliceType>
+    ALWAYS_INLINE bool operator()(const FirstSliceType & first, const SecondSliceType & second, size_t first_ind, size_t second_ind) const
+    {
+        return sliceEqualElements(first, second, first_ind, second_ind);
+    }
+};
+
 }

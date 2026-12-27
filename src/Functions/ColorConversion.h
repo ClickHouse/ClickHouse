@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 #include <array>
+#include <optional>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
@@ -143,8 +144,8 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        auto float64_type = std::make_shared<DataTypeFloat64>();
-        auto tuple_f64_ptr = std::make_shared<DataTypeTuple>(DataTypes(ColorConversion::channels, float64_type));
+        auto float64_type = make_intrusive<DataTypeFloat64>();
+        auto tuple_f64_ptr = make_intrusive<DataTypeTuple>(DataTypes(ColorConversion::channels, float64_type));
 
         auto tuple_f64_arg = castColumn(arguments[0], tuple_f64_ptr);
         auto rgb_cols = getTupleElements(*tuple_f64_arg);
@@ -160,7 +161,9 @@ public:
         const auto & red_data = assert_cast<const ColumnFloat64 &>(*red_column).getData();
         const auto & green_data = assert_cast<const ColumnFloat64 &>(*green_column).getData();
         const auto & blue_data = assert_cast<const ColumnFloat64 &>(*blue_column).getData();
-        const auto * gamma_data = gamma ? &assert_cast<const ColumnFloat64 &>(*gamma).getData() : nullptr;
+        std::optional<ColumnFloat64::ContainerView> gamma_data;
+        if (gamma)
+            gamma_data = assert_cast<const ColumnFloat64 &>(*gamma).getData();
 
         auto col_channel0 = ColumnFloat64::create();
         auto col_channel1 = ColumnFloat64::create();
@@ -211,8 +214,8 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        auto float64_type = std::make_shared<DataTypeFloat64>();
-        auto tuple_f64_type = std::make_shared<DataTypeTuple>(DataTypes(ColorConversion::channels, float64_type));
+        auto float64_type = make_intrusive<DataTypeFloat64>();
+        auto tuple_f64_type = make_intrusive<DataTypeTuple>(DataTypes(ColorConversion::channels, float64_type));
 
         auto tuple_f64_arg = castColumn(arguments[0], tuple_f64_type);
         auto color_cols = getTupleElements(*tuple_f64_arg);
@@ -228,7 +231,9 @@ public:
         const auto & channel0_data = assert_cast<const ColumnFloat64 &>(*channel0_column).getData();
         const auto & channel1_data = assert_cast<const ColumnFloat64 &>(*channel1_column).getData();
         const auto & channel2_data = assert_cast<const ColumnFloat64 &>(*channel2_column).getData();
-        const auto * gamma_data = gamma ? &assert_cast<const ColumnFloat64 &>(*gamma).getData() : nullptr;
+        std::optional<ColumnFloat64::ContainerView> gamma_data;
+        if (gamma)
+            gamma_data = assert_cast<const ColumnFloat64 &>(*gamma).getData();
 
         auto col_red = ColumnFloat64::create();
         auto col_green = ColumnFloat64::create();

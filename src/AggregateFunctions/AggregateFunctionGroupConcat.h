@@ -33,7 +33,7 @@ struct GroupConcatData
     [[nodiscard]] UInt64 getSize(size_t i) const;
     [[nodiscard]] UInt64 getString(size_t i) const;
 
-    /// Offsets and `num_rows` are needed only to apply the limit, so they are recorded only if `has_limit`.
+    /// Without a limit, only whether `num_rows` is nonzero matters. Offsets are not needed.
     template <bool has_limit>
     void insertString(std::string_view str, Arena * arena);
     template <bool has_limit>
@@ -55,6 +55,9 @@ public:
     GroupConcatImpl(const DataTypePtr & data_type_, const Array & parameters_, UInt64 limit_, const String & delimiter_);
 
     [[nodiscard]] String getName() const override;
+    [[nodiscard]] bool isVersioned() const override { return !has_limit && !delimiter.empty(); }
+    [[nodiscard]] DataTypePtr getStateType() const override;
+    [[nodiscard]] size_t getVersionFromRevision(size_t revision) const override;
 
     static const VectorWithMemoryTracking<std::string> & getNameAndAliases()
     {

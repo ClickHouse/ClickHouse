@@ -83,8 +83,7 @@ TEST(ParseWithSizeSuffix, Int32)
         {"Ti shift wider than the type", "1Ti", throws},
         {"T multiplier wider than the type", "3T", throws},
         {"zero with a huge suffix", "0Ti", 0},
-        /// readIntText reads no digits as 0, so a bare suffix is 0 (old behavior, kept).
-        {"suffix without number", "Ki", 0},
+        {"suffix without number", "Ki", throws},
     });
 }
 

@@ -269,6 +269,7 @@ def test_error_before_dispatch():
     for params, status_code, error_type, error in (
         ({"no_such_setting": "1"}, 404, "not_found", "UNKNOWN_SETTING"),
         ({"max_threads": "abc"}, 400, "bad_data", "CANNOT_PARSE"),
+        ({"skip_unavailable_shards": "abc"}, 400, "bad_data", "CANNOT_PARSE_BOOL"),
         ({"user": "prometheus_password_user", "password": "wrong"}, 403, "bad_data", "AUTHENTICATION_FAILED"),
     ):
         response = get_response_to_http_api_query(
@@ -418,11 +419,13 @@ def test_response_compression(encoding, decompress):
 
 
 def test_compression_level_per_codec():
-    # `http_zlib_compression_level` is for gzip and deflate only: xz takes `output_format_compression_level`.
+    # `http_zlib_compression_level` is for gzip and deflate only, and `output_format_compression_level`
+    # is the level of a result written as a compressed file, not of the transport: xz takes neither
+    # (both values are out of range for it).
     url = (
         f"http://{node.ip_address}:9093/api/v1/query"
         "?query=vector(1)&time=150"
-        "&http_zlib_compression_level=12&output_format_compression_level=3"
+        "&http_zlib_compression_level=12&output_format_compression_level=22"
     )
     plain = requests.get(url, headers={"Accept-Encoding": "identity"})
     assert plain.status_code == 200, plain.text

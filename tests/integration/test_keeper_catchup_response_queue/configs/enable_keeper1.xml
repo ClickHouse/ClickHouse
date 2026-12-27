@@ -11,7 +11,6 @@
             <operation_timeout_ms>100</operation_timeout_ms>
             <session_timeout_ms>10000</session_timeout_ms>
             <raft_logs_level>trace</raft_logs_level>
-            <use_new_dispatcher>true</use_new_dispatcher>
             <max_response_queue_bytes_size>512</max_response_queue_bytes_size>
             <fresh_log_gap>1</fresh_log_gap>
             <snapshot_distance>100000</snapshot_distance>

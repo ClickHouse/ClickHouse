@@ -23,23 +23,23 @@ INSERT INTO ts_dt64_6 (metric_name, tags, samples) VALUES ('up', {'job': 'j'}, [
 INSERT INTO ts_recent (metric_name, tags, samples) VALUES ('up', {'job': 'j'}, [(toDateTime(1000, 'UTC'), 1), (toDateTime(1001, 'UTC'), 2), (toDateTime(1002, 'UTC'), 3), (toDateTime(1003, 'UTC'), 4)]);
 
 SELECT '-- The returned samples keep the types of the table';
-DESCRIBE timeSeriesSelector(ts_dt64_1, 'up', 1000.5, 1002.5, 'samples');
+DESCRIBE timeSeriesSelector(ts_dt64_1, 'up', min_time = 1000.5, max_time = 1002.5, return_columns = 'samples');
 
 SELECT '-- [1000.5, 1002.5] selects the samples at 1001.5 and 1002 in DateTime64(1)';
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt64_1, 'up', 1000.5, 1002.5, 'samples')) ORDER BY timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt64_1, 'up', min_time = 1000.5, max_time = 1002.5, return_columns = 'samples')) ORDER BY timestamp;
 
 SELECT '-- A scale greater than 3 in the arguments is kept';
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt64_1, 'up', toDateTime64(1001.49999, 5, 'UTC'), toDateTime64(1001.50001, 5, 'UTC'), 'samples')) ORDER BY timestamp;
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt64_1, 'up', min_time = toDateTime64(1001.49999, 5, 'UTC'), max_time = toDateTime64(1001.50001, 5, 'UTC'), return_columns = 'samples')) ORDER BY timestamp;
 
 SELECT '-- Arguments with a smaller scale than the table are widened to the scale of the table';
-DESCRIBE timeSeriesSelector(ts_dt64_6, 'up', 1000.5, 1002.5, 'samples');
-SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt64_6, 'up', 1000.5, toDateTime64(1001.000001, 6, 'UTC'), 'samples')) ORDER BY timestamp;
+DESCRIBE timeSeriesSelector(ts_dt64_6, 'up', min_time = 1000.5, max_time = 1002.5, return_columns = 'samples');
+SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_dt64_6, 'up', min_time = 1000.5, max_time = toDateTime64(1001.000001, 6, 'UTC'), return_columns = 'samples')) ORDER BY timestamp;
 
 SELECT '-- The time range lies between two consecutive timestamps of a DateTime64(1) table';
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt64_1, 'up', toDateTime64(1000.02, 3, 'UTC'), toDateTime64(1000.08, 3, 'UTC'), 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_dt64_1, 'up', min_time = toDateTime64(1000.02, 3, 'UTC'), max_time = toDateTime64(1000.08, 3, 'UTC'), return_columns = 'samples');
 
 SELECT '-- Arguments with a scale greater than 9 on a table with a recent samples table: the range is compared with the TTL without overflow';
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_recent, 'up', toDecimal64(1000.5, 12), toDecimal64(1002.5, 12), 'samples');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_recent, 'up', min_time = toDecimal64(1000.5, 12), max_time = toDecimal64(1002.5, 12), return_columns = 'samples');
 
 DROP TABLE ts_dt64_1;
 DROP TABLE ts_dt64_6;

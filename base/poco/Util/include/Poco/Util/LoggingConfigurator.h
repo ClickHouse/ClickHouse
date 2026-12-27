@@ -81,7 +81,7 @@ namespace Util
     ///     logging.channels.c1.class = ConsoleChannel
     ///     logging.channels.c1.formatter = f1
     ///     logging.channels.c2.class = FileChannel
-    ///     logging.channels.c2.path = ${system.tempDir}/sample.log
+    ///     logging.channels.c2.path = /tmp/sample.log
     ///     logging.channels.c2.formatter.class = PatternFormatter
     ///     logging.channels.c2.formatter.pattern = %s: [%p] %t
     ///     logging.channels.c3.class = ConsoleChannel

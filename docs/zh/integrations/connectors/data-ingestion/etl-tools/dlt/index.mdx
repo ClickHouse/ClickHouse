@@ -1,0 +1,50 @@
+---
+sidebarTitle: '概览'
+slug: /integrations/dlt
+title: 'dltHub 与 ClickHouse'
+description: '使用 dlt 和 dltHub 将 API、数据库、文件和 SaaS 数据源中的数据加载到 ClickHouse。'
+keywords: ['clickhouse', 'dltHub', 'dlt', '智能体', 'ClickHouse 智能体', 'MCP', 'clickhousectl', '本体', 'etl', '数据摄取']
+doc_type: 'guide'
+integration:
+  - support_level: 'partner'
+  - category: 'data_ingestion'
+  - website: 'https://dlthub.com/'
+---
+
+import { PartnerBadge } from "/snippets/zh/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+## 概览 {#overview}
+
+<a href="https://dlthub.com/docs/intro" target="_blank">dlt</a> 是一个开源 Python 库，可将来自 API、数据库、文件和 SaaS 数据源的数据加载到 ClickHouse 等目标端。它能够自动推断 schema、创建表，并处理增量加载。
+
+<a href="https://dlthub.com/" target="_blank">dltHub</a> 为您的数据仓库提供托管基础设施和智能体工具。其 agent 工具包可根据一条简明的英文需求描述构建 dlt 管道，托管运行时则负责该管道的部署、调度和监控。
+
+ClickHouse 是 <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">dlt 已支持的目标端</a>之一，因此上述两种方案均可与 ClickHouse Cloud 或自管理 ClickHouse 配合使用。
+
+## 为什么将 dltHub 与 ClickHouse 搭配使用 {#why-dlthub}
+
+* **通过提示词构建管道**：这些工具包可以构建 REST API、SQL 数据库和文件系统管道，将数据导入 ClickHouse。
+* **从笔记本电脑到生产环境**：先在本地 ClickHouse 上运行，再迁移到 ClickHouse Cloud，最后部署到 dltHub 运行时。`dlthub` 命令行客户端采用与 [`clickhousectl`](/zh/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) 相同的模式。
+* **机密信息不经过 agent**：技能会凭借一次性令牌预配或复用 ClickHouse 服务，并将凭证传递给管道。
+* **提升 ClickHouse agent 的回答质量**：这些工具包会将您的数据映射到存储在代码仓库中的本体和规范数据模型，并在每次运行时将其写入每个表和列的 `COMMENT` 中。ClickHouse agent 在编写查询前会先读取这些注释。
+* **共享定义**：注释保存在 ClickHouse 中，所有用户和工具都可以读取。源文件则保留在您的代码仓库中，即使表被删除也不会丢失。
+* **管道健康状况检查**：将这些工具包作为技能安装到 ClickHouse agent 中，并通过 dltHub MCP 服务器查看最近一次加载情况以及所有失败的运行。
+
+## 入门 {#get-started}
+
+<CardGroup cols={2}>
+  <Card title="教程：在 dltHub 上部署管道" href="/zh/integrations/connectors/data-ingestion/etl-tools/dlt/tutorial">
+    将 API 数据加载到 ClickHouse Cloud，然后在 dltHub 运行时中对其进行调度和运行。
+  </Card>
+
+  <Card title="dlt OSS" href="/zh/integrations/connectors/data-ingestion/etl-tools/dlt/dlt-oss">
+    使用开源 dlt Python 库将数据加载到 ClickHouse。
+  </Card>
+</CardGroup>
+
+## 相关页面 {#related-pages}
+
+* <a href="https://dlthub.com/docs/hub/ai-harness/introduction" target="_blank">dltHub agent 工具包</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/clickhouse" target="_blank">dlt ClickHouse 目标端参考文档</a>

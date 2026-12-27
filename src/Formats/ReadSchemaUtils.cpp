@@ -1,16 +1,22 @@
+#include <Core/Block.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
+#include <IO/UTFConvertingReadBuffer.h>
 #include <IO/WithFileSize.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Port.h>
 #include <Storages/IStorage.h>
+#include <Common/SipHash.h>
 #include <Common/assert_cast.h>
+#include <Common/logger_useful.h>
 #include <base/scope_guard.h>
 
 #include <cstring>
@@ -27,6 +33,7 @@ namespace Setting
     extern const SettingsSchemaInferenceMode schema_inference_mode;
     extern const SettingsUInt64 input_format_allow_errors_num;
     extern const SettingsFloat input_format_allow_errors_ratio;
+    extern const SettingsString schema_inference_hints;
 }
 
 namespace ErrorCodes
@@ -67,6 +74,55 @@ static void removeColumnsWithEmptyNames(NamesAndTypesList & names_and_types)
     names_and_types.erase(
         std::remove_if(names_and_types.begin(), names_and_types.end(), [](const NameAndTypePair & pair) { return pair.name.empty(); }),
         names_and_types.end());
+}
+
+/// Returns the hints from `schema_inference_hints` that must be applied to the schema read in this format, see
+/// `ISchemaReader::needSchemaInferenceHintsApplied`. Returns nothing if there are no hints, or if the format doesn't need them.
+static std::optional<ColumnsDescription> getSchemaInferenceHintsToApply(
+    const String & format_name,
+    const std::optional<FormatSettings> & format_settings,
+    const ContextPtr & context)
+{
+    String hints_str;
+    if (format_settings)
+        hints_str = format_settings->schema_inference_hints;
+    else
+        hints_str = context->getSettingsRef()[Setting::schema_inference_hints];
+
+    if (hints_str.empty())
+        return {};
+
+    /// The schema can come from the schema cache, without a schema reader. Create a schema reader without data,
+    /// like for its other stateless methods at the end of `readSchemaFromFormatImpl`.
+    const auto & format_factory = FormatFactory::instance();
+    if (!format_factory.checkIfFormatHasSchemaReader(format_name))
+        return {};
+
+    EmptyReadBuffer empty;
+    if (!format_factory.getSchemaReader(format_name, empty, context, format_settings)->needSchemaInferenceHintsApplied())
+        return {};
+
+    ColumnsDescription hints;
+    String hints_parsing_error;
+    if (!tryParseColumnsListFromString(hints_str, hints, context, hints_parsing_error))
+    {
+        LOG_WARNING(
+            getLogger("SchemaInference"), "Couldn't parse schema inference hints: {}. This setting will be ignored", hints_parsing_error);
+        return {};
+    }
+
+    return hints;
+}
+
+/// The schema is put into the schema cache before the hints are applied, so the cache keeps the types from the data.
+/// Like in the schema readers that apply the hints themselves, hints for columns that are not in the data are ignored.
+static void applySchemaInferenceHints(NamesAndTypesList & names_and_types, const ColumnsDescription & hints)
+{
+    for (auto & column : names_and_types)
+    {
+        if (const auto * hint = hints.tryGet(column.name))
+            column = NameAndTypePair(column.name, hint->type);
+    }
 }
 
 static bool isRetryableSchemaInferenceError(int code)
@@ -186,12 +242,16 @@ try
 
                     if (mode == SchemaInferenceMode::DEFAULT)
                     {
-                        /// The schema is cached before the columns with empty names are removed from it.
-                        if (!iterator_data.cached_columns->has(""))
+                        /// The schema is cached before the columns with empty names are removed from it
+                        /// and before the schema inference hints are applied to it.
+                        auto hints = getSchemaInferenceHintsToApply(*format_name, format_settings, context);
+                        if (!hints && !iterator_data.cached_columns->has(""))
                             return {*iterator_data.cached_columns, *format_name};
 
                         auto cached_names_and_types = iterator_data.cached_columns->getAll();
                         removeColumnsWithEmptyNames(cached_names_and_types);
+                        if (hints)
+                            applySchemaInferenceHints(cached_names_and_types, *hints);
                         return {ColumnsDescription(cached_names_and_types), *format_name};
                     }
 
@@ -303,7 +363,7 @@ try
                         size_t rows_read = schema_reader->getNumRowsRead();
                         chassert(rows_read <= max_rows_to_read);
                         max_rows_to_read -= schema_reader->getNumRowsRead();
-                        size_t bytes_read = iterator_data.buf->count();
+                        size_t bytes_read = std::max(iterator_data.buf->count(), schema_reader->getNumBytesRead());
                         /// We could exceed max_bytes_to_read a bit to complete row parsing.
                         max_bytes_to_read -= std::min(bytes_read, max_bytes_to_read);
                         if (rows_read != 0 && (max_rows_to_read == 0 || max_bytes_to_read == 0))
@@ -405,6 +465,42 @@ try
                     bool has_zero_byte = !detection_buf.eof()
                         && memchr(detection_buf.position(), 0, std::min(detection_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
 
+                    if (has_zero_byte)
+                    {
+                        const FormatSettings resolved_settings = format_settings ? *format_settings : getFormatSettings(context);
+                        const size_t avail = detection_buf.available();
+                        const auto * raw = reinterpret_cast<const uint8_t *>(detection_buf.position());
+                        const bool has_utf16_or_utf32_bom = (avail >= 2 && ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw[0] == 0xFE && raw[1] == 0xFF)))
+                            || (avail >= 4 && raw[0] == 0x00 && raw[1] == 0x00 && raw[2] == 0xFE && raw[3] == 0xFF);
+
+                        /// UTF-16 and UTF-32 ASCII text contains NUL bytes before BOM conversion; check
+                        /// for NUL bytes in the decoded UTF-8 prefix instead so auto-detection still works
+                        /// for `TSV`/`CSV` while keeping binary NUL rejection intact.
+                        if (resolved_settings.detect_utf_bom && has_utf16_or_utf32_bom)
+                        {
+                            try
+                            {
+                                UTFConvertingReadBuffer utf_buf(detection_buf, resolved_settings.utf_replace_invalid_sequences);
+                                has_zero_byte = !utf_buf.eof()
+                                    && memchr(utf_buf.position(), 0, std::min(utf_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
+                            }
+                            catch (const std::exception &) // NOLINT(bugprone-empty-catch)
+                            {
+                                has_zero_byte = true;
+                            }
+
+                            if (support_buf_recreation)
+                            {
+                                read_buffer_iterator.setPreviousReadBuffer(std::move(iterator_data.buf));
+                                iterator_data.buf = read_buffer_iterator.recreateLastReadBuffer();
+                            }
+                            else
+                            {
+                                peekable_buf->rollbackToCheckpoint();
+                            }
+                        }
+                    }
+
                     static const VectorWithMemoryTracking<String> no_formats;
                     UnorderedMapWithMemoryTracking<String, NamesAndTypesList> format_to_schema;
                     const auto & formats_set_to_detect = has_zero_byte ? no_formats : getSimilarFormatsSetForDetection();
@@ -491,13 +587,21 @@ try
         EmptyReadBuffer empty;
         SchemaReaderPtr stateless_schema_reader = format_factory.getSchemaReader(*format_name, empty, context, format_settings);
 
+        auto hints = getSchemaInferenceHintsToApply(*format_name, format_settings, context);
+
         if (mode == SchemaInferenceMode::UNION)
         {
             Names names_order; /// Try to save original columns order;
             UnorderedMapWithMemoryTracking<String, DataTypePtr> names_to_types;
 
-            for (const auto & [schema, file_name] : schemas_for_union_mode)
+            for (const auto & [file_schema, file_name] : schemas_for_union_mode)
             {
+                /// Apply the hints to the schema of each file, so that a hinted column gets the same type
+                /// from all files, even if they store different types for it.
+                NamesAndTypesList schema = file_schema;
+                if (hints)
+                    applySchemaInferenceHints(schema, *hints);
+
                 for (const auto & [name, type] : schema)
                 {
                     auto it = names_to_types.find(name);
@@ -538,6 +642,14 @@ try
 
         if (names_and_types.empty())
         {
+            /// A schema reader returns an empty schema without an error, for example when a
+            /// `*_skip_columns_with_unsupported_types_in_schema_inference` setting skipped every column.
+            if (!exception_messages.empty())
+                exception_messages += "\n";
+            exception_messages += "The schema has no columns. If the data has columns, the format may not support any of "
+                                  "their types, and a `*_skip_columns_with_unsupported_types_in_schema_inference` setting "
+                                  "may have skipped all of them";
+
             if (iterations <= 1)
             {
                 throw Exception(
@@ -572,6 +684,10 @@ try
         }
 
         removeColumnsWithEmptyNames(names_and_types);
+
+        /// In the UNION mode the hints are already applied to the schema of each file.
+        if (hints && mode == SchemaInferenceMode::DEFAULT)
+            applySchemaInferenceHints(names_and_types, *hints);
 
         return {ColumnsDescription(names_and_types), *format_name};
     }
@@ -635,6 +751,35 @@ SchemaCache::Keys getKeysForSchemaCache(
         std::back_inserter(cache_keys),
         [&](const auto & source) { return makeSchemaCacheKey(source, format, additional_format_info, schema_inference_mode); });
     return cache_keys;
+}
+
+std::optional<UInt128> getColumnNamesHashForNumRowsCache(
+    const String & format, const std::optional<FormatSettings> & format_settings, const Block & header, const ContextPtr & context)
+{
+    if (!FormatFactory::instance().checkIfFormatNumRowsDependOnColumnNames(format, context, format_settings))
+        return std::nullopt;
+
+    std::optional<FormatSettings> settings_from_context;
+    const FormatSettings & settings = format_settings ? *format_settings : settings_from_context.emplace(getFormatSettings(context));
+
+    SipHash hash;
+    hash.update(header.columns());
+    /// Whether and how the names in the data are matched with the columns.
+    hash.update(settings.with_names_use_header);
+    hash.update(static_cast<UInt8>(settings.input_format_column_matching_case_sensitivity));
+
+    /// The types are hashed as the format parses them (see `FormatFactory::getInput`).
+    const auto header_to_parse = AggregateFunctionStatesFromValuesInputFormat::getHeaderToParse(header, settings.aggregate_function_input_format);
+    for (const auto & column : header_to_parse ? *header_to_parse : header)
+    {
+        hash.update(column.name.size());
+        hash.update(column.name);
+        /// The canonical name spells out every parameter of the type, `IDataType::updateHash` does not (e.g. for `QBit`).
+        const auto type_name = column.type->getName();
+        hash.update(type_name.size());
+        hash.update(type_name);
+    }
+    return hash.get128();
 }
 
 bool canUseNumRowsFromSchemaCache(const std::optional<FormatSettings> & format_settings, const ContextPtr & context)

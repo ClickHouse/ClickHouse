@@ -53,6 +53,9 @@ Customers | summarize MyAvg = avgif(Age, Age<40) by Occupation | order by Occupa
 Customers | summarize MySum = sumif(Age, Age<40) by Occupation | order by Occupation;
 Customers | summarize dcount(Education);
 Customers | summarize dcountif(Education, Occupation=='Professional');
+Customers | summarize count_distinct(Education), count_distinctif(Education, Occupation=='Professional') | project count_distinct_Education, count_distinctif_Education;
+Customers | summarize count_distinct(FirstName), count_distinctif(FirstName, Age>40), count_distinctif(Education, Age>100);
+datatable(x: long) [1, 2, 2, 3] | summarize count_distinct(x), count_distinctif(x, x>1);
 -- [removed in the KQL rewrite] Received exception from server (version 26.8.1):
 -- Customers | summarize count_ = count() by bin(Age, 10) | order by count_ asc;
 Customers | summarize job_count = count() by Occupation | where job_count > 0 | order by Occupation;
