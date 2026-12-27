@@ -49,7 +49,8 @@ void readClientAddendumAfterQuotaKey(
     UInt32 client_tcp_protocol_version,
     String & proto_send_chunked,
     String & proto_recv_chunked,
-    UInt32 & parallel_replicas_protocol_version)
+    UInt32 & parallel_replicas_protocol_version,
+    QueryPlanSerializationCapabilities & query_plan_serialization_capabilities)
 {
     if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_CHUNKED_PACKETS)
     {
@@ -59,6 +60,13 @@ void readClientAddendumAfterQuotaKey(
 
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL)
         readVarUInt(parallel_replicas_protocol_version, in);
+
+    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+    {
+        readVarUInt(query_plan_serialization_capabilities.min_version, in);
+        readVarUInt(query_plan_serialization_capabilities.max_version, in);
+        readVarUInt(query_plan_serialization_capabilities.formats, in);
+    }
 }
 
 }

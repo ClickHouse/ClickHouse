@@ -17,6 +17,8 @@
 #include <Core/InterserverSecretHash.h>
 #include <Core/NativeProtocolHandshake.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/QueryProcessingStage.h>
@@ -81,11 +83,13 @@
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 
 #if USE_SSL
 #    include <Poco/Net/SecureStreamSocket.h>
 #    include <Poco/Net/SecureStreamSocketImpl.h>
 #    include <Common/Crypto/X509Certificate.h>
+#    include <openssl/rand.h>
 #endif
 
 #include <Core/Protocol.h>
@@ -179,6 +183,7 @@ namespace ProfileEvents
     extern const Event MergeTreeReadTaskRequestsSentElapsedMicroseconds;
     extern const Event MergeTreeAllRangesAnnouncementsSentElapsedMicroseconds;
     extern const Event FileProgressCallbackInvocations;
+    extern const Event AutoParallelReplicasStatisticsReceived;
 }
 
 namespace DB::ErrorCodes
@@ -191,6 +196,7 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int OPENSSL_ERROR;
     extern const int SOCKET_TIMEOUT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
@@ -463,8 +469,9 @@ void TCPHandler::runImpl()
                 return chunked_srv;
             };
 
-            bool out_chunked = is_chunked(server.config().getString("proto_caps.send", "notchunked"), proto_recv_chunked_cl, "send");
-            bool in_chunked = is_chunked(server.config().getString("proto_caps.recv", "notchunked"), proto_send_chunked_cl, "recv");
+            const auto connection_config = server.context()->getServerConnectionConfig();
+            bool out_chunked = is_chunked(connection_config->proto_caps_send, proto_recv_chunked_cl, "send");
+            bool in_chunked = is_chunked(connection_config->proto_caps_recv, proto_send_chunked_cl, "recv");
 
             if (out_chunked)
                 out->enableChunked();
@@ -1027,7 +1034,8 @@ void TCPHandler::runImpl()
                 processOrdinaryQuery(*query_state);
                 query_state->io.onFinish();
 
-                /// See the comment above.
+                /// Send the remaining counters together with those added by `onFinish`. For short queries
+                /// with no interactive updates this is the only `ProfileEvents` packet.
                 std::lock_guard lock(*callback_mutex);
                 sendSelectProfileEvents(*query_state);
             }
@@ -1407,12 +1415,12 @@ bool TCPHandler::receivePacketsExpectQuery(std::shared_ptr<QueryState> & state)
 }
 
 
-bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & state)
+bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & state, PushingPipelineExecutor * executor)
 {
     std::lock_guard lock(*callback_mutex);
     try
     {
-        return receivePacketsExpectData(state);
+        return receivePacketsExpectData(state, executor);
     }
     catch (...)
     {
@@ -1421,7 +1429,7 @@ bool TCPHandler::receivePacketsExpectDataConcurrentWithExecutor(QueryState & sta
     }
 }
 
-bool TCPHandler::receivePacketsExpectData(QueryState & state)
+bool TCPHandler::receivePacketsExpectData(QueryState & state, PushingPipelineExecutor * executor)
 {
     /// Poll interval should not be greater than receive_timeout
     constexpr UInt64 min_timeout_us = 5000; // 5 ms
@@ -1435,14 +1443,23 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
 
     while (tcp_server.isOpen() || !server.isCancelled())
     {
-        while (!in->poll(timeout_us))
         {
-            size_t elapsed = size_t(watch.elapsedSeconds());
-            if (elapsed > size_t(receive_timeout.totalSeconds()))
+            if (executor && !in->poll(0))
+                executor->parkCPUSlot();
+            SCOPE_EXIT({
+                if (executor)
+                    executor->unparkCPUSlot();
+            });
+
+            while (!in->poll(timeout_us))
             {
-                throw NetException(ErrorCodes::SOCKET_TIMEOUT,
-                                "Timeout exceeded while receiving data from client. Waited for {} seconds, timeout is {} seconds.",
-                                elapsed, receive_timeout.totalSeconds());
+                size_t elapsed = size_t(watch.elapsedSeconds());
+                if (elapsed > size_t(receive_timeout.totalSeconds()))
+                {
+                    throw NetException(ErrorCodes::SOCKET_TIMEOUT,
+                                    "Timeout exceeded while receiving data from client. Waited for {} seconds, timeout is {} seconds.",
+                                    elapsed, receive_timeout.totalSeconds());
+                }
             }
         }
 
@@ -1476,6 +1493,11 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state)
 
             case Protocol::Client::QueryPlan:
                 return receiveQueryPlan(state);
+
+            case Protocol::Client::DataflowStatistics:
+                /// Not data: the caller must not take it for a block.
+                receiveDataflowStatistics(state);
+                continue;
 
             case Protocol::Client::Ping:
                 /// The result is being sent concurrently by another thread, so we cannot write to `out` here.
@@ -1632,6 +1654,10 @@ void TCPHandler::processInsertQuery(QueryState & state)
 
     auto run_executor = [&](auto & executor, Block processed_data)
     {
+        PushingPipelineExecutor * single_thread_executor = nullptr;
+        if constexpr (std::is_same_v<decltype(executor), PushingPipelineExecutor &>)
+            single_thread_executor = &executor;
+
         try
         {
             /// Made above the rest of the lines,
@@ -1644,7 +1670,7 @@ void TCPHandler::processInsertQuery(QueryState & state)
             else
                 startInsertQuery(state);
 
-            while (receivePacketsExpectDataConcurrentWithExecutor(state))
+            while (receivePacketsExpectDataConcurrentWithExecutor(state, single_thread_executor))
             {
                 executor.push(std::move(state.block_for_insert));
 
@@ -1863,7 +1889,6 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
         sendProfileInfo(state, executor.getProfileInfo());
         sendProgress(state);
         sendLogs(state);
-        sendSelectProfileEvents(state);
 
         sendData(state, {});
 
@@ -2414,7 +2439,10 @@ std::unique_ptr<Session> TCPHandler::makeSession()
 #if USE_SSL
     /// A session is made after the first packet of the connection is read, so the TLS handshake has been done.
     if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket().impl()))
+    {
         res->setTLSServerNameIndication(secure_socket->getServerNameIndication());
+        res->setTLSConnectionParameters(getTLSConnectionParameters(secure_socket->ssl()));
+    }
 #endif
 
     return res;
@@ -2614,9 +2642,10 @@ void TCPHandler::receiveHello()
 
         auto create_challenge = []()
         {
-            pcg64_fast rng(randomSeed());
-            UInt64 rand = rng();
-            return encodeSHA256(&rand, sizeof(rand));
+            String challenge(32, '\0');
+            if (RAND_bytes(reinterpret_cast<unsigned char *>(challenge.data()), static_cast<int>(challenge.size())) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "Cannot generate the challenge for SSH key authentication: {}", getOpenSSLErrors());
+            return challenge;
         };
 
         String challenge = create_challenge();
@@ -2658,7 +2687,12 @@ void TCPHandler::receiveAddendum()
         session->setQuotaClientKey(quota_key);
 
     NativeProtocolHandshake::readClientAddendumAfterQuotaKey(
-        *in, client_tcp_protocol_version, proto_send_chunked_cl, proto_recv_chunked_cl, client_parallel_replicas_protocol_version);
+        *in,
+        client_tcp_protocol_version,
+        proto_send_chunked_cl,
+        proto_recv_chunked_cl,
+        client_parallel_replicas_protocol_version,
+        client_query_plan_serialization_capabilities);
 }
 
 
@@ -2694,8 +2728,9 @@ void TCPHandler::sendHello()
         writeVarUInt(VERSION_PATCH, *out);
     if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_CHUNKED_PACKETS)
     {
-        const auto proto_send = server.config().getString("proto_caps.send", "notchunked");
-        const auto proto_recv = server.config().getString("proto_caps.recv", "notchunked");
+        const auto connection_config = server.context()->getServerConnectionConfig();
+        const auto & proto_send = connection_config->proto_caps_send;
+        const auto & proto_recv = connection_config->proto_caps_recv;
         check_hello_field_size(proto_send, "proto_caps.send");
         check_hello_field_size(proto_recv, "proto_caps.recv");
         writeStringBinary(proto_send, *out);
@@ -2756,6 +2791,14 @@ void TCPHandler::sendHello()
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_VERSIONED_CLUSTER_FUNCTION_PROTOCOL)
     {
         writeVarUInt(DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION, *out);
+    }
+
+    /// The maximum version is already sent above.
+    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE)
+    {
+        const QueryPlanSerializationCapabilities own;
+        writeVarUInt(own.min_version, *out);
+        writeVarUInt(own.formats, *out);
     }
 
     out->sync();
@@ -2897,6 +2940,8 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         /// compatibility decisions below would wrongly downgrade, and a second distributed hop
         /// would trip the zero-version check in `RemoteQueryExecutor` during a rolling upgrade.
         client_info.setClientVersionFromConnectionIfUnknown();
+        /// A client that reports 0.0.0 in `Hello` too has this server as its initiator.
+        client_info.setInitiatorVersionIfUnset();
 
         /// `http_host` and `tls_sni` tell under which host name the initial query addressed the cluster.
         if (client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
@@ -3191,7 +3236,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
     state->query_context->addQueryParameters(passed_params);
 
-    state->allow_partial_result_on_first_cancel = state->query_context->getSettingsRef()[Setting::partial_result_on_first_cancel];
+    /// `processCancel` reads the setting from the context, which also gets the `SETTINGS` clause of the query. This only
+    /// turns it off for a phase that has no partial result.
+    state->allow_partial_result_on_first_cancel = true;
 
     /// For testing hedged requests
     if (unlikely(sleep_after_receiving_query.totalMilliseconds()))
@@ -3226,12 +3273,31 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     FailPointInjection::pauseFailPoint(FailPoints::tcp_handler_pause_before_query_plan_deserialization);
 
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
-    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
+    /// Other servers send plans as secondary queries, also without a `secret`, so a step header mismatch in them stays
+    /// `LOGICAL_ERROR`. `query_kind` is declared by the client and is used here only to choose the error code.
+    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context),
+        /* skip_data */ false,
+        /* external_data */ !is_interserver_authenticated && query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
     state.at_packet_boundary = true;
-    LOG_TRACE(log, "Received query plan");
+    LOG_TRACE(log, "Received query plan from a client that supports {}", client_query_plan_serialization_capabilities.toString());
 
     state.plan_and_sets = std::make_shared<QueryPlanAndSets>(std::move(plan_and_sets));
     return true;
+}
+
+void TCPHandler::receiveDataflowStatistics(QueryState & state)
+{
+    /// Only the initiator of a parallel replicas query sends it, between the query and the end of the external tables.
+    if (state.read_all_data || !state.query_context || !state.query_context->getClientInfo().collaborate_with_initiator
+        || client_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
+        throwUnexpectedPacket(Protocol::Client::DataflowStatistics);
+
+    ParallelReplicasDataflowStatistics statistics;
+    statistics.deserialize(*in);
+    state.at_packet_boundary = true;
+
+    if (getRuntimeDataflowStatisticsCache().addReceived(statistics.key, statistics.statistics))
+        ProfileEvents::increment(ProfileEvents::AutoParallelReplicasStatisticsReceived);
 }
 
 bool TCPHandler::processData(QueryState & state, bool scalar)
@@ -3324,7 +3390,7 @@ bool TCPHandler::skipDataPacket(QueryState & state)
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     if (state.compression == Protocol::Compression::Enable)
     {
-        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
         /// For every query kind: `query_kind` is declared by the client.
         if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
             compressed_in->refuseGatedCodecs();
@@ -3355,7 +3421,7 @@ void TCPHandler::initBlockInput(QueryState & state)
 
         if (state.compression == Protocol::Compression::Enable)
         {
-            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
             /// For every query kind: `query_kind` is declared by the client. Other servers send only generally available codecs.
             if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
                 compressed_in->refuseGatedCodecs();
@@ -3475,7 +3541,9 @@ void TCPHandler::checkIfQueryCanceled(QueryState & state)
 
 void TCPHandler::processCancel(QueryState & state)
 {
-    if (state.allow_partial_result_on_first_cancel && !state.stop_read_return_partial_result)
+    /// The context has the `SETTINGS` clause of the query once it is parsed, which is before the planning that can be canceled.
+    if (state.allow_partial_result_on_first_cancel && !state.stop_read_return_partial_result
+        && state.query_context && state.query_context->getSettingsRef()[Setting::partial_result_on_first_cancel])
     {
         state.stop_read_return_partial_result = true;
         LOG_INFO(log, "Received 'Cancel' packet from the client, returning partial result.");
@@ -3898,7 +3966,7 @@ bool TCPHandler::connectionLimitReached()
 
 Poco::Net::SocketAddress TCPHandler::getClientAddress(const ClientInfo & client_info)
 {
-    const bool use_forwarded_address = server.config().getBool("auth_use_forwarded_address", false);
+    const bool use_forwarded_address = server.context()->getAuthUseForwardedAddress();
     if (!use_forwarded_address || client_info.forwarded_for.empty())
         return socket().peerAddress();
 
@@ -3917,7 +3985,7 @@ Poco::Net::SocketAddress TCPHandler::getClientAddress(const ClientInfo & client_
 
 Poco::Net::SocketAddress TCPHandler::getClientAddressNoThrow()
 {
-    if (server.config().getBool("auth_use_forwarded_address", false))
+    if (server.context()->getAuthUseForwardedAddress())
     {
         if (auto forwarded_address = session->getClientInfo().getLastForwardedFor())
             return *forwarded_address;

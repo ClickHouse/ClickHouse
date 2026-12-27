@@ -32,12 +32,10 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/HTTPSClientSession.h>
 #include <Poco/Net/NetException.h>
-#include <Poco/Net/SSLException.h>
 #include <Poco/RegularExpression.h>
 #include <Poco/Timespan.h>
 #include <Poco/URI.h>
 
-#include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <sys/stat.h>
 
@@ -289,13 +287,6 @@ Poco::Net::Context::Ptr SslContextFor(
       /*certificateFile=*/"", ca_location,
       Poco::Net::Context::VERIFY_STRICT, /*verificationDepth=*/9,
       /*loadDefaultCAs=*/ca_location.empty()));
-  // `TLSV1_2_CLIENT_USE` only selects `TLS_client_method`, which accepts any
-  // protocol version the OpenSSL build allows; set the TLS 1.2 floor explicitly.
-  if (SSL_CTX_set_min_proto_version(context->sslContext(), TLS1_2_VERSION) !=
-      1) {
-    throw Poco::Net::SSLContextException(
-        "Cannot set the minimum TLS protocol version to TLS 1.2");
-  }
   (*contexts)[ca_location] = CachedContext{trust_store_fingerprint, context};
   return context;
 }

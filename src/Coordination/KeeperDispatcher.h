@@ -20,7 +20,6 @@
 #include <Common/MultiVersion.h>
 #include <Common/Macros.h>
 #include <Poco/JSON/Object.h>
-#include <Coordination/KeeperRequestDispatcherOld.h>
 #include <Coordination/KeeperRequestDispatcher.h>
 
 #include <future>
@@ -28,7 +27,7 @@
 namespace DB
 {
 
-/// KeeperRequestDispatcherOld dispatches regular request processing, this class manages everything else:
+/// KeeperRequestDispatcher dispatches regular request processing, this class manages everything else:
 /// snapshots, new session id assignment, expired session cleanup etc.
 class KeeperDispatcher
 {
@@ -51,7 +50,7 @@ private:
     /// When client connects to the server for the first time it doesn't have session_id.
     /// It request it from server. We give temporary internal id for such requests just to match
     /// client with its response. This is a map of in-progress SessionID requests.
-    /// After a proper session id is assigned, session lives in KeeperRequestDispatcherOld's session map.
+    /// After a proper session id is assigned, session lives in KeeperRequestDispatcher's session map.
     mutable std::mutex new_session_id_mutex;
     std::unordered_map<int64_t, std::promise<int64_t>> new_session_id_requests;
 
@@ -69,9 +68,6 @@ private:
     /// RAFT wrapper.
     std::unique_ptr<KeeperServer> server;
 
-    /// Exactly one of these is non-null.
-    /// Hopefully KeeperRequestDispatcher will work well and we'll delete KeeperRequestDispatcherOld soon.
-    std::unique_ptr<KeeperRequestDispatcherOld> dispatcher_old;
     std::unique_ptr<KeeperRequestDispatcher> dispatcher;
 
     KeeperConnectionStats keeper_stats;
@@ -98,8 +94,8 @@ private:
     /// It lets non-TCP protocol handlers finish while the Keeper state and RAFT remain live.
     std::atomic<bool> tcp_connections_draining{false};
 
-    /// Set after all request and response producers have stopped. Queue accounting can be
-    /// finalized after the TCP handlers have released their pending responses.
+    /// Set by `shutdownBeforeConnectionsFinish` once the request dispatcher is stopped.
+    /// `shutdownAfterConnectionsFinish` then stops RAFT and finalizes the queue accounting.
     std::atomic<bool> ready_to_finish_shutdown{false};
     std::atomic<bool> shutdown_finished{false};
 
@@ -204,12 +200,12 @@ public:
     /// `closed_all_connections` should be false if there may be any remaining KeeperTCPHandler instances.
     void shutdown(bool closed_all_connections);
 
-    /// Stop all request and response producers and complete pending session-ID requests.
-    /// TCP handlers can then finish without waiting for the Keeper session timeout.
+    /// Stop the request dispatcher and complete pending session-ID requests, so the TCP handlers
+    /// can finish. RAFT stays up: a finishing handler can still read it.
     void shutdownBeforeConnectionsFinish();
 
-    /// Drain the queues after TCP handlers finish and check their byte accounting when all
-    /// connections closed. Must be called after `shutdownBeforeConnectionsFinish`.
+    /// Stop RAFT, then drain the queues and check their byte accounting when all connections closed.
+    /// Call it after `shutdownBeforeConnectionsFinish`, once the TCP handlers that may read the RAFT state have finished.
     void shutdownAfterConnectionsFinish(bool closed_all_connections);
 
     void forceRecovery();
@@ -218,7 +214,6 @@ public:
     bool putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64);
 
     /// Same as `putRequest`, but does not wait when the request queue is full (see `KeeperRequestDispatcher::tryPutRequest`).
-    /// The old dispatcher has no such try, so with it the call waits as `putRequest` does.
     PutRequestResult tryPutRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry);
 
     /// Get new session ID
