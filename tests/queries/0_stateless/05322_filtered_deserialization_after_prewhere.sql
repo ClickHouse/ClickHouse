@@ -5,6 +5,8 @@ SET enable_analyzer = 1;
 SET optimize_move_to_prewhere = 0;
 -- The columns cache holds whole granules, the columns read through it are not filtered (tested separately below).
 SET use_columns_cache = 0;
+-- Disable force_primary_key_reverse_order: the `virtual` query hashes `_part_offset`, which depends on the sort direction.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS t_filtered_deserialization;
 
