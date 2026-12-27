@@ -87,7 +87,8 @@ bool MergeProjectionPartsTask::executeStep()
         const CompressionCodecPtr inherited_codec = new_data_part->default_codec_is_approximate ? nullptr : new_data_part->default_codec;
         projection_future_part->assign(
             std::move(const_selected_parts), /*patch_parts_=*/ {}, &projection, inherited_codec, new_data_part->info.level);
-        projection_future_part->name = fmt::format("{}_{}", projection.name, ++block_num);
+        ++block_num;
+        projection_future_part->name = fmt::format("{}_{}", projection.name, block_num);
         projection_future_part->part_info = {"all", 0, 0, 0};
 
         MergeTreeData::MergingParams projection_merging_params;

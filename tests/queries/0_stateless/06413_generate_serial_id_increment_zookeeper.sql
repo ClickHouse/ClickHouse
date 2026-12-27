@@ -25,10 +25,10 @@ WITH
     (SELECT has(enabled_feature_flags, 'INCREMENT') FROM system.zookeeper_connection WHERE name = 'default') AS is_advertised,
     (
         SELECT count() FROM system.zookeeper_log
-        WHERE event_date >= yesterday() AND type = 'Request' AND op_num = 'Increment' AND endsWith(path, '/' || currentDatabase() || '_concurrent')
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND op_num = 'Increment' AND endsWith(path, '/' || currentDatabase() || '_concurrent')
     ) AS increments,
     (
         SELECT count() FROM system.zookeeper_log
-        WHERE event_date >= yesterday() AND type = 'Request' AND op_num = 'Set' AND endsWith(path, '/' || currentDatabase() || '_concurrent')
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND op_num = 'Set' AND endsWith(path, '/' || currentDatabase() || '_concurrent')
     ) AS writes
 SELECT (increments > 0) = is_advertised, (writes = 0) = is_advertised;
