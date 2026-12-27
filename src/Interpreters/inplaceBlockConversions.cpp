@@ -228,14 +228,18 @@ void replaceIdentifier(ASTPtr & ast, std::vector<String> && name_parts)
 }
 
 /// As in a SELECT, `a.b` is the column `a.b` if the table has one, not a subcolumn of `a`, unless the expression binds this name.
-void bindCompoundNamesToColumns(ASTPtr & ast, const ColumnsDescription & columns, const NameSet & bound_names)
+/// Collects the names of one part: only they can still mean a column of the table.
+void bindCompoundNamesToColumns(ASTPtr & ast, const ColumnsDescription & columns, const NameSet & bound_names, NameSet & short_names)
 {
     checkStackSize();
 
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (identifier->compound() && columns.has(identifier->name()) && !isLambdaParameterReference(*identifier, bound_names))
-            replaceIdentifier(ast, {identifier->name()});
+        String name = identifier->name();
+        if (identifier->compound() && columns.has(name) && !isLambdaParameterReference(*identifier, bound_names))
+            replaceIdentifier(ast, {name});
+        if (!ast->as<ASTIdentifier &>().compound())
+            short_names.insert(name);
         return;
     }
 
@@ -243,12 +247,12 @@ void bindCompoundNamesToColumns(ASTPtr & ast, const ColumnsDescription & columns
     {
         NameSet names = bound_names;
         names.merge(getLambdaBoundNames(*lambda));
-        bindCompoundNamesToColumns(lambda->arguments->children[1], columns, names);
+        bindCompoundNamesToColumns(lambda->arguments->children[1], columns, names, short_names);
         return;
     }
 
     for (auto & child : ast->children)
-        bindCompoundNamesToColumns(child, columns, bound_names);
+        bindCompoundNamesToColumns(child, columns, bound_names, short_names);
 }
 
 bool hasFreeReference(const ASTPtr & ast, const String & name, const NameSet & lambda_parameters)
@@ -520,13 +524,15 @@ void addDefaultRequiredExpressionsRecursively(
 
         NameSet bound_names;
         collectLambdaBodyAliases(column_default_expr, bound_names);
-        bindCompoundNamesToColumns(column_default_expr, columns, bound_names);
+        NameSet short_names;
+        bindCompoundNamesToColumns(column_default_expr, columns, bound_names, short_names);
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
         RequiredSourceColumnsVisitor::Data columns_context;
         RequiredSourceColumnsVisitor(columns_context).visit(column_default_expr);
         NameSet required_columns_names = columns_context.requiredColumns();
+        std::erase_if(required_columns_names, [&](const auto & name) { return columns.has(name) && !short_names.contains(name); });
 
         /// The expression may read a subcolumn of a column that is not in the block and is calculated here as well
         /// (`d DEFAULT a.x.y` next to an omitted `a.x`), or of a column of the block whose NULLs are replaced by its

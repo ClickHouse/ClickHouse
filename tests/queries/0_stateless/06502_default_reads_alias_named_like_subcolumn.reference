@@ -41,7 +41,10 @@ an omitted stored column	11	11	11
 a2
 -- a name that the expression itself binds still wins over the column, as in a SELECT
 lambda	777	777
-alias	50	50
+alias	1	50	50
+alias	2	50	50
+alias in a lambda	1	2
+alias in a lambda	2	4
 -- the inputs of an ALIAS are not read for a lambda parameter with its name
 499500
 499500

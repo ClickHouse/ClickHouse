@@ -152,10 +152,15 @@ CREATE TABLE t_bound_by_lambda (public UInt64, tup Tuple(p UInt64), `tup.p` UInt
 ENGINE = MergeTree ORDER BY public;
 INSERT INTO t_bound_by_lambda (public, tup) VALUES (11, tuple(777));
 SELECT 'lambda', d, arraySum(tup -> tup.p, [tup]) FROM t_bound_by_lambda;
-CREATE TABLE t_bound_by_alias (public UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public, d UInt64 DEFAULT ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p)
-ENGINE = MergeTree ORDER BY public;
-INSERT INTO t_bound_by_alias (public, tup) VALUES (11, tuple(777));
-SELECT 'alias', d, ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p FROM t_bound_by_alias;
+-- This ALIAS throws, so the rows show that it is not calculated for the name of the expression.
+CREATE TABLE t_bound_by_alias (id UInt64, s String, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS toUInt64(s)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_bound_by_alias (id, s, tup) VALUES (1, 'a', tuple(777));
+ALTER TABLE t_bound_by_alias
+    ADD COLUMN d UInt64 DEFAULT ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p,
+    ADD COLUMN d_lambda UInt64 DEFAULT arraySum(v -> (tuple(v)::Tuple(p UInt64) AS tup).p + tup.p, [id]);
+INSERT INTO t_bound_by_alias (id, s, tup) VALUES (2, 'a', tuple(777));
+SELECT 'alias', id, d, ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p FROM t_bound_by_alias ORDER BY id;
+SELECT 'alias in a lambda', id, d_lambda FROM t_bound_by_alias ORDER BY id;
 
 SELECT '-- the inputs of an ALIAS are not read for a lambda parameter with its name';
 CREATE TABLE t_lambda_reads (id UInt64, tup Tuple(p UInt64), s String, `tup.p` UInt64 ALIAS length(s), twin_p UInt64 ALIAS length(s))
