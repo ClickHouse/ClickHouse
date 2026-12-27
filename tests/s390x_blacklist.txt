@@ -703,7 +703,7 @@
 06254_negative_limit_by_adjacent_groups
 4060_row_policy_projection_not_found_column
 
-    Byte order of lengths, levels, dictionary indexes and values in `Parquet` and of string offsets in `Arrow`.
+    Byte order of lengths, levels, dictionary indexes and values in `Parquet`.
 02149_schema_inference_create_table_syntax
 02155_multiple_inserts_for_formats_with_suffix
 02245_parquet_always_null_type
@@ -818,7 +818,6 @@
 05998_parquet_skip_prewhere_for_matching_row_groups
 06016_parquet_skip_prewhere_columns_cache
 06041_parquet_prewhere_read_rows
-06057_arrow_nested_geo_case_insensitive_matching
 06134_lazy_materialization_global_row_index_column
 06155_key_condition_byte_prefix
 
