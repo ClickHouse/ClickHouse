@@ -90,3 +90,9 @@ SELECT * FROM format(CSV, 'x Tuple(Nullable(Int32), Int32)', $$"(NULL,1)"$$) SET
 SELECT 'round trip';
 SELECT * FROM format(CSV, 'x Tuple(Nullable(Int32), Int32)', $$\N,0$$);
 SELECT * FROM format(CSV, 'a UInt8, t Tuple(Nullable(Int32), Int32), b UInt8', $$1,\N,5,2$$);
+
+SET input_format_csv_empty_as_default = 1, input_format_csv_detect_header = 0, input_format_csv_deserialize_separate_columns_into_tuple = 1;
+SELECT * FROM format(CSV, 't Tuple(Tuple(), UInt8)', (SELECT formatRow('CSV', tuple(tuple(), toUInt8(2)))));
+SELECT * FROM format(CSVWithNames, 't Tuple(Tuple(), UInt8), n UInt8', 't,n\n,3,4\n');
+SELECT * FROM format(CSV, 't Tuple(Tuple(Tuple(), UInt8), UInt8)', ',5,6\n');
+SELECT * FROM format(CSV, 't Tuple(UInt8, UInt8), n UInt8', ',7\n');

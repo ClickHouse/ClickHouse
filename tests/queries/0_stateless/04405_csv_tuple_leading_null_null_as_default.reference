@@ -39,3 +39,7 @@ separate columns disabled
 round trip
 (NULL,0)
 1	(NULL,5)	2
+((),2)
+((),3)	4
+(((),5),6)
+(0,0)	7
