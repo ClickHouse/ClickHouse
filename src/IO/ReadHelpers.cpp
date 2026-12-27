@@ -3,6 +3,7 @@
 #include <Common/Hex.h>
 #include <Common/PODArray.h>
 #include <Common/StringUtils.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/memcpySmall.h>
 #include <Common/checkStackSize.h>
 #include <Formats/FormatSettings.h>
@@ -1401,6 +1402,8 @@ template bool readJSONStringInto<PaddedPODArray<UInt8>, bool>(PaddedPODArray<UIn
 template void readJSONStringInto<NullOutput>(NullOutput & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 template void readJSONStringInto<String>(String & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 template bool readJSONStringInto<String, bool>(String & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
+template void readJSONStringInto<StringWithMemoryTracking>(StringWithMemoryTracking & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
+template bool readJSONStringInto<StringWithMemoryTracking, bool>(StringWithMemoryTracking & s, ReadBuffer & buf, const FormatSettings::JSON & settings);
 
 template <typename Vector, typename ReturnType, char opening_bracket, char closing_bracket>
 ReturnType readJSONObjectOrArrayPossiblyInvalid(Vector & s, ReadBuffer & buf)
