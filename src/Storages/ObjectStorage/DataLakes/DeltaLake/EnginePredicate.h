@@ -60,7 +60,8 @@ public:
     /// `Predicate references unknown column` if the path is not in the schema of the table.
     /// So it has to be a column of the table or a field of its struct (`t.x`), but not a subcolumn
     /// that exists only in ClickHouse (e.g. `c.null`, `arr.size0`, `m.keys`): the kernel would
-    /// take it for a field of a struct. The comparisons with such columns are not translated.
+    /// take it for a field of a struct. Nor can it be the name of a field with a dot in its own name:
+    /// the kernel would look for another field. The comparisons with such columns are not translated.
     [[nodiscard]] bool canReferenceColumn(const std::string & name) const;
 
 private:

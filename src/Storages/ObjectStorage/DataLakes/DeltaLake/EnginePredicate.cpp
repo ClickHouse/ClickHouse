@@ -178,6 +178,36 @@ namespace
             visitors.forOperands(swapped)};
     }
 
+    /// Looks for the fields among `names` and the struct fields below them whose names joined with dots are `name`.
+    /// Sets `found` if there is one, and `dotted` if a field name on the path to one of them contains a dot.
+    void findFieldPaths(
+        const DB::Names & names, const DB::DataTypes & types, std::string_view name, bool dotted_path, bool & found, bool & dotted)
+    {
+        for (size_t i = 0; i < names.size(); ++i)
+        {
+            if (!name.starts_with(names[i]))
+                continue;
+
+            const bool path_has_dot = dotted_path || names[i].contains('.');
+            const auto rest = name.substr(names[i].size());
+            if (rest.empty())
+            {
+                found = true;
+                dotted |= path_has_dot;
+                continue;
+            }
+
+            /// `null` is the null map of a `Nullable` column, not a field of the struct.
+            if (!rest.starts_with('.') || (types[i]->isNullable() && (rest == ".null" || rest.starts_with(".null."))))
+                continue;
+
+            const auto type = DB::removeNullable(types[i]);
+            const auto * tuple = typeid_cast<const DB::DataTypeTuple *>(type.get());
+            if (tuple && tuple->hasExplicitNames())
+                findFieldPaths(tuple->getElementNames(), tuple->getElements(), rest.substr(1), path_has_dot, found, dotted);
+        }
+    }
+
     /// Registers the column `name` in the kernel expression. The name is split at dots into the parts of a nested
     /// column, as the kernel did itself when it took the name as one string.
     uintptr_t visitColumn(::KernelExpressionVisitorState * state, const std::string & name)
@@ -210,42 +240,10 @@ std::shared_ptr<EnginePredicate> getEnginePredicate(
 
 bool EnginePredicate::canReferenceColumn(const std::string & name) const
 {
-    for (const auto & column : table_schema)
-    {
-        if (name == column.name)
-        {
-            /// The kernel would split the name of such a column into a path.
-            return !name.contains('.');
-        }
-
-        if (!name.starts_with(column.name) || name.size() <= column.name.size() || name[column.name.size()] != '.')
-            continue;
-
-        /// Every element of the rest of the path must be a named field of a struct.
-        auto type = column.type;
-        std::string_view path = std::string_view(name).substr(column.name.size() + 1);
-        while (true)
-        {
-            /// `null` is the null map of a `Nullable` column, not a field of the struct.
-            const bool is_nullable = type->isNullable();
-            const auto * tuple = typeid_cast<const DB::DataTypeTuple *>(DB::removeNullable(type).get());
-            if (!tuple || !tuple->hasExplicitNames())
-                return false;
-
-            const auto pos = path.find('.');
-            const auto field = path.substr(0, pos);
-            const auto index = tuple->tryGetPositionByName(field);
-            if (!index || (is_nullable && field == "null"))
-                return false;
-
-            if (pos == std::string_view::npos)
-                return true;
-
-            type = tuple->getElement(*index);
-            path = path.substr(pos + 1);
-        }
-    }
-    return false;
+    bool found = false;
+    bool dotted = false;
+    findFieldPaths(table_schema.getNames(), table_schema.getTypes(), name, /* dotted_path */ false, found, dotted);
+    return found && !dotted;
 }
 
 /// Contains state for EngineIterator
