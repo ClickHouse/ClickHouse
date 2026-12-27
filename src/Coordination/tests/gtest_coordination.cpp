@@ -1082,7 +1082,8 @@ TEST_P(CoordinationTest, TestRequestBatchLogEntry)
     int64_t next_xid = 1;
     const auto make_request = [&](int64_t session_id, ZooKeeperRequestPtr request)
     {
-        request->xid = next_xid++;
+        request->xid = next_xid;
+        ++next_xid;
         return KeeperRequestForSession{.session_id = session_id, .request = std::move(request)};
     };
     const auto make_create = [&](int64_t session_id, const std::string & path, const std::string & data)
@@ -2393,7 +2394,7 @@ TEST(KeeperOverDispatcherMulti, CallbackPromotesFailedMultiAggregateError)
     /// shape KeeperStorage builds for a failed multi, and check what the user callback
     /// receives as the aggregate error. Fails if multi() stops promoting the failing
     /// subresponse error.
-    auto aggregate_seen_by_callback = [&](std::vector<Error> sub_errors, Error aggregate)
+    auto aggregate_seen_by_callback = [&](const std::vector<Error> & sub_errors, Error aggregate)
     {
         auto response = std::make_shared<ZooKeeperMultiWriteResponse>();
         response->error = aggregate;
@@ -2850,7 +2851,7 @@ TEST(KeeperDispatcher, ReadWaitForWriteIsObserved)
         /// exactly the window `dispatchThread` would add into.
         auto mid_drain_read = makeReadRequest(/*session_id=*/ 5, /*xid=*/ 3, "/");
         bool added_mid_drain = false;
-        fixture.on_response = [&](DB::KeeperResponseForSession)
+        fixture.on_response = [&](const DB::KeeperResponseForSession &)
         {
             if (added_mid_drain)
                 return;
@@ -3350,6 +3351,47 @@ TEST(KeeperDispatcher, RequestQueueBytesUseCostStoredAtPush)
 
     dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
     EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), 0);
+}
+
+/// `clusterUpdateThread` retries an action that is not `Accepted` at the head of its queue, so a transfer
+/// to the server that already leads must be `Accepted`.
+TEST(KeeperServer, TransferLeadershipToCurrentLeaderIsAccepted)
+{
+    ChangelogDirTest dir{"./transfer_leadership_to_leader_logs"};
+
+    /// Raft port 0 is picked by the OS. No client port: one equal to the raft port is refused.
+    std::string xml = R"(<clickhouse><keeper_server>
+        <server_id>1</server_id>
+        <create_snapshot_on_exit>false</create_snapshot_on_exit>
+        <raft_configuration><server>
+            <id>1</id><hostname>localhost</hostname><port>0</port>
+        </server></raft_configuration>
+    </keeper_server></clickhouse>)";
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
+
+    auto keeper_context = ::makeKeeperContext(false);
+    keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));
+    keeper_context->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", dir.path));
+    keeper_context->setStateFileDisk(std::make_shared<DB::DiskLocal>("StateFile", dir.path));
+
+    DB::SnapshotsQueue snapshots_queue{1};
+    DB::KeeperSnapshotManagerS3 snapshot_s3;
+    DB::KeeperServer server(
+        DB::KeeperConfiguration::loadFromConfig(*config, true),
+        *config,
+        [](DB::KeeperResponseForSession) {},
+        snapshots_queue,
+        keeper_context,
+        snapshot_s3,
+        [](uint64_t, const DB::KeeperRequestForSession &, int32_t) {});
+
+    server.startup(*config);
+    SCOPE_EXIT(server.shutdown());
+    server.waitInit();
+    ASSERT_TRUE(server.isLeader());
+
+    EXPECT_EQ(server.applyConfigUpdate(DB::TransferLeadership{1}), DB::KeeperServer::ConfigUpdateState::Accepted);
+    EXPECT_TRUE(server.isLeader());
 }
 
 #endif
