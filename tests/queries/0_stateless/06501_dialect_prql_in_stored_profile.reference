@@ -1,0 +1,6 @@
+--- a stored profile is read by the next start
+CREATE SETTINGS PROFILE `p_prql` SETTINGS dialect = \'prql\'
+--- switching back in the client
+1
+--- switching back in an HTTP session
+1
