@@ -4527,8 +4527,7 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
                 // after we have processed the query. But even this guess is
                 // beneficial so that we see proper trailing comments in "echo" and
                 // server log.
-                const char * parsed_query_end = this_query_end;
-                if (client_context->getSettingsRef()[Setting::dialect] == Dialect::q && parsed_query->as<ASTQQuery>())
+                if (query_dialect == Dialect::q && parsed_query->as<ASTQQuery>())
                 {
                     /// The lexer of ClickHouse does not know the comments of q: a trailing `/ comment` would be left for
                     /// the next query, where it would look like a `/` at the beginning of a line, which starts a block comment.
