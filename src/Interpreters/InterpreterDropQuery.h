@@ -1,10 +1,13 @@
 #pragma once
 
+#include <Common/SetWithMemoryTracking.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/IInterpreter.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/IAST_fwd.h>
 
+#include <memory>
+#include <unordered_set>
 
 namespace DB
 {
@@ -54,13 +57,19 @@ private:
     ASTPtr current_query_ptr;
     /// Is this a step of another statement rather than a DROP the user issued.
     bool internal = false;
+    /// Storages whose size check in `executeToDatabaseImpl` consumed `force_drop_table`; a second check would fail without the flag.
+    /// Keyed by `resolveStorageProxy`: the database replaces a loaded lazy proxy by its storage.
+    SetWithMemoryTracking<std::weak_ptr<IStorage>, std::owner_less<>> tables_with_checked_size;
 
     BlockIO executeSingleDropQuery(const ASTPtr & drop_query_ptr);
     BlockIO executeToDatabase(const ASTDropQuery & query);
     BlockIO executeToDatabaseImpl(const ASTDropQuery & query, DatabasePtr & database, std::vector<UUID> & uuids_to_wait);
 
     BlockIO executeToTable(ASTDropQuery & query);
-    BlockIO executeToTableImpl(const ContextPtr& context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait);
+    /// `tables_left_to_drop`: for a query on a whole database, the tables it has not dropped yet, including this one.
+    BlockIO executeToTableImpl(
+        const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait,
+        const std::unordered_set<String> * tables_left_to_drop = nullptr);
     BlockIO executeToTableFailedToLoad(
         const ContextPtr & context_,
         const ASTDropQuery & query,
