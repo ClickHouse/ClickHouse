@@ -835,7 +835,16 @@ private:
         return &local_limit_node;
     }
 
-    /// The `LimitBy` of `ORDER BY ... LIMIT n BY`: the frame `index`, or the frame above it with an expression in between.
+    /// An expression whose result in each row depends only on that row, so the replicas can drop rows before it. A function
+    /// like `rowNumberInAllBlocks` or `neighbor` depends on the other rows.
+    static bool isRowIndependentExpression(const IQueryPlanStep * step)
+    {
+        const auto * expression = typeid_cast<const ExpressionStep *>(step);
+        return expression && !expression->getExpression().hasStatefulFunctions();
+    }
+
+    /// The `LimitBy` of `ORDER BY ... LIMIT n BY`: the frame `index`, or the frame above it with a row-independent expression in
+    /// between.
     [[nodiscard]] std::optional<size_t> limitByAbove(size_t index) const
     {
         for (size_t i = 0; i < 2 && i <= index; ++i)
@@ -843,14 +852,14 @@ private:
             const auto * step = stack[index - i].node->step.get();
             if (typeid_cast<const LimitByStep *>(step))
                 return index - i;
-            if (!typeid_cast<const ExpressionStep *>(step))
+            if (!isRowIndependentExpression(step))
                 return std::nullopt;
         }
         return std::nullopt;
     }
 
-    /// The `Limit` above the `LimitBy` of the frame `limit_by_index`, with at most an expression in between, if a preliminary
-    /// `LIMIT` can be added for it on the replicas.
+    /// The `Limit` above the `LimitBy` of the frame `limit_by_index`, with at most a row-independent expression in between, if a
+    /// preliminary `LIMIT` can be added for it on the replicas.
     [[nodiscard]] const LimitStep * limitAboveLimitBy(size_t limit_by_index) const
     {
         for (size_t i = 1; i <= 2 && i <= limit_by_index; ++i)
@@ -858,7 +867,7 @@ private:
             const auto * step = stack[limit_by_index - i].node->step.get();
             if (const auto * limit = typeid_cast<const LimitStep *>(step))
                 return limit->withTies() || limit->alwaysReadTillEnd() ? nullptr : limit;
-            if (!typeid_cast<const ExpressionStep *>(step))
+            if (!isRowIndependentExpression(step))
                 return nullptr;
         }
         return nullptr;

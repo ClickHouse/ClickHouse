@@ -45,4 +45,15 @@ SELECT count(), max(c), min(c) FROM (SELECT k, count() AS c FROM (SELECT k, v FR
 SELECT 'negative LIMIT BY';
 SELECT k, groupArray(v) FROM (SELECT k, v FROM t_limit_by ORDER BY k, v LIMIT -2 BY k) GROUP BY k ORDER BY k LIMIT 3;
 
+SELECT 'row-dependent expression between the sort and LIMIT BY';
+DROP TABLE IF EXISTS t_limit_by_rn;
+CREATE TABLE t_limit_by_rn (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_limit_by_rn SELECT intDiv(number, 100), number FROM numbers(300);
+-- `rowNumberInAllBlocks` counts all rows, so the replicas do not run a local `LIMIT BY` below it.
+SELECT k, v, rowNumberInAllBlocks() AS rn FROM t_limit_by_rn ORDER BY v, k LIMIT 1 BY k SETTINGS max_threads = 1, max_block_size = 1;
+SELECT trimLeft(explain) AS step FROM (EXPLAIN actions = 0, pretty = 0, description = 0
+    SELECT k, v, rowNumberInAllBlocks() AS rn FROM t_limit_by_rn ORDER BY v, k LIMIT 1 BY k)
+WHERE step IN ('Union', 'Sorting', 'LimitBy');
+DROP TABLE t_limit_by_rn;
+
 DROP TABLE t_limit_by;

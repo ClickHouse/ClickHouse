@@ -49,3 +49,11 @@ negative LIMIT BY
 0	[9800,9900]
 1	[9801,9901]
 2	[9802,9902]
+row-dependent expression between the sort and LIMIT BY
+0	0	0
+1	100	100
+2	200	200
+LimitBy
+Sorting
+Union
+Sorting
