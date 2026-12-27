@@ -1230,6 +1230,12 @@ void StorageMaterializedView::checkMutationIsPossible(const MutationCommands & c
     getTargetTable()->checkMutationIsPossible(commands, settings);
 }
 
+StoragePtr StorageMaterializedView::getStorageForMutations(const ContextPtr &) const
+{
+    checkStatementCanBeForwarded();
+    return getTargetTable();
+}
+
 Pipe StorageMaterializedView::alterPartition(
     const StorageMetadataPtr & metadata_snapshot, const PartitionCommands & commands, ContextPtr local_context)
 {
@@ -1675,7 +1681,7 @@ void registerStorageMaterializedView(StorageFactory & factory)
             args.columns, args.mode, args.comment, args.is_restore_from_backup);
     },
     SecretArgumentsSpec{},
-    {},
+    {.stores_no_table_data = true},
     Documentation{
         .description = "Stores the result of a `SELECT` query and keeps it up to date. "
             "When data is inserted into the source table referenced in the query, the materialized view applies the query to the new rows "

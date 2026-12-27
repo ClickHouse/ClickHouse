@@ -295,21 +295,24 @@ void Connection::connectToAnyAddress(const ConnectionTimeouts & timeouts)
         catch (DB::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::Net::NetException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
         catch (Poco::TimeoutException & e)
         {
             LOG_TRACE(log_wrapper.get(), "Failed to connect to {}:{}, address: {}, error: {}", host, port, it->toString(), e.displayText());
-            if (++it == addresses.end())
+            ++it;
+            if (it == addresses.end())
                 throw;
             continue;
         }
@@ -1433,6 +1436,17 @@ void Connection::sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRang
     response.serialize(*out, server_parallel_replicas_protocol_version, server_revision);
     out->finishChunk();
     out->next();
+}
+
+void Connection::sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics)
+{
+    if (server_parallel_replicas_protocol_version < DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_DATAFLOW_STATISTICS)
+        return;
+
+    writeVarUInt(Protocol::Client::DataflowStatistics, *out);
+    statistics.serialize(*out);
+    /// Flushed with the external tables that follow.
+    out->finishChunk();
 }
 
 void Connection::sendPreparedData(ReadBuffer & input, size_t size, const String & name)
