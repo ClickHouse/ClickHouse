@@ -78,6 +78,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     if (size < 2)
         return 0;
     const UInt32 decompressed_size = static_cast<UInt32>(data[0]) | (static_cast<UInt32>(data[1]) << 8);
+    /// `ICompressionCodec::decompress` rejects a zero decompressed size before it reaches the codec.
+    if (decompressed_size == 0)
+        return 0;
     data += 2;
     size -= 2;
 

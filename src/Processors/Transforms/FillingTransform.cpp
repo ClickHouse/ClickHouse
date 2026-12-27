@@ -1102,10 +1102,10 @@ bool FillingTransform::generateSuffixIfNeeded(const Columns & input_columns, Mut
 
 bool FillingTransform::generateSuffixIfNeeded(
     const MutableColumns & result_columns,
-    MutableColumnRawPtrs res_fill_columns,
-    MutableColumnRawPtrs res_interpolate_columns,
-    MutableColumnRawPtrs res_sort_prefix_columns,
-    MutableColumnRawPtrs res_other_columns)
+    const MutableColumnRawPtrs & res_fill_columns,
+    const MutableColumnRawPtrs & res_interpolate_columns,
+    const MutableColumnRawPtrs & res_sort_prefix_columns,
+    const MutableColumnRawPtrs & res_other_columns)
 {
     logDebug("generateSuffixIfNeeded filling_row", filling_row);
     logDebug("generateSuffixIfNeeded next_row", next_row);
@@ -1146,7 +1146,8 @@ bool FillingTransform::generateSuffixIfNeeded(
         if (!filling_row.next(next_row, filling_row_changed))
             break;
 
-        if (++rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
+        ++rows_since_last_cancel_check;
+        if (rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
         {
             rows_since_last_cancel_check = 0;
             if (isCancelledOrTimeLimitExceeded())
@@ -1324,7 +1325,8 @@ void FillingTransform::transformRange(
             if (!filling_row.next(next_row, filling_row_changed))
                 break;
 
-            if (++rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
+            ++rows_since_last_cancel_check;
+            if (rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
             {
                 rows_since_last_cancel_check = 0;
                 if (isCancelledOrTimeLimitExceeded())
@@ -1351,7 +1353,8 @@ void FillingTransform::transformRange(
                 {
                     logDebug("inserting prefix filling_row", filling_row);
 
-                    if (++rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
+                    ++rows_since_last_cancel_check;
+                    if (rows_since_last_cancel_check == DEFAULT_BLOCK_SIZE)
                     {
                         rows_since_last_cancel_check = 0;
                         if (isCancelledOrTimeLimitExceeded())

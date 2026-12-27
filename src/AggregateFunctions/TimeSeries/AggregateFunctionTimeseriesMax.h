@@ -6,13 +6,13 @@
 
 #include <base/defines.h>
 
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/NaNUtils.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
 #include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 
 
@@ -45,10 +45,9 @@ struct AggregateFunctionTimeseriesMaxTraits
         return return_timestamp ? "timeSeriesTimestampOfMaxToGrid" : "timeSeriesMaxToGrid";
     }
 
-    /// The maximum and the timestamp of the sample holding it. Samples at the same timestamp are collapsed by
-    /// `TimeSeriesDuplicateTimestampRule::floatSampleWinner`. Otherwise a real value beats a NaN, and among equal values (or NaNs)
-    /// the latest timestamp wins, like in Prometheus. The order is total, so `merge` is commutative and associative.
-    struct Summary
+    /// The maximum of a bucket and the timestamp of the sample holding it.
+    /// The order of the samples is total, so `merge` is commutative and associative.
+    struct Bucket
     {
         TimestampType timestamp{};
         ValueType value{};
@@ -58,11 +57,7 @@ struct AggregateFunctionTimeseriesMaxTraits
 
         void add(TimestampType sample_timestamp, ValueType sample_value)
         {
-            if (has_value && sample_timestamp == timestamp)
-            {
-                value = TimeSeriesDuplicateTimestampRule::floatSampleWinner(value, sample_value);
-            }
-            else if (shouldReplace(sample_timestamp, sample_value))
+            if (isLess(sample_timestamp, sample_value))
             {
                 timestamp = sample_timestamp;
                 value = sample_value;
@@ -77,7 +72,7 @@ struct AggregateFunctionTimeseriesMaxTraits
                 add(timestamps[i], values[i]);
         }
 
-        void merge(const Summary & other)
+        void merge(const Bucket & other)
         {
             if (other.has_value)
                 add(other.timestamp, other.value);
@@ -106,66 +101,77 @@ struct AggregateFunctionTimeseriesMaxTraits
                     static_cast<Int64>(timestamp));
         }
 
-    private:
-        [[nodiscard]] bool shouldReplace(TimestampType candidate_timestamp, ValueType candidate_value) const
+        /// Whether the kept sample is less than the given one, so the given one replaces it.
+        /// Samples at different timestamps are ordered like in Prometheus.
+        [[nodiscard]] ALWAYS_INLINE bool isLess(TimestampType sample_timestamp, ValueType sample_value) const
         {
+            /// An empty bucket is also considered less than any sample.
             if (!has_value)
                 return true;
 
-            if (isNaN(value))
-                return !isNaN(candidate_value) || candidate_timestamp > timestamp;
+            /// A NaN is less than any number.
+            const bool value_is_nan = isNaN(value);
+            if (value_is_nan != isNaN(sample_value))
+                return value_is_nan;
 
-            if (isNaN(candidate_value))
-                return false;
+            if (!value_is_nan && value != sample_value)
+                return value < sample_value;
 
-            if (candidate_value != value)
-                return candidate_value > value;
+            /// Of equal values or two NaNs the sample with the smaller timestamp is also considered less.
+            if (timestamp != sample_timestamp)
+                return timestamp < sample_timestamp;
 
-            return candidate_timestamp > timestamp;
+            /// The same timestamp and equal values: only `0` and `-0`, or two NaNs with different bits, still differ.
+            return TimeSeriesDuplicateTimestampRule::compareFloats(value, sample_value) < 0;
         }
     };
 
-    /// Sliding aggregator: buckets are summaries already and are fed to the (non-invertible) `SlidingSum` as is.
+    /// Sliding aggregator: keeps a queue of the buckets which can still hold the maximum of a window.
     struct Aggregator
     {
-        AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
-        explicit Aggregator(size_t stack_size)
-            : sliding_sum(stack_size)
+        /// The queue is ordered both by time and by value: from the front to the back the timestamps go up and the values go down.
+        /// So the buckets which left the window are removed from the front, and the front holds the maximum of the window.
+        DequeWithMemoryTracking<Bucket> candidates;
+
+        Int64 column_to_grid_multiplier;
+
+        explicit Aggregator(Int64 column_to_grid_multiplier_)
+            : column_to_grid_multiplier(column_to_grid_multiplier_)
         {
         }
 
-        void add(const Summary & bucket, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType /*bucket_end_timestamp*/)
         {
-            if (!bucket.empty())
-                sliding_sum.add(Summary{bucket}, bucket_end_timestamp);
+            if (bucket.empty())
+                return;
+
+            /// Buckets are added in time order, and a new bucket removes from the back the buckets which are less than it:
+            /// they leave the window before it does, so they cannot hold the maximum again.
+            while (!candidates.empty() && candidates.back().isLess(bucket.timestamp, bucket.value))
+                candidates.pop_back();
+            candidates.push_back(bucket);
         }
 
         void removeBefore(GridScaleTimestampType cut_off)
         {
-            sliding_sum.removeBefore(cut_off);
+            /// A bucket is fully in or out of the window, so the timestamp of its maximum decides.
+            while (!candidates.empty() && static_cast<Int64>(candidates.front().timestamp) * column_to_grid_multiplier <= cut_off)
+                candidates.pop_front();
         }
 
-        std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
-            const Summary combined = sliding_sum.getCurrentSum();
-            if (combined.empty())
+            if (candidates.empty())
                 return std::nullopt;
+            const Bucket & maximum = candidates.front();
             if constexpr (return_timestamp)
-                return combined.timestamp;
+                return maximum.timestamp;
             else
-                return combined.value;
+                return maximum.value;
         }
     };
 
-    /// The summary itself, see above.
-    using Bucket = Summary;
-
     static constexpr UInt16 FORMAT_VERSION = 2;
-
-    /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
-    /// two-stacks first wins at 4 buckets per window and is 2x faster from 18.
-    static constexpr size_t AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS = 4;
-    static constexpr size_t BPW_TO_FORCE_TWO_STACKS = 18;
 };
 
 
@@ -184,9 +190,9 @@ public:
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesMax, Traits>;
     using Base::Base;
 
-    Aggregator createAggregator(size_t stack_size_for_two_stacks) const
+    Aggregator createAggregator(size_t /* stack_size_for_two_stacks */) const
     {
-        return Aggregator{stack_size_for_two_stacks};
+        return Aggregator{Base::column_to_grid_multiplier};
     }
 };
 

@@ -26,6 +26,7 @@ from ci.jobs.scripts.integration_tests_configs import (
     PER_TEST_COVERAGE_SKIP_PREFIXES,
     force_exclusive_modules_sequential,
     get_optimal_test_batch,
+    split_targeted_batches,
 )
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
 from ci.praktika.cidb import CIDBTimeoutError
@@ -44,6 +45,15 @@ RABBITMQ_RECREATE_TOKEN = "RABBITMQ_RECREATE"
 MAX_FAILS_BEFORE_DROP = 5
 # The merge-queue targeted check stops after this many failed tests (fail fast).
 MERGE_QUEUE_MAX_FAILURES = 3
+# The wall time of the tests one batch of the merge-queue targeted check is planned to run.
+# The batch is on the critical path of the merge queue: it starts with the targeted stateless
+# check after `Build (amd_release)`, and that check ends about 9 minutes after the build. With
+# 12 minutes, a full selection (90 minutes of `TEST_DURATIONS`) fit in one batch and the batch
+# was the last job of half of the runs, about 6 minutes after everything else. With 7 minutes
+# such a selection is split into two batches of about 7 minutes each, and a selection of up to
+# about 40 minutes still runs in one. `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT` (15 minutes from
+# the job start, with 2.3 to 3.2 minutes of setup) stays the hard limit of a batch.
+MERGE_QUEUE_TARGETED_BATCH_CAPACITY_S = 7 * 60
 # The selection sources that are run whatever the coverage ranking (see `protect_selection`).
 MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed"}
 # Flaky-check best-effort scope cap: the maximum number of changed test modules a single
@@ -149,6 +159,9 @@ MEMCG_OOM_KILL = re.compile(rb"oom_memcg=([^,\s]+),task_memcg=([^,\s]+)")
 # worker they ran 3 and left a fourth worker's memory unused.
 MAX_CPUS_PER_WORKER = 4
 MAX_MEM_PER_WORKER = 11
+# Median rss_anon of an ASan ClickHouse server or Keeper in this job's `/docker` OOM reports.
+# Enables the cluster start admission of `tests/integration/helpers/docker_memory_admission.py`.
+ASAN_DOCKER_MEMORY_PER_PROCESS = 13 * 1024**3 // 10
 # Flaky checks run with --dist=each, so every worker runs the full set
 # of changed modules concurrently (each with its own Docker cluster) instead of
 # splitting modules across workers. A worker's peak footprint is therefore much
@@ -1741,6 +1754,7 @@ def main():
     is_sequential = False
     is_targeted_check = False
     is_llvm_coverage = False
+    is_asan = False
     is_sanitizer_build = False
     is_per_test_coverage = False
     llvm_profdata_cmd = None
@@ -1789,6 +1803,8 @@ tar -czf ./ci/tmp/logs.tar.gz \
         elif any(build in to for build in ("amd_", "arm_")):
             if "amd_llvm_coverage" in to:
                 is_llvm_coverage = True
+            if "asan" in to:
+                is_asan = True
             if any(san in to for san in SANITIZERS):
                 is_sanitizer_build = True
         elif to == "distributed plan":
@@ -2157,6 +2173,33 @@ tar -czf ./ci/tmp/logs.tar.gz \
         parallel_test_modules = sorted(parallel_test_modules, key=module_key)
         sequential_test_modules = sorted(sequential_test_modules, key=module_key)
 
+    if is_merge_queue_targeted_check and total_batches > 1:
+        # The merge-queue targeted check runs in `total_batches` jobs, each under
+        # `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT`. Every job loads the same selection (it is
+        # pinned to the workflow start) and keeps its share of the modules, spread by their
+        # durations in priority order, so a large selection runs in parallel jobs instead of
+        # being cut after the first few minutes of one, and a small one uses only the first
+        # job: the others skip before running any test.
+        batches, needed = split_targeted_batches(
+            sorted(parallel_test_modules + sequential_test_modules, key=module_key),
+            set(sequential_test_modules),
+            total_batches,
+            workers,
+            MERGE_QUEUE_TARGETED_BATCH_CAPACITY_S,
+        )
+        print(
+            f"Targeted batches: the selection needs {needed} of {total_batches}: "
+            + "; ".join(f"{i + 1}: {len(b)} tests" for i, b in enumerate(batches))
+        )
+        mine = set(batches[batch_num - 1])
+        parallel_test_modules = [t for t in parallel_test_modules if t in mine]
+        sequential_test_modules = [t for t in sequential_test_modules if t in mine]
+        if not mine:
+            Result.create_from(
+                status=Result.Status.SKIPPED,
+                info=f"The targeted selection fits in {needed} of {total_batches} batches",
+            ).complete_job()
+
     # The export adds `Distributed` tables and materialized views to every
     # server. The targeted and flaky checks pack many modules (or many copies of
     # a module) into one job with higher parallelism, and with the export on, the
@@ -2221,6 +2264,12 @@ tar -czf ./ci/tmp/logs.tar.gz \
             "COMPLIANCE_RESULT_FILE", os.path.join(temp_path, "promql_compliance_result.json")
         ),
     }
+    if (
+        is_asan
+        and os.environ.get("CI_DIND_REQUIRE_CGROUP_CONTAINMENT") == "1"
+        and (Path(DIND_CGROUP_ROOT) / "docker" / "memory.max").is_file()
+    ):
+        test_env["CLICKHOUSE_TESTS_DOCKER_MEMORY_PER_PROCESS"] = str(ASAN_DOCKER_MEMORY_PER_PROCESS)
     if is_per_test_coverage:
         # Read by tests/integration/helpers/cluster.py: every instance attributes its
         # coverage to the test module and the cluster dumps it here on shutdown.
@@ -2314,7 +2363,12 @@ tar -czf ./ci/tmp/logs.tar.gz \
     # (the changed ones, the ones owning changed files) are the first in the order
     # (see the sort of the modules above), so the budget cuts the tail of the
     # coverage ranking.
-    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 10 * 60
+    #
+    # With 10 minutes, 5 of 9 runs on 2026-12-21 hit the budget, and selections of about
+    # 100 modules ran 18 to 25 of them: about 7 minutes of tests after the setup. 15 minutes
+    # in each of the two batch jobs (see `JobConfigs.integration_test_targeted_mq_jobs`)
+    # gives about 24 minutes of tests at a wall time of 15.
+    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 15 * 60
     check_time_limit = 0
     if is_flaky_check:
         check_time_limit = FLAKY_CHECK_TIME_LIMIT

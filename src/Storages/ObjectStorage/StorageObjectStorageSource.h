@@ -4,6 +4,7 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <unordered_set>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
@@ -15,13 +16,17 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/Formats/IInputFormat.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/RowsToReadTotal.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Interpreters/FileCache/FileCacheKey.h>
 
 namespace DB
 {
 
 class SchemaCache;
+
+FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token);
 
 struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
@@ -95,6 +100,25 @@ private:
     std::atomic<size_t> index = 0;
 };
 
+/// The state shared by the sources that read the buckets of one object, see `DeferredObjectSplit`.
+struct SplitObjectReadState
+{
+    explicit SplitObjectReadState(size_t num_buckets_) : num_buckets(num_buckets_) {}
+
+    const size_t num_buckets;
+
+    /// The buckets that the sources are done with: read to the end, or skipped without reading.
+    /// The object counts as finished with the last of them, see `StorageObjectStorageSource::addFinishedObjectBytes`.
+    std::atomic<size_t> buckets_finished{0};
+
+    std::mutex mutex;
+    /// The query condition cache entry describes the whole object, so it is written only after all buckets are read.
+    bool can_write_query_condition_cache TSA_GUARDED_BY(mutex) = true;
+    size_t total_row_groups TSA_GUARDED_BY(mutex) = 0;
+    std::unordered_set<size_t> matched_row_groups TSA_GUARDED_BY(mutex);
+    size_t buckets_read TSA_GUARDED_BY(mutex) = 0;
+};
+
 class StorageObjectStorageSource final : public ISource
 {
     friend class ObjectStorageQueueSource;
@@ -131,7 +155,9 @@ public:
         std::shared_ptr<ThreadPool> shared_create_reader_pool_ = nullptr,
         /// When set, the source shares the readers that it creates ahead with the other sources
         /// that have it, which take the files of the same iterator, see `createReaderAhead`.
-        ReadersAheadPtr readers_ahead_ = nullptr);
+        ReadersAheadPtr readers_ahead_ = nullptr,
+        /// Unset if the sources don't take all objects of the read, or the total comes from the metadata of a data lake.
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
 
     ~StorageObjectStorageSource() override;
 
@@ -177,6 +203,10 @@ public:
     static std::optional<ObjectMetadata> tryMakeObjectMetadataFromTableRecords(
         const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, const StorageID & storage_id);
 
+    static std::optional<ObjectMetadata> tryMakeObjectMetadataFromTableRecords(
+        const StorageObjectStorageConfiguration & configuration, const StorageID & storage_id,
+        std::optional<size_t> size_from_table, const String & file_format);
+
     /// Compose the Query Condition Cache key (`part_name`) for an object, or return nullopt when the
     /// object cannot be safely cached and caching must be skipped (fail-close). Exposed for testing:
     /// the safety-critical contract is that a weak etag (e.g. HDFS) never keys the cache.
@@ -185,6 +215,13 @@ public:
     /// The key for a table with a UUID, from the path of the object within its storage.
     static std::optional<String> makeQueryConditionCacheKey(const ObjectInfo & object_info, bool is_data_lake);
     static std::optional<String> makeQueryConditionCacheKey(const String & identifier, const ObjectInfo & object_info, bool is_data_lake);
+
+    static UUID getQueryConditionCacheTableId(
+        const StorageID & storage_id,
+        const StorageObjectStorageConfiguration & configuration,
+        const StorageSnapshotPtr & storage_snapshot,
+        const FormatFilterInfo & format_filter_info,
+        const std::optional<FormatSettings> & format_settings);
 
 protected:
     StorageID storage_id;
@@ -237,7 +274,8 @@ protected:
             std::unique_ptr<ReadBuffer> read_buf_,
             std::shared_ptr<ISource> source_,
             std::unique_ptr<QueryPipeline> pipeline_,
-            std::unique_ptr<PullingPipelineExecutor> reader_);
+            std::unique_ptr<PullingPipelineExecutor> reader_,
+            std::optional<size_t> num_rows_from_cache_);
         /// Reads `input_format` directly, without a pipeline.
         ReaderHolder(ObjectInfoPtr object_info_, InputFormatPtr input_format_, NamesAndTypesList columns_to_extract_);
 
@@ -259,6 +297,8 @@ protected:
         bool skipped_row_groups_by_top_k_entry = false;
         [[nodiscard]] const IInputFormat * getInputFormat() const { return dynamic_cast<const IInputFormat *>(source.get()); }
         [[nodiscard]] ReadBuffer * readBuffer() const { return read_buf.get(); }
+        /// The rows that the reader will read, if known. A format knows them after the first `pull`, which reads the metadata.
+        [[nodiscard]] std::optional<size_t> getApproxTotalRowsToRead() const;
 
     private:
         ObjectInfoPtr object_info;
@@ -267,6 +307,8 @@ protected:
         std::unique_ptr<QueryPipeline> pipeline;
         std::unique_ptr<PullingPipelineExecutor> reader;
         NamesAndTypesList columns_to_extract;
+        /// Set if the rows are only counted, and their number comes from the cache.
+        std::optional<size_t> num_rows_from_cache;
     };
 
 public:
@@ -297,6 +339,8 @@ protected:
     ThreadPoolCallbackRunnerUnsafe<ReaderHolder> create_reader_scheduler;
     /// Private to the source if none was given to it.
     const ReadersAheadPtr readers_ahead;
+    const RowsToReadTotalPtr rows_to_read_total;
+    RowsToReadCounter rows_to_read_counter;
     /// Whether the source is counted in `ReadersAhead::sources_reading`.
     bool is_counted_as_reading = false;
     /// A task of this source is creating a reader ahead. Set by the source, unset by the task.
@@ -339,6 +383,10 @@ protected:
 
     std::future<ReaderHolder> createReaderAsync();
 
+    /// Adds the matching row groups of a split object's bucket; the source finishing the last bucket writes the cache entry.
+    void finishReadingSplitObjectBucket(
+        const ObjectInfo & object_info, const IInputFormat & input_format, const std::optional<String> & query_condition_cache_key);
+
     /// While the sources read their files, the readers of the next files are created ahead: such a reader
     /// takes its file from the iterator, opens it and starts to read it. It does not belong to the source
     /// that created it: the sources of one iterator share these readers, and the source that needs a reader
@@ -357,6 +405,7 @@ protected:
     /// The reader of the next file for this source: one of the readers created ahead, or a new one.
     /// A source that starts creates a new one first, so that the readers created ahead are left to
     /// the sources that have read their files. Returns an empty holder if there are no more files.
+    /// Tells `rows_to_read_counter` about the file.
     ReaderHolder takeNextReader(bool created_ahead_first);
     /// Takes away the readers that this source created ahead and nobody took. Waits for them to be created.
     void removeReadersCreatedAhead();
@@ -386,7 +435,8 @@ public:
         size_t max_threads_count,
         bool is_archive_,
         ObjectStoragePtr object_storage_,
-        ContextPtr context_);
+        ContextPtr context_,
+        bool list_archive_only_ = false);
 
     ObjectInfoPtr next(size_t) override;
 
@@ -404,6 +454,7 @@ private:
     ObjectInfos buffer;
     std::atomic_size_t index = 0;
     bool is_archive;
+    const bool list_archive_only;
     ObjectStoragePtr object_storage;
     /// path_to_archive -> archive reader.
     std::unordered_map<std::string, std::shared_ptr<IArchiveReader>> archive_readers;
@@ -605,6 +656,7 @@ private:
 
     const ObjectStoragePtr object_storage;
     const bool is_path_in_archive_with_globs;
+    const bool list_archive_only;
     /// Iterator which iterates through different archives.
     const std::unique_ptr<IObjectIterator> archives_iterator;
     /// Used when files inside archive are defined with a glob

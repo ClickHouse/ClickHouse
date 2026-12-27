@@ -71,7 +71,12 @@ public:
     }
 
     /// Call 0 is the commit's pre-check (absent, so the write is attempted), later calls the check after a refusal.
-    bool exists(const StoredObject &) const override { return exists_answer(exists_calls++); }
+    bool exists(const StoredObject &) const override
+    {
+        const size_t call = exists_calls;
+        ++exists_calls;
+        return exists_answer(call);
+    }
 
     std::string getName() const override { return "ThrowingObjectStorage"; }
     ObjectStorageType getType() const override { return ObjectStorageType::None; }

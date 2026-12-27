@@ -24,6 +24,7 @@
 #include <Core/ProtocolDefines.h>
 #include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/Impl/Parquet/SchemaConverter.h>
+#include <Processors/TopKThresholdTracker.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/KeyCondition.h>
 
@@ -168,7 +169,7 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     ParquetMetadataCachePtr metadata_cache_,
     const std::optional<RelativePathWithMetadata> & object_with_metadata_,
     bool is_remote_fs_)
-    : IInputFormat(header_, &buf)
+    : IInputFormat(std::move(header_), &buf)
     , format_settings(format_settings_)
     , read_options(convertReadOptions(format_settings))
     , parser_shared_resources(parser_shared_resources_)
@@ -563,10 +564,13 @@ Chunk ParquetV3BlockInputFormat::read()
             chunk.getChunkInfos().add(std::make_shared<ChunkInfoRowNumbers>(first_row));
 
         reported_count = true;
+        approx_total_rows_to_read = num_rows;
         return chunk;
     }
 
     initializeIfNeeded();
+    /// Unset with min / max from statistics, which reads no rows.
+    approx_total_rows_to_read = reader->reader.approx_total_rows_to_read;
     if (reader->reader.min_max_chunk.has_value())
     {
         Chunk chunk = std::move(*reader->reader.min_max_chunk);
@@ -589,7 +593,7 @@ Chunk ParquetV3BlockInputFormat::read()
     return std::move(res.chunk);
 }
 
-static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(const Parquet::Reader & reader, bool top_k_statistics_only)
+static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(const Parquet::Reader & reader, bool top_k_skip_may_match)
 {
     VectorWithMemoryTracking<size_t> matched;
     for (const auto & row_group : reader.row_groups)
@@ -597,11 +601,11 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
         if (!row_group.need_to_process)
             continue;
 
-        /// A row group skipped by a threshold that also filters rows holds no row of the result: its whole
-        /// range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
+        /// Unless `top_k_skip_may_match`, a row group skipped by a threshold that also filters rows holds no row of the
+        /// result: its whole range of the sort column sorts strictly beyond the threshold, which only tightens. It may have been
         /// skipped only when delivered, after its rows were read and counted in `rows_pass` (see
         /// `ReadManager::read`), and then it never updates `top_k_best_value`, so it must not count as matched.
-        if (!top_k_statistics_only && row_group.skipped_by_top_k.load())
+        if (!top_k_skip_may_match && row_group.skipped_by_top_k.load())
             continue;
 
         bool produced_rows = false;
@@ -614,7 +618,7 @@ static std::pair<VectorWithMemoryTracking<size_t>, size_t> getMatchedRowGroups(c
             }
         }
 
-        if (produced_rows || (top_k_statistics_only && row_group.skipped_by_top_k.load()))
+        if (produced_rows || (top_k_skip_may_match && row_group.skipped_by_top_k.load()))
             matched.push_back(row_group.row_group_idx);
     }
     return std::make_pair(std::move(matched), reader.file_metadata().row_groups.size());
@@ -624,9 +628,11 @@ std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetV3Bloc
 {
     if (!reader || min_max_from_statistics)
         return std::nullopt;
-    /// A row group skipped by a statistics-only threshold was never checked against the filter, so it may match.
-    const bool top_k_statistics_only = format_filter_info->top_k_filter && !format_filter_info->top_k_filter->filter_rows;
-    return getMatchedRowGroups(reader->reader, top_k_statistics_only);
+    /// A row group skipped by the threshold may match: a statistics-only threshold never checked it against the
+    /// filter, and the strict threshold of a single sort column skips row groups that may hold rows equal to it.
+    const auto & top_k = format_filter_info->top_k_filter;
+    const bool top_k_skip_may_match = top_k && (!top_k->filter_rows || top_k->single_sort_column);
+    return getMatchedRowGroups(reader->reader, top_k_skip_may_match);
 }
 
 VectorWithMemoryTracking<std::pair<size_t, Field>> ParquetV3BlockInputFormat::getTopKBestValuesOfBuckets() const
@@ -635,8 +641,18 @@ VectorWithMemoryTracking<std::pair<size_t, Field>> ParquetV3BlockInputFormat::ge
     if (!reader)
         return res;
     for (const auto & row_group : reader->reader.row_groups)
-        if (row_group.need_to_process && row_group.top_k_best_value)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        if (row_group.skipped_by_top_k.load() && row_group.top_k_sort_column_range)
+        {
+            const Range & range = *row_group.top_k_sort_column_range;
+            const bool ascending = format_filter_info->top_k_filter->threshold_tracker->getDirection() == 1;
+            res.emplace_back(row_group.row_group_idx, ascending ? range.left : range.right);
+        }
+        else if (row_group.top_k_best_value)
             res.emplace_back(row_group.row_group_idx, (*row_group.top_k_best_value)[0]);
+    }
     return res;
 }
 
@@ -722,6 +738,7 @@ void ParquetV3BlockInputFormat::resetParser()
     previous_block_missing_values.clear();
     previous_approx_rows_read_for_chunk = 0;
     approx_rows_and_bytes_read_after_last_chunk = {};
+    approx_total_rows_to_read.reset();
     IInputFormat::resetParser();
 }
 
@@ -819,7 +836,8 @@ Chunk ParquetFullyCachedInputFormat::read()
             reader.intersectColumnIndexResultsAndInitSubgroups(row_group);
         while (next_row_subgroup < row_group.subgroups.size())
         {
-            auto & row_subgroup = row_group.subgroups[next_row_subgroup++];
+            auto & row_subgroup = row_group.subgroups[next_row_subgroup];
+            ++next_row_subgroup;
             if (row_subgroup.filter.rows_pass == 0)
             {
                 row_subgroup.freeStorage();
@@ -836,9 +854,14 @@ Chunk ParquetFullyCachedInputFormat::read()
     return {};
 }
 
+std::optional<size_t> ParquetFullyCachedInputFormat::getApproxTotalRowsToRead() const
+{
+    return reader.approx_total_rows_to_read;
+}
+
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetFullyCachedInputFormat::getMatchedBuckets() const
 {
-    return getMatchedRowGroups(reader, /*top_k_statistics_only=*/ false);
+    return getMatchedRowGroups(reader, /*top_k_skip_may_match=*/ false);
 }
 
 NativeParquetSchemaReader::NativeParquetSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
@@ -943,6 +966,16 @@ ParquetFileBucketInfo::ParquetFileBucketInfo(const RowGroupIndices & row_group_i
 ParquetFileBucketInfo::ParquetFileBucketInfo(UInt64 offset, UInt64 length)
     : byte_range(std::make_pair(offset, length))
 {
+}
+
+std::optional<size_t> ParquetFileBucketInfo::getNumRows() const
+{
+    if (!file_footer)
+        return std::nullopt;
+    size_t rows = 0;
+    for (size_t row_group : row_group_ids)
+        rows += size_t(file_footer->metadata.row_groups.at(row_group).num_rows);
+    return rows;
 }
 
 std::shared_ptr<FileBucketInfo> ParquetFileBucketInfo::filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const
@@ -1268,8 +1301,9 @@ The table below shows how Parquet data types match ClickHouse [data types](/refe
 | `Polygon` (GeoParquet) | [Polygon](/reference/data-types/geo#polygon) |
 | `MultiLineString` (GeoParquet) | [MultiLineString](/reference/data-types/geo#multilinestring) |
 | `MultiPolygon` (GeoParquet) | [MultiPolygon](/reference/data-types/geo#multipolygon) |
+| `GeometryCollection` (GeoParquet) | [GeometryCollection](/reference/data-types/geo#geometrycollection) |
 | mixed/unknown geometry (GeoParquet) | [Geometry](/reference/data-types/geo#geometry) |
-| `GEOMETRY`, `GEOGRAPHY` | [Point](/reference/data-types/geo#point), [MultiPoint](/reference/data-types/geo#multipoint), [LineString](/reference/data-types/geo#linestring), [Polygon](/reference/data-types/geo#polygon), [MultiLineString](/reference/data-types/geo#multilinestring), [MultiPolygon](/reference/data-types/geo#multipolygon) or [Geometry](/reference/data-types/geo#geometry), see [Geo types](#geo-types) |
+| `GEOMETRY`, `GEOGRAPHY` | [Point](/reference/data-types/geo#point), [MultiPoint](/reference/data-types/geo#multipoint), [LineString](/reference/data-types/geo#linestring), [Polygon](/reference/data-types/geo#polygon), [MultiLineString](/reference/data-types/geo#multilinestring), [MultiPolygon](/reference/data-types/geo#multipolygon), [GeometryCollection](/reference/data-types/geo#geometrycollection) or [Geometry](/reference/data-types/geo#geometry), see [Geo types](#geo-types) |
 | `VARIANT` | [Dynamic](/reference/data-types/dynamic) |
 | `FILE` | [Tuple](/reference/data-types/tuple) of `Nullable` fields, see [below](#file-type) |
 
@@ -1289,6 +1323,7 @@ When writing Parquet file, data types that don't have a matching Parquet type ar
 | [Polygon](/reference/data-types/geo#polygon) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [MultiLineString](/reference/data-types/geo#multilinestring) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [MultiPolygon](/reference/data-types/geo#multipolygon) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
+| [GeometryCollection](/reference/data-types/geo#geometrycollection) | `BYTE_ARRAY` (WKB) + GeoParquet metadata, or `GEOMETRY` with `output_format_parquet_geometry_logical_type` |
 | [Geometry](/reference/data-types/geo#geometry) | `BYTE_ARRAY` (WKB), or `GEOMETRY` + GeoParquet metadata with `output_format_parquet_geometry_logical_type` |
 
 Arrays can be nested and can have a value of `Nullable` type as an argument. `Tuple` and `Map` types can also be nested.
@@ -1343,9 +1378,10 @@ ClickHouse supports reading and writing geometry columns according to the [GeoPa
 ### Read behavior {#read}
 
 On read, geometry columns are mapped to the corresponding ClickHouse [geo data types](/reference/data-types/geo):
-* A column declared as `Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString` or `MultiPolygon` is read into the matching ClickHouse geo type.
+* A column declared as `Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` or `GeometryCollection` is read into the matching ClickHouse geo type.
 * A column with a native (GeoArrow) encoding is read into the geo type that matches the encoding, e.g. `polygon` into `Polygon`. A NULL geometry is read as the default value of the type (an empty array or the point `(0, 0)`), the same as for WKB.
 * A column with multiple or unknown geometry types is read into the [`Geometry`](/reference/data-types/geo#geometry) type, which is a `Variant` over all supported geo types.
+* A geometry collection is read into the [`GeometryCollection`](/reference/data-types/geo#geometrycollection) type, or into the `GeometryCollection` alternative of `Geometry`. Its members keep their order, and the members of a collection nested in it are read as the members of the outer collection, because a `GeometryCollection` cannot contain another one.
 * For a column with the `GEOMETRY` or `GEOGRAPHY` logical type, the geometry type is taken from the GeoParquet metadata if the file has it. Otherwise, if the `GeospatialStatistics` of all column chunks list the same single 2D geometry type, the column is read into the matching geo type, and into `Geometry` otherwise. If a geo type is requested explicitly, the values are decoded directly into that type.
 * ClickHouse has no separate type for geography, so `GEOGRAPHY` columns are read into the same geo types as `GEOMETRY` (the coordinates are longitude and latitude), and the edge interpolation algorithm (the `algorithm` parameter) is not represented. The CRS (the `crs` parameter, `OGC:CRS84` by default) is not represented either. Geometries with Z or M coordinates are not supported.
 * The sort order of the `GEOMETRY` and `GEOGRAPHY` logical types is undefined, so min/max statistics and the column index of such columns are ignored. With [`input_format_parquet_spatial_filter_push_down`](/reference/settings/formats/input-format#input_format_parquet_spatial_filter_push_down), the bounding box from `GeospatialStatistics` is used to skip row groups.
@@ -1353,7 +1389,7 @@ On read, geometry columns are mapped to the corresponding ClickHouse [geo data t
 
 ### Write behavior {#write}
 
-On write, top-level columns of type `Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString` or `MultiPolygon` are encoded as `BYTE_ARRAY` (WKB) and the appropriate `geo` JSON metadata is appended to the Parquet file footer. A top-level [`Geometry`](/reference/data-types/geo#geometry) `Variant` is also encoded as a WKB `BYTE_ARRAY` payload (its sub-values are converted to WKB and stored as a `Nullable(String)` column), but by default no `geo` metadata is emitted for it, so it is read back as `String`. These columns are written as `BYTE_ARRAY` with min/max statistics by default. With the setting [`output_format_parquet_geometry_logical_type`](/reference/settings/formats/output-format#output_format_parquet_geometry_logical_type) enabled, all these columns are annotated with the `GEOMETRY` logical type with the default CRS (`OGC:CRS84`), their column chunk metadata contains `GeospatialStatistics` (the bounding box and the geometry types) but no min/max statistics and no column index, as required by the specification, and a `Geometry` column is described in the `geo` metadata with an empty list of geometry types, so it is read back as `Geometry`. The setting is disabled by default because readers that do not know this logical type (e.g. Arrow C++ and `pyarrow` before version 20) cannot open the whole file. Other geo-related types, such as [`Ring`](/reference/data-types/geo#ring), are written using their native underlying representation with no GeoParquet metadata. This behavior can be disabled entirely by setting [`output_format_parquet_geometadata`](/reference/settings/formats/output-format#output_format_parquet_geometadata) to `0`, in which case even the supported geo types are written using their native underlying representation (`Point` as `Tuple(Float64, Float64)`, `LineString` as `Array(Point)`, `Polygon` as `Array(Array(Point))`, etc.) and no GeoParquet metadata is emitted.
+On write, top-level columns of type `Point`, `MultiPoint`, `LineString`, `Polygon`, `MultiLineString`, `MultiPolygon` or `GeometryCollection` are encoded as `BYTE_ARRAY` (WKB) and the appropriate `geo` JSON metadata is appended to the Parquet file footer. A top-level [`Geometry`](/reference/data-types/geo#geometry) `Variant` is also encoded as a WKB `BYTE_ARRAY` payload (its sub-values are converted to WKB and stored as a `Nullable(String)` column), but by default no `geo` metadata is emitted for it, so it is read back as `String`. These columns are written as `BYTE_ARRAY` with min/max statistics by default. With the setting [`output_format_parquet_geometry_logical_type`](/reference/settings/formats/output-format#output_format_parquet_geometry_logical_type) enabled, all these columns are annotated with the `GEOMETRY` logical type with the default CRS (`OGC:CRS84`), their column chunk metadata contains `GeospatialStatistics` (the bounding box and the geometry types) but no min/max statistics and no column index, as required by the specification, and a `Geometry` column is described in the `geo` metadata with an empty list of geometry types, so it is read back as `Geometry`. The setting is disabled by default because readers that do not know this logical type (e.g. Arrow C++ and `pyarrow` before version 20) cannot open the whole file. Other geo-related types, such as [`Ring`](/reference/data-types/geo#ring), are written using their native underlying representation with no GeoParquet metadata. This behavior can be disabled entirely by setting [`output_format_parquet_geometadata`](/reference/settings/formats/output-format#output_format_parquet_geometadata) to `0`, in which case even the supported geo types are written using their native underlying representation (`Point` as `Tuple(Float64, Float64)`, `LineString` as `Array(Point)`, `Polygon` as `Array(Array(Point))`, etc.) and no GeoParquet metadata is emitted.
 
 Geometry columns must appear at the root of the schema or nested inside `Tuple` (`struct`); nesting them inside `Array` or `Map` is not supported. `Nullable` is not supported for geo columns either.
 
