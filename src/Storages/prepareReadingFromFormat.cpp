@@ -485,8 +485,6 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
         new_info.source_header.insert({column_from_file_path.type->createColumn(), column_from_file_path.type, column_from_file_path.name});
 
     new_info.columns_added_after_format = info.columns_added_after_format;
-    /// Hints are looked up by column name, so the ones of the columns pruned by prewhere are unused.
-    new_info.serialization_hints = info.serialization_hints;
 
     new_info.requested_virtual_columns = info.requested_virtual_columns;
     new_info.columns_read_under_other_names = info.columns_read_under_other_names;
@@ -501,6 +499,13 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     for (const auto & col : new_info.format_header)
         if (!info.format_header.has(col.name))
             new_info.columns_description.add(ColumnDescription(col.name, col.type));
+
+    /// Keep the hints only of the columns that remain in `columns_description`: `deserialize` rejects
+    /// hints of the columns absent from it, such as the ones consumed only by prewhere.
+    new_info.serialization_hints = SerializationInfoByName(info.serialization_hints.getSettings());
+    for (const auto & [name, hint] : info.serialization_hints)
+        if (new_info.columns_description.has(name))
+            new_info.serialization_hints.emplace(name, hint);
 
     /// `PREWHERE` reads the whole map.
     auto copy_maps_not_read_by_prewhere = [&](const NameSet & maps, NameSet & result)
