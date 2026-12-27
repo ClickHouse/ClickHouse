@@ -644,8 +644,11 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal64>().getValue());
                 case Field::Types::UUID:
                 {
-                    /// Iceberg writes a `uuid` as a 16-byte `fixed` in big-endian order.
-                    const auto & uuid = partition_values[i].safeGet<UUID>();
+                    /// Iceberg writes a `uuid` as a 16-byte `fixed` in big-endian order. A `UUID2` value keeps the two
+                    /// halves swapped in the `Field`, see `UUIDHelpers::swapHalves`.
+                    UUID uuid = partition_values[i].safeGet<UUID>();
+                    if (WhichDataType(removeNullable(partition_types[i])).isUUID2())
+                        uuid = UUIDHelpers::swapHalves(uuid);
                     avro::GenericDatum datum(value_schema);
                     auto & bytes = datum.value<avro::GenericFixed>().value();
                     unalignedStoreBigEndian<UInt64>(bytes.data(), UUIDHelpers::getHighBytes(uuid));
