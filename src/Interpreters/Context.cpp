@@ -11396,6 +11396,7 @@ const QueryMaxThreadsSnapshotPtr & Context::getQueryMaxThreadsSnapshot() const
 
 void Context::shareQueryMaxThreadsSnapshot(const Context & from)
 {
+    is_foreground_select = from.is_foreground_select;
     if (from.query_max_threads_snapshot)
         query_max_threads_snapshot = from.query_max_threads_snapshot;
 }
