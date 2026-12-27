@@ -82,10 +82,11 @@ bool shardContains(
 
     UInt64 value = sharding_value.safeGet<UInt64>();
     /// createBlockSelector() takes an Int8/Int16/Int32 key as UInt32,
-    /// so a negative one must not be sign-extended to 64 bits.
+    /// so a negative one must not be sign-extended to 64 bits. A bucket map instead takes the key
+    /// as an unsigned 64-bit number (see `getBucketMap`), so it must not be truncated here.
     const auto & sharding_key = data.sharding_key_expr->getSampleBlock().getByName(data.sharding_key_column_name);
     const auto sharding_key_type = removeLowCardinality(sharding_key.type);
-    if (sharding_key_type->isValueRepresentedByInteger() && sharding_key_type->getSizeOfValueInMemory() <= sizeof(UInt32))
+    if (!data.bucket_map && sharding_key_type->isValueRepresentedByInteger() && sharding_key_type->getSizeOfValueInMemory() <= sizeof(UInt32))
         value = static_cast<UInt32>(value);
     const UInt64 slot = value % data.slots.size();
     if (data.shard_info.shard_num == data.slots[slot] + 1)
