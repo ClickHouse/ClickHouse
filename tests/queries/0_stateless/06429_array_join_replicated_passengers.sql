@@ -50,7 +50,18 @@ FROM aj_multi ARRAY JOIN a AS x, b AS y
 SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
     log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_multi_mixed';
 
+-- LEFT preserves the empty row while sorting once per input row.
+INSERT INTO aj_sort_work VALUES ([]);
+SELECT count(), sum(arrayReverseSort(items)[1] + item)
+FROM aj_sort_work LEFT ARRAY JOIN items AS item
+SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
+    log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_left_sort';
+
 SYSTEM FLUSH LOGS query_log;
+SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06429_left_sort';
+
 SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06429_reverse_sort';
@@ -117,6 +128,13 @@ FROM aj_sort_empty ARRAY JOIN items AS item;
 -- Skip the discarded row before evaluating the independent sort in a mixed expression.
 SELECT sum(arraySort(x -> intDiv(10, x), keys)[1] + item)
 FROM aj_sort_empty ARRAY JOIN items AS item;
+
+-- The default element must see an eager exception but can guard a lazy branch.
+SELECT sum(arraySort(x -> intDiv(10, x), keys)[1] + item)
+FROM aj_sort_empty LEFT ARRAY JOIN items AS item; -- { serverError ILLEGAL_DIVISION }
+SELECT sum(if(item = 0, 0, arraySort(x -> intDiv(10, x), keys)[1]))
+FROM aj_sort_empty LEFT ARRAY JOIN items AS item
+SETTINGS short_circuit_function_evaluation = 'force_enable';
 
 -- A joined element can guard a throwing sort even on a nonempty row.
 INSERT INTO aj_sort_empty VALUES ([0], [0, 1]);

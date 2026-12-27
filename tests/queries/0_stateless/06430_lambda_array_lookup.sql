@@ -20,15 +20,24 @@ SETTINGS log_comment = '06430_stride';
 SELECT arraySum(arrayMap(i -> length(s[i]), range(1, 20001))) FROM captured_array
 SETTINGS log_comment = '06430_string';
 
+SELECT arraySum(arrayMap(i -> arraySlice(a, i, 1)[1], range(1, 100001))) FROM captured_array
+SETTINGS log_comment = '06430_slice';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('06430_computed', '06430_numeric', '06430_stride', '06430_string')
+    AND log_comment IN ('06430_computed', '06430_numeric', '06430_slice', '06430_stride', '06430_string')
 GROUP BY log_comment ORDER BY log_comment;
 
 -- A second use of the same capture can materialize it for each generated index.
 SELECT arraySum(arrayMap(i -> a[i] + length(arrayConcat(a, [i])), range(1, 501)))
 FROM captured_array SETTINGS max_memory_usage = '100Mi';
 SELECT arraySum(arrayMap(i -> a[i + 1] + length(arrayConcat(a, [i + 1])), range(500)))
+FROM captured_array SETTINGS max_memory_usage = '100Mi';
+
+-- The slice result itself or a second consumer can still expand the capture.
+SELECT arraySum(arrayMap(i -> arraySlice(a, i, 90000)[1], range(1, 501)))
+FROM captured_array SETTINGS max_memory_usage = '100Mi';
+SELECT arraySum(arrayMap(i -> arraySlice(a, i, 1)[1] + length(arrayConcat(a, [i])), range(1, 501)))
 FROM captured_array SETTINGS max_memory_usage = '100Mi';

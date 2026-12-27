@@ -30,7 +30,7 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
         return false;
 
     const auto & header = step.getInputHeaders().front();
-    bool needs_filter = false;
+    bool has_non_const_array = false;
     for (const auto & name : columns)
     {
         const auto & input = header->getByName(name);
@@ -43,18 +43,18 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
                 return false;
         }
         else
-            needs_filter = true;
+            has_non_const_array = true;
     }
 
     /// Keep validation of constant array sizes in ARRAY JOIN.
-    if (!needs_filter && columns.size() > 1)
+    if (!has_non_const_array && columns.size() > 1)
         return false;
 
-    if (needs_filter)
+    if (has_non_const_array)
     {
-        if (step.isLeft() || dag.hasNonDeterministic())
+        if (dag.hasNonDeterministic())
             return false;
-        /// Pay for the filter when we can reduce an array before expansion.
+        /// Only move projections that can reduce an array before expansion.
         /// A standalone array projection would still need to be replicated.
         if (std::ranges::none_of(dag.getNodes(), [](const auto & node) { return consumesArray(node) && !isArray(node.result_type); }))
             return false;
@@ -67,6 +67,9 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
     {
         return node->type == ActionsDAG::ActionType::INPUT && std::ranges::find(columns, node->result_name) != columns.end();
     };
+
+    /// LEFT ARRAY JOIN emits a default element even for empty arrays.
+    const bool needs_filter = has_non_const_array && !step.isLeft();
 
     /// Leave short-circuit dependencies intact when the whole projection can move.
     const bool mixed = std::ranges::any_of(dag.getNodes(), [&](const auto & node)

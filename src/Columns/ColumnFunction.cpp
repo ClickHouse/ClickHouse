@@ -571,7 +571,7 @@ struct ColumnFunction::ReplacedColumns
     UnorderedMapWithMemoryTracking<const IColumn *, ColumnPtr> columns;
 };
 
-/// Match the direct gather in FunctionArrayElement::executeReplicated. Check every
+/// Match direct gathers from a replicated array. Check every
 /// use of this input: a second consumer (including a nested lambda) may expand it.
 static bool onlyUsedForArrayLookup(
     const FunctionExpression & expression, size_t position, const ColumnsWithTypeAndName & captures)
@@ -603,11 +603,27 @@ static bool onlyUsedForArrayLookup(
             return false;
         if (!std::ranges::any_of(node.children, is_capture))
             continue;
-        if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2 || !is_capture(node.children[0])
+        if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() < 2 || !is_capture(node.children[0])
             || !isNativeInteger(node.children[1]->result_type))
             return false;
         const auto name = node.function_base->getName();
-        if (name != "arrayElement" && name != "arrayElementOrNull")
+        if (name == "arraySlice" && node.children.size() == 3)
+        {
+            /// ReplicatedSource reads the array lazily, but the slice itself is
+            /// materialized. Only exempt a single numeric element per index.
+            const auto * length = node.children[2];
+            const IColumn * size_column = length->column.get();
+            /// The analyzer may pass a literal as a constant lambda capture.
+            if (length->type == ActionsDAG::ActionType::INPUT)
+                for (size_t i = 0; i < capture.captured_names.size() && i < captures.size(); ++i)
+                    if (capture.captured_names[i] == length->result_name)
+                        size_column = captures[i].column.get();
+
+            if (!array->getData().isNumeric() || !isNativeInteger(length->result_type)
+                || !size_column || !size_column->isConst() || size_column->getInt(0) != 1)
+                return false;
+        }
+        else if (node.children.size() != 2 || (name != "arrayElement" && name != "arrayElementOrNull"))
             return false;
         found = true;
     }
