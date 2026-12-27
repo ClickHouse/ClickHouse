@@ -15,4 +15,21 @@ SELECT number FROM (SELECT k, k + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 AS number
 WHERE number + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 = 19
 SETTINGS max_ast_depth = 32, allow_push_predicate_ast_for_distributed_subqueries = 1;
 
+-- The filter is a column of the subquery that is an expression itself.
+SELECT count() FROM (
+    SELECT number + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 > 0 AS x
+    FROM remote('127.0.0.{2,3}', numbers(3)) ORDER BY number)
+WHERE x
+SETTINGS prefer_localhost_replica = 0, max_ast_elements = 140, allow_push_predicate_ast_for_distributed_subqueries = 1;
+
+-- The remote query itself takes most of `max_ast_elements`.
+SELECT * FROM (
+    SELECT number + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 AS x,
+        number + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 + 2 AS y,
+        number + 3 + 3 + 3 + 3 + 3 + 3 + 3 + 3 + 3 + 3 + 3 + 3 + 3 + 3 + 3 AS z
+    FROM remote('127.0.0.{2,3}', numbers(3)) ORDER BY number)
+WHERE x > 1
+ORDER BY ALL
+SETTINGS prefer_localhost_replica = 0, max_ast_elements = 200, allow_push_predicate_ast_for_distributed_subqueries = 1;
+
 DROP TABLE t;

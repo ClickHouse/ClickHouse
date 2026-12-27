@@ -619,7 +619,13 @@ ASTPtr tryBuildAdditionalFilterAST(
         node_to_cost[node] = cost;
     }
 
-    return node_to_ast[dag.getOutputs().front()];
+    /// Only the arguments of functions are checked above. The output itself can be a column of the subquery that is an
+    /// expression, e.g. `x` in `SELECT ... > 0 AS x ... WHERE x`, so its size is checked here as well.
+    const auto * output = dag.getOutputs().front();
+    if (!fits(node_to_cost[output]))
+        return nullptr;
+
+    return node_to_ast[output];
 }
 
 /// Splices `pushed_down_filters` into `query_ast` and says whether it did. `context` is the one the rewrite
@@ -662,6 +668,20 @@ static bool addFilters(
     for (const auto & node : query_node->getProjection())
         execution_name_to_projection_query_tree[calculateActionNodeName(node, *planner_context)] = node;
 
+    /// The predicate is added to the remote query, and the shard checks the whole query against `max_ast_elements` and
+    /// `max_ast_depth`. Only the elements left by the remote query are given to the predicate, so that the conjuncts that
+    /// do not fit are left out and the rest is still pushed down.
+    const size_t max_ast_elements = settings[Setting::max_ast_elements];
+    const size_t max_ast_depth = settings[Setting::max_ast_depth];
+    size_t predicate_elements_budget = 0;
+    if (max_ast_elements)
+    {
+        const size_t query_elements = query_ast->size();
+        if (query_elements >= max_ast_elements)
+            return false;
+        predicate_elements_budget = max_ast_elements - query_elements;
+    }
+
     ASTPtr predicate = tryBuildAdditionalFilterAST(
         pushed_down_filters,
         projection_names,
@@ -670,10 +690,10 @@ static bool addFilters(
         context,
         dropped_conjuncts,
         convert_sets_from_subqueries,
-        /// Only half of each limit is given to the predicate: the rest of the remote query also counts towards the
-        /// limits of the shard, and the predicate may be written into the remote query more than once.
-        settings[Setting::max_ast_elements] / 2,
-        settings[Setting::max_ast_depth] / 2);
+        predicate_elements_budget,
+        /// The predicate is written deep into the remote query, under its `SELECT`, and only half of the limit is given
+        /// to it. The rewritten query is checked against the limits anyway, see below.
+        max_ast_depth / 2);
     if (!predicate)
         return false;
 
@@ -737,6 +757,20 @@ static bool addFilters(
 
     ASTs predicates{predicate};
     PredicateRewriteVisitor::Data data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
+
+    /// The rewrite adds elements of its own, and the depth of the predicate in the query is not known in advance. So the
+    /// rewrite is tried on a copy first, and if the rewritten query does not fit the limits of the shard, the whole filter
+    /// is left to the initiator.
+    if (max_ast_elements || max_ast_depth)
+    {
+        ASTPtr rewritten_query = query_ast->clone();
+        PredicateRewriteVisitor::Data trial_data(rewrite_context, predicates, table_with_columns, optimize_final, optimize_with);
+        if (!trial_data.rewriteSubquery(getSelectQuery(rewritten_query), table_with_columns.columns.getNames()))
+            return false;
+        if ((max_ast_elements && rewritten_query->size() > max_ast_elements)
+            || (max_ast_depth && rewritten_query->checkDepth(std::numeric_limits<size_t>::max()) > max_ast_depth))
+            return false;
+    }
 
     return data.rewriteSubquery(getSelectQuery(query_ast), table_with_columns.columns.getNames());
 }
