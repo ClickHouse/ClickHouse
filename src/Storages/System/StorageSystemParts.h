@@ -19,6 +19,8 @@ public:
     std::string getName() const override { return "SystemParts"; }
 
 protected:
+    StorageProcessingStatePtr prepareStorage(ContextPtr context, const StoragesInfo & info, const std::vector<UInt8> & columns_mask) override;
+
     void processPart(
         ContextPtr context,
         MutableColumns & columns,
@@ -28,6 +30,9 @@ protected:
         MergeTreeData::DataPartState part_state,
         bool has_state_column,
         StorageProcessingState & storage_state) override;
+
+private:
+    struct PartsProcessingState;
 };
 
 }

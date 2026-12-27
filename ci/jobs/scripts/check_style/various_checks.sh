@@ -19,16 +19,16 @@ printf '%s\0' "${tests_with_query_log[@]}" |
     sed 's|^|Query to system.query_log/system.query_thread_log does not have current_database = currentDatabase() condition in |'
 } > "$O/01" 2>&1 &
 
-# Queries to system.text_log should have an event_time condition: the table is large on CI servers,
+# Queries to system.text_log/system.zookeeper_log should have an event_time condition: the tables are large on CI servers,
 # and a full scan exceeds max_rows_to_read of the test profile. A test that must scan it all sets max_rows_to_read = 0.
 {
-tests_with_text_log=( $(
+tests_with_large_log=( $(
     find $ROOT_PATH/tests/queries -iname '*.sql' -or -iname '*.sh' -or -iname '*.py' -or -iname '*.j2' |
-        xargs grep --with-filename -E 'system\.text_log\b' | grep -vE '^[^:]*:\s*(--|#)' | cut -d: -f1 | sort -u
+        xargs grep --with-filename -E 'system\.(text_log|zookeeper_log)\b' | grep -vE '^[^:]*:\s*(--|#)' | cut -d: -f1 | sort -u
 ) )
-printf '%s\0' "${tests_with_text_log[@]}" |
+printf '%s\0' "${tests_with_large_log[@]}" |
     xargs -0 -r grep -LiE '\bevent_time(_microseconds)?\s*(>|<|=|BETWEEN\b)|max_rows_to_read\s*=\s*0' |
-    sed 's|^|Query to system.text_log does not have an event_time condition in |'
+    sed 's|^|Query to system.text_log/system.zookeeper_log does not have an event_time condition in |'
 } > "$O/02" 2>&1 &
 
 {
@@ -263,15 +263,15 @@ find $ROOT_PATH/tests/queries -iname '*.sql' -or -iname '*.sh' -or -iname '*.py'
 # and interfere with other tests running concurrently.
 #
 # Known exceptions where the command does not affect the shared server:
-# - 04307, 04339, 04350: the SYSTEM DROP text appears only inside SQL string literals passed to
-#   parseQueryToJSON/formatQueryFromJSON for AST round-trip and validation testing; nothing is executed.
+# - 04307, 04339, 04350, 06321: the SYSTEM DROP text appears only inside SQL string literals passed to
+#   parseQueryToJSON/formatQueryFromJSON/formatQuery for AST round-trip and validation testing; nothing is executed.
 # - 05316, 05321: every SYSTEM DROP runs in a separate clickhouse-local process with its own configuration and
 #   filesystem cache directory, so it does not touch the shared server.
 {
 tests_with_system_drop=( $(
     find $ROOT_PATH/tests/queries -iname '*.sql' -or -iname '*.sh' -or -iname '*.py' -or -iname '*.j2' |
         xargs grep -liP 'system\s+drop' |
-        grep -vP '04307_ast_json_roundtrip_lossless|04339_ast_json_review_followup_hardening|04350_ast_json_parser_impossible_field_combinations|05316_query_cache_on_disk_drop|05321_query_cache_on_disk_drop_keeps_other_data' |
+        grep -vP '04307_ast_json_roundtrip_lossless|04339_ast_json_review_followup_hardening|04350_ast_json_parser_impossible_field_combinations|05316_query_cache_on_disk_drop|05321_query_cache_on_disk_drop_keeps_other_data|06321_ast_json_system_drop_replica_with_tables' |
         sort -u
 ) )
 for test_case in "${tests_with_system_drop[@]}"; do

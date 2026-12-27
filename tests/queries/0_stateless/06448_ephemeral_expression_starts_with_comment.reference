@@ -1,0 +1,19 @@
+CREATE TABLE t (`comment` String, `a` String EPHEMERAL comment) ENGINE = Memory
+CREATE TABLE t (`comment` String, `a` UInt8 EPHEMERAL COMMENT LIKE \'x%\') ENGINE = Memory
+CREATE TABLE t (`comment` String, `a` String EPHEMERAL comment COMMENT \'c\') ENGINE = Memory
+CREATE TABLE t (`a` String EPHEMERAL comment(\'x\')) ENGINE = Memory
+CREATE TABLE t (`a` String EPHEMERAL COMMENT \'c\') ENGINE = Memory
+comment			
+a	EPHEMERAL	comment	
+b	EPHEMERAL	comment LIKE \'x%\'	text of b
+c	EPHEMERAL	defaultValueOfTypeName(\'String\')	text of c
+d	DEFAULT	a	
+e	DEFAULT	b	
+xyz	xyz	1
+comment			
+a	EPHEMERAL	comment	
+b	EPHEMERAL	comment LIKE \'x%\'	text of b
+c	EPHEMERAL	comment	text of c
+d	DEFAULT	a	
+e	DEFAULT	b	
+f	EPHEMERAL	comment	

@@ -16,7 +16,7 @@ namespace DB
 {
 
 BinaryRowOutputFormat::BinaryRowOutputFormat(WriteBuffer & out_, SharedHeader header, bool with_names_, bool with_types_, const FormatSettings & format_settings_)
-    : IRowOutputFormat(header, out_), with_names(with_names_), with_types(with_types_), format_settings(format_settings_)
+    : IRowOutputFormat(std::move(header), out_), with_names(with_names_), with_types(with_types_), format_settings(format_settings_)
 {
 }
 
@@ -63,9 +63,9 @@ template <typename... T>
     if constexpr (std::endian::native != std::endian::little)
         return 0;
 
-    UInt8 size = 0;
-    ((typeid(serialization) == typeid(SerializationNumber<T>) && typeid(column) == typeid(ColumnVector<T>) && (size = sizeof(T))) || ...);
-    return size;
+    /// At most one of the types matches, so the sum is either its size or zero.
+    return static_cast<UInt8>(
+        (((typeid(serialization) == typeid(SerializationNumber<T>) && typeid(column) == typeid(ColumnVector<T>)) ? sizeof(T) : 0) + ...));
 }
 
 [[nodiscard]] UInt8 rawValueSize(const IColumn & column, const ISerialization & serialization)
