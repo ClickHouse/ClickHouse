@@ -11,6 +11,7 @@
 #include <Common/assert_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
+#include <Common/MakeIntrusive.h>
 
 #include <Core/Settings.h>
 
@@ -696,8 +697,8 @@ public:
             if (!col_json_string)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {}", arg_json->getName());
 
-            const ColumnString::Chars & chars = col_json_string->getChars();
-            const ColumnString::Offsets & offsets = col_json_string->getOffsets();
+            ColumnString::CharsView chars = col_json_string->getChars();
+            ColumnString::OffsetsView offsets = col_json_string->getOffsets();
 
             /// Preallocate memory in parser if necessary.
             JSONParser parser;
@@ -2071,9 +2072,12 @@ struct FusableJSONFunctionList
         const FormatSettings & format_settings)
     {
         std::unique_ptr<FusedJSONCall<JSONParser>> call;
-        (void)((function_name == Functions::name
-                && (call = Functions::template createCall<JSONParser>(arguments, result_type, format_settings)))
-               || ...);
+        auto create_if_named = [&]<typename Function>()
+        {
+            if (!call && function_name == Function::name)
+                call = Function::template createCall<JSONParser>(arguments, result_type, format_settings);
+        };
+        (create_if_named.template operator()<Functions>(), ...);
         return call;
     }
 
@@ -2081,7 +2085,12 @@ struct FusableJSONFunctionList
     static DataTypePtr getReturnType(std::string_view function_name, const ColumnsWithTypeAndName & arguments)
     {
         DataTypePtr type;
-        (void)((function_name == Functions::name && (type = Functions::getReturnType(arguments))) || ...);
+        auto get_if_named = [&]<typename Function>()
+        {
+            if (!type && function_name == Function::name)
+                type = Function::getReturnType(arguments);
+        };
+        (get_if_named.template operator()<Functions>(), ...);
         return type;
     }
 };
@@ -2317,7 +2326,7 @@ private:
         for (const auto & description : descriptions)
             element_types.push_back(getFusedJSONCallReturnType(description));
 
-        return std::make_shared<DataTypeTuple>(std::move(element_types));
+        return make_intrusive<DataTypeTuple>(std::move(element_types));
     }
 
     JSONFunctionSettings settings;

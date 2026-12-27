@@ -6,6 +6,8 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 
+#include <Common/MakeIntrusive.h>
+
 #include <Functions/FusedJSONFunctions.h>
 
 #include <Analyzer/ColumnNode.h>
@@ -260,7 +262,7 @@ void fuseCalls(
         fused_arguments.push_back(std::make_shared<ConstantNode>(function_node.getFunctionName()));
         /// Without the type, the constant would get the smallest type that holds the value.
         fused_arguments.push_back(
-            std::make_shared<ConstantNode>(Field(static_cast<UInt64>(arguments.size() - 1)), std::make_shared<DataTypeUInt64>()));
+            std::make_shared<ConstantNode>(Field(static_cast<UInt64>(arguments.size() - 1)), make_intrusive<DataTypeUInt64>()));
         for (size_t i = 1; i < arguments.size(); ++i)
             fused_arguments.push_back(arguments[i]->clone());
     }

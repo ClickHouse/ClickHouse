@@ -7532,7 +7532,7 @@ Possible values:
 - 0 — The calls are evaluated separately.
 - 1 — The calls on the same column are evaluated with a single parsing.
 )", 0, \
-        {"26.12", false, true, "New setting to evaluate several JSON functions on the same column with a single parsing of the JSON."}) \
+        {"27.1", false, true, "New setting to evaluate several JSON functions on the same column with a single parsing of the JSON."}) \
     DECLARE(Bool, flatten_nested, true, R"(
 Sets the data format of a [nested](/reference/data-types/nested-data-structures/index) columns.
 
