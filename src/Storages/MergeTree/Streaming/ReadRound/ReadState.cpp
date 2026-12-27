@@ -5,6 +5,7 @@
 #include <Interpreters/Streaming/Utils.h>
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <utility>
 
@@ -87,22 +88,24 @@ int64_t ReadState::calculateTimeToNextIdle() const
     if (!time_settings || time_settings->idle_timeout.count() == 0 || !last_round_active_partitions)
         return -1;
 
-    std::optional<std::chrono::steady_clock::time_point> next_idle_time;
+    std::optional<std::chrono::steady_clock::time_point> oldest_read_time;
     for (const auto & [partition_id, last_read_time] : partition_last_read_time)
     {
         if (!last_round_active_partitions->contains(partition_id))
             continue;
 
-        const auto deadline = last_read_time + time_settings->idle_timeout;
-        if (!next_idle_time || deadline < *next_idle_time)
-            next_idle_time = deadline;
+        if (!oldest_read_time || last_read_time < *oldest_read_time)
+            oldest_read_time = last_read_time;
     }
 
-    if (!next_idle_time)
+    if (!oldest_read_time)
         return -1;
 
-    const auto time_to_idle = std::chrono::ceil<std::chrono::milliseconds>(*next_idle_time - now);
-    return std::max<int64_t>(0, time_to_idle.count());
+    /// Rounding elapsed time down rounds the remaining wait up without forming an overflowing deadline.
+    const auto elapsed = std::chrono::floor<std::chrono::milliseconds>(now - *oldest_read_time);
+    const auto remaining = time_settings->idle_timeout - elapsed;
+    /// Limit each poll to a representable millisecond timeout and recheck on wakeup.
+    return std::clamp<int64_t>(remaining.count(), 0, std::numeric_limits<int>::max());
 }
 
 bool ReadState::isSourceIdle() const

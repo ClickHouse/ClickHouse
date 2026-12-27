@@ -30,7 +30,8 @@ bool isIdleExpired(
     if (time_settings->idle_timeout.count() <= 0)
         return false;
 
-    return now > last_active + time_settings->idle_timeout;
+    /// Round elapsed time up to preserve strict expiry without converting a potentially huge timeout to clock ticks.
+    return std::chrono::ceil<std::chrono::milliseconds>(now - last_active) > time_settings->idle_timeout;
 }
 
 ActionsDAG buildWatermarkActionsDAG(
