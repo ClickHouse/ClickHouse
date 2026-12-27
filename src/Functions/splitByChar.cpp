@@ -50,6 +50,16 @@ public:
 
     static constexpr auto strings_argument_position = 1uz;
 
+    /// Only `init` throws, for a separator that is not exactly one byte.
+    static std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments)
+    {
+        const ColumnConst * separator
+            = !arguments.empty() && arguments[0].column ? checkAndGetColumnConstStringOrFixedString(arguments[0].column) : nullptr;
+        if (!separator)
+            return {};
+        return separator->getValue<String>().size() != 1;
+    }
+
     void init(const ColumnsWithTypeAndName & arguments, bool max_substrings_includes_remaining_string_)
     {
         const ColumnConst * col = checkAndGetColumnConstStringOrFixedString(arguments[0].column.get());
