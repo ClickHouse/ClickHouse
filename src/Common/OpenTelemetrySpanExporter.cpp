@@ -35,18 +35,17 @@ namespace ErrorCodes
 namespace
 {
 
-/// The limit of one request, as in the defaults of the exporters of the OpenTelemetry Collector.
+/// The default limit of the exporters of the OpenTelemetry Collector.
 constexpr size_t max_request_bytes = 4 << 20;
 constexpr size_t max_queue_bytes = 64 << 20;
 constexpr std::chrono::milliseconds min_retry_delay = std::chrono::seconds(5);
 constexpr std::chrono::milliseconds max_retry_delay = std::chrono::seconds(30);
-/// The longest delay that `Retry-After` of a receiver may ask for.
 constexpr std::chrono::milliseconds max_retry_after = std::chrono::minutes(5);
 constexpr size_t max_excerpt_size = 1024;
 
 constexpr char hex_digits[] = "0123456789abcdef";
 
-/// The 16 hex digits of an id, as in the `traceparent` header.
+/// 16 lower-case hex digits, as in `traceparent`.
 void writeHexUInt64(UInt64 x, WriteBuffer & out)
 {
     char digits[16];
@@ -85,7 +84,7 @@ size_t validUTF8SequenceLength(std::string_view s)
     return 0;
 }
 
-/// A JSON string. The encoding is UTF-8, so an invalid byte becomes U+FFFD: e.g. a query text may contain any bytes.
+/// An invalid byte becomes U+FFFD: a query text may contain any bytes.
 void writeJSONStringLiteral(std::string_view s, WriteBuffer & out)
 {
     writeChar('"', out);
@@ -133,7 +132,7 @@ void writeStringAttribute(std::string_view key, std::string_view value, WriteBuf
     writeCString("}}", out);
 }
 
-/// The beginning of every request (`ExportTraceServiceRequest`): the resource and the scope, up to the spans.
+/// The resource and the scope, up to the spans of the request.
 String makeRequestHead()
 {
     String head;
@@ -151,7 +150,7 @@ String makeRequestHead()
     return head;
 }
 
-/// The values of the span kind in OTLP: unspecified is 0, and the rest follow the order of `SpanKind` after it.
+/// OTLP numbers the kinds from unspecified = 0.
 Int32 otlpSpanKind(OpenTelemetry::SpanKind kind)
 {
     return static_cast<Int32>(kind) + 1;
@@ -178,7 +177,7 @@ void writeAttribute(const OpenTelemetry::SpanAttribute & attribute, WriteBuffer 
         }
         else if constexpr (std::is_same_v<T, double>)
         {
-            /// JSON has no infinities and NaNs: this encoding has them as the strings `NaN`, `Infinity`, `-Infinity`.
+            /// This encoding has NaN and infinities as strings.
             if (std::isfinite(value))
             {
                 writeCString(R"({"doubleValue":)", out);
@@ -194,7 +193,7 @@ void writeAttribute(const OpenTelemetry::SpanAttribute & attribute, WriteBuffer 
         }
         else
         {
-            /// An int64 is a string in this encoding; a `UInt64` above `INT64_MAX` does not fit into it.
+            /// An int64 is a string; a `UInt64` above `INT64_MAX` does not fit.
             if constexpr (std::is_same_v<T, UInt64>)
             {
                 if (value > static_cast<UInt64>(INT64_MAX))
@@ -213,7 +212,7 @@ void writeAttribute(const OpenTelemetry::SpanAttribute & attribute, WriteBuffer 
     writeChar('}', out);
 }
 
-/// A part of a response body that is safe to write to the log: bounded, without control characters.
+/// Bounded and without control characters, for the log.
 std::string excerpt(std::string_view body)
 {
     std::string result(body.substr(0, max_excerpt_size));
@@ -225,7 +224,7 @@ std::string excerpt(std::string_view body)
     return result;
 }
 
-/// The value of `key` in a flat JSON object, without the quotes; empty if there is none.
+/// The value of `key` in a flat JSON object, without quotes.
 std::string_view jsonValueOf(std::string_view body, std::string_view key)
 {
     const auto pos = body.find(key);
@@ -251,8 +250,7 @@ std::string_view jsonValueOf(std::string_view body, std::string_view key)
     return rest.substr(0, rest.find_first_of(",} \n"));
 }
 
-/// A success response is empty or `{}`; `partialSuccess` carries the number of the spans the receiver rejected and
-/// a message, zero and empty when everything was accepted.
+/// `partialSuccess` of a success response: zero and empty when everything was accepted.
 void logPartialSuccess(LoggerPtr log, std::string_view body)
 {
     const auto rejected = jsonValueOf(body, "rejectedSpans");
@@ -261,7 +259,7 @@ void logPartialSuccess(LoggerPtr log, std::string_view body)
         LOG_WARNING(log, "The OTLP endpoint rejected {} spans of the request: {}", rejected, excerpt(message));
 }
 
-/// The memory a span takes in the queue, approximately: a span carries the query text and may be large.
+/// Approximate: a span may carry a large query text.
 size_t spanBytes(const OpenTelemetry::Span & span)
 {
     size_t bytes = sizeof(OpenTelemetry::Span) + span.operation_name.size() + span.status_message.size();
@@ -299,6 +297,7 @@ OpenTelemetrySpanExporterSettings OpenTelemetrySpanExporterSettings::fromConfig(
         settings.headers[key] = value;
     }
 
+    settings.ca_path = config.getString("opentelemetry_exporter.ca_path", "");
     settings.compress = config.getBool("opentelemetry_exporter.compress", settings.compress);
     settings.max_batch_size = static_cast<size_t>(config.getUInt64("opentelemetry_exporter.max_batch_size", settings.max_batch_size));
     settings.max_queue_size = static_cast<size_t>(config.getUInt64("opentelemetry_exporter.max_queue_size", settings.max_queue_size));
@@ -309,15 +308,17 @@ OpenTelemetrySpanExporterSettings OpenTelemetrySpanExporterSettings::fromConfig(
     settings.flush_interval = milliseconds("opentelemetry_exporter.flush_interval_milliseconds", settings.flush_interval);
     settings.timeout = milliseconds("opentelemetry_exporter.timeout_milliseconds", settings.timeout);
 
-    if (settings.max_batch_size == 0 || settings.max_queue_size < settings.max_batch_size || settings.flush_interval.count() <= 0 || settings.timeout.count() <= 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `opentelemetry_exporter` section requires `max_batch_size` above zero, `max_queue_size` not below it, `flush_interval_milliseconds` and `timeout_milliseconds` above zero");
+    constexpr auto one_day = std::chrono::hours(24);
+    if (settings.max_batch_size == 0 || settings.max_queue_size < settings.max_batch_size
+        || settings.flush_interval.count() <= 0 || settings.flush_interval > one_day || settings.timeout.count() <= 0 || settings.timeout > one_day)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `opentelemetry_exporter` section requires `max_batch_size` above zero, `max_queue_size` not below it, `flush_interval_milliseconds` and `timeout_milliseconds` from one millisecond to one day");
     return settings;
 }
 
 OpenTelemetrySpanExporter::OpenTelemetrySpanExporter(OpenTelemetrySpanExporterSettings settings_)
     : settings(std::move(settings_))
     , log(getLogger("OpenTelemetrySpanExporter"))
-    , client(OTLPHTTPClient::Settings{settings.endpoint, settings.headers, settings.compress, settings.timeout})
+    , client(OTLPHTTPClient::Settings{settings.endpoint, settings.headers, settings.compress, settings.timeout, settings.ca_path})
     , request_head(makeRequestHead())
 {
 }
@@ -346,7 +347,16 @@ void OpenTelemetrySpanExporter::add(const OpenTelemetry::Span & span)
             return;
         }
 
-        queue.push_back(span);
+        try
+        {
+            queue.push_back(span);
+        }
+        catch (...)
+        {
+            /// Over the memory limit: a drop like any other.
+            ++ignored_spans;
+            return;
+        }
         queue_bytes += bytes;
         dropped = std::exchange(ignored_spans, 0);
         if (queue.size() >= settings.max_batch_size)
@@ -380,17 +390,27 @@ void OpenTelemetrySpanExporter::shutdown()
 void OpenTelemetrySpanExporter::run()
 {
     setThreadName(ThreadName::OPENTELEMETRY_SPAN_EXPORTER);
+    /// The spans were allocated under this scope in `add`: they are freed under it too.
+    ServerOwnedMemoryScope block_memory_tracker;
 
     Spans pending;
     std::optional<std::chrono::steady_clock::time_point> retry_at;
     unsigned failures = 0;
-    /// On stop one more batch is tried after the one in flight, so that the shutdown is bounded.
+    /// On stop, one more batch is tried after the one in flight.
     bool tried_one_more = false;
 
     while (true)
     {
         try
         {
+            if (retry_at && !stopped)
+            {
+                std::unique_lock lock(mutex);
+                /// A wakeup without `stopped` must not shorten the backoff.
+                notify.wait_until(lock, *retry_at, [&] { return stopped.load() || std::chrono::steady_clock::now() >= *retry_at; });
+                retry_at.reset();
+            }
+
             if (pending.empty())
             {
                 bool stopping = false;
@@ -399,7 +419,7 @@ void OpenTelemetrySpanExporter::run()
                     std::unique_lock lock(mutex);
                     if (!stopped)
                     {
-                        /// The batch is collected during the interval; `max_batch_size` queued spans wake the thread earlier.
+                        /// The batch is collected during the interval.
                         const auto flush_at = std::chrono::steady_clock::now() + settings.flush_interval;
                         notify.wait_until(lock, flush_at, [&] { return stopped.load() || queue.size() >= settings.max_batch_size; });
                     }
@@ -407,12 +427,21 @@ void OpenTelemetrySpanExporter::run()
 
                     if (!queue.empty() && (!stopping || !tried_one_more))
                     {
-                        const size_t size = std::min(queue.size(), settings.max_batch_size);
-                        pending.assign(std::make_move_iterator(queue.begin()), std::make_move_iterator(queue.begin() + size));
-                        queue.erase(queue.begin(), queue.begin() + size);
-                        for (const auto & span : pending)
-                            queue_bytes -= spanBytes(span);
                         tried_one_more = tried_one_more || stopping;
+                        const size_t size = std::min(queue.size(), settings.max_batch_size);
+                        if (size == queue.size())
+                        {
+                            pending = std::move(queue);
+                            queue.clear();
+                            queue_bytes = 0;
+                        }
+                        else
+                        {
+                            pending.assign(std::make_move_iterator(queue.begin()), std::make_move_iterator(queue.begin() + size));
+                            queue.erase(queue.begin(), queue.begin() + size);
+                            for (const auto & span : pending)
+                                queue_bytes -= spanBytes(span);
+                        }
                         failures = 0;
                     }
                     else if (stopping)
@@ -429,21 +458,7 @@ void OpenTelemetrySpanExporter::run()
                     continue;
             }
 
-            if (retry_at && !stopped)
-            {
-                std::unique_lock lock(mutex);
-                /// The time is checked in the predicate: a wakeup without `stopped` must not shorten the backoff.
-                notify.wait_until(lock, *retry_at, [&] { return stopped.load() || std::chrono::steady_clock::now() >= *retry_at; });
-                retry_at.reset();
-            }
-
-            const auto failure = sendPending(pending);
-            if (!failure)
-            {
-                failures = 0;
-                continue;
-            }
-
+            const auto failure = sendPending(pending, stopped);
             if (stopped)
             {
                 size_t left = 0;
@@ -451,8 +466,17 @@ void OpenTelemetrySpanExporter::run()
                     std::lock_guard lock(mutex);
                     left = queue.size() + std::exchange(ignored_spans, 0);
                 }
-                LOG_WARNING(log, "Dropped {} spans: the server is stopping and the OTLP endpoint does not accept them", pending.size() + left);
+                const size_t dropped = pending.size() + left;
+                if (failure)
+                    LOG_WARNING(log, "Dropped {} spans: the server is stopping and the OTLP endpoint does not accept them", dropped);
+                else if (dropped != 0)
+                    LOG_WARNING(log, "Dropped {} spans: the server is stopping", dropped);
                 return;
+            }
+            if (!failure)
+            {
+                failures = 0;
+                continue;
             }
 
             ++failures;
@@ -467,11 +491,12 @@ void OpenTelemetrySpanExporter::run()
         {
             tryLogCurrentException(log);
             pending.clear();
+            retry_at = std::chrono::steady_clock::now() + min_retry_delay;
         }
     }
 }
 
-std::optional<OpenTelemetrySpanExporter::Failure> OpenTelemetrySpanExporter::sendPending(Spans & pending)
+std::optional<OpenTelemetrySpanExporter::Failure> OpenTelemetrySpanExporter::sendPending(Spans & pending, bool one_request)
 {
     while (!pending.empty())
     {
@@ -494,14 +519,24 @@ std::optional<OpenTelemetrySpanExporter::Failure> OpenTelemetrySpanExporter::sen
         if (error.empty() && response.status == Poco::Net::HTTPResponse::HTTP_OK)
         {
             logPartialSuccess(log, response.body);
+            last_rejection_status = 0;
             pending.erase(pending.begin(), pending.begin() + size);
+            if (one_request)
+                return std::nullopt;
             continue;
         }
 
         if (error.empty() && !isRetryableOTLPStatus(response.status))
         {
-            LOG_WARNING(log, "Dropped {} spans: the OTLP endpoint answered {}: {}", size, response.status, excerpt(response.body));
+            /// A permanent rejection, e.g. a wrong token: every batch gets it, so it is logged once.
+            if (response.status != last_rejection_status)
+                LOG_WARNING(log, "Dropped {} spans: the OTLP endpoint answered {}: {}", size, response.status, excerpt(response.body));
+            else
+                LOG_DEBUG(log, "Dropped {} spans: the OTLP endpoint answered {}: {}", size, response.status, excerpt(response.body));
+            last_rejection_status = response.status;
             pending.erase(pending.begin(), pending.begin() + size);
+            if (one_request)
+                return std::nullopt;
             continue;
         }
 
@@ -575,7 +610,7 @@ void OpenTelemetrySpanExporter::writeSpan(WriteBuffer & out, const OpenTelemetry
 
 std::chrono::milliseconds OpenTelemetrySpanExporter::retryDelay(const Failure & failure, unsigned failures)
 {
-    /// `Retry-After: 0` would make a tight loop of requests of up to `max_request_bytes`.
+    /// `Retry-After: 0` would make a tight loop.
     if (failure.retry_after)
         return std::clamp(*failure.retry_after, min_retry_delay, max_retry_after);
 
@@ -583,7 +618,7 @@ std::chrono::milliseconds OpenTelemetrySpanExporter::retryDelay(const Failure & 
     for (unsigned i = 1; i < failures && delay < max_retry_delay; ++i)
         delay = std::min(delay * 2, max_retry_delay);
 
-    /// The jitter spreads the retries of many servers in time: from 0.9 to 1.1 of the delay.
+    /// The jitter: from 0.9 to 1.1 of the delay.
     const auto jitter = 90 + static_cast<Int64>(thread_local_rng() % 21);
     return delay * jitter / 100;
 }

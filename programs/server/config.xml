@@ -1598,8 +1598,7 @@
     </opentelemetry_span_log>
 
     <!-- Sends all OpenTelemetry spans that the server records to an OTLP/HTTP endpoint (for example, an OpenTelemetry
-         Collector), in addition to writing them to the log above. The `endpoint` is required.
-         The headers are added to every request, for example with a token.
+         Collector), in addition to writing them to the log above. `endpoint` is required; the headers are added to every request.
     <opentelemetry_exporter>
         <endpoint>http://localhost:4318/v1/traces</endpoint>
         <headers>

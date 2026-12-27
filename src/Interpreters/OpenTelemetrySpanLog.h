@@ -29,8 +29,9 @@ public:
 
     static const char * getDefaultOrderBy() { return "event_date, finish_time_us"; }
 
-    /// Also sends the span to the exporter, when it is configured.
+    /// Also passes the span to the exporter, if there is one.
     template <typename FillElement>
+    requires std::is_invocable_r_v<void, FillElement, OpenTelemetrySpanLogElement &>
     void add(FillElement && fill)
     {
         if (!exporter)

@@ -25,8 +25,7 @@ class HTTPResponse;
 namespace DB
 {
 
-/// Sends OTLP/HTTP requests (https://opentelemetry.io/docs/specs/otlp/#otlphttp) to one endpoint of one signal,
-/// e.g. `http://host:4318/v1/traces`. The requests are sent one at a time; the connection is kept alive between them.
+/// Sends OTLP/HTTP requests to one endpoint, e.g. `http://host:4318/v1/traces`; one at a time over a kept-alive connection.
 class OTLPHTTPClient
 {
 public:
@@ -36,6 +35,8 @@ public:
         MapWithMemoryTracking<String, String> headers;
         bool compress = true;
         std::chrono::milliseconds timeout = std::chrono::seconds(10);
+        /// The certificate authority for `https`; empty is the default certificates of the system.
+        String ca_path;
     };
 
     struct Response
@@ -48,7 +49,7 @@ public:
     explicit OTLPHTTPClient(Settings settings_);
     ~OTLPHTTPClient();
 
-    /// Throws `Poco::Exception` on a transport error and when the request is not done within the timeout.
+    /// Throws `Poco::Exception` on a transport error or a timeout.
     Response post(std::string_view body);
 
 private:
@@ -63,8 +64,7 @@ private:
     std::string compressed;
 };
 
-/// The statuses after which an OTLP request may be sent again, as defined by the OTLP specification.
-/// Every other error status means that the request is rejected and must be dropped.
+/// The statuses after which the OTLP specification allows to send a request again.
 bool isRetryableOTLPStatus(int status);
 
 }

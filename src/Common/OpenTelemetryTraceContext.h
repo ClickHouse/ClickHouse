@@ -70,7 +70,7 @@ public:
     }
 
     template <typename Visitor>
-    decltype(auto) visitValue(Visitor && visitor) const
+    [[nodiscard]] decltype(auto) visitValue(Visitor && visitor) const
     {
         return std::visit(std::forward<Visitor>(visitor), value);
     }

@@ -22,6 +22,7 @@
 #endif
 
 #include <charconv>
+#include <limits>
 
 namespace DB
 {
@@ -36,10 +37,9 @@ namespace ErrorCodes
 namespace
 {
 
-/// An answer of an OTLP endpoint is a few bytes: a larger one is discarded without reading.
+/// A larger answer is discarded, not read.
 constexpr size_t max_response_bytes = 1 << 20;
 
-/// The delay that `Retry-After` asks for: a number of seconds or an HTTP date.
 std::optional<std::chrono::milliseconds> parseRetryAfter(const std::string & value)
 {
     const std::string str = Poco::trim(value);
@@ -92,8 +92,11 @@ OTLPHTTPClient::Response OTLPHTTPClient::post(std::string_view body)
 {
     const std::string_view payload = compress(body);
 
-    Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, uri->getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
-    /// The `Host` header (with the port and the brackets of an IPv6 address) is set by the session.
+    std::string target = uri->getPathAndQuery();
+    if (target.empty())
+        target = "/";
+    Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, target, Poco::Net::HTTPMessage::HTTP_1_1);
+    /// `Host` is set by the session.
     for (const auto & [name, value] : settings.headers)
         request.set(name, value);
     request.setContentType("application/json");
@@ -103,8 +106,7 @@ OTLPHTTPClient::Response OTLPHTTPClient::post(std::string_view body)
 
     const auto deadline = std::chrono::steady_clock::now() + settings.timeout;
 
-    /// A kept-alive connection may have been closed by the receiver since the last request. Then the request is sent
-    /// once more over a new connection, if no response was received.
+    /// A kept-alive connection may have been closed by the receiver: the request is sent once more then.
     const bool reused = session != nullptr;
     bool received = false;
     Poco::Net::HTTPResponse response;
@@ -137,15 +139,14 @@ OTLPHTTPClient::Response OTLPHTTPClient::post(std::string_view body)
     return result;
 }
 
-/// The exchange ends by the deadline: every operation on the socket is limited by the time left. A failure to read
-/// the body only closes the connection: the status is known already.
+/// Every operation is limited by the time left to the deadline; a failure to read the body only closes the connection.
 std::string OTLPHTTPClient::exchange(Poco::Net::HTTPRequest & request, std::string_view body, Poco::Net::HTTPResponse & response, bool & received, std::chrono::steady_clock::time_point deadline)
 {
     std::string result;
     bool incomplete = false;
     {
         auto & http = getSession();
-        /// A failure before the headers of the response leaves the session unusable: the body may be half-sent.
+        /// Without a response the body may be half-sent: the session is not reused.
         SCOPE_EXIT({ if (!received) session = nullptr; });
         auto check_deadline = [&]
         {
@@ -157,7 +158,6 @@ std::string OTLPHTTPClient::exchange(Poco::Net::HTTPRequest & request, std::stri
 
         check_deadline();
         Poco::Net::HTTPRequestBodyWriter request_body(http, http.sendRequestHeaders(request));
-        /// In parts, to check the deadline.
         static constexpr size_t part_size = 64 << 10;
         for (size_t pos = 0; pos < body.size(); pos += part_size)
         {
@@ -195,12 +195,10 @@ std::string OTLPHTTPClient::exchange(Poco::Net::HTTPRequest & request, std::stri
         {
             incomplete = true;
         }
-        /// Such a body ends with the connection: it cannot be used again.
         if (body_info.encoding == Poco::Net::HTTPClientSession::BodyEncoding::UntilEOF)
             incomplete = true;
     }
-    /// The rest of the body is not read, so the connection cannot be used again. The session is destroyed only
-    /// after the reader and the writer, which refer to it.
+    /// The session is destroyed after the reader and the writer, which refer to it.
     if (incomplete)
         session = nullptr;
     return result;
@@ -211,7 +209,7 @@ std::string_view OTLPHTTPClient::compress(std::string_view payload)
     if (!settings.compress)
         return payload;
 
-    if (payload.size() > UINT_MAX)
+    if (payload.size() > std::numeric_limits<UInt32>::max())
         throw Exception(ErrorCodes::ZLIB_DEFLATE_FAILED, "Cannot compress {} bytes with gzip", payload.size());
     z_stream stream{};
     /// 15 + 16: the maximum window and the gzip format.
@@ -238,9 +236,9 @@ Poco::Net::HTTPClientSession & OTLPHTTPClient::getSession()
 #if USE_SSL
     if (uri->getScheme() == "https")
     {
-        /// Unlike `VERIFY_RELAXED`, `VERIFY_STRICT` checks the host name in the certificate for a loopback address too.
+        /// `VERIFY_STRICT` checks the host name for a loopback address too.
         Poco::Net::Context::Ptr context = new Poco::Net::Context(
-            Poco::Net::Context::CLIENT_USE, /* caLocation = */ "", Poco::Net::Context::VERIFY_STRICT, 9, /* loadDefaultCAs = */ true);
+            Poco::Net::Context::CLIENT_USE, settings.ca_path, Poco::Net::Context::VERIFY_STRICT, 9, /* loadDefaultCAs = */ settings.ca_path.empty());
         session = std::make_unique<Poco::Net::HTTPSClientSession>(uri->getHost(), uri->getPort(), context);
     }
     else

@@ -1166,9 +1166,9 @@ Example:
 
 ## opentelemetry_exporter {#opentelemetry_exporter}
 
-Sends every OpenTelemetry span that the server records (the rows of [`system.opentelemetry_span_log`](/reference/system-tables/opentelemetry_span_log)) to an OTLP/HTTP endpoint, for example, an OpenTelemetry Collector. Disabled unless the `endpoint` is set. Requires `opentelemetry_span_log` to be enabled.
+Sends every OpenTelemetry span that the server records (the rows of [`system.opentelemetry_span_log`](/reference/system-tables/opentelemetry_span_log)) to an OTLP/HTTP endpoint, for example, an OpenTelemetry Collector. The `endpoint` is required. Requires `opentelemetry_span_log` to be enabled.
 
-The spans are sent from a background thread in batches, as OTLP/JSON compressed with gzip. The queue of the exporter is bounded, so a query is never delayed by the endpoint; the spans that do not fit are dropped with a message in the server log. A request that fails with 408, 429, 502, 503, 504 or a network error is sent again with a backoff, honoring `Retry-After`. Any other answer drops the batch. On shutdown, the batch in flight and one more are tried once, and the rest is dropped.
+The spans are sent from a background thread in batches, as OTLP/JSON compressed with gzip. The queue of the exporter is bounded, so a query is never delayed by the endpoint; the spans that do not fit are dropped with a message in the server log. A request that fails with 408, 429, 502, 503, 504 or a network error is sent again after a delay of 5 seconds to 5 minutes (`Retry-After` is honored within this range). Any other answer drops the spans of that request. On shutdown, the batch in flight and one more are tried with one request each, and the rest is dropped.
 
 The `sampled` flag of the incoming `traceparent` is not consulted: every recorded trace is exported.
 
@@ -1197,6 +1197,7 @@ Example:
 | `max_queue_size` | The maximum number of spans waiting to be sent. The queue is also limited to 64 MB. | `65536` |
 | `flush_interval_milliseconds` | How long the spans of one batch are collected. | `1000` |
 | `timeout_milliseconds` | The time limit of one request. | `10000` |
+| `ca_path` | The certificate authority for `https`: a file or a directory in the format of OpenSSL. Empty is the default certificates of the system. | - |
 
 ## openSSL {#openSSL}
 SSL client/server configuration.

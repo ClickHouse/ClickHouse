@@ -34,13 +34,15 @@ struct OpenTelemetrySpanExporterSettings
     size_t max_queue_size = 65536;
     std::chrono::milliseconds flush_interval = std::chrono::milliseconds(1000);
     std::chrono::milliseconds timeout = std::chrono::seconds(10);
+    /// The certificate authority for `https`; empty is the default certificates of the system.
+    String ca_path;
 
-    /// Reads the `opentelemetry_exporter` section of the server configuration.
+    /// The `opentelemetry_exporter` section of the server configuration.
     static OpenTelemetrySpanExporterSettings fromConfig(const Poco::Util::AbstractConfiguration & config);
 };
 
-/// Sends the spans of the server to an OTLP/HTTP endpoint (for example, an OpenTelemetry Collector) from its own
-/// thread. `add` never waits for the endpoint: the span is copied into a bounded queue and is dropped when it is full.
+/// Sends the spans of the server to an OTLP/HTTP endpoint from its own thread. `add` never waits: the span is copied
+/// into a bounded queue and is dropped when it is full.
 class OpenTelemetrySpanExporter
 {
 public:
@@ -51,13 +53,12 @@ public:
 
     void startup();
 
-    /// Joins the thread after it has tried to send the batch in flight and one more; the rest of the queue is dropped.
+    /// Joins the thread: the batch in flight and one more are tried, the rest is dropped.
     void shutdown();
 
 private:
     using Spans = VectorWithMemoryTracking<OpenTelemetry::Span>;
 
-    /// Why a request is to be sent again.
     struct Failure
     {
         /// The status with a part of the body, or the text of a transport error.
@@ -66,10 +67,10 @@ private:
     };
 
     void run();
-    /// Sends the spans of `pending` request by request, removing those that are sent or rejected for good.
-    /// Returns the failure of the first request to send again, or nothing.
-    std::optional<Failure> sendPending(Spans & pending);
-    /// Writes a request with as many of the spans as fit into `max_request_bytes` (at least one); returns their count.
+    /// Removes the spans that are sent or rejected for good; returns the failure to send again, if any.
+    /// With `one_request`, at most one request is sent, whatever its outcome.
+    std::optional<Failure> sendPending(Spans & pending, bool one_request);
+    /// Writes a request with as many spans as fit (at least one); returns their count.
     size_t writeRequest(WriteBuffer & out, const Spans & spans) const;
     void writeSpan(WriteBuffer & out, const OpenTelemetry::Span & span) const;
     std::chrono::milliseconds retryDelay(const Failure & failure, unsigned failures);
@@ -77,7 +78,6 @@ private:
     const OpenTelemetrySpanExporterSettings settings;
     const LoggerPtr log;
     OTLPHTTPClient client;
-    /// The beginning of every request: the resource and the scope, up to the list of the spans.
     const String request_head;
 
     /// The queue and its sizes are guarded by `mutex`; `stopped` is atomic.
@@ -89,6 +89,7 @@ private:
     std::atomic<bool> stopped = false;
 
     std::unique_ptr<ThreadFromGlobalPool> thread;
+    int last_rejection_status = 0;
 };
 
 }

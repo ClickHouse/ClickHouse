@@ -1778,7 +1778,7 @@ public:
     #endif
 #undef DECLARE_PUBLIC_MEMBERS
 
-    /// Exports the spans of `opentelemetry_span_log` to an OTLP/HTTP endpoint; set when `opentelemetry_exporter` is configured.
+    /// Set when `opentelemetry_exporter` is configured.
     std::shared_ptr<OpenTelemetrySpanExporter> span_exporter;
 
 private:

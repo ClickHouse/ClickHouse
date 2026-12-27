@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 
-# The OpenTelemetry spans of all recorded traces are sent to an OTLP/HTTP endpoint; the `sampled` flag of the incoming
-# trace is not consulted. A request that is answered with 503 is sent again after `Retry-After`. A query with invalid
-# UTF-8, quotes and control characters does not make the request an invalid JSON. An unavailable endpoint does not
+# All recorded spans are sent to an OTLP/HTTP endpoint, whatever is the `sampled` flag of the trace. A request answered
+# with 503 is sent again; invalid UTF-8 and quotes in a query do not make an invalid JSON; a stopped endpoint does not
 # delay a query.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -24,7 +23,6 @@ s.close()
 "
 }
 
-# Runs the command until it succeeds or the time is out.
 wait_for()
 {
     local deadline=$((SECONDS + $1))
@@ -36,7 +34,7 @@ wait_for()
     return 1
 }
 
-# The receiver of OTLP/HTTP: stores every request; the first one is answered with 503 and `Retry-After`, the rest with 200.
+# Stores every request; answers the first with 503 and `Retry-After`, the rest with 200.
 RECEIVER_PORT=$(free_port)
 python3 - "$DIR" "$RECEIVER_PORT" <<'EOF' &
 import gzip, http.server, os, sys
@@ -60,7 +58,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
         if n == 2:
-            # Closed without telling the client: its next request has to be sent again over a new connection.
+            # Closed silently: the next request has to be sent again over a new connection.
             self.close_connection = True
 
     def log_message(self, *args):
@@ -113,7 +111,6 @@ S1=b7ad6b7169203331
 "$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T1-$S1-01" --query "SELECT 1 /* flag 01 */"
 "$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T2-$S1-00" --query "SELECT 2 /* flag 00 */"
 
-# The first request is answered with 503; the same spans come again after `Retry-After`, and are accepted then.
 wait_for 60 test -f "$DIR/requests/1"
 
 "$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T3-$S1-01" --query "SELECT length(s) FROM (SELECT '$(printf '\xff\xfe\x01\x22\\\\')' AS s) /* \"quoted\", \\backslash, a control character
@@ -124,7 +121,7 @@ has_t3()
 }
 wait_for 60 has_t3
 
-# A query that fails at runtime is exported too, with the attributes of the exception.
+# A failed query is exported too, with the attributes of the exception.
 T4=0af7651916cd43dd8448eb211c80319f
 "$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T4-$S1-01" --query "SELECT intDiv(1, 0)" > /dev/null 2>&1 && echo "the query did not fail" || echo "the query failed as expected"
 has_t4()
@@ -137,13 +134,18 @@ wait_for 60 has_t4
 kill "$RECEIVER_PID" && wait "$RECEIVER_PID" 2>/dev/null
 RECEIVER_PID=
 "$CLICKHOUSE_BINARY" client --port "$PORT" --opentelemetry-traceparent "00-$T3-$S1-01" --query "SELECT 3"
+# The retry is logged by the exporter, before the server stops.
+two_retry_warnings()
+{
+    [ "$(grep -c "Cannot export" "$DIR/server.log")" -ge 2 ]
+}
+wait_for 20 two_retry_warnings
 
 kill "$SERVER_PID"
 wait "$SERVER_PID"
 echo "server exit code: $?"
 SERVER_PID=
-# Two retries are logged: the rejected first request and the stopped endpoint; a connection closed silently in
-# between is retried over a new one without a log line.
+# Two retries are logged: the first request and the stopped endpoint; a connection closed silently adds none.
 echo "retry warnings in the server log: $(grep -c "Cannot export" "$DIR/server.log")"
 
 python3 - "$DIR" "$T1" "$T2" "$T3" "$T4" "$S1" <<'EOF'
@@ -189,7 +191,7 @@ assert any(a["key"] == "clickhouse.exception_code" and "intValue" in a["value"] 
 statements = lambda trace_id: [a["value"]["stringValue"] for s in spans if s["traceId"] == trace_id
                                for a in s["attributes"] if a["key"] == "db.statement"]
 assert any("flag 01" in s for s in statements(t1)), statements(t1)
-# The statement with invalid UTF-8, a quote, a backslash, a control character and a newline is still a valid JSON string.
+# Still a valid JSON string.
 assert any("newline in the comment" in s and "\ufffd" in s and '"quoted"' in s and "\\backslash" in s and "\x01" in s and "\n" in s
            for s in statements(t3)), statements(t3)
 print("requests: 4 or more; the 503'd request is sent again; the traces with both flags are exported")
