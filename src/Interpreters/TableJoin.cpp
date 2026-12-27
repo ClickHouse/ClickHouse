@@ -1,4 +1,5 @@
 #include <Interpreters/TableJoin.h>
+#include <Interpreters/WorkloadMemorySpilling.h>
 
 #include <Common/Exception.h>
 #include <base/types.h>
@@ -234,9 +235,12 @@ TableJoin::TableJoin(
     , enable_software_prefetch_in_join(settings[Setting::enable_software_prefetch_in_join])
     , enable_amac_in_hash_join(settings[Setting::enable_amac_in_hash_join])
     , legacy_join_size_limits_trigger_spilling(settings[Setting::legacy_join_size_limits_trigger_spilling])
-    , max_bytes_before_external_join(JoinSettings::getMaxBytesBeforeExternalJoin(
-          settings[Setting::max_bytes_before_external_join],
-          settings[Setting::max_bytes_ratio_before_external_join]))
+    /// With spilling driven by the workload the join stays spillable, but has no static trigger
+    , max_bytes_before_external_join(isSpillingDrivenByWorkload(settings)
+          ? std::numeric_limits<UInt64>::max()
+          : JoinSettings::getMaxBytesBeforeExternalJoin(
+              settings[Setting::max_bytes_before_external_join],
+              settings[Setting::max_bytes_ratio_before_external_join]))
     , hash_join_layout(settings[Setting::hash_join_layout])
     , enable_join_fixed_hash_table_conversion(settings[Setting::enable_join_fixed_hash_table_conversion])
     , enable_join_key_only_hash_tables(settings[Setting::enable_join_key_only_hash_tables])

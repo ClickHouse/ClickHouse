@@ -60,7 +60,7 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
 
 bool BuildQueryPipelineSettings::isSchedulerSpillingEnabled() const
 {
-    return process_list_element && temp_data_on_disk && process_list_element->getMemoryReservation();
+    return process_list_element && temp_data_on_disk && process_list_element->getMemoryReservationForSpilling();
 }
 
 }

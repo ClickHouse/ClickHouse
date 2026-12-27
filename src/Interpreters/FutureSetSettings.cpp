@@ -1,4 +1,5 @@
 #include <Interpreters/FutureSetSettings.h>
+#include <Interpreters/WorkloadMemorySpilling.h>
 
 #include <Core/Settings.h>
 
@@ -26,8 +27,8 @@ namespace Setting
 FutureSetSettings::FutureSetSettings(const Settings & settings)
     : size_limits(settings[Setting::max_rows_in_set], settings[Setting::max_bytes_in_set], settings[Setting::set_overflow_mode])
     , transform_null_in(settings[Setting::transform_null_in])
-    , max_bytes_before_external_set(settings[Setting::max_bytes_before_external_set])
-    , max_bytes_ratio_before_external_set(settings[Setting::max_bytes_ratio_before_external_set])
+    , max_bytes_before_external_set(isSpillingDrivenByWorkload(settings) ? 0 : settings[Setting::max_bytes_before_external_set].value)
+    , max_bytes_ratio_before_external_set(isSpillingDrivenByWorkload(settings) ? 0. : settings[Setting::max_bytes_ratio_before_external_set].value)
     , max_bytes_for_external_set_bloom_filter(settings[Setting::max_bytes_for_external_set_bloom_filter])
     , max_bytes_for_external_set_cache(settings[Setting::max_bytes_for_external_set_cache])
     , max_block_size(settings[Setting::max_block_size])

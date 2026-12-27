@@ -78,6 +78,7 @@ namespace Setting
     extern const SettingsMilliseconds low_priority_query_wait_time_ms;
     extern const SettingsUInt64 reserve_memory;
     extern const SettingsUInt64 min_bytes_to_spill;
+    extern const SettingsBool enable_workload_memory_spilling;
     extern const SettingsMilliseconds workload_admission_timeout_ms;
 }
 
@@ -238,8 +239,11 @@ ProcessList::EntryPtr ProcessList::insert(
             // The same for a resource being recreated: run without a reservation
             if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
             {
+                const std::optional<ResourceCost> min_bytes_to_spill = settings[Setting::enable_workload_memory_spilling]
+                    ? std::optional<ResourceCost>(settings[Setting::min_bytes_to_spill])
+                    : std::nullopt;
                 memory_reservation = std::make_unique<MemoryReservation>(
-                    link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline);
+                    link, client_info.current_query_id, settings[Setting::reserve_memory], min_bytes_to_spill, admission_deadline);
             }
         }
     }
@@ -643,6 +647,12 @@ void QueryStatus::releaseWorkloadResources()
 void QueryStatus::releaseQuerySlot()
 {
     query_slot.reset();
+}
+
+MemoryReservation * QueryStatus::getMemoryReservationForSpilling() const
+{
+    std::lock_guard lock(memory_reservation_mutex);
+    return memory_reservation && memory_reservation->isSpillingEnabled() ? memory_reservation.get() : nullptr;
 }
 
 void QueryStatus::releaseMemoryReservation()
