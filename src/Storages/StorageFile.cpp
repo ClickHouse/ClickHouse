@@ -112,6 +112,7 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeTuple.h>
 
 namespace ProfileEvents
 {
@@ -3697,6 +3698,25 @@ void StorageFile::checkAccessForWritingFiles(const ContextPtr & context)
     throw Exception(ErrorCodes::READONLY, "{}: Cannot execute query in readonly mode", access->getUserName());
 }
 
+static bool spansMultipleCSVFields(const IDataType & type)
+{
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(&type);
+    if (!tuple)
+        return false;
+    const auto & elements = tuple->getElements();
+    return elements.size() > 1 || (elements.size() == 1 && spansMultipleCSVFields(*elements.front()));
+}
+
+static bool customSeparatedNeedsTupleTypes(const FormatSettings & settings)
+{
+    /// With different delimiters, one header name covers several `CSV` values of a `Tuple`.
+    /// Both projection and `countRows` need the type to consume the whole field.
+    const auto & delimiter = settings.custom.field_delimiter;
+    return settings.custom.escaping_rule == FormatSettings::EscapingRule::CSV
+        && settings.csv.deserialize_separate_columns_into_tuple
+        && (delimiter.size() != 1 || delimiter.front() != settings.csv.tuple_delimiter);
+}
+
 void StorageFile::read(
     QueryPlan & query_plan,
     const Names & column_names,
@@ -3725,13 +3745,29 @@ void StorageFile::read(
 
     auto this_ptr = std::static_pointer_cast<StorageFile>(shared_from_this());
 
+    const bool supports_subset = supportsSubsetOfColumns(context);
     auto read_from_format_info = prepareReadingFromFormat(
         column_names,
         storage_snapshot,
         context,
-        supportsSubsetOfColumns(context),
+        supports_subset,
         /*supports_tuple_elements=*/ supports_prewhere,
         PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
+
+    if (supports_subset && boost::istarts_with(format_name, "CustomSeparated")
+        && customSeparatedNeedsTupleTypes(format_settings ? *format_settings : getFormatSettings(context)))
+    {
+        /// Keep tuple types in the input format without exposing extra columns to the query.
+        const auto & columns = file_columns.empty() ? storage_snapshot->metadata->getColumns().getAllPhysical() : file_columns;
+        for (const auto & column : columns)
+        {
+            if (read_from_format_info.format_header.has(column.name) || !spansMultipleCSVFields(*column.type)
+                || hive_partition_columns_to_read_from_file_path.contains(column.name))
+                continue;
+            read_from_format_info.format_header.insert(ColumnWithTypeAndName{column.type, column.name});
+            read_from_format_info.columns_description.add(ColumnDescription{column.name, column.type});
+        }
+    }
 
     if (query_info.prewhere_info)
         read_from_format_info = updateFormatPrewhereInfo(read_from_format_info, query_info.prewhere_info);
