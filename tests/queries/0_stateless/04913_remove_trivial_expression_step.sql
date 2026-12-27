@@ -27,6 +27,15 @@ SELECT count() > 0 FROM
 )
 WHERE explain LIKE '%plus%';
 
+-- Identity Expressions that the expression merging cannot absorb (between `Aggregating` and `Filter`,
+-- and the top-level one renaming `count()` to itself) leave no `ExpressionTransform` in the pipeline.
+-- Before the change, this pipeline had two of them.
+SELECT count() FROM
+(
+    EXPLAIN PIPELINE SELECT count() FROM t_trivial_expr WHERE id > 1 SETTINGS max_threads = 1
+)
+WHERE explain LIKE '%ExpressionTransform%';
+
 -- Without the identity Expression, the aggregation reads directly from the table.
 -- The aggregate projection analysis and the redundant DISTINCT removal must handle this.
 SELECT count() FROM t_trivial_expr;
