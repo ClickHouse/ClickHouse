@@ -94,6 +94,9 @@ namespace
         String doGetName() const override { return finalize()->getName(); }
         TypeIndex getTypeId() const override { return TypeIndex::JSONPaths; }
 
+        /// Keep a sampled NULL until the object paths are finalized to a named Tuple.
+        bool canBeInsideNullable() const override { return true; }
+
         bool isParametric() const override
         {
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method isParametric is not implemented for JSONObjectForInference type");
@@ -1535,7 +1538,7 @@ bool JSONInferenceInfo::isNumberParsedFromString(const IDataType & type) const
 
 bool canBeInsideNullableBySchemaSettings(const DataTypePtr & type, const FormatSettings & settings)
 {
-    if (isTuple(type) && !settings.schema_inference_allow_nullable_tuple_type)
+    if ((isTuple(type) || type->getTypeId() == TypeIndex::JSONPaths) && !settings.schema_inference_allow_nullable_tuple_type)
         return false;
 
     return type->canBeInsideNullable();
