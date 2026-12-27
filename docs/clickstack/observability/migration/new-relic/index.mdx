@@ -50,7 +50,12 @@ export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
 ```
 
-Remove the `api-key` entry from `OTEL_EXPORTER_OTLP_HEADERS` and any signal-specific endpoint variables that still point at New Relic.
+Remove the `api-key` entry from `OTEL_EXPORTER_OTLP_HEADERS`. Also remove any signal-specific variables left over from New Relic: signal-specific settings take precedence over the general ones, so an old `api-key` header in a signal-specific header variable replaces the new `authorization` header for that signal, and an old signal-specific endpoint keeps sending that signal to New Relic:
+
+```shell
+unset OTEL_EXPORTER_OTLP_TRACES_ENDPOINT OTEL_EXPORTER_OTLP_METRICS_ENDPOINT OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
+unset OTEL_EXPORTER_OTLP_TRACES_HEADERS OTEL_EXPORTER_OTLP_METRICS_HEADERS OTEL_EXPORTER_OTLP_LOGS_HEADERS
+```
 
 ## From an OpenTelemetry Collector or NRDOT {#from-a-collector}
 
