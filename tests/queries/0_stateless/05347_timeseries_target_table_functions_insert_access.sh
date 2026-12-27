@@ -200,6 +200,29 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP TABLE ${db}.ts_buckets;
 "
 
+# A policy mixing `metric_name` and `samples` with `OR` decides per bucket: the visible bucket must not authorize the hidden one.
+${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
+    CREATE TABLE ${db}.ts_mixed ENGINE = TimeSeries SETTINGS version = 16, recent_samples_ttl_seconds = 0;
+    INSERT INTO ${db}.ts_mixed (metric_name, tags, samples) VALUES
+        ('m', {'job': 'api'}, [(toDateTime64(100, 3), 1.), (toDateTime64(3700, 3), 2.)]);
+    CREATE ROW POLICY hide_mixed ON ${db}.ts_mixed USING metric_name = 'other' OR arrayExists(s -> s.2 = 1, samples) TO ${user};
+    CREATE ROW POLICY admin_mixed ON ${db}.ts_mixed USING 1 TO CURRENT_USER;
+    GRANT SELECT ON ${db}.ts_mixed TO ${user};
+"
+for target in $(${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.tables WHERE database = '${db}' AND name LIKE '.inner_id.%'"); do
+    ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${db}.\`${target}\` TO ${user}"
+done
+read_count "mixed policy, plain SELECT" "SELECT arrayJoin(samples).2 FROM ${db}.ts_mixed"
+read_count "mixed policy, timeSeriesSelector, hidden bucket range" "SELECT count() FROM timeSeriesSelector(${db}.ts_mixed, 'm', min_time = 3600, max_time = 3800, return_columns = 'samples')"
+read_count "mixed policy, timeSeriesSelector, hidden values" "SELECT countIf(arrayExists(s -> s.2 = 2, samples)) FROM timeSeriesSelector(${db}.ts_mixed, 'm', min_time = 0, max_time = 4000, return_columns = 'samples')"
+read_count "mixed policy, timeSeriesSelector, visible values" "SELECT countIf(arrayExists(s -> s.2 = 1, samples)) FROM timeSeriesSelector(${db}.ts_mixed, 'm', min_time = 0, max_time = 4000, return_columns = 'samples')"
+read_count "mixed policy, prometheusQuery, hidden value" "SELECT countIf(value = 2) FROM prometheusQuery(${db}.ts_mixed, 'm', 4000) SETTINGS enable_time_series_aggregate_functions = 1"
+${CLICKHOUSE_CLIENT} -q "
+    DROP ROW POLICY hide_mixed ON ${db}.ts_mixed;
+    DROP ROW POLICY admin_mixed ON ${db}.ts_mixed;
+    DROP TABLE ${db}.ts_mixed;
+"
+
 echo "-- a policy over the tags of a tag with its own column:"
 ${CLICKHOUSE_CLIENT} --allow_experimental_time_series_table 1 -q "
     CREATE TABLE ${db}.ts_policy ENGINE = TimeSeries SETTINGS tags_to_columns = {'job': 'job'};

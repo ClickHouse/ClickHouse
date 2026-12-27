@@ -60,6 +60,11 @@ timeSeriesSelector, satisfying buckets: 2
 timeSeriesSelector, hidden buckets: 0
 prometheusQuery, hidden values: 0
 prometheusQuery, visible values: 2
+mixed policy, plain SELECT: 1
+mixed policy, timeSeriesSelector, hidden bucket range: 0
+mixed policy, timeSeriesSelector, hidden values: 0
+mixed policy, timeSeriesSelector, visible values: 1
+mixed policy, prometheusQuery, hidden value: 0
 -- a policy over the tags of a tag with its own column:
 tags_to_columns, plain SELECT: 1
 tags_to_columns, timeSeriesSelector: 1
