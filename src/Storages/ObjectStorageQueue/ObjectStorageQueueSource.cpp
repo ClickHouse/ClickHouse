@@ -744,6 +744,17 @@ void ObjectStorageQueueSource::FileIterator::filterProcessableFiles(ObjectInfos 
     for (const auto & [path, _] : skipped_foreign_processing)
         paths.push_back(path);
 
+    /// The cache records which exist before the read of terminal nodes. A terminal state read
+    /// from keeper is written back only into the same record: tracking cleanup can remove the
+    /// record together with its terminal node after the read, and a record created afterwards
+    /// (e.g. by another table sharing the keeper path) must not receive the stale observation,
+    /// otherwise it would reject every subsequent attempt to take the file although keeper has
+    /// no node for it anymore.
+    std::unordered_map<std::string, ObjectStorageQueueIFileMetadata::FileStatusPtr> statuses_before_terminal_read;
+    for (const auto & path : paths)
+        if (auto status = metadata->tryGetFileStatus(path))
+            statuses_before_terminal_read.emplace(path, std::move(status));
+
     const auto & zookeeper_name = metadata->getZooKeeperName();
     if (mode == ObjectStorageQueueMode::UNORDERED)
         ObjectStorageQueueUnorderedFileMetadata::filterOutProcessedAndFailed(
@@ -761,7 +772,7 @@ void ObjectStorageQueueSource::FileIterator::filterProcessableFiles(ObjectInfos 
             metadata->getFilenameParser(),
             /// Only a cached record needs its state reconciled with a `failed` node:
             /// the terminal states of the other files are not used below.
-            [&](const std::string & path) { return metadata->tryGetFileStatus(path) != nullptr; },
+            [&](const std::string & path) { return statuses_before_terminal_read.contains(path); },
             terminal_states,
             log);
 
@@ -793,8 +804,14 @@ void ObjectStorageQueueSource::FileIterator::filterProcessableFiles(ObjectInfos 
         /// A terminal state resolves the file: it no longer blocks its ordering domain.
         resolveForeignHeldFile(path);
 
-        const auto status = metadata->tryGetFileStatus(path);
-        if (!status)
+        const auto status_it = statuses_before_terminal_read.find(path);
+        if (status_it == statuses_before_terminal_read.end())
+            continue;
+
+        /// The record was removed from the cache (and maybe replaced by a new one) after the read:
+        /// the observation belongs to the previous generation of the file, so it is not applied.
+        const auto & status = status_it->second;
+        if (metadata->tryGetFileStatus(path) != status)
             continue;
 
         /// `trySetProcessing` updates the same shared record under `processing_lock`, so the
