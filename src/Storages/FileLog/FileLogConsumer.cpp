@@ -95,8 +95,15 @@ void FileLogConsumer::readNewRecords(FileLogConsumer::Records & new_records, siz
         const auto & file_name = file_infos.file_names[i];
 
         auto & file_ctx = StorageFileLog::findInMap(file_infos.context_by_name, file_name);
-        if (file_ctx.status == StorageFileLog::FileStatus::NO_CHANGE || file_ctx.status == StorageFileLog::FileStatus::REMOVED)
+        if (file_ctx.status == StorageFileLog::FileStatus::NO_CHANGE)
             continue;
+        if (file_ctx.status == StorageFileLog::FileStatus::REMOVED)
+        {
+            /// The files before the last one are already read to their ends.
+            if (i == end - 1)
+                stream_out = true;
+            continue;
+        }
 
         auto & file_meta = StorageFileLog::findInMap(file_infos.meta_by_inode, file_ctx.inode);
 

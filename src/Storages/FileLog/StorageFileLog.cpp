@@ -1255,7 +1255,9 @@ Optional parameters:
 
 ## Description {#description}
 
-The delivered records are tracked automatically, so each record in a log file is only counted once. A file that is shorter than the offset recorded for it when it is next read, as after `logrotate` with `copytruncate`, is read again from the beginning. A truncation is not detected if the file grows back to at least that offset before it is next read. A file with several names in the directory (hard links) is read under one of them. On Linux file systems that keep inode generations (such as ext4, XFS and btrfs), a file that gets the inode number of a deleted file is read from the beginning, also when the file was deleted while the table was not loaded.
+The delivered records are tracked automatically, so each record in a log file is only counted once. A file that is shorter than the offset recorded for it when it is next read, as after `logrotate` with `copytruncate`, is read again from the beginning. A truncation is not detected if the file grows back to at least that offset before it is next read. A file with several names in the directory (hard links) is read under one of them.
+
+Since version 27.1, a new file that gets the inode number of a deleted file is read from the beginning, even if the old file was deleted while the table was not loaded. The same holds for the file of a single-file table that is deleted and created again between two reads. This works on Linux file systems that keep inode generations, such as ext4, XFS and btrfs.
 
 A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it.
 
