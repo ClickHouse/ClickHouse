@@ -6815,7 +6815,7 @@ std::vector<KeyCondition::ComparisonAtomCandidate> KeyCondition::collectComparis
     bool allow_relaxed_pruning)
 {
     const Field const_value = (*constant.column)[0];
-    const DataTypePtr const_type = removeNullable(constant.type);
+    const DataTypePtr const_type = removeLowCardinalityAndNullable(constant.type);
     chassert(!const_value.isNull() && !const_value.isNaN());
 
     /// Keep the original column: rebuilding a `Dynamic` or `Variant` from its `Field` loses the
@@ -7120,10 +7120,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 /// `isFixedStringConstant` strips `LowCardinality` and `Nullable`: a wrapped constant such as
                 /// `toFixedString(x, N)` with a non-literal length (`LowCardinality(FixedString(N))`)
                 /// or `CAST(... AS LowCardinality(Nullable(FixedString(N))))` carries the same padded
-                /// bytes and comparison semantics. Direct candidates only peel an outer `Nullable`, so
-                /// a `LowCardinality(Nullable(FixedString(N)))` constant reaches here with the inner
-                /// `Nullable` intact. Stripping both wrappers when identifying the constant's type prevents
-                /// these forms from escaping the guard (the key type has both wrappers stripped above).
+                /// bytes and comparison semantics (the key type has both wrappers stripped above).
                 /// The candidate identifies its own constant's type, resolving any active `Variant`
                 /// or `Dynamic` member while its source column is still available.
                 if (candidate.const_is_fixed_string && isStringOrFixedString(key_expr_type_not_null))
