@@ -314,7 +314,7 @@ IndexDescription IndexDescription::getIndexFromAST(
 namespace
 {
 
-ASTPtr replaceAliasesInExpressionList(ASTPtr index_expression, const ColumnsDescription & columns)
+ASTPtr replaceAliasesInExpressionList(ASTPtr index_expression, const ColumnsDescription & columns, bool reject_lambda_capture)
 {
     using ReplaceAliasToExprVisitor = InDepthNodeVisitor<ReplaceAliasByExpressionMatcher, true>;
 
@@ -322,7 +322,7 @@ ASTPtr replaceAliasesInExpressionList(ASTPtr index_expression, const ColumnsDesc
     if (expr_list == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expression is not set");
 
-    ReplaceAliasToExprVisitor::Data data{columns, {}};
+    ReplaceAliasToExprVisitor::Data data{columns, {}, reject_lambda_capture};
     ReplaceAliasToExprVisitor{data}.visit(expr_list);
     return expr_list;
 }
@@ -337,7 +337,7 @@ ASTPtr IndexDescription::getExpandedExpressionList(const ASTPtr & definition_ast
     if (!index_definition || !index_definition->getExpression())
         return nullptr;
 
-    return replaceAliasesInExpressionList(index_definition->getExpression(), columns);
+    return replaceAliasesInExpressionList(index_definition->getExpression(), columns, /*reject_lambda_capture=*/ false);
 }
 
 void IndexDescription::recalculateWithNewColumns(const ColumnsDescription & new_columns, ContextPtr context)
@@ -351,7 +351,7 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
 {
     chassert(index_expression != nullptr);
 
-    ASTPtr expr_list = replaceAliasesInExpressionList(index_expression, columns);
+    ASTPtr expr_list = replaceAliasesInExpressionList(index_expression, columns, /*reject_lambda_capture=*/ validate_expressions);
 
     /// The stored `definition_ast` keeps the matcher text, and `recalculateWithNewColumns`
     /// rebuilds the index from it after a column-layout change, so a wildcard or a column

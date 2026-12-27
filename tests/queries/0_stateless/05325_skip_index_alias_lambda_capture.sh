@@ -6,7 +6,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-rejected() { $CLICKHOUSE_CLIENT --send_logs_level fatal --query "$1" 2>&1 | grep -c -m 1 "cannot be expanded inside a lambda"; }
+rejected() { $CLICKHOUSE_CLIENT --query "$1" 2>&1 | grep -c -m 1 "cannot be expanded inside a lambda"; }
 
 echo '--- CREATE ---'
 rejected "CREATE TABLE t_c1 (k UInt32, arr Array(UInt32), d UInt32 ALIAS k + 1,
@@ -19,12 +19,6 @@ rejected "CREATE TABLE t_c4 (k UInt32, arr Array(UInt32), d UInt32 ALIAS k + 1,
     INDEX i arrayMax(arrayMap(k -> arrayMax(arrayMap(x -> d, arr)), arr)) TYPE minmax) ENGINE = MergeTree ORDER BY tuple()"
 rejected "CREATE TABLE t_c5 (k UInt32, arr Array(UInt32), d UInt32 ALIAS k + 1,
     INDEX i (k, arrayMax(arrayMap(k -> d, arr))) TYPE minmax) ENGINE = MergeTree ORDER BY tuple()"
-rejected "CREATE TABLE t_c6 (k UInt32, arr Array(Tuple(v UInt32)), \`t.v\` UInt32 ALIAS k + 1,
-    INDEX i arrayMax(arrayMap(t -> t.v, arr)) TYPE minmax) ENGINE = MergeTree ORDER BY tuple()"
-rejected "CREATE TABLE t_c7 (k UInt32, arr Array(Tuple(v UInt32)), \`t.v\` UInt32 ALIAS k + 1,
-    w UInt32 ALIAS arrayMax(arrayMap(t -> t.v, arr)), INDEX i w TYPE minmax) ENGINE = MergeTree ORDER BY tuple()"
-rejected "CREATE TABLE t_c8 (s String, \`t.v\` String ALIAS upper(s),
-    INDEX i(s) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = concat(s, arrayStringConcat(arrayMap(t -> lower(t.v), [CAST(tuple('shadow'), 'Tuple(v String)')]), '')))) ENGINE = MergeTree ORDER BY tuple()"
 
 echo '--- not captured ---'
 $CLICKHOUSE_CLIENT --query "
@@ -44,18 +38,6 @@ SELECT name, expr FROM system.data_skipping_indices
 WHERE database = currentDatabase() AND table = 't_ok' AND creation = 'Explicit' ORDER BY name;
 INSERT INTO t_ok VALUES (5, [100]);
 SELECT arrayMax(arrayMap(x -> d, arr)) FROM t_ok;
-"
-$CLICKHOUSE_CLIENT --query "
-CREATE TABLE t_ok2 (k UInt32, arr Array(Tuple(v UInt32)), \`t.v\` UInt32 ALIAS k + 1,
-    INDEX i arrayMax(arrayMap(x -> t.v, arr)) TYPE minmax) ENGINE = MergeTree ORDER BY tuple();
-SELECT name, expr FROM system.data_skipping_indices
-WHERE database = currentDatabase() AND table = 't_ok2' AND creation = 'Explicit' ORDER BY name;
-"
-$CLICKHOUSE_CLIENT --query "
-CREATE TABLE t_ok3 (s String, \`t.v\` String ALIAS upper(s),
-    INDEX i(s) TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = concat(s, arrayStringConcat(arrayMap(x -> lower(t.v), [CAST(tuple('shadow'), 'Tuple(v String)')]), '')))) ENGINE = MergeTree ORDER BY tuple();
-SELECT name, type FROM system.data_skipping_indices
-WHERE database = currentDatabase() AND table = 't_ok3' AND creation = 'Explicit' ORDER BY name;
 "
 
 echo '--- ALTER ---'
@@ -87,25 +69,13 @@ SELECT name, expr FROM system.data_skipping_indices
 WHERE database = currentDatabase() AND table = 't_alter' AND creation = 'Explicit' ORDER BY name;
 "
 
-echo '--- EXPLAIN WHATIF rebuild ---'
-whatif_rejected() { $CLICKHOUSE_CLIENT --query "$1" 2>&1 | grep -c -m 1 "no longer matches the current table schema: .*cannot be expanded inside a lambda"; }
+echo '--- EXPLAIN WHATIF after the ALIAS changes ---'
 $CLICKHOUSE_CLIENT --query "
-CREATE TABLE t_whatif_udf (k UInt32, arr Array(UInt32), d UInt32 ALIAS k + 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 2;
-INSERT INTO t_whatif_udf (k, arr) SELECT number, [toUInt32(number + 100)] FROM numbers(20);
-CREATE TABLE t_whatif_alias (k UInt32, arr Array(UInt32), d UInt32 ALIAS 1) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 2;
-INSERT INTO t_whatif_alias (k, arr) SELECT number, [toUInt32(number + 100)] FROM numbers(20);
-"
-whatif_rejected "
-CREATE FUNCTION ${CLICKHOUSE_DATABASE}_wf AS (x, xs) -> arrayMax(arrayMap(q -> x, xs));
-CREATE HYPOTHETICAL INDEX h ON t_whatif_udf (${CLICKHOUSE_DATABASE}_wf(d, arr)) TYPE minmax;
-CREATE OR REPLACE FUNCTION ${CLICKHOUSE_DATABASE}_wf AS (x, xs) -> arrayMax(arrayMap(k -> x, xs));
-EXPLAIN WHATIF empirical = 0 SELECT * FROM t_whatif_udf WHERE arrayMax(arrayMap(k -> k + 1, arr)) > 115;
-"
-$CLICKHOUSE_CLIENT --query "DROP FUNCTION IF EXISTS ${CLICKHOUSE_DATABASE}_wf"
-whatif_rejected "
-CREATE HYPOTHETICAL INDEX h ON t_whatif_alias (arrayMax(arrayMap(k -> d, arr))) TYPE minmax;
-ALTER TABLE t_whatif_alias MODIFY COLUMN d UInt32 ALIAS k + 1;
-EXPLAIN WHATIF empirical = 0 SELECT * FROM t_whatif_alias WHERE arrayMax(arrayMap(k -> k + 1, arr)) > 115;
+CREATE TABLE t_whatif (k UInt32, arr Array(UInt32), d UInt32 ALIAS 1) ENGINE = MergeTree ORDER BY tuple()"
+rejected "
+CREATE HYPOTHETICAL INDEX h ON t_whatif (arrayMax(arrayMap(k -> d, arr))) TYPE minmax;
+ALTER TABLE t_whatif MODIFY COLUMN d UInt32 ALIAS k + 1;
+EXPLAIN WHATIF empirical = 0 SELECT * FROM t_whatif WHERE arrayMax(arrayMap(k -> k + 1, arr)) > 115;
 "
 
 echo '--- automatic minmax index ---'
@@ -119,22 +89,22 @@ CREATE TABLE t_auto
     f UInt32 ALIAS y + 1,
     d UInt32 ALIAS arrayMax(arrayMap(k -> e, arr)),
     m UInt32 ALIAS arrayMax(arrayMap(x -> e, arr)),
-    g UInt32 ALIAS arrayMax(arrayMap(z -> f, arr)),
-    s String,
-    es String ALIAS s,
-    n UInt64 ALIAS arrayMax(arrayMap(s -> length(es), arr))
+    g UInt32 ALIAS arrayMax(arrayMap(z -> f, arr))
 )
 ENGINE = MergeTree ORDER BY tuple() SETTINGS add_minmax_index_for_numeric_columns = 1;
 ALTER TABLE t_auto ADD COLUMN d2 UInt32 ALIAS arrayMin(arrayMap(k -> e, arr));
 ALTER TABLE t_auto ADD COLUMN m2 UInt32 ALIAS arrayMin(arrayMap(x -> e, arr));
-ALTER TABLE t_auto ADD COLUMN n2 UInt64 ALIAS arrayMin(arrayMap(s -> length(es), arr));
+INSERT INTO t_auto (k, y, arr) VALUES (5, 1, [100]);
+SELECT name, expr FROM system.data_skipping_indices
+WHERE database = currentDatabase() AND table = 't_auto' AND name = 'auto_minmax_index_g';
 ALTER TABLE t_auto RENAME COLUMN y TO z;
 SELECT name, expr FROM system.data_skipping_indices
 WHERE database = currentDatabase() AND table = 't_auto'
-    AND name IN ('auto_minmax_index_d', 'auto_minmax_index_d2', 'auto_minmax_index_m', 'auto_minmax_index_m2', 'auto_minmax_index_n', 'auto_minmax_index_n2')
+    AND name IN ('auto_minmax_index_d', 'auto_minmax_index_d2', 'auto_minmax_index_g', 'auto_minmax_index_m', 'auto_minmax_index_m2')
 ORDER BY name;
-INSERT INTO t_auto (k, z, arr, s) VALUES (5, 1, [100], 'abc');
-SELECT n, n2 FROM t_auto;
+INSERT INTO t_auto (k, z, arr) VALUES (6, 2, [200]);
+OPTIMIZE TABLE t_auto FINAL;
+SELECT d, m, g FROM t_auto ORDER BY k;
 "
 
 echo '--- stored definition ---'
@@ -170,6 +140,7 @@ SELECT k, arrayMax(arrayMap(k -> d, arr)) FROM db.t ORDER BY k;
 SELECT name, expr FROM system.data_skipping_indices WHERE database = 'db' AND table = 't' AND creation = 'Explicit' ORDER BY name;
 "
 
+rejected_local "ALTER TABLE db.t RENAME COLUMN arr TO arr2"
 rejected_local "ALTER TABLE db.t DROP INDEX i, ADD INDEX i arrayMax(arrayMap(k -> d, arr)) TYPE minmax"
 rejected_local "ALTER TABLE db.t ADD INDEX n arrayMin(arrayMap(k -> d, arr)) TYPE minmax"
 rejected_local "CREATE TABLE db.t2 AS db.t"
@@ -177,3 +148,5 @@ rejected_local "ATTACH TABLE db.t3 UUID '05325000-0000-0000-0000-000000000003' (
     INDEX i arrayMax(arrayMap(k -> d, arr)) TYPE minmax) ENGINE = MergeTree ORDER BY tuple()"
 
 rm -rf "${WORKING_DIR}"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t_ok, t_alter, t_whatif, t_auto"

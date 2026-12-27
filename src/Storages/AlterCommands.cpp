@@ -2056,6 +2056,7 @@ void AlterCommands::apply(
     /// in the global context, not in the session that happens to issue the `ALTER`.
     const ContextPtr index_context = context->getGlobalContext();
     const bool is_secondary_ddl_replay = isSecondaryDDLReplay(context);
+    NameSet rejected_implicit_indices;
     for (auto & index : metadata_copy.secondary_indices)
     {
         try
@@ -2079,9 +2080,14 @@ void AlterCommands::apply(
         }
         catch (const Exception & exception)
         {
-            throw Exception(exception.code(), "Cannot apply ALTER because it breaks skip index {}: {}", index.name, exception.message());
+            /// A reload would not generate this index either, see `addImplicitIndicesForColumn`.
+            if (index.isImplicitlyCreated() && exception.code() == ErrorCodes::BAD_ARGUMENTS)
+                rejected_implicit_indices.insert(index.name);
+            else
+                throw Exception(exception.code(), "Cannot apply ALTER because it breaks skip index {}: {}", index.name, exception.message());
         }
     }
+    std::erase_if(metadata_copy.secondary_indices, [&](const auto & index) { return rejected_implicit_indices.contains(index.name); });
 
     /// Only the declared ones, and only now: the rebuild above resolves them against the schema every
     /// command produced, which is what gets stored. Existing indices stay unauthorised on purpose.
