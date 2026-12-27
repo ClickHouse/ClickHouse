@@ -123,7 +123,7 @@ void MutatePlainMergeTreeTask::prepare()
     }
 
     if (metadata_snapshot->hasUniqueKey())
-        uk_txn = beginUniqueKeyTransaction(merge_mutate_entry->txn, "MUTATE", future_part->parts);
+        uk_txn = beginUniqueKeyTransaction(merge_mutate_entry->txn, "MUTATE");
 
     /// The part's creation tid must be the committing transaction's.
     mutate_task = storage.merger_mutator.mutatePartToTemporaryPart(

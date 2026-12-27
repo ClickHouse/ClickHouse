@@ -116,7 +116,7 @@ bool cutAlwaysEmptyInput(QueryPlan::Node * current, QueryPlan::Nodes & nodes)
         if (!typeid_cast<const ReadNothingStep *>(input->step.get()))
         {
             auto & empty_node = nodes.emplace_back();
-            empty_node.step = std::make_unique<ReadNothingStep>(input->step->getOutputHeader());
+            empty_node.step = ReadNothingStep::create(input->step->getOutputHeader());
             input = &empty_node;
         }
         return true;
@@ -328,7 +328,7 @@ void cutAlwaysEmptyScopes(QueryPlan::Node & node, QueryPlan::Nodes * nodes)
         auto *& input = node.children.front();
         if (!typeid_cast<const ReadNothingStep *>(input->step.get()))
         {
-            auto empty_step = std::make_unique<ReadNothingStep>(input->step->getOutputHeader());
+            auto empty_step = ReadNothingStep::create(input->step->getOutputHeader());
             if (nodes)
             {
                 auto & empty_node = nodes->emplace_back();
