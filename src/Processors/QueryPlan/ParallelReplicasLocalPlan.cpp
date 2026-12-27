@@ -138,7 +138,7 @@ std::shared_ptr<const QueryPlan> createRemotePlanForParallelReplicas(
     auto select_query_options = SelectQueryOptions(processed_stage);
     select_query_options.build_logical_plan = true;
     select_query_options.logical_plan_date_time_input_format = new_context->getSettingsRef()[Setting::date_time_input_format].value;
-    if (used_date_time_input_format)
+    if (used_date_time_input_format != nullptr)
         select_query_options.logical_plan_used_date_time_input_format = std::make_shared<bool>(false);
 
     new_context->setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));

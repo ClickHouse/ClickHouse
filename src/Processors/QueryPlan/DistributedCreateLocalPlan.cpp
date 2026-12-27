@@ -51,7 +51,7 @@ std::unique_ptr<QueryPlan> createLocalPlan(
     if (build_logical_plan)
     {
         select_query_options.logical_plan_date_time_input_format = new_context->getSettingsRef()[Setting::date_time_input_format].value;
-        if (used_date_time_input_format)
+        if (used_date_time_input_format != nullptr)
             select_query_options.logical_plan_used_date_time_input_format = std::make_shared<bool>(false);
     }
     select_query_options.is_local_shard_plan = !build_logical_plan

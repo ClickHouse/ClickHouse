@@ -2,6 +2,7 @@
 
 #include <Core/QueryProcessingStage.h>
 #include <Formats/FormatSettingsEnums.h>
+#include <memory>
 #include <optional>
 
 namespace DB
