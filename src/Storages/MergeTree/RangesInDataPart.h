@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmap_fwd.h>
 #include <Storages/MergeTree/VectorSearchUtils.h>
 
 #include <deque>
@@ -32,6 +33,8 @@ struct RangesInDataPartDescription
     size_t min_marks_per_task = 0;
 
     void serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version) const;
+    /// Writes the part info at `part_info_version` (see `MergeTreePartInfo::serialize`).
+    void serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version, UInt64 part_info_version) const;
     [[nodiscard]] String describe() const;
     void deserialize(ReadBuffer & in, UInt64 parallel_replicas_protocol_version);
     [[nodiscard]] String getPartOrProjectionName() const;
@@ -42,6 +45,7 @@ struct RangesInDataPartsDescription: public std::deque<RangesInDataPartDescripti
     using std::deque<RangesInDataPartDescription>::deque;
 
     void serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version) const;
+    void serialize(WriteBuffer & out, UInt64 parallel_replicas_protocol_version, UInt64 part_info_version) const;
     [[nodiscard]] String describe() const;
     /// Only the totals, without listing every part and range (the full list can be megabytes in size).
     [[nodiscard]] String describeShort() const;
@@ -123,6 +127,10 @@ struct RangesInDataPart
 
     /// Offset ranges from parent part, used during projection index reading.
     PartOffsetRanges parent_ranges;
+
+    /// Rows a merge drops from this source part (`MergeTreeSequentialSource`). A query read
+    /// resolves its bitmaps through the storage snapshot instead.
+    ConstDeleteBitmapPtr delete_bitmap;
 
     RangesInDataPart(
         const DataPartPtr & data_part_,

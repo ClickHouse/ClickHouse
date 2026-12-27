@@ -786,6 +786,12 @@ fmt.Printf("Col1: %v, Col2: %v\n", col1, col2)
 
 [Полный пример](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/bfloat16.go)
 
+### JSON и Dynamic {#json-dynamic}
+
+При использовании устаревшего формата Native версии V1 драйвер возвращает ошибку декодирования, если пути `JSON` превышают `max_dynamic_paths` и хранятся в общем хранилище или если значение `Dynamic` хранится в `SharedVariant`. Это относится и к значениям `Dynamic` внутри столбцов `JSON`. Ошибка может возникать как при транспорте Native, так и при транспорте HTTP.
+
+Чтобы читать такие значения в ClickHouse 25.6 и более поздних версиях, установите `output_format_native_use_flattened_dynamic_and_json_serialization=1` в `Options.Settings` или для конкретного запроса. Для пользователя с `readonly=1` администратор может включить эту настройку в его профиле настроек. На серверах более ранних версий используйте `CAST(json_column AS String)`, чтобы читать `JSON` как Go-тип `string`, либо приводите значения `Dynamic` к конкретному типу в запросе. Кроме того, начиная с версии 24.10, ClickHouse поддерживает `output_format_native_write_json_as_string=1` для столбцов `JSON`.
+
 ### QBit {#qbit}
 
 `QBit` — это экспериментальный тип столбца для хранения векторных эмбеддингов в бит-срезовом формате, оптимизированный для поиска по сходству векторов. Для его использования должна быть включена настройка `allow_experimental_qbit_type`.

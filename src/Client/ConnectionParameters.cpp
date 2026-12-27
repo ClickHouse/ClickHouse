@@ -13,6 +13,8 @@
 #include <Common/DNSResolver.h>
 #include <Client/ClientBaseHelpers.h>
 
+#include "config.h"
+
 #include <readpassphrase/readpassphrase.h>
 
 #include <fmt/ranges.h>

@@ -21,6 +21,9 @@ set history_file $CLICKHOUSE_TMP/$basename.history
 
 log_user 0
 set timeout 60
+# Not `match_max -d`: without `-d` the client spawned below keeps the default buffer of `expect` (2000), and that is what
+# this test needs. The first query redraws a progress line of 300 columns every 10 ms, and nothing matches until it ends:
+# with a buffer of 100000 `expect` matches hundreds of kilobytes on every read and does not finish within the timeout.
 match_max 100000
 # The profiling suffix `(... CPU, ... IO)` is dropped when it does not fit next to the progress bar,
 # and the width is re-read from the pty on every render - so make the pty wide.
@@ -35,6 +38,8 @@ expect_after {
 
 # CLICKHOUSE_CLIENT_EXPECT_OPT is not used because it forces --progress no.
 spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_OPT --disable_suggestion --no-warnings --progress-table off --enable-progress-table-toggle 0 --highlight 0 --history_file=$history_file"
+# The progress bar is multibyte: Tcl 8.6 can keep the tail of a UTF-8 read buffered without a readable event.
+fconfigure $spawn_id -encoding binary
 expect ":) "
 
 # Fails when a progress line shows an IO rate below 1 MB/s: a small rate is not shown at all.

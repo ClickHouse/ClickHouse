@@ -1,0 +1,203 @@
+---
+title: 'Como manter a linha mais recente por grupo: visão materializada versus projeção'
+sidebarTitle: 'Linha mais recente por grupo: visão materializada vs. projeção'
+slug: /resources/support-center/knowledge-base/materialized-views/last-point-queries-materialized-view-vs-projection
+description: 'Obtenha a linha mais recente de cada chave com LIMIT BY ou argMax e, em seguida, pré-calcule-a com uma visão materializada AggregatingMergeTree ou com uma projeção de agregação.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Performance and Optimizations']
+keywords: ['linha mais recente por grupo', 'consulta de último ponto', 'argMax', 'visão materializada', 'projeção', 'AggregatingMergeTree']
+---
+
+Para obter a linha mais recente de cada chave (uma consulta de &quot;último ponto&quot;), use `LIMIT 1 BY` ou a função de agregação [`argMax`](/pt-BR/reference/functions/aggregate-functions/argMax). As duas abordagens leem todas as linhas da tabela. Para evitar isso, mantenha os estados de `argMax` pré-calculados, seja em uma tabela [`AggregatingMergeTree`](/pt-BR/reference/engines/table-engines/mergetree-family/aggregatingmergetree) preenchida por uma visão materializada, seja em uma projeção de agregação da tabela de origem. Ambas armazenam os mesmos estados; a diferença está na forma como você as define, consulta e mantém.
+
+## Dados de exemplo {#example-data}
+
+```sql
+CREATE TABLE device_status
+(
+    device_id UInt32,
+    updated_at DateTime,
+    status String,
+    battery UInt8
+)
+ENGINE = MergeTree
+ORDER BY (device_id, updated_at);
+
+INSERT INTO device_status VALUES
+    (1, '2026-01-01 10:00:00', 'online', 90),
+    (1, '2026-01-01 11:00:00', 'idle', 85),
+    (1, '2026-01-01 12:00:00', 'online', 80),
+    (2, '2026-01-01 10:30:00', 'online', 60),
+    (2, '2026-01-01 11:30:00', 'offline', 55);
+```
+
+## Calcular a linha mais recente no momento da execução da consulta {#compute-the-latest-row-at-query-time}
+
+[`LIMIT 1 BY`](/pt-BR/reference/statements/select/limit-by) mantém a primeira linha de cada grupo, de acordo com a ordem definida por `ORDER BY`:
+
+```sql
+SELECT *
+FROM device_status
+ORDER BY device_id ASC, updated_at DESC
+LIMIT 1 BY device_id;
+```
+
+```text
+   ┌─device_id─┬──────────updated_at─┬─status──┬─battery─┐
+1. │         1 │ 2026-01-01 12:00:00 │ online  │      80 │
+2. │         2 │ 2026-01-01 11:30:00 │ offline │      55 │
+   └───────────┴─────────────────────┴─────────┴─────────┘
+```
+
+Para colunas que não são `Nullable`, uma agregação produz o mesmo resultado: `argMax(status, updated_at)` retorna o `status` da linha com o maior valor de `updated_at`:
+
+```sql
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMax(status, updated_at) AS last_status,
+    argMax(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id
+ORDER BY device_id;
+```
+
+```text
+   ┌─device_id─┬─────last_updated_at─┬─last_status─┬─last_battery─┐
+1. │         1 │ 2026-01-01 12:00:00 │ online      │           80 │
+2. │         2 │ 2026-01-01 11:30:00 │ offline     │           55 │
+   └───────────┴─────────────────────┴─────────────┴──────────────┘
+```
+
+Três pontos importantes sobre esta consulta:
+
+* `argMax` ignora as linhas em que o primeiro argumento é `NULL`; portanto, com colunas `Nullable`, os valores de uma linha do resultado podem vir de linhas de origem diferentes. Se `status` fosse `Nullable(String)` e a linha mais recente de um dispositivo tivesse `NULL` nessa coluna, `argMax(status, updated_at)` retornaria o `status` de uma linha mais antiga ao lado do `battery` da linha mais recente. Para obter todos os valores da mesma linha, passe-os como uma única tupla, por exemplo, `argMax((status, battery), updated_at)`: a tupla em si não é `NULL`, então a linha não é ignorada e o `NULL` contido nela é retornado. Os estados armazenados pela visão materializada e pela projeção abaixo se comportam da mesma forma.
+* Se várias linhas de um grupo tiverem o mesmo `updated_at` máximo, a linha escolhida por `argMax` é não determinística. Para desempatar, passe uma tupla como segundo argumento, por exemplo, `argMax(status, (updated_at, battery))`.
+* Dê aos resultados nomes diferentes dos das colunas de origem. Com `max(updated_at) AS updated_at` na mesma consulta, `updated_at` dentro de `argMax` passa a se referir ao alias, e a consulta falha com `Aggregate function max(updated_at) AS updated_at is found inside another aggregate function in query. (ILLEGAL_AGGREGATION)`. A configuração [`prefer_column_name_to_alias`](/pt-BR/reference/settings/session-settings/prefer#prefer_column_name_to_alias) altera essa regra.
+
+## Pré-cálculo com uma visão materializada {#precompute-with-a-materialized-view}
+
+Crie uma tabela de destino que armazene estados de funções de agregação e uma visão materializada que os grave com o combinador [`-State`](/pt-BR/reference/functions/aggregate-functions/combinators#-state):
+
+```sql
+CREATE TABLE device_status_latest
+(
+    device_id UInt32,
+    last_updated_at SimpleAggregateFunction(max, DateTime),
+    last_status AggregateFunction(argMax, String, DateTime),
+    last_battery AggregateFunction(argMax, UInt8, DateTime)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY device_id;
+
+CREATE MATERIALIZED VIEW device_status_latest_mv TO device_status_latest AS
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMaxState(status, updated_at) AS last_status,
+    argMaxState(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id;
+```
+
+A visão só enxerga as linhas inseridas após a sua criação; portanto, faça a [carga de dados históricos](/pt-BR/guides/clickhouse/data-modelling/backfilling) das linhas existentes usando o mesmo `SELECT`. Como `max` e `argMax` retornam o mesmo resultado quando uma linha é contada duas vezes, não há problema se uma linha chegar tanto pela visão quanto pela carga de dados históricos.
+
+```sql
+INSERT INTO device_status_latest
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMaxState(status, updated_at) AS last_status,
+    argMaxState(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id;
+```
+
+Agora, novas linhas atualizam a tabela de destino. Consulte-a com `GROUP BY` e o combinador [`-Merge`](/pt-BR/reference/functions/aggregate-functions/combinators#-merge), pois ela mantém várias linhas por `device_id` até que as mesclagens em segundo plano as combinem:
+
+```sql
+INSERT INTO device_status VALUES
+    (2, '2026-01-01 12:30:00', 'online', 50),
+    (3, '2026-01-01 12:45:00', 'online', 100);
+
+SELECT
+    device_id,
+    max(last_updated_at) AS updated_at,
+    argMaxMerge(last_status) AS status,
+    argMaxMerge(last_battery) AS battery
+FROM device_status_latest
+GROUP BY device_id
+ORDER BY device_id;
+```
+
+```text
+   ┌─device_id─┬──────────updated_at─┬─status─┬─battery─┐
+1. │         1 │ 2026-01-01 12:00:00 │ online │      80 │
+2. │         2 │ 2026-01-01 12:30:00 │ online │      50 │
+3. │         3 │ 2026-01-01 12:45:00 │ online │     100 │
+   └───────────┴─────────────────────┴────────┴─────────┘
+```
+
+## Pré-calcule com uma projeção {#precompute-with-a-projection}
+
+Uma projeção dispensa uma segunda tabela e a carga de dados históricos. [`MATERIALIZE PROJECTION`](/pt-BR/reference/statements/alter/projection#materialize-projection) a constrói para as partes já existentes, e cada insert posterior a grava junto com a nova parte:
+
+```sql
+ALTER TABLE device_status
+    ADD PROJECTION latest_by_device
+    (
+        SELECT
+            device_id,
+            max(updated_at),
+            argMax(status, updated_at),
+            argMax(battery, updated_at)
+        GROUP BY device_id
+    );
+
+ALTER TABLE device_status
+    MATERIALIZE PROJECTION latest_by_device
+    SETTINGS mutations_sync = 1;
+```
+
+Uma projeção com `GROUP BY` armazena estados de funções de agregação, assim como a tabela de destino da visão materializada acima. A tabela [`system.projection_parts_columns`](/pt-BR/reference/system-tables/projection_parts_columns) mostra esses estados: a coluna `argMax(status, updated_at)` desta projeção é do tipo `AggregateFunction(argMax, String, DateTime)`.
+
+Uma projeção não é consultada pelo nome. Execute a agregação na tabela de origem, e o ClickHouse lerá a projeção sempre que a consulta agrupar pela mesma chave e chamar apenas funções de agregação contidas na projeção, com os mesmos argumentos:
+
+```sql
+EXPLAIN
+SELECT
+    device_id,
+    max(updated_at) AS last_updated_at,
+    argMax(status, updated_at) AS last_status,
+    argMax(battery, updated_at) AS last_battery
+FROM device_status
+GROUP BY device_id
+ORDER BY device_id;
+```
+
+```text
+    ┌─explain──────────────────────────────────────────────────────────────────────────────────────────────┐
+ 1. │ Output: device_id, max(updated_at), argMax(status, updated_at), argMax(battery, updated_at)          │
+ 2. │                                                                                                      │
+ 3. │ Sorting (Sorting for ORDER BY)                                                                       │
+ 4. │ │  Sort description: device_id ASC                                                                   │
+ 5. │ └──Aggregating                                                                                       │
+ 6. │    │  Keys: device_id                                                                                │
+ 7. │    │  Aggregates: max(updated_at), argMax(status, updated_at), argMax(battery, updated_at)           │
+ 8. │    │  Skip merging: 0                                                                                │
+ 9. │    └──ReadFromMergeTree (latest_by_device)                                                           │
+10. │          Read type: Default                                                                          │
+11. │          Parts: 2 | Granules: 2                                                                      │
+12. │          Output: device_id, max(updated_at), argMax(status, updated_at), argMax(battery, updated_at) │
+    └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+O formato do plano varia conforme a versão. A linha a procurar é `ReadFromMergeTree (latest_by_device)`, que cita a projeção em vez de `default.device_status`. Depois que a consulta for executada, a coluna `projections` de [`system.query_log`](/pt-BR/reference/system-tables/query_log) também exibe a projeção; consulte [Como confirmar se uma projeção é usada pela consulta](/pt-BR/resources/support-center/knowledge-base/materialized-views/projection-example). Já a consulta com `LIMIT 1 BY`, ou uma agregação com argumentos diferentes, como `argMax(status, (updated_at, battery))`, lê diretamente a tabela base.
+
+## Qual escolher {#which-one-to-choose}
+
+* Uma projeção é mais simples de definir, suas consultas não precisam ser alteradas e ela acompanha a tabela de origem: uma mutação `ALTER TABLE ... DELETE` a reconstrói. Um `DELETE` leve em uma tabela com projeções falha com `SUPPORT_IS_DISABLED`, a menos que você altere a configuração do `MergeTree` [`lightweight_mutation_projection_mode`](/pt-BR/reference/settings/merge-tree-settings/other#lightweight_mutation_projection_mode).
+* O destino de uma visão materializada é uma tabela comum, com sua própria sorting key, particionamento e TTL, e a visão pode aplicar filtros ou junções antes de agregar. Por outro lado, você precisa fazer a carga de dados históricos e consultar essa tabela explicitamente, e ela não é alterada quando linhas da tabela de origem são excluídas ou atualizadas.
+
+Para a comparação completa, consulte [Visões materializadas versus projeções](/pt-BR/concepts/features/projections/materialized-views-versus-projections) e o [guia de projeções](/pt-BR/concepts/features/projections/projections).

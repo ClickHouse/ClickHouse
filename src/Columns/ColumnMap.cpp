@@ -232,23 +232,23 @@ void ColumnMap::doInsertRangeFrom(const IColumn & src, size_t start, size_t leng
         start, length);
 }
 
-ColumnPtr ColumnMap::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnMap::filter(FilterView filt, ssize_t result_size_hint) const
 {
     auto filtered = nested->filter(filt, result_size_hint);
     return ColumnMap::create(filtered, statistics);
 }
 
-void ColumnMap::filter(const Filter & filt)
+void ColumnMap::filter(FilterView filt)
 {
     nested->filter(filt);
 }
 
-void ColumnMap::expand(const IColumn::Filter & mask, bool inverted)
+void ColumnMap::expand(IColumn::FilterView mask, bool inverted)
 {
     nested->expand(mask, inverted);
 }
 
-ColumnPtr ColumnMap::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnMap::permute(PermutationView perm, size_t limit) const
 {
     auto permuted = nested->permute(perm, limit);
     return ColumnMap::create(std::move(permuted), statistics);
@@ -260,13 +260,13 @@ ColumnPtr ColumnMap::index(const IColumn & indexes, size_t limit) const
     return ColumnMap::create(std::move(res), statistics);
 }
 
-ColumnPtr ColumnMap::replicate(const Offsets & offsets) const
+ColumnPtr ColumnMap::replicate(OffsetsView offsets) const
 {
     auto replicated = nested->replicate(offsets);
     return ColumnMap::create(std::move(replicated), statistics);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnMap::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnMap::scatter(size_t num_columns, SelectorView selector) const
 {
     auto scattered_columns = nested->scatter(num_columns, selector);
     VectorWithMemoryTracking<MutableColumnPtr> res;
@@ -504,7 +504,7 @@ ColumnMap::StatisticsPtr ColumnMap::getOrCalculateStatistics() const
     return std::make_shared<Statistics>(calculateStatisticsForRange(0, size()));
 }
 
-void ColumnMap::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnMap::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     auto new_statistics = std::make_shared<Statistics>();
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
@@ -530,7 +530,7 @@ void ColumnMap::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<Col
     if (!nested)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Nested column is not initialized");
 
-    nested->takeOrCalculateStatisticsFrom(nested_source_columns);
+    nested->takeOrCalculateStatisticsFrom(nested_source_columns, settings);
 }
 
 

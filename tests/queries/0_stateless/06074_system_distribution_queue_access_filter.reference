@@ -1,0 +1,8 @@
+all three databases, as the owner of the tables
+['db.dist_denied','db.dist_granted','db_vis.dist_by_database']
+one table granted in db, the whole database granted in db_vis
+['db.dist_granted','db_vis.dist_by_database']
+the Overlay database exposes both Distributed tables
+2
+but it owns no queue
+0

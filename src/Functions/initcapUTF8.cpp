@@ -18,19 +18,19 @@ namespace
 struct InitcapUTF8Impl
 {
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t /*input_rows_count*/)
     {
         res_data.resize(data.size());
-        res_offsets.assign(offsets);
+        res_offsets.assign(offsets.begin(), offsets.end());
 
         array(data.data(), data.data() + data.size(), offsets, res_data.data());
     }
 
-    [[noreturn]] static void vectorFixed(const ColumnString::Chars &, size_t, ColumnString::Chars &, size_t)
+    [[noreturn]] static void vectorFixed(ColumnString::CharsView, size_t, ColumnString::Chars &, size_t)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function initcapUTF8 cannot work with FixedString argument");
     }
@@ -77,7 +77,7 @@ struct InitcapUTF8Impl
     }
 
 private:
-    static void array(const UInt8 * src, const UInt8 * src_end, const ColumnString::Offsets & offsets, UInt8 * dst)
+    static void array(const UInt8 * src, const UInt8 * src_end, ColumnString::OffsetsView offsets, UInt8 * dst)
     {
         const auto * offset_it = offsets.begin();
         const UInt8 * begin = src;

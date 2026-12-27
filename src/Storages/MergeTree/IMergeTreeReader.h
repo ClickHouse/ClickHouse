@@ -5,9 +5,13 @@
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/ColumnsCache.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
+
+class ExpressionActions;
+using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 
 using VirtualFields = std::unordered_map<String, Field>;
 using ValueSizeMap = std::map<std::string, double>;
@@ -83,7 +87,7 @@ public:
         Columns & res_columns, bool & should_evaluate_missing_defaults, size_t num_rows,
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
-    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const;
+    void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
@@ -147,7 +151,7 @@ public:
     /// Readers with streams pass it on to them.
     virtual void updateReadRequestMap(MarkRangesPtr request_map);
 
-    [[nodiscard]] StorageSnapshotPtr getStorageSnapshot() const { return storage_snapshot; }
+    [[nodiscard]] const StorageSnapshotPtr & getStorageSnapshot() const { return storage_snapshot; }
 
     /// Read hints (currently vector-search results) are per-reader state: they are set once after the
     /// reader is created and consumed later by `MergeTreeRangeReader`. They live on the reader rather
@@ -171,8 +175,22 @@ protected:
     /// resolve default expressions for virtual columns.
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
+    /// The expressions that compute the missing `requested_columns` from `input`, null if there is nothing to compute.
+    /// They are analyzed once for all blocks of the same structure.
+    [[nodiscard]] ExpressionActionsPtr getMissingDefaultsActions(const Block & input, const NamesAndTypesList & requested_columns) const;
+
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
-    [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const String & subcolumn_name) const;
+    /// Throws if a column of that Nested takes the name of the offsets.
+    [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const NameAndTypePair & required_column) const;
+
+    /// Returns true if the table or the part has a column named like the shared offsets of the Nested column (`n.size0`).
+    [[nodiscard]] bool isNameOfNestedOffsetsTaken(const String & nested_name, const String & subcolumn_name) const;
+
+    /// The substreams read for a column are cached under this name, so that a substream shared by several columns is
+    /// read from its stream once. It is the name of the column in the storage, and the name of the Nested column for
+    /// the subcolumn with the offsets of its array (`n` for `n.x.size0`): the offsets are shared with the other arrays
+    /// of the Nested column, which are read as its subcolumns.
+    [[nodiscard]] String getNameOfSubstreamsCache(const NameAndTypePair & column_in_part) const;
 
     /// Returns the string value filter to apply during deserialization of the column, or nullptr.
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
@@ -184,6 +202,10 @@ protected:
     /// See `setReadRangesRegistry`.
     ReadRangesRegistryPtr read_ranges_registry;
 
+    /// The hash of the path of the part, which the keys of its files in `read_ranges_registry` are made of.
+    [[nodiscard]] UInt64 getReadRangesPartHash();
+    std::optional<UInt64> read_ranges_part_hash;
+
     [[nodiscard]] String getMessageForDiagnosticOfBrokenPart(size_t from_mark, size_t max_rows_to_read) const;
 
     /// avg_value_size_hints are used to reduce the number of reallocations when creating columns of variable size.
@@ -193,6 +215,15 @@ protected:
     /// The same as above, but for subcolumns.
     DeserializeBinaryBulkStateMap deserialize_binary_bulk_state_map_for_subcolumns;
     DeserializeBinaryBulkStateMap cached_deserialize_binary_bulk_state_map_for_subcolumns;
+
+    /// The columns of the part without those that pending mutations drop: the part is read as the mutations will
+    /// leave it. Set only if a requested column is in the `Nested` of such a column, the second one only if a wide part
+    /// collects `Nested` columns.
+    std::optional<ColumnsDescription> stored_columns_without_dropped;
+    std::optional<ColumnsDescription> part_columns_without_dropped;
+
+    /// The columns of the part as they are stored (not collected into `Nested`).
+    [[nodiscard]] const ColumnsDescription & getStoredColumns() const;
 
    /// Actual columns description in part.
     const ColumnsDescription & part_columns;
@@ -219,6 +250,11 @@ protected:
     /// Per-reader read hints (see setReadHints/getReadHints above).
     RangesInDataPartReadHints read_hints;
 
+    /// Results of `getMissingDefaultsActions` by the names and types of the columns.
+    /// There are two if patch parts are applied by sorting key columns missing in the part: these columns
+    /// are computed first, and then are in the block for which the other missing columns are computed.
+    mutable UnorderedMapWithMemoryTracking<String, ExpressionActionsPtr> missing_defaults_actions;
+
     /// Column, serialization and level (of nesting) of column
     /// which is used for reading offsets for missing nested column.
     struct ColumnForOffsets
@@ -242,6 +278,13 @@ protected:
     /// by a pending mutation that hasn't been applied to this part yet.
     /// Such columns should not be read from the part; defaults should be used instead.
     [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
+
+    /// The same for the column of the part named @name_in_part.
+    [[nodiscard]] bool isColumnDroppedByPendingMutation(const String & name_in_part) const;
+
+    /// The names of the columns of `columns_to_read` that are missing from the part only because a pending mutation
+    /// drops their column. Its files are still in the part, and they must not be read for them.
+    NameSet columns_read_in_place_of_dropped;
 
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
@@ -332,7 +375,10 @@ private:
 
     /// Returns actual column name in part, which can differ from table metadata.
     [[nodiscard]] String getColumnNameInPart(const NameAndTypePair & required_column) const;
-    [[nodiscard]] std::pair<String, String> getStorageAndSubcolumnNameInPart(const NameAndTypePair & required_column) const;
+    /// @nested_leaf_in_part, when given, receives the name in the part of the flattened column (such as `n.x`) of the leaf of
+    /// a `Nested` column that @required_column is requested from as a subcolumn, or nothing if it is not such a column.
+    [[nodiscard]] std::pair<String, String> getStorageAndSubcolumnNameInPart(
+        const NameAndTypePair & required_column, std::optional<String> * nested_leaf_in_part = nullptr) const;
 
     /// The column and its serialization as they are in the part, both of which can differ from table metadata.
     struct ColumnAndSerializationInPart
@@ -340,6 +386,7 @@ private:
         NameAndTypePair column;
         SerializationPtr serialization;
         bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
+        bool in_place_of_dropped = false; /// absent from the part because a pending mutation drops its column
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -353,7 +400,13 @@ private:
 
     /// The column of the part under the given (column name, subcolumn name), or nothing when it has no such
     /// column or subcolumn.
-    [[nodiscard]] std::optional<NameAndTypePair> tryGetColumnInPart(const String & name_in_storage, const String & subcolumn_name) const;
+    /// @requested_as_nested tells that the column is a subcolumn of a `Nested` column, whose leaf is stored in the part
+    /// as the flattened column @nested_leaf_in_part (if the requested name matches a leaf).
+    [[nodiscard]] std::optional<NameAndTypePair> tryGetColumnInPart(
+        const String & name_in_storage,
+        const String & subcolumn_name,
+        bool requested_as_nested,
+        const std::optional<String> & nested_leaf_in_part) const;
 
     /// The serialization of @column_in_part the part holds (composed for a subcolumn), or null when the part holds
     /// none for it or when it is not safe to share with the other readers.
@@ -365,11 +418,18 @@ private:
     /// The same as above but with converted Arrays to subcolumns of Nested.
     NamesAndTypesList converted_requested_columns;
 
+    /// For a column of `converted_requested_columns` that is a subcolumn of a `Nested` column only after the conversion,
+    /// the name in storage of the requested column, which is the flattened column of its leaf: `n.x` for the subcolumn
+    /// `n.x.y.z`, requested as the subcolumn `y.z` of `n.x`. The leaf cannot always be found in the `Nested` type alone,
+    /// because the leaves `x` and `x.y` may both be requested (see `getNestedLeafLength`).
+    std::unordered_map<String, String> nested_leaf_of_converted_column;
+
     /// A requested column that the part omits with a frozen default (see `SerializationInfoByName::MissingColumnInfo`).
     struct FrozenColumn
     {
         size_t index; /// position in `converted_requested_columns`
         String name_in_storage; /// the current name of the column
+        bool is_subcolumn; /// a subcolumn was requested, not the whole column
         ColumnPtr default_row; /// one row of the default of the requested column or subcolumn
         bool once_per_block; /// the row is the value of a whole block, the other rows stay empty (see `isOncePerBlockSubcolumn`)
     };

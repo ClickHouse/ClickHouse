@@ -1,10 +1,12 @@
 #include <FilesystemIsolationPaths.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <Core/Defines.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Exception.h>
 #include <Common/Jemalloc.h>
 #include <Common/filesystemHelpers.h>
+#include <Server/CloudPlacementInfo.h>
 
 #include <Poco/Exception.h>
 #include <Poco/Glob.h>
@@ -24,7 +26,9 @@
 #include <set>
 #include <string_view>
 
+#if !defined(OS_WINDOWS)
 #include <pwd.h>
+#endif
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -159,7 +163,7 @@ public:
         /// The socket of the service manager, which the server notifies when it is ready (`systemdNotify`), unless the
         /// supervisor does. Only the socket is visible, not its directory. A socket on a read-only mount can still be
         /// sent to. A name starting with `@` is an abstract socket, which is not in the filesystem.
-        if (const char * notify_socket = std::getenv("NOTIFY_SOCKET"); !with_supervisor && notify_socket && *notify_socket == '/') // NOLINT(concurrency-mt-unsafe)
+        if (const char * notify_socket = clickhouseGetEnv("NOTIFY_SOCKET"); !with_supervisor && notify_socket && *notify_socket == '/')
             add(notify_socket, Access::ReadOnly, "the environment variable NOTIFY_SOCKET");
 
         /// If it is a link, as `/dev/log -> /run/systemd/journal/dev-log` with systemd, the directory of its target, so
@@ -176,6 +180,7 @@ public:
         addDisks();
         addKeeper();
         addDistributedCache();
+        addPlacementFiles();
         addLogs();
         addCertificates();
         addKerberosProfiles();
@@ -241,7 +246,16 @@ private:
     /// With `only_file_in_shared_directory`, a file directly in `/` or in `/tmp` is visible on its own instead of its
     /// directory: the root directory cannot be visible, and the directory `/tmp` of the host would cover the private
     /// writable `/tmp` and expose the temporary files of everything else on the host.
-    void addLocation(const fs::path & path, Access access, const std::string & source, bool only_file_in_shared_directory = false)
+    ///
+    /// With `skip_unreachable`, nothing more is added from the first location that the server cannot reach, as a
+    /// directory inside one that it cannot search, as `/root/.aws` for a server that does not run as root: it cannot
+    /// read anything there anyway, and the isolation could not resolve the location.
+    void addLocation(
+        const fs::path & path,
+        Access access,
+        const std::string & source,
+        bool only_file_in_shared_directory = false,
+        bool skip_unreachable = false)
     {
         std::error_code error;
         /// The same limit on the number of links as in the kernel, against a loop.
@@ -266,10 +280,11 @@ private:
                     add(current, access, source);
                 return;
             }
-            if (only_file_in_shared_directory && isSharedDirectory(current.parent_path()))
-                add(current, access, source);
-            else
-                add(current.parent_path(), access, source);
+            const fs::path location
+                = only_file_in_shared_directory && isSharedDirectory(current.parent_path()) ? current : current.parent_path();
+            if (skip_unreachable && isUnreachable(location))
+                return;
+            add(location, access, source);
 
             if (i == max_links || !FS::isSymlinkNoThrow(current))
                 return;
@@ -282,6 +297,15 @@ private:
             /// it means the parent of the target of that link, which `resolvePath` follows as the kernel does.
             current = absolute(target.string(), "/");
         }
+    }
+
+    /// Whether the server cannot know if the path exists, as for a path inside a directory that it cannot search
+    /// (`EACCES`). A path that does not exist is not unreachable: it is skipped by the isolation.
+    static bool isUnreachable(const fs::path & path)
+    {
+        /// For a path that does not exist, `fs::exists` clears the error.
+        std::error_code error;
+        return !fs::exists(path, error) && error;
     }
 
     /// The root directory or `/tmp`, also through links, as `/var/tmp -> /tmp`.
@@ -779,6 +803,28 @@ private:
         addKeyLocation("distributed_cache_client.certificate_chain_path", Access::ReadOnly, runtime_directory);
     }
 
+    /// The files with the availability zone and the region, which `PlacementInfo` reads after the filesystem is
+    /// isolated. Without them the availability zone is empty, and everything that uses it, as the distributed cache
+    /// client, runs as if there was none. The directory of each file, as a node agent can write it again, except in
+    /// `/` or `/tmp`, where only the file is. An empty path is no file for `PlacementInfo`, so nothing is visible for it.
+    void addPlacementFiles()
+    {
+        const std::string prefix = PlacementInfo::PLACEMENT_CONFIG_PREFIX;
+        if (!config.has(prefix) || config.getBool(prefix + ".use_imds", false))
+            return;
+        auto add_file = [&](const std::string & value_key, const std::string & file_key, const std::string & default_file)
+        {
+            if (!config.getString(prefix + "." + value_key, "").empty())
+                return;
+            const std::string file = config.getString(prefix + "." + file_key, default_file);
+            if (!file.empty())
+                addLocation(absolute(file, runtime_directory), Access::ReadOnly, fmt::format("`{}.{}`", prefix, file_key),
+                    /* only_file_in_shared_directory = */ true, /* skip_unreachable = */ true);
+        };
+        add_file("availability_zone", "availability_zone_from_file", PlacementInfo::DEFAULT_AZ_FILE_PATH);
+        add_file("region", "region_from_file", PlacementInfo::DEFAULT_REGION_FILE_PATH);
+    }
+
     /// With the targets of the links, as a log file can be a link to another directory.
     /// The paths of the logs are relative to the directories that `BaseDaemon::initialize` opens them in: `stderr` and
     /// `stdout` in `startup_directory`, and the logs and the pid file after it has changed to `logDirectory`.
@@ -824,7 +870,7 @@ private:
         return core_path.empty() ? data_path / "cores" : absolute(core_path, logDirectory());
     }
 
-    /// The same lookup as in `Server::main`: a relative path is relative to the working directory, or, if there is no
+    /// The same lookup as in `createHDFSClient`: a relative path is relative to the working directory, or, if there is no
     /// such file, to the directory of the main configuration, if the file is there.
     void addHdfsConfig()
     {
@@ -840,7 +886,7 @@ private:
         }
 
         /// The credentials of Kerberos, in `hdfs` and in the sections `hdfs_<user>` for the users of HDFS, as
-        /// `HDFSBuilderWrapper::loadFromConfig` reads them. The cache of the tickets is written to, also as a new
+        /// `createHDFSClient` reads them. The cache of the tickets is written to, also as a new
         /// file in its directory; its name can have the type of the cache in front, as in `FILE:/tmp/krb5cc`.
         std::vector<std::string> sections = {"hdfs"};
         Poco::Util::AbstractConfiguration::Keys top_level_keys;
@@ -916,10 +962,10 @@ private:
                  "AWS_SHARED_CREDENTIALS_FILE",
                  "AZURE_FEDERATED_TOKEN_FILE"})
         {
-            const char * value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+            const char * value = clickhouseGetEnv(name);
             if (value && *value)
                 addLocation(absolute(value, runtime_directory), Access::ReadOnly, fmt::format("the environment variable {}", name),
-                    /* only_file_in_shared_directory = */ true);
+                    /* only_file_in_shared_directory = */ true, /* skip_unreachable = */ true);
         }
 
         /// The default location of the configuration and the credentials of the AWS SDK, `~/.aws/config` and
@@ -939,7 +985,8 @@ private:
                 /// `~/.aws/credentials -> /mnt/cloud-credentials/credentials`.
                 for (const char * name : {"config", "credentials"})
                     if (const fs::path file = aws_directory / name; FS::isSymlinkNoThrow(file))
-                        addLocation(file, Access::ReadOnly, source, /* only_file_in_shared_directory = */ true);
+                        addLocation(
+                            file, Access::ReadOnly, source, /* only_file_in_shared_directory = */ true, /* skip_unreachable = */ true);
             }
         }
     }
@@ -948,9 +995,11 @@ private:
     static std::string getHomeDirectory()
     {
         std::string home;
-        if (const char * value = std::getenv("HOME")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * value = clickhouseGetEnv("HOME"))
             home = value;
 
+        /// There is no user database on Windows, and the filesystem is not isolated there anyway.
+#if !defined(OS_WINDOWS)
         if (home.empty())
         {
             passwd entry{};
@@ -959,6 +1008,7 @@ private:
             if (getpwuid_r(getuid(), &entry, buffer.data(), buffer.size(), &result) == 0 && result && result->pw_dir)
                 home = result->pw_dir;
         }
+#endif
 
         return Poco::trim(home);
     }
@@ -1051,6 +1101,11 @@ private:
             addKey(key, Access::ReadOnly, runtime_directory);
         for (const auto & key : getMultipleKeys("filesystem_isolation_paths", "read_write"))
             addKey(key, Access::ReadWrite, runtime_directory);
+        /// Writable, and executable: what the server writes there can be run, which the isolation otherwise prevents.
+        /// For a path that the server also writes to on its own, such as `dynamic_user_defined_executable_functions_path`
+        /// for the programs that drivers generate, this one wins (see `planMounts`).
+        for (const auto & key : getMultipleKeys("filesystem_isolation_paths", "read_write_executable"))
+            addKey(key, Access::ReadWriteExecutable, runtime_directory);
     }
 };
 

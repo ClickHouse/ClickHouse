@@ -44,6 +44,13 @@ HTTPResponseParser::HTTPResponseParser(const HTTPHeaderLimits & limits)
 
 void HTTPResponseParser::reset()
 {
+    startResponse();
+    _interimResponses = 0;
+}
+
+
+void HTTPResponseParser::startResponse()
+{
     _response.clear();
     _response.setVersion(HTTPMessage::HTTP_1_0);
     _response.setStatusAndReason(HTTPResponse::HTTP_OK);
@@ -113,7 +120,7 @@ void HTTPResponseParser::feedEof()
             return;
     }
     finishHeader();
-    /// The data ended before the final response that a `100 Continue` announces.
+    /// The data ended before the final response that an interim `1xx` response announces.
     if (_state != State::Done)
         throw NoMessageException();
 }
@@ -312,10 +319,19 @@ void HTTPResponseParser::finishField()
 
 void HTTPResponseParser::finishHeader()
 {
-    if (_response.getStatus() == HTTPResponse::HTTP_CONTINUE)
-        reset();
-    else
+    /// The bytes after a `101` are not HTTP, and no protocol upgrade is ever requested.
+    if (_response.getStatus() == HTTPResponse::HTTP_SWITCHING_PROTOCOLS)
+        throw MalformedMessageException("Unexpected HTTP response 101 Switching Protocols to a request that does not ask for a protocol upgrade");
+    if (!_response.isInterim())
+    {
         _state = State::Done;
+        return;
+    }
+    if (_interimResponses == HTTPResponse::MAX_INTERIM_RESPONSES)
+        throw MalformedMessageException("More than " + std::to_string(HTTPResponse::MAX_INTERIM_RESPONSES) + " interim HTTP responses");
+    ++_interimResponses;
+    /// The bytes after the interim response belong to the next response to the same request.
+    startResponse();
 }
 
 

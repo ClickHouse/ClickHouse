@@ -405,15 +405,14 @@ def test_shuffle_hash_join(started_cluster, exchange_kind):
               MergingAggregated (merge)
                 GatherExchange
                   Aggregating (partial)
-                    Expression ((Before GROUP BY + ))
+                    Expression ((Before GROUP BY + WHERE))
                       JoinLogical
                         ShuffleExchange (by hash([__table1.id]))
                           Expression ((WHERE + Change column names to column identifiers))
                             ReadFromMergeTree (default.big)
                         ShuffleExchange (by hash([plus(__table2.id, 1_UInt8)]))
-                          Expression (Calculate right join keys)
-                            Expression (Change column names to column identifiers)
-                              ReadFromMergeTree (default.big)
+                          Expression ((Calculate right join keys + Change column names to column identifiers))
+                            ReadFromMergeTree (default.big)
         """,
     )
     assert distributed == baseline
@@ -499,9 +498,8 @@ def test_distributed_sort(started_cluster, exchange_kind):
                 GatherExchange (sorted by (__table1.id DESC, __table1.group_key ASC))
                   Limit (local top-N)
                     Sorting (Sorting for ORDER BY)
-                      Expression ((Before ORDER BY + Projection))
-                        Expression ((WHERE + Change column names to column identifiers))
-                          ReadFromMergeTree (default.big)
+                      Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
+                        ReadFromMergeTree (default.big)
         """,
     )
     assert distributed == baseline
@@ -812,12 +810,14 @@ def test_read_in_order_stops_early(started_cluster):
     scan_id = f"read_in_order_off_{uuid.uuid4().hex}"
 
     # Pin the optimization on rather than relying on its default, so the comparison keeps its meaning
-    # if that default ever changes; the second run turns exactly that one setting off.
+    # if that default ever changes; the second run turns exactly that one setting off. Top-K filtering
+    # also stops a sorted read early, by skipping granules past its threshold, so it is off in both runs.
+    no_top_k = "use_top_k_dynamic_filtering = 0, use_skip_indexes_for_top_k = 0"
     in_order = INITIATOR.query(
-        f"{query} SETTINGS {DISTRIBUTED_SETTINGS}, {READ_IN_ORDER}, optimize_read_in_order = 1", query_id=in_order_id
+        f"{query} SETTINGS {DISTRIBUTED_SETTINGS}, {READ_IN_ORDER}, {no_top_k}, optimize_read_in_order = 1", query_id=in_order_id
     )
     scan = INITIATOR.query(
-        f"{query} SETTINGS {DISTRIBUTED_SETTINGS}, {READ_IN_ORDER}, optimize_read_in_order = 0", query_id=scan_id
+        f"{query} SETTINGS {DISTRIBUTED_SETTINGS}, {READ_IN_ORDER}, {no_top_k}, optimize_read_in_order = 0", query_id=scan_id
     )
 
     # Same answer either way; only the amount of data read differs.
@@ -854,7 +854,15 @@ def test_stopped_replica_is_not_a_worker(started_cluster):
     settings = f"{DISTRIBUTED_SETTINGS}, distributed_plan_worker_cluster = 'replicated_database'"
     expected = INITIATOR.query(f"{query} SETTINGS make_distributed_plan = 0")
     try:
-        assert INITIATOR.query(f"{query} SETTINGS {settings}") == expected
+        query_id = f"cluster_in_query_log_{uuid.uuid4().hex}"
+        assert INITIATOR.query(f"{query} SETTINGS {settings}", query_id=query_id) == expected
+        INITIATOR.query("SYSTEM FLUSH LOGS query_log")
+        assert (
+            INITIATOR.query(
+                f"SELECT stateless_worker_cluster FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+            ).strip()
+            == "replicated_database"
+        )
 
         # The shutdown of `node3` waits for the idle keep-alive connections from the other nodes
         # (up to `keep_alive_timeout`), so close them first.

@@ -614,7 +614,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     }
 
     bool allocatesMemoryInArena() const override { return true; }
@@ -703,10 +703,10 @@ static void check(const std::string & name, const DataTypes & argument_types, co
             "Aggregate function {} requires 1 to 3 arguments : trace, [size = 1], [ptr = 0]",
             name);
 
-    auto ptr_type = std::make_shared<DataTypeUInt64>();
-    auto trace_uint_type = std::make_shared<DataTypeArray>(ptr_type);
-    auto trace_string_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
-    auto size_type = std::make_shared<DataTypeInt64>();
+    auto ptr_type = make_intrusive<DataTypeUInt64>();
+    auto trace_uint_type = make_intrusive<DataTypeArray>(ptr_type);
+    auto trace_string_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+    auto size_type = make_intrusive<DataTypeInt64>();
 
     if (!argument_types[0]->equals(*trace_uint_type) && !argument_types[0]->equals(*trace_string_type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,

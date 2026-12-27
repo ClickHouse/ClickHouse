@@ -1,0 +1,126 @@
+---
+title: '列数の多いテーブルで TOO_MANY_PARTS を回避するための min_insert_block_size_bytes のサイジング方法'
+sidebarTitle: 'min_insert_block_size_bytes のサイジング'
+slug: /resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes
+description: 'min_insert_block_size_bytes はメモリ上の非圧縮バイト数を基準とするため、ディスク上のパーツは設定値よりもはるかに小さくなります。値を引き上げる前に、圧縮率と挿入時のメモリ使用量を測定してください。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Settings', 'Data Ingestion']
+keywords: ['min_insert_block_size_bytes', 'min_insert_block_size_rows', 'max_insert_threads', 'TOO_MANY_PARTS', 'too many parts', 'insert block size', 'wide table']
+---
+
+`min_insert_block_size_bytes` は、`INSERT` がデータパーツを書き込むまでにどれだけのデータを蓄積するかを決定します。この設定が対象とするのは、圧縮前のメモリ上のブロックのバイト数です。そのため、列数が多く圧縮効率の高いテーブルでは、ディスク上のパーツは設定値の数分の一の大きさにしかならず、挿入によって想定よりも多くのパーツが作成されます。バックグラウンドマージによる統合が追いつかないペースでパーツが作成されると、挿入は `TOO_MANY_PARTS` (エラー 252) で失敗します。
+
+この設定を引き上げるとパーツの数は減ってサイズは大きくなりますが、その代わりに挿入ごとのメモリ使用量が増加します。値は、新たに挿入されたパーツの圧縮率と、挿入時のピークメモリ使用量という 2 つの測定値に基づいて決めてください。
+
+## ブロックがパーツになる仕組み {#how-blocks-become-parts}
+
+`INSERT` の実行中、ClickHouse は受信したデータをブロックにまとめ、ブロックごとに(さらにそのブロックが関係するパーティションごとに)1 つのパーツを書き込みます。デフォルト設定では、ブロックは [`min_insert_block_size_rows`](/ja/reference/settings/session-settings/min-insert#min_insert_block_size_rows)(デフォルトは 1,048,449 行)または [`min_insert_block_size_bytes`](/ja/reference/settings/session-settings/min-insert#min_insert_block_size_bytes)(デフォルトは 268,402,944 バイト、約 256 MiB)のいずれかに達した時点で確定されます。
+
+カラム数が多いテーブルやサイズの大きいカラムを持つテーブルでは、先にバイト数の上限に達します。この上限を引き上げると、今度は行数の上限が制約となるため、両方を引き上げるか、`min_insert_block_size_rows = 0` を設定して行数を無視するようにしてください。
+
+## 実測例 {#measured-example}
+
+以下のテーブルは、カラム数の多いログテーブルを想定したものです。繰り返しの多い文字列や `Map` カラムなど、圧縮が効きやすいデータを含んでいます。
+
+```sql
+CREATE TABLE logs
+(
+    timestamp DateTime,
+    service LowCardinality(String),
+    level LowCardinality(String),
+    host LowCardinality(String),
+    trace_id UInt64,
+    message String,
+    attributes Map(LowCardinality(String), String)
+)
+ENGINE = MergeTree
+ORDER BY (service, timestamp);
+
+INSERT INTO logs
+SELECT
+    toDateTime('2026-01-01 00:00:00') + intDiv(number, 100),
+    concat('service-', toString(number % 20)),
+    ['debug', 'info', 'warning', 'error'][number % 4 + 1],
+    concat('host-', toString(number % 50)),
+    cityHash64(number),
+    concat('Request ', toString(number), ' to /api/v1/items/', toString(number % 1000), ' finished with status 200 in ', toString(number % 300), ' ms; ', repeat('payload ', 20)),
+    map('region', concat('region-', toString(number % 5)), 'version', '1.2.3', 'user', toString(number % 10000), 'path', concat('/api/v1/items/', toString(number % 1000)))
+FROM numbers(4000000);
+
+CREATE TABLE logs_copy AS logs;
+SYSTEM STOP MERGES logs_copy;
+
+INSERT INTO logs_copy SELECT * FROM logs SETTINGS max_insert_threads = 1;
+```
+
+挿入によって作成されたパーツを確認します (`level = 0` を指定すると、まだマージされていないパーツのみが抽出されます) 。
+
+```sql
+SELECT
+    count() AS parts,
+    round(avg(rows)) AS rows_per_part,
+    formatReadableSize(avg(data_uncompressed_bytes)) AS uncompressed,
+    formatReadableSize(avg(bytes_on_disk)) AS on_disk,
+    round(sum(data_uncompressed_bytes) / sum(bytes_on_disk), 1) AS ratio,
+    groupUniqArray(part_type) AS part_types
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'logs_copy' AND active AND level = 0;
+```
+
+```text
+   ┌─parts─┬─rows_per_part─┬─uncompressed─┬─on_disk──┬─ratio─┬─part_types─┐
+1. │     5 │        800000 │ 254.08 MiB   │ 8.11 MiB │  31.3 │ ['Wide']   │
+   └───────┴───────────────┴──────────────┴──────────┴───────┴────────────┘
+```
+
+デフォルトの約 256 MiB では、各パーツのディスク上のサイズは約 8 MiB にとどまります。挿入時のピークメモリ使用量は `system.query_log` で確認できます。
+
+```sql
+SELECT
+    formatReadableSize(memory_usage) AS peak_memory,
+    written_rows
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, concat(currentDatabase(), '.logs_copy'))
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+```
+
+```text
+   ┌─peak_memory─┬─written_rows─┐
+1. │ 873.78 MiB  │      4000000 │ -- 4.00 million
+   └─────────────┴──────────────┘
+```
+
+空にしたテーブル (`TRUNCATE TABLE logs_copy`) への挿入を、別の設定 (例: `SETTINGS max_insert_threads = 1, min_insert_block_size_bytes = 1073741824, min_insert_block_size_rows = 0`) で繰り返したところ、バージョン 26.12 を実行するテストマシンで次の結果が得られました (メモリ使用量は実行のたびに変動します) 。
+
+| `min_insert_block_size_bytes` | `min_insert_block_size_rows` | `max_insert_threads` | パーツ数 | パーツあたりの行数 | パーツあたりのディスク上のサイズ | ピークメモリ使用量 |
+| ----------------------------- | ---------------------------- | -------------------- | ---- | --------- | ---------------- | --------- |
+| 64 MiB                        | デフォルト                        | 1                    | 20   | 200,000   | 3.57 MiB         | 449 MiB   |
+| 64 MiB                        | デフォルト                        | 8                    | 20   | 200,000   | 3.57 MiB         | 1.58 GiB  |
+| デフォルト                         | デフォルト                        | 1                    | 5    | 800,000   | 8.11 MiB         | 874 MiB   |
+| デフォルト                         | デフォルト                        | 8                    | 5    | 800,000   | 8.09 MiB         | 2.27 GiB  |
+| 1 GiB                         | デフォルト                        | 1                    | 4    | 1,000,000 | 10.14 MiB        | 1.16 GiB  |
+| 1 GiB                         | 0                            | 1                    | 2    | 2,000,000 | 20.22 MiB        | 1.94 GiB  |
+
+## 数値が示すこと {#what-the-numbers-show}
+
+* **この設定値はパーツサイズではありません。** ディスク上のパーツのサイズは、ブロックサイズをレベル 0 のパーツの圧縮率で割った値として見積もり、目標とするパーツサイズから逆算してください。変更後には圧縮率を改めて測定してください。この例では、ブロックが小さいほど圧縮効率が下がりました (64 MiB では 17.8、デフォルトでは 31.3)。
+* **メモリ使用量は設定値の倍数となり、その倍率は一定ではありません。** あるブロックの書き込み中には次のブロックの収集がすでに始まっており、さらにブロックは論理サイズで計上されるため、実際に割り当てられるメモリより小さく見積もられます。設定値だけからメモリ予算を算出するのではなく、`system.query_log` から実際の挿入処理のピークメモリ使用量を取得し、設定値を段階的に引き上げてください。
+* **`max_insert_threads` はパーツ数を変えません。** データは挿入スレッドに渡される前に単一ストリーム上でブロックに分割されるため、しきい値はスレッドごとではなく挿入全体に適用されます。その後、各スレッドが複数のブロックを並行して構築・書き込みするため、挿入は高速になる一方でメモリ使用量は増えます。スレッド数を減らすのはメモリを節約するための手段であり、パーツを減らす手段ではありません。バージョン 26.8 以降のデフォルトは `0` (CPU コア数を意味します) で、それ以前は `1` でした。
+* **バイト数の上限を引き上げると、今度は行数の上限が効いてきます。** 1 GiB とデフォルトの行数上限の組み合わせでは、ブロックは約 100 万行で区切られました。
+
+## 設定値を引き上げる前に {#before-you-raise-the-setting}
+
+* サーバーは、`min_insert_block_size_bytes` の実効値に対し、メモリ制限に [`insert_squashing_max_memory_ratio`](/ja/reference/settings/session-settings/insert#insert_squashing_max_memory_ratio) (デフォルトは 0.1125) を掛けた値を上限として適用します。この上限を超える値を指定しても、それ以上の効果はありません。たとえば、メモリ制限が 16 GiB の場合、上限は 1.8 GiB です。
+* 変更後は、上記のクエリで `part_type` を確認してください。その他のテーブル設定がデフォルトのままの場合、ブロックが [`min_bytes_for_wide_part`](/ja/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part) (オープンソース版 ClickHouse ではデフォルトで 10 MiB。お使いのサーバーでの値は `system.merge_tree_settings` を参照してください) に達するとパーツは `Wide` フォーマットで書き込まれ、それを下回る場合は `Compact` フォーマットで書き込まれます。テーブルで [`min_rows_for_wide_part`](/ja/reference/settings/merge-tree-settings/min-rows#min_rows_for_wide_part) または [`min_level_for_wide_part`](/ja/reference/settings/merge-tree-settings/min-level#min_level_for_wide_part) (いずれもデフォルトは `0`) も設定されている場合、パーツが `Wide` になるのは 3 つのしきい値すべてに達したときのみです。行数が足りないブロックはサイズにかかわらず `Compact` のままとなり、`min_level_for_wide_part = 1` 以上の場合は、新しいパーツのレベルが 0 であるため、挿入されたパーツはすべて `Compact` になります。バイト数の比較にはメモリ上のブロックサイズが使用されるため、`system.parts` の `data_uncompressed_bytes` や `bytes_on_disk` とは値が一致しません。`Wide` パーツはすべてのカラムを個別のファイルに格納するため、挿入ごとのファイル操作が増え、特にオブジェクトストレージではその影響が顕著になります。
+* [`parts_to_delay_insert`](/ja/reference/settings/merge-tree-settings/parts-to#parts_to_delay_insert) と [`parts_to_throw_insert`](/ja/reference/settings/merge-tree-settings/parts-to#parts_to_throw_insert) は、パーティションごとのアクティブなデータパーツ数をカウントします。1 回の挿入が多数のパーティションにまたがる場合、各ブロックはパーティションごとに 1 つのパーツへ分割されます。そのため、ブロックを大きくするよりも、パーティションキーの粒度を粗くするほうが効果的です。
+
+## 関連ページ {#related-pages}
+
+* [ClickHouse における「パーツが多すぎる」(Too many parts) 例外の解決方法](/ja/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)
+* [INSERT...SELECT 実行時の TOO MANY PARTS エラーを解決するには?](/ja/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning)
+* [パーツの種類とストレージ形式について](/ja/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats)
+* [`max_insert_threads`](/ja/reference/settings/session-settings/max-insert#max_insert_threads)

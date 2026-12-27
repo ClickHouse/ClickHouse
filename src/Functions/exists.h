@@ -51,7 +51,7 @@ public:
     /// return `UInt8` directly.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes &) const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 };
 

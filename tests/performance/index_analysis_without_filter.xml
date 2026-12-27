@@ -1,0 +1,34 @@
+<test>
+    <!-- Reads without a filter, answered from part statistics: the analysis of the primary key of a few parts dominates. -->
+
+    <create_query>
+        CREATE TABLE index_analysis_no_filter (CounterID UInt32, EventDate Date, UserID UInt64, AdvEngineID UInt16, ResolutionWidth UInt16)
+        ENGINE = MergeTree ORDER BY (CounterID, EventDate, UserID)
+    </create_query>
+
+    <fill_query>SYSTEM STOP MERGES index_analysis_no_filter</fill_query>
+    <fill_query>
+        INSERT INTO index_analysis_no_filter
+            SELECT number % 100000, toDate('2013-07-01') + number % 31, intHash64(number), if(number % 20 = 0, number % 30, 0), 1000 + number % 1000
+            FROM numbers(800000)
+            SETTINGS max_block_size = 100000, max_insert_block_size = 100000, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0, max_insert_threads = 1
+    </fill_query>
+
+    <query><![CDATA[
+        SELECT min(EventDate), max(EventDate) FROM index_analysis_no_filter UNION ALL SELECT min(EventDate), max(EventDate) FROM index_analysis_no_filter
+        UNION ALL SELECT min(EventDate), max(EventDate) FROM index_analysis_no_filter UNION ALL SELECT min(EventDate), max(EventDate) FROM index_analysis_no_filter
+        UNION ALL SELECT min(EventDate), max(EventDate) FROM index_analysis_no_filter UNION ALL SELECT min(EventDate), max(EventDate) FROM index_analysis_no_filter
+        UNION ALL SELECT min(EventDate), max(EventDate) FROM index_analysis_no_filter UNION ALL SELECT min(EventDate), max(EventDate) FROM index_analysis_no_filter
+        FORMAT Null
+    ]]></query>
+
+    <query><![CDATA[
+        SELECT sum(AdvEngineID), count(), avg(ResolutionWidth) FROM index_analysis_no_filter UNION ALL SELECT sum(AdvEngineID), count(), avg(ResolutionWidth) FROM index_analysis_no_filter
+        UNION ALL SELECT sum(AdvEngineID), count(), avg(ResolutionWidth) FROM index_analysis_no_filter UNION ALL SELECT sum(AdvEngineID), count(), avg(ResolutionWidth) FROM index_analysis_no_filter
+        UNION ALL SELECT sum(AdvEngineID), count(), avg(ResolutionWidth) FROM index_analysis_no_filter UNION ALL SELECT sum(AdvEngineID), count(), avg(ResolutionWidth) FROM index_analysis_no_filter
+        UNION ALL SELECT sum(AdvEngineID), count(), avg(ResolutionWidth) FROM index_analysis_no_filter UNION ALL SELECT sum(AdvEngineID), count(), avg(ResolutionWidth) FROM index_analysis_no_filter
+        FORMAT Null
+    ]]></query>
+
+    <drop_query>DROP TABLE IF EXISTS index_analysis_no_filter</drop_query>
+</test>

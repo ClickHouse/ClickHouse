@@ -1,0 +1,228 @@
+---
+title: 'Requêtes utiles pour la supervision et la gestion des alertes'
+sidebarTitle: 'Requêtes pour la supervision et la gestion des alertes'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/useful-queries-for-monitoring-and-alerting
+description: "Requêtes sur les tables système de ClickHouse pour les tableaux de bord et les alertes : redémarrages, requêtes en échec, erreurs de limite de mémoire, utilisation et temps d’attente du CPU, mémoire, charge moyenne, fusions en échec."
+doc_type: 'reference'
+date: 2026-12-01
+tags: ['System Tables', 'Server Admin', 'Troubleshooting']
+keywords: ['monitoring', 'alerting', 'system.query_log', 'system.metric_log', 'system.part_log', 'system.asynchronous_metric_log', 'system.text_log']
+---
+
+Ces requêtes lisent les tables système du serveur auquel vous êtes connecté et portent sur la dernière heure ou le dernier jour ; adaptez les intervalles à vos besoins. Pour couvrir tous les serveurs d’un cluster, consultez [Exécuter les requêtes sur tous les serveurs d’un cluster](#run-the-queries-on-all-servers-of-a-cluster). Pour les requêtes qui inspectent les tables, les parts et les requêtes en cours d’exécution, consultez [Requêtes utiles pour le dépannage](/fr/resources/support-center/knowledge-base/queries-sql/useful-queries-for-troubleshooting).
+
+Les tables de journaux utilisées ici (`system.query_log`, `system.metric_log`, `system.part_log`, `system.text_log`, `system.asynchronous_metric_log`) sont activées dans la configuration par défaut du serveur. Elles sont triées d’abord par `event_date` (`system.asynchronous_metric_log` d’abord par `metric`) ; c’est pourquoi les requêtes filtrent sur `event_date` en plus de `event_time` : le serveur ne lit ainsi que les données récentes.
+
+## Heure de démarrage du serveur {#server-start-time}
+
+```sql
+SELECT
+    hostName() AS host,
+    now() - uptime() AS started_at,
+    formatReadableTimeDelta(uptime()) AS running_for;
+```
+
+Un temps de fonctionnement anormalement court indique que le serveur a redémarré. Pour retrouver l&#39;historique des démarrages, effectuez une recherche dans le journal du serveur, disponible dans [`system.text_log`](/fr/reference/system-tables/text_log) :
+
+```sql
+SELECT
+    event_time,
+    message
+FROM system.text_log
+WHERE event_date >= today() - 7
+    AND logger_name = 'Application'
+    AND message LIKE 'Starting ClickHouse%'
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+Au démarrage, le serveur écrit `Starting ClickHouse` suivi de sa version, de sa révision et de son identifiant de build. Chaque ligne correspond à un démarrage du serveur : deux lignes rapprochées signalent donc un redémarrage. Les derniers messages précédant un arrêt ne constituent pas un repère fiable : un serveur arrêté brutalement ne les écrit pas.
+
+## Requêtes en échec par erreur {#failed-queries-by-error}
+
+Une requête qui échoue est écrite dans [`system.query_log`](/fr/reference/system-tables/query_log) avec le type `ExceptionBeforeStart` ou `ExceptionWhileProcessing` :
+
+```sql
+SELECT
+    errorCodeToName(exception_code) AS error,
+    count() AS failed_queries,
+    uniqExact(normalized_query_hash) AS query_patterns
+FROM system.query_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+    AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+GROUP BY error
+ORDER BY failed_queries DESC
+LIMIT 20;
+```
+
+Exemple de sortie sur une instance de test :
+
+```text
+   ┌─error─────────────────┬─failed_queries─┬─query_patterns─┐
+1. │ MEMORY_LIMIT_EXCEEDED │              3 │              2 │
+2. │ UNKNOWN_IDENTIFIER    │              1 │              1 │
+3. │ UNFINISHED            │              1 │              1 │
+   └───────────────────────┴────────────────┴────────────────┘
+```
+
+`normalized_query_hash` est identique pour les requêtes qui ne diffèrent que par leurs valeurs littérales ; `query_patterns` vous indique donc si c&#39;est un même statement qui échoue à plusieurs reprises ou si ce sont de nombreux statements différents qui échouent. Le journal des requêtes est une meilleure source pour les alertes que les compteurs de `system.errors`, qui comptabilisent aussi les exceptions gérées en interne par le serveur : voir [Pourquoi system.errors affiche-t-il des erreurs pour des requêtes qui ont réussi ?](/fr/resources/support-center/knowledge-base/monitoring-debugging/system-errors-shows-errors-for-successful-queries).
+
+## Requêtes ayant dépassé la limite de mémoire {#queries-that-exceeded-the-memory-limit}
+
+Le code d’erreur 241 correspond à `MEMORY_LIMIT_EXCEEDED`. Cette requête regroupe ces échecs par heure et par modèle de requête, puis renvoie, pour chaque groupe, un `query_id` à examiner :
+
+```sql
+SELECT
+    toStartOfHour(event_time) AS hour,
+    normalized_query_hash,
+    count() AS failed_queries,
+    any(query_id) AS example_query_id,
+    formatReadableSize(max(memory_usage)) AS max_memory_usage
+FROM system.query_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 DAY
+    AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+    AND exception_code = 241
+GROUP BY
+    hour,
+    normalized_query_hash
+ORDER BY
+    hour DESC,
+    failed_queries DESC
+LIMIT 20;
+```
+
+Remplacez `241` par un autre code pour suivre une autre erreur, par exemple `202` pour `TOO_MANY_SIMULTANEOUS_QUERIES`. Pour savoir comment résoudre l&#39;erreur elle-même, consultez [Limite de mémoire dépassée pour la requête](/fr/resources/support-center/knowledge-base/performance-optimization/memory-limit-exceeded-for-query).
+
+## Pic d&#39;utilisation du CPU {#peak-cpu-usage}
+
+[`system.metric_log`](/fr/reference/system-tables/metric_log) enregistre, pour chaque intervalle de collecte, l&#39;augmentation de chaque événement de profilage. L&#39;intervalle est défini par `collect_interval_milliseconds` dans la section [`metric_log`](/fr/reference/settings/server-settings/settings/other#metric_log) de la configuration du serveur, et vaut 1000 (une seconde) par défaut. `OSCPUVirtualTimeMicroseconds` correspond au temps CPU consommé par le serveur : en le divisant par la durée de l&#39;intervalle exprimée en microsecondes, on obtient le nombre de cœurs CPU occupés pendant cet intervalle :
+
+```sql
+WITH 1000 AS collect_interval_milliseconds
+SELECT
+    toStartOfInterval(event_time, INTERVAL 10 MINUTE) AS interval_start,
+    round(max(ProfileEvent_OSCPUVirtualTimeMicroseconds) / (collect_interval_milliseconds * 1000), 2) AS peak_cpu_cores,
+    round(avg(ProfileEvent_OSCPUVirtualTimeMicroseconds) / (collect_interval_milliseconds * 1000), 2) AS avg_cpu_cores
+FROM system.metric_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY interval_start
+ORDER BY interval_start;
+```
+
+Comparez `peak_cpu_cores` au nombre de cœurs dont dispose le serveur. Si votre serveur collecte les métriques à un autre intervalle, modifiez la première ligne de la requête : avec une valeur incorrecte, le résultat est faussé d&#39;un facteur égal au ratio entre les deux intervalles, par exemple deux fois trop élevé pour un intervalle de deux secondes.
+
+## Attente CPU {#cpu-wait}
+
+`OSCPUWaitMicroseconds` correspond au temps pendant lequel les fils d’exécution étaient prêts à s’exécuter mais attendaient un cœur CPU. Les intervalles de collecte au cours desquels le temps d’attente cumulé des fils d’exécution du serveur a dépassé la durée de l’intervalle (plus d’une seconde avec l’intervalle par défaut) indiquent que le serveur avait plus de travail que de cœurs disponibles :
+
+```sql
+WITH 1000 AS collect_interval_milliseconds
+SELECT
+    event_time,
+    round(ProfileEvent_OSCPUWaitMicroseconds / 1000000, 2) AS wait_seconds
+FROM system.metric_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+    AND wait_seconds > collect_interval_milliseconds / 1000
+ORDER BY wait_seconds DESC
+LIMIT 10;
+```
+
+## Mémoire suivie par le serveur {#memory-tracked-by-the-server}
+
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    formatReadableSize(avg(CurrentMetric_MemoryTracking)) AS avg_memory,
+    formatReadableSize(max(CurrentMetric_MemoryTracking)) AS max_memory
+FROM system.metric_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute
+ORDER BY minute;
+```
+
+`MemoryTracking` correspond à la quantité totale de mémoire suivie par le serveur.
+
+## Mémoire utilisée par rapport à la mémoire disponible {#memory-used-compared-with-the-memory-available}
+
+[`system.asynchronous_metric_log`](/fr/reference/system-tables/asynchronous_metric_log) conserve l&#39;historique des métriques que le serveur calcule périodiquement. `MemoryResident` correspond à la mémoire physique utilisée par le processus serveur. `CGroupMemoryTotal` correspond à la limite de mémoire du cgroup (conteneur) dans lequel s&#39;exécute le serveur ; cette valeur est nulle ou absente en l&#39;absence d&#39;une telle limite, auquel cas c&#39;est `OSMemoryTotal`, la mémoire de l&#39;hôte, qui s&#39;applique :
+
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    maxIf(value, metric = 'MemoryResident') AS memory_used,
+    maxIf(value, metric = 'CGroupMemoryTotal') AS cgroup_memory_total,
+    maxIf(value, metric = 'OSMemoryTotal') AS os_memory_total,
+    if(cgroup_memory_total > 0, cgroup_memory_total, os_memory_total) AS memory_total,
+    round(memory_used / memory_total, 2) AS used_ratio
+FROM system.asynchronous_metric_log
+WHERE metric IN ('MemoryResident', 'CGroupMemoryTotal', 'OSMemoryTotal')
+    AND event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute
+ORDER BY minute;
+```
+
+## Charge moyenne {#load-average}
+
+`LoadAverage15` correspond à la charge moyenne de l&#39;ensemble de l&#39;hôte sur 15 minutes ; `LoadAverage1` et `LoadAverage5` sont également disponibles :
+
+```sql
+SELECT
+    toStartOfMinute(event_time) AS minute,
+    round(avg(value), 2) AS load_avg,
+    round(max(value), 2) AS load_max
+FROM system.asynchronous_metric_log
+WHERE metric = 'LoadAverage15'
+    AND event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+GROUP BY minute
+ORDER BY minute;
+```
+
+## Fusions et mutations en échec {#failed-merges-and-mutations}
+
+Chaque fusion et chaque mutation d&#39;une part est enregistrée dans [`system.part_log`](/fr/reference/system-tables/part_log). Une valeur `error` non nulle correspond au code de l&#39;exception qui l&#39;a interrompue :
+
+```sql
+SELECT
+    event_time,
+    database,
+    table,
+    event_type,
+    part_name,
+    errorCodeToName(error) AS error_name,
+    splitByChar('\n', exception)[1] AS exception_first_line
+FROM system.part_log
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 DAY
+    AND event_type IN ('MergeParts', 'MutatePart')
+    AND error != 0
+ORDER BY event_time DESC
+LIMIT 20;
+```
+
+Les opérations en arrière-plan sont réessayées : une même cause peut donc générer de nombreuses lignes. Si une mutation échoue de manière répétée, consultez [Comment trouver la mutation inachevée la plus ancienne et arrêter de force les mutations bloquées](/fr/resources/support-center/knowledge-base/monitoring-debugging/find-oldest-unfinished-mutation).
+
+## Exécuter les requêtes sur tous les serveurs d’un cluster {#run-the-queries-on-all-servers-of-a-cluster}
+
+Chaque serveur dispose de ses propres tables système. Pour les interroger toutes en une seule fois, encapsulez la table dans [`clusterAllReplicas`](/fr/reference/functions/table-functions/cluster) et ajoutez `hostName()` à l’ensemble de résultats. Dans ClickHouse Cloud, le cluster s’appelle `default` ; sur un cluster autogéré, utilisez le nom indiqué dans `system.clusters` :
+
+```sql
+SELECT
+    hostName() AS host,
+    errorCodeToName(exception_code) AS error,
+    count() AS failed_queries
+FROM clusterAllReplicas('default', system.query_log)
+WHERE event_date >= yesterday()
+    AND event_time >= now() - INTERVAL 1 HOUR
+    AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')
+GROUP BY
+    host,
+    error
+ORDER BY failed_queries DESC;
+```

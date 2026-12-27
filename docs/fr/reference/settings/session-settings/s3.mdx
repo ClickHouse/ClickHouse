@@ -75,6 +75,24 @@ Valeurs possibles :
 
 Nombre maximal de fichiers pouvant être renvoyés en lot par la requête ListObject
 
+## s3_list_object_parallelism {#s3_list_object_parallelism}
+
+<SettingsInfoBlock type="UInt64" default_value="16" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16"},{"label": "Nouveau paramètre permettant de lister les chemins contenant des motifs glob sur un stockage d’objet compatible S3 (les fonctions de table `s3` et `s3Cluster`, le table engine `S3`, ainsi que leurs alias `gcs`, `cosn`, `oss`) avec plusieurs requêtes `ListObjects` concurrentes, en parcourant en parallèle l’arborescence des préfixes communs. previous_value=1, de sorte que `compatibility` avec les versions antérieures à 26.12 rétablit le comportement précédent (énumération séquentielle)."}]}]} />
+
+Nombre de requêtes `ListObjects` concurrentes utilisées pour lister les fichiers lorsque le chemin contient des motifs glob, lors de lectures depuis un stockage d’objet compatible S3 : la fonction de table `s3`, le table engine `S3`, la fonction de table `s3Cluster`, ainsi que leurs alias `gcs`, `cosn` et `oss`.
+
+Lorsque la valeur est supérieure à `1`, les fichiers correspondants sont listés en parcourant l’arborescence des « répertoires » (les préfixes communs formés par le délimiteur `/`) avec au plus ce nombre de fils d’exécution en parallèle, au lieu de paginer l’ensemble du préfixe dans un unique flux séquentiel. Cela peut accélérer considérablement les requêtes sur des buckets contenant des millions d’objets, en particulier avec des organisations partitionnées hiérarchiquement (p. ex. `year=*/month=*/`), où des sous-arborescences entières sans correspondance sont élaguées pendant le parcours.
+
+L’énumération commence de la même manière que l’énumération séquentielle : par les deux premières pages (voir `s3_list_object_keys_size`) des clés situées sous le préfixe fixe du chemin. Si toutes les clés y tiennent, l’énumération est identique à l’énumération séquentielle : mêmes requêtes, et fichiers dans l’ordre lexicographique de leurs clés. Sinon, les fichiers de ces pages sont renvoyés en premier. Si ces pages révèlent de nombreux « répertoires » contenant chacun peu de fichiers, dont aucun n’est exclu par le chemin, l’énumération se poursuit de manière séquentielle. Dans le cas contraire, le parcours ne liste que les clés situées après ces pages, à l’aide de fils d’exécution démarrés à la demande. Font exception une requête qui lit la colonne virtuelle `_tags` et un directory bucket S3 Express : dans ces cas, le parcours démarre immédiatement.
+
+Le parcours liste les fichiers dans un ordre non spécifié ; ils sont donc également lus dans un ordre non spécifié. Il liste par ailleurs chaque « répertoire » au moyen d’une requête distincte, avec le délimiteur `/`, et sonde les clés par des requêtes portant sur une seule clé, alors que l’énumération séquentielle ne demande que le préfixe fixe du chemin, sans délimiteur, à raison de `s3_list_object_keys_size` clés par page. Les identifiants doivent donc autoriser ce type de requêtes : une politique du bucket qui n’autorise `s3:ListBucket` que pour ce préfixe exact, uniquement sans délimiteur ou uniquement avec un certain nombre de clés par page suffit pour l’énumération séquentielle, mais pas pour le parcours. Avec une telle politique, utilisez `s3_list_object_parallelism = 1`.
+
+L’inférence de schéma et la détection du partitionnement hive utilisent toujours l’énumération séquentielle ; leurs résultats ne dépendent donc pas de ce paramètre.
+
+Une valeur de `0` ou `1` conserve l’énumération séquentielle, comme dans les versions antérieures à 26.12. Les motifs glob récursifs (`**`) utilisent toujours l’énumération séquentielle.
+
 ## s3_min_upload_part_size {#s3_min_upload_part_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />
@@ -89,6 +107,16 @@ La taille minimale de la partie à téléverser lors d’un téléversement mult
 
 Nombre maximal de valeurs `_path` pouvant être extraites des filtres de requête pour parcourir les fichiers
 au lieu d’utiliser un listage par glob. 0 signifie désactivé.
+
+## s3_request_payer {#s3_request_payer}
+
+<SettingsInfoBlock type="S3RequestPayer" default_value="none" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "none"},{"label": "Nouveau paramètre permettant d’accéder aux buckets S3 de type « requester-pays »."}]}]} />
+
+Définissez ce paramètre sur `requester` pour accéder à un bucket `S3` de type « requester-pays » : chaque requête inclut alors l’en-tête `x-amz-request-payer: requester`, de sorte que les frais de requête et de transfert de données sont à la charge du demandeur. Valeurs possibles : `none` (valeur par défaut, l’en-tête n’est pas envoyé), `requester`.
+
+Ce paramètre est pris en compte lors de la création du client `S3` ; il s’applique donc aux usages limités à la portée d’une requête, comme la fonction de table `s3` et `BACKUP ... TO S3`. Un `SET` ultérieur au niveau d’une requête ne reconfigure pas un client à longue durée de vie déjà créé, comme un disque `S3` ou une table `S3` disposant de ses propres identifiants. Dans ces cas, utilisez la clé `request_payer` d’une section d’endpoint de la configuration du serveur `<s3>` ou de la définition du disque, qui a par ailleurs préséance sur ce paramètre.
 
 ## s3_request_timeout_ms {#s3_request_timeout_ms}
 

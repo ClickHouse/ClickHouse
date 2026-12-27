@@ -690,7 +690,11 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 Возвращает значение следующего события, совпавшего с цепочкой событий.
 
-*Экспериментальная функция. Чтобы включить её, задайте `SET allow_experimental_funnel_functions = 1`.*
+*Экспериментальная функция. Чтобы включить её, задайте `SET enable_funnel_functions = 1`.*
+
+<Note>
+  В версиях с 21.7 по 26.8 функция `sequenceNextNode` включается с помощью `SET allow_experimental_funnel_functions = 1;`.
+</Note>
 
 **Синтаксис**
 

@@ -1,4 +1,5 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <IO/ArraysLittleEndian.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Helpers.h>
 #include <AggregateFunctions/FactoryHelpers.h>
@@ -110,12 +111,12 @@ public:
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
     static DataTypePtr createResultType(const DataTypePtr & argument)
     {
-        return std::make_shared<DataTypeArray>(getReturnTypeElement(argument));
+        return make_intrusive<DataTypeArray>(getReturnTypeElement(argument));
     }
 
     void NO_SANITIZE_UNDEFINED add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -147,7 +148,7 @@ public:
         const auto & value = this->data(place).value;
         size_t size = value.size();
         writeVarUInt(size, buf);
-        buf.write(reinterpret_cast<const char *>(value.data()), size * sizeof(value[0]));
+        writeArrayLittleEndian(value.data(), size, buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena * arena) const override
@@ -163,7 +164,7 @@ public:
         {
             auto & value = this->data(place).value;
             value.resize(size, arena);
-            buf.readStrict(reinterpret_cast<char *>(value.data()), size * sizeof(value[0]));
+            readArrayLittleEndian(value.data(), size, buf);
             this->data(place).sum = value.back();
         }
     }
@@ -205,11 +206,11 @@ private:
     static auto getReturnTypeElement(const DataTypePtr & argument)
     {
         if constexpr (!is_decimal<ResultT>)
-            return std::make_shared<DataTypeNumber<ResultT>>();
+            return make_intrusive<DataTypeNumber<ResultT>>();
         else
         {
             using Res = DataTypeDecimal<ResultT>;
-            return std::make_shared<Res>(Res::maxPrecision(), getDecimalScale(*argument));
+            return make_intrusive<Res>(static_cast<UInt32>(Res::maxPrecision()), getDecimalScale(*argument));
         }
     }
 };
@@ -222,7 +223,8 @@ template <typename T, typename LimitNumberOfElements>
 struct MovingSum
 {
     using Data = MovingSumData<std::conditional_t<is_decimal<T>,
-        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128, Decimal256>,
+        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128,
+            std::conditional_t<sizeof(T) <= sizeof(Decimal256), Decimal256, Decimal512>>, \
         NearestFieldType<T>>>;
     using Function = MovingImpl<T, LimitNumberOfElements, Data>;
 };
@@ -231,7 +233,8 @@ template <typename T, typename LimitNumberOfElements>
 struct MovingAvg
 {
     using Data = MovingAvgData<std::conditional_t<is_decimal<T>,
-        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128, Decimal256>,
+        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128,
+            std::conditional_t<sizeof(T) <= sizeof(Decimal256), Decimal256, Decimal512>>, \
         Float64>>;
     using Function = MovingImpl<T, LimitNumberOfElements, Data>;
 };

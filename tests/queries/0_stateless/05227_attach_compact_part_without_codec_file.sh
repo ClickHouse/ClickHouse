@@ -26,7 +26,8 @@ do
     SETTINGS min_bytes_for_wide_part = ${min_bytes_for_wide_part};
     INSERT INTO t_${part_type} VALUES (1, 'Hello world');
     SELECT '${part_type}', part_type FROM system.parts WHERE database = currentDatabase() AND table = 't_${part_type}' AND active;
-    ALTER TABLE t_${part_type} DETACH PART 'all_1_1_0';
+    -- Remove the original part at once, otherwise its empty covering part is loaded as active on the next start-up.
+    ALTER TABLE t_${part_type} DETACH PART 'all_1_1_0' SETTINGS drop_partition_removes_parts_immediately = 1;
     "
 
     drop_codec_file all_1_1_0

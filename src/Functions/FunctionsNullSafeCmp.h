@@ -17,6 +17,7 @@ namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
+    extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
@@ -72,6 +73,8 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
+
     /// See `FunctionComparison::canThrowIfKnown`. Operands of different types are cast to their common type or compared
     /// by `FunctionComparison`, either of which can throw, so only the types that need no cast at all are reported as not throwing.
     [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
@@ -122,14 +125,14 @@ public:
         const DataTypePtr & right_ele_type = arguments[1];
 
         if (containsNothing(left_ele_type) || containsNothing(right_ele_type))
-            return std::make_shared<DataTypeNothing>();
+            return make_intrusive<DataTypeNothing>();
 
         if ((isMap(left_ele_type) && right_ele_type->onlyNull())
                 || (left_ele_type->onlyNull() && isMap(right_ele_type))
                 || (isArray(left_ele_type) && right_ele_type->onlyNull())
                 || (left_ele_type->onlyNull() && isArray(right_ele_type)))
         {
-            return std::make_shared<DataTypeUInt8>();
+            return make_intrusive<DataTypeUInt8>();
         }
 
         if (!tryGetLeastSupertype(arguments))
@@ -171,7 +174,7 @@ public:
             }
         }
 
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr ALWAYS_INLINE executeForVariantOrDynamicAndNull(const ColumnWithTypeAndName & variant_or_dynamic_col) const
@@ -201,7 +204,7 @@ public:
             ColumnPtr full_column = arg.column->convertToFullColumnIfConst();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(full_column.get()))
             {
-                null_map = nullable->getNullMapColumnPtr();
+                null_map = nullable->tryGetNullMapColumnPtr();
                 nested.column = nullable->getNestedColumnPtr();
                 nested.type = removeNullable(arg.type);
             }
@@ -220,6 +223,14 @@ public:
         extract_nested_column_info(columns_with_type_and_name[0], left_null_map, left_nested);
         extract_nested_column_info(columns_with_type_and_name[1], right_null_map, right_nested);
 
+        /// A `Nullable` tuple can still have a `Nothing` element, which the nested comparison cannot execute.
+        if (containsNothing(left_nested.type) || containsNothing(right_nested.type))
+        {
+            if (input_rows_count > 0)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot create non-empty column with type Nothing");
+            return ColumnUInt8::create();
+        }
+
         /// Accurate value comparison of the non-Nullable nested columns (always yields UInt8).
         FunctionOverloadResolverPtr comparator = std::make_unique<FunctionToOverloadResolverAdaptor>(
             std::make_shared<FunctionComparison<CompareOp, CompareName, true /*is null safe*/>>(params));
@@ -230,10 +241,12 @@ public:
         value_cmp = value_cmp->convertToFullColumnIfConst();
 
         const auto & value_data = assert_cast<const ColumnUInt8 &>(*value_cmp).getData();
-        const ColumnUInt8::Container * left_nulls
-            = left_null_map ? &assert_cast<const ColumnUInt8 &>(*left_null_map).getData() : nullptr;
-        const ColumnUInt8::Container * right_nulls
-            = right_null_map ? &assert_cast<const ColumnUInt8 &>(*right_null_map).getData() : nullptr;
+        std::optional<NullMapView> left_nulls;
+        if (left_null_map)
+            left_nulls = assert_cast<const ColumnUInt8 &>(*left_null_map).getData();
+        std::optional<NullMapView> right_nulls;
+        if (right_null_map)
+            right_nulls = assert_cast<const ColumnUInt8 &>(*right_null_map).getData();
 
         auto res = ColumnUInt8::create(input_rows_count);
         auto & res_data = res->getData();
@@ -266,6 +279,14 @@ public:
                             backQuote(name),
                             left_col ? "NOT NULL" : "NULL",
                             right_col ? "NOT NULL" : "NULL");
+        }
+
+        /// `getReturnTypeImpl` also returns `Nothing` for a `Nothing` tuple element, which the default implementation for `Nothing` does not see.
+        if (isNothing(result_type))
+        {
+            if (input_rows_count > 0)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot create non-empty column with type Nothing");
+            return result_type->createColumn();
         }
 
         // To address:

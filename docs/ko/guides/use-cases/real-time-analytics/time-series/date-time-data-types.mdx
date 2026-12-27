@@ -70,7 +70,7 @@ very_precise_datetime: 2025-03-12 11:39:07.196724000
 날짜 component 없이 하루 중 시간을 저장해야 하는 경우를 위해 ClickHouse는 [`Time`](/ko/reference/data-types/time) 및 [`Time64`](/ko/reference/data-types/time64) 타입을 제공합니다. 이 타입들은 버전 25.6에서 도입되었습니다. 반복 일정, 일별 패턴, 또는 날짜와 시간 component를 분리하는 것이 적절한 상황을 표현할 때 유용합니다.
 
 <Note>
-  `Time` 및 `Time64`는 버전 25.12부터 기본적으로 활성화되어 있습니다. 버전 25.6~25.11에서는 `SET enable_time_time64_type = 1;`로 활성화하십시오.
+  `Time` 및 `Time64`는 버전 25.12부터 기본적으로 활성화되어 있습니다. 버전 25.6~25.11을 사용하거나 [`compatibility`](/ko/reference/settings/session-settings/compatibility#compatibility) 설정이 25.12보다 이전 버전으로 지정되어 있다면 `SET enable_time_time64_type = 1;`로 활성화하십시오.
 </Note>
 
 `Time` 타입은 초 단위 정밀도로 시, 분, 초를 저장합니다. 내부적으로는 부호 있는 32비트 정수로 저장되며, `[-999:59:59, 999:59:59]` 범위를 지원하므로 24시간을 초과하는 값도 저장할 수 있습니다. 이는 경과 시간을 추적하거나 단일 날짜 범위를 벗어나는 값을 생성하는 산술 연산을 수행할 때 유용합니다.
@@ -82,8 +82,6 @@ sub-second 정밀도가 필요한 경우, `Time64`는 구성 가능한 소수 �
 시간 컬럼이 있는 테이블을 만들어 보겠습니다:
 
 ```sql
-SET enable_time_time64_type = 1;
-
 CREATE TABLE time_examples
 (
     `event_id` UInt8,

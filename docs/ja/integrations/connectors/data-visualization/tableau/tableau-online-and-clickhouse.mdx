@@ -61,6 +61,16 @@ ClickHouse のセットアップ時に取得した接続情報を入力します
 
 Tableau Online がデータベースを読み取り、利用可能なテーブルの一覧を表示します。目的のテーブルを右側のキャンバスへドラッグします。さらに、&quot;Update Now&quot; をクリックしてデータをプレビューしたり、読み取られたフィールドの型や名前を調整したりできます。
 
+<Note>
+  Tableau は利用可能なテーブルを検出する際に `INFORMATION_SCHEMA` を使用します。ClickHouse では、`information_schema` と `INFORMATION_SCHEMA` は別々のデータベースです。最小権限の MySQL ユーザーを使用する場合は、そのユーザーがクエリする必要のあるテーブルに加えて、両方のデータベースと `system.parts` に対しても `SELECT` 権限を付与してください。
+
+  ```sql
+  GRANT SELECT ON information_schema.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON INFORMATION_SCHEMA.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON system.parts TO mysql4<subdomain>_tableau;
+  ```
+</Note>
+
 <div className="ch-image-md">
   <Frame>
     ![左側にデータベーステーブル、右側にドラッグアンドドロップ可能なキャンバスが表示された Tableau Online のデータソースページ](/images/integrations/data-visualization/tableau_online_04.webp)

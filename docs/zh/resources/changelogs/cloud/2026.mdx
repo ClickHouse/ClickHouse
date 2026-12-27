@@ -2,7 +2,7 @@
 slug: /whats-new/changelog/cloud
 sidebarTitle: '2026'
 title: '云服务更新日志 - 2026'
-description: 'ClickHouse Cloud 更新日志，介绍每个 ClickHouse Cloud 发行版中的新增内容'
+description: 'ClickHouse Cloud 更新日志，介绍每个 ClickHouse Cloud 发行版中的新内容'
 doc_type: 'changelog'
 keywords: ['更新日志', '发行说明', '更新', '新功能', 'Cloud 变更']
 rss: true
@@ -10,12 +10,96 @@ rss: true
 
 除本 ClickHouse Cloud 更新日志外，另请参阅 [Cloud 兼容性](/zh/products/cloud/guides/cloud-compatibility) 页面。
 
+<Update label="2026-12-07">
+  本周，副本感知路由已面向符合条件的 ClickHouse Cloud 和 BYOC 部署正式可用，同时 ClickHouse Private 和 ClickHouse Government 新增了对 Everpure FlashBlade 的支持。Postgres 和 MySQL CDC ClickPipes 现已支持原生 JSON 类型映射。此外，我们还推出了一门关于在 ClickHouse 中使用 dbt 的全新点播课程。
+
+  ## 新功能 {#2026-12-07-new-features}
+
+  ### 副本感知路由现已正式可用 {#replica-aware-routing-is-now-generally-available}
+
+  [副本感知路由](/zh/products/cloud/features/infrastructure/replica-aware-routing) 现已面向符合条件的 ClickHouse Cloud 和 BYOC 部署正式可用。该功能通过 HTTP/HTTPS 或原生协议将相关请求路由到同一副本，有助于保持会话状态、复用副本本地缓存，并提供写后读一致性。
+
+  ### ClickHouse Private 和 ClickHouse Government 支持 Everpure FlashBlade {#everpure-flashblade-support-for-clickhouse-private-and-clickhouse-government}
+
+  Everpure FlashBlade 现已成为 [ClickHouse Private](/zh/products/cloud/guides/infrastructure/deployment-options/clickhouse-private#supported-configurations) 和 [ClickHouse Government](/zh/products/cloud/guides/infrastructure/deployment-options/clickhouse-government#supported-configurations) 正式可用的对象存储选项，与 MinIO AIStor 并列可选。已在使用 FlashBlade 的组织可直接将其用于本地 ClickHouse 部署，无需额外引入独立的存储平台。
+
+  ## ClickPipes {#2026-12-07-clickpipes}
+
+  ### Postgres 和 MySQL CDC ClickPipes 支持原生 JSON 映射 {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
+
+  Postgres 的 `json` 和 `jsonb` 源列，以及 MySQL/MariaDB 的 `JSON` 源列，现在可以复制为 ClickHouse 原生 `JSON` 类型，而不再是 `String`。这样您可以直接查询带类型的子列，无需反复从 JSON 字符串中提取值。可在 ClickPipes UI、OpenAPI 或 Terraform 中创建新管道时启用原生 JSON 映射；现有管道需重新创建。由于 ClickHouse `JSON` 的顶层只接受对象，标量值和数组值会被包装在 `_value` 下。详情请参阅 [Postgres](https://clickhouse.com/docs/integrations/clickpipes/postgres/faq#postgres-native-json) 和 [MySQL/MariaDB](https://clickhouse.com/docs/integrations/clickpipes/mysql/datatypes#native-json) 文档。
+
+  ## 集成 {#2026-12-07-integrations}
+
+  ### dbt Platform 上的 ClickHouse 进入公开测试版 {#clickhouse-on-dbt-platform-enters-public-beta}
+
+  dbt Platform 中的官方 ClickHouse 支持现已进入公开测试版。团队无需自行管理 adapter，即可基于 ClickHouse Cloud 构建和运行 dbt 转换。该集成基于全新的 v2 adapter 和 [ClickHouse ADBC 驱动程序](https://clickhouse.com/blog/introducing-the-clickhouse-adbc-driver) 构建，无需开启账户级功能标志即可在 dbt Platform 中找到 ClickHouse adapter。详见 [AWS re:Invent 公告](https://clickhouse.com/blog/aws-reinvent-2026)。
+
+  ### 全新点播课程：ClickHouse with dbt {#new-on-demand-course-clickhouse-with-dbt}
+
+  [ClickHouse with dbt](https://learn.clickhouse.com/clickhouse-with-dbt) 点播课程将教您如何在 ClickHouse 上构建、测试、编写文档并部署多层 dbt 项目。课程主题包括 Medallion 架构、物化方式、增量策略、物化视图、数据质量测试、schema 验证以及部署。
+</Update>
+
+<Update label="2026-11-30">
+  本周，从 ClickHouse 到 Power BI 的数据通路更加快捷，ClickHouse 智能体也迎来全面更新。基于 Arrow Flight SQL 构建的全新 Power BI 连接器现已进入公开预览阶段，数据从 ClickHouse 到 Power BI 全程保持列式格式。ClickHouse 智能体新增了 ClickHouse 原生接口，可更轻松地在 Cloud 产品和组织之间切换，支持直接在对话中回答智能体提出的问题，更清晰地呈现并行智能体任务，并带来更流畅的日常聊天体验。
+
+  ## 集成 {#2026-11-30-integrations}
+
+  ### 基于 Arrow Flight SQL 的 Power BI 连接器 (公开预览) {#power-bi-connector-on-arrow-flight-sql}
+
+  基于 ADBC / Arrow Flight SQL 构建的全新 Power BI 连接器现已进入公开预览阶段。它取代了基于行的 ODBC 路径，使大规模导入和刷新全程保持列式格式。此外，它无需网关，并让您能够更灵活地控制其生成的 SQL。连接前，必须先为您的 ClickHouse Cloud 服务启用 TLS 的 Arrow Flight SQL。请参阅[发布博客](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview)开始使用。
+
+  ## 控制台 / UI {#2026-11-30-console-ui}
+
+  ### 在 ClickHouse 智能体中更轻松地切换 Cloud 产品和组织 {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  全新的应用切换器将 ClickHouse 智能体与 ClickHouse Cloud 的其他部分打通，在 Agents 和 Databases 之间切换时会保留当前组织。组织切换现在也更加流畅、可靠。正在运行的智能体任务会固定在其启动时所在的组织中，数据库活动的标签也更加清晰。
+
+  ## 新功能 {#2026-11-30-new-features}
+
+  ### 直接在对话中回答智能体的问题 {#answer-agent-questions-directly-in-the-conversation}
+
+  当智能体需要进一步确认时，其问题现在会直接显示在聊天中。您可以通过选项卡片或自由输入文本进行回复。在长时间运行的智能体任务中，停止、恢复、引导以及消息排队等操作也更加可靠。
+
+  ### 集中跟踪并行智能体任务 {#follow-parallel-agent-work-from-one-place}
+
+  子智能体运行时现在会显示更清晰的实时活动，并分别以流式方式输出各自的工作内容，其对话也更易于打开。全新的 Session 侧栏会将当前聊天中的子智能体和其他后台任务汇集到同一视图中。
+
+  ## 改进 {#2026-11-30-improvements}
+
+  ### ClickHouse 智能体带来更流畅的日常聊天体验 {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  已保存草稿的恢复更加可靠，Read Aloud 也能更快开始流式播放。从右到左的布局现已覆盖更多接口，对话的加载和渲染也更加高效。
+</Update>
+
+<Update label="2026-11-23">
+  本周发布的更新加强了对生产环境数据库的保护，改进了安全事件的沟通机制，并新增了一种 Claude 用量的计费方式。
+
+  ## 新功能 {#2026-11-23-new-features}
+
+  ### Managed Postgres 删除保护 {#deletion-protection-for-managed-postgres}
+
+  现在，您可以在 [ClickHouse Managed Postgres](/zh/cloud/managed-postgres) 服务的 **设置** 页面或通过 OpenAPI 为其启用删除保护。启用保护后，来自控制台或 API 的删除请求均会被拒绝并返回 `409`，直至关闭保护，从而防止误删生产环境数据库。只读副本暂不支持删除保护。
+
+  ## 集成 {#2026-11-23-integrations}
+
+  ### 与 Anthropic Claude Platform 关联计费 {#linked-billing-with-anthropics-claude-platform}
+
+  ClickHouse Cloud 组织现在可以在 **Organization settings → Claude organization** 下关联其 Claude Platform 组织。关联后，Anthropic 会将受支持的 ClickHouse Cloud 产品 (包括 [ClickHouse 智能体](/zh/agents/index)) 中产生的 Claude 用量直接计入该组织，并从现有的 Anthropic 承诺额度中扣除。您无需共享 API 密钥即可在 Claude 中批准关联，还可设置每月支出上限 (可在 Claude Console 中修改) ，并可从任意一方解除关联。已关联的组织可以使用 ClickHouse 模型目录中的 Claude 模型，包括 Opus 5.5 和 Haiku 5.5。此功能需主动开启，面向所有符合条件的组织开放；详情请参阅[与 Claude Platform 关联计费](/zh/products/cloud/features/ai-ml/linked-billing-claude-platform)。
+
+  ## 安全 {#2026-11-23-security}
+
+  ### 为组织指定安全联系人 {#designate-security-contacts-for-your-organization}
+
+  组织管理员现在最多可以指定三名安全联系人。一旦发生安全事件，ClickHouse 即可准确知道应联系贵组织中的哪些人员。此功能现已正式可用。
+</Update>
+
 <Update label="2026-11-16">
-  本周更新为云服务和支持会话新增了安全保障，并预览了更安全的凭证管理方式。此外，ClickHouse Observability 和 ClickHouse Managed Postgres 现已推出。
+  本周更新为云服务和支持会话新增了安全保障，并预览了更安全的凭证管理功能。此外，ClickHouse Observability 和 ClickHouse Managed Postgres 现已推出。
 
   ### 云服务的删除保护 {#deletion-protection-for-cloud-services}
 
-  现在可以为服务开启保护，防止其被意外删除。启用删除保护后，只有先关闭该设置才能删除服务，从而在执行破坏性操作前增加一道刻意的确认步骤。所有组织均可在 Cloud 控制台中或通过 OpenAPI 使用此设置。请参阅[删除保护](/zh/products/cloud/guides/deletion-protection)。
+  现在可以为服务开启保护，防止误删。启用删除保护后，必须先关闭该设置才能删除服务，从而在执行破坏性操作前增加一道主动确认步骤。所有组织均可在 Cloud 控制台中或通过 OpenAPI 使用该设置。请参阅[删除保护](/zh/products/cloud/guides/deletion-protection)。
 
   ### 限制对监控仪表板的访问 {#restrict-access-to-monitoring-dashboards}
 
@@ -23,21 +107,21 @@ rss: true
 
   ### 支持会话的查询脱敏 {#query-masking-for-support-sessions}
 
-  您可以为服务申请查询脱敏，以限制 ClickHouse 技术支持可查看的查询文本。启用脱敏后，技术支持在 `system.query_log` 中看到的是 `[REDACTED]`，`system.text_log` 中的敏感值也会被脱敏。访问未脱敏的日志需要您针对具体排查明确批准，并使用独立的可审计账户。查询脱敏默认关闭，适用于 ClickHouse `26.6.1-2397` 或更高版本、`26.8.1-548` 或更高版本、`26.10.2-15` 或更高版本以及 `26.11`；如需为服务启用，请联系技术支持。
+  您可以为服务申请查询脱敏，以限制 ClickHouse 技术支持可查看的查询文本。启用脱敏后，技术支持在 `system.query_log` 中看到的是 `[REDACTED]`，`system.text_log` 中的敏感值也会被脱敏。访问未脱敏的日志需要您针对具体调查明确批准，并使用单独的可审计账户。查询脱敏默认关闭，适用于 ClickHouse `26.6.1-2397` 或更高版本、`26.8.1-548` 或更高版本、`26.10.2-15` 或更高版本以及 `26.11`；如需为服务启用，请联系技术支持。
 
-  ### 安全命名集合进入 Public Beta {#secure-named-collections-entering-public-beta}
+  ### 安全命名集合即将进入公开测试版 {#secure-named-collections-entering-public-beta}
 
-  安全命名集合将于 2026 年 11 月随 ClickHouse `26.10` 在快速发布通道上进入 Public Beta，面向所有 Cloud 提供商开放。借助该功能，您可以通过 `CREATE NAMED COLLECTION` 一次性加密存储 S3 密钥等凭证，之后按名称引用该集合即可，无需在查询中直接写入凭证。请参阅[命名集合](/zh/concepts/features/configuration/server-config/named-collections)。
+  安全命名集合将于 2026 年 11 月随 ClickHouse `26.10` 在所有 Cloud 提供商的快速发布通道中进入公开测试版。借助该功能，您可以使用 `CREATE NAMED COLLECTION` 一次性加密存储 S3 密钥等凭证，之后按名称引用该集合即可，无需在查询中写入凭证。请参阅[命名集合](/zh/concepts/features/configuration/server-config/named-collections)。
 </Update>
 
 <Update label="Nov 11, 2026">
   本周的 Cloud 更新带来多项重要的平台新功能，并在数据、可观测性、安全和 AI 工程等方面让运维更加顺畅：
 
   * **构建：** [ClickHouse Managed Postgres](/zh/products/managed-postgres/overview) 现已正式可用，支持向 ClickHouse 进行原生变更数据捕获，并提供 `pg_clickhouse` 扩展。[收购 Xata](https://clickhouse.com/blog/announcing-clickhouse-platform-largest-expansion) 将加快即时分支、克隆以及可缩容至零的环境等功能的落地。
-  * **观测：** [ClickHouse Observability](https://clickhouse.com/blog/announcing-clickhouse-observability) 已进入 Public Beta。可将 OpenTelemetry 数据发送到托管端点，并在 ClickStack 中或借助智能体排查日志、指标和链路追踪。Observability Apps 处于私有预览阶段，可基于实时遥测数据构建由提示词驱动、可共享的应用。
+  * **观测：** [ClickHouse Observability](https://clickhouse.com/blog/announcing-clickhouse-observability) 已进入公开测试版。可将 OpenTelemetry 数据发送到托管端点，并在 ClickStack 中或借助智能体排查日志、指标和链路追踪。Observability Apps 处于私有预览阶段，可基于实时遥测数据构建由提示词驱动、可共享的应用。
   * **安全：** ClickHouse Security 处于私有预览阶段，基于 [RunReveal 技术](https://clickhouse.com/blog/announcing-clickhouse-platform-largest-expansion)构建，集安全数据集成、托管检测和 AI 驱动的调查于一体。管理员还可以为每个角色配置对控制台内监控仪表板的访问权限。
   * **连接：** [ClickPipes](/zh/integrations/clickpipes/mongodb) 的 MongoDB CDC 连接器现已正式可用，新增并行快照、结构化摄取以及新的监控指标。`remoteSecure` 现以私有预览形式提供支持，同一组织、区域和 cell 中的服务可通过 ClickHouse Cloud 的私有网络相互查询。借助已批准域名和全新的 Previews 页面，入门和试用符合条件的功能均可自助完成。
-  * **借助 AI 构建：** Langfuse AI Gateway 已进入 Public Beta，可用于追踪模型用量和成本。Langfuse 还新增了带版本管理的智能体技能；项目 API 密钥现在可限定为完全访问、查看者、摄取或评分摄取权限；Experiments 会将候选运行中的每项评分与基线进行比较，并突出显示改进与回退。详情请阅读[平台公告](https://clickhouse.com/blog/announcing-clickhouse-platform-largest-expansion)。
+  * **借助 AI 构建：** Langfuse AI Gateway 已进入公开测试版，可用于追踪模型用量和成本。Langfuse 还新增了带版本管理的智能体技能；项目 API 密钥现在可限定为完全访问、查看者、摄取或评分摄取权限；Experiments 会将候选运行中的每项评分与基线进行比较，并突出显示改进与回退。详情请阅读[平台通知](https://clickhouse.com/blog/announcing-clickhouse-platform-largest-expansion)。
 </Update>
 
 <Update label="2026年10月19日">
@@ -175,7 +259,7 @@ rss: true
 </Update>
 
 <Update label="Sep 22, 2026">
-  本周更新将 ClickHouse Cloud 的 compliance 覆盖范围扩展至新的亚太区域，新增处于 Public Beta 阶段的副本感知路由，并为指标、compute 和 dbt 带来了新能力。受 HIPAA 和 PCI 监管的 cell 现已在 AWS 首尔和悉尼上线；符合条件的客户可试用兼容 Prometheus 的指标工作负载与按需计算；此外，ClickHouse 现已通过 dbt Core v2 与 dbt Platform 提供。
+  本周更新将 ClickHouse Cloud 的 compliance 覆盖范围扩展至新的亚太区域，新增处于公开测试版阶段的副本感知路由，并为指标、compute 和 dbt 带来了新能力。受 HIPAA 和 PCI 监管的 cell 现已在 AWS 首尔和悉尼上线；符合条件的客户可试用兼容 Prometheus 的指标工作负载与按需计算；此外，ClickHouse 现已通过 dbt Core v2 与 dbt Platform 提供。
 
   <a id="security" />
 
@@ -193,15 +277,15 @@ rss: true
 
   <a id="replica-aware-routing-now-in-public-beta" />
 
-  ### 副本感知路由进入 Public Beta {#replica-aware-routing-now-in-public-beta}
+  ### 副本感知路由进入公开测试版 {#replica-aware-routing-now-in-public-beta}
 
-  [副本感知路由](/zh/products/cloud/features/infrastructure/replica-aware-routing) 现已面向 Enterprise 客户进入 Public Beta，支持原生 ClickHouse Cloud 与 BYOC 部署。在你的 account 上启用该功能后，即可直接在服务设置中开启。详见[通知](https://clickhouse.com/blog/replica-aware-routing-public-beta)。
+  [副本感知路由](/zh/products/cloud/features/infrastructure/replica-aware-routing) 现已面向 Enterprise 客户进入公开测试版，支持原生 ClickHouse Cloud 与 BYOC 部署。在你的账户上启用该功能后，即可直接在服务设置中开启。详见[通知](https://clickhouse.com/blog/replica-aware-routing-public-beta)。
 
   <a id="promql-support-in-private-preview" />
 
   ### PromQL 支持进入私有预览 {#promql-support-in-private-preview}
 
-  现在，你可以将 Prometheus 指标存储在 `TimeSeries` 表引擎中，并直接针对 ClickHouse 服务使用 PromQL 查询——无需转译器或代理，现有的采集器、Grafana 仪表盘和 Prometheus 工具链无需改动即可继续使用。可通过 Prometheus 远程写入 v1 写入数据，并通过 Prometheus HTTP API 读取；也可以在 SQL 会话中使用 `prometheusQuery` 和 `prometheusQueryRange` 表函数运行 PromQL。该功能通过[私有预览等待名单](https://clickhouse.com/cloud/promql-support-waitlist)向 AWS、GCP 和 Azure 上的部分 ClickHouse Cloud 与 BYOC 客户开放。请参阅 [Prometheus interface 文档](/zh/concepts/features/interfaces/prometheus)和[通知](https://clickhouse.com/blog/introducing-promql)。
+  现在，你可以将 Prometheus 指标存储在 `TimeSeries` 表引擎中，并直接针对 ClickHouse 服务使用 PromQL 查询——无需转译器或代理，现有的采集器、Grafana 仪表盘和 Prometheus 工具链无需改动即可继续使用。可通过 Prometheus 远程写入 v1 写入数据，并通过 Prometheus HTTP API 读取；也可以在 SQL 会话中使用 `prometheusQuery` 和 `prometheusQueryRange` 表函数运行 PromQL。该功能通过[私有预览等待名单](https://clickhouse.com/cloud/promql-support-waitlist)向 AWS、GCP 和 Azure 上的部分 ClickHouse Cloud 与 BYOC 客户开放。请参阅 [Prometheus 接口 文档](/zh/concepts/features/connect-to-clickhouse/prometheus)和[通知](https://clickhouse.com/blog/introducing-promql)。
 
   <a id="on-demand-compute-now-in-private-preview" />
 
@@ -217,7 +301,7 @@ rss: true
 
   ### 适用于 dbt v2 的 ClickHouse 适配器，以及 dbt Platform 中的 ClickHouse {#clickhouse-adapter-for-dbt-v2-and-clickhouse-in-dbt-platform}
 
-  现在，你可以借助处于 Public Beta 的 dbt v2 adapter，在基于 Rust 的全新 Core v2 引擎上针对 ClickHouse 运行 dbt。ClickHouse 也首次作为一种连接方式出现在 dbt Platform (Studio、作业和环境) 中，目前处于私有 beta 阶段，按 account 启用。现有的 v1 adapter (`dbt-clickhouse`) 仍会并行获得完整维护。请参阅 [dbt Core](https://github.com/dbt-labs/dbt)、[dbt-clickhouse adapter 拉取请求](https://github.com/ClickHouse/dbt-clickhouse/pull/739)以及 [dbt Platform 文档拉取请求](https://github.com/dbt-labs/docs.getdbt.com/pull/9975)。
+  现在，你可以借助处于公开测试版的 dbt v2 adapter，在基于 Rust 的全新 Core v2 引擎上针对 ClickHouse 运行 dbt。ClickHouse 也首次作为一种连接方式出现在 dbt Platform (Studio、作业和环境) 中，目前处于私有 beta 阶段，按账户启用。现有的 v1 adapter (`dbt-clickhouse`) 仍会并行获得完整维护。请参阅 [dbt Core](https://github.com/dbt-labs/dbt)、[dbt-clickhouse adapter 拉取请求](https://github.com/ClickHouse/dbt-clickhouse/pull/739)以及 [dbt Platform 文档拉取请求](https://github.com/dbt-labs/docs.getdbt.com/pull/9975)。
 </Update>
 
 <Update label="2026 年 9 月 8 日">

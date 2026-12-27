@@ -7,11 +7,9 @@ doc_type: 'guide'
 keywords: ['ClickStack', 'Demo days']
 ---
 
-<div id="alert-detail-page-with-evaluation-history">
-  ## Page de détail des alertes avec historique des évaluations {#alert-detail-page-with-evaluation-history}
-</div>
+## Page de détails de l’alerte avec historique des évaluations {#alert-detail-page-with-evaluation-history}
 
-*Démo par [@wrn14897](https://github.com/wrn14897)*
+*Démonstration par [@wrn14897](https://github.com/wrn14897)*
 
 <iframe width="768" height="432" src="https://www.youtube.com/embed/ZMdWe3-Oc7c" title="Lecteur vidéo YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
 
@@ -27,7 +25,11 @@ Les colonnes de durée indiquent si une alerte suit le rythme. La durée de la r
 
 Les compartiments ignorés rendent visible le retard accumulé. Une valeur de sept signifie que sept fenêtres d’évaluation planifiées ont été manquées et traitées ultérieurement.
 
-**PR associés :** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modèle de lecture des évaluations d’alertes et GET /alerts/:id/evaluations, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistance des erreurs d’évaluation d’alertes et des données d’analytics dans AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) page de détail des alertes avec historique des évaluations
+<Note>
+  L’historique des évaluations est accessible depuis la page de détails de l’alerte. L’endpoint `GET /alerts/:id/evaluations` est interne à l’UI : il ne fait pas partie de l’API publique de ClickStack (`/api/v2`) et n’est pas exposé via l’API ClickHouse Cloud. Il est donc impossible d’utiliser une API key pour récupérer l’historique des évaluations via cet endpoint.
+</Note>
+
+**PR associés :** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modèle de lecture des évaluations d’alertes et endpoint interne de l’UI, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistance des erreurs d’évaluation d’alertes et des données d’analytics dans AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) page de détails de l’alerte avec historique des évaluations
 
 <div id="measuring-metric-tool-adoption-in-the-mcp-with-evals">
   ## Mesurer l’adoption des outils de métriques dans le MCP avec des évaluations {#measuring-metric-tool-adoption-in-the-mcp-with-evals}

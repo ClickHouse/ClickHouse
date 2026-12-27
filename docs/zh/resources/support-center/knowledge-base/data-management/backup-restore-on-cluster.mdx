@@ -1,0 +1,99 @@
+---
+title: '在 BACKUP 和 RESTORE 中使用 ON CLUSTER'
+sidebarTitle: 'BACKUP 和 RESTORE ON CLUSTER'
+slug: /resources/support-center/knowledge-base/data-management/backup-restore-on-cluster
+description: '介绍在自管理集群上 BACKUP 和 RESTORE 搭配 ON CLUSTER 时的行为、为何每台主机都必须使用相同的备份目标端，以及复制表和非复制表的恢复方式。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Deployments and Scaling', 'Errors and Exceptions']
+keywords: ['BACKUP', 'RESTORE', 'ON CLUSTER', 'ReplicatedMergeTree', 'backup destination', 'archive']
+---
+
+在自管理集群上，`BACKUP ... ON CLUSTER` 会让集群中的每台主机都将各自的表写入同一个备份，而 `RESTORE ... ON CLUSTER` 则会在每台主机上重新创建这些表。使用时需遵循两条规则：备份目标端必须是所有主机共享的存储，且不能是归档文件。
+
+```sql
+BACKUP TABLE db.events ON CLUSTER 'my_cluster'
+TO Disk('backups', 'events_2026_12_01');
+
+RESTORE TABLE db.events AS db.events_restored ON CLUSTER 'my_cluster'
+FROM Disk('backups', 'events_2026_12_01');
+```
+
+<Note>
+  本文适用于自管理 ClickHouse。在 ClickHouse Cloud 中，备份由服务自动完成。请参阅[备份](/zh/products/cloud/features/backups/overview)。
+</Note>
+
+## ON CLUSTER 的作用 {#what-on-cluster-does}
+
+接收该语句的主机会将其作为[分布式 DDL 查询](/zh/reference/statements/distributed-ddl)发送给集群中的其他主机。这些主机通过 ClickHouse Keeper 协调工作，所用路径由 [`backups`](/zh/reference/settings/server-settings/settings/backups#backups) 服务器设置中的 `zookeeper_path` 指定，且所有主机都写入同一个目标端：
+
+* 对于复制表 (`ReplicatedMergeTree` 系列) ，各副本会协商每个数据分区片段由哪个副本存储，多个副本共有的文件只存储一份。尚未同步到所有副本的 parts 也会包含在备份中。
+* 对于非复制表 (`MergeTree`) ，每个主机按其在集群中的分片编号和副本编号 (即 [`system.clusters`](/zh/reference/system-tables/clusters) 中的 `shard_num` 和 `replica_num`) 分别存储各自的数据。
+* 在 `BACKUP TABLE` 中指定的表必须存在于集群的每个主机上，否则该语句会失败，并返回缺少该表的主机所报告的错误。
+
+不使用 `ON CLUSTER` 时，`BACKUP` 仅存储执行该语句的主机上的数据。对于单分片集群中的复制表，只要该副本已同步，备份就是一份完整的数据副本。而在多分片集群中，或对于非复制表，备份仅包含该主机上的数据。
+
+## 目标端必须由所有主机共享 {#the-destination-must-be-shared-by-all-hosts}
+
+`Disk('backups', ...)` 和 `File(...)` 由各主机分别独立解析。如果它们指向本地目录，各主机访问的实际上是不同的位置。接收该语句的主机会在目标端创建一个锁文件，而其他主机找不到该文件，从而导致备份失败：
+
+```text
+Lock file .lock suddenly disappeared while writing backup Disk('backups', 'events_2026_12_01'). (FAILED_TO_SYNC_BACKUP_OR_RESTORE)
+```
+
+请使用所有主机共用同一存储的目标端：
+
+* 对象存储，可使用 [`S3(...)`](/zh/concepts/features/backup-restore/s3-endpoint)、[`AzureBlobStorage(...)`](/zh/concepts/features/backup-restore/azure-blob-storage) 或[基于对象存储的磁盘](/zh/concepts/features/backup-restore/local-disk#backuprestore-using-an-s3-disk)；
+* 在每台主机上均挂载到相同路径的共享文件系统，且每台主机上的磁盘配置和 `backups` 配置均保持一致。
+
+## 不支持归档文件 {#archives-are-not-supported}
+
+如果目标端带有归档文件扩展名 (例如 `.zip` 或 `.tar`) ，则会被拒绝：
+
+```text
+Using archives with backups on clusters is disabled. (SUPPORT_IS_DISABLED)
+```
+
+请使用不带扩展名的名称，这样备份会以由文件组成的目录形式存储。参与 `BACKUP ... ON CLUSTER` 或 `RESTORE ... ON CLUSTER` 的每台主机都会执行此检查。单台主机在不使用 `ON CLUSTER` 时可以写入和读取归档文件。
+
+## 使用 ON CLUSTER 进行恢复 {#restoring-with-on-cluster}
+
+`RESTORE ... ON CLUSTER` 会先在集群的每个主机上创建表，然后再恢复数据：
+
+* **复制表。** 由其中一个副本附加备份中的 parts，其他副本则通过复制获取这些 parts。在对比各主机之前，请先等待复制完成，例如执行 `SYSTEM SYNC REPLICA ON CLUSTER 'my_cluster' db.events_restored`。
+* **非复制表。** 每个主机只恢复按其自身分片编号和副本编号存储的数据。如果某个主机上的表在创建备份时为空，那么恢复后该表仍为空。`ON CLUSTER` 不会将某个主机上的行复制到其他主机。
+
+## 不使用 ON CLUSTER 进行恢复 {#restoring-without-on-cluster}
+
+不使用 `ON CLUSTER` 时，`RESTORE` 只会在执行该语句的主机上创建并填充表：
+
+* **Keeper 路径中包含 `{uuid}` 的复制表** (默认路径 `/clickhouse/tables/{uuid}/{shard}` 即属此类) 会获得新的 UUID，因而也会使用新的路径。最终得到的是该主机上一个仅有一个副本的独立表。
+
+* **Keeper 路径固定的复制表**会沿用原始表的路径进行恢复。如果某个主机上仍存在原始表，在该主机上以其他名称恢复此表会失败，并报错 `REPLICA_ALREADY_EXISTS`。如果您只在此主机上删除了该表，恢复后的表会加入其余副本，并通过复制从这些副本接收数据。只要这些副本中有任何数据，`RESTORE` 随后就会失败，并报错 `Cannot restore the table ... because it already contains some data` (`CANNOT_RESTORE_TABLE`) 。出现此错误后，表依然存在，但其中保存的是其他副本的当前数据，而非备份中的数据：备份之后被删除或修改的行不会被找回。如果您需要的正是一个包含当前数据的新副本，请只恢复表定义，这样可以得到同样的表，且不会报错：
+
+  ```sql
+  RESTORE TABLE db.events FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS structure_only = true;
+  ```
+
+  如需获取备份中的行，请创建一个空表，使其与原始表仅在 Keeper 路径上有所不同 (或仅引擎不同：使用 `MergeTree` 而非 `ReplicatedMergeTree`) ，然后恢复到该表中：
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_from_backup FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS allow_different_table_def = true;
+  ```
+
+  请勿为此在重新创建的副本上使用 `allow_non_empty_tables = true`。该设置会将备份中的 parts 追加到从其他副本接收的数据中，导致两边都有的行被重复存储。
+
+* **来自 `ON CLUSTER` 备份的非复制表**会使用备份中为第一个分片的第一个副本所存储的数据进行填充。如需使用其他主机的数据，请通过 `RESTORE` 设置 `shard_num_in_backup` 和 `replica_num_in_backup` 指定该主机：
+
+  ```sql
+  RESTORE TABLE db.events AS db.events_copy FROM Disk('backups', 'events_2026_12_01')
+  SETTINGS replica_num_in_backup = 2;
+  ```
+
+## 相关页面 {#related-pages}
+
+* [ClickHouse 中的备份与恢复](/zh/concepts/features/backup-restore/overview)：介绍这两条语句的语法和设置。
+* [`BACKUP` / `RESTORE` 到磁盘](/zh/concepts/features/backup-restore/local-disk)：介绍如何配置备份磁盘。
+* [`system.backups`](/zh/reference/system-tables/backups)：用于查看操作的状态和错误。

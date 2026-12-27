@@ -25,7 +25,7 @@ struct ArrayAllImpl
 
     static DataTypePtr getReturnType(const DataTypePtr & /*expression_return*/, const DataTypePtr & /*array_element*/)
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped);

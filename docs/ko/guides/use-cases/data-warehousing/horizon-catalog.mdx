@@ -8,10 +8,6 @@ show_related_blogs: true
 doc_type: 'guide'
 ---
 
-import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge />
-
 ClickHouse는 Horizon에서 제공하는 Iceberg REST API(Apache Polaris 기반)를 통해 [Snowflake Horizon Catalog](https://docs.snowflake.com/en/user-guide/tables-iceberg-access-using-external-query-engine-snowflake-horizon)에 연결할 수 있습니다.
 이를 통해 `catalog_type = 'horizon'`으로 설정된 `DataLakeCatalog` 데이터베이스 엔진을 사용하여 ClickHouse에서 Snowflake 관리형 Iceberg 테이블을 **읽고 쓸 수 있습니다**.
 
@@ -20,15 +16,15 @@ Horizon은 Snowflake Open Catalog / 자체 호스팅 Polaris와 관련은 있지
 |           | Open Catalog / Polaris (`catalog_type = 'rest'`) | Horizon (`catalog_type = 'horizon'`)                                                                                   |
 | --------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
 | 엔드포인트     | Open Catalog 또는 자체 호스팅 Polaris URI               | `https://<org>-<account>.snowflakecomputing.com/polaris/api/catalog`                                                   |
-| Warehouse | Polaris 카탈로그(Catalog) / warehouse 이름                   | Snowflake **데이터베이스** 이름(일반적으로 대문자)                                                                                     |
+| Warehouse | Polaris 카탈로그(Catalog) / warehouse 이름             | Snowflake **데이터베이스** 이름(일반적으로 대문자)                                                                                     |
 | 인증 범위     | `PRINCIPAL_ROLE:ALL`(일반적)                        | `session:role:<ROLE>`                                                                                                  |
 | 자격 증명     | `client_id:client_secret`                        | PAT 또는 키 쌍 JWT를 `catalog_credential`로 사용(OAuth client&#95;secret는 &#39;:&#39; 기준으로 분리되지 않음)하거나 bearer `auth_header` 사용 |
 
 <Note>
-  이 기능은 베타이므로 다음을 사용하여 활성화하십시오.
-  `SET allow_database_iceberg = 1;`
-
   `horizon` 카탈로그(Catalog) 유형은 버전 26.8부터 사용할 수 있습니다.
+
+  버전 26.12부터는 기본적으로 활성화되어 있습니다. 이전 버전을 사용하거나 `compatibility` 설정을 26.12 미만 버전으로 지정한 경우에는 다음 명령으로 활성화하십시오.
+  `SET allow_database_iceberg = 1;`
 </Note>
 
 ## 사전 요구 사항 {#prerequisites}
@@ -49,8 +45,6 @@ Horizon은 Snowflake Open Catalog / 자체 호스팅 Polaris와 관련은 있지
 ### 옵션 A: 프로그래밍 방식의 액세스 토큰(권장) {#option-a-programmatic-access-token-recommended}
 
 ```sql
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE horizon_catalog
 ENGINE = DataLakeCatalog('https://<org>-<account>.snowflakecomputing.com/polaris/api/catalog')
 SETTINGS

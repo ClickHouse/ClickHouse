@@ -1,5 +1,6 @@
 #include <Interpreters/DirectJoin.h>
 #include <Interpreters/castColumn.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Common/logger_useful.h>
@@ -26,7 +27,7 @@ static Block originalRightBlock(const Block & block, const TableJoin & table_joi
 /// Converts `columns` from `source_sample_block` structure to `result_sample_block`.
 /// Can select subset of columns and change types.
 static MutableColumns convertBlockStructure(
-    const Block & source_sample_block, const Block & result_sample_block, MutableColumns && columns, const PaddedPODArray<UInt8> & null_map)
+    const Block & source_sample_block, const Block & result_sample_block, MutableColumns && columns, PaddedSpan<const UInt8> null_map)
 {
     MutableColumns result_columns;
     for (const auto & out_sample_col : result_sample_block)
@@ -57,6 +58,11 @@ static MutableColumns convertBlockStructure(
         if (result_columns.back()->isNullable())
         {
             assert_cast<ColumnNullable *>(result_columns.back().get())->applyNegatedNullMap(null_map);
+        }
+        else if (auto * low_cardinality = typeid_cast<ColumnLowCardinality *>(result_columns.back().get());
+                 low_cardinality && low_cardinality->nestedIsNullable())
+        {
+            low_cardinality->applyNegatedNullMap(null_map);
         }
     }
     return result_columns;
@@ -122,7 +128,7 @@ void DirectKeyValueJoin::checkTypesOfKeys(const Block & block) const
     }
 }
 
-static void selectFirstMatchForEachKey(const IColumn::Offsets & offsets, MutableColumns & columns, NullMap & null_map)
+static void selectFirstMatchForEachKey(IColumn::OffsetsView offsets, MutableColumns & columns, NullMap & null_map)
 {
     size_t total_rows = offsets.back();
     IColumn::Filter filter(total_rows, 0);

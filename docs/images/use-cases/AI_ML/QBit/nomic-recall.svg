@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="884" height="458" viewBox="0 0 884 458" font-family="Arial, sans-serif" fill="#182335">
+  <title>Recall@10 for rotated Nomic embeddings at one to eight bits per coordinate</title>
+  <rect width="884" height="458" fill="white"/>
+  <text x="24" y="36" font-size="24" text-anchor="start" font-weight="700" fill="#182335">Recall@10</text>
+  <text x="856" y="36" font-size="19" text-anchor="end" font-weight="400" fill="#49576c">100,000 images  ·  768 dimensions  ·  20 queries</text>
+  <rect x="338" y="58" width="64" height="320" rx="5" fill="#fff6bf"/>
+  <path d="M88 370H752" stroke="#d4dce5"/>
+  <text x="72" y="376" font-size="18" text-anchor="end" font-weight="400" fill="#49576c">0%</text>
+  <path d="M88 310H752" stroke="#d4dce5"/>
+  <text x="72" y="316" font-size="18" text-anchor="end" font-weight="400" fill="#49576c">20%</text>
+  <path d="M88 250H752" stroke="#d4dce5"/>
+  <text x="72" y="256" font-size="18" text-anchor="end" font-weight="400" fill="#49576c">40%</text>
+  <path d="M88 190H752" stroke="#d4dce5"/>
+  <text x="72" y="196" font-size="18" text-anchor="end" font-weight="400" fill="#49576c">60%</text>
+  <path d="M88 130H752" stroke="#d4dce5"/>
+  <text x="72" y="136" font-size="18" text-anchor="end" font-weight="400" fill="#49576c">80%</text>
+  <path d="M88 70H752" stroke="#d4dce5"/>
+  <text x="72" y="76" font-size="18" text-anchor="end" font-weight="400" fill="#49576c">100%</text>
+  <text x="88" y="404" font-size="19" text-anchor="middle" font-weight="400" fill="#182335">1</text>
+  <text x="182" y="404" font-size="19" text-anchor="middle" font-weight="400" fill="#182335">2</text>
+  <text x="276" y="404" font-size="19" text-anchor="middle" font-weight="400" fill="#182335">3</text>
+  <text x="370" y="404" font-size="19" text-anchor="middle" font-weight="700" fill="#182335">4</text>
+  <text x="464" y="404" font-size="19" text-anchor="middle" font-weight="400" fill="#182335">5</text>
+  <text x="558" y="404" font-size="19" text-anchor="middle" font-weight="400" fill="#182335">6</text>
+  <text x="652" y="404" font-size="19" text-anchor="middle" font-weight="400" fill="#182335">7</text>
+  <text x="746" y="404" font-size="19" text-anchor="middle" font-weight="400" fill="#182335">8</text>
+  <text x="417" y="440" font-size="20" text-anchor="middle" font-weight="400" fill="#182335">Bits read per coordinate</text>
+  <polyline points="88,167.5 182,124 276,100 370,100 464,83.5 558,77.5 652,74.5 746,71.5" stroke="#007563" stroke-width="3.5" fill="none" stroke-linejoin="round"/>
+  <circle cx="88" cy="167.5" r="5.5" fill="#007563"/>
+  <circle cx="182" cy="124" r="5.5" fill="#007563"/>
+  <circle cx="276" cy="100" r="5.5" fill="#007563"/>
+  <circle cx="370" cy="100" r="5.5" fill="#007563"/>
+  <circle cx="464" cy="83.5" r="5.5" fill="#007563"/>
+  <circle cx="558" cy="77.5" r="5.5" fill="#007563"/>
+  <circle cx="652" cy="74.5" r="5.5" fill="#007563"/>
+  <circle cx="746" cy="71.5" r="5.5" fill="#007563"/>
+  <text x="765" y="79" font-size="21" text-anchor="start" font-weight="700" fill="#007563">Int8</text>
+  <text x="370" y="86" font-size="21" text-anchor="middle" font-weight="700" fill="#007563">90%</text>
+  <polyline points="88,370 182,370 276,169 370,169 464,167.5 558,149.5 652,224.5 746,127" stroke="#6143bc" stroke-width="3.5" fill="none" stroke-linejoin="round"/>
+  <rect x="83" y="365" width="10" height="10" fill="#6143bc"/>
+  <rect x="177" y="365" width="10" height="10" fill="#6143bc"/>
+  <rect x="271" y="164" width="10" height="10" fill="#6143bc"/>
+  <rect x="365" y="164" width="10" height="10" fill="#6143bc"/>
+  <rect x="459" y="162.5" width="10" height="10" fill="#6143bc"/>
+  <rect x="553" y="144.5" width="10" height="10" fill="#6143bc"/>
+  <rect x="647" y="219.5" width="10" height="10" fill="#6143bc"/>
+  <rect x="741" y="122" width="10" height="10" fill="#6143bc"/>
+  <text x="765" y="134" font-size="21" text-anchor="start" font-weight="700" fill="#6143bc">BFloat16</text>
+  <text x="370" y="201" font-size="21" text-anchor="middle" font-weight="700" fill="#6143bc">67%</text>
+</svg>

@@ -1,6 +1,5 @@
 #include <Functions/FunctionBase64Conversion.h>
 
-#if USE_SIMDUTF
 #include <Functions/FunctionFactory.h>
 
 namespace DB
@@ -49,5 +48,3 @@ Throws an exception in case of error.
 }
 
 }
-
-#endif

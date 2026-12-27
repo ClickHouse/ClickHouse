@@ -1,0 +1,10 @@
+without NAMED COLLECTION
+url, local: the grant NAMED COLLECTION ON nc_url
+url, on cluster: the grant NAMED COLLECTION ON nc_url
+cache, local: the grant NAMED COLLECTION ON nc_cache
+cache, on cluster: the grant NAMED COLLECTION ON nc_cache
+with NAMED COLLECTION
+url, local: 1
+url, on cluster: 1
+cache, local: 1
+cache, on cluster: 1

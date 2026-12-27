@@ -1,0 +1,6 @@
+closed_without_response 1
+created	reset	expired	closed	preserved	reused	errors
+2	1	0	0	0	0	0
+secure_answer 1
+secure_ok 1
+hsts_headers 0

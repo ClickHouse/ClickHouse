@@ -24,6 +24,7 @@
 #include <Parsers/ParserCreateResourceQuery.h>
 #include <Parsers/ParserCreateWorkloadQuery.h>
 #include <Parsers/ParserDeleteQuery.h>
+#include <Parsers/ParserDescribeCacheQuery.h>
 #include <Parsers/ParserDescribeTableQuery.h>
 #include <Parsers/ParserDropQuery.h>
 #include <Parsers/ParserExplainQuery.h>
@@ -42,6 +43,7 @@
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserShowTablesQuery.h>
+#include <Parsers/ParserStreamSettings.h>
 #include <Parsers/ParserSystemQuery.h>
 #include <Parsers/ParserTablePropertiesQuery.h>
 #include <Parsers/ParserTablesInSelectQuery.h>
@@ -80,6 +82,7 @@ void registerParsers()
     registry.registerParser<ParserCreateUserQuery>();
     registry.registerParser<ParserCreateWorkloadQuery>();
     registry.registerParser<ParserDeleteQuery>();
+    registry.registerParser<ParserDescribeCacheQuery>();
     registry.registerParser<ParserDescribeTableQuery>();
     registry.registerParser<ParserDropQuery>();
     registry.registerParser([]() -> std::unique_ptr<IParserBase> { return std::make_unique<ParserExecuteAsQuery>(dummy_subquery_parser); });
@@ -101,6 +104,7 @@ void registerParsers()
     registry.registerParser<ParserSetQuery>();
     registry.registerParser<ParserSetRoleQuery>();
     registry.registerParser<ParserShowTablesQuery>();
+    registry.registerParser<ParserStreamSettings>();
     registry.registerParser<ParserSystemQuery>();
     registry.registerParser<ParserTablePropertiesQuery>();
     registry.registerParser<ParserTablesInSelectQuery>();

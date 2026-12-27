@@ -33,13 +33,7 @@ namespace ErrorCodes
 namespace HivePartitioningUtils
 {
 
-static const KeyValuePairExtractor & getExtractor()
-{
-    static const KeyValuePairExtractor extractor({.key_value_delimiter = '=', .pair_delimiters = "/"});
-    return extractor;
-}
-
-HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const String & path)
+static HivePartitioningKeysAndValues parseHivePath(const String & path, const KeyValuePairExtractor & extractor)
 {
     HivePartitioningKeysAndValues key_values;
 
@@ -55,7 +49,7 @@ HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const String & 
 
     std::string_view path_without_filename(path.data(), last_slash_pos);
 
-    getExtractor().forEachPair(path_without_filename, [&](std::string_view key, std::string_view value)
+    extractor.forEachPair(path_without_filename, [&](std::string_view key, std::string_view value)
     {
         auto [it, inserted] = key_values.try_emplace(key, value);
         if (!inserted && it->second != value)
@@ -63,6 +57,21 @@ HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const String & 
     });
 
     return key_values;
+}
+
+HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const String & path)
+{
+    // Quotes are literal in Hive partition names. NUL cannot occur in a filesystem path.
+    static const KeyValuePairExtractor extractor({.key_value_delimiter = '=', .pair_delimiters = "/", .quoting_character = '\0'});
+    return parseHivePath(path, extractor);
+}
+
+HivePartitioningKeysAndValues parseHivePartitioningForQueue(const String & path)
+{
+    // Ordered queues persist spans from the original quote-aware parser in Keeper.
+    // Changing their boundaries would replay retained files after an upgrade.
+    static const KeyValuePairExtractor extractor({.key_value_delimiter = '=', .pair_delimiters = "/"});
+    return parseHivePath(path, extractor);
 }
 
 std::string_view getPartitionValueFromPath(
@@ -135,11 +144,11 @@ NamesAndTypesList extractHivePartitionColumnsFromPath(
             /// An empty value, `NULL`, `[]` or `{}` alone do not determine a type, and a type with `Nothing` anywhere in it
             /// (a `Variant` alternative included) cannot hold the other paths' values.
             if (!type || anyInTypeTree(*type, [](const IDataType & node) { return isNothing(node); }))
-                type = std::make_shared<DataTypeString>();
+                type = make_intrusive<DataTypeString>();
 
             if (type->canBeInsideLowCardinality() && isStringOrFixedString(type))
             {
-                hive_partition_columns_to_read_from_file_path.emplace_back(key, std::make_shared<DataTypeLowCardinality>(type));
+                hive_partition_columns_to_read_from_file_path.emplace_back(key, make_intrusive<DataTypeLowCardinality>(type));
             }
             else
             {
@@ -169,6 +178,38 @@ void addPartitionColumnsToChunk(
         auto chunk_column = column.type->createColumnConst(chunk.getNumRows(), convertPartitionValueToType(value, *column.type, column.getNameInStorage(), path, hive_format_settings))->convertToFullColumnIfConst();
         chunk.addColumn(std::move(chunk_column));
     }
+}
+
+std::function<ColumnsWithTypeAndName(const NameSet &, size_t)> makePartitionColumnsForDefaults(
+    const NamesAndTypesList & columns,
+    const std::string & path,
+    const std::optional<FormatSettings> & format_settings,
+    const ContextPtr & context)
+{
+    if (columns.empty())
+        return {};
+
+    return [columns, path, hive_format_settings = buildHiveFormatSettings(format_settings, context)](
+               const NameSet & read_by_defaults, size_t num_rows)
+    {
+        NamesAndTypesList read_columns;
+        for (const auto & column : columns)
+            if (read_by_defaults.contains(column.name))
+                read_columns.push_back(column);
+
+        ColumnsWithTypeAndName result;
+        if (read_columns.empty())
+            return result;
+
+        const auto hive_map = parseHivePartitioningKeysAndValues(path);
+        for (const auto & column : read_columns)
+        {
+            const auto value = getPartitionValueFromPath(hive_map, column.getNameInStorage(), path);
+            auto field = convertPartitionValueToType(value, *column.type, column.getNameInStorage(), path, hive_format_settings);
+            result.emplace_back(column.type->createColumnConst(num_rows, field), column.type, column.name);
+        }
+        return result;
+    };
 }
 
 static void sanityCheckSchemaAndHivePartitionColumns(
@@ -258,7 +299,7 @@ HivePartitionColumnsWithFileColumnsPair setupHivePartitioningForObjectStorage(
             columns,
             sample_path,
             inferred_schema,
-            format_settings,
+            std::move(format_settings),
             context);
         sanityCheckSchemaAndHivePartitionColumns(hive_partition_columns_to_read_from_file_path, columns, /* check_contained_in_schema */false);
     }
@@ -304,7 +345,7 @@ HivePartitionColumnsWithFileColumnsPair setupHivePartitioningForFileURLLikeStora
             columns,
             sample_path,
             inferred_schema,
-            format_settings,
+            std::move(format_settings),
             context);
     }
 

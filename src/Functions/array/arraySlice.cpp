@@ -1,4 +1,5 @@
 #include <base/arithmeticOverflow.h>
+#include <Core/AccurateComparison.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -18,7 +19,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
 
-#include <limits>
 #include <optional>
 #include <base/sanitizer_defs.h>
 
@@ -114,6 +114,11 @@ public:
         /// The array argument is the one worth keeping lazy: it is consumed by a ReplicatedSource
         const auto offset_column = arguments[1].column->convertToFullColumnIfReplicated();
         const auto length_column = arguments.size() > 2 ? arguments[2].column->convertToFullColumnIfReplicated() : nullptr;
+
+        /// `getInt` reads a UInt64 of 2^63 or more as a negative number, which would count from the end (issue #132511).
+        checkIntegerArgumentFitsInt64(*offset_column, getName(), "offset");
+        if (length_column)
+            checkIntegerArgumentFitsInt64(*length_column, getName(), "length");
 
         if (isColumnConst(*offset_column)
             && !offset_column->onlyNull()
@@ -234,16 +239,46 @@ private:
             if (value.isNull())
                 return std::nullopt;
 
-            if (value.getType() == Field::Types::UInt64)
+            /// Any integer type is accepted, so the constant may also be a wide integer.
+            Int64 result = 0;
+            bool in_range = false;
+            switch (value.getType())
             {
-                const UInt64 unsigned_value = value.safeGet<UInt64>();
-                if (unsigned_value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                    "Argument {} ({}) of function {} is out of range for a QBit of dimension {}.",
-                                    i, argument_name, getName(), dimension);
-                return static_cast<Int64>(unsigned_value);
+                case Field::Types::Int64:
+                case Field::Types::Bool: /// `Bool` is stored as `UInt64` and `safeGet<Int64>` accepts it.
+                    return value.safeGet<Int64>();
+                case Field::Types::UInt64:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt64>(), result);
+                    break;
+                case Field::Types::Int128:
+                    in_range = accurate::convertNumeric(value.safeGet<Int128>(), result);
+                    break;
+                case Field::Types::UInt128:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt128>(), result);
+                    break;
+                case Field::Types::Int256:
+                    in_range = accurate::convertNumeric(value.safeGet<Int256>(), result);
+                    break;
+                case Field::Types::UInt256:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt256>(), result);
+                    break;
+                case Field::Types::Int512:
+                    in_range = accurate::convertNumeric(value.safeGet<Int512>(), result);
+                    break;
+                case Field::Types::UInt512:
+                    in_range = accurate::convertNumeric(value.safeGet<UInt512>(), result);
+                    break;
+                default:
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                                    "Unexpected value of type {} for argument {} ({}) of function {}.",
+                                    value.getTypeName(), i, argument_name, getName());
             }
-            return value.safeGet<Int64>();
+
+            if (!in_range)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Argument {} ({}) of function {} is out of range for a QBit of dimension {}.",
+                                i, argument_name, getName(), dimension);
+            return result;
         };
 
         const std::optional<Int64> offset = get_constant(1, "offset");
@@ -315,8 +350,8 @@ private:
         /// any other slice is repacked into a non-strided QBit.
         const size_t stride = qbit_type.getStride();
         if (qbit_type.getNumStrides() > 1 && bounds.start % stride == 0 && bounds.length % stride == 0)
-            return std::make_shared<DataTypeQBit>(qbit_type.getElementType(), bounds.length, stride);
-        return std::make_shared<DataTypeQBit>(qbit_type.getElementType(), bounds.length, bounds.length);
+            return make_intrusive<DataTypeQBit>(qbit_type.getElementType(), bounds.length, stride);
+        return make_intrusive<DataTypeQBit>(qbit_type.getElementType(), bounds.length, bounds.length);
     }
 
     [[nodiscard]] ColumnPtr executeQBitSlice(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
@@ -344,10 +379,12 @@ private:
 
         /// Peel a Nullable wrapper off; NULL rows hold default (all-zero) QBit data whose slice is again all zeros,
         /// so the nested data can be sliced as-is and the null map reattached.
+        bool is_nullable = false;
         ColumnPtr null_map;
         if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(column.get()))
         {
-            null_map = nullable_column->getNullMapColumnPtr();
+            is_nullable = true;
+            null_map = nullable_column->tryGetNullMapColumnPtr();
             column = nullable_column->getNestedColumnPtr();
         }
 
@@ -370,7 +407,7 @@ private:
             sliced = repackQBitSlice(qbit_column, qbit_type, bounds);
         }
 
-        if (null_map)
+        if (is_nullable)
             sliced = ColumnNullable::create(sliced, null_map);
         if (is_const)
             sliced = ColumnConst::create(sliced, input_rows_count);
@@ -480,7 +517,7 @@ The first argument may also be a [QBit](/reference/data-types/qbit): the result 
     FunctionDocumentation::Arguments arguments = {
         {"arr", "Array to slice.", {"Array(T)", "QBit"}},
         {"offset", "Indent from the edge of the array. A positive value indicates an offset on the left, and a negative value is an indent on the right. Numbering of the array items begins with `1`.", {"(U)Int*"}},
-        {"length", "The length of the required slice. If you specify a negative value, the function returns an open slice `[offset, array_length - length]`. If you omit the value, the function returns the slice `[offset, the_end_of_array]`.", {"(U)Int*"}},
+        {"length", "The length of the required slice. If you specify a negative value, the function excludes the last `abs(length)` elements of the array from the slice. For a positive `offset`, a non-empty slice ends at `array_length + length`, inclusive. If you omit the value, the function returns the slice `[offset, the_end_of_array]`.", {"(U)Int*"}},
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns a slice of the array with `length` elements from the specified `offset`", {"Array(T)"}};
     FunctionDocumentation::Examples examples = {{"Usage example", "SELECT arraySlice([1, 2, NULL, 4, 5], 2, 3) AS res;", "[2,NULL,4]"}};

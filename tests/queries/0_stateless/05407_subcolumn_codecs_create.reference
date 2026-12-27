@@ -26,15 +26,15 @@ pair.1	UInt64						1
 pair.2	Float64				ZSTD(5)		1
 streams
 attrs	attrs%2Ekeys	['LZ4']
-attrs	attrs%2Evalues	['Gorilla(1), LZ4']
+attrs	attrs%2Evalues	['Gorilla, LZ4']
 attrs	attrs.size0	['LZ4']
 pair	pair%2E1	['LZ4']
-pair	pair%2E2	['ZSTD(1)']
-payload	payload%2Emeta%2Eflags	['Delta(1), ZSTD(1)']
-payload	payload%2Emeta%2Eflags.size0	['ZSTD(1)']
-payload	payload%2Emeta%2Eseq	['Delta(1), ZSTD(1)']
-payload	payload%2Ets	['DoubleDelta, ZSTD(1)']
-payload	payload%2Evalue	['Gorilla(1), ZSTD(1)']
+pair	pair%2E2	['ZSTD']
+payload	payload%2Emeta%2Eflags	['Delta, ZSTD']
+payload	payload%2Emeta%2Eflags.size0	['ZSTD']
+payload	payload%2Emeta%2Eseq	['Delta, ZSTD']
+payload	payload%2Ets	['DoubleDelta, ZSTD']
+payload	payload%2Evalue	['Gorilla, ZSTD']
 payload	payload%2Ewith%2Edot	['T64, LZ4']
 data
 2000	1999000	285571	4000	666333	399800
@@ -47,18 +47,18 @@ column named like a subcolumn
 CREATE TABLE default.t_subcolumn_codecs_shadow (`n` Tuple(a UInt64, b String), `n.a` Map(String, UInt64) CODEC(ZSTD(3))) ENGINE = MergeTree ORDER BY tuple()
 map with buckets
 m.0%2Ekeys	['LZ4']
-m.0%2Evalues	['Gorilla(1), ZSTD(1)']
+m.0%2Evalues	['Gorilla, ZSTD']
 m.0.size0	['LZ4']
 m.1%2Ekeys	['LZ4']
-m.1%2Evalues	['Gorilla(1), ZSTD(1)']
+m.1%2Evalues	['Gorilla, ZSTD']
 m.1.size0	['LZ4']
 m.bucket_indexes	['LZ4']
 m.buckets_info	['LZ4']
 71357
 sparse, null and dotted streams
-payload%2Enote	['ZSTD(1)']
-payload%2Enote.null	['ZSTD(1)']
-payload%2Evalue	['Gorilla(1), ZSTD(1)']
+payload%2Enote	['ZSTD']
+payload%2Enote.null	['ZSTD']
+payload%2Evalue	['Gorilla, ZSTD']
 payload%2Evalue%2Eb	['LZ4']
-payload%2Evalue.sparse.idx	['ZSTD(1)']
+payload%2Evalue.sparse.idx	['ZSTD']
 1000	643	2890	500
