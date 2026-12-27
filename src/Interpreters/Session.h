@@ -148,8 +148,8 @@ private:
     mutable UserPtr user;
     std::optional<UUID> user_id;
     std::vector<UUID> external_roles;
-    /// Roles which must not be enabled by default in the contexts of this session (see `AuthResult::roles_disabled_by_default`).
-    std::vector<UUID> roles_disabled_by_default;
+    /// Roles granted to the user which the contexts of this session treat as not granted (see `AuthResult::excluded_roles`).
+    std::vector<UUID> excluded_roles;
     AuthenticationData user_authenticated_with;
 
     /// TLS client certificate presented on this connection, if any.

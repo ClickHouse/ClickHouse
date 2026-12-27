@@ -20,6 +20,15 @@
                 <user>johndoe</user>
             </handler>
         </rule>
+        <rule>
+            <url>/handler_with_ldap_user_settings</url>
+            <methods>GET,POST</methods>
+            <handler>
+                <type>predefined_query_handler</type>
+                <query>SELECT getSetting('max_result_rows')</query>
+                <user>johndoe</user>
+            </handler>
+        </rule>
         <defaults/>
     </http_handlers>
 </clickhouse>

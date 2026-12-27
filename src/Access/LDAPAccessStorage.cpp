@@ -595,7 +595,7 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
             return {};
     }
 
-    std::vector<UUID> roles_disabled_by_default;
+    std::vector<UUID> excluded_roles;
     if (new_user)
     {
         // TODO: if these were AlwaysAllowCredentials, then mapped external roles are not available here,
@@ -609,8 +609,9 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
         // The trusted (interserver) authentication does not contact LDAP, so it has no information about the mapped roles.
         // The user is shared with the other sessions of this user, and updating it with the empty list of external roles
         // would revoke the mapped roles from the sessions which are already open. So the user is not updated,
-        // but the mapped roles granted by the last authentication with a password are not enabled for this authentication:
-        // they can be outdated, and the initiator pushes the roles which it has enabled.
+        // but the mapped roles granted by the last authentication with a password are excluded for this authentication
+        // (they are neither enabled by default nor can be set explicitly): they can be outdated,
+        // and the initiator pushes the roles which it has enabled.
         std::unordered_set<UUID> common_role_ids;
         for (const auto & role_name : common_role_names)
         {
@@ -621,7 +622,7 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
         for (const auto & role_id : user->granted_roles.getGranted())
         {
             if (!common_role_ids.contains(role_id))
-                roles_disabled_by_default.push_back(role_id);
+                excluded_roles.push_back(role_id);
         }
     }
     else
@@ -635,7 +636,7 @@ std::optional<AuthResult> LDAPAccessStorage::authenticateImpl(
             .user_id = *id,
             .authentication_data = AuthenticationData(AuthenticationType::LDAP),
             .user_name = credentials.getUserName(),
-            .roles_disabled_by_default = std::move(roles_disabled_by_default)};
+            .excluded_roles = std::move(excluded_roles)};
     return std::nullopt;
 }
 

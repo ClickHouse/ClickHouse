@@ -257,7 +257,8 @@ def test_trusted_authentication_keeps_mapped_roles(ldap_cluster):
     try:
         for instance in [instance1, instance2]:
             instance.query("DROP ROLE IF EXISTS trusted_auth_role", **admin)
-            instance.query("CREATE ROLE trusted_auth_role", **admin)
+            # The settings of the role must not be applied when the role is not enabled.
+            instance.query("CREATE ROLE trusted_auth_role SETTINGS max_result_rows = 1", **admin)
             instance.query(f"DROP TABLE IF EXISTS {local} SYNC", **admin)
             instance.query(f"CREATE TABLE {local} (id UInt32) ENGINE = MergeTree ORDER BY id", **admin)
             instance.query(f"GRANT SELECT ON default.{local} TO trusted_auth_role", **admin)
@@ -283,6 +284,9 @@ def test_trusted_authentication_keeps_mapped_roles(ldap_cluster):
         assert result.split() == ["6", "6"]
         # The user shared by all sessions of `johndoe` keeps the mapped role.
         assert granted_roles() == ["trusted_auth_role"]
+        assert (
+            instance1.query("SELECT getSetting('max_result_rows')", user="johndoe", password="qwertz").strip() == "1"
+        )
 
         # The mapped role is revoked in LDAP, but this node remembers it from the last password login.
         delete_ldap_group(ldap_cluster, group_cn="clickhouse-trusted_auth_role")
@@ -293,6 +297,14 @@ def test_trusted_authentication_keeps_mapped_roles(ldap_cluster):
         response = instance1.http_request("handler_with_ldap_user")
         assert response.status_code != 200, response.text
         assert "ACCESS_DENIED" in response.text, response.text
+        # The remembered mapped role cannot be enabled explicitly either.
+        response = instance1.http_request("handler_with_ldap_user?role=trusted_auth_role")
+        assert response.status_code != 200, response.text
+        assert "SET_NON_GRANTED_ROLE" in response.text, response.text
+        # The settings of the remembered mapped role are not applied.
+        response = instance1.http_request("handler_with_ldap_user_settings")
+        assert response.status_code == 200, response.text
+        assert response.text.strip() == "0", response.text
         assert granted_roles() == ["trusted_auth_role"]
 
         # The password login revokes the mapped role.
