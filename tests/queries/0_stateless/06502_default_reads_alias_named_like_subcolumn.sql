@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_json;
 DROP TABLE IF EXISTS t_own_alias;
 DROP TABLE IF EXISTS t_bound_by_lambda;
 DROP TABLE IF EXISTS t_bound_by_alias;
+DROP TABLE IF EXISTS t_scopes;
 DROP TABLE IF EXISTS t_bound_reads;
 DROP TABLE IF EXISTS t_stateful;
 
@@ -153,6 +154,27 @@ INSERT INTO t_bound_by_alias (id, s, tup) VALUES (2, 'a', tuple(777));
 SELECT 'alias', id, d, ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p FROM t_bound_by_alias ORDER BY id;
 SELECT 'alias in a lambda', id, d_lambda FROM t_bound_by_alias ORDER BY id;
 
+SELECT '-- an alias binds its name only in its lambda, and not in its own expression';
+CREATE TABLE t_scopes (id UInt64, public UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public, twin_p UInt64 ALIAS public)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_scopes;
+INSERT INTO t_scopes (id, public, tup) VALUES (1, 11, tuple(777));
+ALTER TABLE t_scopes
+    ADD COLUMN p_outside UInt64 DEFAULT arraySum(v -> (v + 1 AS `tup.p`) + `tup.p`, [id]) + `tup.p`,
+    ADD COLUMN twin_outside UInt64 DEFAULT arraySum(v -> (v + 1 AS twin_p) + twin_p, [id]) + twin_p,
+    ADD COLUMN p_own UInt64 DEFAULT arraySum(v -> (tup.p + v AS `tup.p`), [id]),
+    ADD COLUMN twin_own UInt64 DEFAULT arraySum(v -> (twin_p + v AS twin_p), [id]),
+    ADD COLUMN p_prefix UInt64 DEFAULT arraySum(v -> (tup.p + v AS tup), [id]),
+    ADD COLUMN p_whole UInt64 DEFAULT (`tup.p` + 1 AS `tup.p`),
+    ADD COLUMN twin_whole UInt64 DEFAULT (twin_p + 1 AS twin_p);
+SELECT 'old part', 'outside', (SELECT p_outside FROM t_scopes), (SELECT twin_outside FROM t_scopes),
+    (SELECT arraySum(v -> (v + 1 AS `tup.p`) + `tup.p`, [id]) + `tup.p` FROM t_scopes);
+SELECT 'old part', 'own', (SELECT p_own FROM t_scopes), (SELECT twin_own FROM t_scopes), (SELECT p_prefix FROM t_scopes),
+    (SELECT arraySum(v -> (tup.p + v AS `tup.p`), [id]) FROM t_scopes);
+SELECT 'old part', 'whole', (SELECT p_whole FROM t_scopes), (SELECT twin_whole FROM t_scopes), (SELECT (`tup.p` + 1 AS `tup.p`) FROM t_scopes);
+INSERT INTO t_scopes (id, public, tup) VALUES (2, 11, tuple(777));
+SELECT 'INSERT', p_outside, twin_outside, p_own, twin_own, p_prefix, p_whole, twin_whole FROM t_scopes WHERE id = 2;
+
 SELECT '-- the inputs of an ALIAS are not read for a name that the expression itself binds';
 CREATE TABLE t_bound_reads (id UInt64, tup Tuple(p UInt64), s String, `tup.p` UInt64 ALIAS length(s), twin_p UInt64 ALIAS length(s))
 ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
@@ -160,10 +182,14 @@ INSERT INTO t_bound_reads SELECT number, tuple(number), repeat('s', 1000) FROM n
 ALTER TABLE t_bound_reads
     ADD COLUMN p_lambda UInt64 DEFAULT arraySum(tup -> tup.p, [tup]), ADD COLUMN twin_lambda UInt64 DEFAULT arraySum(twin_p -> twin_p, [id]),
     ADD COLUMN p_alias UInt64 DEFAULT ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p + id,
+    ADD COLUMN p_inside UInt64 DEFAULT arraySum(v -> (v + 1 AS `tup.p`) + `tup.p`, [id]),
+    ADD COLUMN twin_inside UInt64 DEFAULT arraySum(v -> (v + 1 AS twin_p) + twin_p, [id]),
     ADD COLUMN p_free UInt64 DEFAULT arraySum(tup -> tup.p, [tup]) + `tup.p`;
 SELECT sum(p_lambda) FROM t_bound_reads SETTINGS max_bytes_to_read = 100000;
 SELECT sum(twin_lambda) FROM t_bound_reads SETTINGS max_bytes_to_read = 100000;
 SELECT sum(p_alias) FROM t_bound_reads SETTINGS max_bytes_to_read = 100000;
+SELECT sum(p_inside) FROM t_bound_reads SETTINGS max_bytes_to_read = 100000;
+SELECT sum(twin_inside) FROM t_bound_reads SETTINGS max_bytes_to_read = 100000;
 SELECT sum(p_free) FROM t_bound_reads SETTINGS max_bytes_to_read = 100000; -- { serverError TOO_MANY_BYTES }
 SELECT sum(p_free) FROM t_bound_reads;
 
@@ -173,7 +199,8 @@ INSERT INTO t_stateful SELECT number, tuple(number) FROM numbers(4);
 ALTER TABLE t_stateful ADD COLUMN `tup.p` UInt64 ALIAS rowNumberInAllBlocks(), ADD COLUMN twin_p UInt64 ALIAS rowNumberInAllBlocks(), ADD COLUMN plain_p UInt64 ALIAS id;
 ALTER TABLE t_stateful ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_twin UInt64 DEFAULT twin_p, ADD COLUMN p_plain UInt64 DEFAULT plain_p,
     ADD COLUMN p_lambda UInt64 DEFAULT arraySum(tup -> tup.p, [tup]), ADD COLUMN twin_lambda UInt64 DEFAULT arraySum(twin_p -> twin_p, [id]),
-    ADD COLUMN p_alias UInt64 DEFAULT ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p;
+    ADD COLUMN p_alias UInt64 DEFAULT ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p,
+    ADD COLUMN p_inside UInt64 DEFAULT arraySum(v -> (v + 1 AS `tup.p`) + `tup.p`, [id]);
 SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SET parallel_replicas_local_plan = 1; -- `EXPLAIN` shows the plan of the local replica
 SELECT
@@ -182,7 +209,8 @@ SELECT
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_plain FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS not_stateful,
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_lambda FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS lambda,
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, twin_lambda FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS lambda_twin,
-    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_alias FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS alias;
+    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_alias FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS alias,
+    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_inside FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS alias_inside;
 
 DROP TABLE t_old;
 DROP TABLE t_keys;
@@ -195,5 +223,6 @@ DROP TABLE t_json;
 DROP TABLE t_own_alias;
 DROP TABLE t_bound_by_lambda;
 DROP TABLE t_bound_by_alias;
+DROP TABLE t_scopes;
 DROP TABLE t_bound_reads;
 DROP TABLE t_stateful;

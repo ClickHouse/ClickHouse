@@ -42,10 +42,17 @@ alias	1	50	50
 alias	2	50	50
 alias in a lambda	1	2
 alias in a lambda	2	4
+-- an alias binds its name only in its lambda, and not in its own expression
+old part	outside	15	15	15
+old part	own	12	12	12	12
+old part	whole	12	12	12
+INSERT	17	17	13	13	13	12	12
 -- the inputs of an ALIAS are not read for a name that the expression itself binds
 499500
 499500
 549500
+1001000
+1001000
 1499500
 -- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS
-0	0	1	1	1	1
+0	0	1	1	1	1	1
