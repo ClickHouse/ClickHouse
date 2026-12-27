@@ -1340,6 +1340,7 @@ void Planner::buildPlanForQueryNode()
     /// is refused (`hasSessionRelativeAdditionalFilter`), and only if a table can be read with replicas.
     if (query_context->canUseParallelReplicasOnInitiator()
         && !settings[Setting::parallel_replicas_plan_based]
+        && queryTreeSetsAdditionalTableFilters(query_tree.get())
         && (!settings[Setting::serialize_query_plan]
                 ? hasAdditionalTableFilters(query_tree, query_context)
                 : (!ClusterProxy::canUseLocalPlanForParallelReplicas(query_context)
