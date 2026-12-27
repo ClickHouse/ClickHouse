@@ -3381,7 +3381,9 @@ void HashJoin::setKnownKeyFilter(size_t rows, size_t new_keys, double table_shar
     const bool on = known_share >= 0.5;
     if (on == (state.known_key_filter_period.load(std::memory_order_relaxed) != 0))
         return;
-    state.known_key_filter_period.store(on ? ++state.known_key_filter_period_count : 0, std::memory_order_relaxed);
+    if (on)
+        ++state.known_key_filter_period_count;
+    state.known_key_filter_period.store(on ? state.known_key_filter_period_count : 0, std::memory_order_relaxed);
     LOG_TRACE(
         log,
         "{}The known-key filter is {}: {} new keys in {} rows, {:.2f} of the keys in the tables",
@@ -3652,7 +3654,8 @@ void HashJoin::helpRepeatedRounds(size_t stream)
         /// The stream that runs the round frees it only after its last helper leaves.
         SCOPE_EXIT({
             lock.lock();
-            if (--round->helpers == 0)
+            --round->helpers;
+            if (round->helpers == 0)
                 state.round_cv.notify_all();
         });
         insertRoundBlocks(*round, stream);

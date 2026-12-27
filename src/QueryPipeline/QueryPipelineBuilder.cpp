@@ -961,11 +961,15 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
             for (OutputPort * port : outports)
             {
                 auto adding_joined = std::make_shared<FillingRightJoinSideTransform>(
-                    right->getSharedHeader(), join, filling_finish_counter, JoinBuildContext::forStream(next_stream++, outports.size()));
+                    right->getSharedHeader(), join, filling_finish_counter, JoinBuildContext::forStream(next_stream, outports.size()));
+                ++next_stream;
                 if (wire_seal_gates)
                     filling_transforms_for_seal.push_back(adding_joined.get());
                 if (coordinator)
-                    connect(*coordinator_output++, *adding_joined->addBuildStepPort());
+                {
+                    connect(*coordinator_output, *adding_joined->addBuildStepPort());
+                    ++coordinator_output;
+                }
                 if (min_block_size_rows > 0 || min_block_size_bytes > 0)
                 {
                     auto squashing = std::make_shared<SimpleSquashingChunksTransform>(right->getSharedHeader(), min_block_size_rows, min_block_size_bytes);
@@ -1216,7 +1220,10 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesByShard
                 right_header, shard_join, filling_finish_counter,
                 parallel_build ? JoinBuildContext::forStream(stream, fill_streams) : JoinBuildContext::serial());
             if (coordinator)
-                connect(*coordinator_output++, *filling->addBuildStepPort());
+            {
+                connect(*coordinator_output, *filling->addBuildStepPort());
+                ++coordinator_output;
+            }
             connect(*port, filling->getInputs().front());
             ports[stream] = &filling->getOutputs().front();
             add_to_right_pipe(std::move(filling));
