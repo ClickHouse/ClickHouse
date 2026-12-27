@@ -35,9 +35,11 @@ $CLICKHOUSE_CLIENT -m -q "
 SETTINGS="SETTINGS workload = '${WORKLOAD}', use_concurrency_control = 1, max_threads = 1, max_insert_threads = 1,
     use_async_executor_for_materialized_views = 0, max_block_size = 1000000, min_insert_block_size_rows = 1000000"
 
+# The client parses the data of the asynchronous INSERT. Randomized parallel parsing with tiny chunks
+# (`min_chunk_bytes_for_parallel_parsing = 1024`) makes it slower than the timeout under sanitizers.
 insert()
 {
-    timeout 60 $CLICKHOUSE_CLIENT --query_id "${CLICKHOUSE_DATABASE}_insert_$1" -q "$2" \
+    timeout 60 $CLICKHOUSE_CLIENT --input_format_parallel_parsing 0 --query_id "${CLICKHOUSE_DATABASE}_insert_$1" -q "$2" \
         || echo "The query has failed or has not finished"
 }
 
