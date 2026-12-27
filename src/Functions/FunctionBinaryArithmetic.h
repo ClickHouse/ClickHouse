@@ -5,6 +5,7 @@
 // sanitizer/asan_interface.h
 #include <memory>
 #include <type_traits>
+#include <utility>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnAggregateFunction.h>
@@ -19,6 +20,7 @@
 #include <Core/ColumnWithTypeAndName.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/DecimalFunctions.h>
+#include <Core/DecimalScaleBounds.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
@@ -702,6 +704,19 @@ struct NumericKernels
     TypeIndex left;
     TypeIndex right;
     TypeIndex result;
+
+    /// The column types above are in argument order, even when the loop takes its arguments in reverse order.
+    bool swap_vectors;
+    bool swap_left_constant;
+    bool swap_right_constant;
+
+    [[nodiscard]] bool shouldSwap(bool left_const, bool right_const) const
+    {
+        /// Two constants also use the vector loop, on a single row.
+        if (left_const == right_const)
+            return swap_vectors;
+        return left_const ? swap_left_constant : swap_right_constant;
+    }
 };
 
 template <typename OpImpl, OpCase op_case, typename A, typename B, typename ResultType>
@@ -953,7 +968,30 @@ private:
         else
             size = a.size();
 
-        if constexpr (is_plus_minus_compare)
+        if constexpr (is_compare && check_overflow)
+        {
+            if (scale_a != 1)
+            {
+                const DecimalScaleBounds<NativeResultType> bounds(scale_a);
+                for (size_t i = 0; i < size; ++i)
+                    c[i] = compareScaled(
+                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        bounds);
+                return;
+            }
+            if (scale_b != 1)
+            {
+                const DecimalScaleBounds<NativeResultType> bounds(scale_b);
+                for (size_t i = 0; i < size; ++i)
+                    c[i] = compareScaled(
+                        castToNative(unwrap<op_case, OpCase::RightConstant>(b, i)),
+                        castToNative(unwrap<op_case, OpCase::LeftConstant>(a, i)),
+                        bounds);
+                return;
+            }
+        }
+        else if constexpr (is_plus_minus_compare)
         {
             if (scale_a != 1)
             {
@@ -1132,6 +1170,19 @@ private:
         }
         else
             return Op::template apply<NativeResultType>(a, b);
+    }
+
+    /// A product that does not fit is beyond every value of `other`, so its sign decides.
+    static NativeResultType compareScaled(NativeResultType value, NativeResultType other, const DecimalScaleBounds<NativeResultType> & bounds)
+    {
+        NativeResultType scaled;
+        if (bounds.mulOverflow(value, scaled))
+        {
+            if (IsOperation<Operation>::greatest == (value > 0))
+                throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
+            return other;
+        }
+        return Op::template apply<NativeResultType>(scaled, other);
     }
 
     template <bool scale_left, bool may_check_overflow = true>
@@ -2742,6 +2793,17 @@ public:
         if (interval_function_can_throw)
             return true;
 
+        /// `least` and `greatest` of values with different scales throw only for the rows where the result does not fit.
+        if constexpr (IsOperation<Op>::least || IsOperation<Op>::greatest)
+        {
+            const auto left = removeLowCardinalityAndNullable(arguments[0].type);
+            const auto right = removeLowCardinalityAndNullable(arguments[1].type);
+            const auto is_wide_decimal = [](const DataTypePtr & type) { return isDecimal(type) && type->getSizeOfValueInMemory() > sizeof(Int64); };
+            if (check_decimal_overflow && !isFloat(left) && !isFloat(right) && (is_wide_decimal(left) || is_wide_decimal(right))
+                && tryGetDecimalScale(*left).value_or(0) != tryGetDecimalScale(*right).value_or(0))
+                return true;
+        }
+
         /// An integer division of a floating-point value throws for an infinite or too large value or quotient.
         if constexpr (IsOperation<Op>::int_div || IsOperation<Op>::int_div_or_zero || IsOperation<Op>::int_div_or_null)
         {
@@ -3585,7 +3647,7 @@ template <typename LeftColumnType, typename A, typename B>
     }
 
     /// The loop for a constant argument, if the operation has it (see `NumericKernels`).
-    template <OpCase op_case, typename T0, typename T1, typename ResultType>
+    template <OpCase op_case, typename T0, typename T1, typename ResultType, bool swap = false>
     static constexpr NumericKernels::Loop getConstantLoop()
     {
         using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
@@ -3605,7 +3667,12 @@ template <typename LeftColumnType, typename A, typename B>
             return false;
         }();
 
-        if constexpr (has_loop)
+        if constexpr (swap)
+        {
+            constexpr auto reversed = op_case == OpCase::LeftConstant ? OpCase::RightConstant : OpCase::LeftConstant;
+            return getConstantLoop<reversed, T1, T0, ResultType>();
+        }
+        else if constexpr (has_loop)
             return numericKernel<OpImpl, op_case, T0, T1, ResultType>;
         else
             return nullptr;
@@ -3614,18 +3681,34 @@ template <typename LeftColumnType, typename A, typename B>
     template <typename T0, typename T1, typename ResultType>
     static constexpr const NumericKernels & getNumericKernels()
     {
-        using OpImpl = BinaryOperationImpl<T0, T1, Op<T0, T1>, ResultType, can_have_division_by_nullable>;
+        /// Share one loop for both orders of two integer columns and one for both positions of a constant.
+        /// For floating point the order can affect which NaN is returned.
+        constexpr bool commutative = is_integer<T0> && is_integer<T1> && requires { requires Op<T0, T1>::is_commutative; };
+        constexpr bool swap_vectors = commutative
+            && std::pair{sizeof(T0), TypeToTypeIndex<T0>} > std::pair{sizeof(T1), TypeToTypeIndex<T1>};
+
+        /// With the constant first, clang can hoist part of the carry calculation out of the loop for 128-bit addition.
+        constexpr bool swap_left_constant = commutative && !is_plus;
+        constexpr bool swap_right_constant = commutative && is_plus;
+
+        using A = std::conditional_t<swap_vectors, T1, T0>;
+        using B = std::conditional_t<swap_vectors, T0, T1>;
+        using OpImpl = BinaryOperationImpl<A, B, Op<A, B>, ResultType, can_have_division_by_nullable>;
 
         static constexpr NumericKernels kernels
         {
-            .vector_vector = numericKernel<OpImpl, OpCase::Vector, T0, T1, ResultType>,
-            .constant_vector = getConstantLoop<OpCase::LeftConstant, T0, T1, ResultType>(),
-            .vector_constant = getConstantLoop<OpCase::RightConstant, T0, T1, ResultType>(),
+            .vector_vector = numericKernel<OpImpl, OpCase::Vector, A, B, ResultType>,
+            .constant_vector = getConstantLoop<OpCase::LeftConstant, T0, T1, ResultType, swap_left_constant>(),
+            .vector_constant = getConstantLoop<OpCase::RightConstant, T0, T1, ResultType, swap_right_constant>(),
             .division_null_map = getDivisionNullMapLoop<T0, T1>(),
             .left = TypeToTypeIndex<T0>,
             .right = TypeToTypeIndex<T1>,
             .result = TypeToTypeIndex<ResultType>,
+            .swap_vectors = swap_vectors,
+            .swap_left_constant = swap_left_constant,
+            .swap_right_constant = swap_right_constant,
         };
+        static_assert(!commutative || (kernels.constant_vector && kernels.vector_constant && !can_have_division_by_nullable && !is_division_or_null));
 
         return kernels;
     }
@@ -4475,9 +4558,9 @@ template <typename LeftColumnType, typename A, typename B>
     /// Neither can a tuple operation be executed on default arguments, it is delegated to an `ITupleFunction`.
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
     {
-        /// `intDivOrZero` that throws for some rows can throw for a value that no row uses: an unreferenced
+        /// `intDivOrZero`, `least` and `greatest` that throw for some rows can throw for a value that no row uses: an unreferenced
         /// `LowCardinality` dictionary entry or a value behind a NULL.
-        if constexpr (IsOperation<Op>::int_div_or_zero)
+        if constexpr (IsOperation<Op>::int_div_or_zero || IsOperation<Op>::least || IsOperation<Op>::greatest)
         {
             DataTypesWithConstInfo types;
             for (const auto & argument : arguments)

@@ -115,7 +115,9 @@ bool IQueryPlanStep::alignInputsWithPrunedChild(
     for (size_t position = kept_count; position < pruned.header->columns(); ++position)
         consume(to_consume, pruned.header->getByPosition(position));
 
-    bool changed = dag.removeUnusedActions(kept_inputs);
+    /// `removeUnusedActions` folds constants too, but reports only the removed nodes.
+    bool changed = dag.hasNodesToFold();
+    changed |= dag.removeUnusedActions(kept_inputs);
     for (const auto & column : to_consume)
         dag.addInput(column.name, column.type);
 
