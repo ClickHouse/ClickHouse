@@ -6294,7 +6294,7 @@ NamesAndTypes QueryAnalyzer::resolveProjectionExpressionNodeList(
                     auto & bare_column_name = bare_column_names.emplace_back();
                     const bool is_column_reference = matcher_node
                         ? i < is_unchanged_matched_column.size() && is_unchanged_matched_column[i]
-                        : identifier_node != nullptr;
+                        : identifier_node && identifier_node->getIdentifier().isCompound();
                     if (!is_column_reference)
                         continue;
 

@@ -136,5 +136,10 @@ SELECT a.id.x, a.x AS `id.x` FROM (SELECT CAST(tuple(1), 'Tuple(x Int32)') AS id
 SELECT s.`id.x` FROM (SELECT a.id.x, a.x AS `id.x` FROM (SELECT CAST(tuple(1), 'Tuple(x Int32)') AS id, 10 AS x) AS a CROSS JOIN (SELECT 2 AS id) AS b CROSS JOIN (SELECT 3 AS id) AS c) AS s;
 SELECT s.`id.x` FROM (WITH a.x AS `id.x` SELECT a.id.x, `id.x` FROM (SELECT CAST(tuple(1), 'Tuple(x Int32)') AS id, 10 AS x) AS a CROSS JOIN (SELECT 2 AS id) AS b CROSS JOIN (SELECT 3 AS id) AS c) AS s;
 
+SELECT '-- case 19: a table with duplicate column names';
+SELECT tuple(*) FROM (SELECT a.*, b.`7_1` FROM (SELECT 7, * FROM (SELECT 2 AS x, 0 AS `7`)) AS a CROSS JOIN (SELECT 5 AS `7`, 50 AS `7_1`) AS b CROSS JOIN (SELECT 6 AS `7`, 60 AS `7_1`) AS c);
+SELECT s.`7_1` FROM (SELECT a.*, b.`7_1` FROM (SELECT 7, * FROM (SELECT 2 AS x, 0 AS `7`)) AS a CROSS JOIN (SELECT 5 AS `7`, 50 AS `7_1`) AS b CROSS JOIN (SELECT 6 AS `7`, 60 AS `7_1`) AS c) AS s;
+SELECT * FROM (SELECT b.`7`, b.`7`, a.x FROM (SELECT 7, * FROM (SELECT 2 AS x, 0 AS `7`)) AS a CROSS JOIN (SELECT 5 AS `7`, 50 AS `7_1`) AS b CROSS JOIN (SELECT 6 AS `7`, 60 AS `7_1`) AS c) FORMAT TSVWithNames;
+
 DROP TABLE rmv;
 DROP TABLE mv;
