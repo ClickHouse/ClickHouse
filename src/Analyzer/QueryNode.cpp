@@ -100,6 +100,7 @@ void QueryNode::resolveProjectionColumns(NamesAndTypes projection_columns_value)
             projection_columns_value[i].name = this->projection_aliases_to_override[i];
     }
     projection_columns = std::move(projection_columns_value);
+    projection_column_display_names.clear();
 }
 
 void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> & used_projection_columns_indexes)
@@ -107,6 +108,7 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
     auto & projection_nodes = getProjection().getNodes();
     size_t projection_columns_size = projection_columns.size();
     size_t write_index = 0;
+    const bool has_display_names = projection_column_display_names.size() == projection_columns_size;
 
     for (size_t i = 0; i < projection_columns_size; ++i)
     {
@@ -115,11 +117,15 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
 
         projection_nodes[write_index] = projection_nodes[i];
         projection_columns[write_index] = projection_columns[i];
+        if (has_display_names)
+            projection_column_display_names[write_index] = projection_column_display_names[i];
         ++write_index;
     }
 
     projection_nodes.erase(projection_nodes.begin() + write_index, projection_nodes.end());
     projection_columns.erase(projection_columns.begin() + write_index, projection_columns.end());
+    if (has_display_names)
+        projection_column_display_names.erase(projection_column_display_names.begin() + write_index, projection_column_display_names.end());
 
     /// A bare `INTERPOLATE` has an empty list and interpolates every column that is not a sort key, so there is nothing to remove from it.
     if (hasInterpolate() && !getInterpolate()->as<ListNode &>().getNodes().empty())
@@ -418,6 +424,7 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
         is_shuffle == rhs_typed.is_shuffle &&
         is_limit_after_all == rhs_typed.is_limit_after_all &&
         projection_columns == rhs_typed.projection_columns &&
+        projection_column_display_names == rhs_typed.projection_column_display_names &&
         settings_changes == rhs_typed.settings_changes &&
         default_settings == rhs_typed.default_settings &&
         query_parameters == rhs_typed.query_parameters;
@@ -448,6 +455,8 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
 
         projection_column.type->updateHash(state);
     }
+
+    /// Display names are not hashed: `IN` sets are named by the hash, and a shard resolves the query with the internal names only.
 
     /// A resolved node has already applied these aliases to `projection_columns`.
     if (!isResolved())
@@ -525,6 +534,7 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     result_query_node->is_removal_of_unused_columns_deferred = is_removal_of_unused_columns_deferred;
     result_query_node->cte_name = cte_name;
     result_query_node->projection_columns = projection_columns;
+    result_query_node->projection_column_display_names = projection_column_display_names;
     result_query_node->settings_changes = settings_changes;
     result_query_node->default_settings = default_settings;
     result_query_node->query_parameters = query_parameters;
