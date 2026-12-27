@@ -52,19 +52,25 @@ SELECT 'in sets',
 FROM (SELECT materialize(toDate(9)) AS d);
 
 -- Aggregate states over types that differ only in the time zone of an argument type are distinct sets too.
+-- Without the alias, the generated column names contain the time zones and already keep the subqueries apart.
 SELECT 'in sets over aggregate states',
     materialize(toDate(9)) IN (
         SELECT toDate(finalizeAggregation(arrayElement(
-            [initializeAggregation('minState', toDateTime(860400, 'UTC'))], number + 1))) FROM numbers(1)),
+            [initializeAggregation('minState', toDateTime(860400, 'UTC'))], number + 1))) AS k FROM numbers(1)),
     materialize(toDate(9)) IN (
         SELECT toDate(finalizeAggregation(arrayElement(
-            [initializeAggregation('minState', toDateTime(860400, 'Asia/Tokyo'))], number + 1))) FROM numbers(1)),
+            [initializeAggregation('minState', toDateTime(860400, 'Asia/Tokyo'))], number + 1))) AS k FROM numbers(1)),
     materialize(toDate(9)) IN (
         SELECT toDate(finalizeAggregation(arrayElement(
-            [initializeAggregation('minState', toDateTime64(860400, 3, 'UTC'))], number + 1))) FROM numbers(1)),
+            [initializeAggregation('minState', toDateTime64(860400, 3, 'UTC'))], number + 1))) AS k FROM numbers(1)),
     materialize(toDate(9)) IN (
         SELECT toDate(finalizeAggregation(arrayElement(
-            [initializeAggregation('minState', toDateTime64(860400, 3, 'Asia/Tokyo'))], number + 1))) FROM numbers(1));
+            [initializeAggregation('minState', toDateTime64(860400, 3, 'Asia/Tokyo'))], number + 1))) AS k FROM numbers(1));
+
+-- The hashes of the two constants differ, so the GROUP BY key is searched for by comparing the constants.
+SELECT grouping(toDateTime(0, 'Asia/Tokyo')) FROM numbers(2) GROUP BY GROUPING SETS ((toDateTime(0, 'UTC')), ()); -- { serverError BAD_ARGUMENTS }
+SELECT 'group by key with a bool', grouping((true, toDateTime(0, 'UTC'))) AS g
+FROM numbers(2) GROUP BY GROUPING SETS (((toUInt8(1), toDateTime(0, 'UTC'))), ()) ORDER BY g;
 
 -- The same expressions in one zone are still one expression.
 SELECT 'contradiction in one zone',
