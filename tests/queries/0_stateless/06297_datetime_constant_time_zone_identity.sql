@@ -51,6 +51,21 @@ SELECT 'in sets',
     d IN (toDateTime(860400, 'Asia/Tokyo'))
 FROM (SELECT materialize(toDate(9)) AS d);
 
+-- Aggregate states over types that differ only in the time zone of an argument type are distinct sets too.
+SELECT 'in sets over aggregate states',
+    materialize(toDate(9)) IN (
+        SELECT toDate(finalizeAggregation(arrayElement(
+            [initializeAggregation('minState', toDateTime(860400, 'UTC'))], number + 1))) FROM numbers(1)),
+    materialize(toDate(9)) IN (
+        SELECT toDate(finalizeAggregation(arrayElement(
+            [initializeAggregation('minState', toDateTime(860400, 'Asia/Tokyo'))], number + 1))) FROM numbers(1)),
+    materialize(toDate(9)) IN (
+        SELECT toDate(finalizeAggregation(arrayElement(
+            [initializeAggregation('minState', toDateTime64(860400, 3, 'UTC'))], number + 1))) FROM numbers(1)),
+    materialize(toDate(9)) IN (
+        SELECT toDate(finalizeAggregation(arrayElement(
+            [initializeAggregation('minState', toDateTime64(860400, 3, 'Asia/Tokyo'))], number + 1))) FROM numbers(1));
+
 -- The same expressions in one zone are still one expression.
 SELECT 'contradiction in one zone',
     (toHour(toDateTime(0, 'UTC') + x) = 0) AND (toHour(toDateTime(0, 'UTC') + x) = 9)

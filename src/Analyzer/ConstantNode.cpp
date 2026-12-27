@@ -25,6 +25,7 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
 #include <Columns/ColumnString.h>
@@ -558,6 +559,29 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
     return getColumn()->compareAt(0, 0, *rhs_typed.getColumn(), 1) == 0;
 }
 
+namespace
+{
+
+/// Whether a `DateTime` or `DateTime64` with an explicit time zone appears anywhere in `type`,
+/// including in the argument types of `AggregateFunction`, which `anyInTypeTree` treats as a leaf.
+bool hasExplicitTimeZoneInTypeTree(const IDataType & type)
+{
+    return anyInTypeTree(type, [](const IDataType & t)
+    {
+        if (const auto * mixin = dynamic_cast<const TimezoneMixin *>(&t))
+            return mixin->hasExplicitTimeZone();
+        if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&t))
+        {
+            for (const auto & argument_type : aggregate_function_type->getArgumentsDataTypes())
+                if (hasExplicitTimeZoneInTypeTree(*argument_type))
+                    return true;
+        }
+        return false;
+    });
+}
+
+}
+
 void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*compare_options*/) const
 {
     const DataTypePtr type = getResultType();
@@ -588,11 +612,7 @@ void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*c
     /// whose types differ only in an explicit time zone, so add the full type name for those types.
     /// The other types keep exactly the previous hash: it is a part of the names of the sets (`__set_...`) and of
     /// the expressions built over them, which a coordinator and a shard of different versions must agree on.
-    if (anyInTypeTree(*type, [](const IDataType & t)
-        {
-            const auto * mixin = dynamic_cast<const TimezoneMixin *>(&t);
-            return mixin && mixin->hasExplicitTimeZone();
-        }))
+    if (hasExplicitTimeZoneInTypeTree(*type))
     {
         const auto type_name = type->getName();
         hash_state.update(type_name.size());
