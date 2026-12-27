@@ -19,8 +19,10 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 extern "C" {
 #include <jemalloc/jemalloc_defs.h>
@@ -756,6 +758,62 @@ TEST(MallctlExperimentalAPI, XallocxMinimumExpansion)
     char name[64];
     snprintf(name, sizeof(name), "arena.%u.destroy", arena_idx);
     CHECK_EQ(je_mallctl(name, nullptr, nullptr, nullptr, 0), 0);
+}
+
+namespace
+{
+
+void appendToString(void * opaque, const char * s)
+{
+    static_cast<std::string *>(opaque)->append(s);
+}
+
+}
+
+/// The `allocated` column of the large size classes in `malloc_stats_print` is the sum of the actual usable sizes, which
+/// are smaller than the size class with `disable_large_size_classes`, so the rows add up to the `large:` total
+/// (jemalloc: `ctl_arena_lextent_allocated`).
+TEST(MallctlExperimentalAPI, StatsPrintLargeAllocated)
+{
+    /// Rounded up to a page, not to the size class of 2.5 MiB.
+    void * p = je_mallocx((size_t(2) << 20) + 1, MALLOCX_TCACHE_NONE);
+    REQUIRE(p != nullptr);
+    uint64_t epoch = 1;
+    size_t len = sizeof(epoch);
+    REQUIRE(je_mallctl("epoch", &epoch, &len, &epoch, len) == 0);
+
+    /// Only the merged arena statistics, without bins, extents and mutexes.
+    std::string stats;
+    je_malloc_stats_print(appendToString, &stats, "gadbxeh");
+    size_t merged = stats.find("Merged arenas stats:");
+    REQUIRE(merged != std::string::npos);
+
+    /// The summary row: "large:   <allocated> ...".
+    size_t summary = stats.find("large:", merged);
+    REQUIRE(summary != std::string::npos);
+    unsigned long long large_total = strtoull(stats.c_str() + summary + strlen("large:"), nullptr, 10);
+    CHECK(large_total >= (size_t(2) << 20));
+
+    /// The table of the size classes: "large:          size ind    allocated ...", then rows "<size> <ind> <allocated> ...".
+    size_t table = stats.find("large:", summary + 1);
+    REQUIRE(table != std::string::npos);
+    size_t pos = stats.find('\n', table);
+    unsigned long long large_by_class = 0;
+    while (pos != std::string::npos && pos + 1 < stats.size())
+    {
+        const char * line = stats.c_str() + pos + 1;
+        unsigned long long size_value = 0;
+        unsigned idx_value = 0;
+        unsigned long long allocated_value = 0;
+        if (sscanf(line, " %llu %u %llu", &size_value, &idx_value, &allocated_value) == 3)
+            large_by_class += allocated_value;
+        else if (line[0] != ' ')
+            break;
+        pos = stats.find('\n', pos + 1);
+    }
+    CHECK_EQ(large_by_class, large_total);
+
+    je_dallocx(p, MALLOCX_TCACHE_NONE);
 }
 
 /// --- experimental.thread.activity_callback ---------------------------------------------------------------------------

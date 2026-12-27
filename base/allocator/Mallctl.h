@@ -112,5 +112,8 @@ void mallctlPostforkParent(ThreadState * thread_state);
 void mallctlPostforkChild(ThreadState * thread_state);
 /// jemalloc: ctl_mtx_assert_held
 void mallctlMutexAssertHeld(ThreadState * thread_state);
+/// The live bytes of the large size class `large_extent_idx` of arena `arena_idx` in the ctl snapshot (taken by the
+/// `epoch` refresh before the statistics are printed). jemalloc: ctl_arena_lextent_allocated
+size_t mallctlArenaLargeExtentAllocated(unsigned arena_idx, unsigned large_extent_idx);
 
 }

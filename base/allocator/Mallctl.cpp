@@ -329,7 +329,10 @@ void mallctlArenaStatsSummedDestroyedMerge(MallctlArena * mallctl_summed_destroy
                 summed_destroyed_stats->large_stats[i].num_deallocations, arena_stats->large_stats[i].num_deallocations);
             mallctlAccumulatedLockedU64(summed_destroyed_stats->large_stats[i].num_requests, arena_stats->large_stats[i].num_requests);
             if (!destroyed)
+            {
                 summed_destroyed_stats->large_stats[i].current_large_extents += arena_stats->large_stats[i].current_large_extents;
+                mallctlAccumulatedLockedU64(summed_destroyed_stats->large_stats[i].active_bytes, arena_stats->large_stats[i].active_bytes);
+            }
             else
                 ALLOCATOR_ASSERT(arena_stats->large_stats[i].current_large_extents == 0);
         }
@@ -782,6 +785,15 @@ void mallctlPostforkChild(ThreadState * thread_state)
 void mallctlMutexAssertHeld(ThreadState * thread_state)
 {
     mallctl_mutex.assertOwner(thread_state);
+}
+
+size_t mallctlArenaLargeExtentAllocated(unsigned arena_idx, unsigned large_extent_idx)
+{
+    ALLOCATOR_ASSERT(large_extent_idx < SIZE_CLASS_NUM_SIZES - SIZE_CLASS_NUM_BINS);
+    ThreadState * thread_state = &ThreadState::fetch();
+    MutexLock lock(thread_state, mallctl_mutex);
+    ALLOCATOR_ASSERT(arena_idx == MALLCTL_ARENAS_ALL || arena_idx == MALLCTL_ARENAS_DESTROYED || arena_idx <= mallctl_arenas->num_arenas);
+    return size_t(arenasI(arena_idx)->arena_stats->large_stats[large_extent_idx].active_bytes.readUnsynchronized());
 }
 
 /// --- Leaves and index functions that depend only on the ctl state ---------------------------------------------------

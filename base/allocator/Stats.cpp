@@ -754,7 +754,7 @@ ALLOCATOR_COLD void statsArenaLargeExtentsPrint(Emitter & emitter, unsigned i, u
 
         size.column.size_value = large_extent_size;
         idx.column.unsigned_value = num_bins + j;
-        allocated.column.size_value = current_large_extents * large_extent_size;
+        allocated.column.size_value = mallctlArenaLargeExtentAllocated(i, j);
         num_allocations_column.column.uint64_value = num_allocations;
         num_allocations_per_second.column.uint64_value = ratePerSecond(num_allocations, uptime);
         num_deallocations_column.column.uint64_value = num_deallocations;
