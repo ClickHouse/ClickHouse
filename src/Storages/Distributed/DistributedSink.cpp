@@ -1013,6 +1013,12 @@ void DistributedSink::writeToShard(const Cluster::ShardInfo & shard_info, const 
                 /// `RemoteInserter` sends the insert as a secondary query anyway, so persist it as such.
                 if (client_info.query_kind == ClientInfo::QueryKind::NO_QUERY)
                     client_info.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
+                /// `Connection::sendQuery` drops the start time of such a query, but an older server can send this file.
+                if (client_info.is_received_secondary_query && cluster->getSecret().empty())
+                {
+                    client_info.initial_query_start_time = 0;
+                    client_info.initial_query_start_time_microseconds = 0;
+                }
                 client_info.write(header_buf, DBMS_TCP_PROTOCOL_VERSION, /*with_trailing_fields=*/ false);
             }
 
