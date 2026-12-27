@@ -724,8 +724,10 @@ DiskFromAST::CustomDiskNames DiskFromAST::resolveCustomDiskNames(const ASTPtr & 
     bool has_name = false;
     if (!name_args.empty())
     {
-        auto config = loadDiskConfiguration(
-            getDiskConfigurationFromASTImpl(name_args, context, /* is_loading_from_existing_metadata */ true));
+        /// Only `name` and `disk` are taken, so there is no `include` to resolve.
+        auto config = resolveDiskConfiguration(
+            getDiskConfigurationFromASTImpl(name_args, context, /* is_loading_from_existing_metadata */ true),
+            context, /* attach */ true, /* has_include */ false);
         has_name = config->has("name");
         if (has_name)
             result.name = config->getString("name");
