@@ -10,7 +10,7 @@
     <fill_query>
         INSERT INTO fixed_string_equals_constant
         SELECT toString(number % 900 + 100), hex(number % 7), toString(number % 9), 'abcdefghijklmnopqrst' || toString(number % 9)
-        FROM numbers(50000000)
+        FROM numbers(20000000)
     </fill_query>
 
     <query>SELECT count() FROM fixed_string_equals_constant WHERE NOT ignore(s3 = '123')</query>

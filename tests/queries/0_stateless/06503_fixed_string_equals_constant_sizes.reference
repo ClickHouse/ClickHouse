@@ -1,6 +1,6 @@
 equal to the size
-34	34	34	34	34	34	34
-66	66	66	66	66	66	66
+34	34	34	34	34	34	34	34
+66	66	66	66	66	66	66	66
 longer constant: zero bytes, then a non-zero byte
 34	34	34	34
 0	0	0	0

@@ -5,18 +5,18 @@
 DROP TABLE IF EXISTS t_fixed_string_constant;
 CREATE TABLE t_fixed_string_constant
 (
-    s1 FixedString(1), s15 FixedString(15), s17 FixedString(17), s32 FixedString(32), s33 FixedString(33), s64 FixedString(64), s65 FixedString(65)
+    s1 FixedString(1), s15 FixedString(15), s16 FixedString(16), s17 FixedString(17), s32 FixedString(32), s33 FixedString(33), s64 FixedString(64), s65 FixedString(65)
 )
 ENGINE = Memory;
 
 INSERT INTO t_fixed_string_constant
 WITH (n -> multiIf(number % 3 = 0, repeat('a', n), number % 3 = 1, repeat('a', n - 1) || 'b', 'b' || repeat('a', n - 1))) AS value
-SELECT value(1), value(15), value(17), value(32), value(33), value(64), value(65) FROM numbers(100);
+SELECT value(1), value(15), value(16), value(17), value(32), value(33), value(64), value(65) FROM numbers(100);
 
 SELECT 'equal to the size';
-SELECT countIf(s1 = 'a'), countIf(s15 = repeat('a', 15)), countIf(s17 = repeat('a', 17)), countIf(s32 = repeat('a', 32)),
+SELECT countIf(s1 = 'a'), countIf(s15 = repeat('a', 15)), countIf(s16 = repeat('a', 16)), countIf(s17 = repeat('a', 17)), countIf(s32 = repeat('a', 32)),
     countIf(s33 = repeat('a', 33)), countIf(s64 = repeat('a', 64)), countIf(s65 = repeat('a', 65)) FROM t_fixed_string_constant;
-SELECT countIf(s1 != 'a'), countIf(s15 != repeat('a', 15)), countIf(s17 != repeat('a', 17)), countIf(s32 != repeat('a', 32)),
+SELECT countIf(s1 != 'a'), countIf(s15 != repeat('a', 15)), countIf(s16 != repeat('a', 16)), countIf(s17 != repeat('a', 17)), countIf(s32 != repeat('a', 32)),
     countIf(s33 != repeat('a', 33)), countIf(s64 != repeat('a', 64)), countIf(s65 != repeat('a', 65)) FROM t_fixed_string_constant;
 
 SELECT 'longer constant: zero bytes, then a non-zero byte';
