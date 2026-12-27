@@ -10,6 +10,7 @@
 DROP TABLE IF EXISTS t_marks_wide;
 DROP TABLE IF EXISTS t_marks_compact;
 DROP TABLE IF EXISTS t_marks_without_blocks;
+DROP TABLE IF EXISTS t_marks_last_block;
 
 -- Blocks of 2048 bytes are 85 marks of 24 bytes: a marks file of this test is four blocks or six. A marks file of
 -- more than one block gets the sizes of its blocks, and it is loaded on demand if it takes no more than four bytes
@@ -33,6 +34,13 @@ SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_w
     compress_marks = 1, marks_compress_block_size = 2048, write_marks_blocks_offsets = 0,
     min_compress_block_size = 64, max_compress_block_size = 64, prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
 
+-- 2731 marks of 24 bytes in blocks of 64 KiB, the default: the second block has nothing but the last eight bytes
+-- of the file, which are the granularity of the last row.
+CREATE TABLE t_marks_last_block (key UInt64) ENGINE = MergeTree ORDER BY key
+SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    compress_marks = 1, marks_compress_block_size = 65536, write_marks_blocks_offsets = 1,
+    min_compress_block_size = 64, max_compress_block_size = 64, prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
+
 -- The replicas of a query with parallel replicas load the marks, and the events of this query do not have them.
 SET enable_parallel_replicas = 0;
 SET max_insert_threads = 1, max_block_size = 65536, min_insert_block_size_rows = 65536, min_insert_block_size_bytes = 0;
@@ -42,6 +50,7 @@ INSERT INTO t_marks_wide SELECT number, number * 3 FROM numbers(150, 150);
 INSERT INTO t_marks_compact SELECT number, number * 3 FROM numbers(150);
 INSERT INTO t_marks_compact SELECT number, number * 3 FROM numbers(150, 150);
 INSERT INTO t_marks_without_blocks SELECT number, number * 3 FROM numbers(300);
+INSERT INTO t_marks_last_block SELECT number FROM numbers(2730);
 
 -- A vertical merge: the column that is not in the key is written by a writer of its own.
 OPTIMIZE TABLE t_marks_wide FINAL;
@@ -86,6 +95,16 @@ SELECT sum(cityHash64(number, number * 3 + 1)) FROM numbers(300);
 SELECT sum(cityHash64(key, value)) FROM t_marks_compact SETTINGS remote_read_min_bytes_for_seek = 0;
 SELECT sum(cityHash64(number, number * 3)) FROM numbers(300);
 
+-- A read that wants all the marks of a file after a read of a few of them: the last block of the file is loaded
+-- although no mark is in it.
+SELECT 'the last block';
+SELECT sum(cityHash64(key)) FROM t_marks_last_block WHERE key BETWEEN 100 AND 109 SETTINGS remote_read_min_bytes_for_seek = 0;
+SELECT sum(cityHash64(number)) FROM numbers(100, 10);
+SELECT count() FROM mergeTreeIndex(currentDatabase(), t_marks_last_block, with_marks = true)
+WHERE `key.mark`.1 IS NOT NULL SETTINGS remote_read_min_bytes_for_seek = 0;
+SELECT sum(cityHash64(key)) FROM t_marks_last_block SETTINGS remote_read_min_bytes_for_seek = 0;
+SELECT sum(cityHash64(number)) FROM numbers(2730);
+
 CHECK TABLE t_marks_wide SETTINGS check_query_single_value_result = 1;
 CHECK TABLE t_marks_compact SETTINGS check_query_single_value_result = 1;
 
@@ -104,3 +123,4 @@ ORDER BY log_comment;
 DROP TABLE t_marks_wide;
 DROP TABLE t_marks_compact;
 DROP TABLE t_marks_without_blocks;
+DROP TABLE t_marks_last_block;

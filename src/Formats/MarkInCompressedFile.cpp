@@ -423,8 +423,10 @@ struct MarksInCompressedFile::CompressedFile
             return {};
 
         /// A mark can cross the boundary of blocks, so the last block is the one with the last byte of the last mark.
+        /// What is after the last mark of the file, the granularity of its row, goes with that mark: a block that has
+        /// nothing else would never be loaded otherwise, and the marks of the whole file could not be bit-packed.
         size_t first_block = findBlock(markOffset(begin));
-        size_t last_block = findBlock(markOffset(end - 1) + MARK_SIZE - 1);
+        size_t last_block = end == num_marks ? numBlocks() - 1 : findBlock(markOffset(end - 1) + MARK_SIZE - 1);
 
         while (first_block <= last_block && isLoaded(first_block))
             ++first_block;
@@ -531,6 +533,7 @@ struct MarksInCompressedFile::CompressedFile
         const char * content_of_range = loaded_ranges.back().data();
 
         size_t res = 0;
+        size_t num_new_blocks = 0;
         for (size_t block_idx = first - blocks_begin; block_idx < static_cast<size_t>(last - blocks_begin); ++block_idx)
         {
             if (isLoaded(block_idx))
@@ -538,12 +541,14 @@ struct MarksInCompressedFile::CompressedFile
 
             loaded_blocks[block_idx].store(content_of_range + (blocks[block_idx].compressed_offset - range.begin), std::memory_order_release);
             ++num_loaded_blocks;
+            ++num_new_blocks;
+            /// It can be zero for a block that is new: a block can have only the end of a mark, or a granularity.
             res += firstMarkFrom(blocks[block_idx + 1].decompressed_offset) - firstMarkFrom(blocks[block_idx].decompressed_offset);
         }
 
-        if (!res)
+        if (!num_new_blocks)
         {
-            /// Another caller has loaded all these blocks in the meantime.
+            /// Another caller has loaded all these blocks in the meantime, so nothing points to this content.
             loaded_ranges.pop_back();
             return 0;
         }

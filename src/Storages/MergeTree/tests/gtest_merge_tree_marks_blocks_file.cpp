@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <Compression/CompressedWriteBuffer.h>
+#include <Compression/CompressionFactory.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <Storages/MergeTree/MergeTreeMarksBlocksFile.h>
 #include <Common/Exception.h>
 
@@ -70,4 +73,32 @@ TEST(MergeTreeMarksBlocksFile, WriteAndRead)
     ++entry.file_size;
     ReadBufferFromString blocks_in(std::string_view(file).substr(entry.offset, entry.size));
     ASSERT_THROW(MergeTreeMarksBlocksFile::readBlockSizes(blocks_in, entry), Exception);
+}
+
+TEST(MergeTreeMarksBlocksFile, BlockSizesOfCompressedFile)
+{
+    /// The sizes that are read from a file are the ones that its writer remembers.
+    for (const String codec : {"NONE", "ZSTD"})
+    {
+        WriteBufferFromOwnString out;
+        VectorWithMemoryTracking<CompressedBlockSizes> written;
+        {
+            CompressedWriteBuffer compressed(out, CompressionCodecFactory::instance().get(codec, std::nullopt), 1000);
+            compressed.rememberBlockSizes();
+            for (UInt64 i = 0; i < 5000; ++i)
+                writeBinaryLittleEndian(i * 7919, compressed);
+            compressed.finalize();
+            written = compressed.getBlockSizes();
+        }
+
+        ReadBufferFromString in(out.str());
+        auto read = MergeTreeMarksBlocksFile::readBlockSizesOfCompressedFile(in);
+        ASSERT_EQ(read.size(), written.size());
+        ASSERT_EQ(read.size(), 40);
+        for (size_t i = 0; i < read.size(); ++i)
+        {
+            ASSERT_EQ(read[i].compressed_size, written[i].compressed_size);
+            ASSERT_EQ(read[i].decompressed_size, written[i].decompressed_size);
+        }
+    }
 }

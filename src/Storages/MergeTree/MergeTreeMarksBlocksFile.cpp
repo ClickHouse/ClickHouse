@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/MergeTreeMarksBlocksFile.h>
 
+#include <Compression/CompressedReadBufferBase.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromFileView.h>
 #include <IO/ReadHelpers.h>
@@ -9,6 +10,7 @@
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/MergeTreeIndexGranularityInfo.h>
 #include <Common/Exception.h>
 
 #include <algorithm>
@@ -183,6 +185,65 @@ BlockSizes readBlockSizes(ReadBuffer & in, const Entry & entry)
             "The blocks of a marks file in the file {} take {} bytes, and the marks file is {} bytes", FILE_NAME, file_size, entry.file_size);
 
     return block_sizes;
+}
+
+namespace
+{
+    /// Reads the blocks as `CompressedReadBufferFromFile` does, with the same validation.
+    class CompressedBlocksReader : public CompressedReadBufferBase
+    {
+    public:
+        using CompressedReadBufferBase::CompressedReadBufferBase;
+        using CompressedReadBufferBase::readCompressedData;
+    };
+}
+
+BlockSizes readBlockSizesOfCompressedFile(ReadBuffer & in)
+{
+    BlockSizes block_sizes;
+    CompressedBlocksReader reader(&in);
+    while (!in.eof())
+    {
+        size_t offset = in.count();
+        size_t decompressed_size = 0;
+        size_t compressed_size_without_checksum = 0;
+        reader.readCompressedData(decompressed_size, compressed_size_without_checksum, false);
+        size_t compressed_size = in.count() - offset;
+        if (!compressed_size || !decompressed_size
+            || compressed_size > std::numeric_limits<UInt32>::max() || decompressed_size > std::numeric_limits<UInt32>::max())
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Unexpected size of a compressed block at offset {}", offset);
+
+        block_sizes.push_back(CompressedBlockSizes{
+            .compressed_size = static_cast<UInt32>(compressed_size), .decompressed_size = static_cast<UInt32>(decompressed_size)});
+    }
+    return block_sizes;
+}
+
+MarksFiles readFromMarksFiles(
+    const IDataPartStorage & data_part_storage, const MergeTreeDataPartChecksums & checksums, const ReadSettings & read_settings)
+{
+    MarksFiles marks_files;
+    for (const auto & [file_name, checksum] : checksums.files)
+    {
+        auto dot = file_name.rfind('.');
+        if (dot == String::npos)
+            continue;
+
+        std::string_view extension = std::string_view(file_name).substr(dot);
+        if (!MarkType::isMarkFileExtension(extension) || !MarkType(extension).compressed)
+            continue;
+
+        auto in = data_part_storage.readFile(file_name, read_settings.adjustBufferSize(checksum.file_size), checksum.file_size);
+        auto block_sizes = readBlockSizesOfCompressedFile(*in);
+        if (block_sizes.size() < MIN_BLOCKS)
+            continue;
+
+        marks_files.push_back(MarksFile{
+            .file_hash = checksum.file_hash,
+            .file_size = checksum.file_size,
+            .block_sizes = std::make_shared<const BlockSizes>(std::move(block_sizes))});
+    }
+    return marks_files;
 }
 
 BlockSizesPtr tryReadBlockSizes(

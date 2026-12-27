@@ -617,3 +617,66 @@ TEST(Marks, CompressedFileLoadedOnDemandByManyThreads)
     for (size_t i = 0; i < plain.size(); ++i)
         ASSERT_EQ(marks->get(i), plain[i]) << "mark " << i;
 }
+
+TEST(Marks, CompressedFileLoadedOnDemandBlockWithEndOfMark)
+{
+    pcg64 rng(randomSeed());
+
+    /// Rows of 24 bytes in blocks of 17 bytes: most blocks have the end of a mark and the start of the next one,
+    /// and some have only a part of a row.
+    auto plain = generateMarks(100, rng);
+    auto [file, block_sizes] = writeCompressedFile(plain, 1, true, "NONE", 17);
+    auto marks = MarksInCompressedFile::createForCompressedFile(block_sizes, plain.size(), 1, true, "test.cmrk2");
+
+    /// The first two marks take the bytes [0, 51). The next mark starts at byte 48, in a block that is loaded, and
+    /// needs one more block, [51, 68), where no mark starts: the content of this block has to be kept.
+    size_t bytes_read = loadMarks(*marks, file, 0, 2);
+    for (size_t i = 2; i < plain.size(); ++i)
+    {
+        bytes_read += loadMarks(*marks, file, i, i + 1);
+        /// Something for the next allocation to overwrite if the content was freed.
+        std::vector<char> garbage(64, static_cast<char>(i));
+        ASSERT_EQ(marks->get(i), plain[i]) << "mark " << i << ", " << static_cast<int>(garbage[i % garbage.size()]);
+    }
+    for (size_t i = 0; i < plain.size(); ++i)
+        ASSERT_EQ(marks->get(i), plain[i]) << "mark " << i;
+
+    ASSERT_EQ(bytes_read, file.size());
+    ASSERT_TRUE(marks->getPacked());
+}
+
+TEST(Marks, CompressedFileLoadedOnDemandLastBlockWithGranularity)
+{
+    pcg64 rng(randomSeed());
+
+    /// 43 rows of 24 bytes in blocks of 64 bytes: the last block, [1024, 1032), has only the granularity of the last row.
+    auto plain = generateMarks(43, rng);
+    auto [file, block_sizes] = writeCompressedFile(plain, 1, true, "NONE", 64);
+    ASSERT_EQ(block_sizes.size(), 17);
+    ASSERT_EQ(block_sizes.back().decompressed_size, 8);
+
+    for (bool all_marks_at_once : {false, true})
+    {
+        auto marks = MarksInCompressedFile::createForCompressedFile(block_sizes, plain.size(), 1, true, "test.cmrk2");
+        size_t bytes_read = loadMarks(*marks, file, 0, 1);
+        ASSERT_EQ(marks->get(0), plain[0]);
+
+        /// The rest of the marks, as a caller that wants all of them loads them: the last block comes with the last mark.
+        if (all_marks_at_once)
+        {
+            bytes_read += loadMarks(*marks, file, 0, plain.size());
+        }
+        else
+        {
+            for (size_t i = 1; i < plain.size(); ++i)
+                bytes_read += loadMarks(*marks, file, i, i + 1);
+        }
+        ASSERT_EQ(bytes_read, file.size());
+        ASSERT_FALSE(marks->getMissingFileRange(0, plain.size()));
+
+        auto packed = marks->decodeAll();
+        ASSERT_TRUE(packed);
+        for (size_t i = 0; i < plain.size(); ++i)
+            ASSERT_EQ(packed->get(i), plain[i]) << "mark " << i;
+    }
+}

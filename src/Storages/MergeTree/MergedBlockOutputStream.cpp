@@ -52,7 +52,8 @@ public:
         MergedBlockOutputStream::FinishedColumns finished_,
         std::optional<Columns> index_ = {},
         PlainMarksByName cached_marks_ = {},
-        PlainMarksByName cached_index_marks_ = {})
+        PlainMarksByName cached_index_marks_ = {},
+        MergeTreeMarksBlocksFile::MarksFiles marks_blocks_ = {})
         : IMergeTreeDataPartWriter(
               part->name,
               part->getSerializations().toSerializationByName(),
@@ -73,6 +74,7 @@ public:
                 index_columns.push_back(IColumn::mutate(std::move(column)));
         }
         cached_marks = std::move(cached_marks_);
+        marks_blocks = std::move(marks_blocks_);
         cached_index_marks = std::move(cached_index_marks_);
     }
 
@@ -168,13 +170,24 @@ MergedBlockOutputStream::MergedBlockOutputStream(
         /// A resumed part has no primary index in memory: it is loaded from the file.
         auto finished_writer_settings = writer_settings;
         finished_writer_settings.save_primary_index_in_memory = false;
+        /// The earlier attempt had the sizes of the blocks of the marks files it wrote, and they are not in the
+        /// checkpoint. They are read from the files, so that the part gets the same `marks_blocks.dat` as a part
+        /// that one attempt writes: the file has a checksum, which replicas compare.
+        MergeTreeMarksBlocksFile::MarksFiles marks_blocks_of_finished_columns;
+        if (writer_settings.write_marks_blocks_offsets)
+            marks_blocks_of_finished_columns = MergeTreeMarksBlocksFile::readFromMarksFiles(
+                data_part->getDataPartStorage(), finished_columns->checksums, data_part->storage.getContext()->getReadSettings());
         writer = std::make_unique<FinishedColumnsWriter>(
             data_part,
             storage_settings,
             columns_list,
             metadata_snapshot,
             finished_writer_settings,
-            std::move(*finished_columns));
+            std::move(*finished_columns),
+            std::optional<Columns>{},
+            PlainMarksByName{},
+            PlainMarksByName{},
+            std::move(marks_blocks_of_finished_columns));
         return;
     }
 
@@ -329,9 +342,11 @@ const MergedBlockOutputStream::FinishedColumns & MergedBlockOutputStream::finali
     /// Keep the marks for prewarming the caches once the part is committed.
     auto marks = writer->releaseCachedMarks();
     auto index_marks = writer->releaseCachedIndexMarks();
+    /// And the sizes of the blocks of the marks files, for `marks_blocks.dat` of the part.
+    auto marks_blocks = writer->releaseMarksBlocks();
     writer = std::make_unique<FinishedColumnsWriter>(
         part, storage_settings, columns_list, metadata_snapshot, writer_settings, std::move(finished),
-        std::move(index), std::move(marks), std::move(index_marks));
+        std::move(index), std::move(marks), std::move(index_marks), std::move(marks_blocks));
 
     return static_cast<FinishedColumnsWriter*>(writer.get())->getFinishedColumns();
 }

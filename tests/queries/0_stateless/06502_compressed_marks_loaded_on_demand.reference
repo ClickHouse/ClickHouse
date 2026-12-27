@@ -1,4 +1,5 @@
 t_marks_compact	Compact	301
+t_marks_last_block	Wide	2731
 t_marks_wide	Wide	301
 t_marks_without_blocks	Wide	301
 merged parts
@@ -20,6 +21,12 @@ the whole tables
 4024811762393210569
 14184694654781097383
 14184694654781097383
+the last block
+9470271625448503771
+9470271625448503771
+2731
+1324849448627305898
+1324849448627305898
 1
 1
 06502_compact_merged	1	1

@@ -80,6 +80,15 @@ namespace MergeTreeMarksBlocksFile
     /// `in` is the range of the file with the sizes of the blocks of `entry`.
     BlockSizes readBlockSizes(ReadBuffer & in, const Entry & entry);
 
+    /// The sizes of the blocks of a compressed file, found by reading the file. The blocks are validated by their checksums.
+    BlockSizes readBlockSizesOfCompressedFile(ReadBuffer & in);
+
+    /// The marks files in `checksums` that are compressed, with the sizes of their blocks read from the files:
+    /// what the writers of these files had for them. For a part whose writers are gone, such as a part of a merge
+    /// that is continued from a checkpoint.
+    MarksFiles readFromMarksFiles(
+        const IDataPartStorage & data_part_storage, const MergeTreeDataPartChecksums & checksums, const ReadSettings & read_settings);
+
     /// Reads the sizes of the blocks of a marks file of a part from the file of the part.
     /// Returns nullptr if the part has no such file, or if the file has no entry for the marks file.
     BlockSizesPtr tryReadBlockSizes(
