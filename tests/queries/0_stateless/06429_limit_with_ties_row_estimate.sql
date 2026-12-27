@@ -25,7 +25,7 @@ SELECT arrayStringConcat(groupArray(extract(explain, 'ReadFromMergeTree \\(\\w+\
     SELECT l.id, r.id FROM (SELECT * FROM l ORDER BY uniq LIMIT 10 WITH TIES) AS l LEFT JOIN r ON r.id = l.id)
 WHERE explain LIKE '%ReadFromMergeTree%';
 
--- no rows and the last ten rows: the ties cannot add rows that the limit or the offset drops
+-- limit 0 and a late offset: ties cannot add rows that the limit or the offset drops
 SELECT arrayStringConcat(groupArray(extract(explain, 'ReadFromMergeTree \\(\\w+\\.(\\w+)\\)')), ', ') FROM (EXPLAIN
     SELECT l.id, r.id FROM (SELECT * FROM l ORDER BY same LIMIT 0 WITH TIES) AS l LEFT JOIN r ON r.id = l.id)
 WHERE explain LIKE '%ReadFromMergeTree%';
@@ -33,7 +33,7 @@ SELECT arrayStringConcat(groupArray(extract(explain, 'ReadFromMergeTree \\(\\w+\
     SELECT l.id, r.id FROM (SELECT * FROM l ORDER BY same LIMIT 10 OFFSET 99990 WITH TIES) AS l LEFT JOIN r ON r.id = l.id)
 WHERE explain LIKE '%ReadFromMergeTree%';
 
--- only basic statistics: the distinct count is a guess, so the estimate stays at the limit and the limited side builds
+-- basic statistics only: the distinct count is a guess, the estimate stays at the limit
 CREATE TABLE lb (id UInt64, same UInt8) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic';
 CREATE TABLE rb (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS auto_statistics_types = 'basic';
 INSERT INTO lb SELECT number, 0 FROM numbers(100000);

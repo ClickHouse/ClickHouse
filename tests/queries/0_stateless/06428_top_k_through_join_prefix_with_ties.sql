@@ -1,4 +1,4 @@
--- top-k goes below a join by a leading part of the sort key that is not unique, the pushed limit keeps the ties
+-- top-k goes below a join by a prefix of the sort key that is not unique, with ties
 
 SET explain_query_plan_default = 'legacy', enable_parallel_replicas = 0, query_plan_optimize_lazy_materialization = 0;
 SET query_plan_join_swap_table = false, query_plan_optimize_join_order_randomize = 0, query_plan_max_limit_for_top_k_optimization = 0;
