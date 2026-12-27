@@ -19,6 +19,7 @@
 #include <Core/SettingsEnums.h>
 #include <Core/ServerSettings.h>
 #include <Core/DeduplicateInsert.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ApplyWithAliasVisitor.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
@@ -29,6 +30,7 @@
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/processColumnTransformers.h>
 #include <Interpreters/readInOrderForInsertSelect.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
@@ -60,6 +62,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -161,7 +164,8 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_,
+    bool is_secondary_query_root_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -173,6 +177,7 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
     , query_snapshot_store(std::move(query_snapshot_store_))
     , query_snapshot_participant(std::move(query_snapshot_participant_))
+    , is_secondary_query_root(is_secondary_query_root_)
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -225,8 +230,13 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
 
         table_function_ptr->setPartitionBy(query.partition_by);
 
-        return table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
+        auto storage = table_function_ptr->execute(query.table_function, current_context, table_function_ptr->getName(),
                                            /* cached_columns */ {}, /* use_global_context */ false, /* is_insert_query */true);
+        /// The `structure` argument may declare codecs.
+        const auto metadata_snapshot = storage->getInMemoryMetadataPtr(current_context, false);
+        StorageFactory::instance().checkColumnCodecsAreApplied(
+            table_function_ptr->getEngineNameForAccessCheck(), metadata_snapshot->getColumns());
+        return storage;
     }
 
     if (query.table_id)
@@ -534,7 +544,8 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
                         col_idx,
                         ColumnWithTypeAndName(
                             makeNullableOrLowCardinalityNullable(query_columns[col_idx].column),
-                            makeNullableOrLowCardinalityNullable(query_columns[col_idx].type),
+                            makeNullableOrLowCardinalityNullable(
+                                removeSimpleAggregateFunction(query_columns[col_idx].type, input_columns[col_idx].type)),
                             query_columns[col_idx].name));
                     nulls_from_source_only[col_idx] = true;
                 }
@@ -736,7 +747,11 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     /// `INSERT ... SELECT` tail directly on the `SELECT` pipeline.
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
     {
-        auto counting = std::make_shared<CountingTransform>(in_header, context->getQuota(), context->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            in_header,
+            context->getInsertSource().value_or(InsertSource::Direct),
+            context->getQuota(),
+            context->getNormalizedQueryHash());
         counting->setProcessListElement(context->getProcessListElement());
         counting->setProgressCallback(context->getProgressCallback());
 
@@ -910,7 +925,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
     QueryPipelineBuilder pipeline = [&]()
     {
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
-            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
+            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved)
+            .secondaryQueryRoot(is_secondary_query_root);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
 
         /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
@@ -1276,12 +1292,11 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             || hidden_views_forward_to_separate_context);
 
     /// A non-parallel quorum insert (`insert_quorum >= 2` or `'auto'`, with `insert_quorum_parallel = 0`)
-    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks in
-    /// `onStart` that the quorum of all previous writes is already satisfied (`checkQuorumPrecondition`)
-    /// and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a write fan-out every branch
-    /// runs its own sink - including branches that receive no data - so sibling sinks of the same
-    /// `INSERT` race against the not-yet-satisfied quorum node of the part committed by the branch that
-    /// got the data. Keep such inserts single-stream.
+    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks before
+    /// it writes its first rows that the quorum of all previous writes is already satisfied
+    /// (`checkQuorumPrecondition`) and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a
+    /// write fan-out the blocks of one `INSERT` go to several sinks, so a sink races against the
+    /// not-yet-satisfied quorum node of the part committed by a sibling sink. Keep such inserts single-stream.
     const bool sequential_quorum_insert = !settings[Setting::insert_quorum_parallel]
         && (settings[Setting::insert_quorum].is_auto || settings[Setting::insert_quorum].valueOr(0) >= 2);
 
@@ -1299,6 +1314,18 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     if (query.returning)
         returning_metadata = insert_dependencies->getDestinationMetadata();
 
+    if (!no_destination)
+    {
+        /// The omitted fields are filled where the data is parsed, also in the client, which does not know `share_nested_offsets`.
+        auto insertion_columns = std::make_shared<ColumnsDescription>(metadata_snapshot->getColumns());
+        if (insert_dependencies->destinationSharesNestedOffsets())
+            addNestedSizesDefaults(*insertion_columns, *query_sample_block);
+
+        auto insertion_context = getContext();
+        insertion_context->setInsertionTable(
+            insertion_context->getInsertionTable(), insertion_context->getInsertionTableColumnNames(), std::move(insertion_columns));
+    }
+
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
             insert_dependencies, context, table, max_threads, no_squash, async_insert, query.returning ? &returning_output : nullptr);
@@ -1314,7 +1341,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             format->setSerializationHints(table->getSerializationHints(*metadata_snapshot));
         }
 
-        auto pipe = getSourceFromInputFormat(query_ptr, std::move(format), context, nullptr);
+        auto pipe = getSourceFromInputFormat(std::move(format), getContext()->getInsertionTableColumnsDescription(), context, nullptr);
         pipeline.complete(std::move(pipe));
     }
     else if (query.returning)
@@ -1324,7 +1351,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         auto query_context = context->getQueryContext();
         checkClientSupportsReturningWithDataSentSeparately(query_context);
 
-        query_context->initializeInput(metadata_snapshot->getColumns(), *query_sample_block);
+        query_context->initializeInput(*getContext()->getInsertionTableColumnsDescription(), *query_sample_block);
         pipeline.complete(StorageInput::createInputFromClient(query_context, query_sample_block));
     }
 
@@ -1383,7 +1410,11 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
             settings[Setting::shrink_over_allocated_columns_min_waste_bytes]));
 
     {
-        auto counting = std::make_shared<CountingTransform>(insert_header, context_->getQuota(), context_->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            insert_header,
+            context_->getInsertSource().value_or(InsertSource::Direct),
+            context_->getQuota(),
+            context_->getNormalizedQueryHash());
         counting->setProcessListElement(context_->getProcessListElement());
         counting->setProgressCallback(context_->getProgressCallback());
         add_head_transform(std::move(counting));
@@ -1668,7 +1699,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
         auto pools = shard.pool->getShuffledPools(settings);
         chassert(pools.size() == 1);
 
-        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index++};
+        IConnections::ReplicaInfo replica_info{.number_of_current_replica = replica_index};
+        ++replica_index;
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
             pools.at(0).pool,
             query_str,
@@ -1952,6 +1984,11 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
 
     auto select_context = Context::createCopy(context);
     select_context->addViewSource(inserted_data_storage);
+    /// Table functions in the query use these columns as a structure hint, so they go without the defaults of `addNestedSizesDefaults`.
+    select_context->setInsertionTable(
+        context->getInsertionTable(),
+        context->getInsertionTableColumnNames(),
+        std::make_shared<ColumnsDescription>(returning_metadata->getColumns()));
 
     /// The RETURNING query without FROM reads the inserted data. This is the only way to refer to the data inserted into a table function.
     const auto & inserted_data_storage_id = inserted_data_storage->getStorageID();
@@ -2045,7 +2082,10 @@ void registerInterpreterInsertQuery(InterpreterFactory & factory)
             /* no_destination */false,
             /* async_insert */false,
             is_initial_insert,
-            args.options.positional_arguments_already_resolved);
+            args.options.positional_arguments_already_resolved,
+            /* query_snapshot_store */nullptr,
+            /* query_snapshot_participant */nullptr,
+            args.options.is_secondary_query_root);
     };
     factory.registerInterpreter("InterpreterInsertQuery", create_fn);
 }
