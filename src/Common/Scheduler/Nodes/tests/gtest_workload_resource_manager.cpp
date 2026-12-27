@@ -922,6 +922,146 @@ TEST(SchedulerWorkloadResourceManager, ReuseRequestAfterFailedDefaultRequestIsGr
     t.wait(); // Wait for threads to finish before destructing locals
 }
 
+// `acquire` reads the scheduler hierarchy in the query thread, while DDL queries modify it in the scheduler threads.
+// ThreadSanitizer reports a data race here if the two are not synchronized.
+TEST(SchedulerWorkloadResourceManager, AcquireWhileWorkloadsChange)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE io (READ DISK d, WRITE DISK d)");
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all");
+    t.query("CREATE WORKLOAD a IN all");
+    t.query("CREATE WORKLOAD b IN all");
+
+    static constexpr size_t min_acquires = 2000;
+    static constexpr UInt64 max_seconds = 120;
+
+    std::atomic<bool> stop{false};
+    std::atomic<size_t> attached{0};
+    std::atomic<size_t> not_attached{0}; // the workload is dropped
+    std::atomic<size_t> rejected{0}; // the workload has a child
+    SCOPE_EXIT({
+        stop = true;
+        t.wait();
+    });
+
+    // One thread per workload, so no DDL query may fail
+    // NOTE: an uncaught exception in a thread would be swallowed, so every thread reports it explicitly
+    for (const String workload : {"a", "b"})
+    {
+        t.async([&, workload]
+        {
+            try
+            {
+                for (size_t i = 0; !stop; ++i)
+                {
+                    t.query(fmt::format("CREATE OR REPLACE WORKLOAD {} IN all SETTINGS weight = {}", workload, 1 + i % 10));
+                    t.query(fmt::format("CREATE WORKLOAD {0}_child IN {0}", workload));
+                    t.query(fmt::format("DROP WORKLOAD {}_child", workload));
+                    t.query(fmt::format("DROP WORKLOAD {}", workload));
+                    t.query(fmt::format("CREATE WORKLOAD {} IN all", workload));
+                }
+            }
+            catch (...)
+            {
+                ADD_FAILURE() << getCurrentExceptionMessage(/* with_stacktrace = */ true);
+            }
+        });
+    }
+
+    for (const String workload : {"a", "b", "a", "b"})
+    {
+        t.async([&, workload]
+        {
+            try
+            {
+                for (size_t i = 0; !stop; ++i)
+                {
+                    ClassifierPtr classifier;
+                    try
+                    {
+                        classifier = t.manager->acquire(workload);
+                    }
+                    catch (const Exception & e)
+                    {
+                        if (e.code() != ErrorCodes::INVALID_SCHEDULER_NODE)
+                            throw;
+                        ++rejected;
+                        continue;
+                    }
+
+                    // A DDL query is applied to all resources or to none of them from the point of view of `acquire`
+                    const bool has_io = classifier->has("io");
+                    EXPECT_EQ(has_io, classifier->has("memory"));
+                    if (!has_io)
+                    {
+                        ++not_attached;
+                        continue;
+                    }
+                    ++attached;
+                    EXPECT_GE(classifier->getWorkloadSettings("io").weight, 1);
+
+                    if (i % 4 == 0)
+                    {
+                        try
+                        {
+                            ResourceGuard g(ResourceGuard::Metrics::getIOWrite(), classifier->get("io"), 1, ResourceGuard::Lock::Default);
+                            g.consume(1);
+                            g.unlock(1);
+                        }
+                        catch (const Exception & e)
+                        {
+                            // The queue was destroyed after `acquire`: before the request is enqueued or while it waits
+                            if (e.code() != ErrorCodes::INVALID_SCHEDULER_NODE && e.code() != ErrorCodes::RESOURCE_ACCESS_DENIED)
+                                throw;
+                        }
+                    }
+                }
+            }
+            catch (...)
+            {
+                ADD_FAILURE() << getCurrentExceptionMessage(/* with_stacktrace = */ true);
+            }
+        });
+    }
+
+    Stopwatch watch;
+    while (attached + not_attached + rejected < min_acquires || attached == 0 || not_attached == 0 || rejected == 0)
+    {
+        ASSERT_LT(watch.elapsedSeconds(), max_seconds)
+            << "attached: " << attached << ", not attached: " << not_attached << ", rejected: " << rejected;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+TEST(SchedulerWorkloadResourceManager, AcquireWorkloadWithChildren)
+{
+    const std::pair<String, String> resources[] = {{"io", "READ DISK d, WRITE DISK d"}, {"memory", "MEMORY RESERVATION"}};
+    for (const auto & [resource, operations] : resources)
+    {
+        ResourceTest t;
+
+        t.query(fmt::format("CREATE RESOURCE {} ({})", resource, operations));
+        t.query("CREATE WORKLOAD all");
+        t.query("CREATE WORKLOAD child IN all");
+
+        try
+        {
+            t.manager->acquire("all");
+            ADD_FAILURE() << "No exception for resource " << resource;
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::INVALID_SCHEDULER_NODE);
+            EXPECT_EQ(e.message(), "Unable to link to workload 'all' that has children");
+        }
+
+        t.query("DROP WORKLOAD child");
+        EXPECT_TRUE(t.manager->acquire("all")->has(resource));
+    }
+}
+
 class ThreadMetrics
 {
 public:
