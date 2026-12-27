@@ -53,3 +53,17 @@ SELECT length(if(CAST(1 AS UInt8), CAST(toFixedString('abc', 10) AS FixedString(
 SELECT length(if(materialize(CAST(1 AS UInt8)), CAST(toFixedString('abc', 10) AS FixedString(10)), materialize(CAST('zz' AS String))));
 SELECT length(if(CAST(0 AS UInt8), materialize(CAST('zz' AS String)), CAST(toFixedString('abc', 10) AS FixedString(10))));
 SELECT length(if(materialize(CAST(0 AS UInt8)), materialize(CAST('zz' AS String)), CAST(toFixedString('abc', 10) AS FixedString(10))));
+
+-- `getConstantResultForNonConstArguments` gets the arguments with `LowCardinality`, `executeImpl` without it.
+SELECT hex(if(2, toLowCardinality(toFixedString('a', 5)), materialize('b')));
+SELECT hex(if(materialize(2), toLowCardinality(toFixedString('a', 5)), materialize('b')));
+SELECT hex(if(0, materialize('b'), toLowCardinality(toFixedString('a', 5))));
+SELECT hex(if(materialize(0), materialize('b'), toLowCardinality(toFixedString('a', 5))));
+SELECT hex(x), toTypeName(x) FROM (SELECT if(1, CAST(toFixedString('a', 5) AS LowCardinality(Nullable(FixedString(5)))), materialize('b')) AS x);
+SELECT hex(if(materialize(1), CAST(toFixedString('a', 5) AS LowCardinality(Nullable(FixedString(5)))), materialize('b')));
+SELECT hex(if(1, toLowCardinality(toFixedString('a', 5)), materialize(CAST('b' AS Nullable(String)))));
+SELECT hex(if(1, toLowCardinality(toFixedString('a', 5)), materialize(toLowCardinality('b'))));
+SELECT dynamicType(if(1, toLowCardinality(toFixedString('a', 5)), materialize('b'::Dynamic)));
+SELECT dynamicType(if(materialize(1), toLowCardinality(toFixedString('a', 5)), materialize('b'::Dynamic)));
+SELECT toTypeName(x), hex(variantElement(x, 'Array(FixedString(5))')[1]) FROM (SELECT if(1, [toLowCardinality(toFixedString('a', 5))], materialize('b')) AS x) SETTINGS use_variant_as_common_type = 1;
+SELECT toTypeName(x), hex(variantElement(x, 'Array(FixedString(5))')[1]) FROM (SELECT if(materialize(1), [toLowCardinality(toFixedString('a', 5))], materialize('b')) AS x) SETTINGS use_variant_as_common_type = 1;

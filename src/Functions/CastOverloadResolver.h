@@ -11,6 +11,7 @@ namespace DB
 {
 
 class DataTypeTuple;
+struct FormatSettings;
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
 
@@ -41,6 +42,9 @@ struct InternalCastSettings
     bool check_conversion_from_numbers_to_enum = false;
     /// If set, takes the place of the setting `cast_fixed_string_to_string_strip_trailing_zeros`, also when there is a context.
     std::optional<bool> fixed_string_to_string_strip_trailing_zeros = std::nullopt;
+    /// The format settings to parse a `String` with, e.g. into a `JSON` column; a cast without a context still writes
+    /// values as text with the default format settings. Read when the cast is created.
+    const FormatSettings * format_settings = nullptr;
 };
 
 struct CastDiagnostic
