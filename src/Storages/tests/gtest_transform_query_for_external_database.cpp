@@ -102,6 +102,7 @@ private:
                 {"arr", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeUInt8>())},
                 {"str_arr", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeString>()))},
                 {"str_arr2", DB::make_intrusive<DataTypeArray>(DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeString>()))},
+                {"enum_col", DataTypeFactory::instance().get("Enum8('ABC' = 1, 'abc' = 2)")},
             }),
         TableWithColumnNamesAndTypes(
             createDBAndTable("table2"),
@@ -694,7 +695,7 @@ TEST(TransformQueryForExternalDatabase, Analyzer)
         R"(SELECT "column" FROM "test"."table")");
 
     check(state, 1, {"column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr"},
-        "SELECT * EXCEPT (is_value, str_arr, str_arr2) FROM table WHERE (column) IN (1)",
+        "SELECT * EXCEPT (is_value, str_arr, str_arr2, enum_col) FROM table WHERE (column) IN (1)",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE ("column") IN (1))",
         R"(SELECT "column", "apply_id", "apply_type", "apply_status", "create_time", "field", "value", "a", "b", "foo", "uuid_col", "lc_uuid_col", "arr" FROM "test"."table" WHERE "column" IN (1))");
 
@@ -875,6 +876,11 @@ TEST(TransformQueryForExternalDatabase, Limit)
     check(state, 1, {"str_arr", "str_arr2"},
         "SELECT str_arr FROM table WHERE str_arr = str_arr2 LIMIT 10",
         R"(SELECT "str_arr", "str_arr2" FROM "test"."table" WHERE "str_arr" = "str_arr2")");
+
+    /// An `Enum` column can represent a remote text column, whose values are compared with its collation.
+    check(state, 1, {"enum_col"},
+        "SELECT enum_col FROM table WHERE enum_col = 'abc' LIMIT 10",
+        R"(SELECT "enum_col" FROM "test"."table" WHERE "enum_col" = 'abc')");
 
     /// A filter that does not refer to a string column selects the same rows on both sides.
     check(state, 1, {"column"},

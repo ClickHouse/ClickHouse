@@ -634,13 +634,14 @@ bool containsUUIDColumn(const ASTPtr & node, const NamesAndTypesList & available
     return false;
 }
 
-/// Returns true if `type` is a string type (`String` or `FixedString`) or contains one as a nested type
-/// (inside `Nullable`, `LowCardinality`, `Array`, `Tuple` or `Map`). An external database compares the
-/// string elements of such a value with the collation of the column as well: PostgreSQL applies the
-/// collation of a `text[]` column to the comparison of its elements.
+/// Returns true if `type` is a string type (`String`, `FixedString`, or `Enum8`/`Enum16`, which can represent
+/// a remote text column) or contains one as a nested type (inside `Nullable`, `LowCardinality`, `Array`,
+/// `Tuple` or `Map`). An external database compares the string elements of such a value with the collation
+/// of the column as well: PostgreSQL applies the collation of a `text[]` column to the comparison of its elements.
 bool typeContainsString(const DataTypePtr & type)
 {
-    if (WhichDataType(type).isStringOrFixedString())
+    WhichDataType which(type);
+    if (which.isStringOrFixedString() || which.isEnum())
         return true;
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
         return typeContainsString(nullable->getNestedType());
