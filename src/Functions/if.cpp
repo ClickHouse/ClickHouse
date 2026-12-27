@@ -1003,65 +1003,104 @@ private:
         return result_column;
     }
 
-    /// Cast `arg` to `result_type`. Differs from `castColumn` only for `FixedString` -> `String`:
-    /// `castColumn` trims the `FixedString`'s trailing NUL padding, but `executeString` (which uses
-    /// `FixedStringSource` -> `StringSink`) copies all `N` bytes verbatim and keeps the padding.
-    /// The paths that cast a whole branch to a possible `String` result use this helper, so neither
-    /// the constness of the condition nor the type of the other branch changes the bytes. Other
-    /// conversions go through `castColumn` unchanged.
+    /// Cast `arg` to `result_type`, but keep the padding of a `FixedString` that becomes a `String`, also in a `Tuple`:
+    /// `castColumn` trims it, while `executeString` copies all `N` bytes and `executeTuple` selects each element separately.
+    /// The paths that cast a whole branch use this helper, so neither the constness of the condition nor the type of the
+    /// other branch changes the bytes.
     static ColumnPtr castForIf(const ColumnWithTypeAndName & arg, const DataTypePtr & result_type)
     {
-        const auto src_inner = removeNullable(arg.type);
-        const auto dst_inner = removeNullable(result_type);
-        if (!isFixedString(src_inner) || !isString(dst_inner))
-            return castColumn(arg, result_type);
+        return castColumn(convertFixedStringsToStrings(arg, result_type), result_type);
+    }
 
-        /// Unwrap `ColumnConst` and `ColumnNullable` to reach the underlying `ColumnFixedString`.
-        ColumnPtr column = arg.column;
-        const ColumnConst * const_wrapper = checkAndGetColumn<ColumnConst>(column.get());
-        if (const_wrapper)
-            column = const_wrapper->getDataColumnPtr();
-
-        const ColumnNullable * nullable_wrapper = checkAndGetColumn<ColumnNullable>(column.get());
-        if (nullable_wrapper)
-            column = nullable_wrapper->getNestedColumnPtr();
-
-        const ColumnFixedString * fs = checkAndGetColumn<ColumnFixedString>(column.get());
-        if (!fs)
-            return castColumn(arg, result_type);
-
-        const size_t n = fs->getN();
-        const size_t rows = fs->size();
-        const auto & in_chars = fs->getChars();
-
-        /// `ColumnString` stores raw bytes without a NUL terminator (per the comment
-        /// in `ColumnString.h`: "strings are not zero-terminated and could contain
-        /// zero bytes in the middle"). Write exactly `n` bytes per row.
-        auto str_column = ColumnString::create();
-        auto & out_chars = str_column->getChars();
-        auto & out_offsets = str_column->getOffsets();
-        out_chars.resize_exact(rows * n);
-        out_offsets.resize_exact(rows);
-
-        size_t out_offset = 0;
-        for (size_t i = 0; i < rows; ++i)
+    /// Returns `arg` itself if there is nothing to convert.
+    static ColumnWithTypeAndName convertFixedStringsToStrings(const ColumnWithTypeAndName & arg, const DataTypePtr & result_type)
+    {
+        if (const auto * column_const = checkAndGetColumn<ColumnConst>(arg.column.get()))
         {
-            memcpy(out_chars.data() + out_offset, in_chars.data() + i * n, n);
-            out_offset += n;
-            out_offsets[i] = out_offset;
+            auto data = convertFixedStringsToStrings({column_const->getDataColumnPtr(), arg.type, arg.name}, result_type);
+            if (data.type == arg.type)
+                return arg;
+            return {ColumnConst::create(data.column, column_const->size()), data.type, arg.name};
         }
 
-        ColumnPtr result = std::move(str_column);
+        if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(arg.column.get()))
+        {
+            const auto nested_type = removeNullable(arg.type);
+            auto nested = convertFixedStringsToStrings({column_nullable->getNestedColumnPtr(), nested_type, arg.name}, result_type);
+            if (nested.type == nested_type)
+                return arg;
+            return {
+                ColumnNullable::create(nested.column, column_nullable->tryGetNullMapColumnPtr()),
+                make_intrusive<DataTypeNullable>(nested.type),
+                arg.name};
+        }
 
-        if (nullable_wrapper)
-            result = ColumnNullable::create(result, nullable_wrapper->tryGetNullMapColumnPtr());
-        else if (result_type->isNullable())
-            result = ColumnNullable::create(result, ColumnUInt8::create(rows, UInt8{0}));
+        const auto nested_result_type = removeNullable(result_type);
 
-        if (const_wrapper)
-            result = ColumnConst::create(result, const_wrapper->size());
+        if (const auto * fs = checkAndGetColumn<ColumnFixedString>(arg.column.get()); fs && isString(nested_result_type))
+        {
+            const size_t n = fs->getN();
+            const size_t rows = fs->size();
+            const auto & in_chars = fs->getChars();
 
-        return result;
+            /// `ColumnString` stores raw bytes without a NUL terminator (per the comment
+            /// in `ColumnString.h`: "strings are not zero-terminated and could contain
+            /// zero bytes in the middle"). Write exactly `n` bytes per row.
+            auto str_column = ColumnString::create();
+            auto & out_chars = str_column->getChars();
+            auto & out_offsets = str_column->getOffsets();
+            out_chars.resize_exact(rows * n);
+            out_offsets.resize_exact(rows);
+
+            size_t out_offset = 0;
+            for (size_t i = 0; i < rows; ++i)
+            {
+                memcpy(out_chars.data() + out_offset, in_chars.data() + i * n, n);
+                out_offset += n;
+                out_offsets[i] = out_offset;
+            }
+
+            return {std::move(str_column), make_intrusive<DataTypeString>(), arg.name};
+        }
+
+        const auto * column_tuple = checkAndGetColumn<ColumnTuple>(arg.column.get());
+        const auto * type_tuple = checkAndGetDataType<DataTypeTuple>(arg.type.get());
+        const auto * result_tuple = checkAndGetDataType<DataTypeTuple>(nested_result_type.get());
+        if (!column_tuple || !type_tuple || !result_tuple || type_tuple->getElements().size() != result_tuple->getElements().size())
+            return arg;
+
+        /// The cast pairs the elements by name if both tuples have names.
+        if (result_tuple->hasExplicitNames() && result_tuple->getElementNames() != type_tuple->getElementNames())
+            return arg;
+
+        const size_t tuple_size = type_tuple->getElements().size();
+        Columns columns(tuple_size);
+        DataTypes types(tuple_size);
+        bool changed = false;
+        for (size_t i = 0; i < tuple_size; ++i)
+        {
+            const auto & element_type = type_tuple->getElement(i);
+            auto element = convertFixedStringsToStrings({column_tuple->getColumnPtr(i), element_type, {}}, result_tuple->getElement(i));
+            changed |= element.type != element_type;
+            columns[i] = std::move(element.column);
+            types[i] = std::move(element.type);
+        }
+
+        if (!changed)
+            return arg;
+
+        auto type = type_tuple->hasExplicitNames()
+            ? make_intrusive<DataTypeTuple>(types, type_tuple->getElementNames())
+            : make_intrusive<DataTypeTuple>(types);
+        return {ColumnTuple::create(columns), std::move(type), arg.name};
+    }
+
+    /// `castNullableEnumToResultType` casts a whole `Tuple` with an `Enum` element, its `FixedString` elements too.
+    static ColumnWithTypeAndName castNullableEnumForIf(const ColumnWithTypeAndName & arg, const DataTypePtr & result_type)
+    {
+        if (!arg.type->isNullable() || removeNullable(arg.type)->isDefaultInsertTrivial())
+            return arg;
+        return castNullableEnumToResultType(convertFixedStringsToStrings(arg, result_type), result_type);
     }
 
     [[nodiscard]] ColumnPtr executeForConstAndNullableCondition(
@@ -1197,8 +1236,8 @@ private:
             return nullptr;
 
         const ColumnWithTypeAndName & arg_cond = arguments[0];
-        const ColumnWithTypeAndName arg_then = castNullableEnumToResultType(arguments[1], result_type);
-        const ColumnWithTypeAndName arg_else = castNullableEnumToResultType(arguments[2], result_type);
+        const ColumnWithTypeAndName arg_then = castNullableEnumForIf(arguments[1], result_type);
+        const ColumnWithTypeAndName arg_else = castNullableEnumForIf(arguments[2], result_type);
 
         const bool then_is_nullable = arg_then.type->isNullable();
         const bool else_is_nullable = arg_else.type->isNullable();

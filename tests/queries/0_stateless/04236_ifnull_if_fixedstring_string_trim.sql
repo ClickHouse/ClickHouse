@@ -77,3 +77,15 @@ SELECT hex(if(1, toLowCardinality(toFixedString('b', 5)), CAST('a', 'Enum8(\'a\'
 SELECT hex(ifNull(materialize(CAST(toFixedString('b', 5) AS Nullable(FixedString(5)))), CAST('a', 'Enum8(\'a\' = 1)')));
 SELECT hex(coalesce(materialize(CAST(toFixedString('b', 5) AS Nullable(FixedString(5)))), CAST('a', 'Enum8(\'a\' = 1)')));
 SELECT hex(if(0, CAST('a', 'Nullable(Enum8(\'a\' = 1))'), toFixedString('b', 5))), hex(if(materialize(0), CAST('a', 'Nullable(Enum8(\'a\' = 1))'), toFixedString('b', 5)));
+
+-- The elements of a `Tuple`: a constant condition casts the whole `Tuple`, a non-constant one selects each element.
+SELECT hex(tupleElement(if(1, tuple(toFixedString('a', 5)), materialize(tuple('b'))), 1)), hex(tupleElement(if(materialize(1), tuple(toFixedString('a', 5)), materialize(tuple('b'))), 1));
+SELECT hex(tupleElement(if(1, tuple(toLowCardinality(toFixedString('a', 5))), materialize(tuple('b'))), 1)), hex(tupleElement(if(materialize(1), tuple(toLowCardinality(toFixedString('a', 5))), materialize(tuple('b'))), 1));
+SELECT hex(tupleElement(if(1, tuple(toFixedString('b', 5)), tuple(CAST('a', 'Enum8(\'a\' = 1)'))), 1)), hex(tupleElement(if(materialize(1), tuple(toFixedString('b', 5)), tuple(CAST('a', 'Enum8(\'a\' = 1)'))), 1));
+SELECT hex(tupleElement(if(0, tuple(CAST('a', 'Enum8(\'a\' = 1)')), tuple(toFixedString('b', 5))), 1)), hex(tupleElement(if(materialize(0), tuple(CAST('a', 'Enum8(\'a\' = 1)')), tuple(toFixedString('b', 5))), 1));
+SELECT hex(if(1, tuple(1, tuple(toFixedString('a', 5))), tuple(2, tuple('b'))).2.1), hex(if(materialize(1), tuple(1, tuple(toFixedString('a', 5))), tuple(2, tuple('b'))).2.1);
+SELECT hex(tupleElement(if(1, tuple(CAST('a', 'Nullable(FixedString(5))')), tuple('b')), 1)), hex(tupleElement(if(materialize(1), tuple(CAST('a', 'Nullable(FixedString(5))')), tuple('b')), 1));
+SELECT hex(c.x), hex(m.x), toTypeName(c), toTypeName(m) FROM (SELECT if(1, CAST(tuple('a'), 'Tuple(x FixedString(5))'), CAST(tuple('b'), 'Tuple(x String)')) AS c, if(materialize(1), CAST(tuple('a'), 'Tuple(x FixedString(5))'), CAST(tuple('b'), 'Tuple(x String)')) AS m);
+SELECT hex(tupleElement(if(1, materialize(tuple(toFixedString('a', 5))), tuple('b')), 1)), hex(tupleElement(if(materialize(1), materialize(tuple(toFixedString('a', 5))), tuple('b')), 1)) FROM numbers(2);
+SELECT hex(tupleElement(if(1, tuple(toFixedString('a', 5)), CAST(NULL, 'Nullable(Tuple(String))')), 1)), hex(tupleElement(if(materialize(1), tuple(toFixedString('a', 5)), CAST(NULL, 'Nullable(Tuple(String))')), 1)) SETTINGS enable_nullable_tuple_type = 1;
+SELECT number, hex(tupleElement(if(1, t, tuple('b', 'b')), 1)), hex(tupleElement(if(materialize(1), t, tuple('b', 'b')), 1)), tupleElement(if(1, t, tuple('b', 'b')), 2) FROM (SELECT number, if(number = 0, CAST(tuple('a', 'a'), 'Nullable(Tuple(FixedString(5), Enum8(\'a\' = 1)))'), NULL) AS t FROM numbers(2)) ORDER BY number SETTINGS enable_nullable_tuple_type = 1;
