@@ -23,6 +23,7 @@ public:
         "delete-on-destroy.txt",
         "txn_version.txt",
         "invalidated_system_columns.txt",
+        "ignore_metadata_version.txt",
     };
 
     DataPartStorageOnDiskPacked(
@@ -147,6 +148,14 @@ private:
     /// need explicit treatment; see the call sites.
     void copyInvalidatedSystemColumnsFile(
         DataPartStorageOnDiskPacked & dest_storage, const ReadSettings & read_settings, const WriteSettings & write_settings) const;
+
+    /// Creates ignore_metadata_version.txt in dest_storage if the clone gets the archive of this part together
+    /// with a metadata_version.txt that must be ignored.
+    void createIgnoreMetadataVersionFileIfNeeded(DataPartStorageOnDiskPacked & dest_storage, const ClonePartParams & params) const;
+
+    /// Storage of a projection to call freeze/freezeRemote on. The index of its archive is loaded only if
+    /// the files of the archive are going to be read.
+    DataPartStoragePtr getProjectionToFreeze(const std::string & name, const ClonePartParams & params) const;
 
     /// Native file access hooks for the base storage. On packed-part storage skp_idx.packed is a
     /// virtual file inside data.packed, so the base file-read overlay (which reads a standalone

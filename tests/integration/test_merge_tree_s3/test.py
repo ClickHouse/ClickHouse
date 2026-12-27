@@ -685,6 +685,136 @@ def test_freeze_system_unfreeze(cluster, node_name):
     check_no_objects_after_drop(cluster)
 
 
+def test_freeze_packed_part_shares_blobs(cluster):
+    # FREEZE of a part in packed storage must hardlink `data.packed`: no reads and no copies of the data,
+    # the same blob keys in every snapshot, and no failure if the blob of some part is lost.
+    node = cluster.instances["node"]
+    minio = cluster.minio_client
+    table = "freeze_packed"
+
+    node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    node.query(
+        f"""
+        CREATE TABLE {table} (p UInt8, id UInt64, s String, PROJECTION pr (SELECT s, count() GROUP BY s))
+        ENGINE = MergeTree PARTITION BY p ORDER BY id
+        SETTINGS storage_policy = 's3', min_bytes_for_full_part_storage = '1Gi', old_parts_lifetime = 0,
+            cleanup_delay_period = 1, max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0
+        """
+    )
+    node.query(
+        f"INSERT INTO {table} SELECT 1, number, randomPrintableASCII(100) FROM numbers(10000)"
+    )
+    assert (
+        node.query(
+            f"SELECT DISTINCT part_storage_type FROM system.parts WHERE table = '{table}' AND active"
+        )
+        == "Packed\n"
+    )
+    expected = node.query(f"SELECT count(), sum(id), sum(cityHash64(s)) FROM {table}")
+    table_uuid = node.query(
+        f"SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '{table}'"
+    ).strip()
+
+    def get_archives(partition):
+        """{directory of the table or of a snapshot: {path of an archive in it: blob key}}"""
+        rows = node.query(
+            f"""
+            SELECT splitByString('store/', local_path)[1], splitByString('{table_uuid}/', local_path)[2], remote_path
+            FROM system.remote_data_paths
+            WHERE disk_name = 's3' AND local_path LIKE '%{table_uuid}/{partition}\\_%/data.packed'
+            SETTINGS traverse_shadow_remote_data_paths = 1
+            """
+        )
+        result = {}
+        for line in rows.splitlines():
+            root, path, key = line.split("\t")
+            result.setdefault(root, {})[path] = key
+        return result
+
+    def freeze(name):
+        query_id = uuid.uuid4().hex
+        node.query(f"ALTER TABLE {table} FREEZE WITH NAME '{name}'", query_id=query_id)
+        node.query("SYSTEM FLUSH LOGS query_log")
+        events = [
+            "ReadBufferFromS3Bytes",
+            "WriteBufferFromS3Bytes",
+            "S3GetObject",
+            "S3PutObject",
+            "S3CopyObject",
+        ]
+        columns = ", ".join(f"ProfileEvents['{event}']" for event in events)
+        values = node.query(
+            f"SELECT {columns} FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        )
+        return dict(zip(events, map(int, values.split())))
+
+    snapshots = [f"{table}_1", f"{table}_2"]
+    for name in snapshots:
+        events = freeze(name)
+        assert all(value == 0 for value in events.values()), events
+
+    archives = get_archives(1)
+    assert len(archives) == 3, archives
+    # The part and its projection.
+    source = next(files for root, files in archives.items() if "shadow" not in root)
+    assert len(source) == 2, archives
+    assert all(files == source for files in archives.values()), archives
+    blobs = list(source.values())
+
+    def existing_blobs():
+        return [
+            key
+            for key in blobs
+            if any(
+                o.object_name == key
+                for o in minio.list_objects(cluster.minio_bucket, key)
+            )
+        ]
+
+    assert existing_blobs() == blobs
+
+    # A part with a lost blob does not prevent FREEZE.
+    node.query(f"INSERT INTO {table} SELECT 2, number, 'x' FROM numbers(100)")
+    (lost,) = get_archives(2).values()
+    for key in lost.values():
+        minio.remove_object(cluster.minio_bucket, key)
+    freeze(f"{table}_3")
+    assert len(get_archives(2)) == 2
+    node.query(f"ALTER TABLE {table} UNFREEZE WITH NAME '{table}_3'")
+
+    # The snapshots keep the blobs after the part is removed.
+    node.query(f"TRUNCATE TABLE {table}")
+    wait_for_delete_empty_parts(node, table)
+    wait_for_delete_inactive_parts(node, table)
+    assert existing_blobs() == blobs
+
+    # Restore from the snapshot: the metadata of this disk is in local files.
+    root = "/var/lib/clickhouse/disks/custom_path"
+    table_path = f"store/{table_uuid[:3]}/{table_uuid}"
+    node.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f"mv {root}/shadow/{snapshots[1]}/{table_path}/1_* {root}/{table_path}/detached/",
+        ]
+    )
+    node.query(f"ALTER TABLE {table} UNFREEZE WITH NAME '{snapshots[0]}'")
+    node.query(f"ALTER TABLE {table} ATTACH PARTITION 1")
+    assert (
+        node.query(f"SELECT count(), sum(id), sum(cityHash64(s)) FROM {table}")
+        == expected
+    )
+    assert existing_blobs() == blobs
+    node.query(f"DROP TABLE {table} SYNC")
+
+    # Nothing is leaked. The blobs can be removed in background.
+    for _ in range(30):
+        if not existing_blobs():
+            break
+        time.sleep(1)
+    assert existing_blobs() == []
+
+
 @pytest.mark.parametrize("node_name", ["node"])
 def test_s3_disk_apply_new_settings(cluster, node_name):
     node = cluster.instances[node_name]

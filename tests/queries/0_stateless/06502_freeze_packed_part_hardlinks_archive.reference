@@ -1,0 +1,25 @@
+Packed
+--- the archives are hardlinked
+data.packed: hardlink
+data.packed: hardlink
+p.proj/data.packed: hardlink
+p.proj/data.packed: hardlink
+./data.packed
+./ignore_metadata_version.txt
+./p.proj/data.packed
+--- attach to a replicated table with a lower metadata version
+1001	500500	1001	2002
+1001	500500	1001	2002
+1
+1
+--- attaching did not change the snapshot
+hardlink
+--- a snapshot placed directly to the directory of a table
+1000	499500
+1
+data.packed
+ignore_metadata_version.txt
+p.proj
+1000	499500
+--- after UNFREEZE
+1000	499500

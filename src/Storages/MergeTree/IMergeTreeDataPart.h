@@ -799,6 +799,10 @@ public:
 
     static constexpr auto METADATA_VERSION_FILE_NAME = "metadata_version.txt";
 
+    /// Empty file next to data.packed of a part in packed storage: metadata_version.txt inside the archive must be
+    /// treated as absent. See `ClonePartParams::ignore_metadata_version_instead_of_rewrite`.
+    static constexpr auto IGNORE_METADATA_VERSION_FILE_NAME = "ignore_metadata_version.txt";
+
     /// File that lists persisted system columns whose stored values became stale.
     static constexpr auto INVALIDATED_SYSTEM_COLUMNS_FILE_NAME = "invalidated_system_columns.txt";
 
