@@ -109,8 +109,8 @@ void StorageWithCommonVirtualColumns::read(
         }
     }
 
-    /// Match column_names sequence. A read that applies `PREWHERE` or a row-level filter itself does not return the columns
-    /// that only the filter needs.
+    /// Match column_names sequence
+    /// A read that applies `PREWHERE` or a row-level filter does not return the columns that only the filter needs.
     if (query_plan.isInitialized())
         if (filtered_columns != column_names)
             convertToHeader(query_plan, *getHeaderForProcessingStage(column_names, storage_snapshot, query_info, context, processed_stage), context);

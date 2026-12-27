@@ -65,7 +65,6 @@ public:
 
     bool supportsReplication() const override { return supports_replication; }
 
-    /// The table that this storage replaces, if it is known.
     [[nodiscard]] const IStorage * tryGetOriginalStorage() const
     {
         return original_storage_snapshot ? &original_storage_snapshot->storage : nullptr;
