@@ -56,6 +56,8 @@ namespace DB
 ///   is decided by the grants on this name, which are expected to be the same on every host;
 /// - by a user who has the `ALTER` grant on an object that uses the path.
 /// A path inside the path of another object is refused, and so is a path that has something else inside.
+/// A path with what is left of a dropped table requires the `ALTER TABLE` grant on everything: the creation of a table
+/// removes the leftovers along with everything inside the path, and the paths of other objects can be there.
 /// A path whose nodes this server may not read, because another identity of Keeper has created them,
 /// is a path that an unknown object uses, or a path inside the path of an unknown object: the `ALTER TABLE` and
 /// `ALTER DATABASE` grants on everything are required for it, whatever kind of object it is asked for.

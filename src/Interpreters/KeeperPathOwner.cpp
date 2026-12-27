@@ -457,12 +457,14 @@ const char * getKindDescription(KeeperPathKind kind)
 
 /// Finds the names of the objects that use the path. Returns false if nothing uses it, so that there is nothing to check.
 /// Throws if the path cannot be the path of the object whatever the grants are.
+/// Sets `has_leftovers_of_dropped_table` if the path has what is left of a dropped table, see `checkAccessToKeeperPath`.
 bool findOwnersOfKeeperPath(
     const KeeperPathState & state,
     const String & path,
     const String & object,
     KeeperPathKind kind,
-    VectorWithMemoryTracking<QualifiedTableName> & owners)
+    VectorWithMemoryTracking<QualifiedTableName> & owners,
+    bool & has_leftovers_of_dropped_table)
 {
     if (!state.enclosing_object_path.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -506,8 +508,13 @@ bool findOwnersOfKeeperPath(
             /// or it has what is left of a dropped table, which the creation removes.
             if (!state.has_replicas)
             {
-                if (state.has_dropped || state.num_children == 0)
+                if (state.num_children == 0)
                     return false;
+                if (state.has_dropped)
+                {
+                    has_leftovers_of_dropped_table = true;
+                    return true;
+                }
                 throw_is_not_empty();
             }
 
@@ -536,7 +543,10 @@ bool findOwnersOfKeeperPath(
 
             /// What is left of a dropped table, which the creation removes.
             if (state.has_metadata_dropped)
-                return false;
+            {
+                has_leftovers_of_dropped_table = true;
+                return true;
+            }
 
             /// Every table writes the name that the users know it by when it registers itself at the path, and keeps it
             /// current. So the record in the root node is not a name to check: the table that has created the path
@@ -843,8 +853,9 @@ KeeperPathConditions checkAccessToKeeperPath(
 
     /// The names of the objects that use the path.
     VectorWithMemoryTracking<QualifiedTableName> owners;
+    bool has_leftovers_of_dropped_table = false;
 
-    if (!state.is_unreadable && !findOwnersOfKeeperPath(state, path, object, kind, owners))
+    if (!state.is_unreadable && !findOwnersOfKeeperPath(state, path, object, kind, owners, has_leftovers_of_dropped_table))
         return conditions;
 
     /// One more replica of the same object.
@@ -876,6 +887,22 @@ KeeperPathConditions checkAccessToKeeperPath(
             "Cannot use the path {} in Keeper for {}: the nodes of this path or above it cannot be read with the identity "
             "that this server has in Keeper, so what uses the path, or the path of which object it is inside, is not known. "
             "So the grants ALTER TABLE ON *.* and ALTER DATABASE ON *.* are required",
+            path, object);
+    }
+
+    /// The creation of a table removes what is left of a dropped table at its path, with everything inside the path.
+    /// The nodes inside are not read: there can be many of them. The node `dropped` (or `metadata/dropped`) does not tell
+    /// that nothing else is there, because whoever defines an object creates the nodes above its path, with any names:
+    /// the paths of other objects can be inside, and they would be removed along with the leftovers.
+    if (has_leftovers_of_dropped_table)
+    {
+        if (access->isGranted(AccessType::ALTER_TABLE))
+            return conditions;
+
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot use the path {} in Keeper for {}: it has what is left of a dropped table, and the creation of the table "
+            "removes everything inside the path. Whether there is anything else inside, such as the paths of other objects, "
+            "is not known. So the grant ALTER TABLE ON *.* is required",
             path, object);
     }
 

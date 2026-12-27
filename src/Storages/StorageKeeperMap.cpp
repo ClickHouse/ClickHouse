@@ -672,6 +672,11 @@ StorageKeeperMap::StorageKeeperMap(
 
                 if (client->exists(zk_dropped_path))
                 {
+                    /// The leftovers are removed with everything inside the node `data`, so the path is checked before that:
+                    /// they could appear after the query has checked it. See `checkAccessToKeeperPath`.
+                    if (keeper_path_claim.check_access)
+                        keeper_path_claim.check_access();
+
                     LOG_INFO(log, "Removing leftover nodes");
 
                     bool drop_finished = false;

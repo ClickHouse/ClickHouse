@@ -1,0 +1,8 @@
+--- a replicated table at a path with the node dropped, which is the path of another table
+(ACCESS_DENIED)
+0
+1	secret
+--- a KeeperMap table at a path with the node metadata/dropped, which is the path of another table
+(ACCESS_DENIED)
+0
+2	secret

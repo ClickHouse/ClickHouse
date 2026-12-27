@@ -1289,6 +1289,11 @@ bool StorageReplicatedMergeTree::createTableIfNotExistsAttempt(
             ///  or when table is dropped by another replica right now.
             /// This is Ok because another replica is definitely going to drop the table.
 
+            /// The leftovers are removed with everything inside the path, so the path is checked before that:
+            /// they could appear after the query has checked it. See `checkAccessToKeeperPath`.
+            if (keeper_path_claim.check_access)
+                keeper_path_claim.check_access();
+
             LOG_WARNING(log, "Removing leftovers from table {} (this might take several minutes)", zookeeper_path);
             String drop_lock_path = zookeeper_path + "/dropped/lock";
             Coordination::Error code = zookeeper->tryCreate(drop_lock_path, "", zkutil::CreateMode::Ephemeral);
