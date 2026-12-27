@@ -15,7 +15,7 @@ FROM
     FROM numbers(401408)
     GROUP BY site, region
 )
-SETTINGS adaptive_aggregator_freeze_threshold = 2048, log_comment = '06426_packed';
+SETTINGS adaptive_aggregator_freeze_threshold = 2048, log_comment = '06426 packed';
 
 -- The first table gets no hits. After bypass, the same keys repeat across many partitions for
 -- two full windows. The `NULL` group spans both tables, and the first table retains its strings and states.
@@ -28,13 +28,13 @@ FROM
     FROM numbers(237568)
     GROUP BY k
 )
-SETTINGS log_comment = '06426_states';
+SETTINGS log_comment = '06426 states';
 
 -- The top group comes from a completed table.
 SELECT toUInt32(if(number < 262144, 0, number)) AS k, count() AS c
 FROM numbers(352256)
 GROUP BY k ORDER BY c DESC LIMIT 1
-SETTINGS query_plan_aggregation_bucket_top_k = 1, log_comment = '06426_top';
+SETTINGS query_plan_aggregation_bucket_top_k = 1, log_comment = '06426 top';
 
 -- In each cycle, nine blocks of distinct keys make the thread bypass its frozen table. In the
 -- next eleven blocks, half the rows have key zero. Its partition stays hot across buffer spills,
@@ -46,7 +46,7 @@ FROM
     FROM numbers(2 * 20 * 8192) GROUP BY k
 )
 SETTINGS max_bytes_before_external_group_by = 65536, min_bytes_before_external_group_by = 0,
-    max_untracked_memory = 65536, use_aggregation_memory_tracker = 1, log_comment = '06426_skew';
+    max_untracked_memory = 65536, use_aggregation_memory_tracker = 1, log_comment = '06426 skew';
 
 -- With `count`, combining the same alternating keys avoids a new table.
 SELECT count(), sum(c), max(c)
@@ -55,12 +55,12 @@ FROM
     SELECT toUInt32(if(number >= 73728 AND number % 2 = 0, 0, number + 1)) AS k, count() AS c
     FROM numbers(196608) GROUP BY k
 )
-SETTINGS log_comment = '06426_combine';
+SETTINGS log_comment = '06426 combine';
 
 -- Consecutive repeats already leave just one record per run when probing stops.
 SELECT count(), min(c), max(c)
 FROM (SELECT toUInt32(intDiv(number, 32)) AS k, count() AS c FROM numbers(229376) GROUP BY k)
-SETTINGS log_comment = '06426_runs';
+SETTINGS log_comment = '06426 runs';
 
 -- A hot key that disappears after one window does not trigger relearning.
 SELECT count(), sum(s), max(s)
@@ -69,7 +69,7 @@ FROM
     SELECT toUInt32(if(number >= 73728 AND number < 139264, 0, number + 1)) AS k, sum(number) AS s
     FROM numbers(172032) GROUP BY k
 )
-SETTINGS log_comment = '06426_burst';
+SETTINGS log_comment = '06426 burst';
 
 -- The top-K heap holds all 3071 groups, so it rejects no keys and the run can cache its thaw verdict.
 -- On a repeat the size hint can skip the heap. Check that the plain query can relearn after either
@@ -88,11 +88,11 @@ SETTINGS enable_group_by_top_k_optimization = 1, query_plan_max_limit_for_top_k_
 
 SELECT count(), sum(c)
 FROM (SELECT if(number < 262143, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c FROM numbers(335872) GROUP BY k)
-SETTINGS adaptive_aggregator_freeze_threshold = 0, log_comment = '06426_zero';
+SETTINGS adaptive_aggregator_freeze_threshold = 0, log_comment = '06426 zero';
 
 SELECT count(), sum(c)
 FROM (SELECT if(number < 262143, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c FROM numbers(335872) GROUP BY k)
-SETTINGS log_comment = '06426_plain';
+SETTINGS log_comment = '06426 plain';
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -107,5 +107,5 @@ SELECT DISTINCT log_comment, multiIf(
     ProfileEvents['AdaptiveAggregationProbeBypasses'] > 0, 'bypassed', 'probing')
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
-    AND startsWith(log_comment, '06426_')
+    AND startsWith(log_comment, '06426 ')
 ORDER BY log_comment;

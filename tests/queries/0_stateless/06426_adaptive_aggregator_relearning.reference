@@ -8,12 +8,12 @@
 3071	56404832256
 3071	56404832256
 3071	56404832256
-06426_burst	bypassed
-06426_combine	combined
-06426_packed	relearned
-06426_plain	relearned
-06426_runs	combined
-06426_skew	relearned twice and spilled
-06426_states	relearned
-06426_top	relearned
-06426_zero	thawed
+06426 burst	bypassed
+06426 combine	combined
+06426 packed	relearned
+06426 plain	relearned
+06426 runs	combined
+06426 skew	relearned twice and spilled
+06426 states	relearned
+06426 top	relearned
+06426 zero	thawed
