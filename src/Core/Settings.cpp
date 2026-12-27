@@ -6467,7 +6467,7 @@ Possible values:
 
 - `Ordinary` — obsolete, accepted for compatibility and treated as `Atomic`.
 - `Atomic` — default database engine with support for concurrent DDL and non-blocking `DROP TABLE`.
-- `Replicated` — [Replicated](../../engines/database-engines/replicated.md) database engine with DDL replication via ZooKeeper. Its parameters are taken from the `database_replicated` server settings (`default_replica_path`, `default_replica_shard_name`, `default_replica_name`). With the default `default_replica_path`, which contains the `{uuid}` macro, the statement must be `ON CLUSTER` or specify an explicit `UUID`.
+- `Replicated` — [Replicated](/reference/engines/database-engines/replicated) database engine with DDL replication via ZooKeeper. Its parameters are taken from the `database_replicated` server settings (`default_replica_path`, `default_replica_shard_name`, `default_replica_name`). With the default `default_replica_path`, which contains the `{uuid}` macro, the statement must be `ON CLUSTER` or specify an explicit `UUID`.
 
 The `default` database, the system databases, and the databases created by the server itself are always created with the `Atomic` engine.
 )", 0, \
