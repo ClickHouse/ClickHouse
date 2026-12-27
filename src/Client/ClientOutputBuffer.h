@@ -11,10 +11,8 @@
 namespace DB
 {
 
-/// Counts the interrupt signals (Ctrl+C) of a query. A signal handler can run in any thread, so one atomic holds the state:
-///   > 0          the query runs, and this many signals are left until it is interrupted;
-///   0, -1, ...   the query is interrupted, also after `stop`, until `finish`;
-///   not_running  there is no query, or it has ended without an interrupt: the next signal exits the process.
+/// Counts the interrupt signals (Ctrl+C) of a query. `exit_after_signals` > 0: this many signals are left until the interrupt;
+/// <= 0: interrupted, also after `stop`, until `finish`; `not_running`: no query, or it has ended without an interrupt.
 class QueryInterruptHandler : private boost::noncopyable
 {
 public:
@@ -62,9 +60,8 @@ private:
     std::atomic<UInt64> output_deadline_ns = 0;
 };
 
-/// The output of the client. A terminal, a pipe or a socket can block for any time if nobody reads it, and a signal does
-/// not end a `write` in another thread. So this buffer waits in `poll` and looks at the state of the query every 100 ms.
-/// On Windows and in WebAssembly a write still blocks.
+/// The output of the client. A terminal, a pipe or a socket can block for any time if nobody reads it, and a signal does not
+/// end a `write` in another thread, so this buffer waits in `poll`. On Windows and in WebAssembly a write still blocks.
 class ClientOutputBuffer : public WriteBufferFromFileDescriptor
 {
 public:
@@ -90,10 +87,8 @@ private:
     [[maybe_unused]] bool can_block = false;
     [[maybe_unused]] bool is_terminal = false;
     [[maybe_unused]] bool is_socket = false;
-    /// A non-blocking descriptor of the same terminal or pipe. `O_NONBLOCK` on `fd` itself would affect everybody who has
-    /// inherited the descriptor, such as the shell.
+    /// `fd` opened again with `O_NONBLOCK`: on `fd` itself the flag would affect everybody who has inherited it, such as the shell.
     [[maybe_unused]] int private_fd = -1;
-    /// The `outputDeadline` at which this buffer has started to drop the data.
     [[maybe_unused]] UInt64 missed_deadline = 0;
 };
 

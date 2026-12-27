@@ -37,8 +37,7 @@ namespace ErrorCodes
 
 #if defined(CLIENT_OUTPUT_IS_INTERRUPTIBLE)
 
-/// Opens the terminal or the pipe again. If it is not possible, returns -1, and `fd` is used. A write to it can still block:
-/// a terminal is ready for `poll` when it has room for one byte, and another writer can take the room of a pipe.
+/// Returns -1 on failure. Then a write can block after `poll`: a terminal is ready with room for one byte, a pipe can have other writers.
 static int openNonBlocking(int fd, bool is_terminal)
 {
     static constexpr int flags = O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC;
@@ -115,7 +114,6 @@ void ClientOutputBuffer::nextImpl()
                 if (deadline == missed_deadline)
                     return;
 
-                /// After the deadline a reader that reads still gets everything, but it is not waited for.
                 const UInt64 now = clock_gettime_ns(CLOCK_MONOTONIC);
                 timeout_ms = now < deadline ? static_cast<int>(std::min<UInt64>(100, (deadline - now) / 1'000'000)) : 0;
             }

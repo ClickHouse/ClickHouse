@@ -1492,7 +1492,6 @@ try
                 if (query_with_output->isIntoOutfileWithStdout())
                 {
                     select_into_file_and_stdout = true;
-                    /// `Auxiliary`: an exception would also cut the file.
                     out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{std::move(out_file_buf),
                         std::make_shared<ClientOutputBuffer>(
                             stdout_fd, &query_interrupt_handler, ConsoleMode::Auxiliary, DBMS_DEFAULT_BUFFER_SIZE, &stdout_is_broken)});
@@ -2656,8 +2655,7 @@ void ClientBase::onTimezoneUpdate(const String & tz)
 }
 
 
-/// To be called from a `catch` block. Whether the exception says that the output was stopped by Ctrl+C.
-/// It is a cancellation and not an error: the format is destroyed, and the rest of the result is ignored.
+/// To be called from a `catch` block. Returns true if Ctrl+C has stopped the output, which is a cancellation and not an error.
 bool ClientBase::discardInterruptedOutput()
 {
     if (!query_interrupt_handler.interrupted() || getCurrentExceptionCode() != ErrorCodes::QUERY_WAS_CANCELLED)
@@ -2667,7 +2665,6 @@ bool ClientBase::discardInterruptedOutput()
     return true;
 }
 
-/// `finalize` can be the first write after Ctrl+C. The exchange with the server is over, so there is no `Cancel` to send.
 void ClientBase::finalizeOutput(auto & output)
 {
     try
@@ -2933,7 +2930,6 @@ void ClientBase::resetOutput()
         else
             finalizeOutput(*out_file_buf);
 
-        /// The mirror on stdout has dropped the rest of the output without an exception.
         if (select_into_file_and_stdout && query_interrupt_handler.interrupted())
             cancelled = true;
     }
@@ -2955,7 +2951,6 @@ void ClientBase::resetOutput()
             result_buf->finalize();
         result_buf.reset();
 
-        /// After Ctrl+C the result can end inside a coloured text or inside an escape sequence.
         if (stdout_is_a_tty && query_interrupt_handler.interrupted())
             writeString("\033[0m", *std_out);
     }
