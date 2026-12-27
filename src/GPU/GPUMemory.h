@@ -28,6 +28,9 @@
 namespace DB::GPU
 {
 
+/// Of `pool`, the value of `attribute`, one of bytes, such as `cudaMemPoolAttrUsedMemCurrent`.
+uint64_t poolAttribute(cudaMemPool_t pool, cudaMemPoolAttr attribute, const char * message);
+
 /// Pinned host memory from a CUDA memory pool of host memory, `cuda::pinned_memory_pool` of CCCL, as `cudaHostAlloc`
 /// is slow. The pool keeps the memory freed into it for reuse, up to its release threshold, so a large query does not
 /// keep its peak of unswappable memory after it ends.
@@ -50,6 +53,10 @@ public:
 
     /// Takes back a buffer `acquire` gave for `bytes`.
     void release(char * buffer, size_t bytes) noexcept;
+
+    /// The bytes of the buffers the pool gave and has not taken back, and the bytes it took from the system, which are
+    /// those and what it keeps freed. Zeros before `configure`.
+    std::pair<size_t, size_t> usedAndReservedBytes() const;
 
 private:
     PinnedMemoryPool() = default;

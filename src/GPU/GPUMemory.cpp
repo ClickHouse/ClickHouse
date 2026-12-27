@@ -65,6 +65,25 @@ void PinnedMemoryPool::release(char * buffer, size_t bytes) noexcept
 }
 
 
+std::pair<size_t, size_t> PinnedMemoryPool::usedAndReservedBytes() const
+{
+    if (!pool)
+        return {0, 0};
+
+    return {
+        poolAttribute(pool->get(), cudaMemPoolAttrUsedMemCurrent, "Cannot tell the pinned memory in use"),
+        poolAttribute(pool->get(), cudaMemPoolAttrReservedMemCurrent, "Cannot tell the pinned memory of the pool")};
+}
+
+
+uint64_t poolAttribute(cudaMemPool_t pool, cudaMemPoolAttr attribute, const char * message)
+{
+    uint64_t value = 0;
+    checkCuda(cudaMemPoolGetAttribute(pool, attribute, &value), message);
+    return value;
+}
+
+
 void * PinnedAllocator::alloc(size_t size, size_t alignment)
 {
     if (alignment > cuda::mr::default_cuda_malloc_alignment)
