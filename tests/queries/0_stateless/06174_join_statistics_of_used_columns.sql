@@ -1,6 +1,6 @@
 -- Join planning loads the column statistics only of the columns it uses: the join keys, the columns of the
 -- conditions of a read, the keys of an aggregation, and the `String` columns of the right side of a hash join.
--- A read whose used columns have no statistics loads those of one other column, for the estimated rows.
+-- A read whose used columns have no statistics loads none: its estimated rows are the rows of its parts.
 -- Each query runs twice, and the second run counts one statistics cache lookup per part and column.
 
 SET use_statistics = 1, materialize_statistics_on_insert = 1;
@@ -97,7 +97,7 @@ FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join
 SELECT * FROM (SELECT wide.n1 AS wn, wide.n2 AS wn2 FROM wide JOIN dim ON wide.k = dim.k) AS sub JOIN big ON sub.wn = big.k
 FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join_row_store = 0, log_comment = 'used_columns_renamed_key';
 
--- The key has no statistics, so the read loads those of one other column: 4 parts of `payload_stats` x `n` + 1 part of `dim` x `k`.
+-- The key has no statistics, so `payload_stats` loads none: 1 part of `dim` x `k`.
 SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_warmup';
 SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k FORMAT Null SETTINGS log_comment = 'used_columns_keys_without_statistics';
 
@@ -111,12 +111,12 @@ SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS m
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', enable_hash_join_row_store = 0, log_comment = 'used_columns_warmup';
 SELECT * FROM big JOIN wide_small ON big.k = wide_small.k FORMAT Null SETTINGS max_rows_to_read = 1000000000, read_overflow_mode = 'throw', enable_hash_join_row_store = 0, log_comment = 'used_columns_read_limit_no_row_store';
 
--- No join key: 4 parts of `wide` x one column + 1 part of `dim` x `k`.
+-- No join key, so no statistics.
 SELECT * FROM wide CROSS JOIN dim FORMAT Null SETTINGS log_comment = 'used_columns_warmup';
 SELECT * FROM wide CROSS JOIN dim FORMAT Null SETTINGS log_comment = 'used_columns_cross_join';
 
--- An aggregation without keys: 4 parts of `wide` x one column + 1 part of `dim` x `k`. Unused columns would make the hash join
--- estimate its right side again.
+-- An aggregation without keys, so `wide` loads none: 1 part of `dim` x `k`. Unused columns would make the hash join estimate its
+-- right side again.
 SELECT count() FROM (SELECT count() AS c, any(s1) AS a1, any(s2) AS a2 FROM wide) AS g JOIN dim ON g.c = dim.k
 WHERE length(a1) + length(a2) >= 0 FORMAT Null SETTINGS query_plan_remove_unused_columns = 1, log_comment = 'used_columns_warmup';
 SELECT count() FROM (SELECT count() AS c, any(s1) AS a1, any(s2) AS a2 FROM wide) AS g JOIN dim ON g.c = dim.k
@@ -132,6 +132,10 @@ SELECT count() FROM string_key_probe AS p
 JOIN (SELECT materialize(string_key.s_key) AS ms_key, string_key.id AS rid FROM string_key JOIN string_key_dim ON string_key.id = string_key_dim.id) AS sub
 ON p.s_key = sub.ms_key
 FORMAT Null SETTINGS query_plan_merge_expression_into_join = 1, enable_hash_join_row_store = 0, log_comment = 'used_columns_materialized_key';
+
+-- The reads that load no statistics still have estimated rows.
+SELECT extract(explain, 'Join: (.*)') FROM (EXPLAIN keep_logical_steps = 1 SELECT * FROM payload_stats JOIN dim ON payload_stats.k = dim.k) WHERE explain LIKE '%Join: %';
+SELECT extract(explain, 'Join: (.*)') FROM (EXPLAIN keep_logical_steps = 1 SELECT * FROM wide CROSS JOIN dim) WHERE explain LIKE '%Join: %';
 
 SYSTEM FLUSH LOGS query_log;
 

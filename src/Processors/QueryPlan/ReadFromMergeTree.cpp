@@ -8164,7 +8164,10 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
 
     auto get_estimator = [&](const RangesInDataParts & parts_to_estimate)
     {
-        auto estimator = data.getConditionSelectivityEstimator(parts_to_estimate, required_columns, getContext());
+        ConditionSelectivityEstimatorPtr estimator;
+        /// An empty list would load the statistics of every column.
+        if (!allow_without_column_statistics || !required_columns.empty())
+            estimator = data.getConditionSelectivityEstimator(parts_to_estimate, required_columns, getContext());
         if (!estimator && allow_without_column_statistics)
             estimator = data.getConditionSelectivityEstimatorWithoutColumnStatistics(parts_to_estimate, getContext());
         return estimator;
