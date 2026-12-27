@@ -4,6 +4,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/Port.h>
@@ -65,7 +66,7 @@ void ColumnGathererStream::initialize(Inputs inputs)
             continue;
 
         if (!is_result_sparse)
-            removeSpecialColumnRepresentations(inputs[i].chunk);
+            removeConstAndSparse(inputs[i]);
 
         sources[i].update(inputs[i].chunk.detachColumns().at(0));
         source_columns.push_back(sources[i].column);
@@ -77,6 +78,9 @@ void ColumnGathererStream::initialize(Inputs inputs)
     result_column = source_columns[0]->cloneEmpty();
     if (is_result_sparse && !result_column->isSparse())
         result_column = ColumnSparse::create(std::move(result_column));
+
+    if (!result_column->isReplicated() && std::ranges::any_of(source_columns, [](const auto & col) { return col->isReplicated(); }))
+        result_column = ColumnReplicated::create(std::move(result_column));
 
     if (result_column->hasDynamicStructure())
         result_column->chooseDynamicStructureForMerge(source_columns, max_dynamic_subcolumns);
@@ -184,6 +188,7 @@ IMergingAlgorithm::Status ColumnGathererStream::merge()
     Chunk res;
     updateStats(*return_column);
 
+    finishMergedReplicatedColumn(return_column);
     res.addColumn(std::move(return_column));
     return Status(std::move(res), row_sources_buf.eof() && !source_to_fully_copy);
 }
@@ -195,9 +200,13 @@ void ColumnGathererStream::consume(Input & input, size_t source_num)
     if (input.chunk)
     {
         if (!is_result_sparse)
-            removeSpecialColumnRepresentations(input.chunk);
+            removeConstAndSparse(input);
 
         source.update(input.chunk.getColumns().at(0));
+
+        /// A part can start with plain granules and switch to a dictionary mid-block.
+        if (source.column->isReplicated() && !result_column->isReplicated())
+            result_column = ColumnReplicated::create(std::move(result_column));
     }
 
     if (0 == source.size)

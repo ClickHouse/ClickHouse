@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
-import random
 import statistics
-import string
 import time
 
 import pytest
@@ -27,12 +25,6 @@ def start_cluster():
         cluster.shutdown()
 
 
-def get_random_string(length):
-    return "".join(
-        random.choice(string.ascii_uppercase + string.digits) for _ in range(length)
-    )
-
-
 def test_limited_fetch_single_table(start_cluster):
     print("Limited fetches single table")
     try:
@@ -45,9 +37,7 @@ def test_limited_fetch_single_table(start_cluster):
 
         for i in range(5):
             node1.query(
-                "INSERT INTO limited_fetch_table SELECT {}, (select randomPrintableASCII(104857)) FROM numbers(300)".format(
-                    i
-                )
+                f"INSERT INTO limited_fetch_table SELECT {i}, randomString(104857) FROM numbers(300)"
             )
 
         n1_net = NetThroughput(node1)
@@ -89,9 +79,7 @@ def test_limited_send_single_table(start_cluster):
 
         for i in range(5):
             node1.query(
-                "INSERT INTO limited_send_table SELECT {}, (select randomPrintableASCII(104857)) FROM numbers(150)".format(
-                    i
-                )
+                f"INSERT INTO limited_send_table SELECT {i}, randomString(104857) FROM numbers(150)"
             )
 
         n1_net = NetThroughput(node1)
@@ -134,9 +122,7 @@ def test_limited_fetches_for_server(start_cluster):
             node3.query(f"SYSTEM STOP FETCHES limited_fetches{j}")
             for i in range(5):
                 node1.query(
-                    "INSERT INTO limited_fetches{} SELECT {}, (select randomPrintableASCII(104857)) FROM numbers(150)".format(
-                        j, i
-                    )
+                    f"INSERT INTO limited_fetches{j} SELECT {i}, randomString(104857) FROM numbers(150)"
                 )
 
         n1_net = NetThroughput(node1)
@@ -182,9 +168,7 @@ def test_limited_sends_for_server(start_cluster):
             node1.query(f"SYSTEM STOP FETCHES limited_sends{j}")
             for i in range(5):
                 node3.query(
-                    "INSERT INTO limited_sends{} SELECT {}, (select randomPrintableASCII(104857)) FROM numbers(150)".format(
-                        j, i
-                    )
+                    f"INSERT INTO limited_sends{j} SELECT {i}, randomString(104857) FROM numbers(150)"
                 )
 
         n1_net = NetThroughput(node1)
@@ -220,10 +204,8 @@ def test_limited_sends_for_server(start_cluster):
 def test_should_execute_fetch(start_cluster):
     print("Should execute fetch")
     try:
-        # Pin the codec to LZ4: these throttling assertions depend on the on-disk/network byte volume of
-        # the parts. `randomPrintableASCII` produces random printable ASCII, which ZSTD (the default codec)
-        # entropy-codes noticeably better than LZ4, shrinking the parts enough to change the fetch timing
-        # and the throttling behavior. Pinning LZ4 keeps the size independent of the server's default codec.
+        # Independent bytes per row prevent dictionary compression. Pinning `LZ4` keeps transfer sizes
+        # predictable so the large fetches are still throttled when the small ones enter the queue.
         for i, node in enumerate([node1, node2]):
             node.query(
                 f"CREATE TABLE should_execute_table(key UInt64, data String CODEC(LZ4)) ENGINE = ReplicatedMergeTree('/clickhouse/tables/should_execute_table', '{i}') ORDER BY tuple() PARTITION BY key SETTINGS max_replicated_fetches_network_bandwidth=3505253"
@@ -233,9 +215,7 @@ def test_should_execute_fetch(start_cluster):
 
         for i in range(3):
             node1.query(
-                "INSERT INTO should_execute_table SELECT {}, (select randomPrintableASCII(104857)) FROM numbers(200)".format(
-                    i
-                )
+                f"INSERT INTO should_execute_table SELECT {i}, randomString(104857) FROM numbers(200)"
             )
 
         node2.query("SYSTEM SYNC REPLICA should_execute_table PULL")
@@ -243,9 +223,7 @@ def test_should_execute_fetch(start_cluster):
 
         for i in range(10):
             node1.query(
-                "INSERT INTO should_execute_table SELECT {}, (select randomPrintableASCII(104857)) FROM numbers(3)".format(
-                    i
-                )
+                f"INSERT INTO should_execute_table SELECT {i}, randomString(104857) FROM numbers(3)"
             )
 
         node2.query("SYSTEM SYNC REPLICA should_execute_table PULL")

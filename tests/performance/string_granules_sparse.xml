@@ -1,0 +1,78 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>selection</name>
+            <values>
+                <value>bitmap</value>
+                <value>positions</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>payload</name>
+            <values>
+                <value>path</value>
+                <value>identifier</value>
+                <value>city</value>
+                <value>tag</value>
+            </values>
+        </substitution>
+    </substitutions>
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <!-- Each 8192-row granule needs 1024 bytes for a bitmap. At 13 bits per position,
+         2048 positions cost 3328 bytes and 128 positions cost 208 bytes. Keep the
+         part-wide sparse threshold at 1 so the granule encoder makes the choice. -->
+    <create_query>
+        CREATE TABLE string_sparse
+        (
+            i UInt64,
+            bitmap_path String, bitmap_identifier String, bitmap_city String, bitmap_tag String,
+            positions_path String, positions_identifier String, positions_city String, positions_tag String,
+            far_keys String, near_keys String, common_path String, almost_full String
+        )
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1
+    </create_query>
+    <fill_query>
+        INSERT INTO string_sparse
+        WITH hex(bitOr(number, 0x8000000000000000)) AS id, number DIV 8192 AS granule,
+             concat(id, '/', toString(number % 131)) AS path,
+             concat('tag-', toString((number DIV 64) % 12)) AS tag,
+             if(granule = 0, number DIV 4 % 256, if(number DIV 4 % 2, 9, 199)) AS far_id,
+             if(granule = 0, number DIV 64 % 64, 48 + number DIV 64 % 8) AS near_id
+        SELECT number,
+               if(number % 4 = 0, path, ''), if(number % 4 = 0, id, ''),
+               if(number % 4 = 0, 'Paris', ''), if(number % 4 = 0, tag, ''),
+               if(number % 64 = 0, path, ''), if(number % 64 = 0, id, ''),
+               if(number % 64 = 0, 'Paris', ''), if(number % 64 = 0, tag, ''),
+               if(number % 4 = 0, leftPad(toString(far_id), 3, '0'), ''),
+               if(number % 64 = 0, leftPad(toString(near_id), 3, '0'), ''),
+               if(number % 8 = 0, '', path), if(number % 256 = 0, '', path)
+        FROM numbers(4194304)
+        SETTINGS min_insert_block_size_rows = 4194304, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <!-- Read actual values and filter by emptiness separately for each encoding. -->
+    <query>SELECT sum(cityHash64({selection}_{payload})) FROM string_sparse</query>
+    <query>SELECT sum(i) FROM string_sparse WHERE notEmpty({selection}_{payload})</query>
+    <query>SELECT sum(i) FROM string_sparse WHERE {selection}_path.size > 19</query>
+    <query>SELECT sum({selection}_identifier.size) FROM string_sparse</query>
+    <query>SELECT {selection}_tag, count() FROM string_sparse GROUP BY 1 ORDER BY 1</query>
+
+    <!-- The empty key is the sole exception to the fixed dictionary width.
+         Later granules translate two distant IDs or subtract a common offset. -->
+    <query>SELECT sum(cityHash64(far_keys)) FROM string_sparse</query>
+    <query>SELECT sum(cityHash64(near_keys)) FROM string_sparse</query>
+    <query>SELECT sum(far_keys.size = 3), sum(near_keys.size = 3) FROM string_sparse</query>
+
+    <!-- At 1024 empty strings, omitting their offsets saves 8192 bytes, enough
+         to pay for a bitmap. At 32 empties the 256 bytes of offsets cost less than the bitmap. -->
+    <query>SELECT sum(cityHash64(common_path)) FROM string_sparse</query>
+    <query>SELECT sum(cityHash64(almost_full)) FROM string_sparse</query>
+    <drop_query>DROP TABLE IF EXISTS string_sparse</drop_query>
+</test>

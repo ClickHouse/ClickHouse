@@ -166,7 +166,9 @@ using ColumnStatisticsPtr = std::shared_ptr<ColumnStatistics>;
 
 struct Estimate
 {
-    std::set<StatisticsType> types;
+    /// Each part caches an estimate per column. The on-disk mask also represents the types in
+    /// memory without allocating a set node for each statistic.
+    UInt64 types_mask = 0;
     UInt64 rows_count = 0;
     std::optional<UInt64> estimated_cardinality;
     std::optional<Field> estimated_min;
@@ -174,6 +176,8 @@ struct Estimate
     std::optional<UInt64> estimated_null_count;
     std::optional<UInt64> estimated_default_count;
     std::optional<Field> estimated_sum;
+    /// Decoded size of a dense `String` or `Nullable(String)` column, including offsets. Zero if unknown.
+    UInt64 string_bytes = 0;
 
     /// False when `estimated_min` and `estimated_max` can miss some non-NULL values, see
     /// `StatisticsBasic::minMaxCoversAllValues`.
@@ -248,6 +252,8 @@ public:
 
 private:
     friend class MergeTreeStatisticsFactory;
+    [[nodiscard]] UInt64 getTypesMask() const;
+
     ColumnStatisticsDescription stats_desc;
     StatsMap stats;
     UInt64 rows = 0; /// the number of rows in the column

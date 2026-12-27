@@ -1,0 +1,61 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <!-- No primary key or skip index can eliminate a granule. Each tag prefix
+         identifies exactly one granule. Every fourth granule has only empty labels. -->
+    <create_query>
+        CREATE TABLE string_ranges (i UInt64, tag String, label String, path String)
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1
+    </create_query>
+    <!-- The first path granule contains both global extrema. Every later path has
+         truncated bounds and shares its leading 64 bytes with the rest of its granule. -->
+    <fill_query>
+        INSERT INTO string_ranges
+        WITH number DIV 8192 AS granule, leftPad(toString(granule), 4, '0') AS prefix,
+             concat(prefix, '-', toString(number % 127)) AS category
+        SELECT number, category, if(granule % 4 AND number % 8 = 0, category, ''),
+               if(granule = 0, if(number % 2, '!', 'z'), concat(prefix, repeat('/', 68), toString(number)))
+        FROM numbers(4194304)
+        SETTINGS min_insert_block_size_rows = 4194304, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <!-- Compare exact keys, sets, ranges and prefixes with and without `PREWHERE`. -->
+    <query>SELECT sum(i) FROM string_ranges PREWHERE tag = '0032-10'</query>
+    <query>SELECT sum(i) FROM string_ranges WHERE tag = '0032-10' SETTINGS optimize_move_to_prewhere = 0</query>
+    <query>SELECT sum(i) FROM string_ranges PREWHERE tag IN ('0001-5', '0255-80', '0500-10')</query>
+    <query>SELECT sum(i) FROM string_ranges PREWHERE tag BETWEEN '0040-' AND '0050-'</query>
+    <query>SELECT sum(i) FROM string_ranges PREWHERE tag LIKE '029%'</query>
+    <query>SELECT sum(i) FROM string_ranges PREWHERE tag = 'absent'</query>
+    <query>SELECT sum(i) FROM string_ranges PREWHERE label = '0033-10'</query>
+    <query>SELECT sum(i) FROM string_ranges PREWHERE label != '' SETTINGS optimize_functions_to_subcolumns = 0</query>
+    <query>SELECT sum(i) FROM string_ranges PREWHERE startsWith(path, '0200/')</query>
+    <query>SELECT sum(i) FROM string_ranges PREWHERE path = concat('0200', repeat('/', 68), '1638400')</query>
+
+    <!-- Once the first granule sets both bounds, no later path can improve either answer. -->
+    <query>SELECT min(path) FROM string_ranges</query>
+    <query>SELECT max(path) FROM string_ranges</query>
+    <query>SELECT min(path), max(path) FROM string_ranges</query>
+    <!-- Readers of disjoint ranges can use the extrema observed by the first reader. -->
+    <query>SELECT min(path), max(path) FROM string_ranges SETTINGS max_threads = 16</query>
+    <query>SELECT min(label), max(label) FROM string_ranges</query>
+
+    <!-- The threshold or join keys become available only while the query runs. -->
+    <query>SELECT tag FROM string_ranges ORDER BY tag LIMIT 50</query>
+    <query>SELECT path FROM string_ranges ORDER BY path DESC LIMIT 50</query>
+    <query>SELECT tag FROM string_ranges PREWHERE tag != '' ORDER BY tag LIMIT 50</query>
+    <query>
+        SELECT sum(i)
+        FROM string_ranges INNER JOIN
+            (SELECT concat(leftPad(toString(number * 100), 4, '0'), '-10') AS tag FROM numbers(5))
+        USING (tag)
+        SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1,
+                 enable_join_runtime_filters_index_analysis = 1, query_plan_join_swap_table = 0
+    </query>
+    <drop_query>DROP TABLE IF EXISTS string_ranges</drop_query>
+</test>

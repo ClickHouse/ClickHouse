@@ -1,0 +1,49 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>path</value>
+                <value>identifier</value>
+                <value>region</value>
+                <value>missing</value>
+            </values>
+        </substitution>
+    </substitutions>
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <!-- The first sort key stays constant for eight granules. The high bit makes every
+         hexadecimal identifier exactly 16 bytes long. Adding a suffix varies the length. -->
+    <create_query>
+        CREATE TABLE string_direct (region String, i UInt64, path String, identifier String, missing String)
+        ENGINE = MergeTree ORDER BY (region, i)
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1
+    </create_query>
+    <fill_query>
+        INSERT INTO string_direct
+        WITH hex(bitOr(number * 0x9E3779B97F4A7C15, 0x8000000000000000)) AS id
+        SELECT concat('region-', leftPad(toString(number DIV 65536), 3, '0')), number,
+               concat(id, '/', toString(number % 131)), id, ''
+        FROM numbers(4194304)
+        SETTINGS min_insert_block_size_rows = 4194304, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <!-- Compare decoding values, reading total byte counts and using exact bounds. -->
+    <query>SELECT sum(cityHash64({column})) FROM string_direct</query>
+    <query>SELECT sum({column}.size) FROM string_direct</query>
+    <query>SELECT min({column}), max({column}) FROM string_direct</query>
+
+    <query>SELECT sum(i) FROM string_direct WHERE path.size > 19</query>
+    <query>SELECT sum(i) FROM string_direct WHERE identifier.size = 16</query>
+    <query>SELECT sum(empty(missing)) FROM string_direct</query>
+    <!-- A 65,536-row block has one region. A block twice as large needs two of the 64 keys. -->
+    <query>SELECT region, sum(i) FROM string_direct GROUP BY region ORDER BY region SETTINGS max_block_size = 65536, preferred_block_size_bytes = 0</query>
+    <query>SELECT sum(cityHash64(region)) FROM string_direct SETTINGS max_block_size = 131072, preferred_block_size_bytes = 0</query>
+    <query>SELECT sum(cityHash64(path)) FROM string_direct PREWHERE region = 'region-012'</query>
+    <drop_query>DROP TABLE IF EXISTS string_direct</drop_query>
+</test>

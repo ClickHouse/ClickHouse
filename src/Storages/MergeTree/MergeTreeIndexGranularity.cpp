@@ -4,6 +4,7 @@
 #include <Storages/MergeTree/MergeTreeIndexGranularityInfo.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Columns/ColumnAggregateFunction.h>
+#include <Columns/ColumnReplicated.h>
 #include <Core/Block.h>
 #include <Common/typeid_cast.h>
 #include <IO/Operators.h>
@@ -89,6 +90,11 @@ void MergeTreeIndexGranularity::addRowsToLastMark(size_t rows_count)
 /// not visit the column itself, hence the explicit top-level call. Saturating: guard underflow.
 static size_t getColumnSizeForGranularity(const IColumn & column)
 {
+    /// The same rows can arrive from one dictionary or several. Size a mark by the logical
+    /// strings so its boundaries do not depend on how input blocks shared their values.
+    if (const auto * indexed = typeid_cast<const ColumnReplicated *>(&column); indexed && indexed->getDataType() == TypeIndex::String)
+        return indexed->byteSizeOfRows();
+
     size_t res = column.byteSize();
 
     auto add_agg_correction = [&](const IColumn & sub)

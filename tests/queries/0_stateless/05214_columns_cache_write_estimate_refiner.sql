@@ -38,7 +38,7 @@ SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0, min_bytes_for_fu
 
 -- About 130 bytes per row uncompressed over 25 granules, of which `region = 'rare'` keeps one.
 INSERT INTO t_cc_estimate_refiner
-SELECT number, if(number BETWEEN 100000 AND 100010, 'rare', 'common'), repeat('a', 100)
+SELECT number, if(number BETWEEN 100000 AND 100010, 'rare', 'common'), leftPad(toString(number), 100, 'a')
 FROM numbers(200000);
 
 OPTIMIZE TABLE t_cc_estimate_refiner FINAL;

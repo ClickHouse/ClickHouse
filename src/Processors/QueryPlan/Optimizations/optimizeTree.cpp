@@ -1189,6 +1189,21 @@ void optimizeTreeSecondPass(
     if (optimization_settings.use_shuffle_for_order_by_rand && !optimization_settings.make_distributed_plan)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { useShuffleForOrderByRand(frame_node); });
 
+    /// Only the final expression directly above the read can prove a length has no other uses.
+    if (!optimization_settings.make_distributed_plan)
+    {
+        traverseQueryPlan(stack, root, [](QueryPlan::Node & node)
+        {
+            if (node.children.size() != 1)
+                return;
+            auto * read = typeid_cast<ReadFromMergeTree *>(node.children.front()->step.get());
+            if (!read)
+                return;
+            if (const auto * expression = typeid_cast<const ExpressionStep *>(node.step.get()))
+                read->setStringSizePredicates(expression->getExpression());
+        });
+    }
+
     /// After every pass that replaces a sorting or a reading step, puts a step between them, or changes what the read reads:
     /// the index analysis that this pass makes is the one that the read uses for the pipeline.
     /// A distributed plan gets exchange steps later. The reads of a plan without `query_plan_optimize_primary_key` have

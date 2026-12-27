@@ -1646,6 +1646,13 @@ bool MergeTreeData::hasBucketedMapSerialization() const
         || (*settings)[MergeTreeSetting::map_serialization_version_for_zero_level_parts] == MergeTreeMapSerializationVersion::WITH_BUCKETS;
 }
 
+bool MergeTreeData::hasSeparateStringSizes() const
+{
+    auto settings = getSettings();
+    return (*settings)[MergeTreeSetting::serialization_info_version] >= MergeTreeSerializationInfoVersion::WITH_TYPES
+        && (*settings)[MergeTreeSetting::string_serialization_version] != MergeTreeStringSerializationVersion::SINGLE_STREAM;
+}
+
 bool MergeTreeData::producesMergeableState(const ContextPtr & query_context) const
 {
     return query_context->canUseParallelReplicasOnInitiator();

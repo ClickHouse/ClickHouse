@@ -1,0 +1,33 @@
+<test>
+    <!-- The performance job rebuilds the Hits tables with each server's default serialization. -->
+    <settings>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <!-- Read exact bounds and total byte counts, then compare lengths at row granularity. -->
+    <query>SELECT min(PageCharset), max(PageCharset) FROM hits_100m_single</query>
+    <query>SELECT sum(Title.size), sum(URL.size), sum(PageCharset.size) FROM hits_100m_single</query>
+    <query>SELECT sum(Title.size > 45), sum(URL.size > 100), sum(PageCharset.size > 5) FROM hits_100m_single</query>
+    <query>SELECT count() FROM hits_100m_single PREWHERE URL.size > 100</query>
+    <query>SELECT sum(empty(OriginalURL)), sum(notEmpty(SearchPhrase)), sum(PageCharset != '') FROM hits_100m_single</query>
+
+    <!-- Cross dictionary boundaries and read partial dictionaries after a selective filter. -->
+    <query>SELECT sum(cityHash64(Title)) FROM hits_100m_single</query>
+    <!-- Each column can keep one dictionary across constant and non-constant granules. -->
+    <query>SELECT sum(cityHash64(FlashMinor2)), sum(cityHash64(PageCharset)) FROM hits_100m_single</query>
+    <query>SELECT sum(cityHash64(Title)) FROM hits_100m_single PREWHERE intHash32(UserID) % 1000 = 0</query>
+    <query>SELECT sum(UserID) FROM hits_100m_single PREWHERE PageCharset = 'utf-8'</query>
+
+    <!-- Exercise the top-K, text search, domain extraction and URL grouping paths from ClickBench. -->
+    <query>SELECT SearchPhrase FROM hits_100m_single WHERE SearchPhrase >= 's' ORDER BY SearchPhrase LIMIT 100</query>
+    <query>SELECT sum(Title.size) FROM hits_10m_single PREWHERE URL LIKE '%google%'</query>
+    <query>
+        SELECT domainWithoutWWW(Referer) AS site, min(Referer), count() AS n
+        FROM hits_10m_single WHERE Referer != '' GROUP BY site ORDER BY n DESC, site LIMIT 20
+    </query>
+    <query>
+        SELECT URL, count() AS n
+        FROM hits_10m_single WHERE URL != '' GROUP BY URL ORDER BY n DESC, URL LIMIT 20
+    </query>
+</test>

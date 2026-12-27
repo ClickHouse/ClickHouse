@@ -14,13 +14,17 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Every pair of tables differs only in the compression of marks, so the difference in the number of decompressed
 # blocks between the tables of a pair is the number of decompressed blocks of marks.
 
-$CLICKHOUSE_LOCAL --query "
+# Vary the lengths within every granule so a point read only needs nearby marks in the size stream.
+for version in with_size_stream adaptive; do
+    echo "$version"
+    $CLICKHOUSE_LOCAL --query "
     SET load_marks_asynchronously = 0, max_threads = 1, use_uncompressed_cache = 0;
 
     -- Marks that compress several times better than they are bit-packed: 6250 marks in 10 compressed blocks per file,
     -- and the blocks of data are small, so the offsets inside them repeat every few marks.
     CREATE TABLE marks_compressed (k UInt64, s String) ENGINE = MergeTree ORDER BY k
     SETTINGS index_granularity = 16, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, prewarm_mark_cache = 0,
+        string_serialization_version = '$version',
         compress_marks = 1, marks_compress_block_size = 16384, min_compress_block_size = 1024, max_compress_block_size = 1024;
     CREATE TABLE marks_plain AS marks_compressed;
     ALTER TABLE marks_plain MODIFY SETTING compress_marks = 0;
@@ -33,8 +37,8 @@ $CLICKHOUSE_LOCAL --query "
     CREATE TABLE marks_small_blocks_plain AS marks_small_blocks_compressed;
     ALTER TABLE marks_small_blocks_plain MODIFY SETTING compress_marks = 0;
 
-    INSERT INTO marks_compressed SELECT number, toString(number) FROM numbers(100000);
-    INSERT INTO marks_plain SELECT number, toString(number) FROM numbers(100000);
+    INSERT INTO marks_compressed SELECT number, concat(toString(number), repeat('x', number % 3)) FROM numbers(100000);
+    INSERT INTO marks_plain SELECT number, concat(toString(number), repeat('x', number % 3)) FROM numbers(100000);
     INSERT INTO marks_small_blocks_compressed SELECT 'x' FROM numbers(12500);
     INSERT INTO marks_small_blocks_plain SELECT 'x' FROM numbers(12500);
 
@@ -125,3 +129,4 @@ $CLICKHOUSE_LOCAL --query "
         ]) AS check
     );
 "
+done

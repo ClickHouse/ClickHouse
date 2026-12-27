@@ -6,11 +6,17 @@
 05452_wide_single_stream_full_and_size	1
 1
 1
-compact	1
-wide	1
-05452_skew_compact_prewhere	1
-05452_skew_compact_primary_key	1
-05452_skew_wide_prewhere	1
-05452_skew_wide_primary_key	1
+with_size_stream	compact	1
+with_size_stream	wide	1
+05452_skew_with_size_stream_compact_prewhere	1
+05452_skew_with_size_stream_compact_primary_key	1
+05452_skew_with_size_stream_wide_prewhere	1
+05452_skew_with_size_stream_wide_primary_key	1
+adaptive	compact	1
+adaptive	wide	1
+05452_skew_adaptive_compact_prewhere	1
+05452_skew_adaptive_compact_primary_key	1
+05452_skew_adaptive_wide_prewhere	1
+05452_skew_adaptive_wide_primary_key	1
 05452_one_block_compact	1
 05452_one_block_wide	1

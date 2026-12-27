@@ -919,7 +919,7 @@ Block mergeBlockWithPipe(
         Block block;
         while (executor.pull(block))
         {
-            removeSpecialColumnRepresentations(block);
+            materializeBlockInplace(block);
             block.checkNumberOfRows();
 
             Columns block_key_columns;

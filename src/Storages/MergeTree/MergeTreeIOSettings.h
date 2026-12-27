@@ -11,6 +11,9 @@
 #include <IO/WriteSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/MergeTree/StreamBaseManifest.h>
+#include <Common/StringAggregateBounds.h>
+#include <Common/StringRangeFilter.h>
+#include <Common/StringSizePredicate.h>
 #include <Common/StringValueFilter.h>
 
 namespace DB
@@ -157,6 +160,25 @@ struct MergeTreeReaderSettings
     /// Sub-objects of a JSON column with at most this many SHARED typed paths read each path from its own region
     /// in a v2 part; wider sub-objects read from the plain layout.
     size_t object_shared_data_max_sub_object_paths_to_read_separately = 32;
+
+    /// A `PREWHERE` condition, a `WHERE` condition without `PREWHERE`, a top-K threshold or exact
+    /// join keys can rule out a whole granule. The reader then skips its payload and marks the
+    /// rows for removal before the query evaluates expressions on them.
+    StringRangeFiltersPtr string_range_filters;
+    StringSizePredicatesPtr string_size_predicates;
+    bool allow_replicated_strings = false;
+
+    /// The query consumes every row through aggregates that depend only on these statistics.
+    enum class StringAggregation : UInt8
+    {
+        None,
+        Min,
+        Max,
+        MinMax,
+        TotalBytes,
+    };
+    StringAggregation string_aggregation = StringAggregation::None;
+    std::shared_ptr<const StringAggregateBoundsByColumn> string_aggregate_bounds;
 
     static MergeTreeReaderSettings createFromContext(const ContextPtr & context);
     /// Note storage_settings used only in private, do not remove

@@ -4,13 +4,12 @@
 #include <Client/ClientBaseHelpers.h>
 #include <Client/Connection.h>
 #include <Client/LocalConnection.h>
-#include <Columns/ColumnString.h>
+#include <Columns/IColumn.h>
 #include <Common/Exception.h>
 #include <Common/QueryScope.h>
 #include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Common/setThreadName.h>
-#include <Common/typeid_cast.h>
 #include <Core/Defines.h>
 #include <Core/Protocol.h>
 #include <Core/Settings.h>
@@ -584,7 +583,7 @@ bool Autocomplete::fetch(
                 if (block.columns() != 1)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong number of columns received for query to read the query history");
 
-                const ColumnString & column = typeid_cast<const ColumnString &>(*block.getByPosition(0).column);
+                const auto & column = *block.getByPosition(0).column;
                 const size_t rows = block.rows();
                 history.reserve(history.size() + rows);
                 for (size_t i = 0; i < rows; ++i)
