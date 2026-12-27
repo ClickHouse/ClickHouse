@@ -181,6 +181,7 @@ public:
     }
 
     FunctionOverloadResolverPtr recreateOverloadResolver() const override;
+    FunctionOverloadResolverPtr createRelatedComparison(std::string_view name) const override { return function->createRelatedComparison(name); }
 
 private:
     std::shared_ptr<IFunction> function;

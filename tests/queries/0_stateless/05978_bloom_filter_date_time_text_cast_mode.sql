@@ -44,4 +44,13 @@ SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM tab WHERE
 SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'best_effort') WHERE d = '20260102' SETTINGS cast_string_to_date_time_mode = 'basic', force_data_skipping_indices = 'idx_d';
 SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'basic') WHERE d = '20260102' SETTINGS cast_string_to_date_time_mode = 'best_effort', force_data_skipping_indices = 'idx_d';
 
+-- So do the comparisons index analysis builds from a pushed-down one: the inverse of a negated comparison and the branches of `ifNull` and `coalesce`.
+SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'best_effort') WHERE NOT (d != '20260102') SETTINGS cast_string_to_date_time_mode = 'basic', force_data_skipping_indices = 'idx_d';
+SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'basic') WHERE NOT (d != '20260102') SETTINGS cast_string_to_date_time_mode = 'best_effort', force_data_skipping_indices = 'idx_d';
+SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'best_effort') WHERE ifNull(dn, toDateTime(0)) = '20260102' SETTINGS cast_string_to_date_time_mode = 'basic', force_data_skipping_indices = 'idx_dn';
+SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'basic') WHERE ifNull(dn, toDateTime(0)) = '20260102' SETTINGS cast_string_to_date_time_mode = 'best_effort', force_data_skipping_indices = 'idx_dn';
+SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'best_effort') WHERE coalesce(dn, toDateTime(0)) = '20260102' SETTINGS cast_string_to_date_time_mode = 'basic', force_data_skipping_indices = 'idx_dn';
+SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'basic') WHERE coalesce(dn, toDateTime(0)) = '20260102' SETTINGS cast_string_to_date_time_mode = 'best_effort', force_data_skipping_indices = 'idx_dn';
+SELECT count() FROM (SELECT * FROM tab SETTINGS cast_string_to_date_time_mode = 'best_effort') WHERE NOT (d != '20260102') SETTINGS cast_string_to_date_time_mode = 'basic', use_skip_indexes_on_data_read = 1;
+
 DROP TABLE tab;

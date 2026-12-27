@@ -1,10 +1,41 @@
 #include <Functions/FunctionsComparison.h>
 
+#include <Functions/IFunctionAdaptors.h>
 #include <Common/typeid_cast.h>
 
 
 namespace DB
 {
+
+/// Instantiated in equals.cpp, notEquals.cpp, less.cpp, greater.cpp, lessOrEquals.cpp, greaterOrEquals.cpp.
+extern template class FunctionComparison<EqualsOp, NameEquals>;
+extern template class FunctionComparison<NotEqualsOp, NameNotEquals>;
+extern template class FunctionComparison<LessOp, NameLess>;
+extern template class FunctionComparison<GreaterOp, NameGreater>;
+extern template class FunctionComparison<LessOrEqualsOp, NameLessOrEquals>;
+extern template class FunctionComparison<GreaterOrEqualsOp, NameGreaterOrEquals>;
+
+FunctionOverloadResolverPtr createComparisonOverloadResolver(std::string_view name, const ComparisonParams & params)
+{
+    auto make = [&]<template <typename, typename> class Op, typename Name>() -> FunctionOverloadResolverPtr
+    {
+        return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionComparison<Op, Name>>(params));
+    };
+
+    if (name == NameEquals::name)
+        return make.template operator()<EqualsOp, NameEquals>();
+    if (name == NameNotEquals::name)
+        return make.template operator()<NotEqualsOp, NameNotEquals>();
+    if (name == NameLess::name)
+        return make.template operator()<LessOp, NameLess>();
+    if (name == NameGreater::name)
+        return make.template operator()<GreaterOp, NameGreater>();
+    if (name == NameLessOrEquals::name)
+        return make.template operator()<LessOrEqualsOp, NameLessOrEquals>();
+    if (name == NameGreaterOrEquals::name)
+        return make.template operator()<GreaterOrEqualsOp, NameGreaterOrEquals>();
+    return nullptr;
+}
 
 namespace ErrorCodes
 {
