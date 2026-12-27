@@ -175,7 +175,11 @@ void putRunsInPositionOrder(size_t * first, size_t size, size_t offset, const Co
     }
 
     for (size_t element = 0; element < size; ++element)
-        first[next_place[run_of_element[element]]++] = offset + element;
+    {
+        Index & place = next_place[run_of_element[element]];
+        first[place] = offset + element;
+        ++place;
+    }
 }
 
 /// In a range sorted by `less` that holds the positions `offset`, `offset + 1`, ... in some order,
