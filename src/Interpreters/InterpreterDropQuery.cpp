@@ -85,6 +85,7 @@ namespace ErrorCodes
     extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int ASYNC_LOAD_CANCELED;
     extern const int TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT;
+    extern const int DATABASE_ACCESS_DENIED;
 }
 
 namespace ActionLocks
@@ -880,6 +881,13 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     bool stop_replication = false;
 
     getContext()->checkAccess(AccessType::DROP_DATABASE, database_name);
+
+    if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+    {
+        if (truncate)
+            throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Cannot truncate database with temporary tables.");
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Cannot detach database with temporary tables.");
+    }
 
     auto * const db_replicated = dynamic_cast<DatabaseReplicated *>(database.get());
     if (truncate && db_replicated)
