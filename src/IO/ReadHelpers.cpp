@@ -1739,12 +1739,19 @@ ReturnType readDateTimeTextFallback(
                 return false;
         }
 
+        /// The digits are checked in both modes: otherwise a malformed value like `2021-0:-12` would be silently read
+        /// as a different date.
+        if (!isNumericASCII(s[0]) || !isNumericASCII(s[1]) || !isNumericASCII(s[2]) || !isNumericASCII(s[3])
+            || !isNumericASCII(s[5]) || !isNumericASCII(s[6]) || !isNumericASCII(s[8]) || !isNumericASCII(s[9]))
+        {
+            if constexpr (throw_exception)
+                throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse DateTime {}", std::string_view(s, date_broken_down_length));
+            else
+                return false;
+        }
+
         if constexpr (!throw_exception)
         {
-            if (!isNumericASCII(s[0]) || !isNumericASCII(s[1]) || !isNumericASCII(s[2]) || !isNumericASCII(s[3])
-                || !isNumericASCII(s[5]) || !isNumericASCII(s[6]) || !isNumericASCII(s[8]) || !isNumericASCII(s[9]))
-                return false;
-
             if (!isSymbolIn(s[4], allowed_date_delimiters) || !isSymbolIn(s[7], allowed_date_delimiters))
                 return false;
         }
@@ -1770,12 +1777,17 @@ ReturnType readDateTimeTextFallback(
                     return false;
             }
 
+            if (!isNumericASCII(s[0]) || !isNumericASCII(s[1]) || !isNumericASCII(s[3]) || !isNumericASCII(s[4])
+                || !isNumericASCII(s[6]) || !isNumericASCII(s[7]))
+            {
+                if constexpr (throw_exception)
+                    throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse time component of DateTime {}", std::string_view(s, time_broken_down_length));
+                else
+                    return false;
+            }
+
             if constexpr (!throw_exception)
             {
-                if (!isNumericASCII(s[0]) || !isNumericASCII(s[1]) || !isNumericASCII(s[3]) || !isNumericASCII(s[4])
-                    || !isNumericASCII(s[6]) || !isNumericASCII(s[7]))
-                    return false;
-
                 if (!isSymbolIn(s[2], allowed_time_delimiters) || !isSymbolIn(s[5], allowed_time_delimiters))
                     return false;
             }
