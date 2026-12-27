@@ -14,6 +14,7 @@
 #include <base/hex.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Core/UUID.h>
 #include <IO/Archives/IArchiveReader.h>
 #include <IO/Archives/IArchiveWriter.h>
@@ -76,6 +77,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INSECURE_PATH;
     extern const int FAULT_INJECTED;
+    extern const int OPENSSL_ERROR;
 }
 
 namespace fs = std::filesystem;
@@ -106,6 +108,60 @@ namespace
     {
         return hexChecksum(size_and_checksum.second) + std::to_string(size_and_checksum.first);
     }
+
+    /// Passes the metadata to the parser and computes its SHA-256 from the same bytes, so the digest describes exactly
+    /// what was parsed. Reads `in` in place and hashes what was read from it, as `HashingReadBuffer` does.
+    class ReadBufferWithSHA256 final : public ReadBuffer
+    {
+    public:
+        explicit ReadBufferWithSHA256(ReadBuffer & in_)
+            : ReadBuffer(in_.buffer().begin(), in_.buffer().size(), in_.offset())
+            , in(in_)
+            , hashing_begin(pos)
+            , ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free)
+        {
+            if (!ctx)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MD_CTX_new failed: {}", getOpenSSLErrors());
+            if (EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestInit_ex failed: {}", getOpenSSLErrors());
+        }
+
+        /// Lowercase hex. A successful parse reads the input to its end (see `Poco::XML::ParserEngine::parseByteInputStream`),
+        /// so then it covers the whole metadata.
+        String finalize()
+        {
+            hashReadBytes();
+            unsigned char digest[EVP_MAX_MD_SIZE];
+            unsigned int size = 0;
+            if (EVP_DigestFinal_ex(ctx.get(), digest, &size) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestFinal_ex failed: {}", getOpenSSLErrors());
+            return hexString(digest, size);
+        }
+
+    private:
+        bool nextImpl() override
+        {
+            hashReadBytes();
+            in.position() = pos;
+            if (!in.next())
+                return false;
+            working_buffer = in.buffer();
+            nextimpl_working_buffer_offset = in.offset();
+            hashing_begin = in.position();
+            return true;
+        }
+
+        void hashReadBytes()
+        {
+            if (EVP_DigestUpdate(ctx.get(), hashing_begin, pos - hashing_begin) != 1)
+                throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestUpdate failed: {}", getOpenSSLErrors());
+            hashing_begin = pos;
+        }
+
+        ReadBuffer & in;
+        Position hashing_begin;
+        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx;
+    };
 
     /// We store entries' file names in the backup without leading slashes.
     String removeLeadingSlash(const String & path)
@@ -892,8 +948,12 @@ void BackupImpl::readBackupMetadata()
     /// The metadata is parsed while it is read, in chunks, instead of being read into one string first: it has
     /// a record per file and can take gigabytes for a backup of many files.
     ReadBuffer & metadata_in = *in;
+    /// The stream owns the hashing buffer: the constructor taking a reference adds a `ReadBufferWrapper`, which drops
+    /// the position of a buffer that is refilled with a non-zero offset.
+    auto hashing_metadata_in = std::make_unique<ReadBufferWithSHA256>(metadata_in);
+    ReadBufferWithSHA256 & hashed_metadata_in = *hashing_metadata_in;
     /// The parser reads the stream from start to end and never seeks, so the stream doesn't need the size.
-    StdIStreamFromReadBuffer metadata_stream(std::move(in), /*size=*/ 0);
+    StdIStreamFromReadBuffer metadata_stream(std::move(hashing_metadata_in), /*size=*/ 0);
     /// `std::istream` swallows an exception thrown by the buffer and only sets `badbit`, which the parser takes
     /// for the end of the data. Rethrow it instead, so a read error isn't reported as a malformed manifest.
     metadata_stream.exceptions(std::ios::badbit);
@@ -914,6 +974,8 @@ void BackupImpl::readBackupMetadata()
     /// Callbacks must not throw through expat; a captured exception is rethrown here.
     if (handler.saved_exception)
         std::rethrow_exception(handler.saved_exception);
+
+    metadata_sha256 = hashed_metadata_in.finalize();
 
     /// A well-formed but incomplete manifest (no <contents>) leaves the header unapplied - version/uuid
     /// unset - and must be rejected instead of being treated as an empty backup.
