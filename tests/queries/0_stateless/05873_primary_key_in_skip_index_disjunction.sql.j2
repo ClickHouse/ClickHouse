@@ -59,7 +59,7 @@ SETTINGS max_insert_threads = 1, max_block_size = 65536;
 -- Read-time index analysis reads only the two matching granules.
 SELECT count() FROM t_pk WHERE k = 111 OR b = 111 SETTINGS use_skip_indexes_on_data_read = 1, log_comment = '05873_read_time';
 SYSTEM FLUSH LOGS query_log;
-SELECT read_rows FROM system.query_log
+SELECT read_rows, ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks'] > 0 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '05873_read_time' AND type = 'QueryFinish';
 
 -- `p = 0` is folded per part: true in one partition, false in the others, which skip granules.
@@ -112,8 +112,24 @@ SETTINGS max_insert_threads = 1, max_block_size = 65536;
 
 SELECT count() FROM t_g4 WHERE k = 111 OR b = 111 SETTINGS use_skip_indexes_on_data_read = 1, log_comment = '05873_read_time_g4';
 SYSTEM FLUSH LOGS query_log;
-SELECT read_rows FROM system.query_log
+SELECT read_rows, ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks'] > 0 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '05873_read_time_g4' AND type = 'QueryFinish';
+
+-- A `minmax` index evaluated in batches. Merging ranges over short gaps restores the granules that it rejects,
+-- so each of them has to be recorded.
+CREATE TABLE t_bulk (k UInt32, a UInt32, b UInt32, INDEX ia a TYPE minmax GRANULARITY 4, INDEX ib b TYPE minmax GRANULARITY 4)
+ENGINE = MergeTree ORDER BY k SETTINGS {{ table_settings }};
+INSERT INTO t_bulk SELECT number, intDiv(number, 256) % 3, 10000 - number FROM numbers(10000)
+SETTINGS max_insert_threads = 1, max_block_size = 65536;
+
+SET secondary_indexes_enable_bulk_filtering = 1, use_minmax_index_bulk_filtering = 1, minmax_index_bulk_filtering_min_granules = 0,
+    merge_tree_min_rows_for_seek = 1000000;
+{{ check('t_bulk', "a = 0 AND (k = 400 OR b = 400)") }}
+SELECT count() FROM t_bulk WHERE a = 0 AND (k = 400 OR b = 400) SETTINGS log_comment = '05873_bulk';
+SET merge_tree_min_rows_for_seek = 0;
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['IndexBulkFilteringEvaluatedGranules'] > 0 FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '05873_bulk' AND type = 'QueryFinish';
 
 -- Under parallel replicas a read task evaluates the indexes over its own marks, which rarely start at the first mark of the part.
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 3, parallel_replicas_local_plan = 0,
@@ -144,3 +160,4 @@ DROP TABLE t_two;
 DROP TABLE t_group;
 DROP TABLE t_null;
 DROP TABLE t_g4;
+DROP TABLE t_bulk;
