@@ -1,0 +1,26 @@
+pos
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+whitespace, a sign and zeros before the digit; what follows the digits is not read
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+POINT(1 2)
+values that are not 2 or 3
+posList
+LINESTRING(1 2,3 4)
+LINESTRING(1 2,4 5)
+LINESTRING(1 2,4 5)
+POLYGON((0 0,4 0,4 4,0 0))
+a value of tens of megabytes
+POINT(0 0)	POINT(0 0)

@@ -1248,15 +1248,22 @@ private:
         if (!xml.attribute("srsDimension", attribute_value) && !xml.attribute("dimension", attribute_value))
             return 2;
 
-        size_t i = 0;
-        while (i < attribute_value.size() && (isSpace(attribute_value[i]) || attribute_value[i] == '\v' || attribute_value[i] == '\f'))
-            ++i;
+        /// The value has been read with looks at the query, and it is gone through once more here: it can be megabytes
+        /// of whitespace or of zeros before the digit, so both runs are gone through with looks at the query as well.
+        size_t i = skipWithInterrupt(attribute_value, 0, [](char c) { return isSpace(c) || c == '\v' || c == '\f'; });
         const bool is_negative = i < attribute_value.size() && attribute_value[i] == '-';
         if (i < attribute_value.size() && (attribute_value[i] == '-' || attribute_value[i] == '+'))
             ++i;
         size_t dimension = 0;
-        for (; i < attribute_value.size() && isDigit(attribute_value[i]); ++i)
-            dimension = std::min<size_t>(dimension * 10 + static_cast<size_t>(attribute_value[i] - '0'), 1000);
+        const char * digit = attribute_value.data() + i;
+        scanTokenWithInterrupt(digit, attribute_value.data() + attribute_value.size(), [&]
+        {
+            if (!isDigit(*digit))
+                return false;
+            dimension = std::min<size_t>(dimension * 10 + static_cast<size_t>(*digit - '0'), 1000);
+            ++digit;
+            return true;
+        });
 
         if (is_negative || (dimension != 2 && dimension != 3))
             xml.fail("the dimension of the positions is not 2 or 3");
