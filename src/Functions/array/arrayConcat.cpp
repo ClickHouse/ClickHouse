@@ -2,6 +2,9 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/GatherUtils/GatherUtils.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
@@ -12,6 +15,33 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+FunctionStability FunctionArrayConcat::getStability(const ColumnsWithTypeAndName & arguments) const
+{
+    /// For any arrays: the common type of the elements can be a `DateTime` for an element of type `Date`.
+    if (arguments.empty())
+        return FunctionStability::DependsOnDefaultTimeZone;
+
+    /// The types as `executeImpl` receives them: a NULL argument makes the result NULL without a conversion,
+    /// and `LowCardinality` is removed by the default implementation.
+    DataTypes types;
+    for (const auto & argument : arguments)
+    {
+        auto type = recursiveRemoveLowCardinality(argument.type);
+        if (!type->onlyNull())
+            types.push_back(removeNullable(type));
+    }
+
+    if (types.size() < 2)
+        return FunctionStability::Stable;
+
+    const auto result_type = getReturnTypeImpl(types);
+    FunctionStability res = FunctionStability::Stable;
+    for (const auto & type : types)
+        if (!type->equals(*result_type))
+            res |= getStabilityOfConversion(type, result_type);
+    return res;
 }
 
 ColumnPtr FunctionArrayConcat::executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const

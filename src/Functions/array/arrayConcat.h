@@ -27,6 +27,10 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override;
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+
+    /// The arrays are converted to the result type with `CAST`, e.g. an `Array(Date)` to an `Array(DateTime)`
+    /// in the default time zone, so the function is as stable as these conversions.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override;
 };
 
 }

@@ -263,6 +263,19 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override { return inner->getResultType(); }
 
+    /// `inner` converts the arrays (the tuples) to the result type, e.g. an `Array(Date)` and an added `DateTime` to an `Array(DateTime)`.
+    [[nodiscard]] FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.empty())
+            return inner->getStability({});
+
+        ColumnsWithTypeAndName wrapped;
+        wrapped.reserve(arguments.size());
+        for (size_t i = 0; i < arguments.size(); ++i)
+            wrapped.push_back(is_element[i] ? wrapAsElement({nullptr, arguments[i].type, arguments[i].name}, into_array, 0) : arguments[i]);
+        return inner->getStability(wrapped);
+    }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         ColumnsWithTypeAndName wrapped;
