@@ -22,6 +22,10 @@ size_t getMaxBytesBeforeExternalProcessing(size_t max_bytes, double max_bytes_ra
 /// Memory the current thread can still allocate before the strictest hard limit of its query, user or the server; none if no limit is set.
 std::optional<UInt64> getCurrentQueryAvailableMemory();
 
+/// Snapshot of allocation headroom under the current query, user and server hard limits, including this
+/// thread's deferred allocations and the server's RSS limit check. It does not reserve memory against concurrent allocations.
+std::optional<UInt64> getCurrentQueryAvailableMemoryForAllocation();
+
 /// Return current query tracked memory usage
 Int64 getCurrentQueryMemoryUsage();
 
