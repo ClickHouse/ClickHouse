@@ -83,7 +83,6 @@ public:
 
     bool hasExplicitNames() const { return has_explicit_names; }
 
-    /// Whether `name` can be the name of a `Tuple` element: it must be non-empty and not `null`.
     static bool isValidElementName(const String & name) { return !name.empty() && name != "null"; }
 
     /// Whether `names` can be the element names of a named `Tuple`: they must be valid and unique.

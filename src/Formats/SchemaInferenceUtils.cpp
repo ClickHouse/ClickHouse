@@ -148,8 +148,7 @@ namespace
                     {
                         auto rhs_type_copy = rhs_type;
                         transform_types(type, rhs_type_copy);
-                        /// If types for the same path are different even after transform, we cannot merge these objects,
-                        /// unless the path is inside an object that will be JSON.
+                        /// If types for the same path are different even after transform, we cannot merge these objects, except inside JSON.
                         if (!type->equals(*rhs_type_copy) && !isInsideJSON(rhs_path))
                             return false;
                     }
@@ -196,7 +195,6 @@ namespace
         }
 
     private:
-        /// Whether the path is inside an object that becomes JSON.
         bool isInsideJSON(const VectorWithMemoryTracking<String> & path) const
         {
             if (json_objects.empty())
@@ -243,7 +241,7 @@ namespace
                 }
                 else
                 {
-                    /// The types below this node are not checked: JSON can hold values of different types in one path.
+                    /// JSON can hold values of different types in one path.
                     object_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
                 }
 
@@ -273,7 +271,7 @@ namespace
         };
 
         Paths paths;
-        /// Paths of the objects that have a key that makes them JSON (see PathNode::getType).
+        /// Paths of the objects that become JSON.
         UnorderedSetWithMemoryTracking<VectorWithMemoryTracking<String>, PathHash> json_objects;
     };
 
@@ -696,8 +694,7 @@ namespace
         }
     }
 
-    /// If we have both JSON and named Tuples, change the Tuples to JSON, because it can hold any object.
-    /// It is not so for a JSON type with parameters, like JSON(a Int64), that a file can declare.
+    /// If we have both JSON and named Tuples, change the Tuples to JSON. Only JSON without parameters can hold any object.
     void transformJSONAndNamedTuplesToJSON(DataTypes & data_types, TypeIndexesSet & type_indexes)
     {
         if (!type_indexes.contains(TypeIndex::Object) || !type_indexes.contains(TypeIndex::Tuple))
