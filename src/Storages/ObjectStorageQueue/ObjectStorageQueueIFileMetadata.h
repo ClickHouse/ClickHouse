@@ -235,9 +235,7 @@ protected:
     }
     virtual void prepareFailedRequestsImpl(Coordination::Requests & requests, bool retriable);
 
-    virtual void debugFinalizeProcessed();
-    virtual void debugFinalizeFailed();
-    virtual void debugFinalizeResetProcessing();
+    void debugCheckProcessingNodeReleased();
 
     /// Whether the cached file status alone already tells that the file
     /// must not be processed, so keeper does not have to be asked at all.
