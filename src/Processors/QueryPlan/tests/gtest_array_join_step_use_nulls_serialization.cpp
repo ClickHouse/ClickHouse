@@ -1,7 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
+#include <Core/SerializationVersions.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/WriteBufferFromString.h>
@@ -41,9 +42,7 @@ UInt8 serializeAndGetFlags(const ArrayJoinStep & step, UInt64 version)
     String buffer;
     WriteBufferFromString out(buffer);
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = version;
-    ctx.step_version = arrayJoinStepVersion(version);
+    IQueryPlanStep::Serialization ctx{out, registry, QueryPlanSerializationVersion(version), arrayJoinStepVersion(version)};
     step.serialize(ctx);
     out.finalize();
     EXPECT_FALSE(buffer.empty());
@@ -59,8 +58,8 @@ UInt8 serializeAndGetFlags(const ArrayJoinStep & step, UInt64 version)
 /// its semantics did not change at all.
 TEST(ArrayJoinStep, UseNullsFlagIsNormalizedToLeftArrayJoin)
 {
-    /// The flag is carried by version 1 of the step, written from the global version that introduced it.
-    EXPECT_EQ(arrayJoinStepVersion(DBMS_QUERY_PLAN_SERIALIZATION_VERSION), 1);
+    /// The flag is carried by version 2 of the step, written from the global version that introduced it.
+    EXPECT_EQ(arrayJoinStepVersion(DBMS_QUERY_PLAN_SERIALIZATION_VERSION), 2);
     EXPECT_EQ(arrayJoinStepVersion(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_USE_NULLS - 1), 0);
 
     auto header = makeHeader();
@@ -78,7 +77,7 @@ TEST(ArrayJoinStep, UseNullsFlagIsNormalizedToLeftArrayJoin)
         EXPECT_EQ(step.getOutputHeader()->getByName("arr").type->getName(), "UInt64");
 
         UInt8 flags = serializeAndGetFlags(step, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
-        EXPECT_EQ(flags & 32, 0);
+        EXPECT_EQ(flags & 64, 0);
 
         /// An older peer must still accept it.
         EXPECT_NO_THROW(serializeAndGetFlags(step, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_USE_NULLS - 1));
@@ -96,7 +95,7 @@ TEST(ArrayJoinStep, UseNullsFlagIsNormalizedToLeftArrayJoin)
         EXPECT_EQ(step.getOutputHeader()->getByName("arr").type->getName(), "Nullable(UInt64)");
 
         UInt8 flags = serializeAndGetFlags(step, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
-        EXPECT_EQ(flags & 32, 32);
+        EXPECT_EQ(flags & 64, 64);
 
         EXPECT_THROW(
             serializeAndGetFlags(step, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_USE_NULLS - 1),
