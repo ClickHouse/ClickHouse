@@ -368,10 +368,22 @@ void IAggregateFunction::addBatchIndexedSinglePlace(
     Arena * arena) const
 {
     const auto add_one = getAddressOfAddFunction();
+    const auto selection = getRowSelection();
+    if (selection.kind == AggregateFunctionRowSelection::Kind::AnyRow && row_begin < row_end)
+    {
+        add_one(this, place, columns, value_indexes.getIndexAt(row_begin), arena);
+        return;
+    }
+
+    const bool skips_repeats = selection.ignoresRepeatedRows();
     value_indexes.visitIndexes([&](const auto & indexes)
     {
         for (size_t i = row_begin; i < row_end; ++i)
+        {
+            if (skips_repeats && i > row_begin && indexes[i] == indexes[i - 1])
+                continue;
             add_one(this, place, columns, indexes[i], arena);
+        }
     });
 }
 

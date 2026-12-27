@@ -128,6 +128,26 @@ void Aggregator::PreparedAggregateInputs::prepareKeys(const AggregatedDataVarian
     replaceNegativeZeros(keys, materialized_columns);
 }
 
+Columns Aggregator::PreparedAggregateInputs::prepareInOrderKeys(bool hash_keys)
+{
+    /// The sort description may contain duplicates. Only prepare each grouping key once.
+    const auto & positions = aggregator.keys_positions;
+    Columns ordered_keys(positions.size());
+    for (size_t i = 0; i < positions.size(); ++i)
+        ordered_keys[i] = removeSpecialRepresentations(view.full(positions[i]))->convertToFullColumnIfConst();
+
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    /// Keep the original values for finding the sorted ranges and emitting their keys.
+    if (hash_keys)
+    {
+        keys.resize(ordered_keys.size());
+        for (size_t i = 0; i < keys.size(); ++i)
+            keys[i] = ordered_keys[i].get();
+        replaceNegativeZeros(keys, materialized_columns);
+    }
+    return ordered_keys;
+}
+
 bool Aggregator::PreparedAggregateInputs::repeatedValuesAddNothing()
 {
     if (!indexed_keys)
@@ -216,7 +236,11 @@ const IColumn * Aggregator::PreparedAggregateInputs::prepareArgument(
 
     /// `addBatchSparse` requires a top-level sparse column with defaults. A dense
     /// tuple with sparse elements must have its nested columns expanded too.
-    if (!allow_sparse || !column->isSparse() || !column->getNumberOfDefaultRows())
+    /// In-order aggregation must keep defaults at their input positions. The sparse
+    /// batch adds them together at the end of a run, changing e.g. `groupArray`.
+    if (aggregator.params.aggregation_in_order)
+        column = removeSpecialRepresentations(column);
+    else if (!allow_sparse || !column->isSparse() || !column->getNumberOfDefaultRows())
         column = recursiveRemoveSparse(column);
 
     if (allow_dictionary && canUseDictionary(*column))

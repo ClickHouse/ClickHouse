@@ -63,7 +63,11 @@
 
     <query>SELECT URL, r FROM hits_10m_single ARRAY JOIN range(2) AS r LIMIT 1 BY URL FORMAT Null</query>
     <query>SELECT uniqExact(URL) FROM hits_10m_single ARRAY JOIN range(4) AS r FORMAT Null</query>
+
+    <!-- In-order aggregation reads the first URL, compares the URLs of a run, or groups a run by an unsorted suffix. -->
     <query>SELECT CounterID, any(URL), count() FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY CounterID FORMAT Null SETTINGS optimize_aggregation_in_order = 1</query>
+    <query>SELECT CounterID, min(URL), max(URL) FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY CounterID FORMAT Null SETTINGS optimize_aggregation_in_order = 1</query>
+    <query>SELECT CounterID, RegionID, min(URL), count() FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY CounterID, RegionID FORMAT Null SETTINGS optimize_aggregation_in_order = 1</query>
 
     <!-- The extremes of a replicated column read the values that the rows reference, without a full copy. -->
     <query>SELECT URL FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 20000 FORMAT Null SETTINGS extremes = 1</query>

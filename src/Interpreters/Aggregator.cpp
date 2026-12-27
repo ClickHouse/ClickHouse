@@ -2653,14 +2653,9 @@ public:
             const IColumn * values = usedValues(inst.batch_arguments[0], nullptr);
             inst.batch_that->addBatchSinglePlace(0, values->size(), place, &values, arena);
         }
-        else if (inst.input == Instruction::Input::Indexed)
+        else if (inst.input == Instruction::Input::Indexed && inst.batch_that->getRowSelection().ignoresRepeatedRows()
+            && inst.batch_arguments[0]->size() <= end - begin)
         {
-            if (!inst.batch_that->getRowSelection().ignoresRepeatedRows())
-            {
-                inst.batch_that->addBatchIndexedSinglePlace(begin, end, place, inst.batch_arguments, *inst.value_indexes, arena);
-                return;
-            }
-
             const auto & selection = firstReferences(*inst.value_indexes, inst.batch_arguments[0]->size());
             if (!selection.positions)
             {
@@ -2679,6 +2674,12 @@ public:
 
     static void addRows(size_t row_begin, size_t row_end, const Instruction & inst, AggregateDataPtr place, Arena * arena)
     {
+        if (inst.input == Instruction::Input::Indexed)
+        {
+            inst.batch_that->addBatchIndexedSinglePlace(row_begin, row_end, place, inst.batch_arguments, *inst.value_indexes, arena);
+            return;
+        }
+
         if (inst.offsets)
         {
             row_begin = inst.offsets[static_cast<ssize_t>(row_begin) - 1];
@@ -2948,7 +2949,8 @@ void NO_INLINE Aggregator::executeOnIntervalWithoutKey(
         return;
     }
 
-    /// The in-order transform expands the chunk before splitting it into runs.
+    /// A block may have thousands of short sorted runs. Read the indexes in each
+    /// run directly so we never initialize a dictionary-sized bitmap per group.
     for (auto * inst = aggregate_instructions; inst->that; ++inst)
         SinglePlaceBatch::addRows(row_begin, row_end, *inst, res + inst->state_offset, data_variants.aggregates_pool);
 }

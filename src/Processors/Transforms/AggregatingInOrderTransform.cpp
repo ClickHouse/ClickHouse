@@ -4,7 +4,6 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/ColumnAggregateFunction.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
@@ -77,12 +76,7 @@ AggregatingInOrderTransform::AggregatingInOrderTransform(
         group_by_description.emplace_back(column_description, res_header.getPositionByName(column_description.column_name));
     }
 
-    if (sort_description_for_merging.size() < group_by_description_.size())
-    {
-        group_by_key = true;
-        /// group_by_description may contains duplicates, so we use keys_size from Aggregator::params
-        key_columns_raw.resize(params->params.keys_size);
-    }
+    group_by_key = sort_description_for_merging.size() < group_by_description_.size();
 
     /// The `ORDER BY` may extend past the columns the input is sorted by; a boundary of the
     /// sorted columns alone is then a boundary of the `ORDER BY` prefix as well.
@@ -118,14 +112,16 @@ static Int64 getCurrentMemoryUsage()
 
 void AggregatingInOrderTransform::consume(Chunk chunk)
 {
-    /// The keys and the arguments are read in their full form. The conversion runs here, in `work`, because `prepare`
-    /// must not do work that grows with the data.
-    removeSpecialColumnRepresentations(chunk);
-    const Columns & columns = chunk.getColumns();
-
     size_t rows = chunk.getNumRows();
     if (rows == 0)
         return;
+
+    /// Merging reads state pointers directly. For new groups, expand just the keys
+    /// and let each aggregate read its arguments through their indexes when possible.
+    /// These conversions belong in `work` because `prepare` must not do work that grows with the data.
+    if (params->params.only_merge)
+        removeSpecialColumnRepresentations(chunk);
+    const Columns & columns = chunk.getColumns();
 
     if (!is_consume_started)
     {
@@ -137,20 +133,7 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     src_bytes += chunk.bytes();
 
     Aggregator::PreparedAggregateInputs prepared(params->aggregator, columns, key_columns_raw);
-    Columns materialized_columns;
-    Columns key_columns(params->params.keys_size);
-    for (size_t i = 0; i < params->params.keys_size; ++i)
-    {
-        const auto pos = inputs.front().getHeader().getPositionByName(params->params.keys[i]);
-        key_columns[i] = columns.at(pos)->convertToFullColumnIfConst();
-        if (group_by_key)
-            key_columns_raw[i] = key_columns[i].get();
-    }
-
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    /// Only the hashed keys are replaced; `key_columns` keep the original values for finding the sorted ranges.
-    if (group_by_key)
-        replaceNegativeZeros(key_columns_raw, materialized_columns);
+    Columns key_columns = prepared.prepareInOrderKeys(group_by_key);
 
     if (!params->params.only_merge)
         prepared.prepareArguments(aggregate_columns);

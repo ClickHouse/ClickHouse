@@ -29,6 +29,11 @@ public:
     PreparedAggregateInputs(const Aggregator &, Columns &&, ColumnRawPtrs &) = delete;
 
     void prepareKeys(const AggregatedDataVariants & result, bool non_empty);
+
+    /// Run boundaries need one key per input row. A partially sorted grouping also
+    /// hashes the keys within each run, using the same columns except for negative zeros.
+    [[nodiscard]] Columns prepareInOrderKeys(bool hash_keys);
+
     void prepareArguments(AggregateColumns & arguments, bool may_stage = false);
 
     [[nodiscard]] const Columns & columns() const { return view.getColumns(); }
