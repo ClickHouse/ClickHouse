@@ -1,0 +1,13 @@
+Production
+t_compact_off	MergeParts	1	0
+t_compact_off	MutatePart	1	0
+t_compact_on	MergeParts	1	1
+t_compact_on	MutatePart	1	1
+t_wide_off	MergeParts	1	0
+t_wide_off	MutatePart	1	0
+t_wide_on	MergeParts	1	1
+t_wide_on	MutatePart	1	1
+20000	99990000	100010000
+20000	99990000	100010000
+20000	99990000	100010000
+20000	99990000	100010000

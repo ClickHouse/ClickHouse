@@ -1,0 +1,91 @@
+-- NOSIGN, 'account', 'plain_key', 'CSV', 'auto', 'x UInt8'
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]', 'CSV', 'auto', 'x UInt8');
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]', 'CSV', 'auto', 'x UInt8');
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]', 'CSV', 'auto', 'x UInt8');
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]', 'CSV', 'auto', 'x UInt8');
+-- 'extra', 'account', 'plain_key'
+'blob', 'extra', '[HIDDEN]', '[HIDDEN]');
+'blob', 'extra', '[HIDDEN]', '[HIDDEN]');
+'blob', 'extra', '[HIDDEN]', '[HIDDEN]');
+'blob', 'extra', '[HIDDEN]', '[HIDDEN]');
+-- 'CSV', 'account', 'plain_key'
+'blob', 'CSV', '[HIDDEN]', '[HIDDEN]');
+'blob', 'CSV', '[HIDDEN]', '[HIDDEN]');
+'blob', 'CSV', '[HIDDEN]', '[HIDDEN]');
+'blob', 'CSV', '[HIDDEN]', '[HIDDEN]');
+-- 'CSV', 'none', 'account', 'plain_key'
+'blob', 'CSV', 'none', '[HIDDEN]', '[HIDDEN]');
+'blob', 'CSV', 'none', '[HIDDEN]', '[HIDDEN]');
+'blob', 'CSV', 'none', '[HIDDEN]', '[HIDDEN]');
+'blob', 'CSV', 'none', '[HIDDEN]', '[HIDDEN]');
+-- 'CSV', 'none', 'hive', 'plain_key', 'x UInt8'
+'blob', 'CSV', 'none', 'hive', '[HIDDEN]', 'x UInt8');
+'blob', 'CSV', 'none', 'hive', '[HIDDEN]', 'x UInt8');
+'blob', 'CSV', 'none', 'hive', '[HIDDEN]', 'x UInt8');
+'blob', 'CSV', 'none', 'hive', '[HIDDEN]', 'x UInt8');
+-- 'plain_key'
+'blob', '[HIDDEN]');
+'blob', '[HIDDEN]');
+'blob', '[HIDDEN]');
+'blob', '[HIDDEN]');
+-- 'plain_key', 'CSV', 'auto'
+'blob', '[HIDDEN]', 'CSV', 'auto');
+'blob', '[HIDDEN]', 'CSV', 'auto');
+'blob', '[HIDDEN]', 'CSV', 'auto');
+'blob', '[HIDDEN]', 'CSV', 'auto');
+-- 'account', ['plain_key']
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+-- 'account', 'plain_key\n'
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+-- 'account', 'plain\nkey plain_key', 'CSV'
+'blob', 'account', '[HIDDEN]', 'CSV');
+'blob', 'account', '[HIDDEN]', 'CSV');
+'blob', 'account', '[HIDDEN]', 'CSV');
+'blob', 'account', '[HIDDEN]', 'CSV');
+-- NOSIGN, 'account', ' plain_key '
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]');
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]');
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]');
+'blob', NOSIGN, '[HIDDEN]', '[HIDDEN]');
+-- 'account', 'plain_key'
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+'blob', 'account', '[HIDDEN]');
+-- 'account', 'plain_key', 'x UInt8'
+'blob', 'account', '[HIDDEN]', 'x UInt8');
+'blob', 'account', '[HIDDEN]', 'x UInt8');
+'blob', 'account', '[HIDDEN]', 'x UInt8');
+'blob', 'account', '[HIDDEN]', 'x UInt8');
+-- 'account', 'plain_key', 'CSV', 'gzip', 'hive', true, 'x UInt8'
+'blob', 'account', '[HIDDEN]', 'CSV', 'gzip', 'hive', true, 'x UInt8');
+'blob', 'account', '[HIDDEN]', 'CSV', 'gzip', 'hive', true, 'x UInt8');
+'blob', 'account', '[HIDDEN]', 'CSV', 'gzip', 'hive', true, 'x UInt8');
+'blob', 'account', '[HIDDEN]', 'CSV', 'gzip', 'hive', true, 'x UInt8');
+-- 'x UInt8'
+'blob', 'x UInt8');
+'blob', 'x UInt8');
+'blob', 'x UInt8');
+'blob', 'x UInt8');
+-- 'CSV', 'auto', 'x UInt8'
+'blob', 'CSV', 'auto', 'x UInt8');
+'blob', 'CSV', 'auto', 'x UInt8');
+'blob', 'CSV', 'auto', 'x UInt8');
+'blob', 'CSV', 'auto', 'x UInt8');
+-- 'CSV', 'ZSTD', 'wildcard', false, 'auto'
+'blob', 'CSV', 'ZSTD', 'wildcard', false, 'auto');
+'blob', 'CSV', 'ZSTD', 'wildcard', false, 'auto');
+'blob', 'CSV', 'ZSTD', 'wildcard', false, 'auto');
+'blob', 'CSV', 'ZSTD', 'wildcard', false, 'auto');
+-- other positions
+SELECT * FROM azureBlobStorage('https://account.blob.core.windows.net/container/blob', '[HIDDEN]', 'CSV');
+SELECT * FROM azureBlobStorage('https://account.blob.core.windows.net/container/blob', '[HIDDEN]', 'CSV');
+BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', '[HIDDEN]', '[HIDDEN]', 'account', '[HIDDEN]');
+BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', '[HIDDEN]', equals(blob_path, 'blob'), 'account', '[HIDDEN]');
+BACKUP TABLE t TO AzureBlobStorage('https://account.blob.core.windows.net', 'container', 'blob', 'account', '[HIDDEN]');
