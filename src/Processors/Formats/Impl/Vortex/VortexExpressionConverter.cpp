@@ -629,7 +629,9 @@ VortexExpressionPtr VortexExpressionConverter::tryConvertTopKThreshold(const For
         return nullptr;
     /// Floating-point values the scan orders differently, see `makeFloatComparison`.
     const DataTypePtr & type = header_column->type;
-    if (!type->equals(*tracker->getDataType()) || !(isNativeInteger(type) || isDateOrDate32OrDateTimeOrDateTime64(type)))
+    /// Both Utf8 and Binary compare bytes. The scan filters individual rows and cannot apply a collation.
+    const bool string_threshold = isString(type) && top_k_filter.filter_rows && !tracker->getCollator();
+    if (!type->equals(*tracker->getDataType()) || !(isNativeInteger(type) || isDateOrDate32OrDateTimeOrDateTime64(type) || string_threshold))
         return nullptr;
     const bool date_time_seconds = isDateTime(type) && fileType(field->type) == FileType::Timestamp
         && field->type.unit == ArrowIPC::flatbuf::TimeUnit_SECOND;

@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/ColumnsWithTypeAndName.h>
@@ -202,9 +203,14 @@ public:
       *
       * Default implementation just calls getColumn multiple times.
       * Subclasses can provide custom more efficient implementation.
+      *
+      * In short circuit case the caller passes an empty list of filters. The dictionary adds one filter
+      * for all attributes if a key has either all of them or none, and a filter for each attribute otherwise.
       */
     using RefDefaults = std::reference_wrapper<const Columns>;
-    using DefaultsOrFilter = std::variant<RefDefaults, RefFilter>;
+    using Filters = VectorWithMemoryTracking<IColumn::Filter>;
+    using RefFilters = std::reference_wrapper<Filters>;
+    using DefaultsOrFilter = std::variant<RefDefaults, RefFilters>;
     virtual Columns getColumns(
         const Strings & attribute_names,
         const DataTypes & attribute_types,
@@ -212,8 +218,12 @@ public:
         const DataTypes & key_types,
         DefaultsOrFilter defaults_or_filter) const
     {
-        bool is_short_circuit = std::holds_alternative<RefFilter>(defaults_or_filter);
+        bool is_short_circuit = std::holds_alternative<RefFilters>(defaults_or_filter);
         chassert(is_short_circuit || std::holds_alternative<RefDefaults>(defaults_or_filter));
+
+        IColumn::Filter * default_mask = nullptr;
+        if (is_short_circuit)
+            default_mask = &std::get<RefFilters>(defaults_or_filter).get().emplace_back();
 
         size_t attribute_names_size = attribute_names.size();
 
@@ -225,7 +235,7 @@ public:
             const auto & attribute_name = attribute_names[i];
             const auto & attribute_type = attribute_types[i];
 
-            DefaultOrFilter var = is_short_circuit ? DefaultOrFilter{std::get<RefFilter>(defaults_or_filter).get()} :
+            DefaultOrFilter var = is_short_circuit ? DefaultOrFilter{*default_mask} :
                                                      std::get<RefDefaults>(defaults_or_filter).get()[i];
             result.emplace_back(getColumn(attribute_name, attribute_type, key_columns, key_types, var));
         }
