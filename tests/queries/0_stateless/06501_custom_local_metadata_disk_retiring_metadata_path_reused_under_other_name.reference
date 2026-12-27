@@ -1,0 +1,8 @@
+-- the old disk is unregistered, but not shut down yet
+0
+-- the new disk waits for the old one
+0
+1
+-- after the shutdown of the old disk
+1
+20

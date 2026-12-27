@@ -306,7 +306,7 @@ static CustomDiskMatches getOrCreateCustomDisk(
     const auto remote_host_filter_check = existing_definition ? RemoteHostFilterCheck::Warn : RemoteHostFilterCheck::Enforce;
     auto find_overlapping_disks = [&](const std::vector<std::pair<String, DiskPtr>> & disks)
     {
-        return DiskSelector::findPlainRewritableDisksOverlappingNewDisk(
+        return DiskSelector::findDisksOverlappingNewDisk(
             disk_name, *config, /* config_prefix */"", context, run_local_paths_check, remote_host_filter_check, disks);
     };
 

@@ -32,7 +32,7 @@ public:
     void initialize(const Poco::Util::AbstractConfiguration & config, const String & config_prefix, ContextPtr context, DiskValidator disk_validator = {});
 
     /// `retiring_disks` are the custom disks that are not in the selector anymore but are not shut down yet, see
-    /// `findPlainRewritableDisksOverlappingNewDisk`. A new disk overlapping one of them is not created.
+    /// `findDisksOverlappingNewDisk`. A new disk overlapping one of them is not created.
     [[nodiscard]] DiskSelectorPtr updateFromConfig(
         const Poco::Util::AbstractConfiguration & config,
         const String & config_prefix,
@@ -58,20 +58,20 @@ public:
     inline static const String DEFAULT_DISK_NAME = "default";
     inline static const String LOCAL_DISK_NAME = "local";
 
-    /// Whether `disk` and `other_disk` are different writable `plain_rewritable` disks with the same root (see
-    /// `getDiskRoot`), as checked for the disks of the selector in `recordDisk`. Two such disks would overwrite the
-    /// metadata of each other.
-    static bool arePlainRewritableDisksOverlapping(const DiskPtr & disk, const DiskPtr & other_disk);
+    /// Whether `disk` and `other_disk` are different writable disks with the same root (see `getDiskRoot`), as checked for
+    /// the disks of the selector in `recordDisk`. Two such disks would overwrite the files of each other: the metadata of a
+    /// `plain_rewritable` disk, or the local metadata directory of a disk with `local` metadata (with its queue of blobs to remove).
+    static bool areDisksOverlapping(const DiskPtr & disk, const DiskPtr & other_disk);
 
     /// The names of the disks in `disks` that a disk not created yet, described by the configuration at `config_prefix`,
-    /// would overlap with, as in `arePlainRewritableDisksOverlapping`. The check has to be done before the disk is
-    /// created: a `plain_rewritable` metadata storage loads its metadata in the constructor, which may already write to
-    /// the object storage. So only the object storages of the new disk are created here (they do not write anything),
-    /// and only if its configuration may give it `plain_rewritable` metadata and some disk in `disks` is a writable
-    /// plain disk. A read-only new disk (the `read_only` setting) or object storage overlaps nothing, because it cannot
-    /// overwrite the metadata of another disk. `run_local_paths_check` and `remote_host_filter_check` are as for the
-    /// creation of the disk itself.
-    static std::vector<String> findPlainRewritableDisksOverlappingNewDisk(
+    /// would overlap with, as in `areDisksOverlapping`. The check has to be done before the disk is created: its constructor
+    /// may already write to its storage (a `plain_rewritable` metadata storage loads its metadata there, a `local` metadata
+    /// storage loads and may rewrite its queue of blobs to remove). The root of a `local` disk and of a disk with `local`
+    /// metadata is known from the configuration. For a disk that may get `plain_rewritable` metadata, only its object
+    /// storages are created here (they do not write anything), and only if some disk in `disks` is writable. A read-only
+    /// new disk (the `read_only` setting) or object storage overlaps nothing, because it cannot overwrite the files of
+    /// another disk. `run_local_paths_check` and `remote_host_filter_check` are as for the creation of the disk itself.
+    static std::vector<String> findDisksOverlappingNewDisk(
         const String & disk_name,
         const Poco::Util::AbstractConfiguration & config,
         const String & config_prefix,

@@ -13,6 +13,7 @@
 #include <Interpreters/Context.h>
 
 #include <algorithm>
+#include <filesystem>
 
 
 namespace DB
@@ -37,16 +38,33 @@ void DiskSelector::assertInitialized() const
 namespace
 {
 
-bool isWritablePlainDisk(const DiskPtr & disk)
+/// A disk that may write to its storage, so another disk must not work with the same storage, as in `recordDisk`.
+bool isWritableDisk(const DiskPtr & disk)
 {
-    return disk->isPlain() && !disk->isReadOnly() && !disk->isWriteOnce();
+    return !disk->isReadOnly() && !disk->isWriteOnce();
+}
+
+/// Whether a disk described by the configuration at `config_prefix`, of a type registered in `registerDiskObjectStorage`,
+/// gets `local` metadata: the rule of `registerDiskObjectStorage` and `MetadataStorageFactory::getCompatibilityMetadataTypeHint`.
+bool hasLocalMetadata(const Poco::Util::AbstractConfiguration & config, const String & config_prefix, const String & disk_type)
+{
+    if (config.has(config_prefix + ".metadata_type"))
+        return config.getString(config_prefix + ".metadata_type") == "local";
+
+    if (disk_type.contains("with_keeper") || disk_type.contains("plain"))
+        return false;
+
+    const auto object_storage_type = disk_type == "object_storage"
+        ? config.getString(config_prefix + ".object_storage_type", "")
+        : disk_type;
+    return object_storage_type != "web";
 }
 
 }
 
-bool DiskSelector::arePlainRewritableDisksOverlapping(const DiskPtr & disk, const DiskPtr & other_disk)
+bool DiskSelector::areDisksOverlapping(const DiskPtr & disk, const DiskPtr & other_disk)
 {
-    if (!isWritablePlainDisk(disk) || !isWritablePlainDisk(other_disk))
+    if (!isWritableDisk(disk) || !isWritableDisk(other_disk))
         return false;
 
     /// The same rule as in `recordDisk`: layers over one disk are the same disk.
@@ -54,7 +72,7 @@ bool DiskSelector::arePlainRewritableDisksOverlapping(const DiskPtr & disk, cons
     return root && getDiskRoot(other_disk) == root && getUnderlyingDisk(other_disk) != getUnderlyingDisk(disk);
 }
 
-std::vector<String> DiskSelector::findPlainRewritableDisksOverlappingNewDisk(
+std::vector<String> DiskSelector::findDisksOverlappingNewDisk(
     const String & disk_name,
     const Poco::Util::AbstractConfiguration & config,
     const String & config_prefix,
@@ -65,13 +83,46 @@ std::vector<String> DiskSelector::findPlainRewritableDisksOverlappingNewDisk(
 {
     std::vector<String> result;
 
-    if (!std::ranges::any_of(disks, [](const auto & name_and_disk) { return isWritablePlainDisk(name_and_disk.second); }))
+    if (!std::ranges::any_of(disks, [](const auto & name_and_disk) { return isWritableDisk(name_and_disk.second); }))
         return result;
 
-    /// The disk types registered in `registerDiskObjectStorage`, and the rule it uses to choose `plain_rewritable` metadata.
+    /// A read-only disk cannot overwrite the files of another disk, as in `areDisksOverlapping`.
+    if (config.getBool(config_prefix + ".read_only", false) || config.getBool(config_prefix + ".readonly", false))
+        return result;
+
+    auto add_disks_with_root = [&](const DiskRoot & root)
+    {
+        for (const auto & [other_disk_name, other_disk] : disks)
+        {
+            if (isWritableDisk(other_disk)
+                && getDiskRoot(other_disk) == root
+                && std::ranges::find(result, other_disk_name) == result.end())
+                result.push_back(other_disk_name);
+        }
+    };
+
     const auto disk_type = config.getString(config_prefix + ".type", "local");
+
+    /// The roots of a `local` disk and of a disk with `local` metadata are local directories, known from the configuration.
+    if (disk_type == "local")
+    {
+        if (const auto path = config.getString(config_prefix + ".path", ""); !path.empty())
+            add_disks_with_root(getLocalDirectoryRoot(path));
+        return result;
+    }
+
+    /// The disk types registered in `registerDiskObjectStorage`, and the rule it uses to choose `plain_rewritable` metadata.
     if (!isDiskObjectStorageType(disk_type))
         return result;
+
+    if (hasLocalMetadata(config, config_prefix, disk_type))
+    {
+        /// The same default as in `registerMetadataStorageFromDisk`.
+        const auto metadata_path = config.getString(config_prefix + ".metadata_path",
+            (std::filesystem::path(context->getPath()) / "disks" / disk_name / "").string());
+        add_disks_with_root(getLocalDirectoryRoot(metadata_path));
+        return result;
+    }
 
     if (config.has(config_prefix + ".metadata_type"))
     {
@@ -82,10 +133,6 @@ std::vector<String> DiskSelector::findPlainRewritableDisksOverlappingNewDisk(
     {
         return result;
     }
-
-    /// A read-only disk cannot overwrite the metadata of another disk, as in `arePlainRewritableDisksOverlapping`.
-    if (config.getBool(config_prefix + ".read_only", false))
-        return result;
 
     Strings object_storage_config_prefixes;
     if (config.has(config_prefix + ".locations"))
@@ -110,15 +157,7 @@ std::vector<String> DiskSelector::findPlainRewritableDisksOverlappingNewDisk(
             continue;
 
         /// The new disk has no layers yet, so its root is the root of its object storage.
-        const std::optional<DiskRoot> root = getPlainObjectStorageRoot(object_storage);
-
-        for (const auto & [other_disk_name, other_disk] : disks)
-        {
-            if (isWritablePlainDisk(other_disk)
-                && getDiskRoot(other_disk) == root
-                && std::ranges::find(result, other_disk_name) == result.end())
-                result.push_back(other_disk_name);
-        }
+        add_disks_with_root(getPlainObjectStorageRoot(object_storage));
     }
 
     return result;
@@ -246,13 +285,13 @@ DiskSelectorPtr DiskSelector::updateFromConfig(
             /// `addToDiskMap` checks the new disk only against the disks of the selector, after it is created.
             if (!skip_types.contains(config.getString(disk_config_prefix + ".type", "local")))
             {
-                const auto overlapping_disk_names = findPlainRewritableDisksOverlappingNewDisk(
+                const auto overlapping_disk_names = findDisksOverlappingNewDisk(
                     disk_name, config, disk_config_prefix, context, /* run_local_paths_check = */ false, RemoteHostFilterCheck::None,
                     retiring_disks);
                 if (!overlapping_disk_names.empty())
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Cannot create the disk '{}' from the configuration yet: the plain-rewritable disk '{}' works with the same "
-                        "object storage prefix, it is not used by any table or database anymore, but it is not shut down yet. "
+                        "Cannot create the disk '{}' from the configuration yet: the disk '{}' stores data in the same place, "
+                        "it is not used by any table or database anymore, but it is not shut down yet. "
                         "Reload the configuration again later",
                         disk_name, overlapping_disk_names.front());
             }

@@ -99,7 +99,7 @@ public:
 
     /// The released disks that are not shut down yet: scheduled for shutdown, being shut down, or still referenced
     /// by something else. They may still write to their storage, so a new disk must not use the same storage
-    /// meanwhile, even under another name (see `DiskSelector::arePlainRewritableDisksOverlapping`).
+    /// meanwhile, even under another name (see `DiskSelector::areDisksOverlapping`).
     std::vector<std::pair<String, DiskPtr>> getRetiringDisks();
 
     /// A disk definition (`settings_hash`, see `IDisk::markDiskAsCustom`) loaded from existing metadata,

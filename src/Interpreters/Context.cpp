@@ -9351,9 +9351,8 @@ std::pair<DiskPtr, CustomDiskRegistrationPtr> Context::getOrCreateCustomDisk(
         {
             if (!shared->custom_disk_registry.waitForShutdown(retiring_disk_name, /* settings_hash = */ 0))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Cannot create the disk '{}' yet: the plain-rewritable disk '{}' works with the same object "
-                    "storage prefix, it is not used by any table or database anymore, but it is still referenced "
-                    "and not shut down",
+                    "Cannot create the disk '{}' yet: the disk '{}' stores data in the same place, it is not used "
+                    "by any table or database anymore, but it is still referenced and not shut down",
                     name, retiring_disk_name);
         }
         overlapping_retiring_disk_names.clear();
@@ -9423,10 +9422,10 @@ std::pair<DiskPtr, CustomDiskRegistrationPtr> Context::getOrCreateCustomDisk(
 
                 disk = creator(getDisksMap(lock));
 
-                /// In case the new disk has `plain_rewritable` metadata although `find_overlapping_disks` did not expect it.
+                /// In case the new disk stores data in a place that `find_overlapping_disks` could not tell from its definition.
                 for (const auto & [retiring_disk_name, retiring_disk] : retiring_disks)
                 {
-                    if (DiskSelector::arePlainRewritableDisksOverlapping(disk, retiring_disk))
+                    if (DiskSelector::areDisksOverlapping(disk, retiring_disk))
                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Disks {} and {} store data in the same place "
                             "({} is not used by any table or database anymore, but it is not shut down yet)",

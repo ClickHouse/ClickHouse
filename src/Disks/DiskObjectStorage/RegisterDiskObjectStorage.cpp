@@ -26,7 +26,7 @@ void registerDiskObjectStorage(DiskFactory & factory, bool global_skip_access_ch
 bool isDiskObjectStorageType(std::string_view type);
 
 /// All the disk types registered below, whether or not they are enabled in this build.
-/// `DiskSelector::findPlainRewritableDisksOverlappingNewDisk` relies on it to find the disks created by `registerDiskObjectStorage`.
+/// `DiskSelector::findDisksOverlappingNewDisk` relies on it to find the disks created by `registerDiskObjectStorage`.
 bool isDiskObjectStorageType(std::string_view type)
 {
     static const std::unordered_set<std::string_view> types

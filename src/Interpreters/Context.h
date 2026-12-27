@@ -2243,7 +2243,7 @@ public:
     DiskPtr getDisk(const String & name) const;
     using DiskCreator = std::function<DiskPtr(const DisksMap & disks_map)>;
     /// Returns the names of the given disks that a disk not created yet would overlap with, see
-    /// `DiskSelector::findPlainRewritableDisksOverlappingNewDisk`.
+    /// `DiskSelector::findDisksOverlappingNewDisk`.
     using OverlappingDisksFinder = std::function<std::vector<String>(const std::vector<std::pair<String, DiskPtr>> & disks)>;
 
     /// Provides a disk defined inline with `disk(...)` in a table or database definition, creating
