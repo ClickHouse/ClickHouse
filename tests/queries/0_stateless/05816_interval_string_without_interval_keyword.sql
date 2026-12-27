@@ -54,3 +54,14 @@ SELECT toDateTime('2026-01-01 00:00:00', 'UTC') + concat('30 ', 'days'); -- { se
 -- The other argument must be a date or time.
 SELECT 1 + '30 days'; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT '2026-01-01' + '30 days'; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+SELECT 'lambda argument';
+SELECT plus(x -> x, '1 day'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT plus('1 day', (x -> x)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT minus(x -> x, '1 day'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT minus('1 day', (x -> x)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT 'still alive';
+
+SELECT 'scoped lambda named plus or minus';
+WITH (d, s) -> s AS plus SELECT plus(toDate('2026-01-01'), '1 day') AS r, toTypeName(r);
+WITH (d, s) -> s AS minus SELECT minus(toDate('2026-01-01'), '1 day') AS r, toTypeName(r);
