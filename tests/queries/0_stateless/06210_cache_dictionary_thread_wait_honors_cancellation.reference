@@ -1,0 +1,8 @@
+The update of holder takes the only thread
+1
+A lookup that waits for a thread
+1
+A lookup that waits for another lookup of the dictionary, which waits for a thread
+1
+The cancelled lookups did not leave their requests in the queues
+1
