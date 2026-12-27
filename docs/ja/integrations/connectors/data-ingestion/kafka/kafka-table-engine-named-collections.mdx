@@ -93,7 +93,7 @@ named collection を作成するユーザーに必要なアクセス権限があ
 
 1. Kafka のアドレスと関連設定は、ご使用の Kafka クラスター構成に合わせて調整してください。
 2. `<kafka>` の前のセクションには、ClickHouse の Kafka エンジンパラメータが含まれています。パラメータの一覧については、[Kafka エンジンパラメータ ](/ja/reference/engines/table-engines/integrations/kafka)を参照してください。
-3. `<kafka>` 内のセクションには、Kafka の拡張設定オプションが含まれています。その他のオプションについては、[librdkafka の設定](https://github.com/confluentinc/librdkafka/blob/master/CONFIGURATION.md)を参照してください。
+3. `<kafka>` 内のセクションには、Kafka の拡張設定オプションが含まれています。その他のオプションについては、[Kafka クライアントの設定](/ja/reference/engines/table-engines/integrations/kafka#configuration)を参照してください。
 4. この例では、`SASL_SSL` セキュリティプロトコルと `PLAIN` メカニズムを使用しています。これらの設定は、Kafka クラスターの構成に応じて調整してください。
 
 ## テーブルとデータベースの作成 {#creating-tables-and-databases}

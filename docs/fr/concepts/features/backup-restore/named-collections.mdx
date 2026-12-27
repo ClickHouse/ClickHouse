@@ -1,5 +1,5 @@
 ---
-description: 'Comment BACKUP et RESTORE gèrent les collections nommées créées en SQL, ainsi que les paramètres et privilèges qui les contrôlent.'
+description: 'Comment BACKUP et RESTORE gèrent les collections nommées créées en DDL, ainsi que les paramètres et privilèges qui les contrôlent.'
 sidebarTitle: 'Collections nommées'
 slug: /operations/backup/named-collections
 title: 'Sauvegarde et restauration des collections nommées'
@@ -7,7 +7,7 @@ keywords: ['backup', 'restore', 'named collections', 'backup_named_collections',
 doc_type: 'reference'
 ---
 
-Les [collections nommées](/fr/concepts/features/configuration/server-config/named-collections) créées en SQL
+Les [collections nommées](/fr/concepts/features/configuration/server-config/named-collections) créées en DDL
 peuvent être exportées dans une sauvegarde, puis restaurées à partir de celle-ci, via la table `system.named_collections`.
 Une collection exportée contient ses valeurs, y compris les valeurs secrètes ; la sauvegarde
 et la restauration des collections sont donc soumises à des privilèges et paramètres dédiés, décrits sur cette page.

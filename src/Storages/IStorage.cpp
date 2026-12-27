@@ -4,6 +4,7 @@
 #include <Disks/IStoragePolicy.h>
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
+#include <Common/SettingsChanges.h>
 #include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
 #include <IO/Operators.h>
@@ -230,7 +231,7 @@ public:
     }
 
     SinkToStoragePtr createSink() override { return storage->write(query, metadata_snapshot, context, async_insert); }
-    void commit() override {}
+    void commit(const QuerySnapshotPtr & /*snapshot*/) override {}
 
 private:
     const StoragePtr storage;
@@ -349,6 +350,16 @@ void IStorage::alter(const AlterCommands & params, ContextPtr context, AlterLock
     setInMemoryMetadata(new_metadata);
 }
 
+SettingsChanges IStorage::prepareLocalGroupSettings(const SettingsChanges &, const AlterCommands &, ContextPtr) const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is not supported by storage {}", getName());
+}
+
+void IStorage::setLocalGroupSettings(SettingsChanges, AlterLockHolder &, bool)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is not supported by storage {}", getName());
+}
+
 void IStorage::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /* context */) const
 {
     for (const auto & command : commands)
@@ -430,6 +441,22 @@ StorageID IStorage::getStorageID() const
 {
     std::lock_guard lock(id_mutex);
     return storage_id;
+}
+
+NamesAndTypesList IStorage::removeUnreadableColumns(NamesAndTypesList columns, const ContextPtr & query_context) const
+{
+    const auto unreadable = getUnreadableColumns(query_context);
+    if (unreadable.empty())
+        return columns;
+
+    NamesAndTypesList readable;
+    for (const auto & column : columns)
+        if (!unreadable.contains(column.getNameInStorage()))
+            readable.push_back(column);
+
+    if (readable.empty())
+        return columns;
+    return readable;
 }
 
 bool IStorage::supportsSampling() const

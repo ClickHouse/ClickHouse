@@ -9,11 +9,20 @@ SELECT 'null\0and\x01mixed\x1btext' AS value FORMAT Vertical;
 SELECT 'delete\x7Fchar' AS value FORMAT Vertical;
 SELECT 'normal text' AS value FORMAT Vertical;
 
--- `TAB`, the line feed and `ESC` are never replaced, because a terminal interprets them rather
--- than swallowing them: the `tab\there` value above keeps its tab, the `line\nbreak` value stays
--- on two lines, and the ANSI escape sequences carried by the data keep being interpreted.
+-- `TAB` and the line feed are never replaced, because a terminal interprets them rather than
+-- swallowing them: the `tab\there` value above keeps its tab, and the `line\nbreak` value stays on
+-- two lines. `ESC` is replaced unless it starts a complete SGR sequence, which only sets the colors
+-- and the style (issue #138612).
 SELECT '\x1b[31mred\x1b[0m' AS value FORMAT Vertical;
 SELECT 1 AS `esc\x1bname` FORMAT Vertical;
+SELECT 'a\x1b(0qqq\x1b[?1049h\x1b[31mred\x1b[0m\x00' AS value FORMAT Vertical;
+-- The same when the value is highlighted, which is done on the whole value instead of streaming it.
+SELECT 'a\x1b(0qqq\x1b[?1049h\x1b[31mred\x1b[0m\x00' AS value FORMAT Vertical SETTINGS output_format_pretty_color = 1;
+-- The C1 controls and the bytes that are not UTF-8 are shown as U+FFFD, in a JSON value as well.
+SELECT 'a\xC2\x9B2Jb\xC2\x85c' AS c1, 'a\xFFb\x9Bc' AS not_utf8 FORMAT Vertical;
+SELECT CAST(concat('{"k":"a', char(194, 155), 'b"}') AS JSON) AS j FORMAT Vertical;
+-- An SGR sequence in a column name takes no position when the names are padded.
+SELECT 1 AS `\x1b[1mbold\x1b[0m`, 2 AS ok FORMAT Vertical;
 
 -- A literal backslash sequence in the data stays intact and is not confused with a control character.
 SELECT 'literal\\0backslash' AS value FORMAT Vertical;

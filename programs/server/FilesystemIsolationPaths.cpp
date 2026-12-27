@@ -1,4 +1,5 @@
 #include <FilesystemIsolationPaths.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <Core/Defines.h>
 #include <Common/Config/ConfigProcessor.h>
@@ -25,7 +26,9 @@
 #include <set>
 #include <string_view>
 
+#if !defined(OS_WINDOWS)
 #include <pwd.h>
+#endif
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -160,7 +163,7 @@ public:
         /// The socket of the service manager, which the server notifies when it is ready (`systemdNotify`), unless the
         /// supervisor does. Only the socket is visible, not its directory. A socket on a read-only mount can still be
         /// sent to. A name starting with `@` is an abstract socket, which is not in the filesystem.
-        if (const char * notify_socket = std::getenv("NOTIFY_SOCKET"); !with_supervisor && notify_socket && *notify_socket == '/') // NOLINT(concurrency-mt-unsafe)
+        if (const char * notify_socket = clickhouseGetEnv("NOTIFY_SOCKET"); !with_supervisor && notify_socket && *notify_socket == '/')
             add(notify_socket, Access::ReadOnly, "the environment variable NOTIFY_SOCKET");
 
         /// If it is a link, as `/dev/log -> /run/systemd/journal/dev-log` with systemd, the directory of its target, so
@@ -867,7 +870,7 @@ private:
         return core_path.empty() ? data_path / "cores" : absolute(core_path, logDirectory());
     }
 
-    /// The same lookup as in `Server::main`: a relative path is relative to the working directory, or, if there is no
+    /// The same lookup as in `createHDFSClient`: a relative path is relative to the working directory, or, if there is no
     /// such file, to the directory of the main configuration, if the file is there.
     void addHdfsConfig()
     {
@@ -883,7 +886,7 @@ private:
         }
 
         /// The credentials of Kerberos, in `hdfs` and in the sections `hdfs_<user>` for the users of HDFS, as
-        /// `HDFSBuilderWrapper::loadFromConfig` reads them. The cache of the tickets is written to, also as a new
+        /// `createHDFSClient` reads them. The cache of the tickets is written to, also as a new
         /// file in its directory; its name can have the type of the cache in front, as in `FILE:/tmp/krb5cc`.
         std::vector<std::string> sections = {"hdfs"};
         Poco::Util::AbstractConfiguration::Keys top_level_keys;
@@ -959,7 +962,7 @@ private:
                  "AWS_SHARED_CREDENTIALS_FILE",
                  "AZURE_FEDERATED_TOKEN_FILE"})
         {
-            const char * value = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+            const char * value = clickhouseGetEnv(name);
             if (value && *value)
                 addLocation(absolute(value, runtime_directory), Access::ReadOnly, fmt::format("the environment variable {}", name),
                     /* only_file_in_shared_directory = */ true, /* skip_unreachable = */ true);
@@ -992,9 +995,11 @@ private:
     static std::string getHomeDirectory()
     {
         std::string home;
-        if (const char * value = std::getenv("HOME")) // NOLINT(concurrency-mt-unsafe)
+        if (const char * value = clickhouseGetEnv("HOME"))
             home = value;
 
+        /// There is no user database on Windows, and the filesystem is not isolated there anyway.
+#if !defined(OS_WINDOWS)
         if (home.empty())
         {
             passwd entry{};
@@ -1003,6 +1008,7 @@ private:
             if (getpwuid_r(getuid(), &entry, buffer.data(), buffer.size(), &result) == 0 && result && result->pw_dir)
                 home = result->pw_dir;
         }
+#endif
 
         return Poco::trim(home);
     }

@@ -6,6 +6,7 @@
 #include <unordered_set>
 
 #include <boost/noncopyable.hpp>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 
 namespace DB
@@ -27,10 +28,10 @@ public:
         registerParser([]() -> std::unique_ptr<IParserBase> { return std::make_unique<Parser>(); });
     }
 
-    [[nodiscard]] const std::unordered_set<Creator> & getCreators() const { return creators; }
+    [[nodiscard]] const UnorderedSetWithMemoryTracking<Creator> & getCreators() const { return creators; }
 
 private:
-    std::unordered_set<Creator> creators;
+    UnorderedSetWithMemoryTracking<Creator> creators;
 };
 
 }

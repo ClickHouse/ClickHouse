@@ -1,0 +1,26 @@
+SHOW CREATE TABLE
+CREATE TABLE default.t_quoted\n(\n    `x` UInt8\n)\nENGINE = URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
+CREATE TABLE default.t_indexed\n(\n    `x` UInt8\n)\nENGINE = URL(nc, \'headers.header[0].name\' = \'Authorization\', \'headers.header[0].value\' = \'[HIDDEN]\')
+CREATE TABLE default.t_bare\n(\n    `x` UInt8\n)\nENGINE = URL(nc, headers.header.name = \'X-Token\', headers.header.value = \'[HIDDEN]\', structure = \'x UInt8\')
+CREATE TABLE default.t_expr\n(\n    `x` UInt8\n)\nENGINE = URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
+SHOW CREATE DICTIONARY
+CREATE DICTIONARY default.d_dotted\n(\n    `k` UInt64,\n    `v` String\n)\nPRIMARY KEY k\nSOURCE(HTTP(NAME nc `HEADERS.HEADER.VALUE` \'[HIDDEN]\'))\nLIFETIME(MIN 0 MAX 0)\nLAYOUT(FLAT())
+CREATE DICTIONARY default.d_indexed\n(\n    `k` UInt64,\n    `v` String\n)\nPRIMARY KEY k\nSOURCE(HTTP(NAME nc `HEADERS.HEADER.NAME` \'X-Token\' `HEADERS.HEADER[0].VALUE` \'[HIDDEN]\' `HEADERS.HEADER[1].VALUE` \'[HIDDEN]\'))\nLIFETIME(MIN 0 MAX 0)\nLAYOUT(FLAT())
+system.tables
+d_dotted	CREATE DICTIONARY default.d_dotted (`k` UInt64, `v` String) PRIMARY KEY k SOURCE(HTTP(NAME nc `HEADERS.HEADER.VALUE` \'[HIDDEN]\')) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT())
+d_indexed	CREATE DICTIONARY default.d_indexed (`k` UInt64, `v` String) PRIMARY KEY k SOURCE(HTTP(NAME nc `HEADERS.HEADER.NAME` \'X-Token\' `HEADERS.HEADER[0].VALUE` \'[HIDDEN]\' `HEADERS.HEADER[1].VALUE` \'[HIDDEN]\')) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT())
+t_bare	URL(nc, headers.header.name = \'X-Token\', headers.header.value = \'[HIDDEN]\', structure = \'x UInt8\')
+t_expr	URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
+t_indexed	URL(nc, \'headers.header[0].name\' = \'Authorization\', \'headers.header[0].value\' = \'[HIDDEN]\')
+t_quoted	URL(nc, `headers.header.name` = \'Authorization\', `headers.header.value` = \'[HIDDEN]\')
+other header keys
+Unexpected key
+Unexpected key
+Unexpected key
+Unexpected key
+Unexpected key
+EXPLAIN QUERY TREE
+0	1
+0	1
+query_log
+0	1
