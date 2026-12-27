@@ -281,7 +281,8 @@ std::vector<StorageTimeSeries::Target> StorageTimeSeries::buildTargets(
                     created_inner_tables.push_back(std::move(inner_table_id));
                 throw;
             }
-            created_inner_tables.push_back(std::move(inner_table_id));
+            if (created)
+                created_inner_tables.push_back(std::move(inner_table_id));
         }
     }
 

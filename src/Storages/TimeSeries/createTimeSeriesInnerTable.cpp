@@ -110,7 +110,8 @@ void createTimeSeriesInnerTable(
         throw;
     }
 
-    created = true;
+    /// With `create_if_not_exists` the `CREATE` succeeds and does nothing if the table existed.
+    created = !existed;
 }
 
 
