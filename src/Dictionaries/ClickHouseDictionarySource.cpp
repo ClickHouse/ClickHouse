@@ -4,6 +4,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/SettingsChanges.h>
 #include <Processors/Sources/RemoteSource.h>
@@ -385,6 +386,13 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                     "secure", "host", "hostname", "port", "user", "username", "password", "proto_send_chunked", "proto_recv_chunked", "quota_key", "name",
                     "db", "database", "table","query", "where", "invalidate_query", "update_field", "update_lag"});
         }
+
+        /// The source is defined by the administrator of the server, as a cluster is: it is not subject to
+        /// `remote_url_allow_hosts`, also when the filter applies to name resolutions. The host is resolved by the
+        /// resolver of the server (`DNSResolver`), here and on every connection. The default is the one of
+        /// `getClickHouseDictionarySourceEndpoint`.
+        if (!created_from_ddl)
+            NameResolutionFilter::addInternalHost(config.getString(settings_config_prefix + ".host", "localhost"));
 
         const auto endpoint = getClickHouseDictionarySourceEndpoint(config, settings_config_prefix, named_collection.get(), global_context);
         const auto sql_security = getSQLSecurityOfSource(config, config_prefix, global_context, created_from_ddl, endpoint);

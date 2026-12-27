@@ -25,8 +25,11 @@
 #include <IO/WriteHelpers.h>
 #include <Common/LocalDateTime.h>
 #include <Common/parseRemoteDescription.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/logger_useful.h>
 #include <Dictionaries/readInvalidateQuery.h>
+
+#include <limits>
 
 
 namespace DB
@@ -203,34 +206,47 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                 .check_queries_are_select = shouldCheckExternalDictionaryQueries(global_context, created_from_ddl),
             });
 
-            if (created_from_ddl)
+            /// Resolve the port the same way mysqlxx::Pool does, so the checked port always matches the port the
+            /// connection actually dials.
+            /// A missing host of a source from the configuration is reported by `mysqlxx::Pool`, as before.
+            auto get_host = [&](const String & key) { return created_from_ddl ? config.getString(key) : config.getString(key, ""); };
+            std::vector<std::pair<String, int>> endpoints;
+            if (config.has(settings_config_prefix + ".replica"))
             {
-                if (config.has(settings_config_prefix + ".replica"))
+                Poco::Util::AbstractConfiguration::Keys replica_keys;
+                config.keys(settings_config_prefix, replica_keys);
+                for (const auto & replica_key : replica_keys)
                 {
-                    Poco::Util::AbstractConfiguration::Keys replica_keys;
-                    config.keys(settings_config_prefix, replica_keys);
-                    for (const auto & replica_key : replica_keys)
+                    if (replica_key.starts_with("replica"))
                     {
-                        if (replica_key.starts_with("replica"))
+                        const auto replica_prefix = settings_config_prefix + "." + replica_key;
+                        if (created_from_ddl)
                         {
-                            const auto replica_prefix = settings_config_prefix + "." + replica_key;
                             checkNoSSLPaths(config, replica_prefix);
                             checkNoSocket(config, replica_prefix);
-                            /// Resolve the port the same way mysqlxx::Pool does, so the checked port
-                            /// always matches the port the connection actually dials.
-                            global_context->getRemoteHostFilter().checkHostAndPort(
-                                config.getString(replica_prefix + ".host"),
-                                toString(config.getInt(replica_prefix + ".port",
-                                    config.getInt(settings_config_prefix + ".port", 3306))));
                         }
+                        endpoints.emplace_back(
+                            get_host(replica_prefix + ".host"),
+                            config.getInt(replica_prefix + ".port", config.getInt(settings_config_prefix + ".port", 3306)));
                     }
                 }
-                else
-                {
-                    global_context->getRemoteHostFilter().checkHostAndPort(
-                        config.getString(settings_config_prefix + ".host"),
-                        toString(config.getInt(settings_config_prefix + ".port", 3306)));
-                }
+            }
+            else
+            {
+                endpoints.emplace_back(
+                    get_host(settings_config_prefix + ".host"),
+                    config.getInt(settings_config_prefix + ".port", 3306));
+            }
+
+            for (const auto & [host, port] : endpoints)
+            {
+                if (created_from_ddl)
+                    global_context->getRemoteHostFilter().checkHostAndPort(host, toString(port));
+                else if (port >= 0 && port <= std::numeric_limits<UInt16>::max())
+                    /// The source is defined by the administrator of the server, as a cluster is: it is not subject to
+                    /// `remote_url_allow_hosts`, also when the filter applies to name resolutions. The connection is
+                    /// resolved in `getaddrinfo` together with its port.
+                    NameResolutionFilter::addInternalEndpoint(host, static_cast<UInt16>(port));
             }
 
             pool = std::make_shared<mysqlxx::PoolWithFailover>(mysqlxx::PoolFactory::instance().get(

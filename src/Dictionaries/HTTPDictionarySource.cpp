@@ -1,6 +1,7 @@
 #include <Dictionaries/HTTPDictionarySource.h>
 #include <Common/maskURIPassword.h>
 #include <Common/HTTPHeaderFilter.h>
+#include <Common/NameResolutionFilter.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
@@ -382,6 +383,13 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
         {
             context->getRemoteHostFilter().checkURL(Poco::URI(uri));
             context->getHTTPHeaderFilter().checkHeaders(header_entries);
+        }
+        else
+        {
+            /// The source is defined by the administrator of the server, as a cluster is: it is not subject to
+            /// `remote_url_allow_hosts`, also when the filter applies to name resolutions. It is read through the
+            /// resolver of the server (the HTTP connection pool), for every load and update of the dictionary.
+            NameResolutionFilter::addInternalHost(Poco::URI(uri).getHost());
         }
 
         auto configuration = HTTPDictionarySource::Configuration

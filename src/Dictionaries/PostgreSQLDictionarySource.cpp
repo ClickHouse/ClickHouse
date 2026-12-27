@@ -11,6 +11,7 @@
 #if USE_LIBPQXX
 #include <Columns/ColumnString.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/NameResolutionFilter.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/quoteString.h>
 #include <IO/WriteBufferFromString.h>
@@ -395,11 +396,18 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                 replicas_by_priority[0].emplace_back(common_configuration);
             }
         }
-        if (created_from_ddl)
+        for (const auto & [_, replicas] : replicas_by_priority)
         {
-            for (const auto & [_, replicas] : replicas_by_priority)
-                for (const auto & replica : replicas)
+            for (const auto & replica : replicas)
+            {
+                if (created_from_ddl)
                     context->getRemoteHostFilter().checkHostAndPort(replica.host, toString(replica.port));
+                else
+                    /// The source is defined by the administrator of the server, as a cluster is: it is not subject to
+                    /// `remote_url_allow_hosts`, also when the filter applies to name resolutions. `libpq` resolves
+                    /// the host in `getaddrinfo` together with the port.
+                    NameResolutionFilter::addInternalEndpoint(replica.host, replica.port);
+            }
         }
 
 

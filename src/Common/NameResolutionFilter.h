@@ -35,13 +35,15 @@ namespace DB
 /// - a resolution made by a thread inside an `InternalScope` is not checked: ZooKeeper nodes, cloud credential
 ///   providers, fetches of parts from other replicas, the ACME server of `acme.directory_url`;
 /// - hosts registered with `addInternalHost` (cluster replicas, the ODBC and library bridges, the endpoints of
-///   the disks from the server configuration) are exempt only in the resolver of the server itself, `DNSResolver`
+///   the disks from the server configuration, the `HTTP` and `ClickHouse` sources of the dictionaries from the
+///   configuration files) are exempt only in the resolver of the server itself, `DNSResolver`
 ///   and the HTTP connection pool, which is what `check` is for. A `getaddrinfo` call of a library does not
 ///   consult them;
 /// - endpoints registered with `addInternalEndpoint` are exempt in `getaddrinfo` as well, but only together with
 ///   their port. This is for the hosts that a library resolves in a thread which no `InternalScope` reaches:
-///   the raft peers, resolved by a thread of `asio` inside NuRaft, and the listen addresses of the gRPC and
-///   Arrow Flight servers, resolved by a thread of gRPC;
+///   the raft peers, resolved by a thread of `asio` inside NuRaft, the listen addresses of the gRPC and
+///   Arrow Flight servers, resolved by a thread of gRPC, and the `MySQL` and `PostgreSQL` sources of the
+///   dictionaries from the configuration files, resolved by their client libraries whenever they connect;
 /// - endpoints registered with `addInternalEndpointWithoutHost` are exempt only together with their port,
 ///   in the resolver of the server as well: the name node of an HDFS disk, whose data nodes may share its host.
 ///
