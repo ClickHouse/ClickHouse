@@ -207,7 +207,8 @@ private:
             Poco::XML::Node * node,
             zkutil::ZooKeeperNodeCache * zk_node_cache,
             const Coordination::EventPtr & zk_changed_event,
-            std::unordered_set<std::string> * contributing_zk_paths);
+            std::unordered_set<std::string> * contributing_zk_paths,
+            size_t depth = 0);
 };
 
 }
