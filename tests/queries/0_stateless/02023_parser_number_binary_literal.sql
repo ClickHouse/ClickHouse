@@ -41,3 +41,12 @@ SELECT formatQuerySingleLine('SELECT CAST(0b' || repeat('1', 512) || ' AS UInt51
 SELECT formatQuerySingleLine('SELECT -0b' || repeat('1', 53) || repeat('0', 971) || ', 0b' || repeat('1_', 53) || repeat('0', 971));
 SELECT formatQuerySingleLineOrNull('SELECT 0b' || repeat('1', 1024)), formatQuerySingleLineOrNull('SELECT 0b1' || repeat('0', 1024));
 SELECT formatQuerySingleLineOrNull('SELECT 0x' || repeat('F', 256)), formatQuerySingleLineOrNull('SELECT 0x1p1024'), formatQuerySingleLineOrNull('SELECT inf, -inf, nan');
+
+SELECT 'The same in an expression template of VALUES';
+CREATE TABLE numbers_in_values (n UInt8, x Float64) ENGINE = Memory;
+SET input_format_values_deduce_templates_of_expressions = 1, input_format_values_accurate_types_of_literals = 1;
+INSERT INTO numbers_in_values VALUES (1, 1e100 + 0), (2, 0x1p1024 + 0); -- { error SYNTAX_ERROR }
+INSERT INTO numbers_in_values VALUES (1, 1e100 + 0), (2, -0x1p1024 + 0); -- { error SYNTAX_ERROR }
+INSERT INTO numbers_in_values VALUES (3, 1e100 + 0), (4, 0x1p1023 + 0), (5, inf + 0), (6, -inf + 0), (7, nan + 0);
+SELECT x FROM numbers_in_values WHERE n > 2 ORDER BY n;
+DROP TABLE numbers_in_values;
