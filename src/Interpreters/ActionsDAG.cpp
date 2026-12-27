@@ -82,10 +82,11 @@ namespace ErrorCodes
 namespace
 {
 
-template <typename ReplacementLookup>
+template <typename ReplacementLookup, typename IndexHintReplacementLookup>
 std::optional<ActionsDAG> buildFilterActionsDAGImpl(
     const ActionsDAG::NodeRawConstPtrs & filter_nodes,
     ReplacementLookup && replacement_lookup,
+    IndexHintReplacementLookup && index_hint_replacement_lookup,
     bool single_output_condition_node);
 
 std::pair<ColumnsWithTypeAndName, bool> getFunctionArguments(const ActionsDAG::NodeRawConstPtrs & children)
@@ -3266,6 +3267,7 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
             auto rebound = std::make_shared<FunctionIndexHint>();
             rebound->setActions(std::move(rebound_actions));
             rebound->setImplied(true);
+            rebound->setRebound(true);
             node.function_base = FunctionToOverloadResolverAdaptor(std::move(rebound)).build({});
             node.function = node.function_base->prepare({});
         }
@@ -4596,16 +4598,15 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
             replace(input_nodes.front(), *it);
         }
 
+        auto replacement_lookup = [&](const ActionsDAG::Node * node) -> const ColumnWithTypeAndName *
+        {
+            auto it = input_nodes_to_replace.find(node);
+            if (it == input_nodes_to_replace.end())
+                return nullptr;
+            return &it->second;
+        };
         auto updated_filter = *buildFilterActionsDAGImpl(
-            {filter.getOutputs()[filter_pos]},
-            [&](const ActionsDAG::Node * node) -> const ColumnWithTypeAndName *
-            {
-                auto it = input_nodes_to_replace.find(node);
-                if (it == input_nodes_to_replace.end())
-                    return nullptr;
-                return &it->second;
-            },
-            true /* single_output_condition_node */);
+            {filter.getOutputs()[filter_pos]}, replacement_lookup, replacement_lookup, true /* single_output_condition_node */);
         chassert(updated_filter.getOutputs().size() == 1);
 
         skipNullKeysBeforeThrowingAtoms(updated_filter, null_rejecting_keys);
@@ -4828,10 +4829,11 @@ bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions
 namespace
 {
 
-template <typename ReplacementLookup>
+template <typename ReplacementLookup, typename IndexHintReplacementLookup>
 std::optional<ActionsDAG> buildFilterActionsDAGImpl(
     const ActionsDAG::NodeRawConstPtrs & filter_nodes,
     ReplacementLookup && replacement_lookup,
+    IndexHintReplacementLookup && index_hint_replacement_lookup,
     bool single_output_condition_node)
 {
     if (filter_nodes.empty())
@@ -4945,14 +4947,21 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
                             ActionsDAG index_hint_filter_dag;
                             const auto & index_hint_args = index_hint->getActions().getOutputs();
 
-                            if (!index_hint_args.empty())
+                            if (!index_hint_args.empty() && index_hint->isRebound())
                                 index_hint_filter_dag = *buildFilterActionsDAGImpl(index_hint_args,
                                     replacement_lookup,
+                                    index_hint_replacement_lookup,
+                                    false /*single_output_condition_node*/);
+                            else if (!index_hint_args.empty())
+                                index_hint_filter_dag = *buildFilterActionsDAGImpl(index_hint_args,
+                                    index_hint_replacement_lookup,
+                                    index_hint_replacement_lookup,
                                     false /*single_output_condition_node*/);
 
                             auto index_hint_function_clone = std::make_shared<FunctionIndexHint>();
                             index_hint_function_clone->setActions(std::move(index_hint_filter_dag));
                             index_hint_function_clone->setImplied(index_hint->isImplied());
+                            index_hint_function_clone->setRebound(index_hint->isRebound());
                             function_overload_resolver = std::make_shared<FunctionToOverloadResolverAdaptor>(std::move(index_hint_function_clone));
                             /// Keep the unique name like "indexHint(foo)" instead of replacing it
                             /// with "indexHint()". Otherwise index analysis (which does look at
@@ -5007,7 +5016,8 @@ std::optional<ActionsDAG> buildFilterActionsDAGImpl(
 std::optional<ActionsDAG> ActionsDAG::buildFilterActionsDAG(
     const NodeRawConstPtrs & filter_nodes,
     const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & node_name_to_input_node_column,
-    bool single_output_condition_node)
+    bool single_output_condition_node,
+    const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> * index_hint_node_name_to_input_node_column)
 {
     /// Only INPUT nodes should be replaced from the map.  Non-INPUT nodes (ALIAS,
     /// FUNCTION, etc.) represent computed values — replacing them with a raw INPUT
@@ -5015,12 +5025,12 @@ std::optional<ActionsDAG> ActionsDAG::buildFilterActionsDAG(
     /// ExpressionStep when a MaterializedView maps one column type to another).
     /// Discarding the chain leads to incorrect key extraction in storage filter
     /// push-down and therefore to wrong query results (see #83894).
-    auto replacement_lookup = [&](const ActionsDAG::Node * node) -> const ColumnWithTypeAndName *
+    auto replacement_lookup = [](const ActionsDAG::Node * node, const UnorderedMapWithMemoryTracking<std::string, ColumnWithTypeAndName> & node_name_to_column) -> const ColumnWithTypeAndName *
     {
         if (node->type != ActionsDAG::ActionType::INPUT)
             return nullptr;
-        auto it = node_name_to_input_node_column.find(node->result_name);
-        if (it == node_name_to_input_node_column.end())
+        auto it = node_name_to_column.find(node->result_name);
+        if (it == node_name_to_column.end())
             return nullptr;
         /// The replacement must not change the type: the parent FUNCTION nodes are rebuilt with
         /// their existing function_base, so a differently-typed input makes the DAG inconsistent
@@ -5035,7 +5045,13 @@ std::optional<ActionsDAG> ActionsDAG::buildFilterActionsDAG(
         return &it->second;
     };
 
-    return buildFilterActionsDAGImpl(filter_nodes, replacement_lookup, single_output_condition_node);
+    const auto & index_hint_node_name_to_column
+        = index_hint_node_name_to_input_node_column ? *index_hint_node_name_to_input_node_column : node_name_to_input_node_column;
+    return buildFilterActionsDAGImpl(
+        filter_nodes,
+        [&](const ActionsDAG::Node * node) { return replacement_lookup(node, node_name_to_input_node_column); },
+        [&](const ActionsDAG::Node * node) { return replacement_lookup(node, index_hint_node_name_to_column); },
+        single_output_condition_node);
 }
 
 namespace
