@@ -1,7 +1,6 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyMathBinaryOperator.h>
 
 #include <Common/Exception.h>
-#include <Functions/DivisionUtils.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applySimpleBinaryOperator.h>
 #include <cmath>
@@ -59,14 +58,6 @@ namespace
         }
     }
 
-    /// Computes `x % y` the same way as the SQL expression built by applyMathBinaryOperatorToAST().
-    Float64 moduloOfScalars(Float64 x, Float64 y)
-    {
-        if (std::isinf(y) && std::isfinite(x))
-            return x;
-        return ModuloImpl<Float64, Float64>::apply(x, y);
-    }
-
     struct ImplInfo
     {
         std::string_view ch_function_name;
@@ -80,7 +71,7 @@ namespace
             {"-",     {"minus", [](Float64 x, Float64 y) { return x - y; }}},
             {"*",     {"multiply", [](Float64 x, Float64 y) { return x * y; }}},
             {"/",     {"divide", [](Float64 x, Float64 y) { return x / y; }}},
-            {"%",     {"modulo", moduloOfScalars}},
+            {"%",     {"__promqlModulo", [](Float64 x, Float64 y) { return std::fmod(x, y); }}},
             {"^",     {"pow", [](Float64 x, Float64 y) { return std::pow(x, y); }}},
             {"atan2", {"atan2", [](Float64 x, Float64 y) { return std::atan2(x, y); }}},
         };
@@ -104,19 +95,7 @@ ASTPtr applyMathBinaryOperatorToAST(std::string_view operator_name, ASTPtr x, AS
     const auto * impl_info = getImplInfo(operator_name);
     chassert(impl_info);
 
-    if (operator_name != "%")
-        return makeASTFunction(impl_info->ch_function_name, std::move(x), std::move(y));
-
-    ASTPtr result = makeASTFunction(impl_info->ch_function_name, x->clone(), y->clone());
-
-    return makeASTFunction(
-        "if",
-        makeASTFunction(
-            "and",
-            makeASTFunction("isInfinite", y->clone()),
-            makeASTFunction("isFinite", x->clone())),
-        std::move(x),
-        std::move(result));
+    return makeASTFunction(impl_info->ch_function_name, std::move(x), std::move(y));
 }
 
 
