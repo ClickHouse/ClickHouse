@@ -845,6 +845,14 @@ struct ReboundFilter
     {
     }
 
+    /// The predicate as the merged steps have it: equal expressions copied from different steps are one node.
+    [[nodiscard]] ActionsDAG merged() const
+    {
+        auto merged_dag = ActionsDAG::cloneSubDAG({predicate}, /*remove_aliases=*/ true);
+        merged_dag.deduplicateSubtrees();
+        return merged_dag;
+    }
+
     ActionsDAG dag;
     ActionsDAG::NodeRawConstPtrs leaves;
     const ActionsDAG::Node * predicate;
@@ -929,7 +937,13 @@ RelationStats estimateRelationStatsUnderFilter(
 {
     chassert(!rebound_filter || rebound_filter->predicate == filter);
 
-    if (auto direct_stats = estimateDirectRelationStats(node, filter, filter_over_expressions, options))
+    /// A step with one child passes the filter on, so a chain of them merges it once, at its end.
+    std::optional<ActionsDAG> merged_filter;
+    if (rebound_filter && node.children.size() != 1)
+        merged_filter = rebound_filter->merged();
+
+    if (auto direct_stats = estimateDirectRelationStats(
+            node, merged_filter ? merged_filter->getOutputs().front() : filter, filter_over_expressions, options))
         return std::move(*direct_stats);
 
     if (const auto * reference = typeid_cast<const CommonSubplanReferenceStep *>(node.step.get()))

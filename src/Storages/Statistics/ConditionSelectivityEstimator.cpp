@@ -367,20 +367,10 @@ static std::optional<String> tryGetNullMapParentColumn(const String & column_nam
 bool isAlwaysTrueEquality(const ActionsDAG::Node & node)
 {
     if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.function_base->getName() != "equals"
-        || node.children.size() != 2)
+        || node.children.size() != 2 || node.children[0] != node.children[1])
         return false;
 
-    auto skip_aliases = [](const ActionsDAG::Node * argument)
-    {
-        while (argument->type == ActionsDAG::ActionType::ALIAS)
-            argument = argument->children.front();
-        return argument;
-    };
-    const auto * argument = skip_aliases(node.children[0]);
-    if (argument != skip_aliases(node.children[1]))
-        return false;
-
-    WhichDataType which(removeLowCardinality(argument->result_type));
+    WhichDataType which(removeLowCardinality(node.children[0]->result_type));
     return which.isInteger() || which.isDecimal() || which.isEnum() || which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
         || which.isStringOrFixedString() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }

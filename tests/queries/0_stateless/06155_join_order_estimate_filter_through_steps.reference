@@ -10,6 +10,8 @@
 1
 -- a filter above an expression that compares two names of one column passes every row, as when merged
 1
+-- a filter that compares equal expressions computed by different steps passes every row, as when merged
+1
 -- the filtered input builds the hash table: stacked filters, and a filter above an expression
 1
 1
