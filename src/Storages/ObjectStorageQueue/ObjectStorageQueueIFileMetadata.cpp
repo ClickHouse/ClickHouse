@@ -221,12 +221,13 @@ ObjectStorageQueueIFileMetadata::~ObjectStorageQueueIFileMetadata()
             zk_retry.retryLoop([&]
             {
                 auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
-                if (zk_retry.isRetry() || uncertain_commit)
+                if (zk_retry.isRetry() || uncertain_commit || metadata_ref_count == 0)
                 {
                     /// It is possible that we fail "after operation",
                     /// e.g. we successfully removed the node, but did not get confirmation,
                     /// but then if we retry - we can remove a newly recreated node,
                     /// therefore avoid this with this check.
+                    /// The node could also be removed by DROP and re-created by a new table with the same keeper path.
                     if (!checkProcessingOwnership(zk_client))
                     {
                         LOG_TEST(log, "Will not remove processing node, ownership changed");
@@ -236,12 +237,12 @@ ObjectStorageQueueIFileMetadata::~ObjectStorageQueueIFileMetadata()
                 }
                 else
                 {
-                    chassert(checkProcessingOwnership(zk_client));
+                    chassert(checkProcessingOwnership(zk_client) || metadata_ref_count == 0);
                 }
                 code = zk_client->tryRemove(processing_node_path);
             });
 
-            if (code == Coordination::Error::ZOK)
+            if (code == Coordination::Error::ZOK || (code == Coordination::Error::ZNONODE && metadata_ref_count == 0))
                 return;
 
             if (Coordination::isHardwareError(code))
@@ -325,6 +326,12 @@ bool ObjectStorageQueueIFileMetadata::checkProcessingOwnership(std::shared_ptr<Z
         processing_node_path, data, processor_info);
 
     return data == processor_info;
+}
+
+bool ObjectStorageQueueIFileMetadata::isProcessingNodeRemovedByDrop(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client)
+{
+    /// The nodes stay ours at zero after DETACH, so the ownership is checked too.
+    return created_processing_node && metadata_ref_count == 0 && !checkProcessingOwnership(zk_client);
 }
 
 bool ObjectStorageQueueIFileMetadata::hasNonProcessableState() const
@@ -459,12 +466,13 @@ void ObjectStorageQueueIFileMetadata::resetProcessing()
     zk_retry.retryLoop([&]
     {
         auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, zookeeper_name);
-        if (zk_retry.isRetry())
+        if (zk_retry.isRetry() || metadata_ref_count == 0)
         {
             /// It is possible that we fail "after operation",
             /// e.g. we successfully removed the node, but did not get confirmation,
             /// but then if we retry - we can remove a newly recreated node,
             /// therefore avoid this with this check.
+            /// The node could also be removed by DROP and re-created by a new table with the same keeper path.
             if (!checkProcessingOwnership(zk_client))
             {
                 LOG_TEST(log, "Will not remove processing node, ownership changed");
@@ -474,12 +482,12 @@ void ObjectStorageQueueIFileMetadata::resetProcessing()
         }
         else
         {
-            chassert(checkProcessingOwnership(zk_client));
+            chassert(checkProcessingOwnership(zk_client) || metadata_ref_count == 0);
         }
         code = zk_client->tryMulti(requests, responses);
     });
 
-    if (code == Coordination::Error::ZOK)
+    if (code == Coordination::Error::ZOK || (code == Coordination::Error::ZNONODE && metadata_ref_count == 0))
         return;
 
     if (Coordination::isHardwareError(code))

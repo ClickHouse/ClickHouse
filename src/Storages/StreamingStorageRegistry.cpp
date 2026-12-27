@@ -204,7 +204,7 @@ ObjectStorageQueueMetadataFactory::FilesMetadataPtr ObjectStorageQueueMetadataFa
     if (it == metadata_by_path.end())
     {
         it = metadata_by_path.emplace(metadata_key, std::move(metadata)).first;
-        it->second.metadata->setMetadataRefCount(*it->second.ref_count);
+        it->second.metadata->setMetadataRefCount(it->second.ref_count);
     }
     else
     {

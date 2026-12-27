@@ -216,6 +216,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolder::BucketHolder(
     const std::string & bucket_lock_path_,
     const std::string & processor_info_,
     const std::atomic<size_t> & persistent_processing_node_ttl_seconds_,
+    const std::atomic<size_t> & metadata_ref_count_,
     LoggerPtr log_,
     const std::string & zookeeper_name_)
     : bucket_info(std::make_shared<BucketInfo>(BucketInfo{
@@ -224,12 +225,15 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolder::BucketHolder(
         .processor_info = processor_info_,
         .zookeeper_name = zookeeper_name_ }))
     , persistent_processing_node_ttl_seconds(persistent_processing_node_ttl_seconds_)
+    , metadata_ref_count(metadata_ref_count_)
     , log(log_)
 {
 #ifdef DEBUG_OR_SANITIZER_BUILD
     ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
     {
-        chassert(checkBucketOwnership(ObjectStorageQueueMetadata::getZooKeeper(log, bucket_info->zookeeper_name)));
+        chassert(
+            checkBucketOwnership(ObjectStorageQueueMetadata::getZooKeeper(log, bucket_info->zookeeper_name))
+            || metadata_ref_count == 0);
     });
 #endif
 }
@@ -296,6 +300,10 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::refresh()
             throw zkutil::KeeperException::fromPath(code, bucket_info->bucket_lock_path);
     });
 
+    /// Removed by DROP. Not marked as released: another thread can still refresh the holder.
+    if (ownership_lost && metadata_ref_count == 0)
+        return;
+
     if (ownership_lost)
     {
         /// Must never happen: the lock was removed as abandoned by the TTL cleanup and possibly
@@ -330,10 +338,11 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::release()
     {
         auto zk_client = ObjectStorageQueueMetadata::getZooKeeper(log, bucket_info->zookeeper_name);
 
-        if (zk_retry.isRetry() && !checkBucketOwnership(zk_client))
+        if ((zk_retry.isRetry() || metadata_ref_count == 0) && !checkBucketOwnership(zk_client))
         {
             /// We could have failed "after operation": the node was removed without
             /// confirmation and could be re-created by another server since then.
+            /// It could also be removed by DROP and re-created by a new table with the same keeper path.
             LOG_TEST(log, "Will not remove bucket lock node, ownership changed");
             code = Coordination::Error::ZOK;
             return;
@@ -351,7 +360,7 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::release()
         }
         /// The version check below protects from removing a lock re-created by
         /// another server; on the first attempt also assert ownership in debug builds.
-        chassert(zk_retry.isRetry() || checkBucketOwnership(zk_client));
+        chassert(zk_retry.isRetry() || checkBucketOwnership(zk_client) || metadata_ref_count == 0);
         code = zk_client->tryRemove(bucket_info->bucket_lock_path, bucket_lock_version);
         if (code == Coordination::Error::ZBADVERSION)
         {
@@ -380,6 +389,12 @@ void ObjectStorageQueueOrderedFileMetadata::BucketHolder::release()
     }
     else if (ownership_lost || code == Coordination::Error::ZNONODE || code == Coordination::Error::ZBADVERSION)
     {
+        if (metadata_ref_count == 0)
+        {
+            LOG_TEST(log, "Will not remove bucket lock node, it was already removed by DROP");
+            return;
+        }
+
         ProfileEvents::increment(ProfileEvents::ObjectStorageQueueBucketLockLostOwnership);
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
@@ -669,6 +684,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr ObjectStorageQueueOrdered
     const Bucket & bucket,
     bool /*use_persistent_processing_nodes_*/,
     const std::atomic<size_t> & persistent_processing_node_ttl_seconds_,
+    const std::atomic<size_t> & metadata_ref_count_,
     const std::string & zookeeper_name_,
     LoggerPtr log_)
 {
@@ -681,7 +697,7 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr ObjectStorageQueueOrdered
     {
         bucket_exists = ObjectStorageQueueMetadata::getZooKeeper(log_, zookeeper_name_)->exists(bucket_path);
     });
-    chassert(bucket_exists);
+    chassert(bucket_exists || metadata_ref_count_ == 0);
 #endif
 
     const auto bucket_lock_path = zkutil::joinZooKeeperPath(bucket_path, "lock");
@@ -717,11 +733,12 @@ ObjectStorageQueueOrderedFileMetadata::BucketHolderPtr ObjectStorageQueueOrdered
             bucket_lock_path,
             processor_info,
             persistent_processing_node_ttl_seconds_,
+            metadata_ref_count_,
             log_,
             zookeeper_name_);
     }
 
-    if (code == Coordination::Error::ZNODEEXISTS)
+    if (code == Coordination::Error::ZNODEEXISTS || (code == Coordination::Error::ZNONODE && metadata_ref_count_ == 0))
         return nullptr;
 
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Failed to set file processing, error: {}", code);

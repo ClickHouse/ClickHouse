@@ -90,6 +90,7 @@ namespace ErrorCodes
     extern const int TOO_MANY_PARTS;
     extern const int TABLE_IS_READ_ONLY;
     extern const int TABLE_IS_BEING_RESTARTED;
+    extern const int TABLE_IS_DROPPED;
     extern const int OBJECT_STORAGE_QUEUE_POST_PROCESSING_FAILED;
 }
 
@@ -843,7 +844,7 @@ ObjectStorageQueueSource::FileIterator::getNextKeyFromAcquiredBucket(size_t proc
         ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
         {
             auto zk_client = metadata->getZooKeeper();
-            chassert(current_bucket_holder->checkBucketOwnership(zk_client));
+            chassert(current_bucket_holder->checkBucketOwnership(zk_client) || shutdown_called);
         });
     }
 #endif
@@ -1944,6 +1945,37 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
     /// This method is only used for SELECT query, not for streaming to materialized views.
     /// Which is defined by passing a flag commit_once_processed.
 
+    /// DROP does not wait for this SELECT. The processing nodes can already belong to a new table with the same keeper path.
+    bool removed_by_drop = false;
+    auto check_removed_by_drop = [&](const std::shared_ptr<ZooKeeperWithFaultInjection> & zk_client)
+    {
+        removed_by_drop = std::ranges::any_of(
+            processed_files, [&](const auto & file) { return file.metadata->isProcessingNodeRemovedByDrop(zk_client); });
+    };
+    auto on_removed_by_drop = [&]
+    {
+        if (insert_succeeded)
+            throw Exception(
+                ErrorCodes::TABLE_IS_DROPPED,
+                "Cannot commit the processed files, because table {} was dropped", storage_id.getNameForLogs());
+
+        LOG_DEBUG(log, "Will not commit {} files, because the table was dropped", processed_files.size());
+    };
+
+    if (mode != ObjectStorageQueueMode::EXCLUSIVE && !processed_files.empty())
+    {
+        ObjectStorageQueueMetadata::getKeeperRetriesControl(log).retryLoop([&]
+        {
+            check_removed_by_drop(files_metadata->getZooKeeper());
+        });
+
+        if (removed_by_drop)
+        {
+            on_removed_by_drop();
+            return;
+        }
+    }
+
     Coordination::Requests requests;
     StoredObjects successful_objects;
     PartitionLastProcessedFileInfoMap last_processed_file_per_partition;
@@ -2018,6 +2050,11 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
                         try_num, toString(settings[Setting::keeper_max_retries].value));
                 }
                 ++try_num;
+
+                check_removed_by_drop(zk_client);
+                if (removed_by_drop)
+                    return;
+
                 code = zk_client->tryMulti(requests, responses);
                 fiu_do_on(FailPoints::object_storage_queue_fail_commit_after_success, {
                     if (code == Coordination::Error::ZOK)
@@ -2041,6 +2078,12 @@ void ObjectStorageQueueSource::commit(bool insert_succeeded, const std::string &
             /// StorageObjectStorageQueue::commit()).
             setUncertainCommit();
             throw;
+        }
+
+        if (removed_by_drop)
+        {
+            on_removed_by_drop();
+            return;
         }
 
         if (code != Coordination::Error::ZOK)
