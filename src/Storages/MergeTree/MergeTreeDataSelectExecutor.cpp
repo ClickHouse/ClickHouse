@@ -3397,12 +3397,17 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             part.getIndexGranularityInfo().fixed_index_granularity,
             part.getIndexGranularityInfo().index_granularity_bytes);
 
+        /// Set when the query reaches its execution deadline with `timeout_overflow_mode = 'break'`: `checkTimeLimit`
+        /// returns false instead of throwing, and the search accepts the remaining ranges whole.
+        bool deadline_reached = false;
+
         GenericExclusionSearchSettings search_settings
         {
             .coarse_index_granularity = settings[Setting::merge_tree_coarse_index_granularity],
             .max_steps = settings[Setting::merge_tree_generic_exclusion_search_max_steps],
             .min_marks_for_seek = min_marks_for_seek,
             .stop_at_first_match = stop_at_first_match,
+            .stop_requested = &deadline_reached,
         };
 
         FailPointInjection::pauseFailPoint(FailPoints::pause_before_primary_key_exclusion_search);
@@ -3413,8 +3418,13 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
         size_t probes = 0;
         auto check_range_with_cancellation = [&](const MarkRange & mark_range)
         {
-            if (query_status && (query_status->isKilled() || probes++ % probes_per_time_limit_check == 0))
-                query_status->checkTimeLimit();
+            if (query_status && (query_status->isKilled() || probes++ % probes_per_time_limit_check == 0)
+                && !query_status->checkTimeLimit())
+            {
+                /// The range is not evaluated: the search accepts it whole and not as an exact range.
+                deadline_reached = true;
+                return BoolMask(true, true);
+            }
             return check_in_range(mark_range, BoolMask());
         };
 
@@ -3467,11 +3477,12 @@ MarkRanges MergeTreeDataSelectExecutor::markRangesFromPKRange(
             ProfileEvents::increment(ProfileEvents::IndexGenericExclusionSearchStepLimitReached);
         LOG_TRACE(
             log,
-            "Used generic exclusion search {}over index for part {} with {} steps{}",
+            "Used generic exclusion search {}over index for part {} with {} steps{}{}",
             exact_ranges ? "with exact ranges " : "",
             part_name,
             search_result.num_steps,
-            search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "");
+            search_result.reached_step_limit ? " (step limit reached, remaining ranges were accepted without further splitting)" : "",
+            search_result.stopped ? " (execution deadline reached, remaining ranges were accepted without checks)" : "");
 
         if (query_status)
             query_status->checkTimeLimit();
