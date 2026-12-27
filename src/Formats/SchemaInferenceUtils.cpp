@@ -323,33 +323,6 @@ namespace
         type_indexes.erase(TypeIndex::UInt64);
     }
 
-    /// if setting 'try_infer_variant' is true then we convert to type variant.
-    void transformVariant(DataTypes & data_types, TypeIndexesSet & type_indexes)
-    {
-        if (checkIfTypesAreEqual(data_types))
-            return;
-
-        DataTypes variant_types;
-        for (const auto & type : data_types)
-        {
-            if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get()))
-            {
-                const auto & current_variants = variant_type->getVariants();
-                variant_types.insert(variant_types.end(), current_variants.begin(), current_variants.end());
-            }
-            else
-            {
-                variant_types.push_back(type);
-            }
-        }
-
-        auto variant_type = make_intrusive<DataTypeVariant>(variant_types);
-
-        for (auto & type : data_types)
-            type = variant_type;
-        type_indexes = {TypeIndex::Variant};
-    }
-
     /// If we have only date/datetimes types (Date/DateTime/DateTime64), convert all of them to the common type,
     /// otherwise, convert all Date, DateTime and DateTime64 to String.
     void transformDatesAndDateTimes(DataTypes & data_types, TypeIndexesSet & type_indexes)
@@ -654,6 +627,44 @@ namespace
         }
     }
 
+    /// if setting 'try_infer_variant' is true then we convert to type variant.
+    void transformVariant(
+        DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings * json_settings = nullptr, JSONInferenceInfo * json_info = nullptr)
+    {
+        if (checkIfTypesAreEqual(data_types))
+            return;
+
+        DataTypes variant_types;
+        for (const auto & type : data_types)
+        {
+            if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get()))
+            {
+                const auto & current_variants = variant_type->getVariants();
+                variant_types.insert(variant_types.end(), current_variants.begin(), current_variants.end());
+            }
+            else
+            {
+                variant_types.push_back(type);
+            }
+        }
+
+        /// A previous sample may have put an object inside a Variant. Merge its paths
+        /// with the new objects too, or a permissive named tuple parser can accept a
+        /// different object alternative and silently discard its fields.
+        if (json_settings && json_settings->json.try_infer_objects_as_tuples && type_indexes.contains(TypeIndex::Variant))
+        {
+            TypeIndexesSet alternatives;
+            updateTypeIndexes(variant_types, alternatives);
+            mergeJSONPaths(variant_types, alternatives, *json_settings, json_info);
+        }
+
+        auto variant_type = make_intrusive<DataTypeVariant>(variant_types);
+
+        for (auto & type : data_types)
+            type = variant_type;
+        type_indexes = {TypeIndex::Variant};
+    }
+
     void mergeNamedTuples(DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings & settings, JSONInferenceInfo * json_info)
     {
         if (!type_indexes.contains(TypeIndex::Tuple))
@@ -747,7 +758,7 @@ namespace
                 mergeJSONPaths(data_types, type_indexes, settings, json_info);
 
             if (settings.try_infer_variant)
-                transformVariant(data_types, type_indexes);
+                transformVariant(data_types, type_indexes, &settings, json_info);
 
         };
 
@@ -784,7 +795,7 @@ namespace
                 mergeNamedTuples(data_types, type_indexes, settings, json_info);
 
             if (settings.try_infer_variant)
-                transformVariant(data_types, type_indexes);
+                transformVariant(data_types, type_indexes, &settings, json_info);
         };
 
         transformTypesRecursively(types, transform_simple_types, transform_complex_types, &settings);
