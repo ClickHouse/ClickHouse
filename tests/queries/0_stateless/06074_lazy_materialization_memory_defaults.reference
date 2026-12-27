@@ -1,0 +1,26 @@
+-- the DEFAULT columns keep their values: b = e + 1, c = a + 2, tup = (a, a)
+1	p	11	3	1	1
+2	q	21	4	2	2
+-- the same rows with the optimization turned off
+1	p	11	3	1	1
+2	q	21	4	2	2
+-- the complete lazy column list is `s`: no DEFAULT column and no input of one is in it
+s
+-- a declared column named like the internal row index keeps its own value
+1	x	7
+-- and there is no lazy read at all while it is selected: 0
+0
+-- the same table reads `s` lazily when the row index column is not selected
+s
+-- f = d * 10, and both tables hold the same rows
+1	2	20	u
+2	3	30	v
+1	2	20	u
+2	3	30	v
+-- with the DEFAULT, `d` is excluded as its input and only `s` is lazy
+s
+-- without the DEFAULT, the very same `d` and `f` are lazy
+d, f, s
+-- and the rows are the same with the optimization turned off
+1	2	20	u
+1	2	20	u

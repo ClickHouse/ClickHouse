@@ -306,6 +306,20 @@ PostgreSQLReplicationHandler::PostgreSQLReplicationHandler(
 }
 
 
+PostgreSQLReplicationHandler::~PostgreSQLReplicationHandler()
+{
+    /// The task holders are declared before the members their callbacks use, so their own destructors stop them too late.
+    try
+    {
+        shutdown();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log);
+    }
+}
+
+
 void PostgreSQLReplicationHandler::addStorage(const std::string & table_name, StorageMaterializedPostgreSQL * storage)
 {
     materialized_storages[table_name] = storage;
@@ -521,7 +535,8 @@ void PostgreSQLReplicationHandler::adoptLegacyReplicationIdentityIfNeeded(pqxx::
                 "the legacy publication {} publishes no tables, so the schema-blind legacy replication slot "
                 "cannot be proven to belong to this engine's schema '{}'",
                 doubleQuoteString(legacy_publication_name), postgres_schema);
-        for (const auto & row : result)
+        /// `pqxx::result` iteration yields `pqxx::row_ref` proxies by value.
+        for (const auto row : result)
         {
             if (row[0].as<std::string>() != postgres_schema)
             {
@@ -561,6 +576,7 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
 {
     postgres::Connection replication_connection(connection_info, /* replication */true);
     pqxx::nontransaction tx(replication_connection.getRef());
+
     adoptLegacyReplicationIdentityIfNeeded(tx);
     createPublicationIfNeeded(tx);
 
@@ -711,15 +727,23 @@ StorageInfo PostgreSQLReplicationHandler::loadFromSnapshot(postgres::Connection 
     std::string query_str = fmt::format("SET TRANSACTION SNAPSHOT {}", quoteStringPostgreSQL(snapshot_name));
     tx->exec(query_str);
 
+    /// The transaction stays idle while the nested table is created, so do not let PostgreSQL terminate it
+    /// due to `idle_in_transaction_session_timeout` before the copy starts. `SET LOCAL` affects only this transaction.
+    tx->exec("SET LOCAL idle_in_transaction_session_timeout = 0");
+
     PostgreSQLTableStructurePtr table_structure;
     try
     {
         table_structure = fetchTableStructure(*tx, table_name);
     }
+    catch (const Exception &)
+    {
+        throw;
+    }
     catch (...)
     {
-        tryLogCurrentException(log);
-        table_structure = std::make_unique<PostgreSQLTableStructure>();
+        throw Exception(ErrorCodes::POSTGRESQL_REPLICATION_INTERNAL_ERROR,
+                        "Cannot fetch structure of table {}: {}", table_name, getCurrentExceptionMessage(false));
     }
     if (!table_structure->physical_columns)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No table attributes");
@@ -825,6 +849,11 @@ void PostgreSQLReplicationHandler::consumerFunc()
     catch (...)
     {
         tryLogCurrentException(log);
+        /// Back off after a failure (for example, when `syncTables` cannot flush a buffered table), the
+        /// same way `consume` does for the errors it handles itself. Rescheduling immediately would retry
+        /// the failing operation in a tight loop and could starve `deactivate` of this task, which is
+        /// called by `DETACH TABLE`, `ATTACH TABLE` and shutdown, for an unbounded time.
+        schedule_now = false;
     }
 
     if (stop_synchronization)
@@ -978,6 +1007,12 @@ void PostgreSQLReplicationHandler::createReplicationSlot(
 
     try
     {
+        /// `EXPORT_SNAPSHOT` keeps a transaction open in this session, and the exported snapshot lives only
+        /// as long as that transaction. The session stays idle while the tables are copied through another
+        /// connection, so PostgreSQL may terminate it due to `idle_in_transaction_session_timeout`, after which
+        /// the copy fails with "invalid snapshot identifier". Disable the timeout for this session only.
+        tx.exec("SET idle_in_transaction_session_timeout = 0");
+
         pqxx::result result{tx.exec(query_str)};
         start_lsn = result[0][1].as<std::string>();
         snapshot_name = result[0][2].as<std::string>();
@@ -1541,15 +1576,15 @@ namespace
     DataTypePtr narrowDateAndTimeType(const DataTypePtr & type)
     {
         if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
-            return std::make_shared<DataTypeNullable>(narrowDateAndTimeType(nullable->getNestedType()));
+            return make_intrusive<DataTypeNullable>(narrowDateAndTimeType(nullable->getNestedType()));
         if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-            return std::make_shared<DataTypeArray>(narrowDateAndTimeType(array->getNestedType()));
+            return make_intrusive<DataTypeArray>(narrowDateAndTimeType(array->getNestedType()));
 
         WhichDataType which(type);
         if (which.isDate32())
-            return std::make_shared<DataTypeDate>();
+            return make_intrusive<DataTypeDate>();
         if (which.isDateTime64())
-            return std::make_shared<DataTypeDateTime>();
+            return make_intrusive<DataTypeDateTime>();
         return type;
     }
 

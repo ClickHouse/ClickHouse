@@ -109,7 +109,7 @@ struct string_view
     {
     }
 
-    inline size_t find(string_view other) const
+    [[nodiscard]] inline size_t find(string_view other) const
     {
         for (size_t offset = 0; offset + other.size <= size; ++offset)
         {
@@ -141,7 +141,7 @@ inline const char * skipWhitespacesUTF8(const char * pos, const char * end)
             {
                 pos += 2;
             }
-            else if (pos + 2 < end
+            else if (end - pos > 2
                      &&    ((upos[0] == 0xE1 && upos[1] == 0xA0 && upos[2] == 0x8E)
                             || (upos[0] == 0xE2
                                 &&    ((upos[1] == 0x80

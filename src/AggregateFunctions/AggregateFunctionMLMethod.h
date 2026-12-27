@@ -10,6 +10,8 @@
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <span>
+
 
 namespace DB
 {
@@ -34,7 +36,7 @@ public:
     /// Adds computed gradient in new point (weights, bias) to batch_gradient
     virtual void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        const VectorWithMemoryTracking<Float64> & weights,
+        std::span<const Float64> weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -61,7 +63,7 @@ public:
 
     void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        const VectorWithMemoryTracking<Float64> & weights,
+        std::span<const Float64> weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -86,7 +88,7 @@ public:
 
     void compute(
         VectorWithMemoryTracking<Float64> & batch_gradient,
-        const VectorWithMemoryTracking<Float64> & weights,
+        std::span<const Float64> weights,
         Float64 bias,
         Float64 l2_reg_coef,
         Float64 target,
@@ -333,7 +335,7 @@ template <
 class AggregateFunctionMLMethod final : public IAggregateFunctionDataHelper<Data, AggregateFunctionMLMethod<Data, Name>>
 {
 public:
-    String getName() const override { return Name::name; }
+    [[nodiscard]] String getName() const override { return Name::name; }
 
     explicit AggregateFunctionMLMethod(
         UInt32 param_num_,
@@ -356,15 +358,15 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     /// This function is called from evalMLMethod function for correct predictValues call
-    DataTypePtr getReturnTypeToPredict() const override
+    [[nodiscard]] DataTypePtr getReturnTypeToPredict() const override
     {
-        return std::make_shared<DataTypeNumber<Float64>>();
+        return make_intrusive<DataTypeNumber<Float64>>();
     }
 
     void create(AggregateDataPtr __restrict place) const override /// NOLINT

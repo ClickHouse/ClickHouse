@@ -17,7 +17,7 @@ enum class StoreMethod
     EMPTY,
 
     /// A const scalar value stored in `SQLQueryPiece::scalar_value`.
-    /// CONST_SCALAR is produced by a float literal in a prometheus query.
+    /// CONST_SCALAR is produced by a float literal or a constant expression in a prometheus query.
     /// Can be used with types ResultType::SCALAR, ResultType::INSTANT_VECTOR, ResultType::RANGE_VECTOR.
     CONST_SCALAR,
 
@@ -55,8 +55,7 @@ enum class StoreMethod
     /// Data are stored in two columns:
     /// - `group` (UInt64),
     /// - `samples` (Array(Tuple(timestamp, value)): the samples of a time series sorted by timestamp, where `timestamp` has
-    ///   the type of the timestamps in the TimeSeries table (or `ConverterContext::result_timestamp_type` after applying an offset)
-    ///   and `value` has the type of the values in the table (Float64 or Float32)).
+    ///   the type of the timestamps in the TimeSeries table and `value` has the type of the values in the table (Float64 or Float32)).
     /// A row usually holds one time bucket of the samples table.
     /// SAMPLES is produced by selectors over a table storing buckets of samples.
     SAMPLES,
@@ -70,6 +69,20 @@ enum class StoreMethod
 };
 
 
+/// How many distinct metric names, i.e. values of the tag `__name__`, the series of an `SQLQueryPiece` have.
+enum class MetricNameCount
+{
+    /// The series have no metric name: an operator or a function dropped it, or the piece is a scalar.
+    ZERO,
+
+    /// Every series has the same metric name, so dropping it cannot make two series equal:
+    /// `dropMetricName` then skips the check for duplicate series.
+    ONE,
+
+    /// The series can have different metric names.
+    UNKNOWN,
+};
+
 /// Represents a part of a prometheus query prepared to execute as an SQL query.
 /// To execute a prometheus query we build such SQLQueryPieces for the nodes
 /// of the corresponding PrometheusQueryTree, we get an SQLQueryPiece for the root node,
@@ -77,14 +90,31 @@ enum class StoreMethod
 struct SQLQueryPiece
 {
     SQLQueryPiece(const Node * node_, ResultType type_, StoreMethod store_method_)
-        : node(node_), type(type_), store_method(store_method_) {}
+        : node(node_), type(type_), store_method(store_method_)
+    {
+        switch (store_method_)
+        {
+            case StoreMethod::EMPTY:
+            case StoreMethod::CONST_SCALAR:
+            case StoreMethod::CONST_STRING:
+            case StoreMethod::SINGLE_SCALAR:
+            case StoreMethod::SCALAR_GRID:
+                metric_name_count = MetricNameCount::ZERO;
+                break;
+            case StoreMethod::SAMPLES:
+            case StoreMethod::TIMESTAMP_AND_VALUE:
+            case StoreMethod::VECTOR_GRID:
+                metric_name_count = MetricNameCount::UNKNOWN;
+                break;
+        }
+    }
 
     const Node * node = nullptr;
     ResultType type = ResultType::SCALAR;
     StoreMethod store_method = StoreMethod::EMPTY;
 
-    /// Operators and functions drop the metric name, i.e. the tag named '__name__.
-    bool metric_name_dropped = false;
+    /// How many distinct metric names `__name__` the series have.
+    MetricNameCount metric_name_count = MetricNameCount::UNKNOWN;
 
     /// `start_time`, `end_time`, `step` are used only if `store_method` is one of
     /// [CONST_SCALAR, CONST_STRING, SCALAR_GRID, VECTOR_GRID].

@@ -23,7 +23,8 @@ CREATE TABLE test_simple_projection
 )
 ENGINE = MergeTree
 ORDER BY (event_date, id)
-SETTINGS index_granularity = 1, max_bytes_to_merge_at_max_space_in_pool = 1, add_minmax_index_for_numeric_columns=0; -- disable merge
+SETTINGS index_granularity = 1, max_bytes_to_merge_at_max_space_in_pool = 1,
+    shared_merge_tree_disable_merges_and_mutations_assignment = 1, add_minmax_index_for_numeric_columns=0; -- disable merge
 
 INSERT INTO test_simple_projection VALUES (1, '2023-01-01', 101, 'https://example.com/page1', 'europe');
 INSERT INTO test_simple_projection VALUES (2, '2023-01-01', 102, 'https://example.com/page2', 'us_west');
@@ -40,22 +41,22 @@ SET use_statistics_for_part_pruning = 0;
 
 -- region projection is enough effective for filtering
 SELECT trimLeft(explain)
-FROM (EXPLAIN projections = 1 SELECT * FROM test_simple_projection WHERE region = 'europe' AND user_id = 101)
+FROM (EXPLAIN projections = 1 SELECT * FROM test_simple_projection WHERE region = 'europe' AND user_id = 101 SETTINGS enable_parallel_replicas = 0)
 WHERE explain LIKE '%ReadFromMergeTree%' OR match(explain, '^\s+[A-Z][a-z]+(\s+[A-Z][a-z]+)*:');
 
 -- Only user_id projection is effective for filtering
 SELECT trimLeft(explain)
-FROM (EXPLAIN projections = 1 SELECT * FROM test_simple_projection WHERE region != 'unknown' AND user_id = 106)
+FROM (EXPLAIN projections = 1 SELECT * FROM test_simple_projection WHERE region != 'unknown' AND user_id = 106 SETTINGS enable_parallel_replicas = 0)
 WHERE explain LIKE '%ReadFromMergeTree%' OR match(explain, '^\s+[A-Z][a-z]+(\s+[A-Z][a-z]+)*:');
 
 -- Both region and user_id projections are effective for filtering
 SELECT trimLeft(explain)
-FROM (EXPLAIN projections = 1 SELECT * FROM test_simple_projection WHERE region = 'us_west' AND user_id = 107)
+FROM (EXPLAIN projections = 1 SELECT * FROM test_simple_projection WHERE region = 'us_west' AND user_id = 107 SETTINGS enable_parallel_replicas = 0)
 WHERE explain LIKE '%ReadFromMergeTree%' OR match(explain, '^\s+[A-Z][a-z]+(\s+[A-Z][a-z]+)*:');
 
 -- Neither projection is effective for filtering
 SELECT trimLeft(explain)
-FROM (EXPLAIN projections = 1 SELECT * FROM test_simple_projection WHERE region != 'unknown' AND user_id != 999)
+FROM (EXPLAIN projections = 1 SELECT * FROM test_simple_projection WHERE region != 'unknown' AND user_id != 999 SETTINGS enable_parallel_replicas = 0)
 WHERE explain LIKE '%ReadFromMergeTree%' OR match(explain, '^\s+[A-Z][a-z]+(\s+[A-Z][a-z]+)*:');
 
 DROP TABLE test_simple_projection;

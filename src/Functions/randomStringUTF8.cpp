@@ -9,6 +9,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 
 #include <base/defines.h>
+#include <base/unaligned.h>
 
 namespace DB
 {
@@ -32,27 +33,27 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionRandomStringUTF8>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return false; }
+    [[nodiscard]] bool isVariadic() const override { return false; }
 
-    size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(Number) -> String";
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
-    bool isDeterministic() const override { return false; }
-    bool isDeterministicInScopeOfQuery() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto col_to = ColumnString::create();
         ColumnString::Chars & data_to = col_to->getChars();
@@ -108,6 +109,24 @@ public:
             return code_point;
         };
 
+        /// Stores 4 bytes for any code point of 0x800 or above, also a 3-byte one: 4 bytes per code point are reserved above.
+        const auto write_code_point = [](UInt32 code_point, UInt8 * pos) -> size_t
+        {
+            if (code_point < 0x800) [[unlikely]]
+                return UTF8::convertCodePointToUTF8(code_point, reinterpret_cast<char *>(pos), 4);
+
+            UInt32 four_bytes = 0x808080F0
+                | (code_point >> 18)
+                | ((code_point >> 12) & 0x3F) << 8
+                | ((code_point >> 6) & 0x3F) << 16
+                | (code_point & 0x3F) << 24;
+
+            /// A 3-byte encoding is the 4-byte one without its first byte, and its new first byte 0x80 | x becomes 0xE0 | x.
+            UInt32 shift = code_point < 0x10000 ? 8 : 0;
+            unalignedStoreLittleEndian<UInt32>(pos, (four_bytes >> shift) ^ (shift * 12)); /// 8 * 12 = 0x60
+            return 4 - shift / 8;
+        };
+
         pcg64_fast rng(randomSeed());
         IColumn::Offset offset = 0;
 
@@ -120,19 +139,10 @@ public:
             {
                 UInt64 rand = rng(); /// that's the bottleneck
 
-                UInt32 code_point1 = generate_code_point(static_cast<UInt32>(rand));
-
-                size_t bytes1 = UTF8::convertCodePointToUTF8(code_point1, reinterpret_cast<char *>(pos), 4);
-                chassert(bytes1 <= 4);
-                pos += bytes1;
+                pos += write_code_point(generate_code_point(static_cast<UInt32>(rand)), pos);
 
                 if (i + 1 != codepoints)
-                {
-                    UInt32 code_point2 = generate_code_point(static_cast<UInt32>(rand >> 32u));
-                    size_t bytes2 = UTF8::convertCodePointToUTF8(code_point2, reinterpret_cast<char *>(pos), 4);
-                    chassert(bytes2 <= 4);
-                    pos += bytes2;
-                }
+                    pos += write_code_point(generate_code_point(static_cast<UInt32>(rand >> 32u)), pos);
             }
 
             offset = pos - data_to.data();

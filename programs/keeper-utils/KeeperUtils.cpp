@@ -219,10 +219,10 @@ void dumpSessions(const DB::KeeperStorage & storage, const std::string & output_
 
         // Define output columns
         DB::ColumnsWithTypeAndName columns;
-        columns.emplace_back(std::make_shared<DB::DataTypeInt64>(), "session_id");
-        columns.emplace_back(std::make_shared<DB::DataTypeInt64>(), "timeout_ms");
-        columns.emplace_back(std::make_shared<DB::DataTypeUInt64>(), "ephemeral_nodes_count");
-        columns.emplace_back(std::make_shared<DB::DataTypeString>(), "auths");
+        columns.emplace_back(make_intrusive<DB::DataTypeInt64>(), "session_id");
+        columns.emplace_back(make_intrusive<DB::DataTypeInt64>(), "timeout_ms");
+        columns.emplace_back(make_intrusive<DB::DataTypeUInt64>(), "ephemeral_nodes_count");
+        columns.emplace_back(make_intrusive<DB::DataTypeString>(), "auths");
 
         DB::Block data(columns);
         auto res_columns = data.cloneEmptyColumns();
@@ -230,14 +230,17 @@ void dumpSessions(const DB::KeeperStorage & storage, const std::string & output_
         for (const auto & [session_id, timeout] : sessions)
         {
             size_t i = 0;
-            res_columns[i++]->insert(session_id);
-            res_columns[i++]->insert(timeout);
+            res_columns[i]->insert(session_id);
+            ++i;
+            res_columns[i]->insert(timeout);
+            ++i;
 
             // Count ephemeral nodes for this session
             size_t ephemeral_count = 0;
             if (auto it = ephemerals.find(session_id); it != ephemerals.end())
                 ephemeral_count = it->second.size();
-            res_columns[i++]->insert(ephemeral_count);
+            res_columns[i]->insert(ephemeral_count);
+            ++i;
 
             if (auto it = session_auth.find(session_id); it != session_auth.end())
             {
@@ -248,11 +251,13 @@ void dumpSessions(const DB::KeeperStorage & storage, const std::string & output_
                         auths += ",";
                     auths += fmt::format("{}:{}", auth.scheme, auth.id);
                 }
-                res_columns[i++]->insert(auths);
+                res_columns[i]->insert(auths);
+                ++i;
             }
             else
             {
-                res_columns[i++]->insert("");
+                res_columns[i]->insert("");
+                ++i;
             }
         }
 
@@ -303,7 +308,7 @@ void dumpNodes(DB::KeeperStorage & storage, const std::string & output_file, con
 
     using PrintFunction = std::function<void(const std::string & key, const DB::KeeperNodeStats & stats, std::string_view data)>;
 
-    const auto print_nodes = [&](const PrintFunction print_function)
+    const auto print_nodes = [&](const PrintFunction & print_function)
     {
         std::queue<std::string> keys;
         keys.push("/");
@@ -338,23 +343,23 @@ void dumpNodes(DB::KeeperStorage & storage, const std::string & output_file, con
 
         ColumnsWithTypeAndName columns
         {
-            {std::make_shared<DataTypeString>(), "path"},
-            {std::make_shared<DataTypeInt64>(), "czxid"},
-            {std::make_shared<DataTypeInt64>(), "mzxid"},
-            {std::make_shared<DataTypeDateTime>(), "ctime"},
-            {std::make_shared<DataTypeDateTime>(), "mtime"},
-            {std::make_shared<DataTypeInt32>(), "version"},
-            {std::make_shared<DataTypeInt32>(), "cversion"},
-            {std::make_shared<DataTypeInt32>(), "aversion"},
-            {std::make_shared<DataTypeInt64>(), "ephemeralOwner"},
-            {std::make_shared<DataTypeInt32>(), "dataLength"},
-            {std::make_shared<DataTypeInt32>(), "numChildren"},
-            {std::make_shared<DataTypeInt64>(), "pzxid"},
-            {std::make_shared<DataTypeString>(), "data"},
+            {make_intrusive<DataTypeString>(), "path"},
+            {make_intrusive<DataTypeInt64>(), "czxid"},
+            {make_intrusive<DataTypeInt64>(), "mzxid"},
+            {make_intrusive<DataTypeDateTime>(), "ctime"},
+            {make_intrusive<DataTypeDateTime>(), "mtime"},
+            {make_intrusive<DataTypeInt32>(), "version"},
+            {make_intrusive<DataTypeInt32>(), "cversion"},
+            {make_intrusive<DataTypeInt32>(), "aversion"},
+            {make_intrusive<DataTypeInt64>(), "ephemeralOwner"},
+            {make_intrusive<DataTypeInt32>(), "dataLength"},
+            {make_intrusive<DataTypeInt32>(), "numChildren"},
+            {make_intrusive<DataTypeInt64>(), "pzxid"},
+            {make_intrusive<DataTypeString>(), "data"},
         };
 
         if (with_acl)
-            columns.emplace_back(std::make_shared<DataTypeString>(), "acl");
+            columns.emplace_back(make_intrusive<DataTypeString>(), "acl");
 
         Block data(columns);
 
@@ -370,19 +375,32 @@ void dumpNodes(DB::KeeperStorage & storage, const std::string & output_file, con
         print_function = [&](const auto & key, const auto & stats, const auto & node_data)
         {
             size_t i = 0;
-            res_columns[i++]->insert(key);
-            res_columns[i++]->insert(stats.czxid);
-            res_columns[i++]->insert(stats.mzxid);
-            res_columns[i++]->insert(stats.getCTime() / 1000);
-            res_columns[i++]->insert(stats.mtime / 1000);
-            res_columns[i++]->insert(stats.version);
-            res_columns[i++]->insert(stats.cversion);
-            res_columns[i++]->insert(stats.aversion);
-            res_columns[i++]->insert(stats.getEphemeralOwner());
-            res_columns[i++]->insert(stats.data_size);
-            res_columns[i++]->insert(stats.getNumChildren());
-            res_columns[i++]->insert(stats.pzxid);
-            res_columns[i++]->insert(node_data);
+            res_columns[i]->insert(key);
+            ++i;
+            res_columns[i]->insert(stats.czxid);
+            ++i;
+            res_columns[i]->insert(stats.mzxid);
+            ++i;
+            res_columns[i]->insert(stats.getCTime() / 1000);
+            ++i;
+            res_columns[i]->insert(stats.mtime / 1000);
+            ++i;
+            res_columns[i]->insert(stats.version);
+            ++i;
+            res_columns[i]->insert(stats.cversion);
+            ++i;
+            res_columns[i]->insert(stats.aversion);
+            ++i;
+            res_columns[i]->insert(stats.getEphemeralOwner());
+            ++i;
+            res_columns[i]->insert(stats.data_size);
+            ++i;
+            res_columns[i]->insert(stats.getNumChildren());
+            ++i;
+            res_columns[i]->insert(stats.pzxid);
+            ++i;
+            res_columns[i]->insert(node_data);
+            ++i;
 
             if (with_acl)
             {
@@ -394,7 +412,8 @@ void dumpNodes(DB::KeeperStorage & storage, const std::string & output_file, con
                         acl_str += "; ";
                     acl_str += std::to_string(static_cast<int>(acl.permissions)) + ":" + acl.scheme + ":" + acl.id;
                 }
-                res_columns[i++]->insert(acl_str);
+                res_columns[i]->insert(acl_str);
+                ++i;
             }
         };
 
@@ -441,7 +460,7 @@ void dumpNodes(DB::KeeperStorage & storage, const std::string & output_file, con
 
 namespace
 {
-auto op_num_enum = std::make_shared<DataTypeEnum16>(DataTypeEnum16::Values
+auto op_num_enum = make_intrusive<DataTypeEnum16>(DataTypeEnum16::Values
 {
     {"Watch", 0},
     {"Close", static_cast<Int16>(Coordination::OpNum::Close)},
@@ -469,6 +488,7 @@ auto op_num_enum = std::make_shared<DataTypeEnum16>(DataTypeEnum16::Values
     {"CreateIfNotExists", static_cast<Int16>(Coordination::OpNum::CreateIfNotExists)},
     {"RemoveRecursive", static_cast<Int16>(Coordination::OpNum::RemoveRecursive)},
     {"CheckStat", static_cast<Int16>(Coordination::OpNum::CheckStat)},
+    {"Increment", static_cast<Int16>(Coordination::OpNum::Increment)},
 });
 }
 
@@ -483,7 +503,7 @@ int dumpStateMachine(
     uint64_t end_index = std::numeric_limits<uint64_t>::max(),
     bool dump_sessions = false)
 {
-    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
     Poco::Logger::root().setChannel(channel);
     Poco::Logger::root().setLevel("trace");
 
@@ -515,12 +535,12 @@ int dumpStateMachine(
     else
         LOG_INFO(logger, "Last changelog entry {}", changelog.next_slot() - 1);
 
-    // Apply log entries to the state machine up to end_index
-    size_t last_index_to_apply = std::min(changelog.next_slot() - 1, end_index);
-    if (last_committed_index + 1 < last_index_to_apply)
+    // Apply log entries to the state machine up to end_index (exclusive)
+    size_t end_index_to_apply = std::min(changelog.next_slot(), end_index);
+    if (last_committed_index + 1 < end_index_to_apply)
     {
-        LOG_INFO(logger, "Applying changelog entries from {} to {}", last_committed_index + 1, last_index_to_apply - 1);
-        for (size_t i = last_committed_index + 1; i < last_index_to_apply; ++i)
+        LOG_INFO(logger, "Applying changelog entries from {} to {}", last_committed_index + 1, end_index_to_apply - 1);
+        for (size_t i = last_committed_index + 1; i < end_index_to_apply; ++i)
         {
             auto & entry = *changelog.entry_at(i);
             if (entry.get_val_type() == nuraft::log_val_type::app_log)
@@ -528,15 +548,19 @@ int dumpStateMachine(
                 if (debug_mode)
                 {
                     LOG_INFO(logger, "Current digest of state machine: {}", state_machine->getNodesDigest().value);
-                    auto req = state_machine->parseRequest(entry.get_buf(), true);
-                    LOG_INFO(
-                        logger,
-                        "Applying log entry {}: term={}, zxid={}, session_id={}\nrequest:\n{}",
-                        i,
-                        entry.get_term(),
-                        req->zxid,
-                        req->session_id,
-                        req->request->toString());
+                    auto batch = state_machine->parseRequestBatch(entry.get_buf(), true);
+                    for (size_t request_idx = 0; request_idx < batch->requests.size(); ++request_idx)
+                    {
+                        const auto & req = batch->requests[request_idx];
+                        LOG_INFO(
+                            logger,
+                            "Applying log entry {}: term={}, zxid={}, session_id={}\nrequest:\n{}",
+                            i,
+                            entry.get_term(),
+                            batch->getZxid(request_idx),
+                            req.session_id,
+                            req.request->toString());
+                    }
                 }
                 state_machine->pre_commit(i, entry.get_buf());
                 state_machine->commit(i, entry.get_buf());
@@ -617,29 +641,29 @@ int deserializeChangelog(
             // Define output columns
             ColumnsWithTypeAndName columns
             {
-                {std::make_shared<DataTypeUInt64>(), "log_index"},
-                {std::make_shared<DataTypeUInt64>(), "term"},
-                {std::make_shared<DataTypeString>(), "entry_type"},
-                {std::make_shared<DataTypeUInt64>(), "entry_size"},
-                {std::make_shared<DataTypeUInt64>(), "entry_crc32"},
+                {make_intrusive<DataTypeUInt64>(), "log_index"},
+                {make_intrusive<DataTypeUInt64>(), "term"},
+                {make_intrusive<DataTypeString>(), "entry_type"},
+                {make_intrusive<DataTypeUInt64>(), "entry_size"},
+                {make_intrusive<DataTypeUInt64>(), "entry_crc32"},
             };
 
             if (with_requests)
             {
-                columns.push_back({std::make_shared<DataTypeUInt64>(), "session_id"});
-                columns.push_back({std::make_shared<DataTypeUInt64>(), "zxid"});
-                columns.push_back({std::make_shared<DataTypeDateTime64>(3), "request_timestamp"});
-                columns.push_back({std::make_shared<DataTypeUInt64>(), "digest_value"});
-                columns.push_back({std::make_shared<DataTypeUInt8>(), "digest_version"});
+                columns.push_back({make_intrusive<DataTypeUInt64>(), "session_id"});
+                columns.push_back({make_intrusive<DataTypeUInt64>(), "zxid"});
+                columns.push_back({make_intrusive<DataTypeDateTime64>(3), "request_timestamp"});
+                columns.push_back({make_intrusive<DataTypeUInt64>(), "digest_value"});
+                columns.push_back({make_intrusive<DataTypeUInt8>(), "digest_version"});
                 columns.push_back({op_num_enum, "op_num"});
-                columns.push_back({std::make_shared<DataTypeInt64>(), "xid"});
-                columns.push_back({std::make_shared<DataTypeInt32>(), "request_idx"});
-                columns.push_back({std::make_shared<DataTypeString>(), "path"});
-                columns.push_back({std::make_shared<DataTypeUInt8>(), "has_watch"});
-                columns.push_back({std::make_shared<DataTypeUInt64>(), "version"});
-                columns.push_back({std::make_shared<DataTypeUInt8>(), "is_ephemeral"});
-                columns.push_back({std::make_shared<DataTypeUInt8>(), "is_sequential"});
-                columns.push_back({std::make_shared<DataTypeString>(), "data"});
+                columns.push_back({make_intrusive<DataTypeInt64>(), "xid"});
+                columns.push_back({make_intrusive<DataTypeInt32>(), "request_idx"});
+                columns.push_back({make_intrusive<DataTypeString>(), "path"});
+                columns.push_back({make_intrusive<DataTypeUInt8>(), "has_watch"});
+                columns.push_back({make_intrusive<DataTypeUInt64>(), "version"});
+                columns.push_back({make_intrusive<DataTypeUInt8>(), "is_ephemeral"});
+                columns.push_back({make_intrusive<DataTypeUInt8>(), "is_sequential"});
+                columns.push_back({make_intrusive<DataTypeString>(), "data"});
             }
 
             Block data(columns);
@@ -667,11 +691,16 @@ int deserializeChangelog(
 
                 const auto add_log_entry_info = [&]()
                 {
-                    res_columns[col_idx++]->insert(i);
-                    res_columns[col_idx++]->insert(entry->get_term());
-                    res_columns[col_idx++]->insert(DB::toString(entry->get_val_type()));
-                    res_columns[col_idx++]->insert(entry->get_buf().size());
-                    res_columns[col_idx++]->insert(entry->get_crc32());
+                    res_columns[col_idx]->insert(i);
+                    ++col_idx;
+                    res_columns[col_idx]->insert(entry->get_term());
+                    ++col_idx;
+                    res_columns[col_idx]->insert(DB::toString(entry->get_val_type()));
+                    ++col_idx;
+                    res_columns[col_idx]->insert(entry->get_buf().size());
+                    ++col_idx;
+                    res_columns[col_idx]->insert(entry->get_crc32());
+                    ++col_idx;
                 };
 
                 add_log_entry_info();
@@ -685,71 +714,117 @@ int deserializeChangelog(
                         continue;
                     }
 
-                    auto req = state_machine->parseRequest(entry->get_buf(), true);
-                    auto digest = req->digest.value_or(KeeperDigest{KeeperDigestVersion::NO_DIGEST, 0});
+                    auto batch = state_machine->parseRequestBatch(entry->get_buf(), true);
+                    /// The digest is per batch (of the state after the whole batch); show it on every row of the batch.
+                    const auto & digest = batch->digest;
 
-                    const auto add_request_general_info = [&]()
+                    for (size_t batch_request_idx = 0; batch_request_idx < batch->requests.size(); ++batch_request_idx)
                     {
-                        res_columns[col_idx++]->insert(req->session_id);
-                        res_columns[col_idx++]->insert(req->zxid);
-                        res_columns[col_idx++]->insert(static_cast<Decimal64>(req->time));
-                        res_columns[col_idx++]->insert(digest.value);
-                        res_columns[col_idx++]->insert(digest.version);
-                    };
+                        const auto & req = batch->requests[batch_request_idx];
 
-                    add_request_general_info();
-
-                    const auto xid = req->request->xid;
-                    const auto add_request_info = [&](const ZooKeeperRequestPtr & request, size_t request_idx)
-                    {
-                        res_columns[col_idx++]->insert(request->getOpNum());
-                        res_columns[col_idx++]->insert(xid);
-                        res_columns[col_idx++]->insert(request_idx);
-                        res_columns[col_idx++]->insert(request->getPath());
-                        res_columns[col_idx++]->insert(request->has_watch);
-
-                        /// add version
-                        if (const auto * remove_request = dynamic_cast<ZooKeeperRemoveRequest *>(request.get()))
-                            res_columns[col_idx++]->insert(remove_request->version);
-                        else if (const auto * set_request = dynamic_cast<ZooKeeperSetRequest *>(request.get()))
-                            res_columns[col_idx++]->insert(set_request->version);
-                        else if (const auto * check_request = dynamic_cast<ZooKeeperCheckRequest *>(request.get()))
-                            res_columns[col_idx++]->insert(check_request->version);
-                        else
-                            res_columns[col_idx++]->insert(0);
-
-                        /// add create info
-                        if (const auto * create_request = dynamic_cast<ZooKeeperCreateRequest *>(request.get()))
+                        const auto add_request_general_info = [&]()
                         {
-                            res_columns[col_idx++]->insert(create_request->is_ephemeral);
-                            res_columns[col_idx++]->insert(create_request->is_sequential);
-                        }
-                        else
-                        {
-                            res_columns[col_idx++]->insert(0);
-                            res_columns[col_idx++]->insert(0);
-                        }
+                            res_columns[col_idx]->insert(req.session_id);
+                            ++col_idx;
+                            res_columns[col_idx]->insert(batch->getZxid(batch_request_idx));
+                            ++col_idx;
+                            res_columns[col_idx]->insert(static_cast<Decimal64>(req.time));
+                            ++col_idx;
+                            res_columns[col_idx]->insert(digest.value);
+                            ++col_idx;
+                            res_columns[col_idx]->insert(digest.version);
+                            ++col_idx;
+                        };
 
-                        /// add data
-                        if (const auto * create_request = dynamic_cast<ZooKeeperCreateRequest *>(request.get()))
-                            res_columns[col_idx++]->insert(create_request->data);
-                        else if (const auto * set_request = dynamic_cast<ZooKeeperSetRequest *>(request.get()))
-                            res_columns[col_idx++]->insert(set_request->data);
-                        else
-                            res_columns[col_idx++]->insert("");
-                    };
-
-                    add_request_info(req->request, 0);
-
-                    if (const auto * multi_request = dynamic_cast<ZooKeeperMultiRequest *>(req->request.get()))
-                    {
-                        for (size_t sub_request_idx = 0; sub_request_idx < multi_request->requests.size(); ++sub_request_idx)
+                        if (batch_request_idx != 0)
                         {
                             col_idx = 0;
                             add_log_entry_info();
-                            add_request_general_info();
-                            add_request_info(multi_request->requests[sub_request_idx], sub_request_idx + 1);
                         }
+                        add_request_general_info();
+
+                        const auto xid = req.request->xid;
+                        const auto add_request_info = [&](const ZooKeeperRequestPtr & request, size_t request_idx)
+                        {
+                            res_columns[col_idx]->insert(request->getOpNum());
+                            ++col_idx;
+                            res_columns[col_idx]->insert(xid);
+                            ++col_idx;
+                            res_columns[col_idx]->insert(request_idx);
+                            ++col_idx;
+                            res_columns[col_idx]->insert(request->getPath());
+                            ++col_idx;
+                            res_columns[col_idx]->insert(request->has_watch);
+                            ++col_idx;
+
+                            /// add version
+                            if (const auto * remove_request = dynamic_cast<ZooKeeperRemoveRequest *>(request.get()))
+                            {
+                                res_columns[col_idx]->insert(remove_request->version);
+                                ++col_idx;
+                            }
+                            else if (const auto * set_request = dynamic_cast<ZooKeeperSetRequest *>(request.get()))
+                            {
+                                res_columns[col_idx]->insert(set_request->version);
+                                ++col_idx;
+                            }
+                            else if (const auto * check_request = dynamic_cast<ZooKeeperCheckRequest *>(request.get()))
+                            {
+                                res_columns[col_idx]->insert(check_request->version);
+                                ++col_idx;
+                            }
+                            else
+                            {
+                                res_columns[col_idx]->insert(0);
+                                ++col_idx;
+                            }
+
+                            /// add create info
+                            if (const auto * create_request = dynamic_cast<ZooKeeperCreateRequest *>(request.get()))
+                            {
+                                res_columns[col_idx]->insert(create_request->is_ephemeral);
+                                ++col_idx;
+                                res_columns[col_idx]->insert(create_request->is_sequential);
+                                ++col_idx;
+                            }
+                            else
+                            {
+                                res_columns[col_idx]->insert(0);
+                                ++col_idx;
+                                res_columns[col_idx]->insert(0);
+                                ++col_idx;
+                            }
+
+                            /// add data
+                            if (const auto * create_request = dynamic_cast<ZooKeeperCreateRequest *>(request.get()))
+                            {
+                                res_columns[col_idx]->insert(create_request->data);
+                                ++col_idx;
+                            }
+                            else if (const auto * set_request = dynamic_cast<ZooKeeperSetRequest *>(request.get()))
+                            {
+                                res_columns[col_idx]->insert(set_request->data);
+                                ++col_idx;
+                            }
+                            else
+                            {
+                                res_columns[col_idx]->insert("");
+                                ++col_idx;
+                            }
+                        };
+
+                        add_request_info(req.request, 0);
+
+                        if (const auto * multi_request = dynamic_cast<ZooKeeperMultiRequest *>(req.request.get()))
+                        {
+                            for (size_t sub_request_idx = 0; sub_request_idx < multi_request->requests.size(); ++sub_request_idx)
+                            {
+                                col_idx = 0;
+                                add_log_entry_info();
+                                add_request_general_info();
+                                add_request_info(multi_request->requests[sub_request_idx], sub_request_idx + 1);
+                            }
+                    }
                     }
                 }
             }
@@ -778,14 +853,22 @@ int deserializeChangelog(
                 {
                     if (auto buffer = entry->get_buf_ptr(); buffer)
                     {
-                        auto request = state_machine->parseRequest(*buffer, true);
-                        std::cout << "Session ID: " << request->session_id << "\n"
-                                  << "ZXID: " << request->zxid << "\n"
-                                  << "Request timestamp: " << request->time << "\n";
-                        if (request->digest)
-                            std::cout << fmt::format("Digest: {} ({})\n", request->digest->value, request->digest->version);
-                        std::cout << "Uses XID64: " << request->use_xid_64 << "\n"
-                                  << "Request: " << request->request->toString() << "\n";
+                        auto batch = state_machine->parseRequestBatch(*buffer, true);
+                        if (batch->digest.version != KeeperDigestVersion::NO_DIGEST)
+                            std::cout << fmt::format("Digest: {} ({})\n", batch->digest.value, batch->digest.version);
+                        if (batch->dispatcher_server_id != -1)
+                            std::cout << "Dispatcher server ID: " << batch->dispatcher_server_id << "\n";
+                        if (batch->committed_log_idx != 0)
+                            std::cout << "Committed log index: " << batch->committed_log_idx << "\n";
+                        for (size_t request_idx = 0; request_idx < batch->requests.size(); ++request_idx)
+                        {
+                            const auto & request = batch->requests[request_idx];
+                            std::cout << "Session ID: " << request.session_id << "\n"
+                                      << "ZXID: " << batch->getZxid(request_idx) << "\n"
+                                      << "Request timestamp: " << request.time << "\n"
+                                      << "Uses XID64: " << request.use_xid_64 << "\n"
+                                      << "Request: " << request.request->toString() << "\n";
+                        }
                     }
                 }
                 catch (const std::exception & e)
