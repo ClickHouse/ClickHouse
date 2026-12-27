@@ -49,8 +49,7 @@ function show_table()
 {
     $CLICKHOUSE_CLIENT -m -q "
         SELECT count() FROM elected;
-        SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND active AND rows > 0;
-        SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND NOT active AND rows = 3;"
+        SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND active AND rows > 0;"
 }
 
 # Wait until the only node of the table becomes the leader.
@@ -70,14 +69,18 @@ $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT ${failpoint}"
 wait_for "SELECT count() = 1 AND min(is_done) FROM system.mutations WHERE database = currentDatabase() AND table = 'elected'"
 echo 1
 
-echo '-- the deleted rows do not come back, and the source part is still there'
+echo '-- the deleted rows do not come back'
 show_table
 
-echo '-- the same after the table is loaded from the storage again'
+# The source part is not looked for in `system.parts` before the reload: while the node was a follower, it has let
+# the leader remove the outdated part (`released_to_leader_cleanup`), and `system.parts` skips such a part. It is
+# still on the storage (`old_parts_lifetime`), and the reload loads it as outdated.
+echo '-- the same after the table is loaded from the storage again, and the source part is still there'
 $CLICKHOUSE_CLIENT -m -q "
 DETACH TABLE elected;
 ATTACH TABLE elected;
 "
 show_table
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'elected' AND NOT active AND rows = 3"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE elected"
