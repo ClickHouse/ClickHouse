@@ -20,6 +20,7 @@
 --- No common type ---
 1
 1
+0
 --- Decimals and DateTime64 are not cast, because a cast to a common scale can overflow ---
 1
 0

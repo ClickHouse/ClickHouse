@@ -25,6 +25,7 @@ SELECT arraySimilarity(materialize([1., 2.]), materialize([1, 2]), [1, 1], [1, 1
 SELECT '--- No common type ---';
 SELECT arrayLevenshteinDistance(['1'], [1]);
 SELECT arrayLevenshteinDistance([toInt64(1)], [1.]);
+SELECT arrayLevenshteinDistance([toFixedString('a', 2)], ['a\0']);
 
 SELECT '--- Decimals and DateTime64 are not cast, because a cast to a common scale can overflow ---';
 SELECT arrayLevenshteinDistance([toDecimal32('2500.00', 2)], [toNullable(toDecimal32('1.23', 6))]);

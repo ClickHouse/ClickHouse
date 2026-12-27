@@ -340,19 +340,21 @@ private:
     Array to;
 };
 
-/// Returns true if the type has decimals, `DateTime64` or `Time64` at any level. They are not cast to the common type, because a cast
-/// to a common scale can overflow, for example for `Decimal32(2)` and `Decimal32(6)`.
-bool hasDecimalOrDateTime64(const DataTypePtr & type)
+/// Returns true if the type has only numbers, strings, dates, `DateTime` and enums, so it can be cast to the common type safely.
+/// Other types, for example decimals, `DateTime64` and `Time64`, are not cast, because a cast to a common scale can overflow, for
+/// example for `Decimal32(2)` and `Decimal32(6)`.
+bool canCastToCommonType(const DataTypePtr & type)
 {
     const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
-    if (isDecimal(nested_type) || isDateTime64(nested_type) || isTime64(nested_type))
+    if (isInteger(nested_type) || isFloat(nested_type) || isString(nested_type) || isEnum(nested_type) || isDate(nested_type)
+        || isDate32(nested_type) || isDateTime(nested_type))
         return true;
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(nested_type.get()))
-        return hasDecimalOrDateTime64(array_type->getNestedType());
+        return canCastToCommonType(array_type->getNestedType());
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(nested_type.get()))
-        return hasDecimalOrDateTime64(map_type->getNestedType());
+        return canCastToCommonType(map_type->getNestedType());
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
-        return std::ranges::any_of(tuple_type->getElements(), hasDecimalOrDateTime64);
+        return std::ranges::all_of(tuple_type->getElements(), canCastToCommonType);
     return false;
 }
 
@@ -684,8 +686,7 @@ public:
         /// Elements of different types can be stored as `Field`s of different types, which are never equal, so arrays with different
         /// element types, for example `Array(UInt8)` and `Array(Int64)`, are cast to their common type.
         DataTypePtr common_type;
-        if (!arguments[0].type->equals(*arguments[1].type) && !hasDecimalOrDateTime64(arguments[0].type)
-            && !hasDecimalOrDateTime64(arguments[1].type))
+        if (!arguments[0].type->equals(*arguments[1].type) && canCastToCommonType(arguments[0].type) && canCastToCommonType(arguments[1].type))
             common_type = tryGetLeastSupertype(DataTypes{arguments[0].type, arguments[1].type});
 
         for (size_t i = 0; i < num_arguments; ++i)
