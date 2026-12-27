@@ -522,6 +522,10 @@ public:
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
 
+    /// Set on a read of projection parts when `read` reads the other parts of the same read of the table
+    void setSplitFrom(const ReadFromMergeTree & read) { split_from = &read; }
+    const ReadFromMergeTree * getSplitFrom() const { return split_from; }
+
     /// About how many tasks the read of the given parts by `replicas` replicas with `streams` streams each has.
     /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream
     /// at once. Out of order every mark is in a task. In order a request to a pool takes marks of every part of the
@@ -665,7 +669,10 @@ public:
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
     /// Compose statistics over the part set of the given partition/PK analysis result
     /// instead of all prepared parts. Passing nullptr falls back to getParts().
-    ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const AnalysisResultPtr & analyzed_result) const;
+    /// With `allow_without_column_statistics`, a read none of whose columns has statistics still gets an estimator
+    /// that knows its rows, see `MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics`.
+    ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(
+        const Names & required_columns, const AnalysisResultPtr & analyzed_result, bool allow_without_column_statistics = false) const;
 
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimatorForPrewhere(
         const Names & required_columns, const ActionsDAG::Node * predicate) const;
@@ -1130,6 +1137,8 @@ private:
 
     mutable AnalysisResultPtr analyzed_result_ptr;
     mutable AnalysisResultPtr analyzed_result_for_estimation_ptr;
+    /// only compared with other steps, never dereferenced
+    const ReadFromMergeTree * split_from = nullptr;
     VirtualFields shared_virtual_fields;
     IndexReadTasks index_read_tasks;
 

@@ -340,7 +340,9 @@ ASTPtr makeArrayForNonConstantInRightOperand(
     {
         if (cast_elements_to.empty())
             return element;
-        return makeASTFunction("CAST", std::move(element), make_intrusive<ASTLiteral>(cast_elements_to.at(element_index++)->getName()));
+        auto cast_type_name = cast_elements_to.at(element_index)->getName();
+        ++element_index;
+        return makeASTFunction("CAST", std::move(element), make_intrusive<ASTLiteral>(std::move(cast_type_name)));
     };
 
     if (const auto * function = right_operand->as<ASTFunction>())
@@ -920,7 +922,8 @@ ASTs ActionsMatcher::doUntuple(const ASTFunction * function, ActionsMatcher::Dat
         if (tid != 0)
             tuple_ast = tuple_ast->clone();
 
-        auto literal = make_intrusive<ASTLiteral>(UInt64{++tid});
+        ++tid;
+        auto literal = make_intrusive<ASTLiteral>(UInt64{tid});
         visit(*literal, literal, data);
 
         auto func = makeASTOperator("tupleElement", tuple_ast, literal);
