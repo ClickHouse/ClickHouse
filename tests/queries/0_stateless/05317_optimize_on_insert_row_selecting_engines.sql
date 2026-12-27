@@ -129,3 +129,19 @@ WHERE current_database = currentDatabase() AND event_date >= yesterday() AND typ
     AND log_comment LIKE '05317\_%'
 GROUP BY log_comment
 ORDER BY log_comment;
+
+DROP TABLE t_unique;
+DROP TABLE t_replace;
+DROP TABLE t_collapse;
+DROP TABLE t_cancel;
+DROP TABLE t_versioned;
+DROP TABLE t_versioned_unique;
+DROP TABLE t_collapse_unique;
+DROP TABLE t_deleted_unique;
+DROP TABLE t_runs;
+DROP TABLE t_no_key;
+DROP TABLE t_key_only;
+DROP TABLE t_vertical;
+DROP TABLE t_versioned_invalid;
+DROP TABLE t_bad_sign;
+DROP TABLE t_bad_deleted;
