@@ -57,6 +57,7 @@
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
@@ -4155,18 +4156,35 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
 namespace
 {
 
-/// Collects the unqualified table names referenced in `ast` that are not hidden by a common table expression.
-/// The names of the common table expressions declared in a `SELECT` hide tables in the whole `SELECT`, including its
-/// nested subqueries and the bodies of the other common table expressions of the same `WITH`, but not in the body of
-/// the common table expression itself, unless it is declared in a `WITH RECURSIVE` (this is how the analyzer resolves
-/// them, see `QueryAnalyzer::tryResolveIdentifierFromCTE`). `hidden_names` counts the names visible as common table
-/// expressions in the current scope.
-void collectUnqualifiedTableNames(const IAST & ast, std::unordered_map<String, size_t> & hidden_names, std::unordered_set<String> & names)
+/// Whether the analyzer builds a `UnionNode` for this query (see `QueryTreeBuilder::buildSelectWithUnionExpression`).
+/// In a `WITH RECURSIVE`, only a common table expression whose body is a union is recursive, the others are ordinary.
+bool isUnionQuery(const IAST & ast)
+{
+    if (const auto * union_query = ast.as<ASTSelectWithUnionQuery>())
+    {
+        const auto & selects = union_query->list_of_selects->children;
+        return selects.size() != 1 || isUnionQuery(*selects.front());
+    }
+    if (const auto * intersect_except_query = ast.as<ASTSelectIntersectExceptQuery>())
+    {
+        auto selects = intersect_except_query->getListOfSelects();
+        return selects.size() != 1 || isUnionQuery(*selects.front());
+    }
+    return false;
+}
+
+/// Collects the table identifiers referenced in `ast` that are not hidden by a common table expression.
+/// The names of the common table expressions declared in a `SELECT` hide unqualified table names in the whole `SELECT`,
+/// including its nested subqueries and the bodies of the other common table expressions of the same `WITH`, but not in
+/// the body of the common table expression itself, unless it is a recursive one (declared in a `WITH RECURSIVE` with
+/// a union as its body) (this is how the analyzer resolves them, see `QueryAnalyzer::tryResolveIdentifierFromCTE`).
+/// `hidden_names` counts the names visible as common table expressions in the current scope.
+void collectTableIdentifiers(const IAST & ast, std::unordered_map<String, size_t> & hidden_names, std::vector<const ASTTableIdentifier *> & identifiers)
 {
     if (const auto * table_identifier = ast.as<ASTTableIdentifier>())
     {
-        if (table_identifier->isShort() && !table_identifier->isParam() && !hidden_names.contains(table_identifier->shortName()))
-            names.insert(table_identifier->shortName());
+        if (!table_identifier->isParam() && (!table_identifier->isShort() || !hidden_names.contains(table_identifier->shortName())))
+            identifiers.push_back(table_identifier);
         return;
     }
 
@@ -4175,7 +4193,7 @@ void collectUnqualifiedTableNames(const IAST & ast, std::unordered_map<String, s
     if (!with)
     {
         for (const auto & child : ast.children)
-            collectUnqualifiedTableNames(*child, hidden_names, names);
+            collectTableIdentifiers(*child, hidden_names, identifiers);
         return;
     }
 
@@ -4198,20 +4216,22 @@ void collectUnqualifiedTableNames(const IAST & ast, std::unordered_map<String, s
     for (const auto & element : with->children)
     {
         const auto * with_element = element->as<ASTWithElement>();
-        if (with_element && !select->recursive_with)
+        bool is_recursive = with_element && select->recursive_with
+            && isUnionQuery(*with_element->subquery->as<ASTSubquery &>().children.at(0));
+        if (with_element && !is_recursive)
         {
-            /// The body of a common table expression does not see the expression itself.
+            /// The body of a non-recursive common table expression does not see the expression itself.
             unhide(with_element->name);
-            collectUnqualifiedTableNames(*element, hidden_names, names);
+            collectTableIdentifiers(*element, hidden_names, identifiers);
             hide(with_element->name);
         }
         else
-            collectUnqualifiedTableNames(*element, hidden_names, names);
+            collectTableIdentifiers(*element, hidden_names, identifiers);
     }
 
     for (const auto & child : ast.children)
         if (child != with)
-            collectUnqualifiedTableNames(*child, hidden_names, names);
+            collectTableIdentifiers(*child, hidden_names, identifiers);
 
     for (const auto * with_element : with_elements)
         unhide(with_element->name);
@@ -4219,12 +4239,14 @@ void collectUnqualifiedTableNames(const IAST & ast, std::unordered_map<String, s
 
 /// The query of `CREATE OR REPLACE TEMPORARY VIEW` is validated while the replaced object is still visible
 /// under the target name. Once the new view takes that name, a reference to it - direct or through other
-/// temporary views - turns into a reference of the view to itself, and every read of it recurses endlessly.
-/// An unqualified table name refers to a temporary table of the session if there is one with this name,
-/// otherwise to a table of the current database; only the former can lead back to the view.
+/// views, temporary or persistent - turns into a reference of the view to itself, and every read of it
+/// recurses endlessly. An unqualified table name refers to a temporary table of the session if there is one
+/// with this name, otherwise to a table of the current database. The query of a view is resolved when the view
+/// is read, in the context of the reader, so the same rules apply to the queries of the views it reads.
 void checkTemporaryViewIsNotRecursive(const String & view_name, const ASTPtr & select, const ContextPtr & session_context)
 {
-    std::unordered_set<String> visited;
+    std::unordered_set<String> visited_temporary;
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited_persistent;
     std::vector<ASTPtr> queue{select};
     while (!queue.empty())
     {
@@ -4232,24 +4254,41 @@ void checkTemporaryViewIsNotRecursive(const String & view_name, const ASTPtr & s
         queue.pop_back();
 
         std::unordered_map<String, size_t> hidden_names;
-        std::unordered_set<String> table_names;
-        collectUnqualifiedTableNames(*query, hidden_names, table_names);
+        std::vector<const ASTTableIdentifier *> identifiers;
+        collectTableIdentifiers(*query, hidden_names, identifiers);
 
-        for (const auto & table_name : table_names)
+        for (const auto * identifier : identifiers)
         {
-            if (!visited.insert(table_name).second)
-                continue;
+            StoragePtr storage;
+            if (identifier->isShort())
+            {
+                const auto & table_name = identifier->shortName();
+                if (auto holder = session_context->findExternalTable(table_name))
+                {
+                    if (table_name == view_name)
+                        throw Exception(ErrorCodes::INFINITE_LOOP,
+                            "Cannot replace temporary view {}: its query refers to the view itself", backQuoteIfNeed(view_name));
+                    if (!visited_temporary.insert(table_name).second)
+                        continue;
+                    storage = holder->getTable();
+                }
+                else
+                {
+                    StorageID table_id(session_context->getCurrentDatabase(), table_name);
+                    if (!visited_persistent.insert(table_id).second)
+                        continue;
+                    storage = DatabaseCatalog::instance().tryGetTable(table_id, session_context);
+                }
+            }
+            else
+            {
+                StorageID table_id = identifier->getTableId();
+                if (!visited_persistent.insert(table_id).second)
+                    continue;
+                storage = DatabaseCatalog::instance().tryGetTable(table_id, session_context);
+            }
 
-            auto holder = session_context->findExternalTable(table_name);
-            if (!holder)
-                continue;
-
-            if (table_name == view_name)
-                throw Exception(ErrorCodes::INFINITE_LOOP,
-                    "Cannot replace temporary view {}: its query refers to the view itself", backQuoteIfNeed(view_name));
-
-            auto storage = holder->getTable();
-            if (!storage->isView())
+            if (!storage || !storage->isView())
                 continue;
             /// A view sets only `inner_query` of its `SelectQueryDescription`.
             auto metadata = storage->getInMemoryMetadataPtr(session_context, false);

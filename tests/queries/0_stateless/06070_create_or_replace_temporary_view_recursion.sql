@@ -25,9 +25,21 @@ CREATE OR REPLACE TEMPORARY VIEW a AS WITH a AS (SELECT * FROM a) SELECT * FROM 
 CREATE OR REPLACE TEMPORARY VIEW a AS SELECT * FROM a UNION ALL SELECT * FROM (WITH a AS (SELECT 2 AS x) SELECT * FROM a); -- { serverError INFINITE_LOOP }
 CREATE OR REPLACE TEMPORARY VIEW a AS SELECT * FROM (SELECT * FROM a) UNION ALL SELECT * FROM (WITH a AS (SELECT 2 AS x) SELECT * FROM a); -- { serverError INFINITE_LOOP }
 SELECT * FROM a;
+-- In a `WITH RECURSIVE`, only a common table expression with a union as its body is recursive; the body of
+-- the others does not see the expression itself.
+CREATE OR REPLACE TEMPORARY VIEW a AS WITH RECURSIVE a AS (SELECT * FROM a) SELECT * FROM a; -- { serverError INFINITE_LOOP }
+CREATE OR REPLACE TEMPORARY VIEW a AS WITH RECURSIVE a AS (SELECT 6 AS x UNION ALL SELECT x + 1 FROM a WHERE x < 7) SELECT * FROM a ORDER BY x;
+SELECT * FROM a;
 -- A nested subquery and the other common table expressions of the same `WITH` see the expression.
 CREATE OR REPLACE TEMPORARY VIEW a AS WITH a AS (SELECT 4 AS x), c AS (SELECT * FROM a) SELECT * FROM (SELECT * FROM c);
 SELECT * FROM a;
+
+-- A reference through a persistent view, qualified or not.
+CREATE VIEW v_06070 AS SELECT * FROM a;
+CREATE OR REPLACE TEMPORARY VIEW a AS SELECT * FROM v_06070; -- { serverError INFINITE_LOOP }
+CREATE OR REPLACE TEMPORARY VIEW a AS SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_06070; -- { serverError INFINITE_LOOP }
+SELECT * FROM a;
+DROP VIEW v_06070;
 
 -- A permanent table with the same name, when no temporary object has it yet, is not a reference to the view.
 CREATE TABLE t_06070 (x UInt8) ENGINE = MergeTree ORDER BY x;
