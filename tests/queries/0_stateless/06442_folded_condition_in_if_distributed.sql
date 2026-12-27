@@ -10,6 +10,9 @@ INSERT INTO folded_condition VALUES ('a', 1), ('b', 0), ('c', 1);
 
 -- { echoOn }
 
+-- https://github.com/ClickHouse/ClickHouse/issues/147335
+SELECT arrayJoin([if(number = 2 AND number = 3, 'a', 'x')]) IN ('x', 'z') AS r FROM remote('127.0.0.{1,2}', numbers(3)) GROUP BY r ORDER BY r;
+SELECT e IN ('x', 'z') AS r FROM remote('127.0.0.{1,2}', numbers(3)) ARRAY JOIN [if(number = 2 AND number = 3, 'a', 'x')] AS e GROUP BY r ORDER BY r;
 -- https://github.com/ClickHouse/ClickHouse/issues/146275
 SELECT if(ID = 'b' AND ID = 'a', 'a', 'x') IN ('c', 'b') AS r FROM remote('127.0.0.{1,2}', currentDatabase(), folded_condition) GROUP BY r;
 
