@@ -514,9 +514,9 @@ WhatIfResult estimateHypotheticalObjects(
     stripWhatIfControlledSettings(select_query_copy.get());
 
     /// the validation runs the scalar subqueries of the objects as `ADD PROJECTION` does: a read limit fails them,
-    /// a forced projection does not, as they cannot see the hypothetical projections
+    /// a forced projection or a forced index of the statement does not
     auto validation_context = Context::createCopy(local_context);
-    validation_context->resetSettingsToDefaultValue({"force_optimize_projection"});
+    validation_context->resetSettingsToDefaultValue({"force_optimize_projection", "force_data_skipping_indices"});
 
     /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them,
     /// and the row limit bounds what the estimates read, so it must not fail the analysis of their reads
