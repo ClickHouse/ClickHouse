@@ -1,6 +1,7 @@
 ---
 title: 'Resyncing a database ClickPipe'
 description: 'Doc for resyncing a database ClickPipe'
+slug: /integrations/clickpipes/mysql/resync
 sidebarTitle: 'Resync ClickPipe'
 doc_type: 'guide'
 keywords: ['clickpipes', 'mysql', 'cdc', 'data ingestion', 'real-time sync']
@@ -8,6 +9,8 @@ integration:
   - support_level: 'core'
   - category: 'clickpipes'
 ---
+
+import { Image } from "/snippets/components/Image.jsx";
 
 ### What does Resync do? {#what-mysql-resync-do}
 
@@ -38,15 +41,7 @@ since initial load with parallel threads is involved each time.
 2. Head over to the **Settings** tab.
 3. Click on the **Resync** button.
 
-<div className="ch-image-md">
-
-<Frame>
-
-![](/images/integrations/data-ingestion/clickpipes/postgres/resync_button.webp)
-
-</Frame>
-
-</div>
+<Image img="/images/integrations/data-ingestion/clickpipes/postgres/resync_button.webp" border size="md"/>
 
 4. A dialog box should appear for confirmation. Click on Resync again.
 5. Head over to the **Metrics** tab.

@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Core/DistributedExecutionFormats.h>
-#include <Formats/NativeReaderTypeCache.h>
 #include <Processors/ISimpleTransform.h>
 
 namespace DB
@@ -13,7 +11,7 @@ namespace DB
 class StreamingExchangeDeserializingTransform final : public ISimpleTransform
 {
 public:
-    StreamingExchangeDeserializingTransform(SharedHeader output_header, String exchange_id_, const DistributedExecutionFormatsVersion & formats_);
+    StreamingExchangeDeserializingTransform(SharedHeader output_header, String exchange_id_);
 
     String getName() const override { return "StreamingExchangeDeserializingTransform"; }
 
@@ -23,9 +21,6 @@ protected:
 private:
     /// For messages.
     const String exchange_id;
-    const DistributedExecutionFormatsVersion formats;
-    /// The types of the packets that this transform has read, for all its packets.
-    NativeReaderTypeCache type_cache;
 };
 
 }

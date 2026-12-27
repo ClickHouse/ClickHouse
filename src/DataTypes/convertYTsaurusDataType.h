@@ -22,6 +22,6 @@ DataTypePtr convertYTVariant(const Poco::JSON::Object::Ptr & json);
 DataTypePtr convertYTDict(const Poco::JSON::Object::Ptr & json);
 DataTypePtr convertYTTagged(const Poco::JSON::Object::Ptr & json);
 
-bool isYTSaurusTypesCompatible(DataTypePtr ch_type, DataTypePtr yt_type, bool allow_nullable);
+bool isYTSaurusTypesCompatible(std::shared_ptr<const IDataType> ch_type, std::shared_ptr<const IDataType> yt_type, bool allow_nullable);
 
 }

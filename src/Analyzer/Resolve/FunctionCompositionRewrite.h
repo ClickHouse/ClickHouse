@@ -10,7 +10,6 @@
 namespace DB
 {
 
-class ASTFunction;
 class FunctionNode;
 class IdentifierNode;
 
@@ -31,9 +30,6 @@ inline constexpr std::string_view function_composition_name = "__compose";
   * written as `__compose(x, y)` is not a composition and resolves to the function of that name.
   */
 bool isFunctionComposition(const IQueryTreeNode & node);
-
-/// The same for an AST node, by the operator syntax that the parser recorded.
-bool isFunctionComposition(const ASTFunction & function);
 
 /** Machinery behind the function composition operator `f | g` and the argument placeholders
   * `_`, `_1`, `_2`, ... Both are pure syntax sugar over lambdas and are resolved entirely at
@@ -93,10 +89,6 @@ QueryTreeNodePtr liftPlaceholdersToLambda(const QueryTreeNodePtr & node, const I
   */
 using ResolveIdentifierOperand = std::function<QueryTreeNodePtr(const IdentifierNode &, std::optional<size_t> required_arity)>;
 
-/// Counts the nodes of a tree that the rewrite is about to walk or copy, and `created_nodes` new nodes, against the limit
-/// of the query; throws if it is exceeded.
-using CountLambdaCopy = std::function<void(const QueryTreeNodePtr & tree, size_t created_nodes)>;
-
 /** Fuse a `__compose(f, g)` node (produced by the `f | g` operator) into a single unresolved
   * lambda `(args...) -> g(f(args...))` by substituting the body of `f` for the argument of `g`.
   *
@@ -107,14 +99,10 @@ using CountLambdaCopy = std::function<void(const QueryTreeNodePtr & tree, size_t
   *
   * The lambda arguments of `f` are renamed to names that occur in neither operand, so a column
   * referenced from the body of `g` can never be captured by an argument of `f` accidentally.
-  *
-  * `count_lambda_copy` is called before every copy of a body and the `tupleElement` chain built over it, before each renaming
-  * walk and before the walk of the body of `g`.
   */
 QueryTreeNodePtr fuseCompositionToLambda(
     const FunctionNode & compose_node,
     const ResolveIdentifierOperand & resolve_identifier_operand,
-    const IsHigherOrderFunction & is_higher_order_function,
-    const CountLambdaCopy & count_lambda_copy);
+    const IsHigherOrderFunction & is_higher_order_function);
 
 }

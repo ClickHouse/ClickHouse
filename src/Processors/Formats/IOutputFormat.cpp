@@ -79,17 +79,11 @@ static Chunk prepareTotals(Chunk chunk)
     return chunk;
 }
 
-void IOutputFormat::writeBOMIfNeeded()
+void IOutputFormat::writeProgressIfNeededUnlocked()
 {
-    if (!need_write_bom)
+    if (!has_progress_update_to_write)
         return;
 
-    need_write_bom = false;
-    getWriteBufferPtr()->write("\xEF\xBB\xBF", 3);
-}
-
-void IOutputFormat::writePendingProgressUnlocked()
-{
     if (framing)
     {
         /// Honor the same `interactive_delay` throttle as the concurrent `onProgress` path: this
@@ -106,10 +100,7 @@ void IOutputFormat::writePendingProgressUnlocked()
         prev_progress_write_ns = elapsed_ns;
     }
     else
-    {
-        writeBOMIfNeeded();
         writeProgress(statistics.progress);
-    }
 
     has_progress_update_to_write = false;
 }
@@ -297,7 +288,6 @@ void IOutputFormat::onPipelineFinished()
 void IOutputFormat::setTotals(const Block & totals)
 {
     std::lock_guard lock(writing_mutex);
-    writePrefixIfNeeded();
     writeSuffixIfNeeded();
     if (framing)
     {
@@ -320,7 +310,6 @@ void IOutputFormat::setTotals(const Block & totals)
 void IOutputFormat::setExtremes(const Block & extremes)
 {
     std::lock_guard lock(writing_mutex);
-    writePrefixIfNeeded();
     writeSuffixIfNeeded();
     if (framing)
     {
@@ -367,7 +356,6 @@ void IOutputFormat::onProgress(const Progress & progress)
                 }
                 else
                 {
-                    writeBOMIfNeeded();
                     writeProgress(statistics.progress);
                     flushImpl();
                 }

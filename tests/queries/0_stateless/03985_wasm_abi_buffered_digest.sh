@@ -5,7 +5,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-${CLICKHOUSE_CLIENT} << EOF
+${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << EOF
 
 DROP FUNCTION IF EXISTS digest_csv;
 DROP FUNCTION IF EXISTS digest_tsv;
@@ -21,7 +21,7 @@ cat ${CUR_DIR}/wasm/buffered_abi.wasm | ${CLICKHOUSE_CLIENT} --query "INSERT INT
 # Verify that data is properly serialized and deserialized with ABI BUFFERED_V1 and memory layout is correct
 # Guest will just calculate hash of the input data, so if serialization or memory layout is broken, the result will be different
 
-${CLICKHOUSE_CLIENT} << EOF
+${CLICKHOUSE_CLIENT} --allow_experimental_analyzer=1 << EOF
 
 SET webassembly_udf_max_fuel = 1000000;
 
@@ -49,7 +49,6 @@ INSERT INTO test_data SELECT
 FROM numbers(1_000_00);
 
 SELECT sum(digest_csv(s, n, arr)) FROM test_data;
-SELECT * FROM (SELECT sum(digest_csv(s, n, arr)) FROM test_data SETTINGS output_format_write_utf8_bom = 1);
 SELECT groupArray(digest_tsv(s, n, arr)) FROM (SELECT * FROM test_data ORDER BY n LIMIT 5);
 SELECT sum(arraySum(digest_json(s, n, arr))) FROM test_data;
 SELECT digest_json(s, n, arr) FROM (SELECT * FROM test_data ORDER BY n LIMIT 2);

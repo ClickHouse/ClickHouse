@@ -24,9 +24,11 @@
 #include "Poco/SAX/DTDHandler.h"
 #include "Poco/SAX/LexicalHandler.h"
 #include "Poco/SAX/NamespaceSupport.h"
+#include "Poco/StreamConverter.h"
 #include "Poco/TextEncoding.h"
 #include "Poco/XML/Name.h"
 #include "Poco/XML/XML.h"
+#include "Poco/XML/XMLStream.h"
 #include "Poco/XML/XMLString.h"
 
 
@@ -41,8 +43,7 @@ namespace XML
 
     class XML_API XMLWriter : public ContentHandler, public LexicalHandler, public DTDHandler
     /// This class serializes SAX2 ContentHandler, LexicalHandler and
-    /// DTDHandler events back into the text of an XML document,
-    /// which it appends to a string.
+    /// DTDHandler events back into a stream.
     ///
     /// Various consistency checks are performed on the written data
     /// (i.e. there must be exactly one root element and every startElement()
@@ -87,26 +88,20 @@ namespace XML
             /// PRETTY_PRINT must be specified as well.
         };
 
-        XMLWriter(std::string & str, int options);
-        /// Creates the XMLWriter, which appends the XML to the given string,
-        /// and sets the specified options. The string must exist while the XMLWriter is in use.
+        XMLWriter(XMLByteOutputStream & str, int options);
+        /// Creates the XMLWriter and sets the specified options.
         ///
-        /// The resulting XML will be UTF-8 encoded.
-        ///
-        /// The names and the text given to the XMLWriter must be valid UTF-8: the call that gets
-        /// an invalid byte sequence throws std::runtime_error, and nothing is written after that.
+        /// The resulting stream will be UTF-8 encoded.
 
-        XMLWriter(std::string & str, int options, const std::string & encodingName, Poco::TextEncoding & textEncoding);
-        /// Creates the XMLWriter, which appends the XML to the given string,
-        /// and sets the specified options.
+        XMLWriter(XMLByteOutputStream & str, int options, const std::string & encodingName, Poco::TextEncoding & textEncoding);
+        /// Creates the XMLWriter and sets the specified options.
         ///
         /// The encoding is reflected in the XML declaration.
         /// The caller is responsible for that the given encodingName matches with
         /// the given textEncoding.
 
-        XMLWriter(std::string & str, int options, const std::string & encodingName, Poco::TextEncoding * pTextEncoding);
-        /// Creates the XMLWriter, which appends the XML to the given string,
-        /// and sets the specified options.
+        XMLWriter(XMLByteOutputStream & str, int options, const std::string & encodingName, Poco::TextEncoding * pTextEncoding);
+        /// Creates the XMLWriter and sets the specified options.
         ///
         /// The encoding is reflected in the XML declaration.
         /// The caller is responsible for that the given encodingName matches with
@@ -145,7 +140,7 @@ namespace XML
         /// Currently unused.
 
         void startDocument();
-        /// Writes a generic XML declaration.
+        /// Writes a generic XML declaration to the stream.
         /// If a document type has been set (see SetDocumentType),
         /// a DOCTYPE declaration is also written.
 
@@ -335,9 +330,7 @@ namespace XML
         };
         typedef std::vector<Name> ElementStack;
 
-        class TextOutput;
-
-        TextOutput * _pTextOutput;
+        Poco::OutputStreamConverter * _pTextConverter;
         Poco::TextEncoding * _pInEncoding;
         Poco::TextEncoding * _pOutEncoding;
         int _options;

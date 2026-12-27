@@ -3,12 +3,11 @@
 
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
 #include <Storages/ObjectStorage/DataLakes/DeltaLakeMetadataDeltaKernel.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLakeMetadata.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/TableChanges.h>
-#include <Storages/ObjectStorage/DataLakes/DeltaLake/NativeTableChanges.h>
-#include <Storages/ObjectStorage/DataLakes/DeltaLake/NativeTableSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakeSink.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakePartitionedSink.h>
@@ -53,7 +52,6 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int DELTA_KERNEL_ERROR;
     extern const int DATALAKE_DATABASE_ERROR;
-    extern const int INCORRECT_DATA;
 }
 
 namespace FailPoints
@@ -64,7 +62,6 @@ namespace FailPoints
 
 namespace Setting
 {
-    extern const SettingsBool enable_delta_lake_native_metadata_reader;
     extern const SettingsBool delta_lake_log_metadata;
     extern const SettingsBool allow_delta_lake_writes;
     extern const SettingsBool allow_delta_lake_create_table;
@@ -74,8 +71,8 @@ namespace Setting
     extern const SettingsInt64 delta_lake_snapshot_version;
 }
 
-void tracingCallback(struct ::Event event);
-void tracingCallback(struct ::Event event)
+void tracingCallback(struct ffi::Event event);
+void tracingCallback(struct ffi::Event event)
 {
     /// Do not pollute logs with very long messages
     if (event.message.len > 200)
@@ -89,23 +86,23 @@ void tracingCallback(struct ::Event event)
         DeltaLake::KernelUtils::fromDeltaString(event.target));
 
     auto log = getLogger("DeltaKernelTracing");
-    if (event.level == ::Level::ERROR)
+    if (event.level == ffi::Level::ERROR)
     {
         LOG_ERROR(log, "{}", message);
     }
-    else if (event.level == ::Level::WARN)
+    else if (event.level == ffi::Level::WARN)
     {
         LOG_WARNING(log, "{}", message);
     }
-    else if (event.level == ::Level::INFO)
+    else if (event.level == ffi::Level::INFO)
     {
         LOG_INFO(log, "{}", message);
     }
-    else if (event.level == ::Level::DEBUG)
+    else if (event.level == ffi::Level::DEBUG)
     {
         LOG_DEBUG(log, "{}", message);
     }
-    else if (event.level == ::Level::TRACE)
+    else if (event.level == ffi::Level::TRACE)
     {
         LOG_TRACE(log, "{}", message);
     }
@@ -148,11 +145,6 @@ DeltaLakeMetadataDeltaKernel::DeltaLakeMetadataDeltaKernel(
         CurrentMetrics::DeltaLakeSnapshotCacheSizeElements,
         /* max_size_in_bytes */10,
         /* max_count */10)
-    , native_snapshots(
-        CurrentMetrics::end(),
-        CurrentMetrics::DeltaLakeSnapshotCacheSizeElements,
-        /* max_size_in_bytes */10,
-        /* max_count */10)
 {
 }
 
@@ -175,47 +167,10 @@ getSnapshotVersion(const Settings & settings)
         value);
 }
 
-/// The version range of the change data feed, if the settings request it. A range without an end version ends at
-/// `snapshot_version` if it is known, so that the change data feed and the schema are read at the same version.
-static std::optional<DeltaLake::TableChangesVersionRange> getChangeDataFeedVersionRange(
-    const Settings & settings, std::optional<DeltaLakeMetadataDeltaKernel::SnapshotVersion> snapshot_version)
-{
-    const auto start_version = settings[Setting::delta_lake_snapshot_start_version].value;
-    if (start_version == DeltaLake::TableSnapshot::LATEST_SNAPSHOT_VERSION)
-        return std::nullopt;
-
-    auto version_range = DeltaLake::TableChanges::getVersionRange(start_version, settings[Setting::delta_lake_snapshot_end_version].value);
-    if (!version_range.second.has_value())
-        version_range.second = snapshot_version;
-    return version_range;
-}
-
-DeltaLake::ITableSnapshotPtr
-DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> version, const ContextPtr & context) const
-{
-    if (context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader])
-        return getTableSnapshotImpl(version, context);
-    return getTableSnapshotImpl(version, /* context */ nullptr);
-}
-
-DeltaLake::ITableSnapshotPtr DeltaLakeMetadataDeltaKernel::getKernelTableSnapshot(std::optional<SnapshotVersion> version) const
-{
-    return getTableSnapshotImpl(version, /* context */ nullptr);
-}
-
-std::shared_ptr<DeltaLake::NativeTableSnapshot>
-DeltaLakeMetadataDeltaKernel::getNativeTableSnapshot(std::optional<SnapshotVersion> version, const ContextPtr & context) const
-{
-    return std::static_pointer_cast<DeltaLake::NativeTableSnapshot>(getTableSnapshotImpl(version, context));
-}
-
-DeltaLake::ITableSnapshotPtr
-DeltaLakeMetadataDeltaKernel::getTableSnapshotImpl(std::optional<SnapshotVersion> version, const ContextPtr & context) const
+DeltaLake::TableSnapshotPtr
+DeltaLakeMetadataDeltaKernel::getTableSnapshot(std::optional<SnapshotVersion> version) const
 {
     std::lock_guard lock(snapshots_mutex);
-
-    const bool is_native = context != nullptr;
-    auto & snapshots_cache = is_native ? native_snapshots : snapshots;
 
     /// Fallback to latest_snapshot_version.
     /// In case we needed a newer version - update() must
@@ -224,17 +179,8 @@ DeltaLakeMetadataDeltaKernel::getTableSnapshotImpl(std::optional<SnapshotVersion
         ? version
         : latest_snapshot_version;
 
-    auto snapshot_creator = [&]() -> DeltaLake::ITableSnapshotPtr
+    auto snapshot_creator = [&]()
     {
-        /// The native snapshot reads the protocol and the metadata of the table in its constructor.
-        if (is_native)
-            return std::make_shared<DeltaLake::NativeTableSnapshot>(
-                result_snapshot_version,
-                kernel_helper,
-                object_storage,
-                context,
-                log);
-
         /// Constructor itself is lightweight.
         return std::make_shared<DeltaLake::TableSnapshot>(
             result_snapshot_version,
@@ -243,24 +189,24 @@ DeltaLakeMetadataDeltaKernel::getTableSnapshotImpl(std::optional<SnapshotVersion
             log);
     };
 
-    DeltaLake::ITableSnapshotPtr snapshot;
+    DeltaLake::TableSnapshotPtr snapshot;
     bool created = true;
     if (result_snapshot_version.has_value())
     {
-        std::tie(snapshot, created) = snapshots_cache.getOrSet(
+        std::tie(snapshot, created) = snapshots.getOrSet(
             result_snapshot_version.value(), std::move(snapshot_creator));
     }
     else
     {
         snapshot = snapshot_creator();
         latest_snapshot_version = snapshot->getVersion();
-        snapshots_cache.set(latest_snapshot_version.value(), snapshot);
+        snapshots.set(latest_snapshot_version.value(), snapshot);
     }
 
     LOG_TEST(
-        log, "Using snapshot version: {}, latest loaded snapshot version: {}, reused cached snapshot: {}, native: {}",
+        log, "Using snapshot version: {}, latest loaded snapshot version: {}, reused cached snapshot: {}",
         result_snapshot_version.has_value() ? result_snapshot_version.value() : snapshot->getVersion(),
-        latestSnapshotVersionToStr(), !created, is_native);
+        latestSnapshotVersionToStr(), !created);
 
     return snapshot;
 }
@@ -268,10 +214,10 @@ DeltaLakeMetadataDeltaKernel::getTableSnapshotImpl(std::optional<SnapshotVersion
 bool DeltaLakeMetadataDeltaKernel::operator ==(const IDataLakeMetadata & metadata) const
 {
     const auto & delta_lake_metadata = dynamic_cast<const DeltaLakeMetadataDeltaKernel &>(metadata);
-    return getKernelTableSnapshot()->getVersion() == delta_lake_metadata.getKernelTableSnapshot()->getVersion();
+    return getTableSnapshot()->getVersion() == delta_lake_metadata.getTableSnapshot()->getVersion();
 }
 
-std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalRows(ContextPtr context, const std::optional<DataLakeTableStateSnapshot> &) const
+std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalRows(ContextPtr context) const
 {
     const auto & settings = context->getSettingsRef();
     if (auto start_version = settings[Setting::delta_lake_snapshot_start_version].value;
@@ -284,8 +230,7 @@ std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalRows(ContextPtr context
     auto snapshot_version = getSnapshotVersion(settings);
     try
     {
-        checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
-        return getTableSnapshot(snapshot_version, context)->getTotalRows(context);
+        return getTableSnapshot(snapshot_version)->getTotalRows();
     }
     catch (...)
     {
@@ -308,8 +253,7 @@ std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalBytes(ContextPtr contex
     auto snapshot_version = getSnapshotVersion(settings);
     try
     {
-        checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
-        return getTableSnapshot(snapshot_version, context)->getTotalBytes(context);
+        return getTableSnapshot(snapshot_version)->getTotalBytes();
     }
     catch (...)
     {
@@ -321,38 +265,18 @@ std::optional<size_t> DeltaLakeMetadataDeltaKernel::totalBytes(ContextPtr contex
 
 void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
 {
-    /// The kernel takes the server's identity from the shared connection parameters, whose restriction flag concurrent
-    /// sessions overwrite, so every entrypoint checks the session itself.
-    checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
     if (!snapshot_version.has_value())
     {
-        const bool is_native = context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader];
-
         std::lock_guard lock(snapshots_mutex);
-        size_t version = 0;
-        if (is_native)
-        {
-            /// The files of the log are listed to find the latest version. If the table has not changed,
-            /// the snapshot of the version is already loaded, and nothing more is read.
-            auto segment = DeltaLake::LogSegment::build(*object_storage, kernel_helper->getDataPath(), /* version */ std::nullopt, log);
-            version = segment.version;
-            native_snapshots.getOrSet(version, [&]() -> DeltaLake::ITableSnapshotPtr
-            {
-                return std::make_shared<DeltaLake::NativeTableSnapshot>(std::move(segment), kernel_helper, object_storage, context, log);
-            });
-        }
-        else
-        {
-            auto latest_snapshot = std::make_shared<DeltaLake::TableSnapshot>(
+        auto latest_snapshot = std::make_shared<DeltaLake::TableSnapshot>(
                 /* version */std::nullopt,
                 kernel_helper,
                 object_storage,
                 log);
 
-            version = latest_snapshot->getVersion();
-            snapshots.getOrSet(version, [&]() { return latest_snapshot; });
-        }
+        size_t version = latest_snapshot->getVersion();
+        snapshots.getOrSet(version, [&]() { return latest_snapshot; });
 
         LOG_TEST(
             log, "Updating latest snapshot version from {} to {}",
@@ -362,26 +286,19 @@ void DeltaLakeMetadataDeltaKernel::update(const ContextPtr & context)
     }
 }
 
-DeltaLake::ITableChangesPtr DeltaLakeMetadataDeltaKernel::getTableChanges(
-    const DeltaLake::TableChangesVersionRange & version_range, const ContextPtr & context) const
+DeltaLake::TableChangesPtr DeltaLakeMetadataDeltaKernel::getTableChanges(
+    const DeltaLake::TableChangesVersionRange & version_range,
+    const Block & header,
+    const std::optional<FormatSettings> & format_settings,
+    ContextPtr context) const
 {
-    if (context->getSettingsRef()[Setting::enable_delta_lake_native_metadata_reader])
-    {
-        return std::make_shared<DeltaLake::NativeTableChanges>(
-            getNativeTableSnapshot(version_range.first, context),
-            getNativeTableSnapshot(version_range.second, context),
-            kernel_helper,
-            object_storage,
-            log);
-    }
-    return std::make_shared<DeltaLake::TableChanges>(version_range, kernel_helper);
+    return std::make_shared<DeltaLake::TableChanges>(version_range, kernel_helper, header, format_settings, format_name, context);
 }
 
 std::optional<DataLakeTableStateSnapshot> DeltaLakeMetadataDeltaKernel::getTableStateSnapshot(ContextPtr context) const
 {
-    checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
-    auto snapshot = getTableSnapshot(snapshot_version, context);
+    auto snapshot = getTableSnapshot(snapshot_version);
 
     DeltaLake::TableStateSnapshot state;
     state.version = snapshot->getVersion();
@@ -389,19 +306,14 @@ std::optional<DataLakeTableStateSnapshot> DeltaLakeMetadataDeltaKernel::getTable
 }
 
 std::unique_ptr<StorageInMemoryMetadata> DeltaLakeMetadataDeltaKernel::buildStorageMetadataFromState(
-    const DataLakeTableStateSnapshot & state, ContextPtr context) const
+    const DataLakeTableStateSnapshot & state, ContextPtr) const
 {
-    checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
     chassert(std::holds_alternative<DeltaLake::TableStateSnapshot>(state));
     const auto & delta_state = std::get<DeltaLake::TableStateSnapshot>(state);
-    const auto snapshot_version = static_cast<SnapshotVersion>(delta_state.version);
+    auto snapshot = getTableSnapshot(static_cast<SnapshotVersion>(delta_state.version));
 
     auto result = std::make_unique<StorageInMemoryMetadata>();
-    /// The change data feed has its own columns (`_change_type`, ...), as in `getTableSchema`.
-    if (auto version_range = getChangeDataFeedVersionRange(context->getSettingsRef(), snapshot_version))
-        result->setColumns(ColumnsDescription{getTableChanges(*version_range, context)->getSchema()});
-    else
-        result->setColumns(ColumnsDescription{getTableSnapshot(snapshot_version, context)->getTableSchema()});
+    result->setColumns(ColumnsDescription{snapshot->getTableSchema()});
     result->setDataLakeTableState(state);
     return result;
 }
@@ -418,7 +330,6 @@ ObjectIterator DeltaLakeMetadataDeltaKernel::iterate(
     StorageMetadataPtr storage_metadata_snapshot,
     ContextPtr context) const
 {
-    checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
     logMetadataFiles(context);
 
     FailPointInjection::pauseFailPoint(FailPoints::delta_lake_metadata_iterate_pause);
@@ -437,30 +348,30 @@ ObjectIterator DeltaLakeMetadataDeltaKernel::iterate(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No version found in table state snapshot");
     }
 
-    /// The change data feed (`delta_lake_snapshot_start_version`): delta-kernel-rs lists the data files with the changes,
-    /// which are read like the data files of a snapshot. The column mapping is that of the last version of the range.
-    if (auto version_range = getChangeDataFeedVersionRange(context->getSettingsRef(), snapshot_version))
-    {
-        /// A copy: the snapshot can be evicted from the cache of snapshots while the files are listed.
-        const auto physical_names_map = getTableSnapshot(version_range->second, context)->getPhysicalNamesMap();
-        return getTableChanges(*version_range, context)->iterate(filter_dag, physical_names_map, callback, context);
-    }
-
-    return getTableSnapshot(snapshot_version, context)->iterate(filter_dag, callback, list_batch_size, context);
+    return getTableSnapshot(snapshot_version)->iterate(filter_dag, callback, list_batch_size, context);
 }
 
 NamesAndTypesList DeltaLakeMetadataDeltaKernel::getTableSchema(ContextPtr local_context) const
 {
-    checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, local_context);
     const auto & settings = local_context->getSettingsRef();
-    const auto snapshot_version = getSnapshotVersion(settings);
-    /// A range without an end version ends at the version pinned by `delta_lake_snapshot_version`, as it does when
-    /// the files are listed: the kernel rejects a range whose first and last versions have different schemas, so the
-    /// range must not extend to a later commit which changes the schema.
-    if (auto version_range = getChangeDataFeedVersionRange(settings, snapshot_version))
-        return getTableChanges(*version_range, local_context)->getSchema();
+    if (auto start_version = settings[Setting::delta_lake_snapshot_start_version].value;
+        start_version != DeltaLake::TableSnapshot::LATEST_SNAPSHOT_VERSION)
+    {
+        auto version_range = DeltaLake::TableChanges::getVersionRange(
+            start_version,
+            settings[Setting::delta_lake_snapshot_end_version].value);
 
-    return getTableSnapshot(snapshot_version, local_context)->getTableSchema();
+        /// TODO: Once we support passing metadata state via metadata snapshot
+        /// (already done in iceberg),
+        /// then need to put table changes there as well to reuse.
+        return getTableChanges(
+            version_range,
+            /* source_header */{},
+            /* format_settings */{},
+            local_context)->getSchema();
+    }
+    const auto snapshot_version = getSnapshotVersion(local_context->getSettingsRef());
+    return getTableSnapshot(snapshot_version)->getTableSchema();
 }
 
 void DeltaLakeMetadataDeltaKernel::modifyFormatSettings(FormatSettings & format_settings, const Context &) const
@@ -485,6 +396,84 @@ static std::pair<Names, NamesAndTypesList> splitVirtualColumns(
             non_virtual_columns.push_back(column_name);
     }
     return {non_virtual_columns, virtual_columns};
+}
+
+static DataTypePtr replaceTypeNamesToPhysicalRecursively(
+    const DataTypePtr & type,
+    const std::string & parent_logical_name,
+    const std::string & parent_physical_name,
+    const NameToNameMap & physical_names_map)
+{
+    if (physical_names_map.empty())
+        return type;
+
+    /// The fields of a struct inside an array or a map have physical names of their own. The schema visitor
+    /// stores them under the special names the kernel gives to an array element and to a map key and value,
+    /// and, as the element, key and value have no physical names, without a physical parent prefix.
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+    {
+        return std::make_shared<DataTypeArray>(replaceTypeNamesToPhysicalRecursively(
+            array_type->getNestedType(), DeltaLake::appendToLogicalPath(parent_logical_name, "array_element"), "", physical_names_map));
+    }
+
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
+    {
+        return std::make_shared<DataTypeMap>(
+            replaceTypeNamesToPhysicalRecursively(
+                map_type->getKeyType(), DeltaLake::appendToLogicalPath(parent_logical_name, "map_key"), "", physical_names_map),
+            replaceTypeNamesToPhysicalRecursively(
+                map_type->getValueType(), DeltaLake::appendToLogicalPath(parent_logical_name, "map_value"), "", physical_names_map));
+    }
+
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+    if (!tuple_type || !tuple_type->hasExplicitNames())
+        return type;
+
+    const auto & element_names = tuple_type->getElementNames();
+    const auto & elements = tuple_type->getElements();
+
+    Names result_element_names;
+    DataTypes result_elements;
+    result_element_names.resize(element_names.size());
+    result_elements.resize(element_names.size());
+
+    for (size_t i = 0; i < element_names.size(); ++i)
+    {
+        const auto & element_name = element_names[i];
+        const auto full_element_name = DeltaLake::appendToLogicalPath(parent_logical_name, element_name);
+
+        auto physical_name = DeltaLake::tryGetPhysicalName(full_element_name, physical_names_map);
+        /// full_child_physical_path: the complete "parent.child" physical path as stored in the
+        /// map (e.g. "d2.inner" or "d2.inner.a.foo"). Passed to recursive calls so that deeper
+        /// levels can correctly strip *their* parent prefix regardless of nesting depth.
+        std::string full_child_physical_path;
+        if (physical_name)
+        {
+            full_child_physical_path = *physical_name;
+            /// The map value is the full physical path "parent_physical.child_physical".
+            /// Strip the parent prefix to get just the child's local physical name.
+            /// We cannot use find_last_of('.') because the child physical name may itself
+            /// contain dots (e.g. column mapping "name" mode where logical name "a.foo" is
+            /// also used as the physical name).
+            if (!parent_physical_name.empty() && physical_name->size() > parent_physical_name.size() + 1)
+                result_element_names[i] = physical_name->substr(parent_physical_name.size() + 1);
+            else
+                result_element_names[i] = *physical_name;
+        }
+        else
+        {
+            /// Field not in the map (no column mapping). Reconstruct a best-effort full path
+            /// so children at deeper levels still have a correct prefix to strip against.
+            full_child_physical_path = parent_physical_name.empty()
+                ? element_name
+                : parent_physical_name + "." + element_name;
+            result_element_names[i] = element_name;
+        }
+
+        const auto & child_type = elements[i];
+        result_elements[i] = replaceTypeNamesToPhysicalRecursively(child_type, full_element_name, full_child_physical_path, physical_names_map);
+    }
+    return std::make_shared<DataTypeTuple>(result_elements, result_element_names);
 }
 
 /// Finds the field named by `name` (field names joined with dots) among `names`, `types` and the tuple elements below them,
@@ -634,7 +623,7 @@ static std::pair<NameAndTypePair, bool> getPhysicalNameAndType(
     const auto column = resolveSubcolumn(requested_column, table_columns, delta_schema, physical_names_map);
     const auto logical_path = getLogicalPath(column.getNameInStorage(), table_columns, delta_schema, physical_names_map);
     auto physical_name_in_storage = DeltaLake::getPhysicalName(logical_path, physical_names_map);
-    auto physical_type_in_storage = DeltaLake::replaceTypeNamesToPhysicalRecursively(column.getTypeInStorage(), logical_path, physical_name_in_storage, physical_names_map);
+    auto physical_type_in_storage = replaceTypeNamesToPhysicalRecursively(column.getTypeInStorage(), logical_path, physical_name_in_storage, physical_names_map);
 
     /// Take column from read_schema, but only use it to check if column is readable,
     /// because read_schema_column.type can be different from physical_type_in_storage,
@@ -679,8 +668,6 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
     bool supports_subset_of_columns,
     bool /*supports_tuple_elements*/)
 {
-    checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, context);
-
     /// The below code is similar to what can be found in `prepareReadingFromFormat.cpp`,
     /// but is adjusted for delta-lake.
     ReadFromFormatInfo info;
@@ -703,45 +690,20 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
             snapshot_version.has_value() ? toString(snapshot_version.value()) : "Latest");
     }
 
-    /// The change data feed is read with the schema of the last version of its range.
-    const auto change_data_feed_version_range = getChangeDataFeedVersionRange(context->getSettingsRef(), snapshot_version);
-    if (change_data_feed_version_range)
-        snapshot_version = change_data_feed_version_range->second;
-
-    auto snapshot = getTableSnapshot(snapshot_version, context);
+    auto snapshot = getTableSnapshot(snapshot_version);
 
     /// Read schema is different from table schema in case:
     /// 1. we have partition columns (they are not stored in the actual data)
     /// 2. columnMapping.mode = 'name' or 'id'.
-    auto physical_names_map = snapshot->getPhysicalNamesMap();
+    const auto physical_names_map = snapshot->getPhysicalNamesMap();
     const auto & delta_schema = snapshot->getTableSchema();
     const auto & storage_columns = storage_snapshot->metadata->getColumns();
     const auto read_columns_desc = ColumnsDescription(snapshot->getReadSchema());
-    /// Columns that are not read from the data files.
     std::unordered_set<std::string> partition_columns;
     {
         auto columns = snapshot->getPartitionColumns();
         partition_columns.insert(columns.begin(), columns.end());
     }
-
-    /// The columns of the change data feed (`_change_type`, ...) are added by the schema transform of each data file
-    /// (CDC files contain `_change_type`, but they read it as an additional column of the file). They are not in the
-    /// column mapping, and keep their names.
-    if (change_data_feed_version_range)
-    {
-        for (const auto & column : storage_snapshot->metadata->getColumns().getAllPhysical())
-        {
-            if (!DeltaLake::TableChanges::isChangeDataFeedColumn(column.name))
-                continue;
-            partition_columns.insert(column.name);
-            if (!physical_names_map.empty())
-                physical_names_map.emplace(DeltaLake::appendToLogicalPath({}, column.name), column.name);
-        }
-    }
-
-    /// These columns are added by the schema transform of each data file, so the filter on them must not be used
-    /// by the format: e.g. a data file can have an incidental physical `_change_type` column with other values.
-    info.columns_added_after_format.insert(partition_columns.begin(), partition_columns.end());
 
     Names columns_to_read;
     std::tie(columns_to_read, info.requested_virtual_columns) =
@@ -768,13 +730,6 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
     auto readable_columns_with_subcolumns = read_columns_desc.get(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns());
     auto readable_columns = read_columns_desc.get(GetColumnsOptions(GetColumnsOptions::All));
 
-    /// Unlike the read schema, the table schema contains partition columns, whose values are
-    /// stored in the data file paths rather than in the data files themselves.
-    /// Subcolumns are expanded because a name in storage can be a path into a Tuple
-    /// (`SELECT c1.c2.size0` asks for `c1.c2`), which the table schema itself does not list.
-    const auto table_columns_with_subcolumns = ColumnsDescription(delta_schema)
-        .get(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns());
-
     /// We include partition columns in requested_columns (and not in format_header),
     /// because we will insert partition columns into chunk right after it is read from data file,
     /// so we want it to be verified that chunk contains all the requested columns.
@@ -787,20 +742,6 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
             storage_columns,
             delta_schema,
             log);
-
-        /// The columns of the change data feed (`_commit_version`, ...) are not in the table schema:
-        /// they are added by the schema transform of each data file, see above.
-        const auto name_in_storage = name_and_type.getNameInStorage();
-        const bool is_change_data_feed_column = change_data_feed_version_range.has_value()
-            && DeltaLake::TableChanges::isChangeDataFeedColumn(name_in_storage);
-
-        if (!is_change_data_feed_column && !table_columns_with_subcolumns.tryGetByName(name_in_storage))
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA,
-                "Column {} is not present in the DeltaLake table schema. There are only columns: {}. "
-                "The column may have been renamed or dropped in the Delta table",
-                name_in_storage, fmt::join(delta_schema.getNames(), ", "));
-
         if (result_name_and_type.name != name_and_type.name)
             info.columns_read_under_other_names.insert(name_and_type.name);
         name_and_type = result_name_and_type;
@@ -812,14 +753,12 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
         /// Because format header cannot be empty.
         if (columns_to_read.empty())
         {
-            auto table_columns = storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::All));
+            auto table_columns = storage_snapshot->getColumns(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns());
             NamesAndTypesList non_partition_columns;
             for (const auto & name_and_type : table_columns)
                 if (!partition_columns.contains(name_and_type.name))
                     non_partition_columns.push_back(name_and_type);
-            /// Partition columns are not read from the data files, so with only partition columns the format header stays empty.
-            columns_to_read.push_back(
-                ExpressionActions::getSmallestColumn(non_partition_columns.empty() ? table_columns : non_partition_columns).name);
+            columns_to_read.push_back(ExpressionActions::getSmallestColumn(non_partition_columns).name);
         }
 
         info.columns_description = storage_snapshot->getDescriptionForColumns(columns_to_read);
@@ -871,7 +810,6 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
 
 SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     SharedHeader sample_block,
-    StorageMetadataPtr /*metadata_snapshot*/,
     const StorageID & table_id,
     ObjectStoragePtr object_storage_,
     StorageObjectStorageConfigurationPtr configuration,
@@ -879,7 +817,6 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     ContextPtr context,
     std::shared_ptr<DataLake::ICatalog> catalog)
 {
-    checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage_, context);
     if (!context->getSettingsRef()[Setting::allow_delta_lake_writes])
     {
         throw Exception(
@@ -888,9 +825,8 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
             "To enable them, set allow_delta_lake_writes = 1");
     }
 
-    /// Writes are done with delta-kernel-rs, so they take the table from it too.
     const auto snapshot_version = getSnapshotVersion(context->getSettingsRef());
-    auto snapshot = getKernelTableSnapshot(snapshot_version);
+    auto snapshot = getTableSnapshot(snapshot_version);
     Names partition_columns = snapshot->getPartitionColumns();
 
     /// Reject column-mapped tables (snapshot exposes physical names): the writer emits logical
@@ -941,7 +877,7 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     if (!timestamp_ntz_paths.empty() && boost::iequals(configuration->format, "Parquet"))
     {
         auto column_mapper = std::make_shared<ColumnMapper>();
-        column_mapper->setLocalTimestampPaths(ColumnMapper::Paths(timestamp_ntz_paths.begin(), timestamp_ntz_paths.end()));
+        column_mapper->setLocalTimestampPaths(std::unordered_set<String>(timestamp_ntz_paths));
         format_filter_info = std::make_shared<FormatFilterInfo>(nullptr, context, column_mapper, nullptr, nullptr);
     }
 
@@ -961,7 +897,6 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     return std::make_shared<DeltaLakePartitionedSink>(
         delta_transaction,
         partition_columns,
-        assert_cast<const DeltaLake::TableSnapshot &>(*snapshot).getUtcAdjustedTimestampColumns(partition_columns),
         write_object_storage,
         context,
         sample_block,
@@ -1069,8 +1004,6 @@ void DeltaLakeMetadataDeltaKernel::createInitial(
     auto configuration_ptr = configuration.lock();
     if (!configuration_ptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to create Delta table, but storage configuration is expired");
-
-    checkSessionMayUseServerIdentityIgnoringSharedFlag(*object_storage, local_context);
 
     /// Columnless CREATE is allowed only to register/attach an existing table (schema read from the
     /// `_delta_log`); a new table needs an explicit schema.
