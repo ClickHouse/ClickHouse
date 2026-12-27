@@ -646,10 +646,11 @@ void addDefaultHandlersFactory(
             bool path_matches_post_or_options = path_matches_get_or_head
                              || request.getURI() == "/"
                              || request.getURI().empty();
-            bool is_post_or_options_request = request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST
-                                    || request.getMethod() == Poco::Net::HTTPRequest::HTTP_OPTIONS;
+            bool is_post_or_options_or_query_request = request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST
+                                    || request.getMethod() == Poco::Net::HTTPRequest::HTTP_OPTIONS
+                                    || request.getMethod() == Poco::Net::HTTPRequest::HTTP_QUERY;
 
-            return (path_matches_get_or_head && is_get_or_head_request) || (path_matches_post_or_options && is_post_or_options_request);
+            return (path_matches_get_or_head && is_get_or_head_request) || (path_matches_post_or_options && is_post_or_options_or_query_request);
         }
     );
     factory.addHandler(query_handler);
@@ -693,8 +694,9 @@ void addCatchAllQueryHandlerFactory(
             const auto & method = request.getMethod();
             const bool is_get_or_head = method == Poco::Net::HTTPRequest::HTTP_GET
                                      || method == Poco::Net::HTTPRequest::HTTP_HEAD;
-            const bool is_post_or_options = method == Poco::Net::HTTPRequest::HTTP_POST
-                                         || method == Poco::Net::HTTPRequest::HTTP_OPTIONS;
+            const bool is_post_or_options_or_query = method == Poco::Net::HTTPRequest::HTTP_POST
+                                                  || method == Poco::Net::HTTPRequest::HTTP_OPTIONS
+                                                  || method == Poco::Net::HTTPRequest::HTTP_QUERY;
             const bool is_put = method == Poco::Net::HTTPRequest::HTTP_PUT
                              && !mayBeParsedAsMultipartFormData(request);
 
@@ -709,7 +711,7 @@ void addCatchAllQueryHandlerFactory(
             if (method == Poco::Net::HTTPRequest::HTTP_OPTIONS)
                 return true;
 
-            if (!is_get_or_head && !is_post_or_options && !is_put)
+            if (!is_get_or_head && !is_post_or_options_or_query && !is_put)
                 return false;
 
             /// Everything below is the path-as-file extension. Skip it unless path requests are
