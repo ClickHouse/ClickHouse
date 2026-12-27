@@ -1055,6 +1055,10 @@ static void predicateOperandsToCommonType(
         }
     };
 
+    /// A `FixedString` equals every `String` that differs from it only in trailing zero bytes,
+    /// so a lookup by one exact key cannot find all the matches.
+    const bool trim_right_key = !cast_to_subtype && hasAlignedStringVsFixedStringElement(right_type, left_type);
+
     if (planning_context.is_prebuilt_hash_join)
     {
         /// A `Join` table engine keeps the key declared by its storage. Under the subtype fallback
@@ -1064,7 +1068,7 @@ static void predicateOperandsToCommonType(
         if (!cast_to_subtype && !right_type->equals(*removeNullableOrLowCardinalityNullable(common_type)))
             transform_right_node(cast_transform);
     }
-    else if (planning_context.is_storage_join
+    else if (planning_context.is_storage_join && !trim_right_key
         && (!cast_to_subtype || removeNullable(recursiveRemoveLowCardinality(right_type))->equals(*removeNullable(common_type))))
     {
         /// A direct dictionary lookup accepts its declared key type for an ordinary promotion or
@@ -1076,7 +1080,7 @@ static void predicateOperandsToCommonType(
     }
     else
     {
-        if (!cast_to_subtype && hasAlignedStringVsFixedStringElement(right_type, left_type))
+        if (trim_right_key)
             transform_right_node(trim_transform(left_type));
         if (!right_node.getType()->equals(*common_type))
             transform_right_node(cast_transform);
