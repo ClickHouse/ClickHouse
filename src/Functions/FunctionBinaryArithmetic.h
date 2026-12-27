@@ -2809,9 +2809,37 @@ public:
             const auto left = removeLowCardinalityAndNullable(arguments[0].type);
             const auto right = removeLowCardinalityAndNullable(arguments[1].type);
             const auto is_wide_decimal = [](const DataTypePtr & type) { return isDecimal(type) && type->getSizeOfValueInMemory() > sizeof(Int64); };
-            if (check_decimal_overflow && !isFloat(left) && !isFloat(right) && (is_wide_decimal(left) || is_wide_decimal(right))
-                && tryGetDecimalScale(*left).value_or(0) != tryGetDecimalScale(*right).value_or(0))
-                return true;
+            if (check_decimal_overflow && !isFloat(left) && !isFloat(right) && (is_wide_decimal(left) || is_wide_decimal(right)))
+            {
+                const auto left_scale = tryGetDecimalScale(*left).value_or(0);
+                const auto right_scale = tryGetDecimalScale(*right).value_or(0);
+                if (left_scale != right_scale)
+                {
+                    /// Only the lower-scale operand is multiplied. If it is as wide as the result or needs
+                    /// narrowing, some values may overflow. Use the native width even for a Decimal with
+                    /// smaller declared precision: arithmetic can produce values outside that precision.
+                    const auto & scaled = left_scale < right_scale ? left : right;
+                    const auto & other = left_scale < right_scale ? right : left;
+                    if ((!isInteger(scaled) && !isDecimal(scaled)) || scaled->getSizeOfValueInMemory() >= other->getSizeOfValueInMemory())
+                        return true;
+
+                    const auto scale = std::max(left_scale, right_scale) - std::min(left_scale, right_scale);
+                    const auto fits = [&]<typename T>()
+                    {
+                        const auto bits = scaled->getSizeOfValueInMemory() * 8;
+                        const auto & bounds = DecimalScaleBounds<T>::ofScale(scale);
+                        if (isUInt(scaled))
+                            return bounds.fits((T(1) << bits) - 1);
+                        const T magnitude = T(1) << (bits - 1);
+                        return bounds.fits(-magnitude) && bounds.fits(magnitude - 1);
+                    };
+                    if (WhichDataType(other).isDecimal128())
+                        return !fits.template operator()<Int128>();
+                    if (WhichDataType(other).isDecimal256())
+                        return !fits.template operator()<Int256>();
+                    return !fits.template operator()<Int512>();
+                }
+            }
         }
 
         /// An integer division of a floating-point value throws for an infinite or too large value or quotient.
