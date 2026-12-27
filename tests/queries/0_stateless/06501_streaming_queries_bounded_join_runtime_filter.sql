@@ -41,5 +41,17 @@ SELECT count() FROM probe STREAM BOUNDED INNER JOIN build ON probe.s = build.s W
 SELECT 'empty filter';
 SELECT count() FROM probe STREAM BOUNDED INNER JOIN build ON probe.k = build.k WHERE probe.n > 3 AND 1 = 1;
 
+-- An empty filter in `WHERE` finishes the query before the probe side is read: only the 3 rows of the build side are.
+-- A JIT-compiled condition is not folded to a constant, so compilation is off.
+SELECT 'empty filter in WHERE';
+SELECT count() FROM probe INNER JOIN build ON probe.k = build.k WHERE probe.n > 3
+SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0, enable_join_runtime_filters_index_analysis = 0,
+    compile_expressions = 0, log_comment = '06501_empty_filter_in_where';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT read_rows FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
+    AND log_comment = '06501_empty_filter_in_where';
+
 DROP TABLE probe;
 DROP TABLE build;
