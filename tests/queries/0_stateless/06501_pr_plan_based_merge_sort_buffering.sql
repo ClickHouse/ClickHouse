@@ -11,16 +11,13 @@ SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replic
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1, parallel_replicas_plan_based = 1,
     parallel_replicas_min_number_of_rows_per_replica = 0, max_threads = 4;
 
--- The processor below the merge of the streams of the three replicas.
-SELECT lines[indexOf(lines, 'MergingSortedTransform 3 → 1') + 1] FROM (
-    SELECT groupArray(trimLeft(explain)) AS lines
-    FROM (EXPLAIN PIPELINE SELECT k, ts FROM t_merge_buffering ORDER BY k, ts SETTINGS read_in_order_use_buffering = 1)
-    WHERE NOT startsWith(trimLeft(explain), '('));
+-- `BufferChunks` is right below the merge of the streams of the three replicas.
+SELECT trimLeft(explain) AS step FROM (EXPLAIN PIPELINE SELECT k, ts FROM t_merge_buffering ORDER BY k, ts SETTINGS read_in_order_use_buffering = 1)
+WHERE step LIKE 'MergingSortedTransform%' OR step LIKE 'BufferChunks%';
 
-SELECT lines[indexOf(lines, 'MergingSortedTransform 3 → 1') + 1] FROM (
-    SELECT groupArray(trimLeft(explain)) AS lines
-    FROM (EXPLAIN PIPELINE SELECT k, ts FROM t_merge_buffering ORDER BY k, ts SETTINGS read_in_order_use_buffering = 0)
-    WHERE NOT startsWith(trimLeft(explain), '('));
+SELECT 'without buffering';
+SELECT trimLeft(explain) AS step FROM (EXPLAIN PIPELINE SELECT k, ts FROM t_merge_buffering ORDER BY k, ts SETTINGS read_in_order_use_buffering = 0)
+WHERE step LIKE 'MergingSortedTransform%' OR step LIKE 'BufferChunks%';
 
 -- All rows, in order.
 SELECT count(), groupArray((k, ts)) = arraySort(groupArray((k, ts))) FROM (SELECT k, ts FROM t_merge_buffering ORDER BY k, ts);
