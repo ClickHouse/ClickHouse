@@ -174,7 +174,7 @@ public:
     /// The metadata of the target. It keeps the target alive.
     StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const override;
 
-    /// The snapshot of the target. It keeps the target alive and locked for share, and `read` must be given such a snapshot.
+    /// The snapshot of the target. It keeps the target alive, and with data also locked for share. `read` must be given one with data.
     StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
     StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
 

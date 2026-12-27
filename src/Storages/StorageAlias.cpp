@@ -838,8 +838,10 @@ StorageSnapshotPtr StorageAlias::getTargetSnapshot(
 {
     auto data = std::make_shared<AliasSnapshotData>();
     data->target = getTargetTable();
-    data->target_lock = data->target->lockForShare(
-        query_context->getInitialQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
+    /// A snapshot without data is not read from, and `OPTIMIZE` keeps one while it waits for merges that lock the table themselves.
+    if (with_data)
+        data->target_lock = data->target->lockForShare(
+            query_context->getInitialQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
     data->target_snapshot = with_data ? data->target->getStorageSnapshot(metadata_snapshot, query_context)
                                       : data->target->getStorageSnapshotWithoutData(metadata_snapshot, query_context);
     return data->target_snapshot->clone(data);
