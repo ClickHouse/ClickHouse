@@ -5737,6 +5737,9 @@ void MergeTreeData::refreshDataPartsOnce(UInt64 interval_milliseconds)
     NameSet stale_active_parts;
     loadNewlyAppearedParts(/* strict_takeover = */ false, &stale_active_parts);
 
+    /// After the parts: a mutation that has finished meanwhile and whose file is removed is then already in the parts.
+    onRefreshedFromSharedStorage();
+
     /// Without a known age the leader is told nothing new, and keeps what it was asked to keep before.
     if (view_time)
         onPartsRefreshedFromSharedStorage(*view_time, collectPartsToKeepOnSharedStorage(stale_active_parts));

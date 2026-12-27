@@ -185,6 +185,9 @@ public:
     /// because the removal may not be durable.
     void dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk = false, bool include_covered_parts = true);
 
+    /// The parts that the block ids in memory belong to, each once.
+    std::vector<MergeTreePartInfo> getPartInfos() const;
+
     /// Load history from disk. Ignores broken logs, unless `throw_on_broken_log` is set: then an error
     /// reading any log propagates, because a partial history can silently drop a retried insert (a missing
     /// `DROP` record) or let it be duplicated (a missing `ADD` record). Used on a `leader_election`
@@ -230,7 +233,7 @@ private:
     std::unique_ptr<WriteBufferFromFileBase> current_writer;
 
     /// Overall mutex because we can have a lot of concurrent inserts
-    std::mutex state_mutex;
+    mutable std::mutex state_mutex;
 
     /// Disk where log is stored
     DiskPtr disk;

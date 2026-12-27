@@ -538,6 +538,17 @@ std::vector<MergeTreeDeduplicationLog::AddPartResult> MergeTreeDeduplicationLog:
     return {};
 }
 
+std::vector<MergeTreePartInfo> MergeTreeDeduplicationLog::getPartInfos() const
+{
+    std::lock_guard lock(state_mutex);
+    std::vector<MergeTreePartInfo> part_infos;
+    for (const auto & entry : deduplication_map)
+        part_infos.push_back(entry.value);
+    std::sort(part_infos.begin(), part_infos.end());
+    part_infos.erase(std::unique(part_infos.begin(), part_infos.end()), part_infos.end());
+    return part_infos;
+}
+
 void MergeTreeDeduplicationLog::dropPart(const MergeTreePartInfo & drop_part_info, bool sync_to_disk, bool include_covered_parts)
 {
     ServerOwnedMemoryScope table_state_not_charged_to_the_query;
