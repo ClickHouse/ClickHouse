@@ -88,12 +88,12 @@ void scatterByPartition(
     const ColumnNumbers & key_columns,
     const DataTypes & hash_cast_types,
     const Pipe::ProcessorGetterSharedHeader & scattered_stream_transform,
-    UInt32 hash_rotation)
+    bool mix_hash)
 {
     auto stream_header = pipeline.getSharedHeader();
     auto make_scatter = [&](size_t)
     {
-        return std::make_shared<ScatterByPartitionTransform>(stream_header, num_partitions, key_columns, hash_cast_types, hash_rotation);
+        return std::make_shared<ScatterByPartitionTransform>(stream_header, num_partitions, key_columns, hash_cast_types, mix_hash);
     };
     scatterStreams(pipeline, num_partitions, make_scatter, scattered_stream_transform);
 }

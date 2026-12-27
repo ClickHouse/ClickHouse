@@ -23,10 +23,6 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
-/// The task that receives the rows can scatter them into streams by the same keys, without a rotation. With the same bits of
-/// the hash, all its rows would go to one stream. 16 also keeps away from the low bits, which `GraceHashJoin` uses.
-static constexpr UInt32 shuffle_hash_rotation = 16;
-
 QueryPipelineBuilderPtr ShuffleSendStep::updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & settings)
 {
     auto & pipeline = *pipelines.front();
@@ -69,8 +65,9 @@ QueryPipelineBuilderPtr ShuffleSendStep::updatePipeline(QueryPipelineBuilders pi
         for (const auto & key_name : key_names)
             key_columns.push_back(stream_header->getPositionByName(key_name));
 
-        /// Repartition the data so that stream i carries exactly the rows of bucket i.
-        scatterByPartition(pipeline, num_buckets, key_columns, hash_cast_types, serializer, shuffle_hash_rotation);
+        /// Repartition the data so that stream i carries exactly the rows of bucket i. The receiving task usually hashes
+        /// the rows by the same keys again: for its streams, and in the hash tables of `GROUP BY` and `JOIN`.
+        scatterByPartition(pipeline, num_buckets, key_columns, hash_cast_types, serializer, /*mix_hash=*/ true);
     }
     size_t bucket = 0;
     pipeline.setSinks([&](const SharedHeader & header, Pipe::StreamType stream_type)
