@@ -81,7 +81,7 @@ public:
     {
     }
 
-    bool needChildVisit(const QueryTreeNodePtr & /*parent*/, const QueryTreeNodePtr & /*child*/) { return !found; }
+    bool needChildVisit(const QueryTreeNodePtr & /*parent*/, const QueryTreeNodePtr & /*child*/) const { return !found; }
 
     void visitImpl(const QueryTreeNodePtr & node)
     {
