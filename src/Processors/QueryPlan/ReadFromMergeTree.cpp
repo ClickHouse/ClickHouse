@@ -1255,7 +1255,8 @@ Pipe ReadFromMergeTree::readFromPool(
             if (i == 0)
                 transform->addTotalRowsApprox(total_rows);
 
-            connect(*(seal_output_it++), transform->getSealInput());
+            connect(*(seal_output_it), transform->getSealInput());
+            ++seal_output_it;
             processors->emplace_back(std::move(transform));
         }
 
@@ -8155,10 +8156,19 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
     return getConditionSelectivityEstimator(required_columns, analyzed_result_ptr);
 }
 
-ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(const Names & required_columns, const AnalysisResultPtr & analyzed_result) const
+ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstimator(
+    const Names & required_columns, const AnalysisResultPtr & analyzed_result, bool allow_without_column_statistics) const
 {
     if (!canEstimateFromStatistics())
         return nullptr;
+
+    auto get_estimator = [&](const RangesInDataParts & parts_to_estimate)
+    {
+        auto estimator = data.getConditionSelectivityEstimator(parts_to_estimate, required_columns, getContext());
+        if (!estimator && allow_without_column_statistics)
+            estimator = data.getConditionSelectivityEstimatorWithoutColumnStatistics(parts_to_estimate, getContext());
+        return estimator;
+    };
 
     const RangesInDataParts & parts = analyzed_result ? analyzed_result->parts_with_ranges : getParts();
 
@@ -8171,10 +8181,10 @@ ConditionSelectivityEstimatorPtr ReadFromMergeTree::getConditionSelectivityEstim
             parts, indexes->partition_pruner, indexes->minmax_idx_condition,
             indexes->part_values, getStorageMetadata(), data, getContext(),
             max_block_numbers_to_read.get(), getLogger("ReadFromMergeTree"), unused_stats);
-        return data.getConditionSelectivityEstimator(pruned_parts, required_columns, getContext());
+        return get_estimator(pruned_parts);
     }
 
-    return data.getConditionSelectivityEstimator(parts, required_columns, getContext());
+    return get_estimator(parts);
 }
 
 bool ReadFromMergeTree::canRemoveUnusedColumns() const
@@ -8651,7 +8661,10 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
             const auto partition_id = part_it->data_part->info.getPartitionId();
             RangesInDataParts span;
             while (part_it != analysis->parts_with_ranges.end() && part_it->data_part->info.getPartitionId() == partition_id)
-                span.push_back(*part_it++);
+            {
+                span.push_back(*part_it);
+                ++part_it;
+            }
             spans.push_back(std::move(span));
         }
     }
