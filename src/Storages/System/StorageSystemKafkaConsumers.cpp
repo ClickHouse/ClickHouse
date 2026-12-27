@@ -63,38 +63,58 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
 
     size_t index = 0;
 
-    auto & database = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & table = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & consumer_id = assert_cast<ColumnString &>(*res_columns[index++]); //(number? or string? - single clickhouse table can have many consumers)
+    auto & database = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & table = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & consumer_id = assert_cast<ColumnString &>(*res_columns[index]); //(number? or string? - single clickhouse table can have many consumers)
+    ++index;
 
     auto & assignments_topics = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_topics_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_topics_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & assignments_partition_id = assert_cast<ColumnInt32 &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_partition_id_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_partition_id_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & assignments_current_offset = assert_cast<ColumnInt64 &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_current_offset_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_current_offset_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & assignments_intent_size = assert_cast<ColumnNullable &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_intent_size_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_intent_size_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & exceptions_time = assert_cast<ColumnDateTime &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & exceptions_time_offset = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & exceptions_time_offset = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
     auto & exceptions_text = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & exceptions_text_offset = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
-    auto & last_poll_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
-    auto & num_messages_read = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & last_commit_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
-    auto & num_commits = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & last_rebalance_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
-    auto & num_rebalance_revocations = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & num_rebalance_assignments = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & is_currently_used = assert_cast<ColumnUInt8 &>(*res_columns[index++]);
-    auto & last_used = assert_cast<ColumnDateTime64 &>(*res_columns[index++]);
-    auto & rdkafka_stat = assert_cast<ColumnString &>(*res_columns[index++]);
+    auto & exceptions_text_offset = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
+    auto & last_poll_time = assert_cast<ColumnDateTime &>(*res_columns[index]);
+    ++index;
+    auto & num_messages_read = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & last_commit_time = assert_cast<ColumnDateTime &>(*res_columns[index]);
+    ++index;
+    auto & num_commits = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & last_rebalance_time = assert_cast<ColumnDateTime &>(*res_columns[index]);
+    ++index;
+    auto & num_rebalance_revocations = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & num_rebalance_assignments = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & is_currently_used = assert_cast<ColumnUInt8 &>(*res_columns[index]);
+    ++index;
+    auto & last_used = assert_cast<ColumnDateTime64 &>(*res_columns[index]);
+    ++index;
+    auto & rdkafka_stat = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
 
-    auto & dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index++]);
+    auto & dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index]);
+    ++index;
     auto & dependencies_inner_array_column = assert_cast<ColumnArray &>(dependencies_outer_array_column.getData());
     auto & dependencies_table = assert_cast<ColumnString &>(dependencies_inner_array_column.getData());
 
@@ -102,7 +122,8 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
     auto & dependencies_table_inner_offset = dependencies_inner_array_column.getOffsets(); // Inner array boundaries
 
 
-    auto & missing_dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index++]);
+    auto & missing_dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index]);
+    ++index;
     auto & missing_dependencies_inner_array_column = assert_cast<ColumnArray &>(missing_dependencies_outer_array_column.getData());
     auto & missing_dependencies_table = assert_cast<ColumnString &>(missing_dependencies_inner_array_column.getData());
 

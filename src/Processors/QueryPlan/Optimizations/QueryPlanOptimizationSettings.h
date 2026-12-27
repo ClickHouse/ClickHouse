@@ -127,6 +127,7 @@ struct QueryPlanOptimizationSettings
     bool force_window_partitions_independently;
     bool creating_set_partitions_independently;
     bool remove_redundant_distinct;
+    bool convert_uniq_to_count;
     bool try_use_vector_search;
     bool convert_join_to_in;
     bool merge_filter_into_join_condition;

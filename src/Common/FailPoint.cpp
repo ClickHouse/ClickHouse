@@ -24,6 +24,7 @@ namespace DB
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(projection_calculation_ignore_lightweight_delete_mask) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
+    PAUSEABLE_ONCE(external_authenticators_pause_after_ldap_check) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \
     ONCE(transaction_mutation_csn_store_fail) \
@@ -346,6 +347,8 @@ namespace DB
     PAUSEABLE_ONCE(database_replicated_pause_before_initial_query_execution) \
     PAUSEABLE_ONCE(database_replicated_pause_after_reading_log_pointer) \
     PAUSEABLE_ONCE(database_replicated_pause_after_snapshot_identity_check) \
+    PAUSEABLE_ONCE(database_replicated_drop_pause_before_marking_replica) \
+    PAUSEABLE_ONCE(database_replicated_drop_pause_before_removing_replica) \
     PAUSEABLE(database_replicated_pause_after_database_name_fetch) \
     REGULAR(remove_merge_tree_part_delay) \
     REGULAR(plain_object_storage_copy_temp_source_file_fail_on_file_move) \
@@ -543,6 +546,7 @@ namespace DB
     PAUSEABLE_ONCE(smt_check_part_pause_after_check_data) \
     PAUSEABLE_ONCE(smt_check_part_pause_in_check_data) \
     REGULAR(transaction_force_unknown_state_after_commit) \
+    REGULAR(transaction_hold_snapshot) \
     REGULAR(transaction_hold_unknown_state) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \

@@ -89,6 +89,11 @@ bool isReplayedTableDefinition(
         || local_context->isRecoveryFromStoredMetadata();
 }
 
+bool isReplayedNewTableDefinition(const ASTCreateQuery & query, const ContextPtr & local_context)
+{
+    return isSecondaryDDLReplay(local_context) && !query.attach_short_syntax && !local_context->isRecoveryFromStoredMetadata();
+}
+
 
 namespace
 {
@@ -209,7 +214,9 @@ public:
             to_bind.pop_back();
             for (const auto & user : named_by[alias])
             {
-                if (--unbound_names[user] == 0)
+                size_t & unbound = unbound_names[user];
+                --unbound;
+                if (unbound == 0)
                     to_bind.push_back(user);
             }
             binding.insert(std::move(alias));

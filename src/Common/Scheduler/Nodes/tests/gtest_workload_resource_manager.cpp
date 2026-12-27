@@ -5759,7 +5759,8 @@ TEST(SchedulerWorkloadResourceManager, QuerySlotAdmissionCancelledByPeriodicChec
     size_t checks = 0;
     cancellation.setPeriodicCheck([&]
     {
-        if (++checks == 3)
+        ++checks;
+        if (checks == 3)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Client is gone");
     }, std::chrono::milliseconds(1));
     try
