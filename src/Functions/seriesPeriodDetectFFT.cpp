@@ -32,7 +32,7 @@ extern const int ILLEGAL_COLUMN;
 /*Detect Period in time series data using FFT.
  * FFT - Fast Fourier transform (https://en.wikipedia.org/wiki/Fast_Fourier_transform)
  * 1. Convert time series data to frequency domain using FFT.
- * 2. Remove the 0th (the DC component)
+ * 2. Remove the 0th(the Dc component) and n/2th the Nyquist frequency
  * 3. Find the peak value (highest) for dominant frequency component.
  * 4. Inverse of the dominant frequency component is the period.
 */
@@ -59,7 +59,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeFloat64>();
+        return std::make_shared<DataTypeFloat64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -68,7 +68,7 @@ public:
         const ColumnArray & array = checkAndGetColumn<ColumnArray>(*array_ptr);
 
         const IColumn & src_data = array.getData();
-        ColumnArray::OffsetsView offsets = array.getOffsets();
+        const ColumnArray::Offsets & offsets = array.getOffsets();
 
         auto res = ColumnFloat64::create(input_rows_count);
         auto & res_data = res->getData();
@@ -110,7 +110,7 @@ public:
         if (!src_data_concrete)
             return false;
 
-        PaddedSpan<const T> src_vec = src_data_concrete->getData();
+        const PaddedPODArray<T> & src_vec = src_data_concrete->getData();
 
         chassert(start <= end);
         size_t len = end - start;
@@ -138,11 +138,11 @@ public:
 
         pocketfft::r2c(shape, stride_src, stride_out, axes, pocketfft::FORWARD, src.data(), out.data(), static_cast<double>(1));
 
-        size_t spec_end = len / 2 + 1;
+        size_t spec_len = (len - 1) / 2; //removing the nyquist element when len is even
 
         double max_mag = 0;
         size_t idx = 1;
-        for (size_t i = 1; i < spec_end; ++i)
+        for (size_t i = 1; i < spec_len; ++i)
         {
             double magnitude = sqrt(out[i].real() * out[i].real() + out[i].imag() * out[i].imag());
             if (magnitude > max_mag)
@@ -160,7 +160,10 @@ public:
             return true;
         }
 
-        period = std::round(static_cast<double>(len) / static_cast<double>(idx));
+        double step = 0.5 / static_cast<double>(spec_len - 1);
+        auto freq = static_cast<double>(idx) * step;
+
+        period = std::round(1 / freq);
         return true;
     }
 };

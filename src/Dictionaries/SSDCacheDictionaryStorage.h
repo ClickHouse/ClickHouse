@@ -32,7 +32,6 @@
 #    include <Common/CurrentMetrics.h>
 #    include <Common/HashTable/HashMap.h>
 #    include <Common/randomSeed.h>
-#include <Common/PaddedSpan.h>
 
 
 namespace ProfileEvents
@@ -61,7 +60,6 @@ namespace ErrorCodes
     extern const int CANNOT_OPEN_FILE;
     extern const int CORRUPTED_DATA;
     extern const int FILE_DOESNT_EXIST;
-    extern const int LOGICAL_ERROR;
     extern const int UNSUPPORTED_METHOD;
     extern const int NOT_IMPLEMENTED;
 }
@@ -746,7 +744,7 @@ public:
     }
 
     template <typename FetchBlockFunc>
-    void fetchBlocks(size_t read_from_file_buffer_blocks_size, PaddedSpan<const size_t> blocks_to_fetch, FetchBlockFunc && func) const
+    void fetchBlocks(size_t read_from_file_buffer_blocks_size, const PaddedPODArray<size_t> & blocks_to_fetch, FetchBlockFunc && func) const
     {
         if (blocks_to_fetch.empty())
             return;
@@ -861,7 +859,6 @@ public:
     }
 
     [[nodiscard]] size_t getCurrentBlockIndex() const { return current_block_index; }
-    [[nodiscard]] size_t getCurrentBlocksSize() const { return current_blocks_size; }
 
     void reset()
     {
@@ -993,7 +990,7 @@ public:
     [[nodiscard]] bool supportsSimpleKeys() const override { return dictionary_key_type == DictionaryKeyType::Simple; }
 
     SimpleKeysStorageFetchResult fetchColumnsForKeys(
-        PaddedSpan<const UInt64> keys,
+        const PaddedPODArray<UInt64> & keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) override
     {
@@ -1003,15 +1000,15 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns, const std::function<void()> & check_cancellation) override
+    void insertColumnsForKeys(const PaddedPODArray<UInt64> & keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
-            insertColumnsForKeysImpl(keys, columns, check_cancellation);
+            insertColumnsForKeysImpl(keys, columns);
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertDefaultKeys(PaddedSpan<const UInt64> keys) override
+    void insertDefaultKeys(const PaddedPODArray<UInt64> & keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             insertDefaultKeysImpl(keys);
@@ -1030,7 +1027,7 @@ public:
     [[nodiscard]] bool supportsComplexKeys() const override { return dictionary_key_type == DictionaryKeyType::Complex; }
 
     ComplexKeysStorageFetchResult fetchColumnsForKeys(
-        PaddedSpan<const std::string_view> keys,
+        const PaddedPODArray<std::string_view> & keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) override
     {
@@ -1040,15 +1037,15 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns, const std::function<void()> & check_cancellation) override
+    void insertColumnsForKeys(const PaddedPODArray<std::string_view> & keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
-            insertColumnsForKeysImpl(keys, columns, check_cancellation);
+            insertColumnsForKeysImpl(keys, columns);
         else
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertDefaultKeys(PaddedSpan<const std::string_view> keys) override
+    void insertDefaultKeys(const PaddedPODArray<std::string_view> & keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertDefaultKeysImpl(keys);
@@ -1128,7 +1125,7 @@ private:
 
     template <typename Result>
     Result fetchColumnsForKeysImpl(
-        PaddedSpan<const KeyType> keys,
+        const PaddedPODArray<KeyType> & keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) const
     {
@@ -1258,7 +1255,7 @@ private:
         return result;
     }
 
-    void insertColumnsForKeysImpl(PaddedSpan<const KeyType> keys, Columns columns, const std::function<void()> & check_cancellation)
+    void insertColumnsForKeysImpl(const PaddedPODArray<KeyType> & keys, Columns columns)
     {
         size_t columns_to_serialize_size = columns.size();
         PaddedPODArray<std::string_view> temporary_column_data(columns_to_serialize_size);
@@ -1323,13 +1320,13 @@ private:
                 ssd_cache_key.key = updated_key;
             }
 
-            insertCell(ssd_cache_key, cell, check_cancellation);
+            insertCell(ssd_cache_key, cell);
 
             temporary_values_pool.rollback(allocated_size_for_columns);
         }
     }
 
-    void insertDefaultKeysImpl(PaddedSpan<const KeyType> keys)
+    void insertDefaultKeysImpl(const PaddedPODArray<KeyType> & keys)
     {
         const auto now = std::chrono::system_clock::now();
 
@@ -1377,7 +1374,7 @@ private:
         return result;
     }
 
-    void insertCell(SSDCacheKeyType & ssd_cache_key, Cell & cell, const std::function<void()> & check_cancellation)
+    void insertCell(SSDCacheKeyType & ssd_cache_key, Cell & cell)
     {
         /** InsertCell has following flow
 
@@ -1415,7 +1412,6 @@ private:
             else
             {
                 /// Partition memory write buffer if full flush it to disk and retry
-                check_cancellation();
                 size_t block_index_in_file_before_write = file_buffer.getCurrentBlockIndex();
 
                 if (started_reusing_old_partitions)
@@ -1512,12 +1508,6 @@ private:
                     }
                     else
                     {
-                        if (file_buffer.getCurrentBlockIndex() == 0)
-                            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                                "Cannot flush write buffer of {} blocks into cache file of {} blocks",
-                                configuration.write_buffer_blocks_size,
-                                file_buffer.getCurrentBlocksSize());
-
                         /// Start reusing old partitions
                         current_partition_index = (current_partition_index + 1) % memory_buffer_partitions.size();
                         file_buffer.reset();

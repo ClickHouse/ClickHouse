@@ -12,6 +12,7 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <memory>
+#include <mutex>
 
 
 namespace DB
@@ -87,10 +88,6 @@ public:
 
     void shutdown(bool is_drop) override;
 
-    /// A standalone table stops its replication here and keeps the nested table writable until `shutdown`.
-    void stopBackgroundWrites() override;
-    bool hasBackgroundWrites() const override { return !is_materialized_postgresql_database; }
-
     /// Used only for single MaterializedPostgreSQL storage.
     void dropInnerTableIfAny(bool sync, ContextPtr local_context) override;
 
@@ -101,10 +98,6 @@ public:
 
     bool needRewriteQueryWithFinal(const Names & column_names) const override;
 
-    /// `_sign` and `_version` decide which rows `read` returns: reading `_sign` keeps the deleted rows,
-    /// and reading `_version` turns off `FINAL`. A query that needs no column must count its rows by another column.
-    NameSet getUnreadableColumns(const ContextPtr & query_context) const override;
-
     /// The read is delegated to the nested `ReplacingMergeTree` (see `read`), which receives the very same
     /// `SelectQueryInfo`, so the wrapper must advertise the capabilities and the statistics of the nested
     /// table instead of the `IStorage` defaults. Otherwise a query over the wrapper - directly or through
@@ -114,7 +107,6 @@ public:
     bool supportedPrewhereColumnsIncludeSubcolumns() const override;
     bool supportsSubcolumns() const override;
     bool supportsOptimizationToSubcolumns() const override;
-    bool supportsSubcolumnOptimizationWithFinal() const override;
     bool hasBucketedMapSerialization() const override;
 
     ColumnSizeByName getColumnSizes() const override;

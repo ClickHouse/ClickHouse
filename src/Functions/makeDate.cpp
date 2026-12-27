@@ -20,7 +20,6 @@
 
 #include <array>
 #include <cmath>
-#include <optional>
 
 namespace DB
 {
@@ -53,7 +52,7 @@ protected:
     [[nodiscard]] Columns convertMandatoryArguments(const ColumnsWithTypeAndName & arguments, const ArgumentNames & argument_names) const
     {
         Columns converted_arguments;
-        const DataTypePtr converted_argument_type = make_intrusive<DataType>();
+        const DataTypePtr converted_argument_type = std::make_shared<DataType>();
         for (size_t i = 0; i < argument_names.size(); ++i)
         {
             ColumnPtr argument_column = castColumn(arguments[i], converted_argument_type);
@@ -420,13 +419,13 @@ public:
         Columns converted_arguments = convertMandatoryArguments(arguments, mandatory_argument_names);
 
         /// Optional fraction argument
-        std::optional<ColumnVector<Float64>::ContainerView> fraction_data;
+        const ColumnVector<Float64>::Container * fraction_data = nullptr;
         if (arguments.size() >= mandatory_argument_names.size() + 1)
         {
-            ColumnPtr fraction_column = castColumn(arguments[mandatory_argument_names.size()], make_intrusive<DataTypeFloat64>());
+            ColumnPtr fraction_column = castColumn(arguments[mandatory_argument_names.size()], std::make_shared<DataTypeFloat64>());
             fraction_column = fraction_column->convertToFullColumnIfConst();
             converted_arguments.push_back(fraction_column);
-            fraction_data = typeid_cast<const ColumnFloat64 &>(*converted_arguments[6]).getData();
+            fraction_data = &typeid_cast<const ColumnFloat64 &>(*converted_arguments[6]).getData();
         }
 
         auto res_column = ColumnDateTime64::create(input_rows_count, static_cast<UInt32>(precision));

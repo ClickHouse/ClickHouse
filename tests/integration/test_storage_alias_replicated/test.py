@@ -6,6 +6,7 @@ cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance(
     "node1",
     main_configs=["configs/remote_servers.xml"],
+    user_configs=["configs/config_alias.xml"],
     with_zookeeper=True,
     macros={"shard": "shard1", "replica": "node1"},
 )
@@ -13,6 +14,7 @@ node1 = cluster.add_instance(
 node2 = cluster.add_instance(
     "node2",
     main_configs=["configs/remote_servers.xml"],
+    user_configs=["configs/config_alias.xml"],
     with_zookeeper=True,
     macros={"shard": "shard1", "replica": "node2"},
 )
@@ -96,8 +98,6 @@ def test_alias_with_parallel_replicas(started_cluster):
         "SELECT sum(id) FROM test_pr.alias_table",
         settings={
             "enable_parallel_replicas": 1,
-            # The test checks how parallel replicas are used, so the automatic mode must not decide against them.
-            "automatic_parallel_replicas_mode": 0,
             "max_parallel_replicas": 2,
             "cluster_for_parallel_replicas": "test_cluster",
             "log_comment": "test_alias_parallel_replicas",

@@ -20,7 +20,7 @@ JSONEachRowRowOutputFormat::JSONEachRowRowOutputFormat(
     , pretty_json(pretty_json_)
     , settings(settings_)
 {
-    ostr = format_buffers.top();
+    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
     fields = JSONUtils::makeNamesValidJSONStrings(getPort(PortKind::Main).getHeader().getNames(), settings, settings.json.validate_utf8);
 }
 
@@ -107,8 +107,8 @@ void JSONEachRowRowOutputFormat::writeSuffix()
 
 void JSONEachRowRowOutputFormat::resetFormatterImpl()
 {
-    format_buffers.reset();
-    ostr = format_buffers.top();
+    RowOutputFormatWithExceptionHandlerAdaptor::resetFormatterImpl();
+    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
 }
 
 void registerOutputFormatJSONEachRow(FormatFactory & factory);

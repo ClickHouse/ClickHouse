@@ -17,8 +17,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A part with no SST entry is the case MergeTreeData.cpp:3737 names: a UNIQUE KEY that arrived after
 # the part was written. The test is one private `clickhouse-local` database, so the planted state
 # belongs to the test alone and the coordination service runs inside the process.
-# Each part is indexed on its own, so two parts can hold the same key live; their merge then fails
-# with CORRUPTED_DATA instead of indexing the key twice (`repeated_across_parts`).
 
 work="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "${work}"
@@ -63,16 +61,13 @@ SETTINGS min_bytes_for_wide_part = 0, disk = disk(
     path = '${work}/blobs/');
 INSERT INTO uk.transient VALUES (1, 'x'), (2, 'y');
 SELECT 'transient rows', count() FROM uk.transient;
--- The parts below are written before their table has a UNIQUE KEY, so they carry no SST entry.
+-- The three parts below are written before their table has a UNIQUE KEY, so they carry no SST entry.
 CREATE TABLE uk.readonly (a Int32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO uk.readonly VALUES (1), (2);
 CREATE TABLE uk.missing_col (a Int32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO uk.missing_col VALUES (1), (2);
 CREATE TABLE uk.duplicate_uk (a Int32) ENGINE = MergeTree ORDER BY a;
 INSERT INTO uk.duplicate_uk VALUES (1), (1);
-CREATE TABLE uk.repeated_across_parts (a Int32) ENGINE = MergeTree ORDER BY a SETTINGS merge_selector_algorithm = 'Manual';
-INSERT INTO uk.repeated_across_parts VALUES (1), (2);
-INSERT INTO uk.repeated_across_parts VALUES (1);
 -- The blob name is random, so it goes to a file instead of the asserted output.
 SELECT remote_path FROM system.remote_data_paths
 WHERE disk_name = 'd_uk' AND local_path LIKE '%unique_key_index.sst'
@@ -98,18 +93,12 @@ add_unique_key missing_col \
 # The rebuild throws from inside its own try block, and the part is detached as broken, not activated.
 add_unique_key duplicate_uk \
     "(\`a\` Int32) ENGINE = MergeTree ORDER BY a UNIQUE KEY (a)"
-# Each part is indexed on its own, so two parts can both hold key 1 live; their merge must refuse to index both.
-add_unique_key repeated_across_parts \
-    "(\`a\` Int32) ENGINE = MergeTree ORDER BY a UNIQUE KEY (a) SETTINGS merge_selector_algorithm = 'Manual'"
 
 # Tables are loaded on first use, so the three cases above are independent inside one instance.
 run "
 SELECT 'transient rows after retry', sum(rows) FROM system.parts
 WHERE database = 'uk' AND table = 'transient' AND active;
 SELECT 'transient detached', count() FROM system.detached_parts WHERE database = 'uk' AND table = 'transient';
--- Its part records the transaction of the first instance, whose IDs each instance's fresh coordination
--- service hands out again; loaded beside the merge below, it would meet that merge's transaction.
-DROP TABLE uk.transient SYNC;
 
 SELECT 'missing column rows', count() FROM uk.missing_col;
 SELECT 'missing column detached', count() FROM system.detached_parts WHERE database = 'uk' AND table = 'missing_col';
@@ -121,9 +110,5 @@ SELECT count() FROM uk.readonly;
 " 2> "${work}/err"
 echo -n 'readonly load fails '
 failure_code
-
-run "OPTIMIZE TABLE uk.repeated_across_parts FINAL" 2> "${work}/err"
-echo -n 'repeated key merge fails '
-grep -c -o -m1 'CORRUPTED_DATA' "${work}/err"
 
 rm -rf "${work}"
