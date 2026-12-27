@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexBloomFilterText.h>
 
 #include <Columns/ColumnArray.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/RegexpUtils.h>
 #include <Common/isValidUTF8.h>
@@ -263,7 +264,7 @@ bool MergeTreeConditionBloomFilterText::alwaysUnknownOrTrue() const
 bool MergeTreeConditionBloomFilterText::cannotRejectAnyGranule() const
 {
     /// Without an atom that can reject a granule, `mayBeTrueOnGranule` gives this result for every granule.
-    std::vector<BoolMask> rpn_stack;
+    InlinedVectorWithMemoryTracking<BoolMask, 8> rpn_stack;
     for (const auto & element : rpn)
     {
         if (element.cannot_reject_granule || element.function == RPNElement::FUNCTION_UNKNOWN)
