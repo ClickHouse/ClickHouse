@@ -1053,6 +1053,7 @@ static std::optional<ActionsDAG> changeKeyTypes(const ColumnsWithTypeAndName & c
         /* new_names= */ &key_column_rename,
         /* columns_contain_compiled_function= */ nullptr,
         /* materialize_constants= */ true,
+        /* nulls_from_source_only= */ nullptr,
         /* fixed_string_to_string_strip_trailing_zeros= */ true);
 }
 

@@ -3064,8 +3064,8 @@ ActionsDAG ActionsDAG::makeConvertingActions(
     NameToNameMap * new_names,
     NameSet * columns_contain_compiled_function,
     bool materialize_constants,
-    std::optional<bool> fixed_string_to_string_strip_trailing_zeros,
-    const std::vector<bool> * nulls_from_source_only)
+    const std::vector<bool> * nulls_from_source_only,
+    std::optional<bool> fixed_string_to_string_strip_trailing_zeros)
 {
     size_t num_input_columns = source.size();
     size_t num_result_columns = result.size();
