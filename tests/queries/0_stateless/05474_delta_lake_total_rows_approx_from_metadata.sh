@@ -23,5 +23,7 @@ cp -r "$CUR_DIR"/data_delta_lake/lakehouses/spark_catalog/test/t0/. "${TABLE_PAT
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS ${TABLE}"
 ${CLICKHOUSE_CLIENT} --allow_experimental_delta_kernel_rs 1 --query "CREATE TABLE ${TABLE} ENGINE = DeltaLakeLocal('${TABLE_PATH}')"
 
-${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}&wait_end_of_query=1&use_query_condition_cache=0&allow_experimental_delta_kernel_rs=1" \
-    -d "SELECT count() FROM ${TABLE} WHERE NOT ignore(*)" | grep -i '^X-ClickHouse-Summary' | grep -o '"total_rows_to_read":"[0-9]*"'
+# Read the string column from every file. The `INT96` timestamps in `c0` exceed the range of the Parquet reader on this release.
+set -eo pipefail
+${CLICKHOUSE_CURL} -fsS -D - -o /dev/null "${CLICKHOUSE_URL}&wait_end_of_query=1&use_query_condition_cache=0&allow_experimental_delta_kernel_rs=1" \
+    -d "SELECT sum(length(c2)) FROM ${TABLE}" | grep -i '^X-ClickHouse-Summary' | grep -o '"total_rows_to_read":"[0-9]*"'
