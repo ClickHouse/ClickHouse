@@ -11,10 +11,12 @@ SETTINGS index_granularity = 256, index_granularity_bytes = 0,
 
 -- The first granule defines lengths [1, 2]. The second uses IDs [0, 2] and introduces the longest
 -- string. The last uses IDs [0, 1, 3], so its two-bit codes do not cover the whole dictionary.
--- The first sparse granule starts with an empty string, so its only non-empty key has ID 1.
+-- The first sparse granule stores 16 positions. Its first row is empty, so `'Paris'` has ID 1.
+-- The next two use bitmaps. Only these granules contain the longest string, `'London'`.
 INSERT INTO string_extremes
 SELECT number, repeat('x', multiIf(number < 256, 1 + number % 2, number < 512, 1 + 3 * (number % 2), 1 + number % 3)),
-       multiIf(number % 16 != 1, '', number < 256 OR number % 32 = 1, 'Paris', 'Tokyo')
+       if(number < 256, if(number % 16 = 1, 'Paris', ''),
+          multiIf(number % 4 != 1, '', number % 8 = 1, 'Paris', 'London'))
 FROM numbers(768);
 
 SELECT min(s.size), max(s.size), min(sparse.size), max(sparse.size) FROM string_extremes;

@@ -70,6 +70,10 @@
     <query>SELECT sum(cityHash64(near_keys)) FROM string_sparse</query>
     <query>SELECT sum(far_keys.size = 3), sum(near_keys.size = 3) FROM string_sparse</query>
 
+    <!-- The translation table identifies the keys in use. Counting the set bits validates
+         the bitmap without expanding all 2,048 positions per granule. -->
+    <query>SELECT min(far_keys.size), max(far_keys.size) FROM string_sparse</query>
+
     <!-- At 1024 empty strings, omitting their offsets saves 8192 bytes, enough
          to pay for a bitmap. At 32 empties the 256 bytes of offsets cost less than the bitmap. -->
     <query>SELECT sum(cityHash64(common_path)) FROM string_sparse</query>

@@ -649,7 +649,10 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         values.reset();
     }
 
-    void readPositions(ReadBuffer & in)
+    /// For `min(s.size)` and `max(s.size)` over a whole granule, the dictionary can supply the
+    /// lengths and the header gives the empty count. Counting set bits then validates the bitmap
+    /// without listing the rows. Explicit positions still need decoding to check order and bounds.
+    void readSelection(ReadBuffer & in, bool need_positions = true)
     {
         if (!header.layout.sparse())
             return;
@@ -658,7 +661,9 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             /// Both sparse layouts yield the same ordered list. For the bitmap 0b10010
             /// visit just bits 1 and 4 instead of allocating a flag for every row.
             selected.clear();
-            selected.reserve(header.encoded());
+            if (need_positions)
+                selected.reserve(header.encoded());
+            size_t present = 0;
             readPacked(in, selectionBytes(header.layout.selection, header.rows, header.empty), [&](const uint8_t * packed)
             {
                 for (size_t row = 0; row < header.rows; row += 64)
@@ -668,11 +673,16 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
                     UInt64 mask = bits == 64
                         ? unalignedLoadLittleEndian<UInt64>(word)
                         : unalignedLoadLittleEndian<UInt64>(word, (bits + 7) / 8) & PFor::detail::lowMask<UInt64>(bits);
+                    if (!need_positions)
+                    {
+                        present += std::popcount(mask);
+                        continue;
+                    }
                     for (; mask; mask &= mask - 1)
                         selected.push_back(static_cast<UInt32>(row + std::countr_zero(mask)));
                 }
             });
-            check(selected.size() == header.encoded(), "bitmap");
+            check((need_positions ? selected.size() : present) == header.encoded(), "bitmap");
         }
         else
         {
@@ -717,6 +727,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
     void readCodes(Input & input, const DictionaryIds & dictionary, bool whole)
     {
         auto & in = input.layout;
+        readSelection(in);
         auto & ids = codes->getData();
         if (const auto * single = std::get_if<SingleId>(&dictionary.encoding))
         {
@@ -999,7 +1010,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         if (header.empty && header.empty != header.rows && !header.layout.sparse())
             return false;
 
-        readPositions(input.layout);
+        readSelection(input.layout);
         header.skipIds(input.layout);
         appendByPresence(result.getData(), UInt8(predicate.classify(0)), UInt8(predicate.classify(length.value_or(1))));
         seek_payload = true;
@@ -1089,6 +1100,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         else if (const auto * single = std::get_if<SingleId>(&dictionary.encoding))
             first = single->id;
 
+        readSelection(layout, false);
         auto & data = sizes.getData();
         const size_t start = data.size();
         data.resize(start + header.rows);
@@ -1121,6 +1133,8 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         if (input.options.size_aggregation == ReadOptions::SizeAggregation::MinMax
             && tryReadLengthExtremes(input.layout, sizes, available))
             return;
+
+        readSelection(input.layout);
 
         /// A fixed-width dictionary may also have one empty key. For ["", "Paris", "Tokyo"]
         /// and a sparse map [1, 0, 1], the lengths are [5, 0, 5] regardless of the two IDs.
@@ -1249,11 +1263,13 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             if (whole && classifyFromLayout(input, *comparison))
                 return header.rows;
         }
-        readPositions(input.layout);
 
-        /// A `Compact` dictionary follows the packed IDs in the same file. Decode them now,
-        /// then validate them once the dictionary lengths are known.
-        if (input.compact() && indexed)
+        /// A `Compact` dictionary follows the selection and IDs in the same file. Decode both
+        /// before opening the payload. In a `Wide` part the length reader can avoid expanding
+        /// the bitmap when it knows which keys the granule uses.
+        if (!indexed)
+            readSelection(input.layout);
+        else if (input.compact())
             readCodes(input, *indexed, whole);
 
         /// The next mark may point to the same group or to the first payload after it.
