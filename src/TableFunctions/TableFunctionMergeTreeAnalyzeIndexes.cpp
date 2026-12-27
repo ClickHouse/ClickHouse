@@ -362,10 +362,12 @@ void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsDatabaseTable(const AST
 
 void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsForOptimizations(const ASTs & args, ContextPtr context, size_t start_index)
 {
-    auto optimization = checkAndGetLiteralArgument<String>(args[start_index++], "extra_optimization");
+    auto optimization = checkAndGetLiteralArgument<String>(args[start_index], "extra_optimization");
+    ++start_index;
     if (optimization == "vector_search_index_analysis")
     {
-        auto vector_search_args = extractOptimizationArguments(args[start_index++], context);
+        auto vector_search_args = extractOptimizationArguments(args[start_index], context);
+        ++start_index;
         if (vector_search_args.size() != vector_search_parameter_names.size())
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                 "The 'vector_search_index_analysis' optimization requires {} parameters ({}), got {}",
@@ -390,10 +392,10 @@ void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsForOptimizations(const 
 ColumnsDescription TableFunctionMergeTreeAnalyzeIndexes::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     return ColumnsDescription(NamesAndTypesList({
-        {"part_name", std::make_shared<DataTypeString>()},
-        {"ranges", std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{
-            std::make_shared<DataTypeUInt64>(), // begin
-            std::make_shared<DataTypeUInt64>(), // end
+        {"part_name", make_intrusive<DataTypeString>()},
+        {"ranges", make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{
+            make_intrusive<DataTypeUInt64>(), // begin
+            make_intrusive<DataTypeUInt64>(), // end
         }))},
     }));
 }
@@ -409,10 +411,13 @@ StoragePtr TableFunctionMergeTreeAnalyzeIndexes::executeImpl(
     if (source_table_id.hasUUID())
     {
         /// Note, there is no getByUUID() at the time of writing, hence using try*() methods.
-        auto database_and_table = DatabaseCatalog::instance().tryGetByUUID(source_table_id.uuid);
         source_table = DatabaseCatalog::instance().tryGetByUUID(source_table_id.uuid).second;
         if (!source_table)
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "Table with UUID {} does not exist", source_table_id.uuid);
+        /// The UUID is from the query, and the UUID of a temporary table is not a secret (it is in the internal name
+        /// of the table), while every privilege on a temporary table is granted to everyone.
+        /// So a temporary table, which belongs to some session, is not given out this way.
+        DatabaseCatalog::assertNotTemporaryDatabase(source_table->getStorageID().database_name);
     }
     else
         source_table = DatabaseCatalog::instance().getTable(source_table_id, context);

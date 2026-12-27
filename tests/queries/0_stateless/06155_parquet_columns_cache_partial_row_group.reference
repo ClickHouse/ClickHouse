@@ -1,0 +1,22 @@
+262144	[131072,131072]
+--- a part of both row groups, optimize_move_to_prewhere = 0: the blocks that the settings ask for, nothing is written
+200000	25999900000	1130000	1000
+200000	25999900000	1130000	1000
+--- a part of both row groups, optimize_move_to_prewhere = 1: the blocks that the settings ask for, nothing is written
+200000	25999900000	1130000	1000
+200000	25999900000	1130000	1000
+--- a part of the first row group and the whole second one: the second is written, in its chunks
+162144	29359657296	972864	1000
+162144	29359657296	972864	65536
+id	2	131072
+s	2	131072
+--- the whole file: both row groups are written
+262144	34359607296	1461754	1000
+262144	34359607296	1461754	65536
+id	4	262144
+s	4	262144
+--- a part of both row groups, served from the cache: the blocks that the settings ask for
+200000	25999900000	1130000	1000
+200000	25999900000	1130000	1000
+id	4	262144
+s	4	262144

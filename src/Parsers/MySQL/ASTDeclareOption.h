@@ -4,6 +4,8 @@
 #include <Parsers/IParserBase.h>
 #include <Parsers/CommonParsers.h>
 #include <unordered_map>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -31,7 +33,7 @@ struct OptionDescribe
 class ASTDeclareOptions : public IAST
 {
 public:
-    std::unordered_map<String, ASTPtr> changes;
+    UnorderedMapWithMemoryTracking<String, ASTPtr> changes;
 
     ASTPtr clone() const override;
 
@@ -73,13 +75,13 @@ template <bool recursive>
 class ParserDeclareOptionImpl : public IParserBase
 {
 protected:
-    std::vector<OptionDescribe> options_collection;
+    VectorWithMemoryTracking<OptionDescribe> options_collection;
 
     [[nodiscard]] const char * getName() const override { return "option declaration"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 public:
-    explicit ParserDeclareOptionImpl(const std::vector<OptionDescribe> & options_collection_) : options_collection(options_collection_) {}
+    explicit ParserDeclareOptionImpl(const VectorWithMemoryTracking<OptionDescribe> & options_collection_) : options_collection(options_collection_) {}
 };
 
 using ParserDeclareOption = ParserDeclareOptionImpl<false>;

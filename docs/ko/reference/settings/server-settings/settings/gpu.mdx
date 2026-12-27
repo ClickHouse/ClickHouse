@@ -14,11 +14,11 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 
 ## gpu_expression_kernel_cache_elements_size {#gpu_expression_kernel_cache_elements_size}
 
-<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="No" />GPU 엔진이 표현식용으로 컴파일한 커널을 저장하는 캐시에 보관할 수 있는 최대 커널 수입니다. 변경 사항은 재시작 없이 적용됩니다.
+<SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />GPU 엔진이 표현식용으로 컴파일한 커널을 저장하는 캐시에 보관할 수 있는 최대 커널 수입니다. 변경 사항은 재시작 없이 적용됩니다.
 
 ## gpu_expression_kernel_cache_size {#gpu_expression_kernel_cache_size}
 
-<SettingsInfoBlock type="UInt64" default_value="268435456" changeable_without_restart="No" />GPU 엔진이 표현식을 위해 컴파일한 커널을 저장하는 캐시의 최대 크기입니다(PTX 기준, 바이트 단위). 이 제한을 초과하는 커널은 디바이스에서 로드가 해제됩니다. 변경 사항은 재시작 없이 적용됩니다.
+<SettingsInfoBlock type="UInt64" default_value="268435456" changeable_without_restart="Yes" />GPU 엔진이 표현식을 위해 컴파일한 커널을 저장하는 캐시의 최대 크기입니다(PTX 기준, 바이트 단위). 이 제한을 초과하는 커널은 디바이스에서 로드가 해제됩니다. 변경 사항은 재시작 없이 적용됩니다.
 
 ## gpu_memory_pool_release_threshold {#gpu_memory_pool_release_threshold}
 

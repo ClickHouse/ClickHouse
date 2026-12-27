@@ -1,8 +1,12 @@
 #pragma once
 
 #include <base/arithmeticOverflow.h>
+#include <Common/intExp.h>
 
+#include <algorithm>
+#include <array>
 #include <limits>
+#include <utility>
 
 namespace DB
 {
@@ -20,6 +24,18 @@ struct DecimalScaleBounds
         , max_multiplicand(std::numeric_limits<T>::max() / multiplier_)
         , min_multiplicand(std::numeric_limits<T>::min() / multiplier_)
     {
+    }
+
+    /// The bounds of `intExp10OfSize<T>(scale)`, built once per type.
+    [[nodiscard]] static const DecimalScaleBounds & ofScale(UInt32 scale)
+    {
+        /// `intExp10OfSize<T>` saturates to the maximum of `T` from this scale on.
+        static constexpr UInt32 saturated_scale = std::numeric_limits<T>::digits10 + 1;
+        static const auto table = []<size_t... s>(std::index_sequence<s...>)
+        {
+            return std::array<DecimalScaleBounds, sizeof...(s)>{DecimalScaleBounds(intExp10OfSize<T>(static_cast<int>(s)))...};
+        }(std::make_index_sequence<saturated_scale + 1>{});
+        return table[std::min(scale, saturated_scale)];
     }
 
     [[nodiscard]] bool fits(T value) const { return value >= min_multiplicand && value <= max_multiplicand; }

@@ -5,6 +5,8 @@
 #include <Columns/ColumnVector.h>
 #include <Common/SipHash.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -202,12 +204,12 @@ void collectMapKeysOrValuesFromBuckets(const VectorWithMemoryTracking<ColumnPtr>
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty list of buckets provided");
 
     VectorWithMemoryTracking<ColumnPtr> data_buckets(keys_or_values_buckets.size());
-    std::vector<const ColumnArray::Offsets *> offsets_buckets(keys_or_values_buckets.size());
+    std::vector<std::optional<ColumnArray::OffsetsView>> offsets_buckets(keys_or_values_buckets.size());
     for (size_t bucket = 0; bucket != keys_or_values_buckets.size(); ++bucket)
     {
         const auto & array_column = assert_cast<const ColumnArray &>(*keys_or_values_buckets[bucket]);
         data_buckets[bucket] = array_column.getDataPtr();
-        offsets_buckets[bucket] = &array_column.getOffsets();
+        offsets_buckets[bucket] = array_column.getOffsets();
     }
 
     auto & array_column = assert_cast<ColumnArray &>(keys_or_values_column);
@@ -241,12 +243,12 @@ void collectMapKeysOrValuesFromBucketsWithOrderImpl(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty list of buckets provided");
 
     VectorWithMemoryTracking<ColumnPtr> data_buckets(keys_or_values_buckets.size());
-    std::vector<const ColumnArray::Offsets *> offsets_buckets(keys_or_values_buckets.size());
+    std::vector<std::optional<ColumnArray::OffsetsView>> offsets_buckets(keys_or_values_buckets.size());
     for (size_t bucket = 0; bucket != keys_or_values_buckets.size(); ++bucket)
     {
         const auto & array_column = assert_cast<const ColumnArray &>(*keys_or_values_buckets[bucket]);
         data_buckets[bucket] = array_column.getDataPtr();
-        offsets_buckets[bucket] = &array_column.getOffsets();
+        offsets_buckets[bucket] = array_column.getOffsets();
     }
 
     auto & array_column = assert_cast<ColumnArray &>(keys_or_values_column);
@@ -274,14 +276,16 @@ void collectMapKeysOrValuesFromBucketsWithOrderImpl(
 
         for (size_t j = 0; j < total_size; ++j)
         {
-            size_t bucket_idx = bucket_index_data[bucket_index_offset++];
+            size_t bucket_idx = bucket_index_data[bucket_index_offset];
+            ++bucket_index_offset;
             if (bucket_idx >= keys_or_values_buckets.size())
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Bucket index {} is out of range, total buckets: {}", bucket_idx, keys_or_values_buckets.size());
             if (bucket_positions[bucket_idx] >= bucket_ends[bucket_idx])
                 throw Exception(ErrorCodes::INCORRECT_DATA,
                     "Bucket indexes of row {} of a Map column refer to bucket {} more times than it has key-value pairs in this row",
                     i, bucket_idx);
-            size_t pos = bucket_positions[bucket_idx]++;
+            size_t pos = bucket_positions[bucket_idx];
+            ++bucket_positions[bucket_idx];
             data.insertFrom(*data_buckets[bucket_idx], pos);
         }
 

@@ -1,0 +1,19 @@
+hash, k	500
+hash, k, null probe	0
+hash, s	500
+hash, s, null probe	0
+grace_hash, k	500
+grace_hash, k, null probe	0
+grace_hash, s	500
+grace_hash, s, null probe	0
+grace_hash, lc	500
+grace_hash, lc, null probe	0
+grace_hash, k, null build	1000
+grace_hash, s, null build	1000
+grace_hash, k, null probe	1	1	0
+grace_hash, lc, null probe	1	1	1
+grace_hash, s, null probe	1	1	0
+hash, k, null probe	1	1	0
+hash, s, null probe	1	1	0
+grace_hash, k, null build	1	1
+grace_hash, s, null build	1	1

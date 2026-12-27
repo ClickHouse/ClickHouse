@@ -12,7 +12,7 @@ ColumnsDescription StorageSystemTokenizers::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of the tokenizer"}
+        {"name", make_intrusive<DataTypeString>(), "Name of the tokenizer"}
     };
 }
 

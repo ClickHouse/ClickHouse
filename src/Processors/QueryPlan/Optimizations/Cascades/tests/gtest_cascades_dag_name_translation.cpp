@@ -32,10 +32,10 @@ ActionsDAG makeDag()
 {
     tryRegisterFunctions();
     ActionsDAG dag;
-    const auto & x = dag.addInput("x", std::make_shared<DataTypeUInt64>());
+    const auto & x = dag.addInput("x", DB::make_intrusive<DataTypeUInt64>());
     dag.addOrReplaceInOutputs(dag.addAlias(x, "y"));
     addOutputFunction(dag, "materialize", {&x}, "m");
-    auto one_type = std::make_shared<DataTypeUInt64>();
+    auto one_type = DB::make_intrusive<DataTypeUInt64>();
     const auto & one = dag.addColumn(one_type->createColumnConst(1, Field(1ULL)), one_type, "1");
     addOutputFunction(dag, "plus", {&x, &one}, "computed");
     return dag;

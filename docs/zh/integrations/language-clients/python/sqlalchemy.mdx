@@ -465,6 +465,8 @@ ClickHouse 不支持递归 materialized CTE。若同时设置 `recursive=True` �
 
 ClickHouse Connect 提供 ClickHouse 数据类型、表引擎、字典结构、数据库 DDL 和表反射功能。
 
+`metadata.create_all()` 和 `Table.create()` 会将名称、引擎子句、索引和投影定义以及字典子句按原样发送到服务器。如需表示单个百分号，请传入单个 `%`。针对 pyformat 引擎编译的 DDL (例如 `str(CreateTable(table).compile(engine))`) 会将每个百分号加倍，这与其他 SQLAlchemy pyformat 方言的行为一致。如需获取可在其他环境中运行的 DDL，请使用以 `paramstyle="named"` 创建的方言进行编译，或使用 `create_mock_engine`。
+
 出于兼容性考虑，`Inspector.get_table_names()` 会返回所有种类的视图。`MetaData.reflect()` 默认也会包含这些视图，并可通过 `only` 按名称选择某个视图。如需获取非物化视图，请使用 `Inspector.get_view_names()`；如需获取物化视图，请使用 `Inspector.get_materialized_view_names()`。这两个方法均接受 `schema` 参数，适用于 SQLAlchemy 1.4.40 及更高版本 (包括 2.x)。`Inspector.get_view_definition()` 返回视图或物化视图中存储的 `SELECT` 语句；如果传入的是表或不存在的名称，则会引发 `NoSuchTableError`。反射出的视图没有引擎，其 `Table` 带有 `clickhousedb_table_type` 选项，取值为 `view`、`materialized_view`、`window_view` 或 `live_view`。
 
 `clickhouse_connect.cc_sqlalchemy.datatypes.sqltypes` 中的 `Nullable()` 和 `LowCardinality()` 接受 ClickHouse SQLAlchemy 类型的类或实例，并为类型检查器保留其具体类型。例如，`Nullable(String)` 返回一个 `String` 实例，可直接传给 `Column`。类型检查器会将 `[Nullable(String)]` 推断为 `list[String]`。如果该列表中还包含其他 ClickHouse 类型，请将其注解为 `list[ChSqlaType]`，并从 `clickhouse_connect.cc_sqlalchemy.datatypes.base` 导入 `ChSqlaType`。
@@ -520,9 +522,11 @@ ClickHouse Connect 仅从 `clickhousedb` 读取默认值。请通过
 
 `DEFAULT`、`MATERIALIZED`、`ALIAS` 和 `TTL` 子句中的 String 值使用 ClickHouse 字符串转义。相同的转义规则也适用于表、字典和列注释，包括 Alembic 生成的注释。
 
-MergeTree 键参数 (如 `order_by`、`partition_by`、`primary_key`、`sample_by` 和 `ttl`) 既接受 SQLAlchemy 列和 SQL 表达式，也接受普通字符串。
+MergeTree 的键参数，例如 `order_by`、`partition_by`、`primary_key`、`sample_by` 和 `ttl`，除普通字符串外，还接受 SQLAlchemy 列和 SQL 表达式。
 
-`Memory()`、`Log()`、`StripeLog()`、`TinyLog()`、`Null()` 和 `Set()` 支持无参数调用，且在经过 Alembic 自动生成后能够保持往返一致。原有的字典参数形式仍然受支持。如需提供引擎设置，请使用 `settings={...}`。
+引擎的字符串参数，例如 `zk_path`、`replica` 和 `config_section`，使用 ClickHouse 的字符串转义规则，经反射后保持原样不变。请传入原始值。引擎设置和表设置的名称必须是有效的 ClickHouse 标识符，其他名称会引发 `ValueError`。
+
+`Memory()`、`Log()`、`StripeLog()`、`TinyLog()`、`Null()` 和 `Set()` 可以不带任何参数，并且能够通过 Alembic 自动生成完成 round-trip。现有的字典参数仍受支持。请使用 `settings={...}` 指定引擎设置。
 
 `SummingMergeTree` 和 `ReplicatedSummingMergeTree` 支持一个可选的 `columns` 参数，该参数只能以关键字形式传入。现有位置参数的含义保持不变，因此 `SummingMergeTree("id")` 仍会设置 `ORDER BY id`。
 
@@ -583,6 +587,23 @@ with Session(engine) as session:
     session.commit()
 ```
 
+## 字典 {#sqlalchemy-dictionaries}
+
+`clickhouse_connect.cc_sqlalchemy.ddl.dictionary` 中的 `Dictionary` 支持
+`metadata.create_all()`、`metadata.drop_all()`、带 `checkfirst=True` 的单独创建和删除方法，
+以及 `select(dictionary)`。对于异步 DDL，请使用
+`await connection.run_sync(metadata.create_all)`，或将其中的参数换成 `metadata.drop_all`。
+
+当两者使用同一个 metadata 时，请调用 `dictionary.add_is_dependent_on(source_table)`，
+以确保创建时先创建源表，删除时先删除字典。
+列支持名称、类型以及字面量形式的 `server_default`。列注释、`CODEC`、`TTL`、
+`MATERIALIZED` 和 `ALIAS` 会在执行前引发 `sqlalchemy.exc.CompileError`，
+在 Alembic 离线输出中也是如此。支持字典级别的 `comment`。
+这些限制同样适用于 `Table(..., clickhousedb_table_type="dictionary")`
+和 `op.create_clickhouse_dictionary(...)` 这两种形式。
+对字典进行反射时，会返回列名、类型和 `server_default`，但不会保留
+属性选项 `EXPRESSION`、`HIERARCHICAL`、`BIDIRECTIONAL`、`INJECTIVE` 和 `IS_OBJECT_ID`。
+
 ## 视图与 SQL 函数 {#sqlalchemy-views-functions}
 
 Alembic 为普通视图和 SQL 用户自定义函数提供了显式的创建、替换和删除辅助函数：
@@ -590,7 +611,14 @@ Alembic 为普通视图和 SQL 用户自定义函数提供了显式的创建、�
 ```python
 from alembic import op
 
-op.create_clickhouse_view("active_events", "SELECT id FROM analytics.events", schema="analytics")
+from sqlalchemy import Column
+from clickhouse_connect.cc_sqlalchemy.datatypes.sqltypes import UInt32
+
+op.create_clickhouse_view(
+    "active_events", "SELECT id FROM analytics.events", schema="analytics",
+    columns=[Column("id", UInt32)], definer="CURRENT_USER", sql_security="DEFINER",
+)
+op.modify_clickhouse_view_sql_security("active_events", "INVOKER", schema="analytics")
 op.create_clickhouse_view("active_events", "SELECT id FROM analytics.events WHERE id > 13", schema="analytics", or_replace=True)
 op.drop_clickhouse_view("active_events", schema="analytics", if_exists=True)
 
@@ -600,6 +628,16 @@ op.drop_clickhouse_function("analytics_increment_v1", if_exists=True)
 ```
 
 这两个 create 辅助函数都接受 `if_not_exists=False` 和 `or_replace=False`。若两者同时传入 `True`，将引发 `ValueError`。SQL 消息体是原样传递给 ClickHouse 的字符串。名称会作为标识符用引号括起，除非其本身已用引号括起；函数名称始终视为单个标识符，即使其中包含点号。SQL 函数在服务器范围内全局生效，因此函数辅助函数和检查方法均不提供 `schema` 参数。请在各数据库和迁移流中使用全局唯一或带版本号的函数名称。这些操作既支持在线执行，也支持离线渲染 SQL，包括通过 `run_sync` 使用异步 SQLAlchemy 连接。
+
+对于普通视图和物化视图，`columns` 接受一个非空的 SQLAlchemy `Column` 对象序列。方言会按照与 `op.create_table` 相同的方式编译每一列。省略 `columns` 时，ClickHouse 会自动推断输出列。
+
+`sql_security` 接受 `DEFINER`、`INVOKER` 或 `NONE`，不区分大小写。只有普通视图接受 `INVOKER`。可将 `definer` 设置为某个用户名，或设置为 `"CURRENT_USER"` 以表示运行迁移的用户。仅指定 definer 时，将选择 `SQL SECURITY DEFINER`。将其他用户设置为 definer 需要具备针对该用户的 `SET DEFINER` 权限。`NONE` 需要 `ALLOW SQL SECURITY NONE` 权限。
+
+同时省略这两个选项时，CREATE 语句中将不包含安全子句。对于普通视图和增量物化视图，ClickHouse 可能会将其保持为未设置状态，具体取决于 `ignore_empty_sql_security_in_create_view_query`。服务器应用默认值时，会读取 `default_normal_view_sql_security` 或 `default_materialized_view_sql_security` 以及 `default_view_definer`。
+
+`op.modify_clickhouse_view_sql_security` 可用于上述任一类型的视图，需要 `ALTER VIEW MODIFY SQL SECURITY` 权限。可传入模式、definer 或两者。仅设置 `DEFINER` 模式时，将选择运行迁移的用户。如需保留指定的 definer，请传入其用户名。两个 create 辅助函数和安全修改辅助函数均不接受 `clickhouse_settings`。
+
+如需自动回滚，请将先前的 `existing_sql_security`、`existing_definer` 或两者传给 `ModifyClickHouseViewSQLSecurityOp` 构造函数。回滚到 `DEFINER` 时需要提供先前的 definer。在手动编写的降级逻辑中，请将原始用户名传给 `op.modify_clickhouse_view_sql_security`。`"CURRENT_USER"` 会在降级运行时重新解析。
 
 `or_replace=True` 表示显式请求替换。ClickHouse 可能会用同名的普通视图替换现有的表或 materialized view，并丢弃原对象的数据。`DROP VIEW` 不能删除基表，但可以删除物化视图。`IF NOT EXISTS` 会保留现有定义不变，且不会对其进行校验。替换操作和带条件的创建操作无法自动推断出安全的降级方式，请基于先前的定义显式编写降级逻辑。删除操作同样需要显式提供降级定义。恢复定义并不会恢复已丢弃的数据。替换 SQL 函数需要同时具备 `CREATE FUNCTION` 和 `DROP FUNCTION` 特权。
 
@@ -617,9 +655,51 @@ create_sql = inspector.get_clickhouse_function_definition("analytics_increment_v
 
 函数检查仅包含 `SQLUserDefined` 函数，不包括内置函数和可执行程序函数。返回的名称已排序。定义为完整存储的 `CREATE FUNCTION` 语句，而不仅仅是其 lambda 主体；若名称不存在，则会引发 `sqlalchemy.exc.NoResultFound`。目录访问错误会直接向上传播。即使用户查询的格式要求返回字节，元数据检查结果仍为文本。这些辅助函数不提供声明式视图或函数实体，也不支持自动生成比较或依赖排序。请按依赖顺序编写显式迁移操作，并在渲染时使用 `render_as_batch=False`。
 
+## 物化视图 {#sqlalchemy-materialized-views}
+
+Alembic 创建物化视图时，可以使用 target table，也可以使用内部引擎。如需使用内部引擎，请将 `None` 作为第二个位置参数传入：
+
+```python
+from alembic import op
+from clickhouse_connect.cc_sqlalchemy import ClickHouseRefresh, engines
+
+op.create_clickhouse_materialized_view(
+    "events_mv", "events_rollup", "SELECT id FROM analytics.events",
+    schema="analytics", to_schema="analytics",
+)
+op.create_clickhouse_materialized_view(
+    "events_refresh_mv", None, "SELECT id FROM analytics.events",
+    schema="analytics", engine=engines.MergeTree(order_by="id"),
+    refresh=ClickHouseRefresh(every="1 HOUR"), empty=True,
+    comment="Hourly events",
+)
+op.modify_clickhouse_materialized_view_refresh(
+    "events_refresh_mv", ClickHouseRefresh(every="2 HOUR"), schema="analytics",
+)
+op.modify_clickhouse_materialized_view_query(
+    "events_refresh_mv", "SELECT id FROM analytics.events WHERE id > 13",
+    schema="analytics",
+)
+op.drop_clickhouse_materialized_view("events_refresh_mv", schema="analytics")
+```
+
+`to_table` 和 `engine` 必须且只能指定其中一个。指定 `to_schema` 时必须同时指定 `to_table`。引擎字符串为 `ENGINE =` 之后的文本，例如 `"MergeTree ORDER BY id"`。`refresh` 可与任一形式配合使用。`empty=True` 需要配置刷新，并会跳过首次运行。注释属于视图本身，而非其内部表。该辅助函数不支持 `POPULATE` 或 `clickhouse_settings`。`AS SELECT` 之后的设置属于该 SELECT 语句。
+
+所有 materialized-view 形式都支持 `columns`、`definer` 和 `sql_security`。模式请使用 `DEFINER` 或 `NONE`。有关这些选项以及共享的修改操作，请参见 [视图和 SQL 函数](#sqlalchemy-views-functions)。
+
+`ClickHouseRefresh` 要求 `every` 和 `after` 必须且只能指定其中一个，取值为原始 SQL 间隔文本。它还接受 `offset` (需与 `every` 配合使用) 、`randomize_for`、`depends_on`、刷新 `settings` 和 `append`。依赖项字符串会在第一个点号处拆分为数据库名和视图名。如果标识符中包含点号，请使用元组条目，例如 `depends_on=(("analytics", "view.with.dot"),)`。未限定数据库的依赖项将在会话数据库中解析，而不是在该操作的 `schema` 中解析。`depends_on` 能否与 `after` 搭配使用由服务器决定。`refresh_retries` 等刷新设置与 SELECT 设置是两回事。
+
+对于非 APPEND 的可刷新视图，目标表的复制方式必须与数据库一致。`Replicated` 数据库要求目标引擎为 `Replicated*` 或 `Shared*`。对于此形式，非 Replicated 数据库则不接受这些目标引擎。该规则同时适用于内部引擎和 TO 目标。
+
+`MODIFY REFRESH` 会整体替换调度计划、偏移量、随机化、依赖项和设置，因此请传入完整的目标配置。更改 `append` 或 `all_replicas`，或者添加、移除刷新行为，都需要先删除再重新创建。`MODIFY QUERY` 不会回填数据，同样适用于可刷新视图。对于 TO 形式的视图，ClickHouse 可能会接受与目标表不匹配的输出列，并在下一次插入时使用目标表的默认值。内部引擎视图则会拒绝未知的输出列。修改查询前请检查列的兼容性。
+
+删除内部引擎视图会同时删除其内部表及数据。删除 TO 形式的视图则会保留目标表。自动回滚创建操作时会使用受保护的删除，这同样会删除内部表数据。使用 `if_not_exists=True` 创建的内部引擎视图或可刷新视图不支持自动回滚。普通 TO 形式的创建操作仍以受保护删除作为回滚方式。如需自动回滚，请将先前的查询、刷新调度计划或安全定义传给相应操作类的构造函数。`op.*` 辅助函数和自动生成的修订版本不包含 `existing_*` 字段，因此在手写的 降级 中，请显式传入先前的定义。
+
+这些操作支持在线执行、离线 SQL 以及异步 `run_sync`，但不提供 自动生成 比较或依赖项排序功能。对于 `SYSTEM ... VIEW` 命令，请使用 `op.execute`。有关策略钩子和显式迁移，请参见 [Alembic 完整示例](https://github.com/ClickHouse/clickhouse-connect/blob/main/clickhouse_connect/cc_sqlalchemy/alembic/WORKED_EXAMPLE.md)。
+
 ## 数据跳过索引 {#sqlalchemy-skip-indexes}
 
-可将 ClickHouse 数据跳过索引声明为表参数。此 API 依赖 SQLAlchemy，无需 Alembic 即可使用：
+可将 ClickHouse 数据跳过索引声明为表参数。此 API 依赖 SQLAlchemy，无需 Alembic 即可使用。索引表达式会原样发送到服务器，因此要表示一个百分号，只需传入单个 `%`：
 
 ```python
 from sqlalchemy import Column, MetaData, Table, inspect
@@ -658,7 +738,7 @@ reflected = Table(
 
 ## 投影 {#sqlalchemy-projections}
 
-将 SELECT 投影声明为表参数，无需借助 Alembic：
+将 SELECT 投影声明为表参数，无需借助 Alembic。投影查询会原样发送到服务器，因此要表示单个百分号，只需传入一个 `%`：
 
 ```python
 from sqlalchemy import Column, MetaData, Table, inspect
@@ -728,7 +808,9 @@ alembic init -t async alembic
 
 反射得到的视图和 materialized view 不是表。`include_object` 会将其排除，因此对于元数据中缺失的视图，自动生成永远不会提议 `drop_table`。请使用普通视图或 materialized view 的辅助函数来管理它们。
 
-`op.alter_column(..., server_default=None)` 会生成 `MODIFY COLUMN ... REMOVE DEFAULT`，这是服务器唯一支持的形式。如果该列没有 `DEFAULT`，或者使用的是 `MATERIALIZED` 或 `ALIAS`，服务器会拒绝该语句，因此仅应在存在默认值时请求移除。仅更改类型时，现有默认值会保留。方言的列选项遵循相同规则：传入 `clickhousedb_codec=None`、`clickhousedb_ttl=None`、`clickhousedb_alias=None` 或 `clickhousedb_materialized=None` 可移除相应属性，传入具体值则可设置该属性。仅设置或移除这些属性时无需提供 `existing_type`。对于 TTL、alias 和 materialized 的 SQL 表达式，请使用 `text(...)`，例如 `clickhousedb_ttl=text("ts + INTERVAL 7 DAY")`。未传入的选项保持不变。`clickhousedb_` 和旧版 `clickhouse_` 名称均可使用；当两种名称同时传给 `alter_column` 时，以显式指定的 `clickhousedb_` 值为准，包括 `None`。
+与 `sa.Table` 一样，`op.create_table` 接受表引擎、`ClickHouseIndex` 和 `ClickHouseProjection` 作为位置参数。以位置参数传入的引擎优先级高于 `clickhousedb_engine` 和 `clickhouse_engine`。
+
+`op.alter_column(..., server_default=None)` 会生成 `MODIFY COLUMN ... REMOVE DEFAULT`，这是服务器唯一支持的形式。如果该列没有 `DEFAULT`，或者使用的是 `MATERIALIZED` 或 `ALIAS`，服务器会拒绝该语句，因此仅应在存在默认值时请求移除。仅更改类型时，现有默认值会保留。方言的列选项遵循相同规则：传入 `clickhousedb_codec=None`、`clickhousedb_ttl=None`、`clickhousedb_alias=None` 或 `clickhousedb_materialized=None` 可移除相应属性，传入具体值则可设置该属性。仅设置或移除这些属性时无需提供 `existing_type`。对于 TTL、别名 和 materialized 的 SQL 表达式，请使用 `text(...)`，例如 `clickhousedb_ttl=text("ts + INTERVAL 7 DAY")`。未传入的选项保持不变。`clickhousedb_` 和旧版 `clickhouse_` 名称均可使用；当两种名称同时传给 `alter_column` 时，以显式指定的 `clickhousedb_` 值为准，包括 `None`。
 
 如果元数据中未指定 `AggregateFunction` 的状态版本，自动生成会沿用反射得到的现有版本。例如，`AggregateFunction(uniq, UInt32)` 会与反射得到的 `AggregateFunction(1, uniq, UInt32)` 匹配。该规则同样适用于嵌套类型。如果更改了聚合函数本身、其参数或参数类型，仍会产生类型变更。
 
@@ -742,10 +824,13 @@ ClickHouse 特有的 `op.*` 辅助函数涵盖：
 * 投影，包括添加、物化和删除操作。
 * MergeTree 表设置的修改与重置。
 * 普通视图和 SQL 函数的创建、替换与删除。
-* materialized view 的创建与删除。
+* materialized view 的创建 (支持目标表或内部引擎) 、刷新计划、查询与刷新设置的修改，以及删除。
+* 普通视图和 materialized view 上的列列表、定义者 (definer) 和 SQL 安全性，以及 SQL 安全性和定义者的修改。
 * 字典的创建、删除和重新加载。
 
-**升级说明：** Alembic 默认会比较显式定义的跳过索引和 SELECT 投影。仅由早期命令式迁移创建的对象，如果未出现在受管理的表元数据中，可能会被生成删除操作。升级前，请使用 `ClickHouseIndex` 或 `ClickHouseProjection` 声明这些对象，使用 `include_name` 或 `include_object` 排除不受管理的对象，或在 `context.configure()` 中禁用相应的比较：
+在在线和离线迁移中，所有 ClickHouse 操作辅助函数都会保留 SQL 片段、注释、设置和标识符中的百分号。这同样适用于 `metadata.create_all` 和 `op.create_table` 中的内联索引、投影、引擎及其他表子句。请按照 SQL 最终发送到服务器时的原样传入：单个百分号直接写作单个百分号即可。若 Alembic 离线 SQL 通过 `dialect=engine.dialect` 或 `connection=` 配置了实际的 pyformat 方言，则每条语句中的百分号都会按原样输出。这包括 `op.execute` 的 text 和原始字符串、标识符、`bulk_insert`、`add_column` 的默认值和注释、`alter_column`、`rename_table` 以及 `create_table_comment`。绑定占位符会渲染为 `:x`。标准 `env.py` URL 配置 (无论是否带有 named `dialect_opts`) 、`dialect_name=` 以及服务端参数配置同样会保留字面百分号。
+
+**升级说明：** Alembic 默认会比较显式定义的跳过索引和 SELECT 投影。仅由早期命令式迁移创建的对象，如果未出现在受管表元数据中，可能会被生成删除操作。升级前，请使用 `ClickHouseIndex` 或 `ClickHouseProjection` 声明这些对象，使用 `include_name` 或 `include_object` 排除不受管理的对象，或在 `context.configure()` 中禁用相应的比较：
 
 ```python
 context.configure(
@@ -756,11 +841,11 @@ context.configure(
 )
 ```
 
-每个选项都会跳过相应的目录读取，以及删除表时为降级保存的快照。修改会生成独立的删除和添加操作。降级会恢复定义，但无论升级还是降级都不会恢复先前的物化状态。替换投影会丢弃其现有的投影数据分片。请评估由此带来的重建开销；如果现有 parts 需要立即应用替换后的投影，请显式运行 `MATERIALIZE PROJECTION`。索引的物化同样需要显式执行。
+每个选项都会跳过其目录读取以及删表降级快照。编辑操作会生成相互独立的删除和添加操作。降级会恢复定义，但无论哪个方向都不会恢复先前的物化状态。替换投影会丢弃其现有的投影 parts。请评估重建成本，如果现有 parts 需要立即应用替换后的投影，请显式运行 `MATERIALIZE PROJECTION`。索引物化同样需要显式执行。
 
-使用 `ClickHouseIndex` 声明跳过索引以获得自动生成支持，或者在手动编写的修订版本中使用现有的 `op.add_clickhouse_index` 和 `op.drop_clickhouse_index` 辅助函数。从 `clickhouse_connect.cc_sqlalchemy.alembic` 和 `.alembic.operations` 导入的方式仍受支持。标准 SQLAlchemy 的 `Index`、`Column(index=True)`、`op.create_index` 和 `op.drop_index` 仍会被拒绝。
+如需获得 自动生成 支持，请使用 `ClickHouseIndex` 声明跳过索引；或者在显式修订版本中使用现有的 `op.add_clickhouse_index` 和 `op.drop_clickhouse_index` 辅助函数。从 `clickhouse_connect.cc_sqlalchemy.alembic` 和 `.alembic.operations` 导入仍受支持。标准 SQLAlchemy 的 `Index`、`Column(index=True)`、`op.create_index` 和 `op.drop_index` 仍会被拒绝。
 
-对于受管表，默认由声明决定当前实际存在的显式索引集合。未声明的显式索引会产生删除操作，包括此前仅通过命令式迁移创建的索引。如果表达式、索引类型、参数或实际粒度发生变化，会先生成一个独立的删除操作，再生成一个添加操作。降级会恢复先前的定义。在渲染之前，这些操作对 `process_revision_directives` 仍然可见。策略钩子应按 schema、表和对象名称来配对索引和投影的修改，而不要依赖操作的相邻顺序。无论升级还是降级都不会恢复先前的物化状态，也不会生成 `MATERIALIZE INDEX`。如果现有 parts 需要立即使用该索引，请显式执行物化。
+对于受管表，默认由声明决定线上显式索引的集合。未声明的显式索引会生成删除操作，包括此前仅通过命令式迁移创建的索引。表达式、索引类型、参数或实际粒度发生变化时，会先生成一个独立的删除操作，再生成添加操作。降级会恢复先前的定义。在渲染之前，这些操作对 `process_revision_directives` 仍然可见。策略钩子应按 schema、表和对象名称来配对索引和投影的编辑操作，不要依赖操作的相邻顺序。无论哪个方向都不会恢复先前的物化状态，也不会生成 `MATERIALIZE INDEX`。如果现有 parts 需要立即使用该索引，请显式执行物化。
 
 请使用 `render_as_batch=False` 生成索引的新增、移除和编辑操作。这些操作的辅助函数不支持 Alembic 的延迟批次队列，因此若使用 `render_as_batch=True`，生成时会引发错误。建表语句中的内联索引以及删表降级快照中的内联索引仍受支持。
 
@@ -770,7 +855,7 @@ context.configure(
 
 标准的 `include_name` 和 `include_object` 钩子会接收 `type_="index"`。名称过滤器同时作用于反射得到的候选项和声明的候选项，因此被排除的名称始终不受管理。对象过滤器会接收常规的 `reflected` 和 `compare_to` 值，其中的索引对象会公开定义字段和 `.table`。例如，Alembic 处理非托管对象的标准写法 `reflected and compare_to is None` 可以保护仅以命令式方式管理的索引。表过滤器会在读取索引目录之前生效。新建表上的内联索引也会在策略钩子执行之前完成过滤。
 
-比较时会借助服务器的格式化和分析功能，以兼容 ClickHouse 的不同写法和默认值。表达式分析依赖当前表、服务器函数和设置，并且要求启用分析器、能够输出预期的 `EXPLAIN` 结果。上述能力已在 ClickHouse 26.8 上验证，并基于 26.6 进行了源码审查。仅凭目录字段存在，并不能说明较旧版本的服务器支持比较。如果修改了影响索引的 `ALIAS` 定义，则需要在索引比较之前先执行显式的列迁移。
+比较时会借助服务器的格式化和分析功能，以兼容 ClickHouse 的不同写法和默认值。索引比较会保留表达式中的字面百分号。表达式分析依赖当前表、服务器函数和设置，并且要求启用分析器、能够输出预期的 `EXPLAIN` 结果。上述能力已在 ClickHouse 26.8 上验证，并基于 26.6 进行了源码审查。仅凭目录字段存在，并不能说明较旧版本的服务器支持比较。如果修改了影响索引的 `ALIAS` 定义，则需要在索引比较之前先执行显式的列迁移。
 
 索引编辑可以引用同一修订版本中新增的物理列。如果分析将这类待新增的列报告为未知标识符，自动生成 会在新增列可用的前提下验证完整表达式，然后先生成新增列的操作，再删除并重新添加索引。其他未知标识符 (包括拼写错误以及被过滤器排除的列) 仍会引发 `IndexComparisonError`。
 
@@ -798,7 +883,7 @@ context.configure(
 
 ### 在渲染前对生成的操作进行分类 {#classify-generated-operations-before-rendering}
 
-全部 21 个 ClickHouse 迁移操作类均可从
+全部 24 个 ClickHouse 迁移操作类均可从
 `clickhouse_connect.cc_sqlalchemy.alembic` 及其 `operations` 模块公开访问。可在
 `process_revision_directives` 中使用 `isinstance` 检查这些类，或通过
 Alembic 的 `Rewriter.rewrites` 注册它们。旧的下划线名称仍作为
@@ -818,10 +903,17 @@ Alembic 的 `Rewriter.rewrites` 注册它们。旧的下划线名称仍作为
 `ModifyClickHouseTableSettingsOp` 公开 `settings` 和可选的
 `existing_settings`。`ResetClickHouseTableSettingsOp` 公开由 `names` 组成的元组。
 这些表设置不同于查询级别的 `clickhouse_settings` 映射。
-创建视图和函数的操作公开 `name`、`select` 或 `expression`、
-`if_not_exists` 以及 `or_replace`。视图还公开 `schema`。创建 materialized-view
-的操作公开 `name`、`schema`、`to_table`、`to_schema`、`select` 和
-`if_not_exists`。创建字典的操作公开 `name`、`schema`、`columns` 元组、
+创建普通视图和函数的操作公开 `name`、`select` 或 `expression`、
+`if_not_exists` 以及 `or_replace`。视图还公开 `schema`。两种视图创建
+操作均公开 `columns` (元组或 `None`) 、`definer` 和 `sql_security`。
+`ModifyClickHouseViewSQLSecurityOp` 公开 `name`、`schema`、`definer`、
+`sql_security`、`existing_definer` 和 `existing_sql_security`。显式模式
+为大写。如果仅提供 `definer`，该操作的 `sql_security` 字段
+保持为 `None`，ClickHouse 将应用 `DEFINER`。创建 materialized-view
+的操作公开 `name`、`schema`、`to_table`、`to_schema`、`select`、
+`if_not_exists`、`engine`、`refresh`、`empty` 和 `comment`。修改刷新的操作
+公开 `name`、`schema`、`refresh` 和可选的 `existing_refresh`。修改查询的
+操作公开 `name`、`schema`、`select` 和可选的 `existing_select`。创建字典的操作公开 `name`、`schema`、`columns` 元组、
 `primary_key`、`source`、`layout`、`lifetime`、`comment`、`if_not_exists` 和
 `clickhouse_settings`。视图、函数、materialized-view 和字典的删除操作公开
 `name` 和 `if_exists`；若构造函数接受，还会公开 `schema` 和 `clickhouse_settings`。字典重新加载操作公开 `name` 和 `schema`。SQL 片段
@@ -832,9 +924,12 @@ Alembic 的 `Rewriter.rewrites` 注册它们。旧的下划线名称仍作为
 此示例仅为应用层面的策略，并非驱动程序提供的安全保证。它
 只允许明确选定的索引形式或表设置，将替换操作和
 未知操作转交审查，并拒绝独立的索引删除、独立的
-投影删除以及具有破坏性的内置操作。请根据您的部署情况调整这些规则。即便是
+投影删除、materialized-view 删除以及具有破坏性的内置操作。请根据您的部署情况调整这些规则。即便是
 创建操作也需要检查字段：在视图上设置 `or_replace=True` 可能会丢弃
 同名冲突表中的数据，原始 SQL 主体和字典源也需要审查。
+所有形式的 materialized-view 创建操作都使用同一个类。批准创建操作前，请检查 `engine` 和
+`refresh`。应将 materialized-view 删除操作视为可能具有破坏性，
+因为其字段无法识别使用内部引擎的视图。
 
 ```python
 import logging
@@ -874,6 +969,15 @@ def classify_tree(tree, direction):
         verdict, reason = "review", "operation needs explicit review"
         if isinstance(operation, (ops.DropTableOp, ops.DropColumnOp, ops.ExecuteSQLOp)):
             verdict, reason = "rejected", "destructive change or opaque SQL"
+        elif isinstance(operation, ch_alembic.DropClickHouseMaterializedViewOp):
+            verdict, reason = "rejected", "materialized-view drop can discard inner-table data"
+        elif isinstance(operation, ch_alembic.CreateClickHouseMaterializedViewOp):
+            if operation.engine is not None:
+                reason = "inner-engine materialized view needs review"
+            elif operation.refresh is not None:
+                reason = "refreshable materialized view needs review"
+            else:
+                reason = "target-table materialized view needs review"
         elif object_key(operation) in replacements:
             reason = "replacement can discard existing materialization"
         elif isinstance(operation, (ch_alembic.DropClickHouseIndexOp,

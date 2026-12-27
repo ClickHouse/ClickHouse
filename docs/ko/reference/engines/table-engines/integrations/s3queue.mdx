@@ -432,10 +432,12 @@ CREATE MATERIALIZED VIEW consumer TO stats
 
 ## 가상 컬럼 {#virtual-columns}
 
-* `_path` — 파일 경로입니다.
-* `_file` — 파일 이름입니다.
-* `_size` — 파일 크기입니다.
-* `_time` — 파일 생성 시간입니다.
+* `_path` (`LowCardinality(String)`) — 파일 경로입니다.
+* `_file` (`LowCardinality(String)`) — 파일 이름입니다.
+* `_size` (`Nullable(UInt64)`) — 파일 크기입니다.
+* `_time` (`Nullable(DateTime)`) — 파일의 마지막 수정 시간입니다.
+* `_etag` (`LowCardinality(String)`) — 파일의 ETag입니다(객체 스토리지에서 제공하는 경우).
+* `_tags` (`Map(String, String)`) — 파일의 태그입니다. 태그는 이 컬럼을 조회할 때만 객체 스토리지에서 가져옵니다.
 
 가상 컬럼에 대한 자세한 내용은 [여기](/ko/reference/engines/table-engines/index#table_engines-virtual_columns)를 참조하십시오.
 

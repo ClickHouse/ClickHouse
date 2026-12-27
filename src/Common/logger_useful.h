@@ -7,6 +7,7 @@
 #include <Poco/Logger.h>
 #include <Poco/Message.h>
 #include <Common/AtomicLogger.h>
+#include <Common/IO.h>
 #include <Common/CurrentThreadHelpers.h>
 #include <Common/Logger.h>
 #include <Common/LoggingFormatStringHelpers.h>
@@ -14,6 +15,8 @@
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ProfileEventsLogger.h>
 #include <Common/Stopwatch.h>
+
+#include <optional>
 
 
 #define LogToStr(x, y) LogToStrImpl(x, y)
@@ -23,13 +26,68 @@ using LogSeriesLimiterPtr = std::shared_ptr<LogSeriesLimiter>;
 
 namespace impl
 {
-    [[maybe_unused]] inline LoggerPtr getLoggerHelper(const LoggerPtr & logger) { return logger; }
+    /// A logger that is an lvalue is not copied, the macro works with a reference to it: to copy a `LoggerPtr` is to do
+    /// two atomic operations on memory that is shared between threads, and it would be done even if the message is not logged.
+    [[maybe_unused]] inline const LoggerPtr & getLoggerHelper(const LoggerPtr & logger) { return logger; }
+    /// A temporary logger has to live until the end of the macro, so it is returned by value. These overloads are also
+    /// the ones chosen for a type that is only convertible to `LoggerPtr`, because the result of the conversion is a temporary.
+    [[maybe_unused]] inline LoggerPtr getLoggerHelper(LoggerPtr && logger) { return std::move(logger); }
+    [[maybe_unused]] inline LoggerPtr getLoggerHelper(const LoggerPtr && logger) { return logger; }
     [[maybe_unused]] inline const ::Poco::Logger * getLoggerHelper(const ::Poco::Logger * logger) { return logger; }
     [[maybe_unused]] inline LoggerPtr getLoggerHelper(const DB::AtomicLogger & logger) { return logger.load(); }
     [[maybe_unused]] inline LogToStrImpl getLoggerHelper(LogToStrImpl && logger) { return logger; }
     [[maybe_unused]] inline LogFrequencyLimiterImpl getLoggerHelper(LogFrequencyLimiterImpl && logger) { return logger; }
     [[maybe_unused]] inline LogSeriesLimiterPtr getLoggerHelper(const LogSeriesLimiterPtr & logger) { return logger; }
     [[maybe_unused]] inline LogSeriesLimiter * getLoggerHelper(LogSeriesLimiter & logger) { return &logger; }
+
+    /// The part of the LOG_* macros that does not depend on the place where the macro is used: everything apart from
+    /// the check of the level and the evaluation of the arguments. Its methods are not inlined, so this code exists once
+    /// in the binary and not at every place that writes to the log.
+    class LogMessageWriter
+    {
+    public:
+        /// Starts the stopwatch and counts the message. If there is a channel, also stops accounting the memory to the query:
+        /// the memory of the message is freed either in `OwnAsyncSplitChannel::runChannel` (in case of async logging)
+        /// or in a system thread for flushing `system.text_log` (in case of sync logging).
+        LogMessageWriter(Poco::Message::Priority priority_, bool has_channel);
+        ~LogMessageWriter();
+
+        LogMessageWriter(const LogMessageWriter &) = delete;
+        LogMessageWriter & operator=(const LogMessageWriter &) = delete;
+
+        void setFormatString(std::string_view format_string_) { format_string = format_string_; }
+
+        /// A message without arguments.
+        void setMessage(const char * message_);
+        void setMessage(std::string && message_);
+
+        void setPreformatted(const PreformattedMessage & message_);
+        void setPreformatted(PreformattedMessage && message_);
+
+        /// Formats the message and every argument, see `formatMessageAndArgs`.
+        void format(fmt::string_view fmt_str, fmt::format_args args, size_t num_args);
+
+        /// Sends the message to the channel, which is what `getChannel` of the logger returned.
+        /// An exception from the channel is not thrown, it is written to stderr after `message_for_exception`.
+        void write(Poco::Channel & channel, const std::string & logger_name, const char * source_file, const char * source_function, int source_line, const char * message_for_exception) noexcept;
+        void write(LogFrequencyLimiterImpl & channel, const std::string & logger_name, const char * source_file, const char * source_function, int source_line, const char * message_for_exception) noexcept;
+        void write(LogSeriesLimiter & channel, const std::string & logger_name, const char * source_file, const char * source_function, int source_line, const char * message_for_exception) noexcept;
+        void write(LogToStrImpl & channel, const std::string & logger_name, const char * source_file, const char * source_function, int source_line, const char * message_for_exception) noexcept;
+
+        /// An allocation has failed while the message was being formatted: writes it to stderr after `message_for_exception`.
+        static void onBadAlloc(const char * message_for_exception, const std::bad_alloc & exception) noexcept;
+
+    private:
+        template <typename Channel>
+        void writeImpl(Channel & channel, const std::string & logger_name, const char * source_file, const char * source_function, int source_line, const char * message_for_exception) noexcept;
+
+        Stopwatch watch;
+        std::optional<MemoryTrackerBlockerInThread> block_memory_tracker;
+        const Poco::Message::Priority priority;
+        std::string_view format_string;
+        std::string message;
+        std::vector<std::string> format_string_args;
+    };
 }
 
 #define LOG_IMPL_FIRST_ARG(X, ...) X
@@ -76,46 +134,40 @@ constexpr bool constexprContains(std::string_view haystack, std::string_view nee
     static_assert(!constexprContains(#__VA_ARGS__, "formatWithSecretsOneLine"), "Think twice!");                    \
     static_assert(!constexprContains(#__VA_ARGS__, "formatWithSecretsMultiLine"), "Think twice!");                  \
                                                                                                                     \
-    auto _logger = ::impl::getLoggerHelper(logger);                                                                 \
+    auto && _logger = ::impl::getLoggerHelper(logger);                                                              \
     const bool _is_clients_log = DB::currentThreadHasGroup() && DB::currentThreadLogsLevel() >= (priority);         \
     if (!_is_clients_log && !_logger->is((PRIORITY)))                                                               \
         break;                                                                                                      \
                                                                                                                     \
-    Stopwatch _logger_watch;                                                                                        \
-    ProfileEvents::incrementForLogMessage(PRIORITY);                                                                \
     auto _channel = _logger->getChannel();                                                                          \
+    ::impl::LogMessageWriter _log_message((PRIORITY), _channel != nullptr);                                         \
     if (!_channel)                                                                                                  \
         break;                                                                                                      \
                                                                                                                     \
     constexpr size_t _nargs = CH_VA_ARGS_NARGS(__VA_ARGS__);                                                        \
     using LogTypeInfo = FormatStringTypeInfo<std::decay_t<decltype(LOG_IMPL_FIRST_ARG(__VA_ARGS__))>>;              \
                                                                                                                     \
-    /* Note, we need to block memory tracking to avoid taking into account this memory in the query context */      \
-    /* Since this memory will be freed either in OwnAsyncSplitChannel::runChannel() (in case of async logging) */   \
-    /* Or in a system thread for flushing system.text_log (in case of sync logging) */                              \
-    MemoryTrackerBlockerInThread block_memory_tracker(VariableContext::Global);                                     \
-                                                                                                                    \
-    std::string_view _format_string;                                                                                \
-    std::string _formatted_message;                                                                                 \
-    std::vector<std::string> _format_string_args;                                                                   \
-                                                                                                                    \
     try                                                                                                             \
     {                                                                                                               \
         if constexpr (LogTypeInfo::is_static)                                                                       \
         {                                                                                                           \
             formatStringCheckArgsNum(LOG_IMPL_FIRST_ARG(__VA_ARGS__), _nargs - 1);                                  \
-            _format_string = ConstexprIfsAreNotIfdefs<LogTypeInfo::is_static>::getStaticFormatString(LOG_IMPL_FIRST_ARG(__VA_ARGS__)); \
+            _log_message.setFormatString(ConstexprIfsAreNotIfdefs<LogTypeInfo::is_static>::getStaticFormatString(LOG_IMPL_FIRST_ARG(__VA_ARGS__))); \
         }                                                                                                           \
                                                                                                                     \
         constexpr bool is_preformatted_message = !LogTypeInfo::is_static && LogTypeInfo::has_format;                \
         if constexpr (is_preformatted_message)                                                                      \
         {                                                                                                           \
             static_assert(_nargs == 1 || !is_preformatted_message);                                                 \
-            ConstexprIfsAreNotIfdefs<is_preformatted_message>::getPreformatted(LOG_IMPL_FIRST_ARG(__VA_ARGS__)).apply(_formatted_message, _format_string, _format_string_args);  \
+            _log_message.setPreformatted(ConstexprIfsAreNotIfdefs<is_preformatted_message>::getPreformatted(LOG_IMPL_FIRST_ARG(__VA_ARGS__))); \
+        }                                                                                                           \
+        else if constexpr (_nargs == 1)                                                                             \
+        {                                                                                                           \
+            _log_message.setMessage(firstArg(__VA_ARGS__));                                                         \
         }                                                                                                           \
         else                                                                                                        \
         {                                                                                                           \
-            _formatted_message = _nargs == 1 ? firstArg(__VA_ARGS__) : ConstexprIfsAreNotIfdefs<!is_preformatted_message>::getArgsAndFormat(_format_string_args, __VA_ARGS__); \
+            ConstexprIfsAreNotIfdefs<!is_preformatted_message>::formatLogMessage(_log_message, __VA_ARGS__);        \
         }                                                                                                           \
     }                                                                                                               \
     /* We want to propagate all exceptions from arguments evaluation, e.g.                                       */ \
@@ -123,34 +175,10 @@ constexpr bool constexprContains(std::string_view haystack, std::string_view nee
     /* because we assume that the user code is to be blamed. Still it means that we have to catch errors that were not a user's fault. */ \
     catch (const std::bad_alloc & logger_exception)                                                                 \
     {                                                                                                               \
-        (void)::write(STDERR_FILENO, static_cast<const void *>(MESSAGE_FOR_EXCEPTION_ON_LOGGING), sizeof(MESSAGE_FOR_EXCEPTION_ON_LOGGING)); \
-        std::string_view logger_exception_message = logger_exception.what();                                        \
-        (void)::write(STDERR_FILENO, static_cast<const void *>(logger_exception_message.data()), logger_exception_message.size()); \
+        ::impl::LogMessageWriter::onBadAlloc(MESSAGE_FOR_EXCEPTION_ON_LOGGING, logger_exception);                   \
     }                                                                                                               \
                                                                                                                     \
-    try                                                                                                             \
-    {                                                                                                               \
-        Poco::Message _poco_message(_logger->name(), std::move(_formatted_message),                                 \
-            (PRIORITY), (SOURCE_FILE), (SOURCE_FUNCTION), (SOURCE_LINE), _format_string, _format_string_args);      \
-        _channel->log(std::move(_poco_message));                                                                               \
-    }                                                                                                               \
-    catch (const Poco::Exception & logger_exception)                                                                \
-    {                                                                                                               \
-        (void)::write(STDERR_FILENO, static_cast<const void *>(MESSAGE_FOR_EXCEPTION_ON_LOGGING), sizeof(MESSAGE_FOR_EXCEPTION_ON_LOGGING)); \
-        const std::string & logger_exception_message = logger_exception.message();                                  \
-        (void)::write(STDERR_FILENO, static_cast<const void *>(logger_exception_message.data()), logger_exception_message.size()); \
-    }                                                                                                               \
-    catch (const std::exception & logger_exception)                                                                 \
-    {                                                                                                               \
-        (void)::write(STDERR_FILENO, static_cast<const void *>(MESSAGE_FOR_EXCEPTION_ON_LOGGING), sizeof(MESSAGE_FOR_EXCEPTION_ON_LOGGING)); \
-        std::string_view logger_exception_message = logger_exception.what();                                        \
-        (void)::write(STDERR_FILENO, static_cast<const void *>(logger_exception_message.data()), logger_exception_message.size()); \
-    }                                                                                                               \
-    catch (...)                                                                                                     \
-    {                                                                                                               \
-        (void)::write(STDERR_FILENO, static_cast<const void *>(MESSAGE_FOR_EXCEPTION_ON_LOGGING), sizeof(MESSAGE_FOR_EXCEPTION_ON_LOGGING)); \
-    }                                                                                                               \
-    ProfileEvents::incrementLoggerElapsedNanoseconds(_logger_watch.elapsedNanoseconds());                           \
+    _log_message.write(*_channel, _logger->name(), (SOURCE_FILE), (SOURCE_FUNCTION), (SOURCE_LINE), MESSAGE_FOR_EXCEPTION_ON_LOGGING); \
 } while (false)
 
 #define LOG_IMPL(logger, priority, PRIORITY, ...) \

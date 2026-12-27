@@ -1,0 +1,14 @@
+the results of the lambdas are dropped
+1
+the lambdas return their arguments
+1
+the copies of the lambdas are counted for the whole query
+4	2
+the copies of the aliases are counted together
+0	0	0	0	0	0
+the uses of an alias are counted together
+64
+the source expressions of constants are not counted for the whole query
+1	2	3	4	5	6	7	8	9	10	11	12	13	14	15	16	17	18	19	20	21	22	23	24	25	26	27	28	29	30	31
+the default expressions of a table are not counted together
+40

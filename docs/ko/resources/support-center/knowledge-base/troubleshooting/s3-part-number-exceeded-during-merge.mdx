@@ -1,0 +1,126 @@
+---
+title: '머지 또는 OPTIMIZE FINAL 중 발생하는 "Part number exceeded 10000 while writing to S3" 오류 해결'
+sidebarTitle: '머지 중 S3 파트 번호 초과'
+slug: /resources/support-center/knowledge-base/troubleshooting/s3-part-number-exceeded-during-merge
+description: 'S3 디스크에서 머지 또는 OPTIMIZE FINAL이 INVALID_CONFIG_PARAMETER "Part number exceeded" 오류로 실패하는 이유와 단일 파일의 크기 제한, 그리고 파일 크기를 이 제한 이하로 줄이는 방법을 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting', 'Managing Data']
+keywords: ['Part number exceeded', 'INVALID_CONFIG_PARAMETER', 'S3 multipart upload', 's3_max_part_number', 'max_bytes_to_merge_at_max_space_in_pool', 'OPTIMIZE FINAL']
+---
+
+이 오류는 데이터 파트(data part)의 단일 파일이 너무 커져서 현재 구성된 멀티파트 업로드 설정으로는 S3에 업로드할 수 없다는 뜻입니다. 메시지의 &quot;part&quot;는 ClickHouse 데이터 파트가 아니라 S3 멀티파트 업로드의 파트를 가리킵니다. 이 문제를 해결하려면 데이터 파트를 작게 유지하거나(매우 큰 파티션에서는 `OPTIMIZE ... FINAL`을 실행하지 말고 `max_bytes_to_merge_at_max_space_in_pool`은 기본값으로 유지하십시오), 업로드 파트 크기가 커질 수 있도록 디스크의 업로드 설정을 변경하십시오.
+
+## 오류 {#the-error}
+
+오류 메시지는 다음과 같은 형식입니다(코드 318, `INVALID_CONFIG_PARAMETER`). 자리표시자는 지금까지 기록된 바이트 수와 실제 적용된 설정을 나타냅니다.
+
+```text
+Part number exceeded 10000 while writing <bytes> bytes to S3. Check min_upload_part_size = <...>, max_upload_part_size = <...>, upload_part_size_multiply_factor = <...>, upload_part_size_multiply_parts_count_threshold = <...>, max_single_part_upload_size = <...>
+```
+
+이 오류는 백그라운드 병합(background merge) 또는 `OPTIMIZE`가 결과(result)를 S3 기반 디스크에 기록할 때 발생합니다. 실패한 백그라운드 병합은 재시도되지만 다시 실패하므로, 머지 대상이었던 파트는 머지되지 않은 상태로 남습니다. 이러한 실패를 확인하는 방법은 [실패한 병합 및 뮤테이션(merges and mutations)을 찾는 방법](/ko/resources/support-center/knowledge-base/troubleshooting/find-failed-merges-and-mutations)을 참조하십시오.
+
+## 발생 원인 {#why-it-happens}
+
+S3 디스크에서는 데이터 파트(data part)의 모든 파일이 각각 별도의 객체로 저장됩니다. `Wide` 파트에서는 컬럼마다 별도의 데이터 파일이 있으므로, 가장 큰 객체는 가장 큰 컬럼의 데이터 파일입니다. `max_single_part_upload_size`보다 큰 파일은 멀티파트 업로드로 전송되며, 멀티파트 업로드 하나에는 최대 `max_part_number`개의 파트만 포함될 수 있습니다. 기본값인 10000은 AWS S3 자체의 제한입니다.
+
+업로드 파트의 크기는 다음과 같이 결정됩니다.
+
+* 첫 번째 파트의 크기는 `max_single_part_upload_size`(기본값 32 MiB)입니다.
+* 이후 파트는 `min_upload_part_size`(기본값 16 MiB)에서 시작합니다. 파트가 `upload_part_size_multiply_parts_count_threshold`개(기본값 500)씩 늘어날 때마다 크기에 `upload_part_size_multiply_factor`(기본값 2)를 곱하며, 최대 `max_upload_part_size`(기본값 5 GiB)까지 커집니다.
+* `strict_upload_part_size`가 설정되어 있으면 모든 파트가 정확히 해당 크기로 고정되며 크기가 증가하지 않습니다.
+
+업로드할 수 있는 최대 파일 크기는 이러한 파트 크기를 모두 더한 값입니다. 사용 중인 설정에 맞게 직접 계산할 수 있습니다. 아래 설정값은 기본값입니다.
+
+```sql
+WITH
+    10000 AS max_part_number,
+    16777216 AS min_upload_part_size,
+    5368709120 AS max_upload_part_size,
+    2 AS upload_part_size_multiply_factor,
+    500 AS upload_part_size_multiply_parts_count_threshold,
+    33554432 AS max_single_part_upload_size
+SELECT formatReadableSize(sum(
+    if(part_number = 1,
+        greatest(min_upload_part_size, least(max_single_part_upload_size, max_upload_part_size)),
+        least(
+            min_upload_part_size * toUInt64(pow(upload_part_size_multiply_factor, intDiv(part_number - 1, upload_part_size_multiply_parts_count_threshold))),
+            max_upload_part_size)))) AS max_object_size
+FROM
+(
+    SELECT number + 1 AS part_number
+    FROM numbers(max_part_number)
+);
+```
+
+```text
+   ┌─max_object_size─┐
+1. │ 30.75 TiB       │
+   └─────────────────┘
+```
+
+기본값을 사용하면 이 제한은 일반적인 데이터 파트(data part)의 크기를 훨씬 웃돕니다. 이 제한에 실제로 도달할 수 있는 것은 업로드 파트 크기가 커지지 않을 때입니다. `upload_part_size_multiply_factor = 1`이면 같은 쿼리가 156.27 GiB를 반환하고, `strict_upload_part_size`를 사용하면 제한은 `max_part_number`에 해당 크기를 곱한 값이 되므로 16 MiB 기준으로 156.25 GiB입니다.
+
+따라서 이 오류는 두 가지 조건이 동시에 충족될 때 발생합니다. 하나는 업로드 파트를 작게 유지하는 업로드 설정이고, 다른 하나는 매우 큰 컬럼 파일(Column File)이 포함된 데이터 파트입니다. 백그라운드 머지는 머지 대상 파트의 전체 크기를 [`max_bytes_to_merge_at_max_space_in_pool`](/ko/reference/settings/merge-tree-settings/max-bytes#max_bytes_to_merge_at_max_space_in_pool)(기본값 150 GiB)로 제한하며, 이 값은 백그라운드 머지가 생성할 수 있는 파트의 최대 크기와 거의 같습니다. 매우 큰 파일은 이 설정값을 높였을 때, 또는 이 설정을 무시하고 파티션 전체를 하나의 파트로 머지하는 `OPTIMIZE ... FINAL`을 실행했을 때 생성됩니다.
+
+## 큰 파트와 컬럼 찾기 {#find-the-large-parts-and-columns}
+
+오류 메시지에 출력된 설정 값을 테이블에서 가장 큰 컬럼 파일(column files)의 크기와 비교하십시오. 다음 쿼리로 해당 파일을 조회할 수 있으며, `db`와 `events` 대신 사용 중인 데이터베이스 이름과 테이블 이름을 입력하십시오.
+
+```sql
+SELECT
+    partition,
+    name AS part,
+    column,
+    formatReadableSize(column_data_compressed_bytes) AS column_size
+FROM system.parts_columns
+WHERE database = 'db' AND table = 'events' AND active
+ORDER BY column_data_compressed_bytes DESC
+LIMIT 10;
+```
+
+머지 결과(result)의 컬럼 파일(Column File)이 제한을 초과하게 되면 머지가 실패합니다. 즉, 대략 원본 파트(source part)들에 있는 해당 컬럼의 크기를 합한 값이 제한을 넘으면 머지가 실패합니다.
+
+## 데이터 파트를 더 작게 유지하기 {#keep-the-data-parts-smaller}
+
+* 이 정도 크기의 파티션에는 `OPTIMIZE TABLE ... FINAL`을 실행하지 마십시오. 자세한 내용은 [`OPTIMIZE FINAL` 사용 피하기](/ko/concepts/best-practices/avoid-optimize-final)를 참고하십시오.
+
+* 테이블의 `max_bytes_to_merge_at_max_space_in_pool` 값을 높였다면 기본값으로 되돌리거나, 실패하는 머지가 더 이상 선택되지 않도록 값을 더 낮추십시오.
+
+  ```sql
+  ALTER TABLE db.events RESET SETTING max_bytes_to_merge_at_max_space_in_pool;
+
+  ALTER TABLE db.events MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 53687091200;
+  ```
+
+* 파티션당 파트를 하나로 유지해야 한다면, 파티션 크기가 제한을 넘지 않도록 파티셔닝 키를 선택하십시오.
+
+## 또는 더 큰 객체 허용 {#or-allow-larger-objects}
+
+자가 관리형 서버에서는 업로드 설정을 변경하십시오. 머지로 기록되는 데이터에는 S3 디스크 구성의 설정이 적용되며, 각 설정 이름에는 `s3_` 접두사가 붙습니다:
+
+```xml
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <s3_disk>
+                <type>s3</type>
+                <endpoint>https://example-bucket.s3.amazonaws.com/data/</endpoint>
+                <!-- credentials and the other parameters of your disk -->
+                <s3_upload_part_size_multiply_factor>2</s3_upload_part_size_multiply_factor>
+                <s3_upload_part_size_multiply_parts_count_threshold>500</s3_upload_part_size_multiply_parts_count_threshold>
+                <s3_max_upload_part_size>5368709120</s3_max_upload_part_size>
+            </s3_disk>
+        </disks>
+    </storage_configuration>
+</clickhouse>
+```
+
+표시된 값은 기본값입니다. 이 설정들에 지정된 다른 값과 `s3_strict_upload_part_size`는 디스크 구성에서 확인하십시오. 저장소가 동일한 크기의 파트를 요구하고 `s3_strict_upload_part_size`를 사용한다면, `s3_max_part_number`에 이 값을 곱한 결과가 가장 큰 컬럼 파일(Column File)보다 커질 때까지 값을 늘리십시오. 업로드 파트가 커질수록 기록 중인 파일마다 더 많은 메모리가 필요합니다. 자세한 내용은 [`s3_max_inflight_parts_for_one_file`](/ko/reference/settings/session-settings/s3-max#s3_max_inflight_parts_for_one_file)을 참고하십시오.
+
+S3에 매우 큰 파일 하나를 쓰는 쿼리(예: `INSERT INTO FUNCTION s3(...)`)에서도 동일한 오류가 발생할 수 있습니다. 이때는 쿼리 수준 설정(query-level setting)이 적용됩니다. [`s3_max_part_number`](/ko/reference/settings/session-settings/s3-max#s3_max_part_number)에 설명된 대로 [`s3_max_upload_part_size`](/ko/reference/settings/session-settings/s3-max#s3_max_upload_part_size) 또는 [`s3_upload_part_size_multiply_factor`](/ko/reference/settings/session-settings/s3-upload#s3_upload_part_size_multiply_factor)를 늘리십시오.
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+ClickHouse Cloud에서는 서버 구성을 ClickHouse가 직접 관리하며 [시스템 설정](/ko/products/cloud/guides/cloud-compatibility#system-settings)을 변경할 수 없으므로, 앞서 설명한 대로 데이터 파트를 작게 유지하십시오. 이 오류로 백그라운드 머지가 계속 실패하면 ClickHouse 지원팀에 문의하십시오.

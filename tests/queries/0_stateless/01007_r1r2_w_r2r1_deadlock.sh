@@ -54,7 +54,7 @@ function thread4()
     done
 }
 
-TIMEOUT=10
+TIMEOUT=5
 
 thread1 2> /dev/null &
 thread2 2> /dev/null &

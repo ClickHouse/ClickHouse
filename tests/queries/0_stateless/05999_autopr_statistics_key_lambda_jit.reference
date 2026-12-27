@@ -1,0 +1,15 @@
+log_comment	no_statistics	decided	jit	not_comparable	aggregation_preallocated	join_preallocated
+05999_key_filter_collect	1	0	0	0	0	0
+05999_key_filter_compiled	0	1	1	0	0	0
+05999_key_filter_interpreted	0	1	0	0	0	0
+05999_key_prewhere_collect	1	0	0	0	0	0
+05999_key_prewhere_compiled	0	1	1	0	0	0
+05999_key_prewhere_interpreted	0	1	0	0	0	0
+05999_key_folded_collect	1	0	0	0	0	0
+05999_key_folded_compiled	0	1	1	0	0	0
+05999_key_folded_interpreted	0	1	0	0	0	0
+05999_key_plan_based_collect	1	0	0	0	0	0
+05999_key_plan_based_compiled	0	1	1	0	0	0
+05999_key_plan_based_interpreted	0	1	0	0	0	0
+05999_key_hash_tables_collect	0	0	0	0	0	0
+05999_key_hash_tables_compiled	0	0	1	0	1	1

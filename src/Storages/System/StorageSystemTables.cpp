@@ -27,6 +27,9 @@
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -41,11 +44,12 @@
 #include <Storages/System/extractTablesFilter.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/tryGetOwnerTable.h>
 #include <Storages/StorageProxy.h>
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -80,7 +84,7 @@ ColumnPtr getFilteredDatabases(const ActionsDAG::Node * predicate, ContextPtr co
     /// query says about `database` alone, `LIKE` included.
     const auto database_name_filter = extractNameFilter(predicate, "database", context);
 
-    for (const auto & database_name : databases | boost::adaptors::map_keys)
+    for (const auto & database_name : databases | std::views::keys)
     {
         if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
             continue; /// We don't want to show the internal database for temporary tables in system.tables
@@ -91,7 +95,7 @@ ColumnPtr getFilteredDatabases(const ActionsDAG::Node * predicate, ContextPtr co
         column->insert(database_name);
     }
 
-    Block block{ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeString>(), "database")};
+    Block block{ColumnWithTypeAndName(std::move(column), make_intrusive<DataTypeString>(), "database")};
     VirtualColumnUtils::filterBlockWithPredicate(predicate, block, context);
     return block.getByPosition(0).column;
 }
@@ -108,9 +112,9 @@ ColumnPtr getFilteredTables(
     const String name_column = is_detached ? "table" : "name";
 
     Block sample{
-        ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeString>(), name_column),
-        ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeUUID>(), "uuid"),
-        ColumnWithTypeAndName(nullptr, std::make_shared<DataTypeString>(), "engine")};
+        ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeString>(), name_column),
+        ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUUID>(), "uuid"),
+        ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeString>(), "engine")};
 
     MutableColumnPtr table_column = ColumnString::create();
     MutableColumnPtr uuid_column;
@@ -204,11 +208,11 @@ ColumnPtr getFilteredTables(
         }
     }
 
-    Block block{ColumnWithTypeAndName(std::move(table_column), std::make_shared<DataTypeString>(), name_column)};
+    Block block{ColumnWithTypeAndName(std::move(table_column), make_intrusive<DataTypeString>(), name_column)};
     if (engine_column)
-        block.insert(ColumnWithTypeAndName(std::move(engine_column), std::make_shared<DataTypeString>(), "engine"));
+        block.insert(ColumnWithTypeAndName(std::move(engine_column), make_intrusive<DataTypeString>(), "engine"));
     if (uuid_column)
-        block.insert(ColumnWithTypeAndName(std::move(uuid_column), std::make_shared<DataTypeUUID>(), "uuid"));
+        block.insert(ColumnWithTypeAndName(std::move(uuid_column), make_intrusive<DataTypeUUID>(), "uuid"));
 
     if (dag)
         VirtualColumnUtils::filterBlockWithExpression(VirtualColumnUtils::buildFilterExpression(std::move(*dag), context), block);
@@ -224,86 +228,93 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
     StorageInMemoryMetadata storage_metadata;
 
     auto description = ColumnsDescription{
-        {"database", std::make_shared<DataTypeString>(), "The name of the database the table is in."},
-        {"name", std::make_shared<DataTypeString>(), "Table name."},
-        {"uuid", std::make_shared<DataTypeUUID>(), "Table uuid (Atomic database)."},
-        {"engine", std::make_shared<DataTypeString>(), "Table engine name (without parameters)."},
-        {"is_temporary", std::make_shared<DataTypeUInt8>(), "Flag that indicates whether the table is temporary."},
-        {"data_paths", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Paths to the table data in the file systems."},
-        {"metadata_path", std::make_shared<DataTypeString>(), "Path to the table metadata in the file system."},
-        {"metadata_modification_time", std::make_shared<DataTypeDateTime>(), "Time of latest modification of the table metadata."},
-        {"metadata_version", std::make_shared<DataTypeInt32>(), "Metadata version for ReplicatedMergeTree table, 0 for non ReplicatedMergeTree table."},
-        {"dependencies_database", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Database dependencies."},
-        {"dependencies_table", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Table dependencies (materialized views the current table)."},
-        {"create_table_query", std::make_shared<DataTypeString>(), "The query that was used to create the table."},
-        {"engine_full", std::make_shared<DataTypeString>(), "Parameters of the table engine."},
-        {"as_select", std::make_shared<DataTypeString>(), "SELECT query for view."},
+        {"database", make_intrusive<DataTypeString>(), "The name of the database the table is in."},
+        {"name", make_intrusive<DataTypeString>(), "Table name."},
+        {"uuid", make_intrusive<DataTypeUUID>(), "Table uuid (Atomic database)."},
+        {"engine", make_intrusive<DataTypeString>(), "Table engine name (without parameters)."},
+        {"is_temporary", make_intrusive<DataTypeUInt8>(), "Flag that indicates whether the table is temporary."},
+        {"data_paths", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Paths to the table data in the file systems."},
+        {"metadata_path", make_intrusive<DataTypeString>(), "Path to the table metadata in the file system."},
+        {"metadata_modification_time", make_intrusive<DataTypeDateTime>(), "Time of latest modification of the table metadata."},
+        {"metadata_version", make_intrusive<DataTypeInt32>(), "Metadata version for ReplicatedMergeTree table, 0 for non ReplicatedMergeTree table."},
+        {"dependencies_database", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Database dependencies."},
+        {"dependencies_table", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Table dependencies (materialized views the current table)."},
+        {"create_table_query", make_intrusive<DataTypeString>(), "The query that was used to create the table."},
+        {"engine_full", make_intrusive<DataTypeString>(), "Parameters of the table engine."},
+        {"as_select", make_intrusive<DataTypeString>(), "SELECT query for view."},
         {"parameterized_view_parameters",
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()}, Names{"name", "type"})),
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()}, Names{"name", "type"})),
             "Parameters of parameterized view."
         },
-        {"partition_key", std::make_shared<DataTypeString>(), "The partition key expression specified in the table."},
-        {"sorting_key", std::make_shared<DataTypeString>(), "The sorting key expression specified in the table."},
-        {"primary_key", std::make_shared<DataTypeString>(), "The primary key expression specified in the table."},
-        {"sampling_key", std::make_shared<DataTypeString>(), "The sampling key expression specified in the table."},
-        {"unique_key", std::make_shared<DataTypeString>(), "The unique key expression specified in the table (UNIQUE KEY clause)."},
-        {"skipping_indices_types", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "An array of the distinct types of data skipping indices defined on the table (for example minmax, set, bloom_filter, ngrambf_v1, tokenbf_v1, text, vector_similarity). Empty for tables without skip indices."},
-        {"storage_policy", std::make_shared<DataTypeString>(), "The storage policy. Relevant for tables using MergeTree and Distributed engines."},
-        {"total_rows", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"partition_key", make_intrusive<DataTypeString>(), "The partition key expression specified in the table."},
+        {"sorting_key", make_intrusive<DataTypeString>(), "The sorting key expression specified in the table."},
+        {"primary_key", make_intrusive<DataTypeString>(), "The primary key expression specified in the table."},
+        {"sampling_key", make_intrusive<DataTypeString>(), "The sampling key expression specified in the table."},
+        {"unique_key", make_intrusive<DataTypeString>(), "The unique key expression specified in the table (UNIQUE KEY clause)."},
+        {"skipping_indices_types", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "An array of the distinct types of data skipping indices defined on the table (for example minmax, set, bloom_filter, ngrambf_v1, tokenbf_v1, text, vector_similarity). Empty for tables without skip indices."},
+        {"storage_policy", make_intrusive<DataTypeString>(), "The storage policy. Relevant for tables using MergeTree and Distributed engines."},
+        {"total_rows", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of rows, if it is possible to quickly determine exact number of rows in the table, otherwise NULL (including underlying Buffer table)."
         },
-        {"total_bytes", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"total_bytes", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of bytes, if it is possible to quickly determine exact number "
             "of bytes for the table on storage, otherwise NULL (does not includes any underlying storage). "
             "If the table stores data on disk, returns used space on disk (i.e. compressed). "
             "If the table stores data in memory, returns approximated number of used bytes in memory."
         },
-        {"total_bytes_uncompressed", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"total_bytes_uncompressed", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of uncompressed bytes, if it's possible to quickly determine the exact number "
             "of bytes from the part checksums for the table on storage, otherwise NULL (does not take underlying storage (if any) into account)."
         },
-        {"parts", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "The total number of parts in this table."},
-        {"active_parts", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "The number of active parts in this table."},
-        {"total_marks", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "The total number of marks in all parts in this table."},
-        {"active_on_fly_data_mutations", std::make_shared<DataTypeUInt64>(), "Total number of active data mutations (UPDATEs and DELETEs) suitable for applying on the fly."},
-        {"active_on_fly_alter_mutations", std::make_shared<DataTypeUInt64>(), "Total number of active alter mutations (MODIFY COLUMN) suitable for applying on the fly."},
-        {"active_on_fly_metadata_mutations", std::make_shared<DataTypeUInt64>(), "Total number of active metadata mutations (RENAMEs) suitable for applying on the fly."},
-        {"columns_descriptions_cache_size", std::make_shared<DataTypeUInt64>(), "Size of columns description cache for *MergeTree tables"},
-        {"lifetime_rows", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"parts", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "The total number of parts in this table."},
+        {"active_parts", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "The number of active parts in this table."},
+        {"total_marks", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "The total number of marks in all parts in this table."},
+        {"active_on_fly_data_mutations", make_intrusive<DataTypeUInt64>(), "Total number of active data mutations (UPDATEs and DELETEs) suitable for applying on the fly."},
+        {"active_on_fly_alter_mutations", make_intrusive<DataTypeUInt64>(), "Total number of active alter mutations (MODIFY COLUMN) suitable for applying on the fly."},
+        {"active_on_fly_metadata_mutations", make_intrusive<DataTypeUInt64>(), "Total number of active metadata mutations (RENAMEs) suitable for applying on the fly."},
+        {"columns_descriptions_cache_size", make_intrusive<DataTypeUInt64>(), "Size of columns description cache for *MergeTree tables"},
+        {"lifetime_rows", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of rows INSERTed since server start (only for Buffer tables)."
         },
-        {"lifetime_bytes", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()),
+        {"lifetime_bytes", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Total number of bytes INSERTed since server start (only for Buffer tables)."
         },
-        {"comment", std::make_shared<DataTypeString>(), "The comment for the table."},
-        {"has_own_data", std::make_shared<DataTypeUInt8>(),
+        {"comment", make_intrusive<DataTypeString>(), "The comment for the table."},
+        {"has_own_data", make_intrusive<DataTypeUInt8>(),
             "Flag that indicates whether the table itself stores some data on disk or only accesses some other source."
         },
-        {"loading_dependencies_database", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"loading_dependencies_database", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Database loading dependencies (list of objects which should be loaded before the current object)."
         },
-        {"loading_dependencies_table", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"loading_dependencies_table", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Table loading dependencies (list of objects which should be loaded before the current object)."
         },
-        {"loading_dependent_database", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"loading_dependent_database", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Dependent loading database."
         },
-        {"loading_dependent_table", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"loading_dependent_table", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Dependent loading table."
         },
-        {"target_database", std::make_shared<DataTypeString>(),
+        {"target_database", make_intrusive<DataTypeString>(),
             "For a materialized view, the database of the destination table the view writes to "
             "(the `TO` target, or the implicit `.inner.*` table). Empty for other engines."
         },
-        {"target_table", std::make_shared<DataTypeString>(),
+        {"target_table", make_intrusive<DataTypeString>(),
             "For a materialized view, the name of the destination table the view writes to "
             "(the `TO` target, or the implicit `.inner.*` table). Empty for other engines."
         },
-        {"definer", std::make_shared<DataTypeString>(), "SQL security definer's name used for the table."},
+        {"owner_table", make_intrusive<DataTypeString>(),
+            "For an inner table of a materialized view or a `TimeSeries` table, the name of that view or table "
+            "(always in the same database). Empty for other tables."
+        },
+        {"definer", make_intrusive<DataTypeString>(), "SQL security definer's name used for the table."},
+#if CLICKHOUSE_CLOUD
+        {"local_group_settings", make_intrusive<DataTypeString>(), "Table settings changed for the replica group of this server with `MODIFY SETTING ... ON LOCAL GROUP`, for example `parts_to_throw_insert = 1000`."},
+#endif
     };
 
     description.setAliases({
-        {"table", std::make_shared<DataTypeString>(), "name"}
+        {"table", make_intrusive<DataTypeString>(), "name"}
     });
 
     storage_metadata.setColumns(std::move(description));
@@ -314,8 +325,8 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemTables::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -389,7 +400,8 @@ protected:
             for (const auto & type : types)
                 skipping_indices_types.push_back(type);
         }
-        columns[res_index++]->insert(skipping_indices_types);
+        columns[res_index]->insert(skipping_indices_types);
+        ++res_index;
     }
 
     void fillParametralizedViewData(MutableColumns & columns, const StoragePtr & table, size_t & res_index)
@@ -400,7 +412,8 @@ protected:
         const auto metadata_snapshot = table ? table->getInMemoryMetadataPtr(context, false) : nullptr;
         if (!metadata_snapshot)
         {
-            columns[res_index++]->insertDefault();
+            columns[res_index]->insertDefault();
+            ++res_index;
             return;
         }
 
@@ -410,10 +423,14 @@ protected:
             Array changes;
             for (const auto & [key, value] : query_parameters_array)
                 changes.push_back(Tuple{key, value});
-            columns[res_index++]->insert(changes);
+            columns[res_index]->insert(changes);
+            ++res_index;
         }
         else
-            columns[res_index++]->insertDefault();
+        {
+            columns[res_index]->insertDefault();
+            ++res_index;
+        }
     }
 
 
@@ -436,11 +453,19 @@ protected:
             size_t src_index = 0;
             size_t res_index = 0;
 
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(databases_cursor.getDatabaseName());
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(databases_cursor.getDatabaseName());
+                ++res_index;
+            }
+            ++src_index;
 
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(table_detail.name);
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(table_detail.name);
+                ++res_index;
+            }
+            ++src_index;
 
             ++count;
         }
@@ -499,63 +524,113 @@ protected:
                         size_t res_index = 0;
 
                         // database
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // name
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insert(table.first);
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insert(table.first);
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // uuid
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insert(table.second->getStorageID().uuid);
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insert(table.second->getStorageID().uuid);
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // engine
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insert(table.second->getName());
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insert(table.second->getName());
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // is_temporary
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insert(1u);
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insert(1u);
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // data_paths
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // metadata_path
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // metadata_modification_time
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // metadata_version
                         // Temporary tables does not support replication
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // dependencies_database
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // dependencies_table
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         // create_table_query
-                        if (columns_mask[src_index++])
+                        if (columns_mask[src_index])
                         {
                             auto temp_db = DatabaseCatalog::instance().getDatabaseForTemporaryTables();
                             ASTPtr ast = can_expose_declared_definition && can_show_declared_columns_temp && temp_db
                                 ? temp_db->tryGetCreateTableQuery(table.second->getStorageID().getTableName(), context)
                                 : nullptr;
-                            res_columns[res_index++]->insert(ast ? format({context, *ast}) : "");
+                            res_columns[res_index]->insert(ast ? format({context, *ast}) : "");
+                            ++res_index;
                         }
+                        ++src_index;
 
                         // engine_full
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insert(table.second->getName());
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insert(table.second->getName());
+                            ++res_index;
+                        }
+                        ++src_index;
 
                         while (src_index < columns_mask.size())
                         {
@@ -611,7 +686,10 @@ protected:
                             }
                             /// Fill the rest columns with defaults
                             else if (columns_mask[src_index])
-                                res_columns[res_index++]->insertDefault();
+                            {
+                                res_columns[res_index]->insertDefault();
+                                ++res_index;
+                            }
                             src_index++;
                         }
                     }
@@ -714,27 +792,50 @@ protected:
                 size_t src_index = 0;
                 size_t res_index = 0;
 
-                if (columns_mask[src_index++])
-                    res_columns[res_index++]->insert(database_name);
+                if (columns_mask[src_index])
+                {
+                    res_columns[res_index]->insert(database_name);
+                    ++res_index;
+                }
+                ++src_index;
 
-                if (columns_mask[src_index++])
-                    res_columns[res_index++]->insert(table_name);
+                if (columns_mask[src_index])
+                {
+                    res_columns[res_index]->insert(table_name);
+                    ++res_index;
+                }
+                ++src_index;
 
-                if (columns_mask[src_index++])
-                    res_columns[res_index++]->insert(tables_it.uuid());
+                if (columns_mask[src_index])
+                {
+                    res_columns[res_index]->insert(tables_it.uuid());
+                    ++res_index;
+                }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     if (table)
-                        res_columns[res_index++]->insert(table->getName());
+                    {
+                        res_columns[res_index]->insert(table->getName());
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
-                    res_columns[res_index++]->insert(0u);  // is_temporary
+                if (columns_mask[src_index])
+                {
+                    res_columns[res_index]->insert(0u);  // is_temporary
+                    ++res_index;
+                }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     Array table_paths_array;
                     /// `lock` is only acquired above when `table` is non-null.
@@ -748,28 +849,45 @@ protected:
                                 table_paths_array.push_back(path);
                         }
                     }
-                    res_columns[res_index++]->insert(table_paths_array);
+                    res_columns[res_index]->insert(table_paths_array);
+                    ++res_index;
                     /// We don't need the lock anymore
                     lock = nullptr;
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
-                    res_columns[res_index++]->insert(database->getObjectMetadataPath(table_name));
+                if (columns_mask[src_index])
+                {
+                    res_columns[res_index]->insert(database->getObjectMetadataPath(table_name));
+                    ++res_index;
+                }
+                ++src_index;
 
-                if (columns_mask[src_index++])
-                    res_columns[res_index++]->insert(static_cast<UInt64>(database->getObjectMetadataModificationTime(table_name)));
+                if (columns_mask[src_index])
+                {
+                    res_columns[res_index]->insert(static_cast<UInt64>(database->getObjectMetadataModificationTime(table_name)));
+                    ++res_index;
+                }
+                ++src_index;
 
                 StorageMetadataHandle metadata_snapshot;
                 if (can_expose_metadata)
                     metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     if (metadata_snapshot && table->supportsReplication())
-                        res_columns[res_index++]->insert(metadata_snapshot->metadata_version);
+                    {
+                        res_columns[res_index]->insert(metadata_snapshot->metadata_version);
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
                 {
                     Array views_table_name_array;
@@ -789,11 +907,19 @@ protected:
                         }
                     }
 
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(views_database_name_array);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(views_database_name_array);
+                        ++res_index;
+                    }
+                    ++src_index;
 
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(views_table_name_array);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(views_table_name_array);
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
 
                 if (columns_mask[src_index] || columns_mask[src_index + 1] || columns_mask[src_index + 2])
@@ -817,59 +943,91 @@ protected:
                     if (!can_show_declared_columns && !rendered->is_dictionary)
                         rendered = renderCreateQuery(nullptr, RenderOptions{}, fields);
 
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(rendered->create_table_query);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(rendered->create_table_query);
+                        ++res_index;
+                    }
+                    ++src_index;
 
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(rendered->engine_full);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(rendered->engine_full);
+                        ++res_index;
+                    }
+                    ++src_index;
 
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(rendered->as_select);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(rendered->as_select);
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
                 else
                     src_index += 3;
 
                 // parameterized view parameters
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                     fillParametralizedViewData(res_columns, can_expose_metadata && can_show_columns ? table : nullptr, res_index);
+                ++src_index;
 
                 auto insert_expression_or_default = [&](const ASTPtr & expression_ptr)
                 {
                     if (can_show_columns && expression_ptr)
-                        res_columns[res_index++]->insert(format({context, *expression_ptr}));
+                    {
+                        res_columns[res_index]->insert(format({context, *expression_ptr}));
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 };
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                     insert_expression_or_default(metadata_snapshot ? metadata_snapshot->getPartitionKeyAST() : nullptr);
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                     insert_expression_or_default(metadata_snapshot ? metadata_snapshot->getSortingKey().expression_list_ast : nullptr);
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                     insert_expression_or_default(metadata_snapshot ? metadata_snapshot->getPrimaryKey().expression_list_ast : nullptr);
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                     insert_expression_or_default(metadata_snapshot ? metadata_snapshot->getSamplingKeyAST() : nullptr);
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                     insert_expression_or_default(metadata_snapshot ? metadata_snapshot->getUniqueKeyAST() : nullptr);
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                     fillSkippingIndicesTypes(
                         res_columns, can_show_columns ? StorageMetadataPtr(metadata_snapshot) : nullptr, res_index);
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     auto policy = can_expose_metadata ? table->tryGetStoragePolicy().value_or(nullptr) : nullptr;
                     if (policy)
-                        res_columns[res_index++]->insert(policy->getName());
+                    {
+                        res_columns[res_index]->insert(policy->getName());
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     try
                     {
@@ -887,8 +1045,9 @@ protected:
                     }
                     ++res_index;
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     try
                     {
@@ -906,8 +1065,9 @@ protected:
                     }
                     ++res_index;
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     try
                     {
@@ -927,31 +1087,53 @@ protected:
                     }
                     ++res_index;
                 }
+                ++src_index;
 
                 auto table_merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Skip);
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     if (table_merge_tree)
-                        res_columns[res_index++]->insert(table_merge_tree->getAllPartsCount());
+                    {
+                        res_columns[res_index]->insert(table_merge_tree->getAllPartsCount());
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     if (table_merge_tree)
-                        res_columns[res_index++]->insert(table_merge_tree->getActivePartsCount());
+                    {
+                        res_columns[res_index]->insert(table_merge_tree->getActivePartsCount());
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     if (table_merge_tree)
-                        res_columns[res_index++]->insert(table_merge_tree->getTotalMarksCount());
+                    {
+                        res_columns[res_index]->insert(table_merge_tree->getTotalMarksCount());
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
                 if (table_merge_tree)
                 {
@@ -959,64 +1141,115 @@ protected:
                     if (columns_mask[src_index] || columns_mask[src_index + 1] || columns_mask[src_index + 2])
                         mutation_counters = table_merge_tree->getMutationCounters();
 
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(mutation_counters.num_data);
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(mutation_counters.num_alter);
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(mutation_counters.num_metadata);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(mutation_counters.num_data);
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(mutation_counters.num_alter);
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(mutation_counters.num_metadata);
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
                 else
                 {
                     for (size_t i = 0; i < 3; ++i)
                     {
-                        if (columns_mask[src_index++])
-                            res_columns[res_index++]->insertDefault();
+                        if (columns_mask[src_index])
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
+                        ++src_index;
                     }
                 }
 
                 // columns_descriptions_cache_size
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     if (table_merge_tree)
-                        res_columns[res_index++]->insert(table_merge_tree->getColumnsDescriptionsCacheSize());
+                    {
+                        res_columns[res_index]->insert(table_merge_tree->getColumnsDescriptionsCacheSize());
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     auto lifetime_rows = can_expose_metadata ? table->tryLifetimeRows().value_or(std::nullopt) : std::nullopt;
                     if (lifetime_rows)
-                        res_columns[res_index++]->insert(*lifetime_rows);
+                    {
+                        res_columns[res_index]->insert(*lifetime_rows);
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     auto lifetime_bytes = can_expose_metadata ? table->tryLifetimeBytes().value_or(std::nullopt) : std::nullopt;
                     if (lifetime_bytes)
-                        res_columns[res_index++]->insert(*lifetime_bytes);
+                    {
+                        res_columns[res_index]->insert(*lifetime_bytes);
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     if (metadata_snapshot)
-                        res_columns[res_index++]->insert(metadata_snapshot->comment);
+                    {
+                        res_columns[res_index]->insert(metadata_snapshot->comment);
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
                 {
                     if (table)
-                        res_columns[res_index++]->insert(table->storesDataOnDisk());
+                    {
+                        res_columns[res_index]->insert(table->storesDataOnDisk());
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
 
                 if (columns_mask[src_index] || columns_mask[src_index + 1] || columns_mask[src_index + 2] || columns_mask[src_index + 3])
                 {
@@ -1047,15 +1280,31 @@ protected:
                         dependents_tables.push_back(dependent.table_name);
                     }
 
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(dependencies_databases);
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(dependencies_tables);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(dependencies_databases);
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(dependencies_tables);
+                        ++res_index;
+                    }
+                    ++src_index;
 
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(dependents_databases);
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(dependents_tables);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(dependents_databases);
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(dependents_tables);
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
                 else
                 {
@@ -1075,23 +1324,80 @@ protected:
                             target_table = target_id.table_name;
                         }
                     }
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(target_database);
-                    if (columns_mask[src_index++])
-                        res_columns[res_index++]->insert(target_table);
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(target_database);
+                        ++res_index;
+                    }
+                    ++src_index;
+                    if (columns_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(target_table);
+                        ++res_index;
+                    }
+                    ++src_index;
                 }
                 else
                 {
                     src_index += 2;
                 }
 
-                if (columns_mask[src_index++])
+                if (columns_mask[src_index])
+                {
+                    const String owner_table = tryGetOwnerTable(database, table_name, context);
+                    if (!owner_table.empty() && is_dependency_visible(StorageID{database_name, owner_table}))
+                    {
+                        res_columns[res_index]->insert(owner_table);
+                        ++res_index;
+                    }
+                    else
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
+                }
+                ++src_index;
+
+                if (columns_mask[src_index])
                 {
                     if (metadata_snapshot && metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-                        res_columns[res_index++]->insert(*metadata_snapshot->definer);
+                    {
+                        res_columns[res_index]->insert(*metadata_snapshot->definer);
+                        ++res_index;
+                    }
                     else
-                        res_columns[res_index++]->insertDefault();
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
                 }
+                ++src_index;
+
+#if CLICKHOUSE_CLOUD
+                if (columns_mask[src_index])
+                {
+                    /// Settings can name columns, so like `engine_full` the overrides need `SHOW COLUMNS`.
+                    SettingsChanges overrides;
+                    if (can_show_columns && table && table->supportsLocalGroupSettings() && SharedDatabaseCatalog::initialized())
+                        overrides = SharedDatabaseCatalog::instance().getLocalGroupSettings(tables_it.uuid());
+
+                    if (overrides.empty())
+                    {
+                        res_columns[res_index]->insertDefault();
+                        ++res_index;
+                    }
+                    else
+                    {
+                        /// The stored string keeps secrets as is, so re-format it through the secret-hiding path.
+                        auto set_query = make_intrusive<ASTSetQuery>();
+                        set_query->is_standalone = false;
+                        set_query->changes = std::move(overrides);
+                        res_columns[res_index]->insert(format({context, *set_query}));
+                        ++res_index;
+                    }
+                }
+                ++src_index;
+#endif
             }
         }
         UInt64 num_rows = res_columns.at(0)->size();

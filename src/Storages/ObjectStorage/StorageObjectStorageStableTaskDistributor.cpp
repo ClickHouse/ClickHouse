@@ -20,10 +20,8 @@ constexpr auto cancellation_check_interval = std::chrono::milliseconds(100);
 
 size_t getTaskWeight(const ObjectInfoPtr & object_info)
 {
-    if (auto size = object_info->getFileSizeHint())
+    if (auto size = getKnownObjectSize(*object_info))
         return std::max<size_t>(1, *size);
-    if (auto metadata = object_info->getObjectMetadata(); metadata && metadata->is_size_known && metadata->size_bytes)
-        return metadata->size_bytes;
     return 1;
 }
 
@@ -175,6 +173,10 @@ ObjectInfoPtr StorageObjectStorageStableTaskDistributor::getMatchingFileFromIter
             LOG_TEST(log, "Will send over the whole archive {} to replicas. "
                      "This will be suboptimal, consider turning on "
                      "cluster_function_process_archive_on_multiple_nodes setting", file_identifier);
+
+            std::lock_guard lock(mutex);
+            if (!scheduled_archives.insert(file_identifier).second)
+                continue;
         }
         else
         {

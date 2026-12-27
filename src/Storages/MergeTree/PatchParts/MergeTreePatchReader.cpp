@@ -70,6 +70,19 @@ MergeTreePatchReader::ReadResult MergeTreePatchReader::readPatchRanges(MarkRange
     if (!ranges.empty())
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read the full ranges ({}) for patch part {}", ranges.describe(), patch_part.part->getPartName());
 
+    if (read_result.num_rows != 0)
+    {
+        const auto & sample_block = range_reader.getReadSampleBlock();
+        for (const auto & name : getKeyColumnsRequiredForPatch(patch_part))
+        {
+            auto pos = sample_block.findPositionByName(name);
+            if (pos && !read_result.columns[*pos])
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Reader of patch part '{}' returned no data for column '{}' required to apply the patch",
+                    patch_part.part->getPartName(), name);
+        }
+    }
+
     for (auto & column : read_result.columns)
         column = removeSpecialRepresentations(column);
 
@@ -175,6 +188,11 @@ MergeTreePatchReaderJoin::MergeTreePatchReaderJoin(PatchPartInfoForReader patch_
 {
     if (patch_part.mode != PatchMode::Join)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected patch with mode Join, got {}", patch_part.mode);
+
+    auto structure = range_reader.getSampleBlock().cloneEmpty();
+    if (!patch_part.perform_alter_conversions)
+        fixPatchBlockTypes(structure, *reader);
+    block_structure_key = structure.getNamesAndTypesList().toString();
 }
 
 static MinMaxStat getResultBlockStat(const Block & result_block, const String & column_name)
@@ -258,7 +276,7 @@ std::vector<PatchReadResultPtr> MergeTreePatchReaderJoin::readPatches(
     };
 
     filterReadRanges(ranges, ranges_to_read);
-    patch_read_result->entries = patch_join_cache->getEntries(patch_part.part->getPartName(), ranges_to_read, std::move(block_reader));
+    patch_read_result->entries = patch_join_cache->getEntries(patch_part.part->getPartName(), block_structure_key, ranges_to_read, std::move(block_reader));
     results.push_back(std::move(patch_read_result));
     return results;
 }
