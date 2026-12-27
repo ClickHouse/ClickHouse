@@ -36,6 +36,8 @@ public:
         bool use_columns_cache = false;
         bool do_not_steal_tasks = false;
         bool use_const_size_tasks_for_remote_reading = false;
+        /// `MergeTreeReadPool` gives the threads whole parts in turn, so the threads start with the first parts of the list.
+        bool assign_parts_round_robin = false;
         /// Upper bound for `min_marks_per_task`, 0 means no bound.
         size_t max_min_marks_per_task = 0;
 

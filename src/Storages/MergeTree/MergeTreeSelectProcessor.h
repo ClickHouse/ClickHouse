@@ -200,6 +200,14 @@ public:
 
     const MergeTreeReaderSettings & getSettings() const { return reader_settings; }
 
+    /// The key and the text of the condition under which the read records the granules that PREWHERE filtered out
+    /// in the query condition cache, see `prewhere_condition_for_query_condition_cache`.
+    static std::optional<std::pair<UInt64, String>> getPrewhereConditionForQueryConditionCache(
+        const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings);
+
+    /// Whether the PREWHERE holds the top-K `__topKFilter` as a conjunct and its query condition cache entry is salted with the top-K plan.
+    static bool prewhereFiltersByTopKThreshold(const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings);
+
     static PrewhereExprInfo getPrewhereActions(
         const FilterDAGInfoPtr & row_level_filter,
         const PrewhereInfoPtr & prewhere_info,
@@ -227,11 +235,6 @@ public:
     /// worker sends them to the coordinator, which computed `prewhere_condition`.
     void setQueryConditionCacheSink(
         QueryConditionCacheSinkPtr sink, const UUID & table_uuid, std::optional<std::pair<UInt64, String>> prewhere_condition);
-
-    /// The key under which the granules PREWHERE filters out entirely are recorded in the query condition cache,
-    /// without the key of a runtime-filtered PREWHERE (`MergeTreeReaderSettings::query_condition_cache_key_for_runtime_filtered_prewhere`).
-    static std::optional<std::pair<UInt64, String>> getPrewhereConditionForQueryConditionCache(
-        const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings);
 
 private:
     friend class SingleProjectionIndexReader;
