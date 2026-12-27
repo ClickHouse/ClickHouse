@@ -34,13 +34,14 @@ struct StorageID;
 class PullingPipelineExecutor;
 
 bool urlPathHasListableGlobs(std::string_view uri);
+void checkURLWildcardFromIndexPagesAllowed(const ContextPtr & context);
 
 /// Names of the `url` family surfaces, as they appear in the glob expansion error messages.
 inline constexpr auto TABLE_FUNCTION_URL_CALLER = "Table function 'url'";
 inline constexpr auto TABLE_ENGINE_URL_CALLER = "Table engine 'URL'";
 inline constexpr auto TABLE_FUNCTION_URL_CLUSTER_CALLER = "Table function 'urlCluster'";
 
-/// None of the `url` family surfaces can list the existing files, so their error messages recommend
+/// Address templates generate URLs without listing files, so their error messages recommend
 /// an object storage surface instead. The recommendation has to be of the same kind as the surface
 /// that was invoked: a table engine cannot be replaced by a table function, and `urlCluster` needs a
 /// clustered replacement.
@@ -104,7 +105,8 @@ public:
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller = tableFunctionURLCaller(),
-        bool check_redirect_access = false);
+        bool check_redirect_access = false,
+        bool structure_is_required = true);
 
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
@@ -202,7 +204,8 @@ private:
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const RemoteDescriptionCaller & caller,
-        bool check_redirect_access);
+        bool check_redirect_access,
+        bool structure_is_required = true);
 
     virtual Block getHeaderBlock(const Names & column_names, const StorageSnapshotPtr & storage_snapshot) const = 0;
 };
