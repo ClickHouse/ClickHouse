@@ -378,7 +378,7 @@ Block ArrayJoinResultIterator::next()
 
     current_row = next_row;
     if (!res.columns())
-        res.setRowsWithoutColumns(cut_any_array->getOffsets().back());
+        res.setRowsWithoutColumns(cut_any_array.getOffsets().back());
     return res;
 }
 
