@@ -5,13 +5,20 @@
 #if USE_DATASKETCHES
 
 #include <boost/noncopyable.hpp>
+#include <cmath>
 #include <memory>
 #include <tdigest.hpp>
 #include <AggregateFunctions/SketchDataUtils.h>
 #include <Core/Types.h>
+#include <Common/Exception.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 const int compression = 100;
 
@@ -53,6 +60,12 @@ public:
 
     void insertOriginal(double value)
     {
+        /// The sketch library silently ignores infinite values (and `NaN`), so the sketch would not represent
+        /// all the input rows. A t-digest centroid cannot hold an infinite value, so reject it explicitly.
+        /// `NaN` is skipped, like in the other quantile functions.
+        if (std::isinf(value))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Infinite values are not supported by a TDigest sketch, got {}", value);
+        getTDigest()->update(value);
         getTDigest()->update(value);
     }
 

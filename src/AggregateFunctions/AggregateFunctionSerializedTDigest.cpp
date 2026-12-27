@@ -118,6 +118,8 @@ void registerAggregateFunctionSerializedTDigest(AggregateFunctionFactory & facto
 
     FunctionDocumentation::Description description = R"(
 Creates a serialized TDigest sketch for approximate percentile estimation.
+
+`NaN` values are skipped. Infinite values (`inf`, `-inf`) cannot be stored in a TDigest sketch, and the function throws an exception for them.
 )";
     FunctionDocumentation::Syntax syntax = "serializedTDigest(expression)";
     FunctionDocumentation::Arguments arguments = {
