@@ -1,0 +1,4 @@
+local	Kafka2	Kafka2
+inner table	Kafka1	Kafka1
+replicated log	['Kafka1']
+metadata in Keeper	['Kafka1']
