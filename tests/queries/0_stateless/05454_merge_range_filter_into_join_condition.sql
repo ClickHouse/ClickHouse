@@ -70,7 +70,7 @@ FROM (EXPLAIN PLAN keep_logical_steps = 1, actions = 1 SELECT * FROM rf_l l JOIN
 SELECT 'R9', 0, count(), sum(cityHash64(lid, rid)) FROM (SELECT l.id AS lid, r.id AS rid FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + sleepEachRow(0) AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 0;
 SELECT 'R9', 1, count(), sum(cityHash64(lid, rid)) FROM (SELECT l.id AS lid, r.id AS rid FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + sleepEachRow(0) AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 1;
 
-SELECT 'R10', countIf(explain LIKE '%Expression: %less(%arrayJoin%') = 0, countIf(explain LIKE '%ilter column: %less(%arrayJoin%') > 0
+SELECT 'R10', countIf(explain LIKE '%Expression: %less(%') = 0, countIf(explain ILIKE '%filter column: %less(%') > 0
 FROM (EXPLAIN PLAN keep_logical_steps = 1, actions = 1 SELECT * FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + arrayJoin(r.arr) AND l.z > r.z SETTINGS query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1);
 SELECT 'R10', 0, count(), sum(cityHash64(lid, rid, larr, rarr)) FROM (SELECT l.id AS lid, r.id AS rid, l.arr AS larr, r.arr AS rarr FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + arrayJoin(r.arr) AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 0;
 SELECT 'R10', 1, count(), sum(cityHash64(lid, rid, larr, rarr)) FROM (SELECT l.id AS lid, r.id AS rid, l.arr AS larr, r.arr AS rarr FROM rf_l l JOIN rf_r r ON l.k = r.k WHERE l.x < r.y + arrayJoin(r.arr) AND l.z > r.z) SETTINGS query_plan_merge_filter_into_join_condition = 1;
@@ -248,3 +248,10 @@ FROM (EXPLAIN PLAN keep_logical_steps = 1, actions = 1
         ON l.k + rowNumberInAllBlocks() = r.k
     WHERE l.x < r.x AND l.z > r.z
     SETTINGS join_algorithm = 'inequality,hash', max_threads = 1, query_plan_optimize_join_order_limit = 1, query_plan_merge_filter_into_join_condition = 1);
+
+DROP TABLE rf_l;
+DROP TABLE rf_r;
+DROP TABLE rf_lj;
+DROP TABLE ro_a;
+DROP TABLE ro_b;
+DROP TABLE ro_c;
