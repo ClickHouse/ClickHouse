@@ -37,8 +37,8 @@ namespace ErrorCodes
 
 #if defined(CLIENT_OUTPUT_IS_INTERRUPTIBLE)
 
-/// Opens the terminal or the pipe again. If it is not possible, returns -1, and `fd` is used: a write to it still blocks
-/// if another writer takes the room that `poll` has found.
+/// Opens the terminal or the pipe again. If it is not possible, returns -1, and `fd` is used. A write to it can still block:
+/// a terminal is ready for `poll` when it has room for one byte, and another writer can take the room of a pipe.
 static int openNonBlocking(int fd, bool is_terminal)
 {
     static constexpr int flags = O_WRONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC;

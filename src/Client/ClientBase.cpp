@@ -2949,9 +2949,16 @@ void ClientBase::resetOutput()
     std_out_wrapper.reset();
 
     /// Before the pager is closed: it gets no end of file while this buffer has a descriptor of the pipe.
-    if (result_buf && !result_buf->isCanceled())
-        result_buf->finalize();
-    result_buf.reset();
+    if (result_buf)
+    {
+        if (!result_buf->isCanceled())
+            result_buf->finalize();
+        result_buf.reset();
+
+        /// After Ctrl+C the result can end inside a coloured text or inside an escape sequence.
+        if (stdout_is_a_tty && query_interrupt_handler.interrupted())
+            writeString("\033[0m", *std_out);
+    }
 
     logs_out_stream.reset();
 

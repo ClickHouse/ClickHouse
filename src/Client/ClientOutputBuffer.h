@@ -64,6 +64,7 @@ private:
 
 /// The output of the client. A terminal, a pipe or a socket can block for any time if nobody reads it, and a signal does
 /// not end a `write` in another thread. So this buffer waits in `poll` and looks at the state of the query every 100 ms.
+/// On Windows and in WebAssembly a write still blocks.
 class ClientOutputBuffer : public WriteBufferFromFileDescriptor
 {
 public:

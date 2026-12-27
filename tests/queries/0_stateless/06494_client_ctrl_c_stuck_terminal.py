@@ -108,29 +108,28 @@ def check_interactive():
     reader = Reader(terminal)
     report(f"{name}, prompt", reader.read_until(b":) "))
 
-    os.write(terminal, QUERY.encode() + b"\r")
-    report(f"{name}, signal, the output is stuck", wait_for(output_is_stuck))
-    os.kill(pid, signal.SIGINT)
-    # Nobody has read the terminal yet: reading would help also a client that does not react to Ctrl+C.
-    report(f"{name}, signal, the query is gone", wait_for(query_is_gone))
-    # Unlike a typed Ctrl+C, a signal does not empty the queue of the terminal, so the client drops the messages after a second.
-    time.sleep(2)
-    report(f"{name}, signal, next prompt", reader.read_until(b"x" * 10) and reader.read_until(b":) "))
+    def check(case, interrupt, unread_seconds, what, is_expected):
+        # Several attempts: on a busy machine the result can take or leave the room for the message at a wrong moment.
+        for _ in range(5):
+            os.write(terminal, QUERY.encode() + b"\r")
+            is_stuck = wait_for(output_is_stuck)
+            interrupt()
+            # Nobody has read the terminal yet: reading would help also a client that does not react to Ctrl+C.
+            is_gone = wait_for(query_is_gone)
+            time.sleep(unread_seconds)
+            output = reader.read_before(b":) ")
+            if not is_stuck or not is_gone or output is None or is_expected(output):
+                break
+        report(f"{name}, {case}, the output is stuck", is_stuck)
+        report(f"{name}, {case}, the query is gone", is_gone)
+        report(f"{name}, {case}, next prompt", output is not None and b"x" * 10 in output)
+        report(f"{name}, {case}, {what}", output is not None and is_expected(output))
 
-    # The messages about the next query must not be dropped: a typed Ctrl+C makes room for them. On a busy machine the result can
-    # take this room before the signal comes, so there are several attempts.
-    for _ in range(5):
-        os.write(terminal, QUERY.encode() + b"\r")
-        is_stuck = wait_for(output_is_stuck)
-        os.write(terminal, b"\x03")
-        is_gone = wait_for(query_is_gone)
-        output = reader.read_before(b":) ")
-        if not is_stuck or not is_gone or output is None or b"Query was cancelled." in output:
-            break
-    report(f"{name}, typed, the output is stuck", is_stuck)
-    report(f"{name}, typed, the query is gone", is_gone)
-    report(f"{name}, typed, next prompt", output is not None)
-    report(f"{name}, typed, message", output is not None and b"Query was cancelled." in output)
+    # A signal does not empty the queue of the terminal, so the client must drop the message after a second.
+    # A client that waits longer prints it when the terminal is read.
+    check("signal", lambda: os.kill(pid, signal.SIGINT), 2, "the message is dropped", lambda output: b"Cancelling query." not in output)
+    # A typed Ctrl+C empties the queue, so there is room for the message, and it must not be dropped.
+    check("typed", lambda: os.write(terminal, b"\x03"), 0, "message", lambda output: b"Query was cancelled." in output)
 
     os.write(terminal, b"SELECT 'next' || '_query'\r")
     report(f"{name}, next query", reader.read_until(b"next_query"))
