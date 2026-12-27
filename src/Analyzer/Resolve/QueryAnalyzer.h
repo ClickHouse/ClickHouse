@@ -26,6 +26,7 @@ struct AnalysisTableExpressionData;
 class QueryExpressionsAliasVisitor ;
 
 class QueryNode;
+class UnionNode;
 class JoinNode;
 class ColumnNode;
 
@@ -307,6 +308,10 @@ private:
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
 
+    /// Count the nodes of a copy of a lambda and `created_nodes` new nodes against `max_expanded_ast_elements` of the whole query,
+    /// and check the memory limit
+    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
+
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
 
     ProjectionNames resolveExpressionNode(
@@ -336,7 +341,19 @@ private:
 
     void resolveWindowNodeList(QueryTreeNodePtr & window_node_list, IdentifierResolveScope & scope);
 
-    NamesAndTypes resolveProjectionExpressionNodeList(QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope);
+    NamesAndTypes resolveProjectionExpressionNodeList(
+        QueryTreeNodePtr & projection_node_list, IdentifierResolveScope & scope, std::vector<bool> * projection_from_matcher = nullptr,
+        std::vector<bool> * projection_has_explicit_alias = nullptr);
+
+    /// Renames later same-named projection columns backed by different expressions to unique internal
+    /// names and returns the original display names, or an empty list if nothing was renamed.
+    static Names disambiguateDuplicateProjectionColumnNames(
+        const QueryNode & query_node,
+        NamesAndTypes & projection_columns,
+        const std::vector<bool> & projection_has_explicit_alias,
+        const std::vector<bool> & projection_from_matcher);
+
+    static void disambiguateDuplicateUnionProjectionColumnNames(UnionNode & union_node);
 
     void initializeQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, IdentifierResolveScope & scope);
 

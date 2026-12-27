@@ -102,7 +102,7 @@
 1
 -- same-named columns with different values: the join reads the first one, whether or not it is returned
 1	1
-2	2
+2	3
 1	0
 2	2
 2

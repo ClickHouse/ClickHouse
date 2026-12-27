@@ -314,6 +314,22 @@ public:
         is_shuffle = is_shuffle_value;
     }
 
+    /** Returns true if the unused projection columns of the subqueries of this query are not removed yet.
+      * `RemoveUnusedProjectionColumnsPass` leaves such a query as it is, because the hash of its tree is a part of
+      * the names of columns, and the columns are removed from a copy of the query when the query is planned:
+      * see `RemoveUnusedProjectionColumnsPass::removeDeferred`.
+      * It is not a part of the query: the hash and the comparison of trees do not look at it.
+      */
+    [[nodiscard]] bool isRemovalOfUnusedColumnsDeferred() const
+    {
+        return is_removal_of_unused_columns_deferred;
+    }
+
+    void setIsRemovalOfUnusedColumnsDeferred(bool value)
+    {
+        is_removal_of_unused_columns_deferred = value;
+    }
+
     /// Returns true if query node WITH section is not empty, false otherwise
     [[nodiscard]] bool hasWith() const
     {
@@ -717,6 +733,13 @@ public:
         return projection_columns;
     }
 
+    /// Display names parallel to `getProjectionColumns()` when duplicate names were made internally unique.
+    /// Empty otherwise: then each column's `name` is its display name.
+    [[nodiscard]] const Names & getProjectionColumnDisplayNames() const
+    {
+        return projection_column_display_names;
+    }
+
     /// Returns true if query node is resolved, false otherwise
     [[nodiscard]] bool isResolved() const
     {
@@ -726,10 +749,16 @@ public:
     /// Resolve query node projection columns
     void resolveProjectionColumns(NamesAndTypes projection_columns_value);
 
+    void renameProjectionColumn(size_t index, const String & name)
+    {
+        projection_columns.at(index).name = name;
+    }
+
     /// Clear query node projection columns
     void clearProjectionColumns()
     {
         projection_columns.clear();
+        projection_column_display_names.clear();
     }
 
     /// Remove unused projection columns
@@ -770,9 +799,19 @@ public:
         projection_aliases_to_override = std::move(pr_aliases);
     }
 
+    [[nodiscard]] bool hasProjectionAliasesToOverride() const
+    {
+        return !projection_aliases_to_override.empty();
+    }
+
     [[nodiscard]] const Names & getProjectionAliasesToOverride() const
     {
         return projection_aliases_to_override;
+    }
+
+    void setProjectionColumnDisplayNames(Names display_names)
+    {
+        projection_column_display_names = std::move(display_names);
     }
 
 protected:
@@ -800,9 +839,11 @@ private:
     bool is_limit_by_all = false;
     bool is_shuffle = false;
     bool is_limit_after_all = false;
+    bool is_removal_of_unused_columns_deferred = false;
 
     std::string cte_name;
     NamesAndTypes projection_columns;
+    Names projection_column_display_names;
     Names projection_aliases_to_override;
     ContextMutablePtr context;
     SettingsChanges settings_changes;

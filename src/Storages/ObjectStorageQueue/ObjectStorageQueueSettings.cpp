@@ -184,14 +184,22 @@ void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
     {
         size_t i = 0;
         const auto & name = change.getName();
-        res_columns[i++]->insert(database_name);
-        res_columns[i++]->insert(table_name);
-        res_columns[i++]->insert(name);
-        res_columns[i++]->insert(render_value(change));
-        res_columns[i++]->insert(change.getTypeName());
-        res_columns[i++]->insert(is_changed(name));
-        res_columns[i++]->insert(change.getDescription());
-        res_columns[i++]->insert(is_changeable(name));
+        res_columns[i]->insert(database_name);
+        ++i;
+        res_columns[i]->insert(table_name);
+        ++i;
+        res_columns[i]->insert(name);
+        ++i;
+        res_columns[i]->insert(render_value(change));
+        ++i;
+        res_columns[i]->insert(change.getTypeName());
+        ++i;
+        res_columns[i]->insert(is_changed(name));
+        ++i;
+        res_columns[i]->insert(change.getDescription());
+        ++i;
+        res_columns[i]->insert(is_changeable(name));
+        ++i;
     }
 }
 
