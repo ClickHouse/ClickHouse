@@ -334,6 +334,7 @@ static struct InitFiu
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_before_data_restore_tasks) \
+    ONCE(backup_metadata_finder_fail_to_track_task) \
     PAUSEABLE_ONCE(backups_pause_before_publishing_progress) \
     PAUSEABLE_ONCE(restore_pause_before_publishing_final_progress) \
     PAUSEABLE(sc_state_application_pause) \
