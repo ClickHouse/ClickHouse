@@ -30,35 +30,35 @@ $CLICKHOUSE_CLIENT --query "
     DROP TABLE IF EXISTS rmt_virtual_r1 SYNC;
     DROP TABLE IF EXISTS rmt_virtual_r2 SYNC;
 
+    -- number_of_free_entries_in_pool_to_execute_mutation = 0: a busy shared pool must not
+    -- replace the reason with a reason for all parts.
     CREATE TABLE rmt_virtual_r1 (id UInt64, num UInt64)
-    ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_virtual', 'r1') ORDER BY id;
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_virtual', 'r1') ORDER BY id
+    SETTINGS number_of_free_entries_in_pool_to_execute_mutation = 0;
     CREATE TABLE rmt_virtual_r2 (id UInt64, num UInt64)
-    ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_virtual', 'r2') ORDER BY id;
+    ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_virtual', 'r2') ORDER BY id
+    SETTINGS number_of_free_entries_in_pool_to_execute_mutation = 0;
 
+    -- Stop merges on both replicas, so that neither of them merges the source parts on its own.
     SYSTEM STOP MERGES rmt_virtual_r1;
+    SYSTEM STOP MERGES rmt_virtual_r2;
     INSERT INTO rmt_virtual_r1 VALUES (1, 1);
     INSERT INTO rmt_virtual_r1 VALUES (2, 2);
     SYSTEM SYNC REPLICA rmt_virtual_r2;
 
     -- The merge is executed by r1, but stays in the queue of r2.
-    SYSTEM STOP MERGES rmt_virtual_r2;
     SYSTEM STOP FETCHES rmt_virtual_r2;
     SYSTEM START MERGES rmt_virtual_r1;
-    OPTIMIZE TABLE rmt_virtual_r1 FINAL;
+    -- If r1 has already merged the parts in background, do not rewrite the result.
+    OPTIMIZE TABLE rmt_virtual_r1 FINAL SETTINGS optimize_skip_merged_partitions = 1, alter_sync = 1;
 
     ALTER TABLE rmt_virtual_r1 UPDATE num = num + 1 WHERE 1 SETTINGS mutations_sync = 0;
 "
 
 reason_pattern='Part is not created yet, waiting for queue entry queue-% (MERGE_PARTS)%'
 
-for _ in {1..300}; do
-    found=$($CLICKHOUSE_CLIENT --query "
-        SELECT count() FROM system.mutations
-        WHERE database = currentDatabase() AND table = 'rmt_virtual_r2' AND NOT is_done
-            AND arrayExists(x -> x LIKE '$reason_pattern', mapValues(parts_postpone_reasons))")
-    [[ "$found" == "1" ]] && break
-    sleep 0.1
-done
+# Load the queued merge and the mutation into the queue of r2 without waiting for their execution.
+$CLICKHOUSE_CLIENT --query "SYSTEM SYNC REPLICA rmt_virtual_r2 PULL"
 
 $CLICKHOUSE_CLIENT --query "
     SELECT mutation_id, parts_to_do_names, mapKeys(parts_postpone_reasons),

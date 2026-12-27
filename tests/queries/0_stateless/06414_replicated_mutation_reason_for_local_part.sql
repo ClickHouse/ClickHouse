@@ -4,10 +4,14 @@
 DROP TABLE IF EXISTS rmt_local_r1 SYNC;
 DROP TABLE IF EXISTS rmt_local_r2 SYNC;
 
+-- number_of_free_entries_in_pool_to_execute_mutation = 0: a busy shared pool must not
+-- replace the reason with a reason for all parts.
 CREATE TABLE rmt_local_r1 (id UInt64, v UInt64)
-ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_local', 'r1') ORDER BY id;
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_local', 'r1') ORDER BY id
+SETTINGS number_of_free_entries_in_pool_to_execute_mutation = 0;
 CREATE TABLE rmt_local_r2 AS rmt_local_r1
-ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_local', 'r2') ORDER BY id;
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/rmt_local', 'r2') ORDER BY id
+SETTINGS number_of_free_entries_in_pool_to_execute_mutation = 0;
 
 -- Keep the same `GET_PART` queued on both replicas. Only the inserting replica already has the part.
 SYSTEM STOP REPLICATION QUEUES rmt_local_r1;
