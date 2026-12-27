@@ -1,0 +1,13 @@
+The equality is the whole WHERE
+0
+0
+0
+0
+0
+The SELECT list uses the equality
+Other equalities still become JOIN keys
+1
+2
+Filter column: CAST(NULL = parent AS Nullable(UInt8))
+Join conditions: id = id AND other = other
+Join conditions: id = id AND NULL = CAST(parent AS Nullable(UInt64))
