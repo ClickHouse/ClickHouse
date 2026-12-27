@@ -11646,6 +11646,84 @@ bool MergeTreeData::checkPartCanBeRemoved(const String & part_name)
     return checkPartCanBeRemoved(MergeTreePartInfo::fromPartName(part_name, format_version));
 }
 
+namespace
+{
+
+/// `share_nested_offsets` decides the name of the array sizes stream of a dotted `Array` or `Map` column: `n.size0`,
+/// shared by the columns of `n`, or `n%2Ea.size0`. A part records its stream names in `columns_substreams.txt`.
+void checkNestedOffsetsLayoutOfPart(const IMergeTreeDataPart & part, const MergeTreeSettings & table_settings, const String & part_description)
+{
+    const bool table_shares = table_settings[MergeTreeSetting::share_nested_offsets];
+
+    ISerialization::StreamFileNameSettings shared_names(table_settings);
+    shared_names.share_nested_offsets = true;
+    ISerialization::StreamFileNameSettings own_names(table_settings);
+    own_names.share_nested_offsets = false;
+
+    ISerialization::SubstreamPath sizes_path;
+    sizes_path.push_back(ISerialization::Substream::ArraySizes);
+    const auto & substreams = part.getColumnsSubstreams();
+
+    for (const auto & column : part.getColumns())
+    {
+        if (!(isArray(column.type) || isMap(column.type)) || Nested::extractTableName(column.name) == column.name)
+            continue;
+
+        const String own_name = ISerialization::getFileNameForStream(column, sizes_path, own_names);
+        const String shared_name = ISerialization::getFileNameForStream(column, sizes_path, shared_names);
+
+        std::optional<bool> part_shares;
+        if (!substreams.empty())
+        {
+            if (const auto * column_substreams = substreams.tryGetColumnSubstreams(column.name))
+            {
+                if (std::ranges::find(*column_substreams, own_name) != column_substreams->end())
+                    part_shares = false;
+                else if (std::ranges::find(*column_substreams, shared_name) != column_substreams->end())
+                    part_shares = true;
+            }
+        }
+        else if (part.getType() == MergeTreeDataPartType::Wide)
+        {
+            /// A record discarded on load is not written again by a partial mutation of the part.
+            if (IMergeTreeDataPart::getStreamNameOrHash(own_name, IMergeTreeDataPart::DATA_FILE_EXTENSION, part.checksums))
+                part_shares = false;
+            else if (IMergeTreeDataPart::getStreamNameOrHash(shared_name, IMergeTreeDataPart::DATA_FILE_EXTENSION, part.checksums))
+                part_shares = true;
+        }
+        else
+        {
+            /// Parts older than the record (25.8) share the sizes: the setting exists since 26.4.
+            part_shares = true;
+        }
+
+        if (part_shares && *part_shares != table_shares)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "{} was written with share_nested_offsets = {} (column {}), but the table has share_nested_offsets = {}. "
+                "To copy its data, attach it to a table with share_nested_offsets = {} and use INSERT ... SELECT",
+                part_description,
+                *part_shares,
+                backQuoteIfNeed(column.name),
+                table_shares,
+                *part_shares);
+    }
+}
+
+void checkNestedOffsetsLayout(const IMergeTreeDataPart & part, const MergeTreeSettings & table_settings)
+{
+    checkNestedOffsetsLayoutOfPart(part, table_settings, fmt::format("Part {}", part.name));
+
+    for (const auto & [projection_name, projection_part] : part.getProjectionParts())
+    {
+        if (!projection_part->is_broken)
+            checkNestedOffsetsLayoutOfPart(
+                *projection_part, table_settings, fmt::format("Projection {} of part {}", projection_name, part.name));
+    }
+}
+
+}
+
 void MergeTreeData::loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr /* local_context */) const
 {
     /// Do not overwrite metadata version from the table:
@@ -11658,6 +11736,7 @@ void MergeTreeData::loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr
 
     IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*part->getDataPartStoragePtr(), "", IMergeTreeDataPart::getSystemColumnsToInvalidate(part->info), getContext()->getWriteSettings());
     part->loadColumnsChecksumsIndexes(false, true);
+    checkNestedOffsetsLayout(*part, *getSettings());
     part->modification_time = part->getDataPartStorage().getLastModified().epochTime();
     part->removeDeleteOnDestroyMarker();
     part->removeVersionMetadata();
@@ -12817,7 +12896,10 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
     }
 
     if (auto part = loadPartRestoredFromBackup(part_name, disk, pathToGenericString(temp_part_dir), detach_if_broken))
+    {
+        checkNestedOffsetsLayout(*part, *getSettings());
         restored_parts_holder->addPart(part);
+    }
     else
         restored_parts_holder->increaseNumBrokenParts();
 }
