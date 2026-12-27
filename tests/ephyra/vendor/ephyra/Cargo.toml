@@ -1,0 +1,99 @@
+# Copied from https://github.com/datadog-labs/ephyra (MIT license) at master commit 3f40a09c0144d358b0f6481e9b126be200c56d43, as `cargo package` normalizes it. Dev-dependencies and tests are dropped, and ephyra-macros is a path dependency.
+[package]
+edition = "2024"
+rust-version = "1.88"
+name = "ephyra"
+version = "0.0.1"
+authors = ["Alperen Keleş <alp.keles@datadoghq.com>"]
+build = "build.rs"
+include = [
+    "src/**",
+    "build.rs",
+    "Cargo.toml",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "Property-based testing built for coding agents: verified generators, shrinkers and mutators, seed replay, targeted and coverage-guided search, in-process coverage with fault localization, and testing loops written by hand"
+readme = "README.md"
+keywords = [
+    "property-testing",
+    "pbt",
+    "quickcheck",
+    "shrinking",
+    "fuzzing",
+]
+categories = ["development-tools::testing"]
+license = "MIT"
+repository = "https://github.com/datadog-labs/ephyra"
+resolver = "2"
+
+[package.metadata.docs.rs]
+features = ["coverage"]
+
+[features]
+coverage = [
+    "dep:rustc-demangle",
+    "dep:miniz_oxide",
+    "dep:object",
+    "json",
+]
+coverage-force = ["coverage"]
+default = [
+    "json",
+    "derive",
+]
+derive = ["dep:ephyra-macros"]
+json = [
+    "dep:serde",
+    "dep:serde_json",
+]
+
+[lib]
+name = "ephyra"
+path = "src/lib.rs"
+
+[dependencies.ephyra-macros]
+version = "=0.0.1"
+path = "../ephyra-macros"
+optional = true
+
+[dependencies.miniz_oxide]
+version = "0.9"
+optional = true
+
+[dependencies.object]
+version = "0.41"
+features = [
+    "read",
+    "std",
+]
+optional = true
+default-features = false
+
+[dependencies.rand_chacha]
+version = "0.9"
+
+[dependencies.rand_core]
+version = "0.9"
+
+[dependencies.rustc-demangle]
+version = "0.1"
+optional = true
+
+[dependencies.serde]
+version = "1.0"
+features = ["derive"]
+optional = true
+
+[dependencies.serde_json]
+version = "1.0"
+optional = true
+
+[lints.rust]
+missing_docs = "warn"

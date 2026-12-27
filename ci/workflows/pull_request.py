@@ -11,6 +11,7 @@ from ci.defs.job_configs import HOST_NETWORK, JobConfigs
 from ci.jobs.scripts.workflow_hooks.filter_job import (
     PR_SINGLE_ARCH_SKIPPED_BUILDS,
     PR_SINGLE_ARCH_SKIPPED_JOBS,
+    configure_ephyra_jobs,
     configure_performance_shards,
     configure_toolchain_builds,
     should_skip_job,
@@ -172,6 +173,8 @@ workflow = Workflow.Config(
         # untargeted `AST fuzzer` jobs. A failure matching an open issue still does
         # not block, through `enable_open_issues_check`.
         *JobConfigs.ast_fuzzer_targeted_pr_jobs,
+        # Opt-in with `ci-ephyra` (see `configure_ephyra_jobs`), informational.
+        *JobConfigs.ephyra_targeted_pr_job,
         *JobConfigs.stateless_tests_flaky_pr_jobs,
         # The non-sanitizer (`amd_release`) flaky check, so a test that is only
         # too slow (or only flaky) without a sanitizer is reported in the PR.
@@ -354,6 +357,7 @@ workflow = Workflow.Config(
         "python3 ./ci/jobs/scripts/workflow_hooks/review_state.py",
         configure_performance_shards,
         configure_toolchain_builds,
+        configure_ephyra_jobs,
         "python3 ./ci/jobs/scripts/workflow_hooks/version_log.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/team_notifications.py",
     ],

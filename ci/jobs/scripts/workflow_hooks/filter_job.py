@@ -772,6 +772,26 @@ def configure_toolchain_builds():
     config.dump()
 
 
+def configure_ephyra_jobs():
+    """The pull request `Ephyra` job is opt-in: the `ci-ephyra` label, or a change of `tests/ephyra`
+    or of the job itself (so a harness change is tested before it reaches the nightly run)."""
+    from ci.praktika.runtime import RunConfig
+
+    info = Info()
+    if not info.pr_number or Labels.CI_EPHYRA in info.pr_labels:
+        return
+    changed = info.get_changed_files() or []
+    if any(
+        f.startswith(("tests/ephyra/", "ci/docker/ephyra-test/")) or f == "ci/jobs/ephyra_job.py"
+        for f in changed
+    ):
+        return
+    config = RunConfig.from_fs(info.workflow_name)
+    for job in JobConfigs.ephyra_targeted_pr_job:
+        config.set_job_as_filtered(job.name, f"Skipped, not labeled with '{Labels.CI_EPHYRA}'")
+    config.dump()
+
+
 def _llvm_coverage_only_decision(job_name):
     """Skip decision of the `ci-llvm-coverage` label, or `None` when it has
     nothing to say about the job.

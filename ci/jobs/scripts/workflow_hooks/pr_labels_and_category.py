@@ -95,6 +95,8 @@ class Labels:
     CI_FUNCTIONAL_FLAKY = "ci-functional-test-flaky"
     CI_FUNCTIONAL = "ci-functional-test"
     CI_TOOLCHAIN = "ci-toolchain"
+    # Runs the `Ephyra` property-based tests targeted at the change (opt-in, see `configure_ephyra_jobs`).
+    CI_EPHYRA = "ci-ephyra"
     CI_NO_COVERAGE = "ci-no-coverage"
     # Disables the unresolved-review-threads CI gate (see review_threads.py)
     IGNORE_UNRESOLVED_THREADS = "ignore-unresolved-threads"

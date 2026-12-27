@@ -2564,6 +2564,68 @@ class JobConfigs:
             ),
         )
     )
+    # Ephyra property-based testing (tests/ephyra, ci/jobs/ephyra_job.py): Rust harnesses that check
+    # properties (TLP/NoREC, optimizer and JOIN differentials, format round trips, aggregate state
+    # algebra, model-based ALTER/merge sequences, access control, backups, the filesystem cache,
+    # distributed execution, MVs and dictionaries) and shrink every failure to a `case.sql`.
+    # Like SQLancer, against the release build (the wrong-result hunt) and arm_asan_ubsan.
+    # 15 harnesses x 40 min, 8 at a time, is about 1.5 h; the asan_ubsan build runs the same time
+    # budget with fewer cases. Not cacheable: every run draws new seeds.
+    # `-e SLACK_WEBHOOK_CORE_QA`: alerts on new failures (ci/jobs/scripts/sqlancer_notify.py).
+    ephyra_nightly_jobs = Job.Config(
+        name=JobNames.EPHYRA,
+        runs_on=[],  # from parametrize()
+        command="python3 ./ci/jobs/ephyra_job.py --mode nightly",
+        digest_config=None,
+        run_in_docker="clickhouse/ephyra-test+-e SLACK_WEBHOOK_CORE_QA",
+        timeout=3600 * 3,
+    ).parametrize(
+        Job.ParamSet(
+            parameter="arm_release",
+            runs_on=RunnerLabels.ARM_MEDIUM,
+            requires=[ArtifactNames.CH_ARM_RELEASE],
+        ),
+        Job.ParamSet(
+            parameter="arm_asan_ubsan",
+            runs_on=RunnerLabels.ARM_MEDIUM,
+            requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
+        ),
+    )
+    # Every harness on the per-test coverage build under `SYSTEM SET COVERAGE TEST 'ephyra/<harness>'`,
+    # exported to `checks_coverage_lines`: what each harness reaches, and the selection of the
+    # pull request job below. The test names do not match `coverage_test_name_pattern`, so the
+    # stateless test selection does not see them.
+    ephyra_coverage_job = Job.Config(
+        name=JobNames.EPHYRA,
+        runs_on=RunnerLabels.AMD_MEDIUM,
+        command="python3 ./ci/jobs/ephyra_job.py --mode coverage",
+        digest_config=None,
+        run_in_docker="clickhouse/ephyra-test",
+        timeout=3600 * 3,
+    ).parametrize(
+        Job.ParamSet(
+            parameter=f"{BuildTypes.PER_TEST_COVERAGE}, coverage",
+            requires=[ArtifactNames.CH_AMD_PER_TEST_COVERAGE_BUILD],
+        ),
+    )
+    # Pull requests, opt-in (the `ci-ephyra` label, or a change of tests/ephyra): the harnesses whose
+    # nightly coverage intersects the changed lines or whose registry paths match a changed file,
+    # 12 minutes each. A failure that also reproduces with the master build is reported as
+    # pre-existing. Informational until the harnesses have proven quiet: it never blocks.
+    ephyra_targeted_pr_job = Job.Config(
+        name=JobNames.EPHYRA,
+        runs_on=RunnerLabels.ARM_MEDIUM,
+        command="python3 ./ci/jobs/ephyra_job.py --mode pr",
+        digest_config=None,
+        run_in_docker="clickhouse/ephyra-test",
+        allow_failure=True,
+        timeout=3600 * 2,
+    ).parametrize(
+        Job.ParamSet(
+            parameter="arm_release, targeted",
+            requires=[ArtifactNames.CH_ARM_RELEASE],
+        ),
+    )
     sqltest_master_job = Job.Config(
         name=JobNames.SQL_TEST,
         runs_on=RunnerLabels.ARM_MEDIUM,
