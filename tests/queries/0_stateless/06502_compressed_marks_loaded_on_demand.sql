@@ -66,8 +66,10 @@ WHERE database = currentDatabase() AND table LIKE 't_marks_%' AND active ORDER B
 SELECT 'merged parts';
 SELECT sum(cityHash64(key, value)) FROM t_marks_wide WHERE key BETWEEN 150 AND 159
 SETTINGS remote_read_min_bytes_for_seek = 0, log_comment = '06502_wide_merged';
+-- How many marks a read of a compact part looks at also depends on its reader, so the read whose marks are counted
+-- takes the one that reads all the columns from one buffer, wherever the multibuffer reader exists.
 SELECT sum(cityHash64(key, value)) FROM t_marks_compact WHERE key BETWEEN 150 AND 159
-SETTINGS remote_read_min_bytes_for_seek = 0, log_comment = '06502_compact_merged';
+SETTINGS remote_read_min_bytes_for_seek = 0, merge_tree_compact_parts_min_granules_to_multibuffer_read = 1000000, log_comment = '06502_compact_merged';
 SELECT sum(cityHash64(key, value)) FROM t_marks_without_blocks WHERE key BETWEEN 150 AND 159
 SETTINGS remote_read_min_bytes_for_seek = 0, log_comment = '06502_without_blocks';
 SELECT sum(cityHash64(number, number * 3)) FROM numbers(150, 10);
