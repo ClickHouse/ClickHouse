@@ -189,6 +189,18 @@ Int64 FileDescriptor::position() const
 }
 
 
+bool FileDescriptor::isRegular() const
+{
+#if defined(POCO_OS_FAMILY_WINDOWS)
+	struct _stat64 st;
+	return ::_fstat64(_fd, &st) == 0 && (st.st_mode & _S_IFMT) == _S_IFREG;
+#else
+	struct stat st;
+	return ::fstat(_fd, &st) == 0 && S_ISREG(st.st_mode);
+#endif
+}
+
+
 bool FileDescriptor::truncate(UInt64 size)
 {
 #if defined(POCO_OS_FAMILY_WINDOWS)

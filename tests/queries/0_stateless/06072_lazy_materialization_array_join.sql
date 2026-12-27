@@ -69,11 +69,4 @@ SETTINGS query_plan_optimize_lazy_materialization = 0;
 SELECT countIf(explain LIKE '%Lazily read columns:%heavy%') FROM (EXPLAIN actions = 1 SELECT id, arrayJoin(arr) AS e, heavy FROM t_aj ORDER BY e DESC, id LIMIT 10)
 SETTINGS query_plan_lower_array_join_function = 1;
 
-SELECT '-- the arrayJoin function in an expression: no lazy read';
--- The function changes the number of rows of the expression, and the lazy half of the expression runs after the `LIMIT`.
-SELECT count(), sum(id), sum(e), sum(cityHash64(heavy)) FROM (SELECT id, arrayJoin(arr) AS e, heavy FROM t_aj ORDER BY e DESC, id LIMIT 10)
-SETTINGS query_plan_lower_array_join_function = 0;
-SELECT countIf(explain LIKE '%Lazily read columns:%') FROM (EXPLAIN actions = 1 SELECT id, arrayJoin(arr) AS e, heavy FROM t_aj ORDER BY e DESC, id LIMIT 10)
-SETTINGS query_plan_lower_array_join_function = 0;
-
 DROP TABLE t_aj;

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# Tag no-fasttest: the login to SQL Server needs TLS and the double-byte code pages need ICU, and the build of the fast test has neither OpenSSL nor ICU.
+# Tag no-fasttest: the double-byte code pages need ICU, which the build of the fast test does not have.
 
 # A text of SQL Server is converted to UTF-8 as it arrives, a piece at a time, and a piece may end inside a character.
 # A large value is not kept in memory in the encoding of SQL Server next to the result of its conversion.

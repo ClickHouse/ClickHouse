@@ -187,6 +187,12 @@ struct Reader
         /// the null rows; the group null map is later used to wrap the assembled ColumnTuple in
         /// ColumnNullable. See OutputColumnInfo::nullable_group.
         bool group_nullable = false;
+        /// The decoded type cannot be Nullable, but the requested type holds NULL itself (`Geometry`,
+        /// `Dynamic`, `Variant`), so a NULL of the leaf itself is neither an error nor a missing value.
+        bool output_holds_null = false;
+        /// The leaf is a requested column itself (e.g. `t.g`), not a part of a requested tuple, so a NULL of
+        /// an enclosing struct is a NULL of the leaf.
+        bool is_requested_column = false;
         /// TODO [parquet]: Consider also adding output_low_cardinality to allow producing LowCardinality
         ///       column directly from parquet dictionary+indices. This is not straightforward
         ///       because ColumnLowCardinality requires values to be unique and the first value to
@@ -637,6 +643,8 @@ struct Reader
         VectorWithMemoryTracking<ColumnChunk> columns;
 
         Hyperrectangle hyperrectangle; // min/max for each column; parallel to extended_sample_block
+        /// Which entries of `hyperrectangle` came from statistics that exclude NaN; parallel to it.
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan;
 
         /// TopN dynamic filtering: min/max of the sort column in this row group, set only when the
         /// statistics are complete and prove the chunk has no nulls (see getTopKSortColumnRange).
@@ -813,6 +821,10 @@ struct Reader
     /// PrimitiveColumnInfo::column_index_conditions.
     VectorWithMemoryTracking<std::pair<size_t, std::shared_ptr<KeyCondition>>> join_runtime_filter_column_conditions;
     std::atomic<size_t> pages_pruned_by_join_runtime_filter {0};
+
+    /// The rows that the row groups to read have, or `rows_to_read` has in them. Set by `prefilterAndInitRowGroups`, unless
+    /// some of them may still be skipped without being read, see `IInputFormat::getApproxTotalRowsToRead`.
+    std::optional<size_t> approx_total_rows_to_read;
 
     /// TopN dynamic filtering: index in `primitive_columns` of the sort column, when eligible for
     /// row-group skipping by min/max statistics (see FormatFilterInfo::top_k_filter).
@@ -1124,7 +1136,11 @@ private:
     /// headers (and their transitive includes) into every translation unit that includes Reader.h.
     struct DictionaryLookup;
 
-    void getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle & hyperrectangle, bool only_spatial_bbox = false) const;
+    void getHyperrectangleForRowGroup(
+        size_t row_group_idx,
+        Hyperrectangle & hyperrectangle,
+        VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan,
+        bool only_spatial_bbox = false) const;
     /// Whether all four `covering.bbox` columns of `spatial_key_conditions[spatial_key_condition_idx]`
     /// report a known `null_count` of zero in this row group. Spatial pruning (both row-group and
     /// page level) is only allowed then: a NULL in any bbox column means the row's spatial extent is
@@ -1138,6 +1154,7 @@ private:
         Range & range, const PrimitiveColumnInfo & column_info, const IDataType & output_block_type,
         const std::string * min, const std::string * max, bool always_null, bool can_be_null) const;
     void prepareBloomFilterCondition();
+    void initApproxTotalRowsToRead();
     /// Look up the row groups in the columns cache and decide which columns to write to it.
     void initColumnsCache();
     /// Fills `columns_cache_identities`; false (and empty) if no column uses the cache.

@@ -22,6 +22,7 @@ namespace DB
 {
 
 class ASTFunction;
+class ConstantValue;
 class Context;
 using FunctionBasePtr = std::shared_ptr<const IFunctionBase>;
 class ExpressionActions;
@@ -81,9 +82,10 @@ public:
         const Names & key_column_names,
         const ExpressionActionsPtr & key_expr,
         bool single_point_ = false,
-        bool skip_analysis_ = false, /// Toggled by `use_primary_key`, `use_partition_key` setting. Useful for testing.
+        bool skip_analysis_ = false, /// Toggled by `use_primary_key` and `use_partition_key`; useful for testing.
         bool require_ready_sets_ = false, /// Analyse only already-built `IN` sets; never execute a subquery.
-        bool require_ready_sets_for_not_in_ = false); /// The same, for `NOT IN` atoms only.
+        bool require_ready_sets_for_not_in_ = false, /// The same, for `NOT IN` atoms only.
+        bool preserve_direct_comparisons_ = false);
 
     /// Same as above, but takes the key's KeyDescription. The condition honors the key's per-column
     /// sort directions (reverse flags; an empty vector means all-ascending, e.g. a partition key).
@@ -143,11 +145,15 @@ public:
     using UpdatePartialDisjunctionResultFn = std::function<void (size_t position, bool result, bool is_unknown)>;
 
     /// Whether the condition and its negation are feasible in the direct product of single column ranges specified by `hyperrectangle`.
+    /// `bounds_may_hide_nan`, indexed by key column position, marks columns whose bounds were computed from
+    /// non-NaN values only, so containing those bounds does not mean containing every row. A shorter or null
+    /// mask leaves the remaining columns unmarked.
     [[nodiscard]] BoolMask checkInHyperrectangle(
         const Hyperrectangle & hyperrectangle,
         const DataTypes & data_types,
         const ColumnIndexToBloomFilter & column_index_to_column_bf = {},
-        const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn = nullptr) const;
+        const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn = nullptr,
+        const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan = nullptr) const;
 
     /// Optimized overload. Instead of all/prefix of key columns, any subsequence of key column information (in order) can be given.
     /// `key_col_to_sparse_pos` maps key index to position in `sparse_hyperrectangle`, or -1 if not tracked.
@@ -391,6 +397,24 @@ public:
         /// For FUNCTION_IN_RANGE and FUNCTION_NOT_IN_RANGE.
         Range range = Range::createWholeUniverse();
 
+        /// The exact typed comparison from which this atom was built; absent for synthesized ranges.
+        struct DirectComparison
+        {
+            enum class Operator
+            {
+                Equals,
+                NotEquals,
+                Less,
+                LessOrEquals,
+                Greater,
+                GreaterOrEquals,
+            };
+
+            Operator op;
+            std::shared_ptr<const ConstantValue> constant;
+        };
+        std::optional<DirectComparison> direct_comparison;
+
         /// Which columns are involved. E.g.:
         ///  * if FUNCTION[_NOT]_IN_RANGE: exactly one element,
         ///  * if FUNCTION[_NOT]_IN_SET: one or more elements in nondecreasing order, same as
@@ -545,6 +569,15 @@ public:
 
     /// Does the filter condition have any ORs?
     [[nodiscard]] bool hasOnlyConjunctions() const;
+
+    /// Whether every atom owned by this condition (one that may evaluate to `false` on a granule) is reached
+    /// from the root of the RPN through `AND` only, i.e. lies below neither an `OR` nor a `NOT`.
+    [[nodiscard]] bool everyOwnedLeafIsUnderConjunctionsOnly() const;
+
+    /// Report `false` for every atom owned by this condition into the partial-disjunction bitset. Used for a mark
+    /// that this condition rejected without evaluating the atoms one by one. Under the conditions of
+    /// `everyOwnedLeafIsUnderConjunctionsOnly`, this makes `mergePartialResultsForDisjunctions` exclude the mark.
+    void reportOwnedLeavesAsFalse(const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const;
 
     void prepareBloomFilterData(std::function<std::optional<uint64_t>(size_t column_idx, const Field &)> hash_one,
                                 std::function<BloomFilterData::Hashes(size_t column_idx, const ColumnPtr &)> hash_many);
@@ -1079,6 +1112,7 @@ private:
     /// transformed by any deterministic functions. It is used by
     /// PartitionPruner.
     bool single_point;
+    bool preserve_direct_comparisons = false;
 
     /// Holds the result of (setting.date_time_overflow_behavior == DateTimeOverflowBehavior::Ignore)
     /// Used to check toDateTime monotonicity.

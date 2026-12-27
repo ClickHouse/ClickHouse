@@ -19,6 +19,7 @@
 #include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromMemory.h>
+#include <base/unaligned.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromVector.h>
@@ -1132,8 +1133,7 @@ std::string_view ColumnDynamic::serializeValueIntoArena(size_t n, Arena & arena,
 
     char * pos = arena.allocContinue(sizeof(UInt8) + sizeof(size_t) + type_and_value.size(), begin);
     memcpy(pos, &null_bit, sizeof(UInt8));
-    size_t type_and_value_size = type_and_value.size();
-    memcpy(pos + sizeof(UInt8), &type_and_value_size, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos + sizeof(UInt8), type_and_value.size());
     memcpy(pos + sizeof(UInt8) + sizeof(size_t), type_and_value.data(), type_and_value.size());
     return {pos, sizeof(UInt8) + sizeof(size_t) + type_and_value.size()};
 }
@@ -1392,7 +1392,8 @@ void hashSharedValuesImpl(GetValue && get_value, size_t count, UInt32 * hash_out
     for (size_t i = 0; i < count; ++i)
     {
         hint = findSharedValueTypeGroup(groups, get_value(i), hint);
-        order[cursor[hint]++] = i;
+        order[cursor[hint]] = i;
+        ++cursor[hint];
     }
 
     PaddedPODArray<UInt32> group_hash;
@@ -2136,7 +2137,7 @@ ColumnDynamic::StatisticsPtr ColumnDynamic::getOrCalculateStatistics() const
     return calculated_statistics;
 }
 
-void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     checkStackSize();
 
@@ -2208,7 +2209,7 @@ void ColumnDynamic::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking
     for (size_t i = 0; i != variant_info.variant_names.size(); ++i)
     {
         if (!variants_source_columns[i].empty())
-            variant_col.getVariantByGlobalDiscriminator(i).takeOrCalculateStatisticsFrom(variants_source_columns[i]);
+            variant_col.getVariantByGlobalDiscriminator(i).takeOrCalculateStatisticsFrom(variants_source_columns[i], settings);
     }
 }
 
