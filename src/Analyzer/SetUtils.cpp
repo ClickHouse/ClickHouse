@@ -19,6 +19,8 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertColumnToType.h>
 
+#include <base/arithmeticOverflow.h>
+
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/StringUtils.h>
@@ -296,7 +298,11 @@ size_t expandCombinations(Columns & elements)
 {
     size_t total = 1;
     for (const auto & element : elements)
-        total *= element->size();
+    {
+        if (common::mulOverflow(total, element->size(), total))
+            throw Exception(ErrorCodes::INCORRECT_ELEMENT_OF_SET,
+                "Too many combinations of the values of the elements of a tuple in the set: the product of their numbers overflows");
+    }
 
     if (total == 1)
         return total;
