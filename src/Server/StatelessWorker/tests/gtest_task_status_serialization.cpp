@@ -15,6 +15,7 @@
 #include <Core/DistributedExecutionFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Field.h>
+#include <Core/Settings.h>
 #include <Core/Block.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnsNumber.h>
@@ -56,14 +57,22 @@ Block makeLogRows(size_t num_rows)
     for (size_t row = 0; row < num_rows; ++row)
     {
         size_t c = 0;
-        cols[c++]->insert(Field(UInt64(1000 + row)));      // event_time
-        cols[c++]->insert(Field(UInt64(2000 + row)));      // event_time_microseconds
-        cols[c++]->insert(Field(String("worker-host")));   // host_name
-        cols[c++]->insert(Field(String("q::stage_0_0")));  // query_id
-        cols[c++]->insert(Field(UInt64(42)));              // thread_id
-        cols[c++]->insert(Field(Int64(3)));                // priority
-        cols[c++]->insert(Field(String("Executor")));      // source
-        cols[c++]->insert(Field(String("some log line"))); // text
+        cols[c]->insert(Field(UInt64(1000 + row)));      // event_time
+        ++c;
+        cols[c]->insert(Field(UInt64(2000 + row)));      // event_time_microseconds
+        ++c;
+        cols[c]->insert(Field(String("worker-host")));   // host_name
+        ++c;
+        cols[c]->insert(Field(String("q::stage_0_0")));  // query_id
+        ++c;
+        cols[c]->insert(Field(UInt64(42)));              // thread_id
+        ++c;
+        cols[c]->insert(Field(Int64(3)));                // priority
+        ++c;
+        cols[c]->insert(Field(String("Executor")));      // source
+        ++c;
+        cols[c]->insert(Field(String("some log line"))); // text
+        ++c;
     }
     Block b = InternalTextLogsQueue::getSampleBlock();
     b.setColumns(std::move(cols));
@@ -414,8 +423,9 @@ QueryLogElement makeQueryLogElement(QueryLogElementType type, const String & que
     elem.client_info.current_query_id = query_id;
     elem.client_info.initial_query_id = initial_query_id;
     elem.client_info.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
-    elem.query_settings.emplace();
-    elem.query_settings->add("max_threads", "4");
+    Settings settings;
+    settings.set("max_threads", Field(UInt64(4)));
+    elem.query_settings = settings.changedToPackedString();
     elem.profile_counters.emplace(ProfileEvents::global_counters.getPartiallyAtomicSnapshot());
     if (type == EXCEPTION_WHILE_PROCESSING)
     {
