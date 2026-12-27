@@ -20,17 +20,21 @@ FORMS="sub tbl cte udf scalar ifscalar jg jgid alias valias glob tv tr ts mcte p
 
 function cleanup()
 {
-    local tables="${DB}.v, ${DB}_star.*"
+    local policied="${DB}.v, ${DB}_star.*"
+    local tables="v, protected_src"
     for form in ${FORMS}; do
-        tables+=", ${DB}.protected_${form}"
+        policied+=", ${DB}.protected_${form}"
+        tables+=", protected_${form}"
     done
+    tables+=", pvj, allowed_vr, allowed_vd, allowed_vn, allowed_dist, allowed, allowed_join, allowed_wide, allowed_ts"
     ${CLICKHOUSE_CLIENT} --multiquery --query "
-    DROP ROW POLICY IF EXISTS ${POLICY} ON ${tables};
+    DROP ROW POLICY IF EXISTS ${POLICY} ON ${policied};
     DROP USER IF EXISTS ${U}, ${RO};
     DROP FUNCTION IF EXISTS ${F};
     DROP DATABASE IF EXISTS ${DB}_other;
     DROP DATABASE IF EXISTS ${DB}_star;
     DROP DATABASE IF EXISTS ${DB}_vb;
+    DROP TABLE IF EXISTS ${tables};
     "
 }
 trap cleanup EXIT
