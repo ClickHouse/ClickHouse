@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-shared-merge-tree, no-replicated-database
+# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-replicated-database
 # Tag no-parallel: the `rmt_lightweight_update_pause_after_block_allocation` failpoint is server-global.
+# Tag no-fasttest: a test that arms a fail point runs alone, which is expensive in the fast test.
 # Tag no-shared-merge-tree: checks the wait for block number locks of `ReplicatedMergeTree`.
 # Tag no-replicated-database: the other replica runs the replicated TRUNCATE on its own.
 
