@@ -5,16 +5,27 @@
 #include <GPU/GPUTypeMapping.h>
 
 #include <Common/Exception.h>
+#include <Common/ProfileEvents.h>
+#include <Common/memory.h>
 #include <Compression/CompressionCodecGDeflate.h>
+#include <Compression/CompressionFactory.h>
+#include <Compression/ICompressionCodec.h>
 #include <base/unaligned.h>
 
+#include <cuda/cmath>
+
 #include <algorithm>
+#include <optional>
+
+namespace ProfileEvents
+{
+    extern const Event GPUDecompressionHostBytes;
+}
 
 namespace DB::ErrorCodes
 {
     extern const int CANNOT_DECOMPRESS;
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
 }
 
 namespace DB::GPU
@@ -26,25 +37,29 @@ namespace
 /// Where each compressed chunk starts on the device, see `nvcompZstdRequiredDecompressionAlignment`.
 constexpr size_t compressed_alignment = 8;
 
-size_t alignedUp(size_t bytes)
-{
-    return (bytes + compressed_alignment - 1) / compressed_alignment * compressed_alignment;
 }
 
-}
-
-void CompressedHostColumn::append(
-    UInt8 method, std::string_view payload, size_t decompressed_bytes, size_t skipped, size_t kept)
+void CompressedHostColumn::append(std::string_view block, size_t decompressed_bytes, size_t skipped, size_t kept)
 {
+    const UInt8 method = static_cast<UInt8>(block.front());
+    std::string_view payload = block.substr(ICompressionCodec::getHeaderSize());
+
     /// The plan knows the codecs of the table, not those of the blocks of a part: a part written before an `ALTER` of a
-    /// codec, or by the adaptive codec, may hold blocks of others.
-    const auto codec = codecOf(method);
+    /// codec, which makes no mutation, holds blocks of the codec before it. The host expands them by the codec of the block,
+    /// as the read on the CPU does, and the device copies them.
+    std::optional<GPUCodec> codec = codecOf(method);
+    String expanded;
     if (!codec)
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "A block of compression method {:#x} read for the GPU, which the device does not expand; such a part is aggregated "
-            "on the CPU with `allow_experimental_gpu_aggregation = 0`",
-            static_cast<UInt16>(method));
+    {
+        /// With the room after the data that the codec writes into, as the read on the CPU gives it, see `CompressedReadBuffer`.
+        const CompressionCodecPtr host_codec = CompressionCodecFactory::instance().get(method);
+        expanded.resize(decompressed_bytes + host_codec->getAdditionalSizeAtTheEndOfBuffer());
+        host_codec->decompress(block.data(), static_cast<UInt32>(block.size()), expanded.data());
+        expanded.resize(decompressed_bytes);
+        ProfileEvents::increment(ProfileEvents::GPUDecompressionHostBytes, decompressed_bytes);
+        payload = expanded;
+        codec = GPUCodec::NONE;
+    }
 
     if (skipped + kept > decompressed_bytes)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "{} bytes kept after {} skipped of a block of {} for the GPU", kept, skipped, decompressed_bytes);
@@ -56,7 +71,7 @@ void CompressedHostColumn::append(
     kept_bytes += kept;
     expanded_bytes += decompressed_bytes;
 
-    bytes.resize_fill(alignedUp(bytes.size()), 0);
+    bytes.resize_fill(Memory::alignUp(bytes.size(), compressed_alignment), 0);
     const size_t offset = bytes.size();
     appendHostBytes(bytes, payload);
 
@@ -73,14 +88,14 @@ void CompressedHostColumn::append(
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "A GDeflate block of {} bytes", payload.size());
     const size_t num_chunks = unalignedLoadLittleEndian<UInt32>(payload.data());
     const size_t header_bytes = sizeof(UInt32) * (1 + num_chunks);
-    if (num_chunks != (decompressed_bytes + chunk_bytes - 1) / chunk_bytes || header_bytes > payload.size())
+    if (num_chunks != cuda::ceil_div(decompressed_bytes, chunk_bytes) || header_bytes > payload.size())
         throw Exception(
             ErrorCodes::CANNOT_DECOMPRESS,
             "A GDeflate block of {} bytes holds {} chunks, where {} expanded bytes make {}",
             payload.size(),
             num_chunks,
             decompressed_bytes,
-            (decompressed_bytes + chunk_bytes - 1) / chunk_bytes);
+            cuda::ceil_div(decompressed_bytes, chunk_bytes));
 
     size_t at = header_bytes;
     for (size_t i = 0; i < num_chunks; ++i)
@@ -95,7 +110,7 @@ void CompressedHostColumn::append(
             .compressed_bytes = compressed_bytes,
             .decompressed_bytes = std::min(chunk_bytes, decompressed_bytes - i * chunk_bytes),
         });
-        at = (at + compressed_bytes + chunk_alignment - 1) / chunk_alignment * chunk_alignment;
+        at = Memory::alignUp(at + compressed_bytes, chunk_alignment);
     }
 }
 

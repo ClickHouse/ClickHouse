@@ -245,6 +245,7 @@ operation_timeout_ms: integer    # operation timeout (default: Keeper client def
 session_timeout_ms: integer      # session timeout (default: Keeper client default)
 connection_timeout_ms: integer   # connect timeout (default: Keeper client default)
 use_compression: boolean         # protocol compression (default: false)
+pipelined_requests: boolean      # write all queued requests with one flush, if Keeper supports it (default: true)
 use_xid_64: boolean              # use 64-bit xid (default: false)
 sessions: integer                # sessions per endpoint (default: 1)
 ```

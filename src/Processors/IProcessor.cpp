@@ -186,8 +186,7 @@ ProcessorsProfileLogInfo IProcessor::getProcessorsProfileLogInfo() const
         info.parent_ids.push_back(next.processor_index);
     }
 
-    /// One plus the step index, so that 0 means no step.
-    info.plan_step = query_plan_step_index == PlanStepIndex::NONE ? 0 : query_plan_step_index + 1;
+    info.plan_step_index = query_plan_step_index;
     info.plan_step_name = plan_step_name;
     info.plan_step_description = plan_step_description;
     info.plan_group = query_plan_step_group;
@@ -197,9 +196,9 @@ ProcessorsProfileLogInfo IProcessor::getProcessorsProfileLogInfo() const
 
     info.processor_name = getName();
 
-    info.elapsed_us = static_cast<UInt64>(elapsed_ns / 1000U);
-    info.input_wait_elapsed_us = static_cast<UInt64>(input_wait_elapsed_ns / 1000U);
-    info.output_wait_elapsed_us = static_cast<UInt64>(output_wait_elapsed_ns / 1000U);
+    info.elapsed_ns = elapsed_ns;
+    info.input_wait_elapsed_ns = input_wait_elapsed_ns;
+    info.output_wait_elapsed_ns = output_wait_elapsed_ns;
 
     auto stats = getProcessorDataStats();
     info.input_rows = stats.input_rows;

@@ -1,8 +1,10 @@
 #include <DataTypes/Serializations/SerializationMap.h>
 
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationArray.h>
+#include <DataTypes/Serializations/SerializationBool.h>
 #include <DataTypes/Serializations/SerializationMapKeysOrValues.h>
 #include <DataTypes/Serializations/SerializationMapSize.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
@@ -23,7 +25,10 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Common/SipHash.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -46,6 +51,20 @@ UInt128 SerializationMap::getHash(const SerializationPtr & nested_, MergeTreeMap
     return hash.get128();
 }
 
+namespace
+{
+
+/// The JSON value of these types is not a string, so `deserializeTextJSON` cannot read a key of such a type from a JSON string.
+bool isJSONKeyReadAsText(const DataTypePtr & key_type)
+{
+    auto type = removeLowCardinality(key_type);
+    WhichDataType which(type);
+    return which.isArray() || which.isTuple() || which.isMap() || which.isObject() || which.isQBit()
+        || (which.isUInt8() && typeid_cast<const SerializationBool *>(type->getCustomSerialization()));
+}
+
+}
+
 SerializationMap::SerializationMap(
     const SerializationPtr & key_serialization_,
     const SerializationPtr & value_serialization_,
@@ -59,6 +78,7 @@ SerializationMap::SerializationMap(
     , value_type(value_type_)
     , nested_serialization(nested_serialization_)
     , serialization_version(serialization_version_)
+    , json_key_is_text(isJSONKeyReadAsText(key_type_))
 {
 }
 
@@ -123,7 +143,7 @@ void SerializationMap::serializeForHashCalculation(const IColumn & column, size_
     nested_serialization->serializeForHashCalculation(extractNestedColumn(column), row_num, ostr);
 }
 
-void SerializationMap::readMapSafe(DB::IColumn & column, std::function<void()> && read_func)
+void SerializationMap::readMapSafe(DB::IColumn & column, absl::FunctionRef<void()> read_func)
 {
     size_t initial_size = column.size();
     try
@@ -230,8 +250,8 @@ void SerializationMap::serializeTextImpl(
     writeChar('}', ostr);
 }
 
-template <typename ReturnType, typename Reader>
-ReturnType SerializationMap::deserializeTextImpl(IColumn & column, ReadBuffer & istr, Reader && reader) const
+template <typename ReturnType, typename KeyReader, typename ValueReader>
+ReturnType SerializationMap::deserializeTextImpl(IColumn & column, ReadBuffer & istr, KeyReader && key_reader, ValueReader && value_reader) const
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -288,8 +308,8 @@ ReturnType SerializationMap::deserializeTextImpl(IColumn & column, ReadBuffer & 
                 break;
 
             if constexpr (throw_exception)
-                reader(istr, key_serialization, key_type, key_column);
-            else if (!reader(istr, key_serialization, key_type, key_column))
+                key_reader(istr, key_serialization, key_type, key_column);
+            else if (!key_reader(istr, key_serialization, key_type, key_column))
                 return on_error_no_throw();
 
             ++size;
@@ -302,8 +322,8 @@ ReturnType SerializationMap::deserializeTextImpl(IColumn & column, ReadBuffer & 
             skipWhitespaceIfAny(istr);
 
             if constexpr (throw_exception)
-                reader(istr, value_serialization, value_type, value_column);
-            else if (!reader(istr, value_serialization, value_type, value_column))
+                value_reader(istr, value_serialization, value_type, value_column);
+            else if (!value_reader(istr, value_serialization, value_type, value_column))
                 return on_error_no_throw();
 
             skipWhitespaceIfAny(istr);
@@ -374,14 +394,15 @@ void SerializationMap::serializeText(const IColumn & column, size_t row_num, Wri
 
 void SerializationMap::deserializeText(IColumn & column, ReadBuffer & istr, const FormatSettings & settings, bool whole) const
 {
-    deserializeTextImpl(column, istr,
-        [&settings](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn)
-        {
-            if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(subcolumn))
-                SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(subcolumn, buf, settings, subcolumn_serialization, subcolumn_type.get());
-            else
-                subcolumn_serialization->deserializeTextQuoted(subcolumn, buf, settings);
-        });
+    auto reader = [&settings](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn)
+    {
+        if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(subcolumn))
+            SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(subcolumn, buf, settings, subcolumn_serialization, subcolumn_type.get());
+        else
+            subcolumn_serialization->deserializeTextQuoted(subcolumn, buf, settings);
+    };
+
+    deserializeTextImpl(column, istr, reader, reader);
 
     if (whole && !istr.eof())
         throwUnexpectedDataAfterParsedValue(column, istr, settings, "Map");
@@ -396,7 +417,7 @@ bool SerializationMap::tryDeserializeText(IColumn & column, ReadBuffer & istr, c
         return subcolumn_serialization->tryDeserializeTextQuoted(subcolumn, buf, settings);
     };
 
-    auto ok = deserializeTextImpl<bool>(column, istr, reader);
+    auto ok = deserializeTextImpl<bool>(column, istr, reader, reader);
     if (!ok)
         return false;
 
@@ -477,7 +498,7 @@ void SerializationMap::serializeTextJSONPretty(const IColumn & column, size_t ro
 template <typename ReturnType>
 ReturnType SerializationMap::deserializeTextJSONImpl(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
 {
-    auto deserialize_nested = [&settings](IColumn & subcolumn, ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type) -> ReturnType
+    auto deserialize_nested = [&settings](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn) -> ReturnType
     {
         if constexpr (std::is_same_v<ReturnType, void>)
         {
@@ -494,22 +515,46 @@ ReturnType SerializationMap::deserializeTextJSONImpl(IColumn & column, ReadBuffe
         }
     };
 
+    /// The writers put the plain text of a key into a JSON string.
+    auto deserialize_key = [this, &settings, &deserialize_nested](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn) -> ReturnType
+    {
+        if (!json_key_is_text || buf.eof() || *buf.position() != '"')
+            return deserialize_nested(buf, subcolumn_serialization, subcolumn_type, subcolumn);
+
+        StringWithMemoryTracking key;
+        if constexpr (std::is_same_v<ReturnType, void>)
+        {
+            readJSONStringInto(key, buf, settings.json);
+            ReadBufferFromString key_buf(key);
+            subcolumn_serialization->deserializeWholeText(subcolumn, key_buf, settings);
+        }
+        else
+        {
+            if (!tryReadJSONStringInto(key, buf, settings.json))
+                return false;
+            ReadBufferFromString key_buf(key);
+            return subcolumn_serialization->tryDeserializeWholeText(subcolumn, key_buf, settings);
+        }
+    };
+
     if (settings.json.empty_as_default)
-        return deserializeTextImpl<ReturnType>(column, istr,
-            [&deserialize_nested](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn) -> ReturnType
+    {
+        auto make_reader = [](const auto & deserialize)
+        {
+            return [&deserialize](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn) -> ReturnType
             {
                 return JSONUtils::deserializeEmpyStringAsDefaultOrNested<ReturnType>(subcolumn, buf,
-                    [&deserialize_nested, &subcolumn_serialization, &subcolumn_type](IColumn & subcolumn_, ReadBuffer & buf_) -> ReturnType
+                    [&deserialize, &subcolumn_serialization, &subcolumn_type](IColumn & subcolumn_, ReadBuffer & buf_) -> ReturnType
                     {
-                        return deserialize_nested(subcolumn_, buf_, subcolumn_serialization, subcolumn_type);
+                        return deserialize(buf_, subcolumn_serialization, subcolumn_type, subcolumn_);
                     },
                     subcolumn_type.get());
-            });
-    return deserializeTextImpl<ReturnType>(
-        column,
-        istr,
-        [&deserialize_nested](ReadBuffer & buf, const SerializationPtr & subcolumn_serialization, const DataTypePtr & subcolumn_type, IColumn & subcolumn) -> ReturnType
-        { return deserialize_nested(subcolumn, buf, subcolumn_serialization, subcolumn_type); });
+            };
+        };
+        return deserializeTextImpl<ReturnType>(column, istr, make_reader(deserialize_key), make_reader(deserialize_nested));
+    }
+
+    return deserializeTextImpl<ReturnType>(column, istr, deserialize_key, deserialize_nested);
 }
 
 void SerializationMap::deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
@@ -704,11 +749,11 @@ void SerializationMap::enumerateStreams(
         /// Wrapped in `SerializationMapSize` which reads array offsets from all buckets
         /// and sums them to produce the total map size per row.
         settings.path.push_back(Substream::ArraySizes);
-        auto subcolumn_name = "size" + std::to_string(settings.array_level);
+        auto subcolumn_name = "size" + std::to_string(getArrayLevel(settings.path));
         auto array_size_serialization = SerializationNamed::create(SerializationNumber<UInt64>::create(), subcolumn_name, SubstreamType::NamedOffsets);
         auto map_size_serialization = SerializationMapSize::create(array_size_serialization, serialization_version);
         settings.path.back().data = SubstreamData(map_size_serialization)
-            .withType(map_type ? std::make_shared<DataTypeUInt64>() : nullptr)
+            .withType(map_type ? make_intrusive<DataTypeUInt64>() : nullptr)
             .withColumn(map_column ? map_column->getNestedColumn().getOffsetsPtr() : nullptr);
         callback(settings.path);
         settings.path.pop_back();
@@ -717,7 +762,6 @@ void SerializationMap::enumerateStreams(
         /// as a subcolumn. Uses `KeysOrValuesSubcolumnCreator` to produce
         /// `SerializationMapKeysOrValues` that reads key/value data from all buckets.
         settings.path.push_back(Substream::ArrayElements);
-        ++settings.array_level;
         const auto & nested_data_serialization = assert_cast<const SerializationArray &>(*nested_serialization).getNestedSerialization();
         auto array_elements_next_data = SubstreamData(nested_data_serialization)
             .withType(map_type ? map_type->getNestedDataType() : nullptr)
@@ -725,7 +769,6 @@ void SerializationMap::enumerateStreams(
         auto nested_creator = std::make_shared<SerializationArray::SubcolumnCreator>(map_column ? map_column->getNestedColumn().getOffsetsPtr() : nullptr);
         settings.path.back().creator = std::make_shared<KeysOrValuesSubcolumnCreator>(nested_creator, serialization_version);
         nested_data_serialization->enumerateStreams(settings, callback, array_elements_next_data);
-        --settings.array_level;
         settings.path.pop_back();
     }
 
@@ -913,10 +956,13 @@ SerializationMap::deserializeBucketsInfoStatePrefix(DeserializeBinaryBulkSetting
         UInt64 buckets = 0;
         readBinaryLittleEndian(buckets, *stream);
 
-        /// Read statistics if any.
+        /// Read statistics if any. In Wide parts they are the last data in the buckets info stream,
+        /// so skipped ones can be left unread. In other layouts they are followed by other data and must be consumed.
+        using StatisticsMode = DeserializeBinaryBulkSettings::StatisticsMode;
         ColumnMap::StatisticsPtr statistics;
         bool have_statistics = false;
-        if (settings.read_statistics)
+        if (settings.read_statistics == StatisticsMode::READ
+            || (settings.read_statistics == StatisticsMode::SKIP && settings.data_part_type != MergeTreeDataPartType::Wide))
             readBinary(have_statistics, *stream);
         if (have_statistics)
         {
@@ -1077,7 +1123,7 @@ template <typename KeyColumn, typename ValueColumn, typename IndexColumn>
 void splitMapToBucketsTyped(
     const IColumn & src_keys_col,
     const IColumn & src_values_col,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys_raw,
     std::vector<IColumn *> & dst_values_raw,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
@@ -1132,7 +1178,7 @@ void splitMapToBucketsTyped(
 template <typename KeyColumn, typename ValueColumn>
 void splitMapToBucketsDispatchByIndex(
     const IColumn & src_keys, const IColumn & src_values,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys, std::vector<IColumn *> & dst_values,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
     IColumn & bucket_index_column,
@@ -1153,7 +1199,7 @@ void splitMapToBucketsDispatchByIndex(
 template <typename KeyColumn>
 void splitMapToBucketsDispatchByValue(
     const IColumn & src_keys, const IColumn & src_values,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys, std::vector<IColumn *> & dst_values,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
     IColumn & bucket_index_column,
@@ -1175,7 +1221,7 @@ void splitMapToBucketsDispatchByValue(
 /// for any other type it falls back to the `IColumn` interface (virtual dispatch).
 void splitMapToBucketsDispatch(
     const IColumn & src_keys, const IColumn & src_values,
-    const ColumnArray::Offsets & src_offsets,
+    ColumnArray::OffsetsView src_offsets,
     std::vector<IColumn *> & dst_keys, std::vector<IColumn *> & dst_values,
     std::vector<ColumnArray::Offsets *> & dst_offsets,
     IColumn & bucket_index_column,
@@ -1202,12 +1248,12 @@ void collectMapFromBucketsWithOrderImpl(
 
     VectorWithMemoryTracking<ColumnPtr> map_keys_buckets(map_buckets.size());
     VectorWithMemoryTracking<ColumnPtr> map_values_buckets(map_buckets.size());
-    std::vector<const ColumnArray::Offsets *> map_offsets_buckets(map_buckets.size());
+    std::vector<std::optional<ColumnArray::OffsetsView>> map_offsets_buckets(map_buckets.size());
     for (size_t bucket = 0; bucket != map_buckets.size(); ++bucket)
     {
         const auto & nested_column = assert_cast<const ColumnMap &>(*map_buckets[bucket]).getNestedColumn();
         const auto & nested_data = assert_cast<const ColumnTuple &>(nested_column.getData());
-        map_offsets_buckets[bucket] = &nested_column.getOffsets();
+        map_offsets_buckets[bucket] = nested_column.getOffsets();
         map_keys_buckets[bucket] = nested_data.getColumnPtr(0);
         map_values_buckets[bucket] = nested_data.getColumnPtr(1);
     }
@@ -1322,12 +1368,12 @@ void SerializationMap::collectMapFromBuckets(const VectorWithMemoryTracking<Colu
 
     VectorWithMemoryTracking<ColumnPtr> map_keys_buckets(map_buckets.size());
     VectorWithMemoryTracking<ColumnPtr> map_values_buckets(map_buckets.size());
-    std::vector<const ColumnArray::Offsets *> map_offsets_buckets(map_buckets.size());
+    std::vector<std::optional<ColumnArray::OffsetsView>> map_offsets_buckets(map_buckets.size());
     for (size_t bucket = 0; bucket != map_buckets.size(); ++bucket)
     {
         const auto & nested_column = assert_cast<const ColumnMap &>(*map_buckets[bucket]).getNestedColumn();
         const auto & nested_data = assert_cast<const ColumnTuple &>(nested_column.getData());
-        map_offsets_buckets[bucket] = &nested_column.getOffsets();
+        map_offsets_buckets[bucket] = nested_column.getOffsets();
         map_keys_buckets[bucket] = nested_data.getColumnPtr(0);
         map_values_buckets[bucket] = nested_data.getColumnPtr(1);
     }

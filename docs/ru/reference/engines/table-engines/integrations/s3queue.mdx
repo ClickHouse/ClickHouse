@@ -497,10 +497,12 @@ CREATE MATERIALIZED VIEW consumer TO stats
   ## Виртуальные столбцы {#virtual-columns}
 </div>
 
-* `_path` — Путь к файлу.
-* `_file` — Имя файла.
-* `_size` — Размер файла.
-* `_time` — Время создания файла.
+* `_path` (`LowCardinality(String)`) — Путь к файлу.
+* `_file` (`LowCardinality(String)`) — Имя файла.
+* `_size` (`Nullable(UInt64)`) — Размер файла.
+* `_time` (`Nullable(DateTime)`) — Время последнего изменения файла.
+* `_etag` (`LowCardinality(String)`) — ETag файла, если он доступен в объектном хранилище.
+* `_tags` (`Map(String, String)`) — Теги файла. Теги извлекаются из объектного хранилища, только если этот столбец указан в запросе.
 
 Подробнее о виртуальных столбцах см. [здесь](/ru/reference/engines/table-engines/index#table_engines-virtual_columns).
 

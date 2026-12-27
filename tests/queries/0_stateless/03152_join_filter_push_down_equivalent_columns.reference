@@ -2,7 +2,7 @@
 
 EXPLAIN header = 1, indexes = 1
 SELECT name FROM users INNER JOIN users2 USING name WHERE users.name ='Alice';
-Expression (((Project names + (Projection + )) + Post Join Actions))
+Expression (((Project names + (Projection + WHERE)) + Post Join Actions))
 Header: name String
   Join (JOIN FillRightFirst)
   Header: __table1.name String
@@ -40,7 +40,7 @@ SELECT '--';
 --
 EXPLAIN header = 1, indexes = 1
 SELECT name FROM users LEFT JOIN users2 USING name WHERE users.name ='Alice';
-Expression (((Project names + (Projection + )) + Post Join Actions))
+Expression (((Project names + (Projection + WHERE)) + Post Join Actions))
 Header: name String
   Join (JOIN FillRightFirst)
   Header: __table1.name String
@@ -78,7 +78,7 @@ SELECT '--';
 --
 EXPLAIN header = 1, indexes = 1
 SELECT name FROM users RIGHT JOIN users2 USING name WHERE users2.name ='Alice';
-Expression (((Project names + (Projection + )) + Post Join Actions))
+Expression (((Project names + (Projection + WHERE)) + Post Join Actions))
 Header: name String
   Join (JOIN FillRightFirst)
   Header: __table2.name String

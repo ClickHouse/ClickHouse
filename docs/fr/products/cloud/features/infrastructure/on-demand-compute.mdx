@@ -84,7 +84,7 @@ Query id: c1c96ede-0c4c-414f-b103-f27f0b7d34c7
 Elapsed: 0.992 sec.
 
 Received exception from server (version 26.9.1):
-Code: 344. DB::Exception: Received from nuqae0jhz5.eu-west-1.aws.clickhouse-staging.com:9440. DB::Exception: make_distributed_plan cannot distribute this query: it contains the step ReadFromPreparedSource which could not execute remotely. (SUPPORT_IS_DISABLED)
+Code: 344. DB::Exception: Received from HOSTNAME.eu-west-1.aws.clickhouse.cloud:9440. DB::Exception: make_distributed_plan cannot distribute this query: it contains the step ReadFromPreparedSource which could not execute remotely. (SUPPORT_IS_DISABLED)
 ```
 
 Pour que les requêtes basculent vers une exécution locale, vous pouvez utiliser le paramètre `distributed_plan_fallback_to_local_execution` :

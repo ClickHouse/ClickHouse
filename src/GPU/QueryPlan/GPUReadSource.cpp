@@ -25,7 +25,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
 }
 
@@ -33,19 +32,6 @@ namespace
 {
 
 using Reader = MergeTreeCompressedColumnsReader;
-
-void checkCodec(const Reader::ColumnBlock & block, const String & column_name, const IMergeTreeDataPart & part)
-{
-    if (GPU::codecOf(block.block.method))
-        return;
-    throw Exception(
-        ErrorCodes::LOGICAL_ERROR,
-        "Column {}{} of part {} is compressed with method {:#x}, which the device cannot expand",
-        column_name,
-        block.stream == Reader::Stream::Sizes ? ".size" : "",
-        part.name,
-        static_cast<UInt16>(block.block.method));
-}
 
 class GPUReadSource : public ISource
 {
@@ -127,8 +113,7 @@ private:
 
     void stage(const Reader::ColumnBlock & block)
     {
-        checkCodec(block, settings->columns[block.column].name, *current->part);
-        ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.block.payload.size());
+        ProfileEvents::increment(ProfileEvents::GPUDecompressionBytes, block.block.payload().size());
         batches.add(block);
         bytes_staged += block.kept;
     }

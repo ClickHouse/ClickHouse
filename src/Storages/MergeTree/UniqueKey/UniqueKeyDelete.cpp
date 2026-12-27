@@ -23,6 +23,7 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageMergeTree.h>
 
+#include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
@@ -286,7 +287,8 @@ struct DeleteStatement
         for (size_t attempt = 1;; ++attempt)
         {
             /// The winner releases the guard before `latest_snapshot` loads its csn; a snapshot below it rescans the same rows.
-            TransactionManager::instance().waitForCSNLoaded(conflict_csn);
+            if (!TransactionManager::instance().waitForCSNLoaded(conflict_csn))
+                CurrentThread::checkIfNotCancelled();
             auto uk_txn = beginUniqueKeyTransaction(query_context, "DELETE");
             const auto rows_by_part = findRowsInPartition(uk_txn.getTransaction(), partition_id);
             if (rows_by_part.empty())

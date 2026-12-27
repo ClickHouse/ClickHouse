@@ -12,7 +12,7 @@ for _ in {1..250}; do
     # NOTE: we cannot use timeout here since this will not guarantee that the query will be executed at least once.
     # (since graceful wait of clickhouse-client had been reverted)
     elapsed=$((SECONDS - start))
-    if [[ $elapsed -gt 30 ]]; then
+    if [[ $elapsed -gt 10 ]]; then
         break
     fi
 done 2>&1 | grep -o -F 'Ok' | uniq

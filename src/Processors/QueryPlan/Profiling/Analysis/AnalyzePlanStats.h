@@ -35,11 +35,6 @@ class AnalyzeStepsStats
     /// unique within a query: see `PlanStepIndex`.
     using StepAndGroup = std::pair<UInt64, size_t>;
 
-    /// Per-processor elapsed times collected per (step, group) to compute the distribution.
-    /// A multiset keeps the values sorted and preserves duplicates so the median stays correct.
-    using ElapsedTimes = MultiSetWithMemoryTracking<UInt64>;
-    using ElapsedTimesPerStepGroup = UnorderedMapWithMemoryTracking<StepAndGroup, ElapsedTimes, boost::hash<StepAndGroup>>;
-
     using StatsByStep = UnorderedMapWithMemoryTracking<UInt64, StepIOStats>;
     using StatsByStepAndGroup = UnorderedMapWithMemoryTracking<StepAndGroup, StepGroupStats, boost::hash<StepAndGroup>>;
     using ProcessorsByStep = UnorderedMapWithMemoryTracking<UInt64, VectorWithMemoryTracking<IProcessor *>>;
@@ -74,8 +69,7 @@ public:
 private:
     void collectIOStats(const Processors & processors);
     void collectSpillStats(const Processors & processors);
-    ElapsedTimesPerStepGroup collectTimingStats(const StepProfiler & step_profiler, const Processors & processors);
-    void computeDistribution(const ElapsedTimesPerStepGroup & elapsed_per_step_group);
+    void collectTimingStats(const StepProfiler & step_profiler);
     void computeJoinBranchCosts();
 
     [[nodiscard]] StepStatsContext makeContext(UInt64 step_id, const StepAnalyzer & analyzer) const;

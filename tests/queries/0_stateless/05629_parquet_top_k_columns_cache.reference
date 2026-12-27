@@ -40,5 +40,11 @@ with the cache, three times
 14285	78629
 14285	79322
 14284	11603
-a warm read hits the columns cache
+each warm read hits the columns cache, and no lookup misses it
+1	1
+2	1
+3	1
+4	1
+5	1
 6	1
+0

@@ -13,8 +13,8 @@ struct TimeSeriesColumnNames
 
     /// A row of the "samples" table of a table of version MIN_WITH_BUCKETED_SAMPLES or later contains the samples of one time series
     /// within one time bucket as a sorted array of tuples (timestamp, value) in the column `samples` (the same name as the outer column,
-    /// see below); `bucket` is the start of the bucket. The tables of earlier versions store one sample per row
-    /// in the columns `timestamp` and `value`.
+    /// see below); `bucket` is the end of the bucket (its start in tables of versions before MIN_WITH_END_INCLUSIVE_BUCKETS).
+    /// The tables of earlier versions store one sample per row in the columns `timestamp` and `value`.
     static constexpr const char * Bucket = "bucket";
 
     /// The columns `timestamp` and `value` of the "samples" table of a table of an earlier version,
@@ -56,6 +56,11 @@ struct TimeSeriesColumnNames
     /// column of `timeSeriesSelector` with them. Tables of earlier versions have neither.
     static constexpr const char * Histograms = "histograms";
 
+    /// The column of an instant vector returned by `prometheusQuery` over a table of version MIN_WITH_NATIVE_HISTOGRAMS or later with
+    /// the sample of the row if it's a histogram, otherwise NULL (see TimeSeriesHistogramsColumns::getPayloadTupleType). A range vector
+    /// has the column `histograms` instead.
+    static constexpr const char * Histogram = "histogram";
+
     /// Internal columns used by steps of prometheus query evaluation.
     /// The function prometheusQuery() doesn't output them.
     static constexpr const char * Group = "group";
@@ -64,6 +69,8 @@ struct TimeSeriesColumnNames
     static constexpr const char * ExtraLabelsGroup = "extra_labels_group";
     static constexpr const char * JoinGroup = "join_group";
     static constexpr const char * JoinPresence = "join_presence";
+    static constexpr const char * OperandIndex = "operand_index";
+    static constexpr const char * FirstOperandIndexes = "first_operand_indexes";
     static constexpr const char * Values = "values";
     static constexpr const char * ValueCounts = "value_counts";
     static constexpr const char * SelectedGroups = "selected_groups";

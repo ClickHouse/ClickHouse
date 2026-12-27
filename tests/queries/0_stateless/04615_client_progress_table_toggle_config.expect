@@ -67,12 +67,13 @@ set fd [open $underscore_cfg w]
 puts $fd {<config><enable_progress_table_toggle>false</enable_progress_table_toggle></config>}
 close $fd
 
-# CLICKHOUSE_CLIENT_EXPECT_OPT contains "--enable-progress-table-toggle 0";
-# strip it so the config file (not an explicit CLI flag) is what disables the
-# toggle, and so the explicit flag in case 3 is not passed twice.
+# CLICKHOUSE_CLIENT_EXPECT_OPT contains "--progress-table off", because the
+# other tests do not need the progress table; strip it, so that the table is
+# rendered here. The toggle itself is not among these options, so the config
+# file is what disables it, and the explicit flag in case 3 is passed once.
 
 # ─── 1. toggle disabled by <enable-progress-table-toggle> in config ──────────
-spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \${CLICKHOUSE_CLIENT_EXPECT_OPT/--enable-progress-table-toggle 0/} --config $dashed_cfg --history_file=$history_file"
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \${CLICKHOUSE_CLIENT_EXPECT_OPT/--progress-table off/} --config $dashed_cfg --history_file=$history_file"
 expect ":) "
 
 send -- "SELECT sum(number) FROM numbers(100000)\r"
@@ -82,7 +83,7 @@ send -- "\4"
 expect eof
 
 # ─── 2. toggle disabled by the underscore alias in config ────────────────────
-spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \${CLICKHOUSE_CLIENT_EXPECT_OPT/--enable-progress-table-toggle 0/} --config $underscore_cfg --history_file=$history_file"
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \${CLICKHOUSE_CLIENT_EXPECT_OPT/--progress-table off/} --config $underscore_cfg --history_file=$history_file"
 expect ":) "
 
 send -- "SELECT sum(number) FROM numbers(100000)\r"
@@ -94,7 +95,7 @@ expect eof
 # ─── 3. config disables the toggle, explicit CLI flag re-enables it ──────────
 # CLI must win over the config file: since the space key is never pressed, the
 # final progress table must not be printed before the prompt returns.
-spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \${CLICKHOUSE_CLIENT_EXPECT_OPT/--enable-progress-table-toggle 0/} --config $dashed_cfg --enable-progress-table-toggle=1 --history_file=$history_file"
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \${CLICKHOUSE_CLIENT_EXPECT_OPT/--progress-table off/} --config $dashed_cfg --enable-progress-table-toggle=1 --history_file=$history_file"
 expect ":) "
 
 send -- "SELECT sum(number) FROM numbers(100000)\r"

@@ -326,11 +326,11 @@ struct TimeWindowImpl<TUMBLE>
         DataTypePtr data_type = nullptr;
 
         if (isIntervalDate(interval_kind))
-            data_type = std::make_shared<DataTypeDate>();
+            data_type = make_intrusive<DataTypeDate>();
         else
-            data_type = std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 2, 0, false));
+            data_type = make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 2, 0, false));
 
-        return std::make_shared<DataTypeTuple>(DataTypes{data_type, data_type});
+        return make_intrusive<DataTypeTuple>(DataTypes{data_type, data_type});
     }
 
     static ColumnPtr dispatchForColumns(const ColumnsWithTypeAndName & arguments, const String & function_name, size_t input_rows_count)
@@ -407,11 +407,11 @@ struct TimeWindowImpl<TUMBLE_START>
             };
             validateFunctionArguments(function_name, arguments, mandatory_args, {});
 
-            const auto & tuple_elems = std::static_pointer_cast<const DataTypeTuple>(arguments[0].type)->getElements();
+            const auto & tuple_elems = boost::static_pointer_cast<const DataTypeTuple>(arguments[0].type)->getElements();
             return tuple_elems[tuple_index];
         }
 
-        return std::static_pointer_cast<const DataTypeTuple>(TimeWindowImpl<TUMBLE>::getReturnType(arguments, function_name))
+        return boost::static_pointer_cast<const DataTypeTuple>(TimeWindowImpl<TUMBLE>::getReturnType(arguments, function_name))
             ->getElement(tuple_index);
     }
 
@@ -478,10 +478,10 @@ struct TimeWindowImpl<HOP>
 
         DataTypePtr data_type = nullptr;
         if (isIntervalDate(hop_interval_kind))
-            data_type = std::make_shared<DataTypeDate>();
+            data_type = make_intrusive<DataTypeDate>();
         else
-            data_type = std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 3, 0, false));
-        return std::make_shared<DataTypeTuple>(DataTypes{data_type, data_type});
+            data_type = make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 3, 0, false));
+        return make_intrusive<DataTypeTuple>(DataTypes{data_type, data_type});
     }
 
     static ColumnPtr dispatchForColumns(const ColumnsWithTypeAndName & arguments, const String & function_name, size_t input_rows_count)
@@ -613,11 +613,11 @@ struct TimeWindowImpl<HOP_START>
             };
             validateFunctionArguments(function_name, arguments, mandatory_args, {});
 
-            const auto & tuple_elems = std::static_pointer_cast<const DataTypeTuple>(arguments[0].type)->getElements();
+            const auto & tuple_elems = boost::static_pointer_cast<const DataTypeTuple>(arguments[0].type)->getElements();
             return tuple_elems[tuple_index];
         }
 
-        return std::static_pointer_cast<const DataTypeTuple>(TimeWindowImpl<HOP>::getReturnType(arguments, function_name))->getElement(tuple_index);
+        return boost::static_pointer_cast<const DataTypeTuple>(TimeWindowImpl<HOP>::getReturnType(arguments, function_name))->getElement(tuple_index);
     }
 
     static DataTypePtr getReturnType(const ColumnsWithTypeAndName & arguments, const String & function_name)

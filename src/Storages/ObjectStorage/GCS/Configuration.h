@@ -7,6 +7,9 @@
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/GCS/gcsSettings.h>
 
+#include <array>
+#include <string_view>
+
 namespace DB
 {
 
@@ -28,7 +31,11 @@ public:
     /// bucket is taken from the host and the key from the whole path, as `parseGCSEndpoint` does for a disk.
     /// This happens before the shared parser validates the bucket, so that a short or long first path
     /// component is not rejected as a bucket name.
-    StorageGCSConfiguration() { recognize_gcs_virtual_hosted_urls = true; }
+    StorageGCSConfiguration()
+    {
+        recognize_gcs_virtual_hosted_urls = true;
+        extra_key_value_argument_names = native_key_value_argument_names;
+    }
 
     ObjectStorageType getType() const override { return type; }
     std::string getTypeName() const override { return type_name; }
@@ -63,6 +70,11 @@ protected:
     void fromAST(ASTs & args, ContextPtr context, bool with_structure) override;
 
 private:
+    /// The key-value arguments `fromAST` reads, or refuses with its own error, on top of the `s3` ones.
+    static constexpr auto native_key_value_argument_names = std::to_array<std::string_view>({
+        "access_token", "google_adc_client_id", "google_adc_client_secret", "google_adc_refresh_token", "google_adc_token_uri",
+        "google_service_account_key", "service_account_key", "service_account_key_file", "use_environment_credentials"});
+
     /// Set only by `fromDisk`: the settings of the disk that backs this configuration. They already
     /// carry the endpoint and the credentials, so `createObjectStorage` uses them as they are instead
     /// of translating the `s3(...)` argument grammar.

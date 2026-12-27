@@ -13,6 +13,7 @@
 
 
 #include "Poco/Net/SecureSocketImpl.h"
+#include "Poco/Net/NonBlockingFilterBIO.h"
 #include "Poco/Net/SSLException.h"
 #include "Poco/Net/Context.h"
 #include "Poco/Net/Utility.h"
@@ -25,6 +26,7 @@
 #include "Poco/NumberFormatter.h"
 #include "Poco/NumberParser.h"
 #include "Poco/Format.h"
+#include <algorithm>
 #include <cerrno>
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
@@ -164,7 +166,7 @@ SecureSocketImpl::SecureSocketImpl(Poco::AutoPtr<SocketImpl> pSocketImpl, Contex
 
 SecureSocketImpl::~SecureSocketImpl()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	try
 	{
 		reset();
@@ -178,7 +180,7 @@ SecureSocketImpl::~SecureSocketImpl()
 
 SocketImpl* SecureSocketImpl::acceptConnection(SocketAddress& clientAddr)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	poco_assert (!_pSSL);
 
 	StreamSocket ss = _pSocket->acceptConnection(clientAddr);
@@ -195,16 +197,9 @@ void SecureSocketImpl::setBioMethod(const BIO_METHOD * method)
 }
 
 
-void SecureSocketImpl::setMutex(std::unique_ptr<RecursiveMutex> mutex)
-{
-	poco_check_ptr (mutex);
-	_mutex = std::move(mutex);
-}
-
-
 void SecureSocketImpl::markFatalError()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	_fatalError = true;
 }
 
@@ -217,7 +212,7 @@ const BIO_METHOD * SecureSocketImpl::getBioMethod() const
 
 void SecureSocketImpl::acceptSSL()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	poco_assert (!_pSSL);
 	_fatalError = false;
 	_pendingWrite = false;
@@ -243,7 +238,7 @@ void SecureSocketImpl::acceptSSL()
 
 void SecureSocketImpl::connect(const SocketAddress& address, bool performHandshake)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (_pSSL) reset();
 
 	poco_assert (!_pSSL);
@@ -255,7 +250,7 @@ void SecureSocketImpl::connect(const SocketAddress& address, bool performHandsha
 
 void SecureSocketImpl::connect(const SocketAddress& address, const Poco::Timespan& timeout, bool performHandshake)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (_pSSL) reset();
 
 	poco_assert (!_pSSL);
@@ -275,7 +270,7 @@ void SecureSocketImpl::connect(const SocketAddress& address, const Poco::Timespa
 
 void SecureSocketImpl::connectNB(const SocketAddress& address)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (_pSSL) reset();
 
 	poco_assert (!_pSSL);
@@ -287,7 +282,7 @@ void SecureSocketImpl::connectNB(const SocketAddress& address)
 
 void SecureSocketImpl::connectSSL(bool performHandshake)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	poco_assert (!_pSSL);
 	poco_assert (_pSocket->initialized());
 	_fatalError = false;
@@ -343,7 +338,7 @@ void SecureSocketImpl::connectSSL(bool performHandshake)
 
 void SecureSocketImpl::bind(const SocketAddress& address, bool reuseAddress, bool reusePort)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	poco_check_ptr (_pSocket);
 
 	_pSocket->bind(address, reuseAddress, reusePort);
@@ -352,7 +347,7 @@ void SecureSocketImpl::bind(const SocketAddress& address, bool reuseAddress, boo
 
 void SecureSocketImpl::listen(int backlog)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	poco_check_ptr (_pSocket);
 
 	_pSocket->listen(backlog);
@@ -361,11 +356,16 @@ void SecureSocketImpl::listen(int backlog)
 
 void SecureSocketImpl::shutdown()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (_pSSL)
 	{
-		if (_fatalError)
+		/// A `close_notify` behind queued bytes or a send error would wait for the send timeout.
+		const bool brokenByNonBlockingSend = _nonBlockingFilter && (_nonBlockingFilter->hasQueued() || holdsSendError());
+		if (_fatalError || brokenByNonBlockingSend)
 		{
+			/// For good: the close clears the held error, and a later shutdown, as in the destructor,
+			/// would send `close_notify` through the old descriptor number.
+			_fatalError = true;
 			/// OpenSSL forbids `SSL_shutdown` after a fatal TLS or syscall error.
 			/// https://docs.openssl.org/3.5/man3/SSL_shutdown/
 			/// Close the underlying transport without attempting an orderly TLS shutdown.
@@ -415,7 +415,7 @@ void SecureSocketImpl::shutdown()
 
 void SecureSocketImpl::close()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	try
 	{
 		shutdown();
@@ -429,7 +429,7 @@ void SecureSocketImpl::close()
 
 int SecureSocketImpl::sendBytes(const void* buffer, int length, int flags)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	poco_assert (_pSocket->initialized());
 	poco_check_ptr (_pSSL);
 
@@ -467,6 +467,9 @@ int SecureSocketImpl::sendBytes(const void* buffer, int length, int flags)
 	}
 
 	_pSocket->useSendThrottlerBudget(rc);
+	/// A pending write of `sendNow` is done, if there was one.
+	if (rc > 0)
+		_nowWriteLength = 0;
 
 	return rc;
 }
@@ -474,7 +477,7 @@ int SecureSocketImpl::sendBytes(const void* buffer, int length, int flags)
 
 int SecureSocketImpl::receiveBytes(void* buffer, int length, int flags)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	poco_assert (_pSocket->initialized());
 	poco_check_ptr (_pSSL);
 
@@ -494,6 +497,25 @@ int SecureSocketImpl::receiveBytes(void* buffer, int length, int flags)
 
 	SSLOperationResult result;
 	Poco::Timespan remaining_time = getMaxTimeoutOrLimit();
+
+	/// While a non-blocking send has left queued bytes, the receive uses the non-blocking calls, and
+	/// the wait sends the bytes outside OpenSSL: OpenSSL must not see their failed write, and a peer
+	/// that has answered is read even if it does not read any more.
+	if (_pSocket->getBlocking() && (flags & MSG_DONTWAIT) == 0)
+	{
+		while (_nonBlockingFilter && _nonBlockingFilter->hasQueued())
+		{
+			/// The budget of this receive is booked above.
+			const int received = readNow(*_nonBlockingFilter, buffer, length);
+			if (received > 0)
+				_pSocket->useRecvThrottlerBudget(received);
+			if (received != 0)
+				return received > 0 ? received : 0;
+			if (waitForSendOrReceive(remaining_time, SocketImpl::SELECT_READ) == 0)
+				throw Poco::TimeoutException("SSL_read timed out");
+		}
+	}
+
 	do
 	{
 		/// SSL record may consist of several TCP packets,
@@ -523,10 +545,200 @@ int SecureSocketImpl::receiveBytes(void* buffer, int length, int flags)
 
 int SecureSocketImpl::available() const
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	poco_check_ptr (_pSSL);
 
 	return SSL_pending(_pSSL);
+}
+
+
+NonBlockingFilterBIO& SecureSocketImpl::nonBlockingFilter()
+{
+	if (!_pSSL || _needHandshake)
+		throw Poco::IllegalStateException("The non-blocking calls of a TLS socket need a complete handshake");
+	if (_fatalError)
+		throw SSLException("The TLS connection is broken after a fatal error");
+	if (!_nonBlockingFilter)
+		_nonBlockingFilter = &NonBlockingFilterBIO::install(_pSSL, *_pSocket);
+	return *_nonBlockingFilter;
+}
+
+
+bool SecureSocketImpl::holdsSendError() const
+{
+	return _pSocket->_heldSendError != 0;
+}
+
+
+int SecureSocketImpl::waitForSendOrReceive(Poco::Timespan& timeout, int mode)
+{
+	if ((mode & (SocketImpl::SELECT_READ | SocketImpl::SELECT_WRITE)) == 0)
+		throw InvalidArgumentException("waitForSendOrReceive needs SELECT_READ, SELECT_WRITE or both");
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
+	NonBlockingFilterBIO& filter = nonBlockingFilter();
+
+	const bool wantReceive = (mode & SocketImpl::SELECT_READ) != 0;
+	const bool wantSend = (mode & SocketImpl::SELECT_WRITE) != 0;
+	/// A write that wants to read needs data from the peer while the handshake runs. A read can end the
+	/// handshake first: then the write can go on, and only its length is still kept for the repeat.
+	const int sendWaitsFor = _nowWriteLength != 0 && SSL_in_init(_pSSL) ? SocketImpl::SELECT_READ : SocketImpl::SELECT_WRITE;
+
+	while (true)
+	{
+		/// The queued bytes leave also while the caller waits only for data: the peer can wait for them.
+		const bool queued = !filter.sendQueued();
+
+		/// Not `SSL_has_pending`: it is true for a part of a record too, and the caller would spin.
+		if (wantReceive && SSL_pending(_pSSL) > 0)
+		{
+			if (!wantSend)
+				return SocketImpl::SELECT_READ;
+			Poco::Timespan noWait(0);
+			return SocketImpl::SELECT_READ | (_pSocket->waitForSendOrReceive(noWait, sendWaitsFor) ? SocketImpl::SELECT_WRITE : 0);
+		}
+
+		const int socketMode = (wantReceive ? SocketImpl::SELECT_READ : 0) | (wantSend ? sendWaitsFor : 0)
+			| (queued ? SocketImpl::SELECT_WRITE : 0);
+		const int socketReady = _pSocket->waitForSendOrReceive(timeout, socketMode);
+		if (socketReady == 0)
+			return 0;
+
+		int ready = 0;
+		if (wantReceive && (socketReady & SocketImpl::SELECT_READ))
+			ready |= SocketImpl::SELECT_READ;
+		if (wantSend && (socketReady & sendWaitsFor))
+			ready |= SocketImpl::SELECT_WRITE;
+		if (ready != 0)
+			return ready;
+		/// Only the queue can move: send it, and wait again for the rest of the timeout.
+	}
+}
+
+
+int SecureSocketImpl::sendNow(const void* buffer, int length)
+{
+	if (length <= 0)
+		throw InvalidArgumentException("sendNow needs a positive length");
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
+	NonBlockingFilterBIO& filter = nonBlockingFilter();
+	if (holdsSendError())
+		return -1;
+
+	NonBlockingFilterBIO::NonBlockingScope scope(filter);
+	if (!filter.sendQueued())
+		return 0;
+	if (holdsSendError())
+		return -1;
+
+	const int writeLength = _nowWriteLength != 0 ? _nowWriteLength : std::min(length, SSL3_RT_MAX_PLAIN_LENGTH);
+	if (writeLength > length)
+		throw Poco::IllegalStateException("sendNow must repeat a write that wants to read with at least the same length");
+
+	/// Outside the OpenSSL call: the wait can suspend a fiber, which can resume on another thread.
+	_pSocket->throttleSend(static_cast<size_t>(writeLength), true);
+
+	SSLOperationResult result = performSSLOperation(_pSSL, [this, buffer, writeLength]
+	{
+		return SSL_write(_pSSL, buffer, writeLength);
+	});
+	try
+	{
+		filter.rethrowCaught();
+	}
+	catch (...)
+	{
+		_fatalError = true;
+		throw;
+	}
+
+	if (result.rc > 0)
+	{
+		_nowWriteLength = 0;
+		/// The filter dropped the bytes after a transport error.
+		if (holdsSendError())
+			return -1;
+		_pSocket->useSendThrottlerBudget(result.rc);
+		return result.rc;
+	}
+	if (result.sslError == SSL_ERROR_WANT_READ)
+	{
+		_nowWriteLength = writeLength;
+		return 0;
+	}
+	const int rc = handleError(result.rc, result.sslError, result.socketError, result.errorCode);
+	if (rc == 0)
+		throw SSLConnectionUnexpectedlyClosedException();
+	/// The filter never asks OpenSSL to repeat a write in the non-blocking mode.
+	throw Poco::IllegalStateException("SSL_write of sendNow wants to write again");
+}
+
+
+int SecureSocketImpl::receiveNow(void* buffer, int length)
+{
+	if (length <= 0)
+		throw InvalidArgumentException("receiveNow needs a positive length");
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
+	NonBlockingFilterBIO& filter = nonBlockingFilter();
+
+	/// Outside the OpenSSL call, and counted in plaintext, as `receiveBytes` does.
+	_pSocket->throttleRecv(static_cast<size_t>(length), false);
+	const int rc = readNow(filter, buffer, length);
+	if (rc > 0)
+		_pSocket->useRecvThrottlerBudget(rc);
+	return rc;
+}
+
+
+int SecureSocketImpl::readNow(NonBlockingFilterBIO& filter, void* buffer, int length)
+{
+	if (_nowReceiveEnded)
+		return -1;
+
+	NonBlockingFilterBIO::NonBlockingScope scope(filter);
+	SSLOperationResult result = performSSLOperation(_pSSL, [this, buffer, length]
+	{
+		return SSL_read(_pSSL, buffer, length);
+	});
+	try
+	{
+		filter.rethrowCaught();
+	}
+	catch (...)
+	{
+		_fatalError = true;
+		throw;
+	}
+
+	if (result.rc > 0)
+		return result.rc;
+	switch (result.sslError)
+	{
+	case SSL_ERROR_WANT_READ:
+	case SSL_ERROR_WANT_WRITE:
+		return 0;
+	case SSL_ERROR_ZERO_RETURN:
+		/// `close_notify`, or the end of the stream: the context sets `SSL_OP_IGNORE_UNEXPECTED_EOF`.
+		_nowReceiveEnded = true;
+		return -1;
+	default:
+		/// Throws, except for a server that ignores a peer that closed without `close_notify`.
+		handleError(result.rc, result.sslError, result.socketError, result.errorCode);
+		_nowReceiveEnded = true;
+		return -1;
+	}
+}
+
+
+Poco::UInt64 SecureSocketImpl::bytesSentNow() const
+{
+	return _pSocket->bytesSentNow();
+}
+
+
+void SecureSocketImpl::throwHeldSendError()
+{
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
+	_pSocket->throwHeldSendError();
 }
 
 
@@ -566,7 +778,7 @@ SecureSocketImpl::HandshakeDriver::~HandshakeDriver()
 
 int SecureSocketImpl::completeHandshakeImpl(bool verifyPeer)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	poco_assert (_pSocket->initialized());
 	poco_check_ptr (_pSSL);
 
@@ -628,7 +840,7 @@ int SecureSocketImpl::completeHandshakeImpl(bool verifyPeer)
 
 void SecureSocketImpl::verifyPeerCertificate()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (_peerHostName.empty())
 		verifyPeerCertificate(_pSocket->peerAddress().host().toString());
 	else
@@ -638,7 +850,7 @@ void SecureSocketImpl::verifyPeerCertificate()
 
 void SecureSocketImpl::verifyPeerCertificate(const std::string& hostName)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	long certErr = verifyPeerCertificateImpl(hostName);
 	if (certErr != X509_V_OK)
 	{
@@ -650,7 +862,7 @@ void SecureSocketImpl::verifyPeerCertificate(const std::string& hostName)
 
 long SecureSocketImpl::verifyPeerCertificateImpl(const std::string& hostName)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	Context::VerificationMode mode = _pContext->verificationMode();
 	if (mode == Context::VERIFY_NONE || !_pContext->extendedCertificateVerificationEnabled())
 		return X509_V_OK;
@@ -700,7 +912,7 @@ bool SecureSocketImpl::isLocalHost(const std::string& hostName)
 
 X509* SecureSocketImpl::peerCertificate() const
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (_pSSL)
 		return SSL_get1_peer_certificate(_pSSL);
 	else
@@ -709,7 +921,7 @@ X509* SecureSocketImpl::peerCertificate() const
 
 Poco::Timespan SecureSocketImpl::getMaxTimeoutOrLimit()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	Poco::Timespan remaining_time = _pSocket->getReceiveTimeout();
 	Poco::Timespan send_timeout = _pSocket->getSendTimeout();
 	if (remaining_time < send_timeout)
@@ -730,7 +942,7 @@ bool SecureSocketImpl::mustRetry(int rc, int sslError, int socketError, Poco::Ti
 {
 	if (remaining_time == 0)
 		return false;
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (rc <= 0)
 	{
 		switch (sslError)
@@ -774,7 +986,7 @@ bool SecureSocketImpl::mustRetry(int rc, int sslError, int socketError, Poco::Ti
 
 int SecureSocketImpl::handleError(int rc, int sslError, int error, unsigned long errorCode)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (rc > 0) return rc;
 
 	switch (sslError)
@@ -838,34 +1050,49 @@ int SecureSocketImpl::handleError(int rc, int sslError, int error, unsigned long
 
 void SecureSocketImpl::setPeerHostName(const std::string& peerHostName)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	_peerHostName = peerHostName;
+}
+
+
+std::string SecureSocketImpl::getServerNameIndication() const
+{
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
+	if (!_pSSL)
+		return {};
+
+	const char * serverName = SSL_get_servername(_pSSL, TLSEXT_NAMETYPE_host_name);
+	return serverName ? std::string(serverName) : std::string();
 }
 
 
 void SecureSocketImpl::reset()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	close();
 	if (_pSSL)
 	{
 		SSL_free(_pSSL);
 		_pSSL = nullptr;
 	}
+	/// The filter was freed with the BIO of `_pSSL`.
+	_nonBlockingFilter = nullptr;
+	_nowWriteLength = 0;
+	_nowReceiveEnded = false;
 	_fatalError = false;
 }
 
 
 void SecureSocketImpl::abort()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	_pSocket->shutdown();
 }
 
 
 Session::Ptr SecureSocketImpl::currentSession()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (_pSSL)
 	{
 		SSL_SESSION* pSession = SSL_get1_session(_pSSL);
@@ -885,14 +1112,14 @@ Session::Ptr SecureSocketImpl::currentSession()
 
 void SecureSocketImpl::useSession(Session::Ptr pSession)
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	_pSession = pSession;
 }
 
 
 bool SecureSocketImpl::sessionWasReused()
 {
-	ScopedLock lock(*_mutex);
+	std::lock_guard<std::recursive_mutex> lock(_mutex);
 	if (_pSSL)
 		return SSL_session_reused(_pSSL) != 0;
 	else

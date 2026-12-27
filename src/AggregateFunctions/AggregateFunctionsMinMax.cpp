@@ -1,7 +1,6 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/SingleValueData.h>
-#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 
@@ -20,14 +19,14 @@ namespace
 {
 
 template <typename Data, bool isMin>
-class AggregateFunctionMinMax final : public IAggregateFunctionDataHelper<Data, AggregateFunctionMinMax<Data, isMin>>
+class AggregateFunctionMinMax final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionMinMax<Data, isMin>>
 {
 private:
     SerializationPtr serialization;
 
 public:
     explicit AggregateFunctionMinMax(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionMinMax<Data, isMin>>(argument_types_, {}, argument_types_[0])
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionMinMax<Data, isMin>>(argument_types_, {}, argument_types_[0])
         , serialization(this->result_type->getDefaultSerialization())
     {
         if (!this->result_type->isComparable())
@@ -178,16 +177,14 @@ public:
     }
 
     /// The result is the value of the row with the extreme value, which needs a total order of the values as
-    /// the merge does.
+    /// the merge does. Without one a repeated row still changes nothing: a value replaces the kept one only
+    /// when it is strictly more extreme, and a floating-point `NaN` replaces none.
     [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
     {
-        if (!singleValueTypeIsTotallyOrdered(this->result_type))
-            return {};
-        return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 0, .largest = !isMin};
+        if (singleValueTypeIsTotallyOrdered(this->result_type))
+            return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 0, .largest = !isMin};
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
     }
-
-    /// Floating point is excluded: a repeated `NaN` replaces another `NaN` kept as the result.
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return !WhichDataType(removeLowCardinality(this->result_type)).isFloat(); }
 
 #if USE_EMBEDDED_COMPILER
     [[nodiscard]] bool isCompilable() const override

@@ -3,6 +3,9 @@
 `srvr`, `dirs` and `lgif` with values above 2^31 - 1, as on a Keeper which has
 committed more than 2^31 - 1 transactions (port 9998), and endpoints which
 answer only `mntr`, each like a real server:
+9992 - a ZooKeeper 3.6+ quorum leader with the default metrics provider: only `zk_avg_latency` is a double,
+9993 - the same leader with PrometheusMetricsProvider: every metric is a double, from 10^7 on in E notation,
+       and -1.0 for a file descriptor count the JVM cannot read,
 9994 - a ZooKeeper 3.6+ quorum leader whose metrics provider prints no gauges,
 9995 - a ClickHouse Keeper observer,
 9997 - a ZooKeeper 3.4/3.5 leader with one follower, one observer and three pending syncs."""
@@ -48,6 +51,50 @@ RESPONSES = {
     ),
 }
 
+
+ZOOKEEPER_36_LEADER_RESPONSES = {
+    b"mntr": (
+        "zk_version\t3.6.2-mock\n"
+        "zk_server_state\tleader\n"
+        "zk_avg_latency\t5.7692\n"
+        "zk_max_latency\t42\n"
+        "zk_min_latency\t0\n"
+        "zk_packets_received\t47\n"
+        "zk_packets_sent\t50\n"
+        "zk_outstanding_requests\t0\n"
+        "zk_znode_count\t9\n"
+        "zk_watch_count\t1\n"
+        "zk_ephemerals_count\t2\n"
+        "zk_approximate_data_size\t197\n"
+        "zk_open_file_descriptor_count\t133\n"
+        "zk_max_file_descriptor_count\t524288\n"
+        "zk_learners\t2\n"
+        "zk_synced_followers\t2\n"
+        "zk_pending_syncs\t0\n"
+    ),
+}
+
+ZOOKEEPER_36_PROMETHEUS_LEADER_RESPONSES = {
+    b"mntr": (
+        "zk_version\t3.6.2-mock\n"
+        "zk_server_state\tleader\n"
+        "zk_avg_latency\t1.0E-4\n"
+        "zk_max_latency\t42.0\n"
+        "zk_min_latency\t0.0\n"
+        "zk_packets_received\t1.2345678E7\n"
+        "zk_packets_sent\t1.2345679E7\n"
+        "zk_outstanding_requests\t0.0\n"
+        "zk_znode_count\t5.0\n"
+        "zk_watch_count\t0.0\n"
+        "zk_ephemerals_count\t0.0\n"
+        "zk_approximate_data_size\t197.0\n"
+        "zk_open_file_descriptor_count\t-1.0\n"
+        "zk_max_file_descriptor_count\t524288.0\n"
+        "zk_learners\t2.0\n"
+        "zk_synced_followers\t2.0\n"
+        "zk_pending_syncs\t0.0\n"
+    ),
+}
 
 ZOOKEEPER_LEADER_WITHOUT_METRICS_RESPONSES = {
     b"mntr": (
@@ -98,6 +145,8 @@ def serve(server, responses):
 def main():
     # The fixture waits for 9998, so every other endpoint listens before it.
     extra_servers = [
+        (listen(9992), ZOOKEEPER_36_LEADER_RESPONSES),
+        (listen(9993), ZOOKEEPER_36_PROMETHEUS_LEADER_RESPONSES),
         (listen(9994), ZOOKEEPER_LEADER_WITHOUT_METRICS_RESPONSES),
         (listen(9995), KEEPER_OBSERVER_RESPONSES),
         (listen(9997), ZOOKEEPER_LEADER_WITH_OBSERVER_RESPONSES),

@@ -129,6 +129,9 @@ $CLICKHOUSE_CLIENT -q "
     SELECT dictGet('d_flat', 'value', toUInt64(3)), dictGet('d_flat', 'number', toUInt64(4)), dictGet('d_flat', 'value', toUInt64(100));
     SELECT dictGet('d_direct', 'value', toUInt64(2));
     SELECT dictGet('d_complex', 'value', ('k1', toInt64(10)));
+    SELECT dictHas('d_direct', toUInt64(2)), dictHas('d_direct', toUInt64(100)), dictGetOrNull('d_direct', 'value', toUInt64(100));
+    SELECT dictGet('d_direct', 'value', number) FROM numbers(1, 3) ORDER BY number SETTINGS max_threads = 1;
+    SELECT dictHas('d_complex', ('k1', toInt64(10))), dictHas('d_complex', ('k1', toInt64(20)));
 "
 show_log standalone '"find"'
 

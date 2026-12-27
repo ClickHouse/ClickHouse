@@ -3,6 +3,7 @@
 #include <utility>
 
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NumberTraits.h>
@@ -141,7 +142,7 @@ namespace
     /// Returns the positions used by `indexes[begin, end)` in the order of their first occurrence, the same list as `mapUniqueIndex`.
     template <typename T>
     MutableColumnPtr getUsedPositions(
-        const PaddedPODArray<T> & indexes, size_t begin, size_t end, size_t dictionary_size, size_t num_special_positions)
+        PaddedSpan<const T> indexes, size_t begin, size_t end, size_t dictionary_size, size_t num_special_positions)
     {
         auto res = ColumnVector<T>::create(dictionary_size);
         T * positions = res->getData().data();
@@ -706,8 +707,8 @@ MutableColumnPtr ColumnLowCardinality::cloneNullable() const
 int ColumnLowCardinality::compareAtImpl(size_t n, size_t m, const IColumn & rhs, int nan_direction_hint, const Collator * collator) const
 {
     const auto & low_cardinality_column = assert_cast<const ColumnLowCardinality &>(rhs);
-    size_t n_index = getIndexes().getUInt(n);
-    size_t m_index = low_cardinality_column.getIndexes().getUInt(m);
+    size_t n_index = getIndexAt(n);
+    size_t m_index = low_cardinality_column.getIndexAt(m);
     if (collator)
         return getDictionary().getNestedColumn()->compareAtWithCollation(n_index, m_index, *low_cardinality_column.getDictionary().getNestedColumn(), nan_direction_hint, *collator);
     return getDictionary().compareAt(n_index, m_index, low_cardinality_column.getDictionary(), nan_direction_hint);
@@ -1035,7 +1036,7 @@ void ColumnLowCardinality::updatePermutationWithCollation(const Collator & colla
     updatePermutationImpl(limit, res, equal_ranges, comparator, equal_comparator, DefaultSort(), DefaultPartialSort());
 }
 
-size_t ColumnLowCardinality::estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const
+size_t ColumnLowCardinality::estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const
 {
     const size_t range_size = equal_range.size();
     if (range_size <= 1)
@@ -1050,7 +1051,7 @@ size_t ColumnLowCardinality::estimateCardinalityInPermutedRange(const Permutatio
     return elements.size();
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnLowCardinality::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnLowCardinality::scatter(size_t num_columns, SelectorView selector) const
 {
     auto columns = getIndexes().scatter(num_columns, selector);
     ColumnPtr global_unique_ptr = IColumn::mutate(dictionary.getColumnUniquePtr());
@@ -1146,6 +1147,20 @@ ColumnPtr ColumnLowCardinality::getMinimalDictionary(UInt64 offset, UInt64 limit
     return getDictionary().getNestedColumn()->index(*positions, 0);
 }
 
+void ColumnLowCardinality::filterArrayElements(IColumn::Offsets & offsets, FilterView filt)
+{
+    /// Like `filter` above, writes to the indexes, which the owner of this column has to own uniquely.
+    IColumn & indexes = *idx.getIndexesPtr();
+    switch (idx.getSizeOfIndexType())
+    {
+        case sizeof(UInt8): filterArraysImplInPlace<UInt8>(assert_cast<ColumnUInt8 &>(indexes).getData(), offsets, filt); break;
+        case sizeof(UInt16): filterArraysImplInPlace<UInt16>(assert_cast<ColumnUInt16 &>(indexes).getData(), offsets, filt); break;
+        case sizeof(UInt32): filterArraysImplInPlace<UInt32>(assert_cast<ColumnUInt32 &>(indexes).getData(), offsets, filt); break;
+        case sizeof(UInt64): filterArraysImplInPlace<UInt64>(assert_cast<ColumnUInt64 &>(indexes).getData(), offsets, filt); break;
+        default: throwUnexpectedLowCardinalityIndexType(idx.getSizeOfIndexType());
+    }
+}
+
 PaddedPODArray<UInt64> ColumnLowCardinality::getDistinctIndexes(size_t offset, size_t limit) const
 {
     /// Work and memory are O(limit), not O(dictionary): MergeTreeIndexAggregatorBloomFilter
@@ -1192,7 +1207,7 @@ bool ColumnLowCardinality::containsNull() const
     return getDictionary().nestedColumnIsNullable() && idx.containsDefault();
 }
 
-void ColumnLowCardinality::applyNegatedNullMap(const NullMap & map, size_t offset)
+void ColumnLowCardinality::applyNegatedNullMap(NullMapView map, size_t offset)
 {
     if (!nestedIsNullable())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot apply a null map to {} with a non-nullable dictionary", getName());

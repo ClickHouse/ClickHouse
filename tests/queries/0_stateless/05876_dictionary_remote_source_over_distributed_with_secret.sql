@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- no-fasttest: the cluster secret requires SSL
-
 -- A remote (non-local) ClickHouse dictionary source sends its query without `initial_user`,
 -- and the remote server has to forward it over a cluster with a secret.
 

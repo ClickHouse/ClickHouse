@@ -3,8 +3,8 @@
 #include <IO/CompressionMethod.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
-#include <Interpreters/TreeRewriter.h>
-#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/ActionsDAG.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Storages/PartitionedSink.h>
 #include <Functions/generateSnowflakeID.h>
 #include <Interpreters/Context.h>
@@ -218,7 +218,7 @@ namespace
     }
 }
 
-IPartitionStrategy::IPartitionStrategy(KeyDescription partition_key_description_, const Block & sample_block_, ContextPtr context_)
+IPartitionStrategy::IPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_)
 : partition_key_description(partition_key_description_), sample_block(sample_block_), context(context_)
 {
 }
@@ -236,8 +236,7 @@ const KeyDescription & IPartitionStrategy::getPartitionKeyDescription() const
 IPartitionStrategy::PartitionExpressionActionsAndColumnName
 IPartitionStrategy::getPartitionExpressionActions(ASTPtr & expression_ast) const
 {
-    auto syntax_result = TreeRewriter(context).analyze(expression_ast, sample_block.getNamesAndTypesList());
-    auto actions_dag = ExpressionAnalyzer(expression_ast, syntax_result, context).getActionsDAG(false);
+    auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, sample_block.getNamesAndTypesList(), context);
 
     PartitionExpressionActionsAndColumnName result;
     result.actions = std::make_shared<ExpressionActions>(
@@ -306,7 +305,7 @@ std::shared_ptr<IPartitionStrategy> PartitionStrategyFactory::get(StrategyType s
     }
 }
 
-WildcardPartitionStrategy::WildcardPartitionStrategy(KeyDescription partition_key_description_, const Block & sample_block_, ContextPtr context_)
+WildcardPartitionStrategy::WildcardPartitionStrategy(const KeyDescription & partition_key_description_, const Block & sample_block_, ContextPtr context_)
     : IPartitionStrategy(partition_key_description_, sample_block_, context_)
 {
     auto actions_with_column = getCachedOrBuildActions(
@@ -338,7 +337,7 @@ std::string WildcardPartitionStrategy::getPathForWrite(
 }
 
 HiveStylePartitionStrategy::HiveStylePartitionStrategy(
-    KeyDescription partition_key_description_,
+    const KeyDescription & partition_key_description_,
     const Block & sample_block_,
     ContextPtr context_,
     const std::string & file_format_,

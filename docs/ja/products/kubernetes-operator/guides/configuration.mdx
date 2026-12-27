@@ -324,9 +324,7 @@ spec:
     unhealthyPodEvictionPolicy: AlwaysAllow
 ```
 
-<div id="pdb-policies">
-  ### ポリシー {#pdb-policies}
-</div>
+### ポリシー {#pdb-policies}
 
 `spec.podDisruptionBudget.policy` では、オペレーターが PDB を**どの程度積極的に**管理するかを選択できます。
 
@@ -335,6 +333,8 @@ spec:
 | `Enabled` (default) | オペレーターはリコンサイルのたびに PDB を作成・更新します。これは本番環境で安全に使えるデフォルト設定です。                                                     |
 | `Disabled`          | オペレーターは PDB を**作成せず**、一致するラベルを持つ既存の PDB を**削除**します。あらゆる自発的な中断を許可したい開発用クラスターで便利です。                            |
 | `Ignored`           | オペレーターは PDB を作成も削除もしません。既存の PDB はそのまま維持されます。別のシステム (例: policy admission、GitOps tool) が PDB 管理を担っている場合に使用します。 |
+
+`Enabled` の場合、クラスターが[ゼロにスケーリング](/ja/products/kubernetes-operator/guides/scaling#scaling-to-zero)されている間は、保護対象のポッドが存在しないため、オペレーターは PDB を削除します。
 
 例 — 開発用クラスターで PDB 管理を完全に無効にする:
 
@@ -884,26 +884,23 @@ spec:
   ## ClickHouse の設定 {#clickhouse-settings}
 </div>
 
-<div id="default-user-password">
-  ### `default` ユーザーのパスワード {#default-user-password}
-</div>
+### `default` ユーザーのパスワード {#default-user-password}
 
 `spec.settings.defaultUserPassword` は、組み込みの `default`
 ユーザーのパスワードを設定します。値は、CR に直接記述するのではなく、
-作成した Secret (推奨) または ConfigMap のキーから指定してください。
+作成した Secret のキーから指定してください。
 
 ```yaml
 spec:
   settings:
     defaultUserPassword:
       passwordType: password   # default; see "Password types" below
-      secret:                  # exactly one of secret or configMap
-        name: clickhouse-password   # name of the Secret/ConfigMap
+      secret:
+        name: clickhouse-password   # name of the Secret
         key: password               # the key inside it, not the password value
 ```
 
-`secret` または `configMap` のいずれか一方のみを指定し、どちらの場合も `name` (オブジェクト)
-と `key` (パスワードを保持するエントリ) の両方を指定してください。
+`name` (Secret) と `key` (パスワードを保持するエントリ) の両方を指定してください。
 
 <div id="password-types">
   #### パスワードの種類 {#password-types}
@@ -964,13 +961,15 @@ spec:
         key: password
 ```
 
-<div id="using-configmap-for-user-passwords">
-  #### ConfigMap を使用する {#using-configmap-for-user-passwords}
-</div>
+#### ConfigMap を使用する (非推奨) {#using-configmap-for-user-passwords}
 
-ConfigMap も同じように機能しますが、その内容は Secret のように保護されません。
-機密性のない値、またはすでにハッシュ化されている値にのみ使用してください。たとえば、
-`password_sha256_hex` ダイジェストです。
+<Warning>
+  `configMap` ソースは非推奨であり、`v1alpha2` で削除されます。ConfigMap は Secrets のように保護されず、
+  ソルトなしのパスワードハッシュは総当たりで解読される可能性があります。
+  パスワードは、平文かハッシュ化済みかにかかわらず、Secret に保存してください。
+</Warning>
+
+ConfigMap は Secret と同じように機能しますが、その内容は保護されません。
 
 ```yaml
 spec:
@@ -1040,9 +1039,7 @@ spec:
         readOnly: true
 ```
 
-<div id="database-sync">
-  ### データベース同期 {#database-sync}
-</div>
+### データベース同期 {#database-sync}
 
 新しいレプリカのデータベース自動同期を有効にします。
 
@@ -1054,11 +1051,11 @@ spec:
 
 有効にすると、オペレーターは Replicated テーブルとインテグレーション テーブルを新しいレプリカに同期します。
 
-各レプリカ ポッドには `clickhouse.com/ReplicaInitialized` readiness gate が設定されているため、新しいレプリカは、オペレーターによる初期化が完了した後にのみ パブリック ヘッドレス Service を介して公開されます。初期化時に、`default` データベースは Replicated engine に変換され、スキーマが同期されます。それまでは、オペレーターと他のレプリカは内部 Service を介してそのレプリカにアクセスします。`enableDatabaseSync: false` の場合、オペレーターはレプリカを直ちに初期化済みとしてマークするため、readiness はコンテナー probe のみに従います。
+各レプリカ ポッドには `clickhouse.com/ReplicaInitialized` readiness gate が設定されているため、新しいレプリカは、オペレーターによる初期化が完了した後にのみ パブリック ヘッドレス Service を介して公開されます。初期化時に、`default` データベースは Replicated engine に変換され、スキーマが同期されます。それまでは、オペレーターと他のレプリカは内部 Service を介してそのレプリカにアクセスします。`enableDatabaseSync: false` の場合、オペレーターはレプリカを直ちに初期化済みとしてマークするため、readiness はコンテナー プローブ のみに従います。
 
-オペレーターがデータを含む非 Replicated の `default` データベースを drop することはありません。このようなレプリカもスキーマの準備後にクライアントトラフィックの処理を開始しますが、そのデータベースを自分で解決するまで、クラスターは reason `DefaultDatabaseNotReplicated` を伴う `SchemaInSync=False` を報告します。
+オペレーターがデータを含む非 Replicated の `default` データベースを 削除 することはありません。このようなレプリカもスキーマの準備後にクライアントトラフィックの処理を開始しますが、そのデータベースを自分で解決するまで、クラスターは reason `DefaultDatabaseNotReplicated` を伴う `SchemaInSync=False` を報告します。
 
-scale-down でレプリカが削除される前に、オペレーターはまずそのレプリカへのクライアントトラフィックの振り分けを停止し、公開が停止するまで待機してから、残りのデータを存続するレプリカに複製し、その後で削除します。
+scale-down でレプリカが削除される前に、オペレーターはそのレプリカへのクライアントトラフィックの振り分けを停止し、残りのデータを存続するレプリカに複製し、その後で削除します。シャットダウン時、レプリカは、そのレプリカにしか存在しないデータパーツを存続するレプリカがフェッチするまで、最大 1 分間待機します。[ゼロへのスケーリング](/ja/products/kubernetes-operator/guides/scaling#scaling-to-zero)では存続するレプリカが残らないため、各レプリカはデータを自身のボリューム上に保持します。
 
 ### サーバーロギング {#server-logging}
 

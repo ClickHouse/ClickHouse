@@ -1,0 +1,151 @@
+---
+title: '为什么将 ISO 8601 日期时间字符串插入 Date 列会失败？'
+sidebarTitle: '将 ISO 8601 日期时间插入 Date 列'
+slug: /resources/support-center/knowledge-base/data-import-export/date-time-input-format-does-not-apply-to-date
+description: 'date_time_input_format 设置仅适用于 DateTime 和 DateTime64。Date 列只接受 YYYY-MM-DD 格式，因此像 2018-06-08T01:02:03.000Z 这样的值必须在插入时进行转换。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Formats', 'Errors and Exceptions', 'Data Ingestion']
+keywords: ['Date', 'DateTime', 'ISO 8601', 'date_time_input_format', 'best_effort', 'CANNOT_PARSE_TEXT', 'CANNOT_PARSE_INPUT_ASSERTION_FAILED', 'toDate']
+---
+
+[`date_time_input_format`](/zh/reference/settings/formats/date-time#date_time_input_format) 设置仅用于选择 `DateTime` 和 `DateTime64` 值的文本解析器。`Date` 或 `Date32` 列使用独立的解析器，只能读取纯 `YYYY-MM-DD` 形式的日期字符串，因此无论该设置取何值，像 `2018-06-08T01:02:03.000Z` 这样带时间的日期都会被拒绝。要加载此类值，请先将其作为 `DateTime` 读取，再使用 `toDate` 进行转换，或者直接存储完整的时间戳。
+
+## 复现错误 {#reproducing-the-error}
+
+```sql
+CREATE TABLE events
+(
+    id UInt32,
+    event_date Date
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events FORMAT JSONEachRow {"id": 1, "event_date": "2018-06-08T01:02:03.000Z"}
+```
+
+```text
+Code: 27. DB::Exception: Cannot parse input: expected '"' before: 'T01:02:03.000Z"}': (while reading the value of key event_date): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_INPUT_ASSERTION_FAILED)
+```
+
+解析器读取 `2018-06-08` 后，预期该值到此结束，却遇到了 `T01:02:03.000Z`。如果使用 `INSERT ... VALUES`，报错信息会有所不同，但原因是一样的：
+
+```sql
+INSERT INTO events VALUES (1, '2018-06-08T01:02:03.000Z');
+```
+
+```text
+Code: 6. DB::Exception: Cannot parse string '2018-06-08T01:02:03.000Z' as Date: syntax error at position 23 (parsed just '2018-06-08T01:02:03.000'): while executing 'FUNCTION if(isNull(-dummy-0) : 3, defaultValueOfTypeName('Date') :: 2, _CAST(-dummy-0, 'Date') :: 4) -> if(isNull(-dummy-0), defaultValueOfTypeName('Date'), _CAST(-dummy-0, 'Date')) Date : 1': While executing ValuesBlockInputFormat. (CANNOT_PARSE_TEXT)
+```
+
+两次插入操作均在 `date_time_input_format = 'best_effort'` 设置下执行，自 ClickHouse 26.5 起该值为默认值 (此前为 `basic`) 。`best_effort` 解析器能够识别 ISO 8601 格式，但不会应用于 `Date` 和 `Date32` 列。
+
+## 在插入时转换值 {#convert-the-value-during-the-insert}
+
+使用 [`input`](/zh/reference/functions/table-functions/input) 表函数描述传入的数据。将该字段声明为 `DateTime`，使其由 `best_effort` 解析器读取，再用 `toDate` 进行转换。以下面的 `events.jsonl` 文件为例：
+
+```json
+{"id": 1, "event_date": "2018-06-08T01:02:03.000Z"}
+{"id": 2, "event_date": "2018-06-09T23:30:00+02:00"}
+```
+
+```bash
+clickhouse-client --query "
+    INSERT INTO events
+    SELECT
+        id,
+        toDate(event_date)
+    FROM input('id UInt32, event_date DateTime(\'UTC\')')
+    FORMAT JSONEachRow" < events.jsonl
+```
+
+```sql
+SELECT * FROM events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─event_date─┐
+1. │  1 │ 2018-06-08 │
+2. │  2 │ 2018-06-09 │
+   └────┴────────────┘
+```
+
+如果无法修改客户端发送的查询，可以让客户端将数据写入使用 [`Null`](/zh/reference/engines/table-engines/special/null) 引擎的暂存表，再由 materialized view 完成同样的转换：
+
+```sql
+CREATE TABLE events_landing
+(
+    id UInt32,
+    event_date DateTime('UTC')
+)
+ENGINE = Null;
+
+CREATE MATERIALIZED VIEW events_landing_mv TO events AS
+SELECT
+    id,
+    toDate(event_date) AS event_date
+FROM events_landing;
+```
+
+使用相同的两行数据执行 `INSERT INTO events_landing FORMAT JSONEachRow`，同样会将这两行插入到 `events` 中。
+
+## 或者保留时间 {#or-keep-the-time}
+
+如果数据源发送的是时间戳，可以直接将其按时间戳存储，再从中派生出日期：
+
+```sql
+CREATE TABLE events_with_time
+(
+    id UInt32,
+    event_time DateTime64(3, 'UTC'),
+    event_date Date MATERIALIZED toDate(event_time)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO events_with_time FORMAT JSONEachRow {"id": 1, "event_time": "2018-06-08T01:02:03.000Z"} {"id": 2, "event_time": "2018-06-09T23:30:00+02:00"}
+
+SELECT
+    id,
+    event_time,
+    event_date
+FROM events_with_time
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬──────────────event_time─┬─event_date─┐
+1. │  1 │ 2018-06-08 01:02:03.000 │ 2018-06-08 │
+2. │  2 │ 2018-06-09 21:30:00.000 │ 2018-06-09 │
+   └────┴─────────────────────────┴────────────┘
+```
+
+## 注意时区 {#mind-the-time-zone}
+
+带有 `Z` 或 UTC 偏移量的字符串表示一个时间点，其对应的日历日期取决于在哪个时区下查看。`toDate` 使用 `DateTime` 值的时区；如未显式设置，则为服务器时区或会话时区。上面的示例将其固定为 `UTC`。若要让日期与字符串中写的完全一致，请改为截取字符串的前 10 个字符：
+
+```sql
+SELECT
+    toDate(parseDateTimeBestEffort('2018-06-08T01:02:03.000Z', 'UTC')) AS utc_date,
+    toDate(parseDateTimeBestEffort('2018-06-08T01:02:03.000Z', 'America/New_York')) AS new_york_date,
+    toDate(substring('2018-06-08T01:02:03.000Z', 1, 10)) AS date_as_written;
+```
+
+```text
+   ┌───utc_date─┬─new_york_date─┬─date_as_written─┐
+1. │ 2018-06-08 │    2018-06-07 │      2018-06-08 │
+   └────────────┴───────────────┴─────────────────┘
+```
+
+<Note>
+  `INSERT ... VALUES` 允许将不带时区后缀的日期时间值 (例如 `'2018-06-08 01:02:03'` 或 `'2018-06-08T01:02:03.000'`) 写入 `Date` 列，并丢弃其中的时间部分。此行为是 `Values` 格式所特有的：对于无法直接解析的值，该格式会将其作为 SQL 表达式求值。同样的值在 `JSONEachRow`、`CSV` 和 `TSV` 格式中会被拒绝，因此请勿依赖此行为。
+</Note>
+
+## 相关页面 {#related-pages}
+
+* [`date_time_input_format` 设置](/zh/reference/settings/formats/date-time#date_time_input_format)
+* [`Date` 数据类型](/zh/reference/data-types/date)
+* [`DateTime64` 数据类型](/zh/reference/data-types/datetime64)
+* [`parseDateTimeBestEffort` 函数](/zh/reference/functions/regular-functions/type-conversion-functions#parseDateTimeBestEffort)

@@ -54,6 +54,11 @@
   <query>SELECT count() FROM hits_10m_single WHERE hasPhrase(SearchPhrase, 'master video')</query>
   <query>SELECT count() FROM hits_10m_single WHERE hasPhrase(SearchPhrase, 'grand world')</query>
 
+  <query>SELECT count() FROM hits_10m_single WHERE hasPhrase(SearchPhrase, 'video')</query>
+  <query>SELECT count() FROM hits_10m_single WHERE hasPhrase(SearchPhrase, 'mail')</query>
+  <query>SELECT count() FROM hits_10m_single WHERE NOT hasPhrase(SearchPhrase, 'mail')</query>
+  <query>SELECT count() FROM hits_10m_single WHERE hasPhrase(SearchPhrase, 'video') AND WatchID &gt;= 10</query>
+
   <query>SELECT token, cardinality FROM mergeTreeTextIndex(currentDatabase(), hits_10m_single, idx_sp) FORMAT Null</query>
 
   <drop_query>ALTER TABLE hits_10m_single DROP INDEX idx_sp</drop_query>

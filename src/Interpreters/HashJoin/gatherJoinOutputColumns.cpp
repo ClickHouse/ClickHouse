@@ -1128,7 +1128,7 @@ void resolveGatherNode(
         /// The emit writes into the type's own column class, so the stored class has to be it.
         const MutableColumnPtr emit_column = type->createColumn();
         const IColumn & emit_column_ref = *emit_column;
-        if (typeid(emit_column_ref) != typeid(column))
+        if (!typeidEquals(typeid(emit_column_ref), typeid(column)))
             throwTypeDisagrees(*type, column);
         node.column_type = &typeid(column);
     }
@@ -1154,7 +1154,7 @@ void resolveGatherNode(
                 break;
             case String: node.aux_by_block.resize(num_blocks); break;
             case Variant:
-                if (planes.children.empty() || planes.children.size() >= ColumnVariant::NULL_DISCRIMINATOR)
+                if (planes.children.empty() || planes.children.size() > ColumnVariant::MAX_NESTED_COLUMNS)
                     throwNoGatherKernel(*type, column, "the local discriminator does not fit beside the NULL one");
                 node.aux_by_block.resize(num_blocks);
                 node.local_to_global_by_block.resize(num_blocks * planes.children.size());

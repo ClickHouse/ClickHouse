@@ -313,7 +313,9 @@ function runEndpointTests()
 function testAsUserIdentifiedBy()
 {
     local auth_type="${1}"
-    local password="password"
+    # Not a plain word: the values of a query are hidden in its error messages wherever they appear as a whole
+    # word, and `password` would hide the same word in "Invalid user or password" of the PostgreSQL endpoint.
+    local password="s3ss10n_l0g_t3st_pa55"
 
     cleanup
 

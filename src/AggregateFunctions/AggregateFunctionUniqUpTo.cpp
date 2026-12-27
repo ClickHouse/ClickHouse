@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime.h>
 
+#include <Common/transformEndianness.h>
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
 
@@ -113,7 +114,18 @@ struct AggregateFunctionUniqUpToData
 
         /// Write values only if the state is not overflowed. Otherwise, they are not needed, and only the fact that the state is overflowed is important.
         if (count <= threshold)
-            wb.write(data_ptr, count * sizeof(T));
+        {
+            /// The values are little-endian in the state on every platform.
+            if constexpr (std::endian::native == std::endian::little)
+            {
+                wb.write(data_ptr, count * sizeof(T));
+            }
+            else
+            {
+                for (size_t i = 0; i < count; ++i)
+                    writeBinaryLittleEndian(load(i), wb);
+            }
+        }
     }
 
     void read(ReadBuffer & rb, UInt8 threshold)
@@ -121,7 +133,19 @@ struct AggregateFunctionUniqUpToData
         readBinary(count, rb);
 
         if (count <= threshold)
+        {
             rb.readStrict(data_ptr, count * sizeof(T));
+
+            if constexpr (std::endian::native != std::endian::little)
+            {
+                for (size_t i = 0; i < count; ++i)
+                {
+                    T value = load(i);
+                    transformEndianness<std::endian::native, std::endian::little>(value);
+                    store(i, value);
+                }
+            }
+        }
     }
 
     /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
@@ -190,6 +214,34 @@ struct AggregateFunctionUniqUpToData<Int256> : AggregateFunctionUniqUpToData<UIn
     }
 };
 
+template <>
+struct AggregateFunctionUniqUpToData<UInt512> : AggregateFunctionUniqUpToData<UInt64>
+{
+    /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
+    void ALWAYS_INLINE add(const IColumn & column, size_t row_num, UInt8 threshold)
+    {
+        if (count > threshold)
+            return;
+
+        UInt512 value = assert_cast<const ColumnVector<UInt512> &>(column).getData()[row_num];
+        insert(sipHash64(value), threshold);
+    }
+};
+
+template <>
+struct AggregateFunctionUniqUpToData<Int512> : AggregateFunctionUniqUpToData<UInt64>
+{
+    /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
+    void ALWAYS_INLINE add(const IColumn & column, size_t row_num, UInt8 threshold)
+    {
+        if (count > threshold)
+            return;
+
+        Int512 value = assert_cast<const ColumnVector<Int512> &>(column).getData()[row_num];
+        insert(sipHash64(value), threshold);
+    }
+};
+
 
 template <typename T>
 class AggregateFunctionUniqUpTo final : public IAggregateFunctionDataHelper<AggregateFunctionUniqUpToData<T>, AggregateFunctionUniqUpTo<T>>
@@ -199,7 +251,7 @@ private:
 
 public:
     AggregateFunctionUniqUpTo(UInt8 threshold_, const DataTypes & argument_types_, const Array & params_)
-        : IAggregateFunctionDataHelper<AggregateFunctionUniqUpToData<T>, AggregateFunctionUniqUpTo<T>>(argument_types_, params_, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<AggregateFunctionUniqUpToData<T>, AggregateFunctionUniqUpTo<T>>(argument_types_, params_, make_intrusive<DataTypeUInt64>())
         , threshold(threshold_)
     {
     }
@@ -212,6 +264,15 @@ public:
     [[nodiscard]] String getName() const override { return "uniqUpTo"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    /// A floating-point `NaN` is never `==` to a kept one, so each `NaN` counts.
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        if constexpr (is_floating_point<T>)
+            return {};
+        else
+            return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
@@ -255,7 +316,7 @@ private:
 
 public:
     AggregateFunctionUniqUpToVariadic(const DataTypes & arguments, const Array & params, UInt8 threshold_)
-        : IAggregateFunctionDataHelper<AggregateFunctionUniqUpToData<UInt64>, AggregateFunctionUniqUpToVariadic<is_exact, argument_is_tuple>>(arguments, params, std::make_shared<DataTypeUInt64>())
+        : IAggregateFunctionDataHelper<AggregateFunctionUniqUpToData<UInt64>, AggregateFunctionUniqUpToVariadic<is_exact, argument_is_tuple>>(arguments, params, make_intrusive<DataTypeUInt64>())
         , threshold(threshold_)
     {
         if (argument_is_tuple)
@@ -272,6 +333,11 @@ public:
     [[nodiscard]] String getName() const override { return "uniqUpTo"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
