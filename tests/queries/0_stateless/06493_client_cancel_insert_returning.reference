@@ -1,0 +1,7 @@
+sending data: client exited with 0
+sending data: query stopped
+waiting for result: client exited with 0
+waiting for result: query stopped
+clickhouse-local: client exited with 0
+1
+early end: client exited with 0

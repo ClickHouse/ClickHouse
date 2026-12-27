@@ -1628,6 +1628,10 @@ std::optional<Poco::Net::SocketAddress> Connection::getResolvedAddress() const
 
 bool Connection::poll(size_t timeout_microseconds)
 {
+    /// `checkPacket` has already read the type of the next packet, and the packet may have nothing else to read.
+    if (last_input_packet_type.has_value())
+        return true;
+
     ensureConnected();
     return in->poll(timeout_microseconds);
 }

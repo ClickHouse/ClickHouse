@@ -3113,6 +3113,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             [&](const Progress & progress) { onProgress(progress); });
     }, settings_pinned_for_running_query);
 
+    bool receive_returning_result = false;
     try
     {
         if (send_external_tables)
@@ -3140,7 +3141,10 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
             setInsertionTable(parsed_insert_query);
 
             sendData(sample, columns_description, parsed_query);
-            receiveEndOfQueryForInsert(parsed_query);
+            if (parsed_insert_query.returning)
+                receive_returning_result = true;
+            else
+                receiveEndOfQueryForInsert(parsed_query);
         }
     }
     catch (...)
@@ -3157,6 +3161,15 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
         {
         }
         throw;
+    }
+
+    /// Outside of the `try`: after a local error `receiveResult` has already received the rest of the exchange.
+    if (receive_returning_result)
+    {
+        receiveResult(parsed_query, /*signals_before_stop=*/ 1, /*partial_result_on_first_cancel=*/ false);
+        /// The server may have failed before it received all the data, see `receiveEndOfQueryForInsert`.
+        if (server_exception)
+            connection->disconnect();
     }
 }
 
@@ -3417,15 +3430,16 @@ void ClientBase::sendDataFromPipe(Pipe && pipe, ASTPtr parsed_query, bool have_m
     Block block;
     while (executor.pull(block))
     {
-        if (!cancelled && query_interrupt_handler.cancelled())
+        /// Check if server send Log packet
+        receiveLogsAndProfileEvents(parsed_query);
+
+        if (query_interrupt_handler.cancelled())
         {
-            cancelQuery();
+            if (!cancelled)
+                cancelQuery();
             executor.cancel();
             return;
         }
-
-        /// Check if server send Log packet
-        receiveLogsAndProfileEvents(parsed_query);
 
         /// Check if server send Exception packet
         auto packet_type = connection->checkPacket(0);
@@ -3478,7 +3492,7 @@ void ClientBase::receiveLogsAndProfileEvents(ASTPtr parsed_query)
 {
     auto packet_type = connection->checkPacket(0);
 
-    while (packet_type && (*packet_type == Protocol::Server::Log
+    while (!query_interrupt_handler.cancelled() && packet_type && (*packet_type == Protocol::Server::Log
             || *packet_type == Protocol::Server::ProfileEvents
             || *packet_type == Protocol::Server::TimezoneUpdate
             || *packet_type == Protocol::Server::Data
