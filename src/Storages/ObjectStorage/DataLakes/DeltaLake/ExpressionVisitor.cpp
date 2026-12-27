@@ -253,7 +253,8 @@ public:
             throw DB::Exception(DB::ErrorCodes::FAULT_INJECTED, "Injecting fault for makeNewList");
         });
 
-        size_t id = list_counter++;
+        size_t id = list_counter;
+        ++list_counter;
         auto [it, inserted] = node_lists.emplace(id, DB::ActionsDAG::NodeRawConstPtrs{});
         chassert(inserted);
         if (capacity_hint > 0)
@@ -266,7 +267,9 @@ public:
     {
         chassert(type);
         auto col = assert_cast<const DB::ColumnConst &>(*type->createColumnConst(0, value)).getPtr();
-        auto name = "const_" + DB::toString(literal_counter++);
+        const size_t literal_id = literal_counter;
+        ++literal_counter;
+        auto name = "const_" + DB::toString(literal_id);
 
         const auto & node = dag->addColumn(std::move(col), std::move(type), std::move(name));
 

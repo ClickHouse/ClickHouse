@@ -249,7 +249,7 @@ static bool isReaderOnlyVirtualColumn(const String & name)
 
 std::string_view findHivePartitioningInPath(const String & path)
 {
-    auto key_values = HivePartitioningUtils::parseHivePartitioningKeysAndValues(path);
+    auto key_values = HivePartitioningUtils::parseHivePartitioningForQueue(path);
 
     if (key_values.empty())
         return std::string_view();

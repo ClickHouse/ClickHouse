@@ -41,7 +41,7 @@ void ExpressionStatistics::dump(WriteBuffer & out) const
         out << "`" << column.first << "` NDV : " << column.second.num_distinct_values
             << " avg_bytes: " << column.second.avg_bytes << "\n";
     UnorderedSetWithMemoryTracking<const void *> visited_classes;
-    for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
+    for (const auto & [member, class_ptr] : equivalences.getMembersInOrder())
     {
         if (!class_ptr || !visited_classes.insert(class_ptr.get()).second)
             continue;

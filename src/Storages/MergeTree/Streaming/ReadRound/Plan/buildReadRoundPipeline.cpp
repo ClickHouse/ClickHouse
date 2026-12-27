@@ -27,11 +27,14 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <Processors/Sources/SourceFromSingleChunk.h>
+#include <Processors/ResizeProcessor.h>
+#include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Streaming/Markers.h>
+#include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
 
 #include <Core/Block.h>
 #include <Core/SortDescription.h>
+#include <Core/Streaming/StreamColumns.h>
 
 #include <algorithm>
 #include <memory>
@@ -110,6 +113,25 @@ QueryPlanPtr buildPartitionCommitOrderReadPlan(
     return plan;
 }
 
+ActionsDAG makeOutputActions(const Block & header, const Block & output_header, const StreamSettings & stream_settings, const ContextPtr & context)
+{
+    ActionsDAG actions(header.getColumnsWithTypeAndName());
+
+    if (stream_settings.watermark)
+    {
+        const auto & time_attribute = actions.findInOutputs(stream_settings.watermark->time_attribute_column);
+        actions.getOutputs().push_back(&actions.addAlias(time_attribute, getStreamColumnName(StreamColumn::TimeAttribute)));
+    }
+
+    auto convert = ActionsDAG::makeConvertingActions(
+        actions.getResultColumns(),
+        output_header.getColumnsWithTypeAndName(),
+        ActionsDAG::MatchColumnsMode::Name,
+        context);
+
+    return ActionsDAG::merge(std::move(actions), std::move(convert));
+}
+
 Pipe buildPartitionReadingPipeline(
     const ReadRoundContext & reading_context,
     const ReadState & state,
@@ -154,20 +176,24 @@ Pipe buildPartitionReadingPipeline(
     }
 
     /// Add projection to required header.
-    auto convert = ActionsDAG::makeConvertingActions(
-        plan->getCurrentHeader()->getColumnsWithTypeAndName(),
-        output_header->getColumnsWithTypeAndName(),
-        ActionsDAG::MatchColumnsMode::Name,
-        context);
-    plan->addStep(std::make_unique<ExpressionStep>(plan->getCurrentHeader(), std::move(convert)));
+    auto output_actions = makeOutputActions(*plan->getCurrentHeader(), *output_header, stream_settings, context);
+    plan->addStep(std::make_unique<ExpressionStep>(plan->getCurrentHeader(), std::move(output_actions)));
 
     auto builder = plan->buildQueryPipeline(opt_settings, BuildQueryPipelineSettings(context));
     return QueryPipelineBuilder::getPipe(std::move(*builder), resources);
 }
 
-Pipe makePlaceholderPipe(const SharedHeader & output_header, Chunk chunk)
+Pipe makePlaceholderPipe(const SharedHeader & output_header, const Field & watermark, bool is_idle)
 {
-    return Pipe(std::make_shared<SourceFromSingleChunk>(output_header, std::move(chunk)));
+    Chunks markers;
+
+    if (!watermark.isNull())
+        markers.push_back(WatermarkMarker::create(*output_header, watermark));
+
+    if (is_idle)
+        markers.push_back(IdleMarker::create(*output_header));
+
+    return Pipe(std::make_shared<SourceFromChunks>(output_header, std::move(markers)));
 }
 
 }
@@ -206,7 +232,14 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
     if (stream_settings.watermark)
     {
         for (const auto & partition_id : partitions.caught_up_partitions)
-            pipes.emplace_back(makePlaceholderPipe(output_header, WatermarkMarker::create(*output_header, state.getPartitionWatermark(partition_id))));
+            pipes.emplace_back(makePlaceholderPipe(output_header, state.getPartitionWatermark(partition_id), /*is_idle=*/false));
+
+        for (const auto & partition_id : partitions.idle_partitions)
+            pipes.emplace_back(makePlaceholderPipe(output_header, state.getPartitionWatermark(partition_id), /*is_idle=*/true));
+
+        const bool is_global_idle = partitions.pending_partitions.empty() && partitions.caught_up_partitions.empty() && partitions.idle_partitions.empty();
+        if (is_global_idle)
+            pipes.emplace_back(makePlaceholderPipe(output_header, Field{}, /*is_idle=*/true));
     }
 
     if (pipes.empty())
@@ -214,10 +247,11 @@ std::optional<ReadRoundPipeline> buildReadRoundPipeline(
 
     result.pipe = Pipe::unitePipes(std::move(pipes));
 
+    const bool is_bounded_read = !stream_settings.subscribe_for_updates;
     if (stream_settings.watermark)
-        result.pipe.calibrateWatermarks(1, state.getGlobalWatermark());
+        result.pipe.addTransform(std::make_shared<CalibrateWatermarksProcessor>(result.pipe.getSharedHeader(), result.pipe.numOutputPorts(), /*num_outputs=*/1, state.getGlobalWatermark(), state.isSourceIdle(), is_bounded_read));
     else
-        result.pipe.resize(1);
+        result.pipe.addTransform(std::make_shared<ResizeProcessor>(result.pipe.getSharedHeader(), result.pipe.numOutputPorts(), /*num_outputs=*/1));
 
     return result;
 }
