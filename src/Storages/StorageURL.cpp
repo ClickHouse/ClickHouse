@@ -220,8 +220,8 @@ bool urlPathHasListableGlobs(std::string_view uri)
 {
     const size_t scheme_pos = uri.find("://");
     const size_t authority_start = (scheme_pos == std::string_view::npos) ? 0 : scheme_pos + 3;
-    const size_t path_start = uri.find('/', authority_start);
-    if (path_start == std::string_view::npos)
+    const size_t path_start = uri.find_first_of("/?#", authority_start);
+    if (path_start == std::string_view::npos || uri[path_start] != '/')
         return false;
 
     const size_t path_end = uri.find_first_of("?#", path_start);
