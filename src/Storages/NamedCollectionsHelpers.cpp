@@ -606,6 +606,10 @@ void collectNestedTableFunctionNamedCollections(const ASTPtr & ast, std::vector<
         children_in_table_position = in_table_position;
     else if (ast->as<ASTTableExpression>())
         children_in_table_position = true;
+    /// A `key = value` override among the arguments of a table function: the value can be a table function
+    /// target, such as `remote(nc, database = url(nc_inner))`.
+    else if (const auto * equals = ast->as<ASTFunction>(); equals && equals->name == "equals" && in_table_position)
+        children_in_table_position = true;
 
     if (const auto * function = ast->as<ASTFunction>(); function && function->arguments && in_table_position
         && TableFunctionFactory::instance().isTableFunctionName(function->name))
