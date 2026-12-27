@@ -1775,7 +1775,8 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
         for (const auto & try_result : try_results)
         {
             min_worker_protocol_version = std::min(min_worker_protocol_version, try_result->getWorkerClusterFunctionProtocolVersion());
-            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index++ };
+            IConnections::ReplicaInfo replica_info{ .number_of_current_replica = replica_index };
+            ++replica_index;
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
                 std::vector<IConnectionPool::Entry>{try_result},
@@ -2809,6 +2810,7 @@ void registerStorageDistributed(StorageFactory & factory)
         .supports_schema_inference = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
         /// The sharding key.
         .is_expression_argument_fn = [](const ASTs &, size_t position) { return position == 3; },
@@ -3251,6 +3253,7 @@ void registerStorageRemote(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_quantized_codec = true,
         .is_expression_argument_fn = isRemoteExpressionArgument,
     };

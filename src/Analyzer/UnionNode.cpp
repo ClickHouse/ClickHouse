@@ -181,6 +181,16 @@ void UnionNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
         else if (auto * union_node_typed = query_node->as<UnionNode>())
             union_node_typed->removeUnusedProjectionColumns(used_projection_columns_indexes);
     }
+
+    if (!projection_column_display_names.empty())
+    {
+        Names kept_display_names;
+        kept_display_names.reserve(used_projection_columns_indexes.size());
+        for (size_t i = 0; i < projection_column_display_names.size(); ++i)
+            if (used_projection_columns_indexes.contains(i))
+                kept_display_names.push_back(projection_column_display_names[i]);
+        projection_column_display_names = std::move(kept_display_names);
+    }
 }
 
 void UnionNode::addCorrelatedColumn(const QueryTreeNodePtr & correlated_column)
@@ -269,6 +279,7 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
         && recursive_cte_key_columns == rhs_typed.recursive_cte_key_columns
         && cte_name == rhs_typed.cte_name
         && union_mode == rhs_typed.union_mode
+        && projection_column_display_names == rhs_typed.projection_column_display_names
         && settings_changes == rhs_typed.settings_changes
         && default_settings == rhs_typed.default_settings
         && query_parameters == rhs_typed.query_parameters;
@@ -340,6 +351,7 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
     result_union_node->recursive_cte_table = recursive_cte_table;
     result_union_node->recursive_cte_key_columns = recursive_cte_key_columns;
     result_union_node->cte_name = cte_name;
+    result_union_node->projection_column_display_names = projection_column_display_names;
 
     return result_union_node;
 }
