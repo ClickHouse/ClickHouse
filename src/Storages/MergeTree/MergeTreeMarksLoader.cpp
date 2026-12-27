@@ -335,7 +335,9 @@ void MergeTreeMarksLoader::startAsyncLoadOfRanges(const MarkRanges & ranges)
         return range_future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     });
 
-    /// The destructor waits for the job, so the job can use this loader.
+    /// The destructor waits for the job, so the job can use this loader. The place for the future of the job is
+    /// allocated before the job is scheduled: nothing may throw between the scheduling and the `push_back`.
+    range_futures.reserve(range_futures.size() + 1);
     range_futures.push_back(scheduleFromThreadPoolUnsafe<void>(
         [this, loaded_marks, reader_of_job = std::move(reader), ranges]
         {
