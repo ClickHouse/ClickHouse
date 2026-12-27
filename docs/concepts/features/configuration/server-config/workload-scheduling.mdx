@@ -110,7 +110,7 @@ To customize workload the following settings could be used:
 * `max_bytes_inflight` - the limit on the total inflight bytes for concurrent requests in this workload.
 * `max_bytes_per_second` - the limit on byte read or write rate of this workload.
 * `max_burst_bytes` - the maximum number of bytes that could be processed by the workload without being throttled (for every resource independently).
-* `max_concurrent_threads` - the limit on the number of threads for queries in this workload.
+* `max_concurrent_threads` - the limit on the number of threads for queries in this workload. This is a soft limit: with more running queries than this number, the workload can use more CPU cores than the limit. To limit the CPU usage itself, use `max_cpus`.
 * `max_concurrent_threads_ratio_to_cores` - the same as `max_concurrent_threads`, but normalized to the number of available CPU cores.
 * `max_cpus` - the limit on the number of CPU cores to serve queries in this workload.
 * `max_cpu_share` - the same as `max_cpus`, but normalized to the number of available CPU cores.
