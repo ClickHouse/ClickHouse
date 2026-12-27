@@ -14,8 +14,12 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTRefreshStrategy.h>
 #include <Parsers/queryNormalization.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/Common/RowPolicyDefs.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -74,6 +78,11 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 log_queries_cut_to_length;
+    extern const SettingsMap additional_table_filters;
+    extern const SettingsString additional_result_filter;
+    extern const SettingsUInt64 max_query_size;
+    extern const SettingsUInt64 max_parser_depth;
+    extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsDouble limit;
     extern const SettingsDouble offset;
     extern const SettingsOverflowMode distinct_overflow_mode;
@@ -424,6 +433,61 @@ namespace
         check_overflow_mode("join_overflow_mode", query_settings[Setting::join_overflow_mode]);
         check_overflow_mode("transfer_overflow_mode", query_settings[Setting::transfer_overflow_mode]);
         check_overflow_mode("distinct_overflow_mode", query_settings[Setting::distinct_overflow_mode]);
+
+        /// The filters of `additional_table_filters` and `additional_result_filter` (also when they come from a profile)
+        /// and the row policies of the source are added to the query only by the analyzer, after the check above,
+        /// so an `IN table` or `joinGet` in them is not visible in the query. They are checked here, both when
+        /// the view is created and on every refresh, because the settings and the row policies can change in between.
+        auto check_filter = [&](const ASTPtr & filter, const InOperandScope & scope, const String & description)
+        {
+            if (!filter)
+                return;
+            if (auto table = findTableOperand(*filter, scope, settings_context))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Incremental refresh requires exactly one source table, but {} references another table ({}) in `IN` or `joinGet`",
+                    description, *table);
+        };
+        auto parse_filter = [&](const String & filter)
+        {
+            ParserExpression parser;
+            return parseQuery(parser, filter.data(), filter.data() + filter.size(), "additional filter",
+                query_settings[Setting::max_query_size], query_settings[Setting::max_parser_depth],
+                query_settings[Setting::max_parser_backtracks]);
+        };
+
+        /// A filter of the source sees its columns, but not the aliases of the query.
+        InOperandScope source_filter_scope;
+        source_filter_scope.source_qualifiers = in_operand_scope.source_qualifiers;
+        source_filter_scope.source_columns = in_operand_scope.source_columns;
+
+        if (const auto * source_identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>())
+        {
+            const auto source_id = settings_context->tryResolveStorageID(source_identifier->getTableId());
+            const auto source_alias = source_table_expr.database_and_table_name->tryGetAlias();
+
+            /// Match the filters in the same way as the analyzer does (see `parseAdditionalFilterAstIfNeeded`), but
+            /// a short name of the table matches regardless of the current database, to fail closed.
+            for (const auto & additional_filter : query_settings[Setting::additional_table_filters].value)
+            {
+                const auto & tuple = additional_filter.safeGet<Tuple>();
+                const auto & table = tuple.at(0).safeGet<String>();
+                const auto & filter = tuple.at(1).safeGet<String>();
+                if ((!source_alias.empty() && table == source_alias) || table == source_id.getTableName()
+                    || table == source_id.getFullNameNotQuoted())
+                    check_filter(parse_filter(filter), source_filter_scope,
+                        fmt::format("the filter of `additional_table_filters` for {}", table));
+            }
+
+            if (!source_id.database_name.empty())
+            {
+                if (auto row_policy_filter = settings_context->getRowPolicyFilter(
+                        source_id.database_name, source_id.table_name, RowPolicyFilterType::SELECT_FILTER))
+                    check_filter(row_policy_filter->expression, source_filter_scope, "a row policy of the source");
+            }
+        }
+
+        if (const auto & result_filter = query_settings[Setting::additional_result_filter].value; !result_filter.empty())
+            check_filter(parse_filter(result_filter), in_operand_scope, "the filter of `additional_result_filter`");
 
         const auto * identifier = source_table_expr.database_and_table_name->as<ASTTableIdentifier>();
         if (!identifier)
