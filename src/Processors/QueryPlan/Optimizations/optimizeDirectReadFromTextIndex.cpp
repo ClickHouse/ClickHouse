@@ -42,6 +42,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Storages/MergeTree/AlterConversions.h>
@@ -53,6 +54,7 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/MergeTree/StreamFromMergeTree.h>
+#include <Storages/MergeTree/TextIndexFallback.h>
 #include <base/defines.h>
 
 namespace DB::ErrorCodes
@@ -660,7 +662,7 @@ private:
                 && search_query->getDirectReadMode() != TextIndexDirectReadMode::None)
             {
                 if (auto virtual_column_name = text_index_condition.tryGetVirtualColumnName(*search_query, index_name))
-                    condition.virtual_column = {*virtual_column_name, make_intrusive<DataTypeUInt8>(), search_query, nullptr};
+                    condition.virtual_column = {*virtual_column_name, make_intrusive<DataTypeUInt8>(), search_query, nullptr, nullptr};
             }
 
             selected_conditions.push_back(std::move(condition));
@@ -944,6 +946,28 @@ private:
         return &actions_dag.addAlias(*new_function_node, function_node.result_name);
     }
 
+    /// See `IndexReadTask::Column::predicate`.
+    static std::shared_ptr<const ActionsDAG> createPredicateOfVirtualColumn(
+        const ActionsDAG::Node & function_node, const String & column_name, const DataTypePtr & column_type, const ContextPtr & context)
+    {
+        auto predicate = std::make_shared<ActionsDAG>(ActionsDAG::cloneSubDAG({&function_node}, /*remove_aliases=*/ false));
+        const auto * node = predicate->getOutputs().front();
+
+        /// The index reader fills 0 for the rows where the predicate is NULL.
+        if (canContainNull(*node->result_type))
+        {
+            auto zero_type = make_intrusive<DataTypeUInt8>();
+            const auto & zero = predicate->addColumn(zero_type->createColumnConst(0, 0), zero_type, "0");
+            node = &predicate->addFunction(FunctionFactory::instance().get("ifNull", context), {node, &zero}, "");
+        }
+
+        if (!node->result_type->equals(*column_type))
+            node = &predicate->addCast(*node, column_type, "", context);
+
+        predicate->getOutputs() = {&predicate->addAlias(*node, column_name)};
+        return predicate;
+    }
+
     /// Optimizes text-search functions by replacing them with virtual columns.
     const ActionsDAG::Node * replaceFunctionsToVirtualColumns(
         const ActionsDAG::Node & function_node,
@@ -1004,7 +1028,10 @@ private:
                 /// Shared, not cloned: a stored default expression is immutable, `addDefaultRequiredExpressionsRecursively` clones it before use.
                 /// Do not execute the default expression for hint mode, because it will be executed anyway in the original predicate.
                 if (column.search_query->getDirectReadMode() == TextIndexDirectReadMode::Exact)
+                {
                     column.default_expression = exact_default_expression;
+                    column.predicate = createPredicateOfVirtualColumn(function_node, column.name, column.type, context);
+                }
                 else if (column.search_query->getDirectReadMode() == TextIndexDirectReadMode::Hint)
                     column.default_expression = make_intrusive<ASTLiteral>(Field(1));
 
@@ -1070,13 +1097,50 @@ private:
     }
 };
 
+/// The names which the conditions from `conditions_order` have in the filter after it was rewritten to `filter_dag`.
+static Names getNamesOfRewrittenConditions(const ActionsDAG & filter_dag, const Names & conditions_order)
+{
+    /// The rewrite makes a condition an alias of its replacement, and `FilterStep` removes such aliases.
+    UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> replacements;
+    for (const auto & node : filter_dag.getNodes())
+        if (node.type == ActionsDAG::ActionType::ALIAS)
+            replacements.emplace(node.result_name, node.getWithoutAlias());
+
+    Names names;
+    for (const auto & name : conditions_order)
+    {
+        if (auto it = replacements.find(name); it != replacements.end())
+        {
+            for (const auto * condition : ActionsDAG::extractConjunctionAtomsInWrittenOrder(it->second))
+                names.push_back(condition->result_name);
+        }
+        else
+        {
+            names.push_back(name);
+        }
+    }
+    return names;
+}
+
+/// `can_reorder_conditions` is false for the conditions whose order is chosen by the user.
 static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     ReadFromMergeTree & read_from_merge_tree_step,
     ActionsDAG & filter_dag,
     const TextIndexReadInfos & text_index_read_infos,
     const String & filter_column_name,
-    bool direct_read_from_text_index)
+    bool direct_read_from_text_index,
+    bool can_reorder_conditions)
 {
+    /// The filter that would run without the direct read. The preprocessors of the indexes can throw, so they are in it: such a
+    /// condition must stay behind the conditions written before it. The conditions keep the names of the original filter.
+    std::optional<ActionsDAG> filter_dag_without_direct_read;
+    if (direct_read_from_text_index && can_reorder_conditions)
+    {
+        filter_dag_without_direct_read = filter_dag.clone();
+        TextIndexDAGReplacer(*filter_dag_without_direct_read, text_index_read_infos, /*direct_read_from_text_index=*/ false)
+            .replace(read_from_merge_tree_step.getContext(), filter_column_name);
+    }
+
     TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index);
     auto result = replacer.replace(read_from_merge_tree_step.getContext(), filter_column_name);
     if (!result)
@@ -1089,6 +1153,15 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     /// so the caller can update the filter column name to match the modified DAG.
     if (result->index_read_tasks.empty())
         return result->filter_node;
+
+    /// Here the step still reads the columns of the original filter.
+    if (filter_dag_without_direct_read && !getTextIndexPredicates(result->index_read_tasks).empty())
+    {
+        const auto conditions_order = getNamesOfRewrittenConditions(
+            filter_dag, getOrderOfPrewhereConditions(read_from_merge_tree_step, *filter_dag_without_direct_read, filter_column_name));
+        for (auto & [_, index_read_task] : result->index_read_tasks)
+            index_read_task.conditions_order = conditions_order;
+    }
 
     /// Keep columns the PREWHERE or row-level filter still read, so this filter DAG's removal does not drop them from the shared read set.
     {
@@ -1184,7 +1257,7 @@ static bool processAndOptimizeTextIndexFunctionsInPrewhere(
 {
     read_from_merge_tree_step.updatePrewhereInfo({});
     auto cloned_prewhere_info = prewhere_info->clone();
-    const auto * result_filter_node = processAndOptimizeTextIndexDAG(read_from_merge_tree_step, cloned_prewhere_info.prewhere_actions, text_index_read_infos, cloned_prewhere_info.prewhere_column_name, direct_read_from_text_index);
+    const auto * result_filter_node = processAndOptimizeTextIndexDAG(read_from_merge_tree_step, cloned_prewhere_info.prewhere_actions, text_index_read_infos, cloned_prewhere_info.prewhere_column_name, direct_read_from_text_index, /*can_reorder_conditions=*/ false);
 
     if (!result_filter_node)
     {
@@ -1367,7 +1440,7 @@ void processAndOptimizeTextIndexFunctions(
             ActionsDAG & filter_dag = filter_step->getExpression();
             bool direct_read_allowed = direct_read_from_text_index && !prewhere_optimized && !already_has_direct_read;
             const auto * result_filter_node = processAndOptimizeTextIndexDAG(
-                *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed);
+                *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed, /*can_reorder_conditions=*/ true);
 
             update_source_columns(filter_dag);
             if (!result_filter_node)

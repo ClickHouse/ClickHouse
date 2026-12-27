@@ -34,6 +34,9 @@ using DeserializationPrefixesCachePtr = std::shared_ptr<DeserializationPrefixesC
 class IMergedPartOffsets;
 using MergedPartOffsetsPtr = std::shared_ptr<IMergedPartOffsets>;
 
+struct PartPrewhere;
+using PartPrewherePtr = std::shared_ptr<const PartPrewhere>;
+
 struct MergeTreeIndexReadResult;
 struct SkipIndexReadersOfPart;
 using MergeTreeIndexReadResultPtr = std::shared_ptr<MergeTreeIndexReadResult>;
@@ -46,6 +49,8 @@ using LazyMaterializingRowsPtr = std::shared_ptr<LazyMaterializingRows>;
 
 class RuntimeDataflowStatisticsCacheUpdater;
 using RuntimeDataflowStatisticsCacheUpdaterPtr = std::shared_ptr<RuntimeDataflowStatisticsCacheUpdater>;
+
+class ActionsDAG;
 
 struct TextSearchQuery;
 using TextSearchQueryPtr = std::shared_ptr<TextSearchQuery>;
@@ -81,10 +86,16 @@ struct IndexReadTask
         DataTypePtr type;
         TextSearchQueryPtr search_query;
         ASTPtr default_expression;
+        /// Computes an `Exact` column from the table columns: the only output has the name and the type of the column.
+        /// Null for a hint, which is always true where the index cannot be used.
+        std::shared_ptr<const ActionsDAG> predicate;
     };
 
     std::vector<Column> columns;
     MergeTreeIndexWithCondition index;
+    /// The names of the conditions of the filter that reads from the indexes, in the order in which they would run in PREWHERE
+    /// without the direct read. It is the same in all tasks of a read. Empty if the order must not be changed.
+    Names conditions_order;
 
     [[nodiscard]] NamesAndTypesList getNamesAndTypesList() const;
 };
@@ -131,6 +142,8 @@ struct MergeTreeReadTaskInfo
     MergedPartOffsetsPtr merged_part_offsets;
     /// Prewhere steps that should be applied to execute on-fly mutations for part.
     PrewhereExprSteps mutation_steps;
+    /// The PREWHERE of this part, or null if it is the PREWHERE of the query.
+    PartPrewherePtr part_prewhere;
     /// Whether `mutation_steps` holds steps for on-fly mutations, as opposed to only the step that
     /// applies an already materialized lightweight-delete mask.
     bool has_on_fly_mutation_steps = false;
@@ -230,6 +243,7 @@ public:
     /// Evaluates the skip indexes and passes the granules of text indexes to their readers. Called before `initializeReadersChain`.
     MergeTreeIndexReadResultPtr readIndexes(const MergeTreeIndexBuildContextPtr & index_build_context);
 
+    /// `prewhere_actions` are the steps of the PREWHERE of the query.
     void initializeReadersChain(
         const PrewhereExprInfo & prewhere_actions,
         MergeTreeIndexReadResultPtr index_read_result,

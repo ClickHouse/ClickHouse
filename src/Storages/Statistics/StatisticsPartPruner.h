@@ -10,6 +10,10 @@ namespace DB
 /// The range of values the statistics describe, with the NULL sentinel when nullable; std::nullopt when unbounded.
 std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_nullable);
 
+/// Whether the statistics of a column give a numeric min/max range: an explicit `MinMax` statistic,
+/// or `Basic` on a numeric/temporal column.
+bool statisticsHasMinMaxForPartPruning(const ColumnStatisticsDescription & stats_desc);
+
 /// Part pruner based on column statistics (min/max and NULL count from `Basic` statistics,
 /// plus the deprecated `MinMax` statistics).
 /// Similar to PartitionPruner but uses per-column statistics instead of partition keys.

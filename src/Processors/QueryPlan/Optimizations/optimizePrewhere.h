@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/Names.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -40,6 +41,10 @@ bool hasRowDependentFunctions(const ActionsDAG & dag);
 
 /// Whether the reader fills a stateful default after PREWHERE for one of the columns, because it is missing in some part.
 bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns);
+
+/// The names of the conditions of the filter above the read in the order in which `optimizePrewhere` would run them. The conditions
+/// that it would leave in WHERE are the last ones. Empty if there is nothing to order, or the order must not be changed.
+Names getOrderOfPrewhereConditions(const ReadFromMergeTree & reading, const ActionsDAG & filter_dag, const String & filter_column_name);
 
 /// Whether the row-level filter or PREWHERE of the read calculates a stateful function, so no index may skip rows of the read.
 bool hasRowDependentFilters(const SourceStepWithFilterBase & read);

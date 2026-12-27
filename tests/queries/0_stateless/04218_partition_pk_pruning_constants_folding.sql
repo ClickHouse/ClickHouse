@@ -4,6 +4,7 @@ SET optimize_move_to_prewhere=1;
 SET use_constant_folding_in_index_analysis=1;
 SET use_statistics_for_part_pruning=0;
 SET explain_query_plan_default = 'legacy';
+SET optimize_skip_always_true_conditions = 0; -- the condition is true in all selected parts, so it would move to PREWHERE
 
 DROP TABLE IF EXISTS partition_pk_folding;
 

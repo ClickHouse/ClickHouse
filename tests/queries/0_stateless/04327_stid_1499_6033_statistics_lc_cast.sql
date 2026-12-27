@@ -8,6 +8,7 @@ SET use_statistics_for_part_pruning = 1;
 SET parallel_replicas_local_plan = 1;
 SET optimize_move_to_prewhere = 1;
 SET explain_query_plan_default = 'legacy';
+SET optimize_skip_always_true_conditions = 0; -- the condition is true in all selected parts, so it would move to PREWHERE
 
 DROP TABLE IF EXISTS stid_1499_6033;
 

@@ -4,6 +4,7 @@
 
 -- The reference is recorded in the legacy EXPLAIN format; keep it independent of the pretty default.
 SET explain_query_plan_default = 'legacy';
+SET optimize_skip_always_true_conditions = 0; -- the condition is true in all selected parts, so it would move to PREWHERE
 
 DROP TABLE IF EXISTS t_nullif_pruning;
 

@@ -1,4 +1,6 @@
 #include <Storages/MergeTree/MergeTreeIndexReadResultPool.h>
+#include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/AlwaysTrueConditionsAnalyzer.h>
 #include <Storages/MergeTree/MergeTreeDataSelectExecutor.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -14,6 +16,7 @@
 #include <Storages/MergeTree/ConditionTemplate.h>
 
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/FailPoint.h>
 #include <base/scope_guard.h>
 #include <base/sleep.h>
@@ -36,6 +39,7 @@ namespace ProfileEvents
     extern const Event RuntimeFilterGranulesDropped;
     extern const Event RuntimeFilterIndexReadResultRebuilds;
     extern const Event TopKGranulesSkippedByPrimaryKey;
+    extern const Event SkipIndexAnalysisSkippedForAlwaysTrueParts;
 }
 
 namespace DB
@@ -240,6 +244,27 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     /// in a disjunction the indexes exclude granules together in the merge below
     Names indexes_without_own_drops;
 
+    /// The conjuncts proven true for all rows of the part, see the same check in `MergeTreeDataSelectExecutor::analyzeSinglePart`.
+    std::optional<AlwaysTrueConditionsAnalyzer::Mask> always_true_conjuncts;
+    auto drops_nothing_in_part = [&](const MergeTreeIndexWithCondition & index_and_condition)
+    {
+        const auto & conjuncts_on_index_columns = index_and_condition.always_true_conjuncts_on_index_columns;
+        if (rpn_template_for_part || !skip_indexes.always_true_conditions || !conjuncts_on_index_columns)
+            return false;
+
+        const auto data_part = part_info->getDataPart();
+        if (!data_part)
+            return false;
+
+        if (!always_true_conjuncts)
+        {
+            const auto alter_conversions = part_info->getAlterConversions();
+            always_true_conjuncts = skip_indexes.always_true_conditions->prove(
+                *data_part, alter_conversions && AlwaysTrueConditionsAnalyzer::statisticsDescribeReadValues(*alter_conversions));
+        }
+        return (*always_true_conjuncts & *conjuncts_on_index_columns) == *conjuncts_on_index_columns;
+    };
+
     const VectorWithMemoryTracking<MergeTreeIndexWithCondition> no_indices;
     for (const auto & index_and_condition : result_before_runtime_filters ? no_indices : skip_indexes.useful_indices)
     {
@@ -266,6 +291,36 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             if (!first_task && !reader_it->second)
                 continue;
             kept_reader = &reader_it->second;
+        }
+
+        /// In the first of the tasks evaluated one by one this leaves the kept reader empty, so the later ones skip the index above.
+        if (drops_nothing_in_part(index_and_condition))
+        {
+            ProfileEvents::increment(ProfileEvents::SkipIndexAnalysisSkippedForAlwaysTrueParts);
+            LOG_TRACE(log, "Index {} is not analyzed for part {}: the conditions on its columns are true for all rows of the part: {}",
+                backQuote(index_and_condition.index->index.name), part_info->getPartName(),
+                skip_indexes.always_true_conditions->describe(*index_and_condition.always_true_conjuncts_on_index_columns));
+#ifdef DEBUG_OR_SANITIZER_BUILD
+            MergeTreeDataSelectExecutor::PartialDisjunctionResult unused_partial_results;
+            const auto checked_ranges = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
+                index_and_condition.index,
+                index_and_condition.condition_template->generateForPart(*part_info),
+                tryGetIndexReadTask(index_read_tasks, index_and_condition.index->index.name),
+                /*key_condition_rpn_template=*/ nullptr,
+                part_info,
+                ranges,
+                input.read_hints,
+                reader_settings,
+                mark_cache.get(),
+                uncompressed_cache.get(),
+                vector_similarity_index_cache.get(),
+                /*use_skip_indexes_for_disjunctions=*/ false,
+                unused_partial_results,
+                context->getProcessListElementSafe(),
+                log).first;
+            chassert(intersectWithInput(checked_ranges, ranges).getNumberOfMarks() == ranges.getNumberOfMarks());
+#endif
+            continue;
         }
 
         auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(

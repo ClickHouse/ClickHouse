@@ -16,6 +16,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeReadPool.h>
 #include <Storages/MergeTree/AlterConversions.h>
+#include <Storages/MergeTree/AlwaysTrueConditionsAnalyzer.h>
 #include <Storages/MergeTree/PartitionPruner.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <Parsers/ASTFunction.h>
@@ -57,6 +58,8 @@ struct UsefulSkipIndexes
     VectorWithMemoryTracking<MergeTreeIndexWithCondition> useful_indices;
     MergeTreeIndexPtr skip_index_for_top_k_filtering{nullptr};
     TopKThresholdTrackerPtr threshold_tracker{nullptr};
+    /// The conjuncts of the filter proven per part to skip the indexes that would drop nothing (`optimize_skip_always_true_conditions`).
+    AlwaysTrueConditionsAnalyzerPtr always_true_conditions;
 };
 
 /// The order in which the useful skip indexes are applied to a single part: cheapest and coarsest first.
@@ -651,15 +654,17 @@ public:
     /// or nullptr if statistics are not used for that.
     PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
 
-    /// What `optimizePrewhere` ordered the conditions of this read by: the sizes of the columns and the
+    /// What `optimizePrewhere` chose and ordered the conditions of this read by: the sizes of the columns and the
     /// statistics, over the parts its index analysis left at that time. A read of the probe plan of automatic parallel
-    /// replicas has no index analysis of its own, so it orders its conditions by those of the single-node read it
-    /// stands for, and both plans put them in the same order.
+    /// replicas has no index analysis of its own, so it chooses and orders its conditions by those of the single-node
+    /// read it stands for, and both plans get the same PREWHERE.
     struct PrewhereSizing
     {
         UnorderedMapWithMemoryTracking<String, UInt64> column_compressed_sizes;
         UnorderedMapWithMemoryTracking<String, UInt64> column_uncompressed_sizes;
         ConditionSelectivityEstimatorPtr selectivity_estimator;
+        /// The hashes, equal in both plans, of the conditions found true for all rows of some part (`optimize_skip_always_true_conditions`).
+        UnorderedSetWithMemoryTracking<UInt64> always_true_conditions;
     };
     void setPrewhereSizing(std::shared_ptr<const PrewhereSizing> sizing) { prewhere_sizing = std::move(sizing); }
     const std::shared_ptr<const PrewhereSizing> & getPrewhereSizing() const { return prewhere_sizing; }
@@ -725,7 +730,7 @@ public:
         ReadFromMergeTree::Indexes & indexes,
         const IndexAnalysisFilter & filter,
         const StorageMetadataPtr & metadata_snapshot,
-        const MergeTreeSettings & data_settings,
+        const MergeTreeSettingsPtr & data_settings,
         [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
         [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
         const ContextPtr & query_context,

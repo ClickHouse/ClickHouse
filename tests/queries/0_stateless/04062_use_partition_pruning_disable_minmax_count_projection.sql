@@ -2,6 +2,7 @@
 -- EXPLAIN output may differ
 
 SET explain_query_plan_default = 'legacy';
+SET optimize_skip_always_true_conditions = 0; -- the condition is true in all selected parts, so it would move to PREWHERE
 SET materialize_statistics_on_insert = 0; -- pin (randomized in CI): statistics built on INSERT add a Statistics step to EXPLAIN
 
 -- { echo }

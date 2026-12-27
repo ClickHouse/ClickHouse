@@ -41,6 +41,10 @@ bool isDynamicRuntimePrewhereFilter(const ActionsDAG::Node * node);
 /// Whether no function in the condition can throw or is expensive, so it may run on rows a preceding condition rejects.
 bool prewhereConditionCannotThrow(const ActionsDAG::Node * condition);
 
+/// Whether the condition may run on rows that another condition would have removed: it can't throw, and its result for a row doesn't
+/// depend on the other rows of the block.
+bool canRunOnOtherRows(const ActionsDAG::Node * condition);
+
 /// Whether every conjunct of the PREWHERE actions is a user query predicate, i.e. none is a synthesized
 /// dynamic filter. `filter_column_name` is the PREWHERE result column (the conjunction root). A single fused
 /// step (used when the step splitter is disabled or inapplicable) evaluates all its conjuncts together, so a

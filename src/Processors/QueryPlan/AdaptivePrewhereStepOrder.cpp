@@ -3,7 +3,6 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/Utils.h>
-#include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/logical.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
@@ -72,19 +71,6 @@ bool isRuntimeFilterLookup(const ActionsDAG::Node * condition)
     }
     return isFunctionNamed(node, "__applyFilter") && node->children.size() == 2 && node->children.front()->column
         && isSafeKey(node->children.back());
-}
-
-/// Whether the condition may run on rows that another condition would have removed: it can't throw, and its result for a row doesn't
-/// depend on the other rows of the block.
-bool canRunOnOtherRows(const ActionsDAG::Node * condition)
-{
-    return prewhereConditionCannotThrow(condition) && allReachableNodes({condition}, [](const ActionsDAG::Node * node)
-    {
-        return allNodeFunctions(*node, [](const IFunctionBase & function)
-        {
-            return function.isDeterministicInScopeOfQuery() && !function.isStateful() && !function.hasObservableSideEffects();
-        });
-    });
 }
 
 /// Whether the condition can move: it may run on other rows, and reads only columns the file reads as stored.

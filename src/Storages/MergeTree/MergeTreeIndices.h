@@ -15,6 +15,7 @@
 
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -455,6 +456,9 @@ struct MergeTreeIndexWithCondition
 {
     MergeTreeIndexPtr index;
     ConditionTemplate<MergeTreeIndexConditionPtr>::Ptr condition_template;
+    /// The conjuncts of `UsefulSkipIndexes::always_true_conditions` that read the columns of the index. When all
+    /// of them are true for all rows of a part, the index drops nothing in it and its analysis is skipped.
+    std::optional<UInt64> always_true_conjuncts_on_index_columns;
 
     MergeTreeIndexWithCondition(
         MergeTreeIndexPtr index_,

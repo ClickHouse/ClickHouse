@@ -22,7 +22,8 @@ wait_for_mutations() {
 client() {
     # SET use_query_condition_cache = 0; -- Need it because we rerun some queries (with different settings) and we want to execute the full analysis
     # SET use_statistics_for_part_pruning = 0; -- Disable statistics-based part pruning to keep EXPLAIN output stable
-    $CLICKHOUSE_CLIENT --echo --use_query_condition_cache=0 --mutations_sync=2 --alter_sync=2 --use_statistics_for_part_pruning=0 -q "$1"
+    # SET optimize_skip_always_true_conditions = 0; -- The condition is true in one of the parts, so it would move to PREWHERE
+    $CLICKHOUSE_CLIENT --echo --use_query_condition_cache=0 --mutations_sync=2 --alter_sync=2 --use_statistics_for_part_pruning=0 --optimize_skip_always_true_conditions=0 -q "$1"
 }
 
 declare -a table_settings=("min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage=0" "min_bytes_for_full_part_storage ='1G'")
