@@ -4,6 +4,7 @@
 -- disable statistics-based part pruning to keep EXPLAIN output stable
 SET use_statistics_for_part_pruning = 0;
 SET explain_query_plan_default = 'legacy';
+SET optimize_skip_always_true_conditions = 0; -- the condition is true in all selected parts, so it would move to PREWHERE
 SET optimize_move_to_prewhere = 1;
 SET use_skip_indexes_on_data_read = 1;
 SET optimize_respect_aliases = 1;

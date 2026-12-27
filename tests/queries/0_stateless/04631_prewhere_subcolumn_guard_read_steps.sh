@@ -100,7 +100,9 @@ query_id_like_invalid=like_invalid_$CLICKHOUSE_DATABASE
 query_id_starts_with_lower=starts_with_lower_$CLICKHOUSE_DATABASE
 query_id_enum_key=enum_key_$CLICKHOUSE_DATABASE
 
+# optimize_skip_always_true_conditions = 0: the conditions on gate and gate2 are true for the whole part, but they have to be evaluated.
 opts=(
+  --optimize_skip_always_true_conditions 0
   --optimize_functions_to_subcolumns 1
   --enable_multiple_prewhere_read_steps 1
   --use_query_condition_cache 0

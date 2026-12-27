@@ -11,7 +11,8 @@ TABLE="test_pred_ext_${CLICKHOUSE_DATABASE}"
 TABLE_MC="${TABLE}_mc"
 TABLE_OFF="${TABLE}_disabled"
 
-ENABLE_STATS="SET predicate_statistics_sample_rate = 1, optimize_move_to_prewhere = 1"
+# optimize_skip_always_true_conditions = 0: a condition that is true for the whole part is not evaluated, so it is not logged.
+ENABLE_STATS="SET predicate_statistics_sample_rate = 1, optimize_move_to_prewhere = 1, optimize_skip_always_true_conditions = 0"
 ENABLE_STATS_MULTI_STEP="$ENABLE_STATS, enable_multiple_prewhere_read_steps = 1"
 
 # Per-invocation token so that re-running against a fixed database (direct `bash`, or

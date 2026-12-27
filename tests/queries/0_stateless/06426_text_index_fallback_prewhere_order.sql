@@ -20,6 +20,7 @@ SET optimize_move_to_prewhere = 1;
 SET allow_reorder_prewhere_conditions = 1;
 SET enable_multiple_prewhere_read_steps = 1;
 SET use_statistics = 0;
+SET optimize_skip_always_true_conditions = 0; -- `k = 1` is true for the whole second part of `tab_partial`
 SET max_threads = 1;
 -- The next step of PREWHERE skips whole granules, but not a granule which is cut by the end of a block.
 SET max_block_size = 65536;

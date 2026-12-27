@@ -4,6 +4,7 @@
 -- from composing filter and expression steps.
 -- Regression test for issue #98822.
 SET explain_query_plan_default = 'legacy';
+SET optimize_skip_always_true_conditions = 0; -- the condition is true in all selected parts, so it would move to PREWHERE
 
 -- Disable statistics-based part pruning so that randomly injected
 -- `auto_statistics_types` in CI does not add a Statistics section
