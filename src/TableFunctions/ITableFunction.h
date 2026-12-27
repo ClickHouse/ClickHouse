@@ -74,6 +74,9 @@ public:
     /// Such a definition has to load even if a newer version validates the arguments more strictly.
     void setReplayedDefinition(bool value) { arguments_from_stored_definition = value; }
 
+    /// Set before `execute`, see `isReplayedNewTableDefinition`.
+    void setReplaysNewDefinition(bool value) { replays_new_definition = value; }
+
     /// Set when the call builds a table (`CREATE TABLE ... AS f(...)`, also loaded back): its query argument is a stored definition.
     void setCreatesTable(bool value) { creates_table = value; }
 
@@ -273,6 +276,7 @@ protected:
     static void evaluateConstantArgumentsWithNames(ASTs & arguments, const ContextPtr & context, const Strings & list_names);
 
     bool arguments_from_stored_definition = false;
+    bool replays_new_definition = false;
     bool creates_table = false;
 };
 
