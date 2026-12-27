@@ -154,7 +154,9 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
 /// out but the statement may read anyway.
 Names filterColumnNamesWithMetadata(const CollectedNames & collected, const StorageID & table_id, const IStorage & storage)
 {
-    const auto metadata = storage.getInMemoryMetadataPtr();
+    /// An `ALTER` checks access before changing the table. Do not cache the old snapshot
+    /// for the same query to reuse when rebuilding serialization hints after the change.
+    const auto metadata = storage.getInMemoryMetadataPtr(/*bypass_metadata_cache=*/ true);
     const auto is_column = [&](const String & name)
     {
         return metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, name) || storage.isVirtualColumn(name, metadata);
