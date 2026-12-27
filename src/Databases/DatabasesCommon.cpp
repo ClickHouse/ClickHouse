@@ -416,9 +416,9 @@ void cleanupObjectDefinitionFromTemporaryFlags(ASTCreateQuery & query)
 
 String readMetadataFile(std::shared_ptr<IDisk> disk, const String & file_path)
 {
-    /// `.sql` metadata is rewritten in place by concurrent ALTER/RENAME, so a buffer that snapshots
-    /// the file size at construction can read past it and trip
-    /// `file_offset_of_buffer_end <= getFileSize()`. Every stage disabled below snapshots that size.
+    /// A concurrent `ALTER` can replace the file after its size was taken and before it is opened: `plain_rewritable` copies
+    /// the new content to the same object key. A buffer that trusts the old size then cuts the text or trips
+    /// `file_offset_of_buffer_end <= getFileSize()`. Every stage disabled below trusts it.
     auto read_settings = getReadSettingsForMetadata();
     read_settings.remote_fs_settings.method = RemoteFSReadMethod::read;
     read_settings.reader_executor.enabled = false;

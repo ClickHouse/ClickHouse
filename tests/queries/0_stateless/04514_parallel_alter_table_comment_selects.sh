@@ -2,10 +2,10 @@
 # Tags: no-fasttest, long
 # Tag no-fasttest: a concurrency stress test.
 
-# Regression test for issue #104692: `ALTER TABLE ... MODIFY COMMENT` rewrites the `.sql` file of the table
-# while another query reads it. With metadata on object storage (the "db disk" jobs) the rewrite replaces the
-# object in place, and a read buffer that took the size of the old object failed the assertion
-# `file_offset_of_buffer_end <= getFileSize()`.
+# Regression test for issue #104692: `ALTER TABLE ... MODIFY COMMENT` replaces the `.sql` file of the table
+# while another query reads it. With metadata on object storage (the "db disk" jobs) the replacement deletes
+# the old object and copies the new file to the same key, and a read buffer that took the size of the old
+# object failed the assertion `file_offset_of_buffer_end <= getFileSize()`.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
