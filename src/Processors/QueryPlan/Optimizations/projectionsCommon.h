@@ -87,10 +87,11 @@ struct ProjectionCandidate
 
     /// The cost of the read to compare the candidates and the read of the base table by, in marks of the base table.
     /// A projection can have a smaller `index_granularity` than the table (`WITH SETTINGS`), and then each of its marks
-    /// holds fewer rows than a mark of the table. So the marks of such a projection part are scaled by the ratio of its
-    /// `index_granularity` to the one of its parent part. The marks of a projection part with a larger `index_granularity`
-    /// are not scaled: its granules can be limited by `index_granularity_bytes` rather than by the rows, and fewer marks
-    /// to read are cheaper anyway. Equals `sum_marks` when the granularities are the same.
+    /// holds fewer rows than a mark of the table. So the marks of such a projection part are scaled by the larger of the
+    /// ratio of the configured `index_granularity` of the projection to the one of the table and the ratio of the rows
+    /// per mark that the projection part and its parent part actually hold, because granules can be limited by
+    /// `index_granularity_bytes` rather than by the rows. The marks of a projection with a larger `index_granularity`
+    /// are not scaled: fewer marks to read are cheaper anyway. Equals `sum_marks` when the granularities are the same.
     double sum_cost = 0;
 
     /// `selected_marks` scaled as in `sum_cost`.
