@@ -2278,7 +2278,7 @@ public:
     /// see `filledInExpressionsHaveAnd`.
     VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
-    /// Constants produced by this pass, used by `keepTypesOfInArguments`.
+    /// Constants produced by this pass, used by `preserveDistributedHeader`.
     UnorderedSetWithMemoryTracking<QueryTreeNodePtr> folded_constants;
 
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
@@ -2478,11 +2478,8 @@ public:
         tryOptimizeOutRedundantEquals(node);
     }
 
-    /// The name of an `IN` set has the type of the left argument, and that type can depend on which arguments of a function are
-    /// constants: `if` over constant strings returns `LowCardinality(String)` or `String`. A shard sees a folded expression
-    /// as a constant from the start and can infer a different type. Preserve the initiator's type with a conversion.
-    /// Returns whether the subtree contains a constant produced by this pass.
-    bool keepTypesOfInArguments(const QueryTreeNodePtr & node, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> & visited) const
+    /// Record whether each subtree contains a constant produced by this pass. Subqueries have their own headers.
+    bool collectFoldedConstants(const QueryTreeNodePtr & node, UnorderedMapWithMemoryTracking<IQueryTreeNode *, bool> & visited) const
     {
         if (!node || isQueryOrUnionNode(node))
             return false;
@@ -2491,22 +2488,25 @@ public:
 
         bool has_folded_constant = folded_constants.contains(node);
         for (const auto & child : node->getChildren())
-            has_folded_constant |= keepTypesOfInArguments(child, visited);
+            has_folded_constant |= collectFoldedConstants(child, visited);
         visited.emplace(node.get(), has_folded_constant);
+        return has_folded_constant;
+    }
 
-        auto * function_node = node->as<FunctionNode>();
-        if (!has_folded_constant || !function_node || !isNameOfInFunction(function_node->getFunctionName()))
-            return has_folded_constant;
-
-        auto & arguments = function_node->getArguments().getNodes();
+    /// The name of an `IN` set has the type of the left argument, and that type can depend on which arguments of a function are
+    /// constants: `if` over constant strings returns `LowCardinality(String)` or `String`. A shard sees a folded expression
+    /// as a constant from the start and can infer a different type. Preserve the initiator's type with a conversion.
+    void keepTypeOfInArgument(FunctionNode & function_node) const
+    {
+        auto & arguments = function_node.getArguments().getNodes();
         if (arguments[1]->getNodeType() != QueryTreeNodeType::CONSTANT)
-            return true;
+            return;
 
         const auto type = arguments[0]->getResultType();
         if (type->lowCardinality())
         {
             arguments[0] = createResolvedFunction(getContext(), "toLowCardinality", {arguments[0]});
-            return true;
+            return;
         }
 
         try
@@ -2520,21 +2520,46 @@ public:
             if (e.code() != ErrorCodes::SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY && e.code() != ErrorCodes::ILLEGAL_COLUMN)
                 throw;
         }
-        return true;
     }
 
-    void keepTypesOfInArguments(QueryNode & query_node) const
+    void preserveDistributedHeader(const QueryTreeNodePtr & query) const
     {
         if (folded_constants.empty() || !getContext()->isDistributed())
             return;
 
-        /// The header of a shard does not depend on a filter, and a conversion there can hide the primary key.
+        /// A filter does not affect the header. Keep its constants visible to the primary index.
+        auto & query_node = query->as<QueryNode &>();
         copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
 
-        UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> visited;
+        UnorderedMapWithMemoryTracking<IQueryTreeNode *, bool> visited;
         for (const auto & child : query_node.getChildren())
             if (&child != &query_node.getJoinTreeNode() && &child != &query_node.getPrewhere() && &child != &query_node.getWhere())
-                keepTypesOfInArguments(child, visited);
+                collectFoldedConstants(child, visited);
+
+        /// With aggregates the planner drops constant keys. A shard resolving `if(0, 1, 2)` after `p AND NOT p`
+        /// became `0` would drop a key the initiator still expects. Keep the folded arguments non-constant during
+        /// resolution, both in the keys and in expressions that repeat them. `identity` returns the constant column
+        /// unchanged at execution. A key that is itself a constant can be dropped on both sides.
+        const bool preserve_keys = std::ranges::any_of(query_node.getGroupBy().getNodes(), [&](const QueryTreeNodePtr & key)
+        {
+            return key->getNodeType() == QueryTreeNodeType::FUNCTION && visited.at(key.get());
+        }) && hasAggregateFunctionNodes(query);
+
+        for (const auto & [node, has_folded_constant] : visited)
+        {
+            auto * function = node->as<FunctionNode>();
+            if (!has_folded_constant || !function || !function->isOrdinaryCall())
+                continue;
+
+            if (preserve_keys)
+            {
+                for (auto & argument : function->getArguments().getNodes())
+                    if (folded_constants.contains(argument))
+                        argument = createResolvedFunction(getContext(), "identity", {argument});
+            }
+            else if (isNameOfInFunction(function->getFunctionName()))
+                keepTypeOfInArgument(*function);
+        }
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
@@ -2562,8 +2587,8 @@ public:
             /// Folding an `or` of two folded `and` expressions replaces both constants with a new one.
             if (node_type == QueryTreeNodeType::FUNCTION && node->getNodeType() == QueryTreeNodeType::CONSTANT)
                 folded_constants.insert(node);
-            if (auto * query_node = node->as<QueryNode>())
-                keepTypesOfInArguments(*query_node);
+            if (node_type == QueryTreeNodeType::QUERY)
+                preserveDistributedHeader(node);
         }
 
         if (original_node)
