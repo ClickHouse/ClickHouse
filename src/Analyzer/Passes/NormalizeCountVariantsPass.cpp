@@ -9,6 +9,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -62,13 +63,37 @@ bool isNonNullableStoredColumn(const QueryTreeNodePtr & node, const ContextPtr &
         || merge_tree->hasEnabledMaskingPolicies(context))
         return false;
 
-    /// Pending type changes can throw on read even with on-the-fly mutations disabled.
-    /// Inspect the captured parts, since a mutation can finish after the snapshot was taken.
+    return true;
+}
+
+/// `count` without arguments reads whichever stored column is the cheapest, not the counted one.
+/// Pending type changes can throw on read even with on-the-fly mutations disabled, because then
+/// the mutations snapshot omits them. So require that every stored column of every captured part
+/// is read without a conversion, and that a column absent from a part does not evaluate an expression.
+/// Inspect the captured parts, since a mutation can finish after the snapshot was taken.
+bool areAllStoredColumnsReadWithoutConversion(const StorageSnapshot & snapshot)
+{
+    const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*snapshot.data);
+    const auto & columns = snapshot.metadata->getColumns();
+    const auto physical_columns = columns.getAllPhysical();
+
     for (const auto & part : *snapshot_data.parts)
     {
-        const auto stored_column = part.data_part->tryGetColumn(column_node->getColumnName());
-        if (!stored_column || !stored_column->type->equals(*type))
-            return false;
+        for (const auto & physical_column : physical_columns)
+        {
+            const auto stored_column = part.data_part->tryGetColumn(physical_column.name);
+            if (stored_column)
+            {
+                if (!stored_column->type->equals(*physical_column.type))
+                    return false;
+            }
+            else
+            {
+                const auto * column = columns.tryGet(physical_column.name);
+                if (!column || column->default_desc.expression)
+                    return false;
+            }
+        }
     }
 
     return true;
@@ -79,6 +104,18 @@ class NormalizeCountVariantsVisitor : public InDepthQueryTreeVisitorWithContext<
 public:
     using Base = InDepthQueryTreeVisitorWithContext<NormalizeCountVariantsVisitor>;
     using Base::Base;
+
+    bool isEligibleColumnArgument(const QueryTreeNodePtr & node)
+    {
+        if (!isNonNullableStoredColumn(node, getContext()))
+            return false;
+
+        const auto & snapshot = node->as<ColumnNode &>().getColumnSource()->as<TableNode &>().getStorageSnapshot();
+        auto [it, inserted] = all_stored_columns_read_without_conversion.try_emplace(snapshot.get(), false);
+        if (inserted)
+            it->second = areAllStoredColumnsReadWithoutConversion(*snapshot);
+        return it->second;
+    }
 
     void enterImpl(QueryTreeNodePtr & node)
     {
@@ -102,7 +139,7 @@ public:
         /// The column, not a `Field`: a constant argument of `count` can be too large to be a `Field`.
         if (function_node->getFunctionName() == "count"
             && ((first_argument_constant_node && !first_argument_constant_node->getColumn()->isNullAt(0))
-                || isNonNullableStoredColumn(first_argument, getContext())))
+                || isEligibleColumnArgument(first_argument)))
         {
             function_node->getArguments().getNodes().clear();
             resolveAggregateFunctionNodeByName(*function_node, "count");
@@ -115,6 +152,10 @@ public:
             resolveAggregateFunctionNodeByName(*function_node, "count");
         }
     }
+
+private:
+    /// The check inspects every column of every captured part, so do it once per table snapshot.
+    UnorderedMapWithMemoryTracking<const StorageSnapshot *, bool> all_stored_columns_read_without_conversion;
 };
 
 }
