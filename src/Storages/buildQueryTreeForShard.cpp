@@ -413,7 +413,9 @@ private:
             {
                 StorageID remote_storage_id = StorageID{distributed_storage->getRemoteDatabaseName(),
                     distributed_storage->getRemoteTableName()};
-                resolved_remote_storage_id = getContext()->resolveStorageID(remote_storage_id);
+                /// The remote database can exist only on the shards, which must not fail a prediction.
+                resolved_remote_storage_id = enforce_distributed_product_mode ? getContext()->resolveStorageID(remote_storage_id)
+                                                                              : getContext()->tryResolveStorageID(remote_storage_id);
             }
 
             const auto & distributed_storage_columns = table_node_typed.getStorageSnapshot()->metadata->getColumns();

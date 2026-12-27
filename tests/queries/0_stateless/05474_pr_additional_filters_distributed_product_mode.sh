@@ -31,6 +31,18 @@ SETTINGS additional_table_filters = {'${CLICKHOUSE_DATABASE}.t_dist': 'y <= 2'},
 SELECT count(), sum(y) FROM t_dist
 SETTINGS additional_table_filters = {'${CLICKHOUSE_DATABASE}.t_dist': 'y <= 2'}, distributed_product_mode = 'local',
     enable_parallel_replicas = 2;
+-- The remote database can exist only on the shards, and the check for the filters must not need it here.
+CREATE TABLE t_dist_only_on_shards (y UInt64)
+ENGINE = Distributed('test_cluster_two_shards_localhost', '${CLICKHOUSE_DATABASE}_only_on_shards', 't_inner');
+SELECT count() FROM
+(
+    EXPLAIN SELECT count() FROM t_dist_only_on_shards
+    SETTINGS additional_table_filters = {'${CLICKHOUSE_DATABASE}.t_dist_only_on_shards': 'y <= 2'},
+        distributed_product_mode = 'local', enable_parallel_replicas = 1, serialize_query_plan = 0,
+        prefer_localhost_replica = 0
+)
+WHERE explain ILIKE '%ReadFromRemote%';
+DROP TABLE t_dist_only_on_shards;
 
 SELECT count(), sum(x) FROM t_outer
 WHERE x IN (SELECT y FROM t_dist AS a SETTINGS enable_parallel_replicas = 0, additional_table_filters = {'a': 'y <= 2'})
