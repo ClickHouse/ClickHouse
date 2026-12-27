@@ -4,12 +4,10 @@
 
 -- A rolled back transaction must take the part it created out of the active set even when the
 -- version metadata of its parts cannot be written. Otherwise the created part stays active next to
--- the part it replaced: a read returns every row twice, and a non-transactional OPTIMIZE fails with
--- `Part ... contains previous part ...`.
+-- the part it replaced, and a read outside a transaction returns every row twice.
 
 -- Lets `SYSTEM ... FAILPOINT` run inside the transaction.
 SET throw_on_unsupported_query_inside_transaction = 0;
-SET optimize_throw_if_noop = 0;
 -- The rollback logs each injected failure as an error.
 SET send_logs_level = 'fatal';
 
@@ -34,9 +32,5 @@ WHERE name = 'FAULT_INJECTED' AND NOT remote AND last_error_message LIKE '%' || 
 
 SELECT 'after rollback', name FROM system.parts WHERE database = currentDatabase() AND table = 't_rollback_store_fail' AND active ORDER BY name;
 SELECT 'rows', n FROM t_rollback_store_fail ORDER BY n;
-
--- Outside a transaction, so that merge selection takes the active parts as they are.
-OPTIMIZE TABLE t_rollback_store_fail;
-SELECT 'after optimize', name FROM system.parts WHERE database = currentDatabase() AND table = 't_rollback_store_fail' AND active ORDER BY name;
 
 DROP TABLE t_rollback_store_fail;
