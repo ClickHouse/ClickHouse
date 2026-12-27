@@ -44,6 +44,7 @@ Your MSK cluster VPC must be located in one of our ClickPipes regions. See [Clic
                     },
                     "Action": [
                         "kafka:CreateVpcConnection",
+                        "kafka:DeleteVpcConnection",
                         "kafka:GetBootstrapBrokers",
                         "kafka:DescribeCluster",
                         "kafka:DescribeClusterV2"
@@ -99,6 +100,7 @@ resource "aws_msk_cluster_policy" "clickpipes" {
       Principal = { AWS = "arn:aws:iam::072088201116:root" }
       Action = [
         "kafka:CreateVpcConnection",
+        "kafka:DeleteVpcConnection",
         "kafka:GetBootstrapBrokers",
         "kafka:DescribeCluster",
         "kafka:DescribeClusterV2",
@@ -115,7 +117,7 @@ If the cluster already has a policy, preserve its existing statements when addin
 </Tabs>
 
 <Tip>
-Cluster IAM policy enables ClickPipes to initiate the connection from ClickPipes to your MSK cluster.
+Cluster IAM policy enables ClickPipes to initiate the connection from ClickPipes to your MSK cluster, and to delete it when the connection is torn down.
 If you want to configure IAM authentication for your MSK cluster, please refer to the [IAM authentication documentation](/integrations/clickpipes/kafka/best-practices#iam).
 </Tip>
 
