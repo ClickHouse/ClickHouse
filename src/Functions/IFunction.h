@@ -276,7 +276,8 @@ public:
       * - on the number of rows in the block: `blockSize`, `blockSerializedSize`;
       * - on the position of the row and on the rows before it: every stateful function (`rowNumberInBlock`,
       *   `runningDifference`), and `arrayShuffle` with a seed, whose generator is advanced by each row;
-      * - on the representation of the columns of the block: `isConstant`, `lowCardinalityIndices`, `dumpColumnStructure`.
+      * - on the representation of the columns of the block: `isConstant`, `lowCardinalityIndices`, `dumpColumnStructure`,
+      *   `toColumnTypeName`, `byteSize`.
       * Such a function returns another result if rows are removed from its block before it is executed, for example
       * by a filter that is applied before it instead of after it. An optimization that changes the block
       * an expression is evaluated on has to leave such an expression alone.
