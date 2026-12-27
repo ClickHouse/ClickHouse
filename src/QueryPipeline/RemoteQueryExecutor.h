@@ -258,7 +258,8 @@ public:
     /// Opt in to network-error retries (`distributed_query_retries`). Default is off: only proven
     /// read-only paths may enable this, and the executor must have a `ConnectionPoolWithFailover`
     /// to reacquire the connections from (the retry is silently impossible otherwise).
-    void enableQueryRetries() { allow_query_retry = true; }
+    /// Retries stay disabled if a quota of the user limits the rows or bytes to read, see the definition.
+    void enableQueryRetries();
 
     /// Opt out of them again: `RemoteSource` does so when the limits of the query, possibly inherited from
     /// an outer query, are checked against the progress that a retry would defer (see `mayRetryAfterNetworkError`).

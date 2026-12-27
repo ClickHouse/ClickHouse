@@ -647,6 +647,25 @@ bool EnabledQuota::isKeyedByNormalizedQueryHash() const
 }
 
 
+bool EnabledQuota::hasLimit(QuotaType quota_type) const
+{
+    if (empty)
+        return false;
+    /// For `NORMALIZED_QUERY_HASH` quotas the session intervals are built from the same limits as the per-hash ones.
+    const auto quota_type_i = static_cast<size_t>(quota_type);
+    auto loaded = quotas.load();
+    for (const auto & quota : *loaded)
+    {
+        for (const auto & interval : quota->intervals->intervals)
+        {
+            if (interval.max[quota_type_i])
+                return true;
+        }
+    }
+    return false;
+}
+
+
 void EnabledQuota::checkExceededForQuery(UInt64 normalized_query_hash, QuotaType quota_type) const
 {
     if (empty)

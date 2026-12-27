@@ -49,6 +49,7 @@
 
 #include <Access/AccessControl.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledQuota.h>
 #include <Common/quoteString.h>
 #include <Access/User.h>
 #include <Access/Role.h>
@@ -1157,6 +1158,18 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::readAsyncImpl()
 #else
     return readImpl();
 #endif
+}
+
+void RemoteQueryExecutor::enableQueryRetries()
+{
+    /// While a retry is possible, the progress of the remote server is deferred (see `mayRetryAfterNetworkError`),
+    /// and the quotas on the rows and bytes to read are charged on the initiator only when that progress is reported.
+    /// The remote servers could read far beyond the quota, which is global across the shards, before it is noticed.
+    /// The quota is more important than the retries.
+    if (auto quota = context->getQuota(); quota && (quota->hasLimit(QuotaType::READ_ROWS) || quota->hasLimit(QuotaType::READ_BYTES)))
+        return;
+
+    allow_query_retry = true;
 }
 
 bool RemoteQueryExecutor::mayRetryAfterNetworkError() const
