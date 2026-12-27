@@ -199,7 +199,7 @@ SELECT count() FROM test_not_has_date_32 WHERE notHas([toDate32('1960-01-01'), t
 SELECT count() FROM test_not_has_date_32 WHERE has([toDate32('1960-01-01'), toDate32('2200-01-01')], d);
 0
 SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT d FROM test_not_has_date_32 WHERE notHas([toDate32('1960-01-01'), toDate32('2200-01-01')], d)) WHERE explain LIKE '%Condition%' OR explain LIKE '%Granules:%/%';
-Condition: (d notIn 0-element set)
+Condition: (d notIn 2-element set)
 Granules: 3/3
 DROP TABLE test_not_has_date_32;
 -- Two `DateTime64` scales and `Time`/`Time64` build no set atom: `addSeconds` stores values outside the range

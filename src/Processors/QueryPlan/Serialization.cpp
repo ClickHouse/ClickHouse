@@ -8,17 +8,14 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
-#include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/SetSerialization.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 
 #include <stack>
-#include <Common/StackWithMemoryTracking.h>
 
 namespace DB
 {
@@ -28,7 +25,6 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
-    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 const SharedHeader & DeserializedInputHeaders::at(size_t i) const
@@ -39,11 +35,7 @@ const SharedHeader & DeserializedInputHeaders::at(size_t i) const
     return headers[i];
 }
 
-/// The serialized plan may come from an untrusted client connection, so every count read from the
-/// wire must be validated before it sizes an allocation.
-static constexpr size_t MAX_QUERY_PLAN_STEP_CHILDREN = 1'000'000;
-
-static void serializeHeader(const Block & header, DataTypeBinaryEncodingVersion type_encoding_version, WriteBuffer & out)
+static void serializeHeader(const Block & header, WriteBuffer & out)
 {
     /// Write only names and types.
     /// Constants should be filled by step.
@@ -52,19 +44,23 @@ static void serializeHeader(const Block & header, DataTypeBinaryEncodingVersion 
     for (const auto & column : header)
     {
         writeStringBinary(column.name, out);
-        encodeDataType(column.type, out, type_encoding_version);
+        encodeDataType(column.type, out);
     }
+}
+
+static bool haveSameSerializedHeader(const Block & lhs, const Block & rhs)
+{
+    WriteBufferFromOwnString lhs_buf;
+    WriteBufferFromOwnString rhs_buf;
+    serializeHeader(lhs, lhs_buf);
+    serializeHeader(rhs, rhs_buf);
+    return lhs_buf.stringView() == rhs_buf.stringView();
 }
 
 static Block deserializeHeader(ReadBuffer & in, size_t max_type_complexity)
 {
     UInt64 num_columns = 0;
     readVarUInt(num_columns, in);
-
-    if (num_columns > DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS)
-        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-            "Suspiciously many columns ({}) in the header of a serialized query plan step (maximum: {})",
-            num_columns, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS);
 
     ColumnsWithTypeAndName columns(num_columns);
 
@@ -81,57 +77,36 @@ static Block deserializeHeader(ReadBuffer & in, size_t max_type_complexity)
     return Block(std::move(columns));
 }
 
-namespace
+void QueryPlan::serialize(WriteBuffer & out, size_t max_supported_version) const
 {
+    UInt64 version = std::min<UInt64>(max_supported_version, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
-void checkSupportedVersion(QueryPlanSerializationVersion version)
-{
-    if (!version.isSupported())
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Query plan serialization version {} is not supported. The supported versions are from {} to {}",
-            version, QueryPlanSerializationVersion::min, QueryPlanSerializationVersion::max);
-}
+    if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS && (max_threads || concurrency_control))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot serialize a query plan with execution limits for serialization version {}; version {} or newer is required",
+            version,
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS);
 
-void checkSupportedFormat(UInt64 format)
-{
-    if (format >= 64 || (DBMS_QUERY_PLAN_SERIALIZATION_FORMATS & (1ULL << format)) == 0)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Query plan serialization format {} is not supported. The supported formats are {:#x}",
-            format, DBMS_QUERY_PLAN_SERIALIZATION_FORMATS);
-}
-
-/// The start of a plan: the version, and from `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT` the format.
-/// A plan for a set from a subquery is inside the stream of its plan and has no header.
-void writePlanHeader(QueryPlanSerializationVersion version, QueryPlanSerializationFormat format, WriteBuffer & out)
-{
-    checkSupportedFormat(static_cast<UInt64>(format));
-    if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT && format != QueryPlanSerializationFormat::Binary)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Cannot serialize a query plan in format {} for serialization version {}; version {} or newer is required",
-            static_cast<UInt64>(format), version, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT);
-
-    writeVarUInt(UInt64{version}, out);
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT)
-        writeVarUInt(static_cast<UInt64>(format), out);
-}
-
-}
-
-void QueryPlan::serialize(WriteBuffer & out, QueryPlanSerializationChoice choice) const
-{
-    checkSupportedVersion(choice.version);
-    writePlanHeader(choice.version, choice.format, out);
+    writeVarUInt(version, out);
 
     SerializationFlags flags;
-    flags.version = choice.version;
-    flags.format = choice.format;
+    flags.version = version;
     serialize(out, flags);
 }
 
-void QueryPlan::serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const
+void QueryPlan::serializeForDistributedTask(WriteBuffer & out, size_t max_supported_version, const SizeLimits & sets_transfer_limits) const
 {
-    checkSupportedVersion(version);
-    writePlanHeader(version, QueryPlanSerializationFormat::Binary, out);
+    UInt64 version = std::min<UInt64>(max_supported_version, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+
+    if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS && (max_threads || concurrency_control))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot serialize a query plan with execution limits for serialization version {}; version {} or newer is required",
+            version,
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS);
+
+    writeVarUInt(version, out);
 
     SerializationFlags flags;
     flags.version = version;
@@ -144,8 +119,11 @@ void QueryPlan::serialize(WriteBuffer & out, const SerializationFlags & flags) c
 {
     checkInitialized();
 
-    writeVarUInt(max_threads, out);
-    writeBinary(concurrency_control, out);
+    if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS)
+    {
+        writeVarUInt(max_threads, out);
+        writeBinary(concurrency_control, out);
+    }
 
     SerializedSetsRegistry registry;
 
@@ -155,7 +133,7 @@ void QueryPlan::serialize(WriteBuffer & out, const SerializationFlags & flags) c
         size_t next_child = 0;
     };
 
-    StackWithMemoryTracking<Frame> stack;
+    std::stack<Frame> stack;
     stack.push(Frame{.node = root});
     while (!stack.empty())
     {
@@ -189,46 +167,42 @@ void QueryPlan::serialize(WriteBuffer & out, const SerializationFlags & flags) c
         /// The per-step version selects how this step writes its own payload in `serialize` below; it is
         /// chosen for the plan version this stream is serialized at. The step settings written further
         /// down are gated by the plan version itself, not by the per-step version.
-        const UInt64 step_version = QueryPlanStepRegistry::instance().versionToWrite(step_name, flags.version);
-        writeVarUInt(step_version, out);
+        UInt64 step_version = 0;
+        if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_STEP_VERSIONS)
+        {
+            step_version = QueryPlanStepRegistry::instance().versionToWrite(step_name, flags.version);
+            writeVarUInt(step_version, out);
+        }
 
         writeStringBinary(node->step->getStepDescription(), out);
 
         if (node->step->hasOutputHeader())
-            serializeHeader(*node->step->getOutputHeader(), flags.version.dataTypeEncodingVersion(), out);
+            serializeHeader(*node->step->getOutputHeader(), out);
         else
-            serializeHeader({}, flags.version.dataTypeEncodingVersion(), out);
+            serializeHeader({}, out);
 
         QueryPlanSerializationSettings settings;
         node->step->serializeSettings(settings, flags.version);
 
-        settings.write(out);
+        settings.writeChangedBinary(out);
 
-        IQueryPlanStep::Serialization ctx(out, registry, flags.version, step_version);
+        IQueryPlanStep::Serialization ctx{out, registry};
+        ctx.version = flags.version;
+        ctx.step_version = step_version;
         node->step->serialize(ctx);
     }
 
     serializeSets(registry, out, flags);
 }
 
-void QueryPlan::ensureSerialized(QueryPlanSerializationChoice choice) const
+void QueryPlan::ensureSerialized(size_t max_supported_version) const
 {
     if (serialized_plan)
         return;  // Already serialized
 
     serialized_plan = std::make_unique<WriteBufferFromOwnString>();
-    serialize(*serialized_plan, choice);
+    serialize(*serialized_plan, max_supported_version);
     serialized_plan->finalize();
-    serialized_plan_choice = choice;
-}
-
-QueryPlanSerializationChoice QueryPlan::getSerializedChoice() const
-{
-    if (!serialized_plan)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "Query plan is not serialized. Call ensureSerialized() first.");
-
-    return serialized_plan_choice;
 }
 
 std::string_view QueryPlan::getSerializedData() const
@@ -247,17 +221,15 @@ bool QueryPlan::isSerialized() const
 
 QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data)
 {
-    UInt64 version_in_stream = 0;
-    readVarUInt(version_in_stream, in);
-    const QueryPlanSerializationVersion version(version_in_stream);
-    checkSupportedVersion(version);
+    UInt64 version = 0;
+    readVarUInt(version, in);
 
-    UInt64 format = static_cast<UInt64>(QueryPlanSerializationFormat::Binary);
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT)
-        readVarUInt(format, in);
-    checkSupportedFormat(format);
+    if (version > DBMS_QUERY_PLAN_SERIALIZATION_VERSION)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Query plan serialization version {} is not supported. The last supported version is {}",
+            version, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
-    SerializationFlags flags{.version = version, .format = static_cast<QueryPlanSerializationFormat>(format), .skip_data = skip_data};
+    SerializationFlags flags{.version = version, .skip_data = skip_data};
     return deserialize(in, context, flags, max_type_complexity);
 }
 
@@ -275,14 +247,17 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
     {
         NodePtr & to_fill;
         size_t next_child = 0;
-        VectorWithMemoryTracking<Node *> children = {};
+        std::vector<Node *> children = {};
     };
 
-    StackWithMemoryTracking<Frame> stack;
+    std::stack<Frame> stack;
 
     QueryPlan plan;
-    readVarUInt(plan.max_threads, in);
-    readBinary(plan.concurrency_control, in);
+    if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS)
+    {
+        readVarUInt(plan.max_threads, in);
+        readBinary(plan.concurrency_control, in);
+    }
 
     stack.push(Frame{.to_fill = plan.root});
 
@@ -293,10 +268,6 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
         {
             UInt64 num_children = 0;
             readVarUInt(num_children, in);
-            if (num_children > MAX_QUERY_PLAN_STEP_CHILDREN)
-                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                    "Suspiciously many children ({}) of a serialized query plan step (maximum: {})",
-                    num_children, MAX_QUERY_PLAN_STEP_CHILDREN);
             frame.children.resize(num_children);
         }
 
@@ -311,8 +282,11 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
         readStringBinary(step_name, in);
 
         UInt64 step_version = 0;
-        readVarUInt(step_version, in);
-        step_registry.checkVersionReadable(step_name, step_version);
+        if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_STEP_VERSIONS)
+        {
+            readVarUInt(step_version, in);
+            step_registry.checkVersionReadable(step_name, step_version);
+        }
 
         std::string step_description;
         readStringBinary(step_description, in);
@@ -320,7 +294,7 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
         auto output_header  = std::make_shared<const Block>(deserializeHeader(in, max_type_complexity));
 
         QueryPlanSerializationSettings settings;
-        settings.read(in);
+        settings.readBinary(in);
 
         SharedHeaders input_headers;
         input_headers.reserve(frame.children.size());
@@ -334,9 +308,9 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
             input_headers.push_back(child->step->getOutputHeader());
         }
 
-        IQueryPlanStep::Deserialization ctx(
-            in, sets_registry, context, input_headers, output_header, settings,
-            flags.version, step_version, max_type_complexity, flags.skip_data);
+        IQueryPlanStep::Deserialization ctx{
+            in, sets_registry, {}, context, input_headers, output_header, settings,
+            max_type_complexity, flags.version, step_version, flags.skip_data};
         auto step = step_registry.createStep(step_name, ctx);
 
         /// The plan tree assumes that a step has exactly one input per child, e.g. optimizations iterate
@@ -348,15 +322,21 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
 
         if (step->hasOutputHeader())
         {
-            assertCompatibleHeader(
-                *step->getOutputHeader(), *output_header, fmt::format("deserialization of query plan {} step", step_name));
+            /// Headers encoding to the same bytes are indistinguishable to this serializer, so their
+            /// difference cannot have come off the wire. The encoding omits the aggregate state variant.
+            if (!isCompatibleHeader(*step->getOutputHeader(), *output_header)
+                && !haveSameSerializedHeader(*step->getOutputHeader(), *output_header))
+            {
+                assertCompatibleHeader(
+                    *step->getOutputHeader(), *output_header, fmt::format("deserialization of query plan {} step", step_name));
+            }
         }
         else if (output_header->columns())
             throw Exception(ErrorCodes::INCORRECT_DATA,
                 "Deserialized step {} has no output stream, but deserialized header is not empty : {}",
                 step_name, output_header->dumpStructure());
 
-        auto & node = plan.nodes.emplace_back(std::move(step), VectorWithMemoryTracking<Node *>(frame.children.begin(), frame.children.end()));
+        auto & node = plan.nodes.emplace_back(std::move(step), std::move(frame.children));
         frame.to_fill = &node;
 
         for (const auto & storage : ctx.storage_holders)

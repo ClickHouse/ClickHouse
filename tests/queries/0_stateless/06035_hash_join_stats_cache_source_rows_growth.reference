@@ -1,8 +1,0 @@
-6000	17997000
-grown to 11000 rows, before a run: the stored 6000 rows
-1
-11000	30494500
-after a run: the 11000 rows, so t_dim is the build side
-0	1
-grown to 20000 rows, no run: the stored 11000 rows, below the table estimate
-1

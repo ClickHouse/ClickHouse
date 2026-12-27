@@ -197,9 +197,6 @@ public:
 
     QueryPipeline updateLightweight(const MutationCommands & commands, ContextPtr query_context) override;
     bool haveCommittingOps(const CommittingBlocks & committing_blocks, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops) const;
-    /// Waits until inserts and mutations that allocated a block number below ours are committed, then
-    /// until the replication queue reaches the state they leave. Throws if the current query is cancelled
-    /// or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     void waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms);
 
     /** Removes a replica from ZooKeeper. If there are no other replicas, it deletes the entire table from ZooKeeper.
@@ -218,7 +215,6 @@ public:
 
     /// Wait till replication queue's current last entry is processed or till size becomes 0
     /// If timeout is exceeded returns false
-    /// Throws if the current query is cancelled or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     bool waitForProcessingQueue(UInt64 max_wait_milliseconds, SyncReplicaMode sync_mode, std::unordered_set<String> source_replicas);
 
     /// Get the status of the table. If with_zk_fields = false - do not fill in the fields that require queries to ZK.
@@ -238,7 +234,7 @@ public:
     void getReplicaDelays(time_t & out_absolute_delay, time_t & out_relative_delay);
 
     /// Add a part to the queue of parts whose data you want to check in the background thread.
-    void enqueuePartForCheck(const String & part_name, time_t delay_to_check_seconds = 0, bool after_read_error = false);
+    void enqueuePartForCheck(const String & part_name, time_t delay_to_check_seconds = 0);
 
     DataValidationTasksPtr getCheckTaskList(const CheckTaskFilter & check_task_filter, ContextPtr context) override;
     std::optional<CheckResult> checkDataNext(DataValidationTasksPtr & check_task_list) override;
@@ -267,9 +263,6 @@ public:
     static bool removeTableNodesFromZooKeeper(
         zkutil::ZooKeeperPtr zookeeper, const TableZnodeInfo & zookeeper_info2,
         const zkutil::EphemeralNodeHolder::Ptr & metadata_drop_lock, LoggerPtr logger);
-
-    /// Throws REPLICA_ALREADY_EXISTS if a table is active on `replica_path`.
-    static void throwIfReplicaIsActive(const zkutil::ZooKeeperPtr & zookeeper, const String & replica_path);
 
     /// Schedules job to execute in background pool (merge, mutate, drop range and so on)
     bool scheduleDataProcessingJob(BackgroundJobsAssignee & assignee) override;
@@ -789,8 +782,6 @@ private:
     String findReplicaHavingCoveringPart(LogEntry & entry, bool active);
     bool findReplicaHavingCoveringPart(const String & part_name, bool active);
     String findReplicaHavingCoveringPartImplLowLevel(LogEntry * entry, const String & part_name, String & found_part_name, bool active);
-    /// Returns a replica, active or not, that has a part strictly covering `part_name`, or an empty string.
-    String findReplicaHavingStrictlyCoveringPart(const String & part_name, const zkutil::ZooKeeperPtr & zookeeper);
     static std::set<MergeTreePartInfo> findReplicaUniqueParts(const String & replica_name_, const String & zookeeper_path_, MergeTreeDataFormatVersion format_version_, zkutil::ZooKeeper::Ptr zookeeper_, LoggerPtr log_);
 
     /** Download the specified part from the specified replica.
@@ -826,8 +817,8 @@ private:
     /// With the quorum being tracked, add a replica to the quorum for the part.
     void updateQuorum(const String & part_name, bool is_parallel);
 
-    /// Deletes info from quorum/last_part node for the partition of drop_range if drop_range contains the part stored there.
-    void cleanLastPartNode(const MergeTreePartInfo & drop_range);
+    /// Deletes info from quorum/last_part node for particular partition_id.
+    void cleanLastPartNode(const String & partition_id);
 
     /// Part name is stored in quorum/last_part for corresponding partition_id.
     bool partIsLastQuorumPart(const MergeTreePartInfo & part_info) const;
@@ -921,10 +912,8 @@ private:
     void dropPartitions(const zkutil::ZooKeeperPtr & zookeeper, const Strings & partition_ids, bool detach, ContextPtr query_context);
     void dropAllPartsInPartitions(zkutil::ZooKeeper & zookeeper, const Strings & partition_ids, std::vector<LogEntryPtr> & entries, ContextPtr query_context, bool detach);
 
-    void dropPartsNoWaitNoThrow(const Strings & part_names) override;
+    void dropPartNoWaitNoThrow(const String & part_name) override;
     void dropPart(const String & part_name, bool detach, ContextPtr query_context) override;
-
-    std::vector<MergeTreePartInfo> getQueuedPartInfos() const override;
 
     // Partition helpers
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr query_context) override;
@@ -1067,24 +1056,12 @@ private:
     };
 
     const String TMP_PREFIX_REPLACE_PARTITION_FROM = "tmp_replace_from_";
-    /// A partition of a source table with a different partition key: its parts,
-    /// and the partition of this table for them (see `getPartitionOfAdoptedParts`).
-    struct AdoptedSourcePartition
-    {
-        DataPartsVector parts;
-        MergeTreePartition partition;
-    };
-
-    /// `adopted_source_partition` is set if the source table has a different partition key.
-    /// Then its parts are attached, and the parts of the partition are not read again.
     std::unique_ptr<ReplicatedMergeTreeLogEntryData> replacePartitionFromImpl(
         const Stopwatch & watch,
         ProfileEventsScope & profile_events_scope,
         const StorageMetadataPtr & metadata_snapshot,
-        const StorageMetadataPtr & source_metadata_snapshot,
         const MergeTreeData & src_data,
-        const String & src_partition_id,
-        const AdoptedSourcePartition * adopted_source_partition,
+        const String & partition_id,
         const zkutil::ZooKeeperPtr & zookeeper,
         bool replace,
         const bool & zero_copy_enabled,

@@ -16,7 +16,6 @@
 #include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/RowPolicy.h>
-#include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
@@ -38,13 +37,7 @@ namespace ErrorCodes
     extern const int ACCESS_DENIED;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
-    extern const int UNFINISHED;
     extern const int TABLE_UUID_MISMATCH;
-}
-
-namespace FailPoints
-{
-    extern const char rename_table_pause_after_locks[];
 }
 
 namespace
@@ -283,10 +276,8 @@ BlockIO InterpreterRenameQuery::execute()
         params.access_to_check = getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable);
         /// The hosts run the entry without the user, so the row policies are checked here before the entry is enqueued.
         /// If the hosts run it as the user (`hosts_do_not_check` is false), every host repeats the check for its own tables.
-        params.additional_access_check = [this, query = query_ptr, context = getContext()](const String & default_database, bool hosts_do_not_check)
+        params.additional_access_check = [query = query_ptr, context = getContext()](const String & default_database, bool hosts_do_not_check)
         {
-            if (!query->as<const ASTRenameQuery &>().database)
-                context->checkAccess(getRequiredAccessForDictionaries(default_database, /* assume_dictionary_if_missing = */ hosts_do_not_check));
             checkNoRowPolicyForRenamedTables(
                 query->as<const ASTRenameQuery &>(), default_database, context, /* tables_are_of_other_hosts = */ hosts_do_not_check);
         };
@@ -331,10 +322,6 @@ BlockIO InterpreterRenameQuery::execute()
     for (auto & table_guard : table_guards)
         table_guard.second = database_catalog.getDDLGuard(table_guard.first.database_name, table_guard.first.table_name, nullptr);
 
-    /// Under the guards, so that no other query changes what the names hold before the rename.
-    if (!skip_access_check && !rename.database)
-        getContext()->checkAccess(getRequiredAccessForDictionaries(current_database, /*assume_dictionary_if_missing=*/ false));
-
     if (rename.database)
         return executeToDatabase(rename, descriptions);
     return executeToTables(rename, descriptions, table_guards);
@@ -346,39 +333,8 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
     chassert(!(rename.rename_if_cannot_exchange && rename.exchange));
     auto & database_catalog = DatabaseCatalog::instance();
 
-    /// `DROP`, `DETACH` and `TRUNCATE DATABASE` hold this lock exclusively from listing the tables of the database
-    /// until they have dropped them by name, so none of these tables may be renamed or exchanged meanwhile.
-    std::vector<std::shared_lock<SharedMutex>> database_locks;
-    if (!skip_database_locks)
-    {
-        std::set<String> database_names;
-        for (const auto & elem : descriptions)
-            database_names.insert({elem.from_database_name, elem.to_database_name});
-        for (const auto & database_name : database_names)
-        {
-            auto lock = database_catalog.tryGetLockForRestartReplica(database_name);
-            if (!lock)
-                throw Exception(ErrorCodes::UNFINISHED, "Database {} is being dropped, detached or truncated, cannot rename or exchange its tables",
-                    backQuoteIfNeed(database_name));
-            database_locks.push_back(std::move(*lock));
-        }
-    }
-
-    FailPointInjection::pauseFailPoint(FailPoints::rename_table_pause_after_locks);
-
     for (const auto & elem : descriptions)
     {
-        /// With the asynchronous loading of tables, a table is attached only by its load job, so wait
-        /// for the source and the destination before the existence checks below, the same way
-        /// `tryGetTable` does: otherwise a table that is still loading is treated as nonexistent.
-        auto wait_table_started = [&](const String & database_name, const String & table_name)
-        {
-            if (auto database = database_catalog.tryGetDatabase(database_name))
-                database->waitTableStarted(table_name);
-        };
-        wait_table_started(elem.from_database_name, elem.from_table_name);
-        wait_table_started(elem.to_database_name, elem.to_table_name);
-
         if (elem.if_exists)
         {
             chassert(!rename.exchange);
@@ -402,10 +358,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             database_catalog.assertTableDoesntExist(StorageID(elem.to_database_name, elem.to_table_name), getContext());
         }
 
-        StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(StorageID(elem.from_database_name, elem.from_table_name), getContext(), /*is_drop_database*/ false);
-        if (exchange_tables)
-            StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(StorageID(elem.to_database_name, elem.to_table_name), getContext(), /*is_drop_database*/ false);
-
         /// Run the caller's pre-swap check while still holding `ddl_guards`. If it
         /// throws, the guards release via RAII, no rename happens, and the caller's
         /// catch path runs. Skip when the destination doesn't exist — there is no
@@ -427,8 +379,7 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             UniqueTableName to(elem.to_database_name, elem.to_table_name);
             ddl_guards[from]->releaseTableLock();
             ddl_guards[to]->releaseTableLock();
-            database_locks.clear();
-            return database->tryEnqueueReplicatedDDL(query_ptr->clone(), getContext(), {.run_as_submitting_user = true}, std::move(ddl_guards[from]));
+            return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {}, std::move(ddl_guards[from]));
         }
 
         /// Moves only a table created on behalf of the same parent; a replaying replica may have lost `parent_table_uuid` in a restart.
@@ -457,12 +408,15 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
         std::vector<StorageID> to_ref_dependencies;
         std::vector<StorageID> to_loading_dependencies;
         std::vector<StorageID> to_mv_dependencies;
+        std::vector<StorageID> to_dependent_views;
 
         if (exchange_tables)
         {
             DatabaseCatalog::instance().checkTablesCanBeExchangedWithNoCyclicDependencies(from_table_id, to_table_id);
             std::tie(from_ref_dependencies, from_loading_dependencies, from_mv_dependencies) = database_catalog.removeDependencies(from_table_id, false, false, false, /*is_mv*/ true);
             std::tie(to_ref_dependencies, to_loading_dependencies, to_mv_dependencies) = database_catalog.removeDependencies(to_table_id, false, false, false, /*is_mv*/ true);
+            from_dependent_views = database_catalog.takeSourceViewDependencies(from_table_id);
+            to_dependent_views = database_catalog.takeSourceViewDependencies(to_table_id);
         }
         else
         {
@@ -492,10 +446,23 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())
                 DatabaseCatalog::instance().addDependencies(from_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies);
 
-            /// An exchange leaves source-view edges on the names: an `MV`'s `select_table_id` is not rewritten by a rename.
-            /// A plain `RENAME` re-keys them (needed for a move across databases, see `01155_rename_move_materialized_view`).
-            if (!exchange_tables)
+            if (exchange_tables)
+            {
+                /// `EXCHANGE TABLES` (and the synthetic exchange used by
+                /// `CREATE OR REPLACE TABLE` / `REPLACE TABLE`): source-side
+                /// view-dependency edges must follow the name, not the data.
+                /// The `MV`'s stored `select_table_id` is not rewritten by the
+                /// rename, so cross-swapping would orphan the `MV`. See #105021.
+                DatabaseCatalog::instance().addSourceViewDependencies(from_table_id, from_dependent_views);
+                DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, to_dependent_views);
+            }
+            else
+            {
+                /// Plain `RENAME TABLE a TO c`: re-key source-view edges from
+                /// the old name to the new one (needed when the table is moved
+                /// across databases — see `01155_rename_move_materialized_view`).
                 DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, from_dependent_views);
+            }
 
             NamedCollectionFactory::instance().renameDependencies(from_table_id, to_table_id);
             if (exchange_tables)
@@ -522,6 +489,7 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             DatabaseCatalog::instance().addSourceViewDependencies(from_table_id, from_dependent_views);
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())
                 DatabaseCatalog::instance().addDependencies(to_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies);
+            DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, to_dependent_views);
             throw;
         }
     }
@@ -552,10 +520,6 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         auto db_guard = catalog.getExclusiveDDLGuardForDatabase(old_name);
 
         catalog.assertDatabaseDoesntExist(new_name);
-
-        /// Views from the same database are checked too: their stored query keeps the old database name.
-        StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
-
         db->renameDatabase(getContext(), new_name);
     }
 
@@ -587,59 +551,6 @@ AccessRightsElements InterpreterRenameQuery::getRequiredAccess(InterpreterRename
         {
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown type of rename query");
         }
-    }
-    return required_access;
-}
-
-AccessRightsElements InterpreterRenameQuery::getRequiredAccessForDictionaries(const String & default_database, bool assume_dictionary_if_missing) const
-{
-    AccessRightsElements required_access;
-    const auto & rename = query_ptr->as<const ASTRenameQuery &>();
-
-    /// The table privileges imply the view ones but not the dictionary ones, and `RENAME TABLE` moves a dictionary too.
-    std::map<UniqueTableName, std::optional<bool>> moved;
-    auto may_be_dictionary = [&](const UniqueTableName & name) -> std::optional<bool>
-    {
-        if (auto it = moved.find(name); it != moved.end())
-            return it->second;
-        auto database = DatabaseCatalog::instance().tryGetDatabase(name.database_name);
-        auto table = database ? database->tryGetTable(name.table_name, getContext()) : nullptr;
-        if (!table)
-            return std::nullopt;
-        return table->isDictionary();
-    };
-
-    for (const auto & elem : rename.getElements())
-    {
-        RenameDescription description(elem, default_database);
-        UniqueTableName from(description.from_database_name, description.from_table_name);
-        UniqueTableName to(description.to_database_name, description.to_table_name);
-
-        /// Nothing moves: an exchange of a name with itself is a no-op, a rename of it fails.
-        if (!(from < to) && !(to < from))
-            continue;
-
-        auto from_kind = may_be_dictionary(from);
-        if (!from_kind && !assume_dictionary_if_missing)
-            continue; /// Nothing moves: `IF EXISTS` skips the element, otherwise the rename fails on it.
-
-        bool from_is_dictionary = from_kind.value_or(true);
-        std::optional<bool> to_kind;
-        if (rename.exchange)
-            to_kind = may_be_dictionary(to).value_or(assume_dictionary_if_missing);
-
-        if (from_is_dictionary)
-        {
-            required_access.emplace_back(AccessType::DROP_DICTIONARY, from.database_name, from.table_name);
-            required_access.emplace_back(AccessType::CREATE_DICTIONARY, to.database_name, to.table_name);
-        }
-        if (to_kind.value_or(false))
-        {
-            required_access.emplace_back(AccessType::DROP_DICTIONARY, to.database_name, to.table_name);
-            required_access.emplace_back(AccessType::CREATE_DICTIONARY, from.database_name, from.table_name);
-        }
-        moved[to] = from_is_dictionary;
-        moved[from] = to_kind; /// nullopt after a rename: the name is empty now.
     }
     return required_access;
 }
