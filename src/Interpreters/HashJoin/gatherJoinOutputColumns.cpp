@@ -85,16 +85,21 @@ public:
             {
                 if (word == words_end)
                     break;
-                const UInt64 next_word = *word++;
+                const UInt64 next_word = *word;
+                ++word;
                 if (!next_word)
                 {
-                    flat[count++] = 0;
+                    flat[count] = 0;
+                    ++count;
                     continue;
                 }
                 refs = RowRefList::ForwardIterator(refsOf(next_word));
             }
             for (; count < batch_size && refs.ok(); ++refs)
-                flat[count++] = *refs;
+            {
+                flat[count] = *refs;
+                ++count;
+            }
         }
         chassert(count == batch_size);
         return flat;
@@ -271,10 +276,16 @@ const UInt64 * flatWords(const RefWordSelection & selection, const GatherRowRema
             for (const UInt64 * word_i = selection.begin; word_i != selection.end; ++word_i)
             {
                 if (!*word_i)
-                    *out++ = 0;
+                {
+                    *out = 0;
+                    ++out;
+                }
                 else
                     for (const UInt64 ref_word : refsOf(*word_i))
-                        *out++ = ref_word;
+                    {
+                        *out = ref_word;
+                        ++out;
+                    }
             }
             chassert(out == scratch.flat.data() + selection.rows);
             scratch.flat_ready = true;
@@ -324,7 +335,10 @@ GatherRange NO_SANITIZE_UNSIGNED_OVERFLOW rebaseOffsets(const UInt64 * offsets, 
     const UInt64 base = offsets[static_cast<ssize_t>(range.begin) - 1];
     const UInt64 rebase = cursor - base;
     for (UInt64 row = range.begin; row < range.begin + range.length; ++row)
-        *out_offsets++ = offsets[row] + rebase;
+    {
+        *out_offsets = offsets[row] + rebase;
+        ++out_offsets;
+    }
     return {.block_no = range.block_no, .begin = base, .length = offsets[range.begin + range.length - 1] - base};
 }
 
@@ -585,9 +599,9 @@ void gatherStringRows(ColumnString & dst, const GatherNode & node, const UInt64 
     gatherStringChars(out_chars, out_chars_end, words, count, offsets_by_block, chars_by_block);
 }
 
-/// A row store string column is gathered in two steps. While the batches run we copy only the
-/// 16-byte refs out of the rows, so we know the total size of the chars when the batches are done
-/// and can allocate them exactly once, instead of growing them batch by batch.
+/// A row store string column is gathered in two steps per batch: the 16-byte refs are copied out, then the chars.
+/// The chars are reserved once for every value at the largest inline length. A block that needs more stops
+/// copying, keeps the refs of its remaining rows, and copies at the end.
 struct RowStoreStringRefs
 {
     ColumnString * strings = nullptr;
@@ -598,9 +612,14 @@ struct RowStoreStringRefs
     PaddedPODArray<UnhashedPackedStringRef> values;
     UInt64 cursor = 0;
     size_t staged_rows = 0;
+    size_t total_rows = 0;
+    /// Set when the chars ran out: from then on the refs are kept in `tail`, and copied from `prefix_chars` at the end.
+    bool overflowed = false;
+    size_t prefix_chars = 0;
+    PaddedPODArray<UnhashedPackedStringRef> tail;
 };
 
-RowStoreStringRefs initRowStoreStringRefs(IColumn & column, const GatherNode & node, size_t rows, size_t row_length)
+RowStoreStringRefs initRowStoreStringRefs(IColumn & column, const GatherNode & node, size_t rows, size_t batch_rows, size_t row_length)
 {
     RowStoreStringRefs refs;
     refs.value_node = node.kind == GatherNode::Kind::Nullable ? &node.children.front() : &node;
@@ -616,8 +635,10 @@ RowStoreStringRefs initRowStoreStringRefs(IColumn & column, const GatherNode & n
     else
         refs.strings = &assert_cast<ColumnString &>(column);
 
-    refs.values.resize(rows);
+    refs.values.resize(std::min(rows, batch_rows));
+    refs.total_rows = rows;
     refs.cursor = refs.strings->getChars().size();
+    refs.strings->getChars().reserve_exact(refs.cursor + rows * UnhashedPackedStringRef::MAX_SMALL_LEN);
     return refs;
 }
 
@@ -661,22 +682,46 @@ void gatherColumnStringOffsetsAndRefs(RowStoreStringRefs & refs, const UInt64 * 
     refs.staged_rows += count;
 }
 
-void gatherColumnStringChars(RowStoreStringRefs & refs)
+void gatherColumnStringChars(RowStoreStringRefs & refs, size_t rows_before)
 {
     ColumnString::Chars & chars = refs.strings->getChars();
     const size_t old_chars = chars.size();
-    if (refs.cursor == old_chars)
+    const size_t batch_rows = refs.staged_rows;
+    refs.staged_rows = 0;
+    if (!refs.overflowed && refs.cursor > chars.capacity())
     {
-        refs.values = {};
+        refs.overflowed = true;
+        refs.prefix_chars = old_chars;
+        refs.tail.reserve_exact(refs.total_rows - rows_before);
+    }
+    if (refs.overflowed)
+    {
+        refs.tail.insert(refs.values.begin(), refs.values.begin() + batch_rows);
         return;
     }
-    chars.resize_exact(refs.cursor);
+    if (refs.cursor == old_chars)
+        return;
+    chars.resize(refs.cursor);
     UInt8 * out_chars = chars.data() + old_chars;
-    for (size_t i = 0; i < refs.staged_rows; ++i)
+    for (size_t i = 0; i < batch_rows; ++i)
         out_chars = refs.values[i].copyTo(out_chars);
     chassert(out_chars == chars.data() + chars.size());
-    /// Free the refs right away, the next column still has its own.
-    refs.values = {};
+}
+
+/// After the last batch: an overflowed column is resized once to its exact size.
+void finishColumnStringChars(RowStoreStringRefs & refs)
+{
+    ColumnString::Chars & chars = refs.strings->getChars();
+    if (refs.overflowed)
+    {
+        chars.resize_exact(refs.cursor);
+        UInt8 * out_chars = chars.data() + refs.prefix_chars;
+        for (const auto & value : refs.tail)
+            out_chars = value.copyTo(out_chars);
+        chassert(out_chars == chars.data() + chars.size());
+    }
+    else if (chars.capacity() > chars.size())
+        chars.shrink_to_fit();
 }
 
 void gatherArrayRows(ColumnArray & dst, const GatherNode & node, const UInt64 * words, size_t count)
@@ -785,7 +830,8 @@ void gatherVariantRows(ColumnVariant & dst, const GatherNode & node, const UInt6
         const UInt8 global = local_to_global[block_no * num_variants + local];
         const UInt64 value_row = static_cast<const UInt64 *>(offsets_by_block[block_no])[row];
         dst_discriminators.push_back(dst_local_by_global[global]);
-        dst_offsets.push_back(child_sizes_by_global[global]++);
+        dst_offsets.push_back(child_sizes_by_global[global]);
+        ++child_sizes_by_global[global];
         child_words_by_global[global].push_back(RowRef(block_no, value_row).encode());
     }
 
@@ -862,7 +908,10 @@ void gatherStringRanges(ColumnString & dst, const GatherNode & node, const Gathe
         if (range.isDefault())
         {
             for (UInt64 i = 0; i < range.length; ++i)
-                *out_offsets++ = cursor;
+            {
+                *out_offsets = cursor;
+                ++out_offsets;
+            }
             continue;
         }
         cursor += rebaseOffsets(static_cast<const UInt64 *>(node.data_by_block[range.block_no]), range, out_offsets, cursor).length;
@@ -902,7 +951,10 @@ void gatherArrayRanges(ColumnArray & dst, const GatherNode & node, const GatherR
         if (range.isDefault())
         {
             for (UInt64 i = 0; i < range.length; ++i)
-                *out_offsets++ = cursor;
+            {
+                *out_offsets = cursor;
+                ++out_offsets;
+            }
             continue;
         }
         const GatherRange nested
@@ -933,10 +985,16 @@ void gatherVariantRanges(ColumnVariant & dst, const GatherNode & node, const Gat
     {
         if (range.isDefault())
             for (UInt64 i = 0; i < range.length; ++i)
-                *out++ = 0;
+            {
+                *out = 0;
+                ++out;
+            }
         else
             for (UInt64 row = range.begin; row < range.begin + range.length; ++row)
-                *out++ = RowRef(range.block_no, row).encode();
+            {
+                *out = RowRef(range.block_no, row).encode();
+                ++out;
+            }
     }
     chassert(out == words.data() + total_rows);
     gatherVariantRows(dst, node, words.data(), total_rows);
@@ -1097,7 +1155,7 @@ void resolveGatherNode(
         /// The emit writes into the type's own column class, so the stored class has to be it.
         const MutableColumnPtr emit_column = type->createColumn();
         const IColumn & emit_column_ref = *emit_column;
-        if (typeid(emit_column_ref) != typeid(column))
+        if (!typeidEquals(typeid(emit_column_ref), typeid(column)))
             throwTypeDisagrees(*type, column);
         node.column_type = &typeid(column);
     }
@@ -1123,7 +1181,7 @@ void resolveGatherNode(
                 break;
             case String: node.aux_by_block.resize(num_blocks); break;
             case Variant:
-                if (planes.children.empty() || planes.children.size() >= ColumnVariant::NULL_DISCRIMINATOR)
+                if (planes.children.empty() || planes.children.size() > ColumnVariant::MAX_NESTED_COLUMNS)
                     throwNoGatherKernel(*type, column, "the local discriminator does not fit beside the NULL one");
                 node.aux_by_block.resize(num_blocks);
                 node.local_to_global_by_block.resize(num_blocks * planes.children.size());
@@ -1307,11 +1365,15 @@ void gatherJoinOutputColumns(
             {
                 columns[dst_idx]->reserve(columns[dst_idx]->size() + selection.rows);
                 if (is_string_node(*gather[dst_idx].node))
-                    string_refs[dst_idx] = initRowStoreStringRefs(*columns[dst_idx], *gather[dst_idx].node, selection.rows, *row_store_row_length);
+                    string_refs[dst_idx] = initRowStoreStringRefs(
+                        *columns[dst_idx], *gather[dst_idx].node, selection.rows, batch_rows, *row_store_row_length);
             }
 
             if (string_refs[dst_idx])
+            {
                 gatherColumnStringOffsetsAndRefs(*string_refs[dst_idx], words, rows);
+                gatherColumnStringChars(*string_refs[dst_idx], batch_begin);
+            }
             else
                 gatherColumn(*columns[dst_idx], gather[dst_idx], batch, batch_scratch, row_store_row_length);
         }
@@ -1319,7 +1381,10 @@ void gatherJoinOutputColumns(
 
     for (auto & refs : string_refs)
         if (refs)
-            gatherColumnStringChars(*refs);
+        {
+            finishColumnStringChars(*refs);
+            refs.reset();
+        }
 }
 
 }

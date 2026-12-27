@@ -7,9 +7,9 @@
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/ScatterByPartitionTransform.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 
 #include <algorithm>
-#include <numeric>
 
 using namespace DB;
 using namespace DB::Runtime::V1;
@@ -26,7 +26,7 @@ struct TestChunkInfo : public ChunkInfoCloneable<TestChunkInfo>
 SharedHeader makeHeader()
 {
     return std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x")});
 }
 
 Chunk makeChunk(size_t rows)
@@ -72,7 +72,7 @@ std::vector<UInt64> collectedValues(const Chunks & chunks)
 class OneChunkSink final : public IProcessor
 {
 public:
-    explicit OneChunkSink(SharedHeader header_) : IProcessor({header_}, {}) { }
+    explicit OneChunkSink(SharedHeader header_) : IProcessor({std::move(header_)}, {}) { }
 
     String getName() const override { return "OneChunkSink"; }
 
@@ -180,7 +180,9 @@ TEST(ScatterRoundRobin, FinishedOutputDoesNotWedgeThePipeline)
     size_t bucket = 0;
     for (auto & output : scatter->getOutputs())
     {
-        if (bucket++ == 1)
+        const size_t current_bucket = bucket;
+        ++bucket;
+        if (current_bucket == 1)
         {
             connect(output, early_finisher->getInputs().front());
             processors.push_back(early_finisher);
@@ -217,7 +219,8 @@ TEST(ScatterByPartition, DoesNotPullAnotherChunkWhileOneIsPending)
     InputPort accepting(header);
     InputPort refusing(header);
     auto output_it = scatter->getOutputs().begin();
-    connect(*output_it++, accepting);
+    connect(*output_it, accepting);
+    ++output_it;
     connect(*output_it, refusing);
 
     /// `refusing` never asks for data, so the scatter cannot hand over its bucket.
@@ -248,7 +251,7 @@ TEST(ScatterByPartition, DoesNotPullAnotherChunkWhileOneIsPending)
 
     std::sort(routed.begin(), routed.end());
     std::vector<UInt64> expected(rows);
-    std::iota(expected.begin(), expected.end(), 0);
+    iota(expected.data(), expected.size(), UInt64{0});
     EXPECT_EQ(routed, expected);
 }
 
@@ -265,7 +268,8 @@ TEST(ScatterByPartition, WaitsForDownstreamDemand)
         InputPort first(header);
         InputPort second(header);
         auto output = scatter->getOutputs().begin();
-        connect(*output++, first);
+        connect(*output, first);
+        ++output;
         connect(*output, second);
 
         EXPECT_EQ(scatter->prepare(), IProcessor::Status::PortFull);
@@ -308,7 +312,8 @@ TEST(ScatterByPartition, BroadcastsRowlessChunkInfo)
         InputPort first(header);
         InputPort second(header);
         auto output = scatter->getOutputs().begin();
-        connect(*output++, first);
+        connect(*output, first);
+        ++output;
         connect(*output, second);
         first.setNeeded();
         second.setNeeded();
