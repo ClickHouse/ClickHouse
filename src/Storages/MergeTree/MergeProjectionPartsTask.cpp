@@ -85,7 +85,8 @@ bool MergeProjectionPartsTask::executeStep()
         /// ALTER ... MODIFY SETTING of the wide-part thresholds cannot turn the read-back part Wide behind
         /// the reservation's back.
         projection_future_part->assign(std::move(const_selected_parts), /*patch_parts_=*/ {}, &projection, base_data_settings);
-        projection_future_part->name = fmt::format("{}_{}", projection.name, ++block_num);
+        ++block_num;
+        projection_future_part->name = fmt::format("{}_{}", projection.name, block_num);
         projection_future_part->part_info = {"all", 0, 0, 0};
 
         MergeTreeData::MergingParams projection_merging_params;

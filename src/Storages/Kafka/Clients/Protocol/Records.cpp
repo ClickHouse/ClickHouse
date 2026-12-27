@@ -435,7 +435,10 @@ AssembledRecords assembleFetchedRecords(
         /// range starting at or before this batch.
         if (read_committed)
             while (next_aborted < aborted_transactions.size() && aborted_transactions[next_aborted].first_offset <= batch.base_offset)
-                aborted_producers.insert(aborted_transactions[next_aborted++].producer_id);
+            {
+                aborted_producers.insert(aborted_transactions[next_aborted].producer_id);
+                ++next_aborted;
+            }
 
         if (batch.isControl())
         {
