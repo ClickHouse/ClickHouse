@@ -110,9 +110,6 @@ struct MergedPlanDAG
     /// that no source has.
     NodeSet step_only_outputs;
 
-    /// The windows the walk went through.
-    VectorWithMemoryTracking<const QueryPlan::Node *> windows;
-
     [[nodiscard]] const ActionsDAG & getDAG() const { return *expression_actions.getActionsDAG(); }
 
     /// Nodes for the columns of the subtree's output header, in order.

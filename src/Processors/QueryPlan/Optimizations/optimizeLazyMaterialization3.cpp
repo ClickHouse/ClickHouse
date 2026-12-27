@@ -475,13 +475,13 @@ public:
     }
 
     /// The columns of a source that only its lazy read reads. Known after `prepare`.
-    [[nodiscard]] NameSet getColumnsReadOnlyLazily(size_t source) const
+    [[nodiscard]] Names getColumnsReadOnlyLazily(size_t source) const
     {
-        NameSet columns;
+        Names columns;
         if (const auto it = lazy_by_source.find(source); it != lazy_by_source.end())
             for (const auto [position, input] : std::views::zip(it->second.positions, it->second.inputs))
                 if (!std::ranges::binary_search(it->second.read_twice, position))
-                    columns.insert(input->result_name);
+                    columns.push_back(input->result_name);
         return columns;
     }
 
@@ -503,8 +503,8 @@ public:
         carried_from.clear();
 
         /// The position of `value` in the header of `plan_node`. An alias has the values of what it names, so the step
-        /// outputting an alias of the value outputs the value, as an `ARRAY JOIN` does its elements; but not an output with
-        /// a name clash, which is a value of its own of its join, see `MergedPlanDAG::step_only_outputs`.
+        /// outputting an alias of the value outputs the value, as an `ARRAY JOIN` does its elements; but not an output that
+        /// only its step can produce, see `MergedPlanDAG::step_only_outputs`.
         const auto find_position = [&](const QueryPlan::Node * plan_node, const ActionsDAG::Node * value) -> std::optional<size_t>
         {
             const auto & values = merged.step_outputs.at(plan_node);
@@ -1190,8 +1190,14 @@ private:
             return;
 
         auto dag = makeAboveReadDAG(*assembled.plan.getCurrentHeader(), {}, {}, {}, false, copies);
+        addStepOnTop(assembled, std::move(dag), "Columns carried across the LIMIT");
+    }
+
+    template <size_t size>
+    static void addStepOnTop(Assembled & assembled, ActionsDAG dag, const char (&description)[size])
+    {
         auto step = std::make_unique<ExpressionStep>(assembled.plan.getCurrentHeader(), std::move(dag));
-        step->setStepDescription("Columns carried across the LIMIT");
+        step->setStepDescription(description);
         assembled.plan.addStep(std::move(step));
         assembled.has_added_step_on_top = true;
     }
@@ -1228,8 +1234,7 @@ private:
             result.plan.addStep(std::move(node->step));
             if (is_above_added_step)
                 mergeRowIndexIntoParent(*result.plan.getRootNode());
-            if (typeid_cast<const WindowStep *>(result.plan.getRootNode()->step.get()))
-                moveAddedColumnsToEnd(result);
+            moveAddedColumnsToEnd(result);
         }
         else
         {
@@ -1241,19 +1246,17 @@ private:
         return result;
     }
 
-    /// A window appends its results after all its input columns, so also after the ones this rebuild added.
+    /// The columns this rebuild added come last, but a window appends its results after all its input columns.
     void moveAddedColumnsToEnd(Assembled & assembled) const
     {
-        const auto & header = assembled.plan.getCurrentHeader();
-        ActionsDAG dag(header->getColumnsWithTypeAndName());
-        const auto added = std::ranges::stable_partition(dag.getOutputs(), [&](const auto * output) { return !isAddedColumn(output->result_name); });
-        if (added.empty())
+        const auto & header = *assembled.plan.getCurrentHeader();
+        const auto is_not_added = [&](const auto & name) { return !isAddedColumn(name); };
+        if (std::ranges::is_partitioned(header, is_not_added, &ColumnWithTypeAndName::name))
             return;
 
-        auto step = std::make_unique<ExpressionStep>(header, std::move(dag));
-        step->setStepDescription("Reorder columns for lazy materialization");
-        assembled.plan.addStep(std::move(step));
-        assembled.has_added_step_on_top = true;
+        ActionsDAG dag(header.getColumnsWithTypeAndName());
+        std::ranges::stable_partition(dag.getOutputs(), is_not_added, &ActionsDAG::Node::result_name);
+        addStepOnTop(assembled, std::move(dag), "Reorder columns for lazy materialization");
     }
 
     Assembled assembleSource(QueryPlan::Node * node, size_t source, const VectorWithMemoryTracking<size_t> & unneeded, QueryPlan::Nodes & nodes)
@@ -1490,8 +1493,21 @@ bool subtreeCanProduceTotals(const QueryPlan::Node & node)
     return false;
 }
 
+/// Whether only expressions, sorts and windows are between a window and a read of a `MergeTree` table without a filter.
+bool isAboveReadOfAllRows(const QueryPlan::Node & window)
+{
+    const auto * node = &window;
+    while (typeid_cast<const WindowStep *>(node->step.get()) || typeid_cast<const SortingStep *>(node->step.get())
+        || typeid_cast<const ExpressionStep *>(node->step.get()))
+        node = node->children.front();
+
+    const auto * reading = typeid_cast<const ReadFromMergeTree *>(node->step.get());
+    return reading && readsAllRows(*reading);
+}
+
 /// A cheap look at the plan before the merged DAG is built: the steps its walk can go through hold a join, and a source
-/// they reach can be read lazily. With `through_windows` they hold a window instead, and joins only if the settings allow them.
+/// they reach can be read lazily. With `through_windows` they hold a window instead, every window is above a read of all rows
+/// of a table, and there are joins only if the settings allow them.
 /// The walk can stop higher up, so this only rules plans out. The columns this pass adds are found by name, so a name of this
 /// pass in a header of those steps or sources rules the plan out as well, and so does a source that can produce a block of
 /// totals.
@@ -1499,7 +1515,7 @@ bool mayDefer(const QueryPlan::Node & chain_top, const QueryPlanOptimizationSett
 {
     bool has_join = false;
     bool has_window = false;
-    bool has_lazy_source = false;
+    VectorWithMemoryTracking<const QueryPlan::Node *> sources;
 
     VectorWithMemoryTracking<const QueryPlan::Node *> stack{&chain_top};
     while (!stack.empty())
@@ -1517,16 +1533,23 @@ bool mayDefer(const QueryPlan::Node & chain_top, const QueryPlanOptimizationSett
             if (subtreeCanProduceTotals(*node))
                 return false;
 
-            has_lazy_source |= canReadLazily(*node, settings);
+            sources.push_back(node);
             continue;
         }
 
         has_join |= typeid_cast<const JoinStepLogical *>(node->step.get()) != nullptr;
-        has_window |= typeid_cast<const WindowStep *>(node->step.get()) != nullptr;
+        if (typeid_cast<const WindowStep *>(node->step.get()))
+        {
+            if (!isAboveReadOfAllRows(*node))
+                return false;
+            has_window = true;
+        }
         stack.insert(stack.end(), node->children.begin(), node->children.end());
     }
 
-    return has_lazy_source && (through_windows ? has_window && (!has_join || settings.lazy_materialization_for_join) : has_join);
+    if (through_windows ? !has_window || (has_join && !settings.lazy_materialization_for_join) : !has_join)
+        return false;
+    return std::ranges::any_of(sources, [&](const auto * source) { return canReadLazily(*source, settings); });
 }
 
 /// The inputs of the DAG that `nodes` are computed from.
@@ -1651,9 +1674,10 @@ bool mayBeMergeJoin(const JoinStepLogical & join)
 }
 
 /// Whether the full sort by `description` of the columns `sorted`, values of `merged`, surely stays a full sort, which keeps
-/// all its input rows. This pass runs before the joins are physical, and so before `optimizeReadInOrder` can go through them, and before
-/// `applyOrder`. Either can make the sort stream rows in the order its input already has: by the sorting key of a read in
-/// order, or by the keys of a merge join. The check is cheap and conservative, and refuses whatever they could match.
+/// all its input rows. This pass runs before the joins are physical, and so before `optimizeReadInOrder` can go through
+/// them, and before `applyOrder`. Either can make the sort stream rows in the order its input already has: by the sorting
+/// key of a read in order, or by the keys of a merge join. The check is cheap and conservative, and refuses whatever they
+/// could match.
 ///
 /// A read in order matches the sort description with the sorting key of a source in order. It skips a sort column that
 /// is a constant or that a filter fixes to one value, and it stops at the first one that it neither matches nor skips.
@@ -1749,46 +1773,53 @@ bool sortingStaysFull(const MergedPlanDAG & merged, const ActionsDAG::NodeRawCon
     return false;
 }
 
-/// Whether the tables below windows are read lazily, and that makes the query faster. If not, the windows are to be sources,
-/// and the plan stays as it would be.
-bool isWorthDeferringBelowWindows(const MergedPlanDAG & merged, const JoinPlanRebuild & rebuild, size_t limit, bool outer_sorting_stays_full)
+/// Whether a table is below a window, and every such table is read lazily and that makes the query faster. If not, the windows
+/// are to be sources, and the plan stays as it would be.
+bool isWorthDeferringBelowWindows(
+    const QueryPlan::Node & chain_top, const MergedPlanDAG & merged, const JoinPlanRebuild & rebuild, size_t limit, bool outer_sorting_stays_full)
 {
-    UnorderedSetWithMemoryTracking<const QueryPlan::Node *> visited;
-    /// From the top, so that a window below another one is checked together with that one.
-    for (const auto * window : merged.windows | std::views::reverse)
+    struct Frame
     {
-        if (visited.contains(window))
-            continue;
+        const QueryPlan::Node * node = nullptr;
+        bool below_window = false;
+        bool below_full_sort_of_window = false;
+    };
 
-        bool has_full_sort_below = false;
-        const auto * node = window;
-        auto source = merged.sources.end();
-        while ((source = std::ranges::find(merged.sources, node, &MergedPlanDAG::Source::plan_node)) == merged.sources.end())
+    bool has_table_below_window = false;
+    VectorWithMemoryTracking<Frame> stack{{&chain_top}};
+    while (!stack.empty())
+    {
+        auto [node, below_window, below_full_sort_of_window] = stack.back();
+        stack.pop_back();
+
+        const auto * step = node->step.get();
+        const auto source = std::ranges::find(merged.sources, node, &MergedPlanDAG::Source::plan_node);
+        if (source == merged.sources.end())
         {
-            const auto * step = node->step.get();
-            if (const auto * sorting = typeid_cast<const SortingStep *>(step))
-                has_full_sort_below = has_full_sort_below || sortingStaysFull(merged, merged.step_outputs.at(node), sorting->getSortDescription());
-            else if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const WindowStep *>(step))
-                return false;
-
-            visited.insert(node);
-            node = node->children.front();
+            below_window |= typeid_cast<const WindowStep *>(step) != nullptr;
+            if (const auto * sorting = typeid_cast<const SortingStep *>(step); sorting && below_window && !below_full_sort_of_window)
+                below_full_sort_of_window = sortingStaysFull(merged, merged.step_outputs.at(node), sorting->getSortDescription());
+            for (const auto * child : node->children)
+                stack.push_back({child, below_window, below_full_sort_of_window});
+            continue;
         }
 
-        /// The `LIMIT` can stop a read that no full sort is above.
-        const auto * reading = typeid_cast<const ReadFromMergeTree *>(node->step.get());
-        if (!reading || !(has_full_sort_below || outer_sorting_stays_full)
-            || !isLazyReadWorthwhile(
-                *reading, rebuild.getColumnsReadOnlyLazily(source - merged.sources.begin()), limit, /*saves_sort=*/ has_full_sort_below))
-            return false;
-    }
-    return true;
-}
+        if (!below_window)
+            continue;
 
+        /// The `LIMIT` can stop a read that no full sort is above.
+        const auto * reading = typeid_cast<const ReadFromMergeTree *>(step);
+        if (!reading || !(below_full_sort_of_window || outer_sorting_stays_full)
+            || !isLazyReadWorthwhile(
+                *reading, rebuild.getColumnsReadOnlyLazily(source - merged.sources.begin()), limit, /*saves_sort=*/ below_full_sort_of_window))
+            return false;
+        has_table_below_window = true;
+    }
+    return has_table_below_window;
 }
 
 /// `through_windows` is whether to go through windows, or to have them as sources.
-static bool tryDefer(
+bool tryDefer(
     QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes,
     const QueryPlanOptimizationSettings & settings, bool through_windows)
 {
@@ -1838,9 +1869,9 @@ static bool tryDefer(
 
     const auto merged = buildMergedPlanDAG(*chain_top, through_windows);
 
-    /// Without a window, a subtree reading one source is what `optimizeLazyMaterialization2` handles. A join is the only step with more than
-    /// one child the merged DAG goes through, so more sources than one mean a join.
-    if (through_windows ? merged.windows.empty() : merged.sources.size() < 2)
+    /// Without a window, a subtree reading one source is what `optimizeLazyMaterialization2` handles. A join is the only step
+    /// with more than one child the merged DAG goes through, so more sources than one mean a join.
+    if (!through_windows && merged.sources.size() < 2)
         return false;
 
     /// `LIMIT WITH TIES` can let through more rows than the limit, with no bound, and `LazyMaterializingTransform` keeps
@@ -1912,12 +1943,14 @@ static bool tryDefer(
     if (through_windows)
     {
         const bool outer_sorting_stays_full = sorting_step && sortingStaysFull(merged, outputs, sorting_step->getSortDescription());
-        if (!isWorthDeferringBelowWindows(merged, rebuild, limit, outer_sorting_stays_full))
+        if (!isWorthDeferringBelowWindows(*chain_top, merged, rebuild, limit, outer_sorting_stays_full))
             return false;
     }
 
     rebuild.apply(query_plan, nodes, root, sorting_node);
     return true;
+}
+
 }
 
 bool optimizeLazyMaterialization3(

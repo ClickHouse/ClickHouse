@@ -816,31 +816,38 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
     return true;
 }
 
-bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const NameSet & lazy_columns, size_t max_rows, bool saves_sort)
+bool readsAllRows(const ReadFromMergeTree & reading)
+{
+    return !reading.getPrewhereInfo() && !reading.getRowLevelFilter() && !reading.isQueryWithFinal();
+}
+
+bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows, bool saves_sort)
 {
     /// A selective filter saves the same reads, and its selectivity is not known here.
-    if (reading.getPrewhereInfo() || reading.getRowLevelFilter() || reading.isQueryWithFinal())
+    if (!readsAllRows(reading))
         return false;
 
-    /// The read is complete, as it has no filter.
-    size_t marks = 0;
-    size_t rows = 0;
-    size_t lazy_bytes = 0;
-    for (const auto & part : reading.getParts())
-    {
-        /// A lazy read makes many small requests, which can be slower than one large request.
-        if (part.data_part->isStoredOnRemoteDisk())
-            return false;
+    /// A lazy read makes many small requests, which can be slower than one large request.
+    const auto & parts = reading.getParts();
+    if (std::ranges::any_of(parts, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+        return false;
 
-        marks += part.data_part->getMarksCount();
-        rows += part.data_part->rows_count;
+    double lazy_bytes = 0;
+    for (const auto & part : parts)
+    {
+        const auto column_sizes = part.data_part->getColumnSizes();
+        size_t part_bytes = 0;
         for (const auto & column : lazy_columns)
-            lazy_bytes += part.data_part->getColumnSize(column).data_uncompressed;
+            if (const auto it = column_sizes->find(column); it != column_sizes->end())
+                part_bytes += it->second.data_uncompressed;
+        if (part_bytes)
+            lazy_bytes += static_cast<double>(part_bytes) * static_cast<double>(part.getMarksCount())
+                / static_cast<double>(part.data_part->getMarksCount());
     }
 
     /// The row index takes the place of the columns in the first read.
-    const size_t row_index_bytes = rows * sizeof(UInt64);
-    if (lazy_bytes <= row_index_bytes)
+    const double saved_bytes = lazy_bytes - static_cast<double>(parts.getRowsCountAllParts() * sizeof(UInt64));
+    if (saved_bytes <= 0)
         return false;
 
     /// The rows can all be in different granules. Measured with 2 to 32 threads: reading a granule on its own costs up to as much
@@ -848,9 +855,9 @@ bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const NameSet & laz
     /// costs at least as much as reading them.
     static constexpr double granule_overhead_bytes = 1_MiB;
     static constexpr double plan_overhead_bytes = 64_MiB;
-    const double granule_bytes = static_cast<double>(lazy_bytes) / static_cast<double>(marks) + granule_overhead_bytes;
-    const double saved_bytes = static_cast<double>(lazy_bytes - row_index_bytes) * (saves_sort ? 2 : 1);
-    return static_cast<double>(std::min(max_rows, marks)) * granule_bytes + plan_overhead_bytes < saved_bytes;
+    const size_t marks = parts.getMarksCountAllParts();
+    const double granule_bytes = lazy_bytes / static_cast<double>(marks) + granule_overhead_bytes;
+    return static_cast<double>(std::min(max_rows, marks)) * granule_bytes + plan_overhead_bytes < saved_bytes * (saves_sort ? 2 : 1);
 }
 
 }

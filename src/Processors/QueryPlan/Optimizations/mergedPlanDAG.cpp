@@ -289,7 +289,6 @@ void uniteRightSide(Built & built, Built & right)
     built.dag.origins.merge(right.dag.origins);
     built.dag.step_outputs.merge(right.dag.step_outputs);
     built.dag.step_only_outputs.insert(right.dag.step_only_outputs.begin(), right.dag.step_only_outputs.end());
-    built.dag.windows.append_range(right.dag.windows);
     built.pre_join_nodes.append_range(right.pre_join_nodes);
 }
 
@@ -502,16 +501,16 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         const auto & header = *step->getOutputHeader();
         for (size_t position = input_columns; position < header.columns(); ++position)
         {
-            /// The source only satisfies `addInput`: a value of `step_only_outputs` is not looked up by its source.
             const auto & column = header.getByPosition(position);
-            const auto * result = built.dag.expression_actions.addInput(column.name, column.type, /*source_relation=*/ 0).getNode();
+            auto input = built.dag.expression_actions.addInput(column.name, column.type, /*source_relation=*/ 0);
+            input.setSourceRelations({});
+            const auto * result = input.getNode();
             dag_outputs.push_back(result);
             built.dag.origins.emplace(result, MergedPlanDAG::Origin{&node, nullptr});
             built.dag.step_only_outputs.insert(result);
             built.ungated_nodes.push_back(result);
         }
 
-        built.dag.windows.push_back(&node);
         return finish(built, built.dag.getOutputs());
     }
 

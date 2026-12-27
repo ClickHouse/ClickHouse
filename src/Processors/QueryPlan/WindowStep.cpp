@@ -208,8 +208,11 @@ QueryPlanStepPtr WindowStep::clone() const
 NameSet WindowStep::getReadColumns() const
 {
     NameSet read;
-    for (const auto * description : {&window_description.partition_by, &window_description.order_by, &window_description.full_sort_description})
-        read.insert_range(*description | std::views::transform(&SortColumnDescription::column_name));
+    read.insert_range(window_description.full_sort_description | std::views::transform(&SortColumnDescription::column_name));
+    for (const auto * window_actions : {&window_description.partition_by_actions, &window_description.order_by_actions})
+        for (const auto & actions : *window_actions)
+            if (actions)
+                read.insert_range(actions->getRequiredColumnsNames());
     for (const auto & function : window_functions)
         read.insert_range(function.argument_names);
     return read;

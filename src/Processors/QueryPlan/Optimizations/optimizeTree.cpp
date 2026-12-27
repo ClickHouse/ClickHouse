@@ -574,7 +574,7 @@ void optimizeTreeSecondPass(
             /*stream_reads=*/ true);
     });
 
-    /// Lazy materialization for plans with joins or windows works on the join expressions, so it runs while the joins
+    /// Lazy materialization for plans with joins or windows works on the logical plan, so it runs while the joins
     /// are still logical. That is after PREWHERE optimization, which needs a filter right above the read,
     /// and before reading in order, which would turn the full sorting it starts from into a partial one.
     /// Not for a plan whose parts run elsewhere, since the lazy read has to run where the main one does. That is asked of
