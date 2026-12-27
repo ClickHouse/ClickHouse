@@ -19,6 +19,7 @@
 #include <Core/Names.h>
 #include <Core/DistributedExecutionFormats.h>
 #include <Core/ParallelReplicasProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -6807,22 +6808,20 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     /// lightweight deletes mask physical rows, so with tiny blocks the source could read the
     /// whole table block by block before it finds enough live rows. Parts are final here,
     /// including a distributed worker's bucket, so the check matches the read.
+    /// With `apply_deleted_mask = 0` the masked rows are returned, so they count towards the LIMIT.
     if (query_info.trivial_limit > 0)
     {
         bool has_parts_with_lwd = false;
-        for (const auto & part_with_ranges : result.parts_with_ranges)
+        if (reader_settings.apply_deleted_mask)
         {
-            if (part_with_ranges.data_part->hasLightweightDelete())
+            for (const auto & part_with_ranges : result.parts_with_ranges)
             {
-                has_parts_with_lwd = true;
-                break;
-            }
-
-            auto alter_conversions = MergeTreeData::getAlterConversionsForPart(part_with_ranges.data_part, mutations_snapshot, context);
-            if (alter_conversions->hasLightweightDelete())
-            {
-                has_parts_with_lwd = true;
-                break;
+                if (part_with_ranges.data_part->hasLightweightDelete()
+                    || MergeTreeData::getAlterConversionsForPart(part_with_ranges.data_part, mutations_snapshot, context)->hasLightweightDelete())
+                {
+                    has_parts_with_lwd = true;
+                    break;
+                }
             }
         }
 
@@ -8922,7 +8921,14 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
         writeStringBinary(column, ctx.out);
 
     /// TODO: not sure that these fields should be serialized, maybe they should be recalculated at target
-    writeVarUInt(getMaxBlockSize(), ctx.out);
+    /// Since version 2 the trivial LIMIT travels separately, and the receiver reduces the block size in
+    /// `initializePipeline` after it checks its own parts for lightweight deletes. An older receiver does not
+    /// know it, so it gets the reduced block size, as before the reduction was deferred to `initializePipeline`.
+    const bool write_trivial_limit = ctx.step_version >= 2;
+    UInt64 max_block_size_to_write = getMaxBlockSize();
+    if (!write_trivial_limit && query_info.trivial_limit > 0 && query_info.trivial_limit < max_block_size_to_write)
+        max_block_size_to_write = query_info.trivial_limit;
+    writeVarUInt(max_block_size_to_write, ctx.out);
     writeVarUInt(getNumStreams(), ctx.out);
 
     const auto & table_expression_modifiers = query_info.table_expression_modifiers;
@@ -8986,6 +8992,9 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     }
     if (distributed_read_bucket_count > 0)
         writeStringBinary(distributed_read_param_name, ctx.out);
+
+    if (write_trivial_limit)
+        writeVarUInt(query_info.trivial_limit, ctx.out);
 }
 
 /// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
@@ -9087,6 +9096,10 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     String distributed_read_param_name;
     if (distributed_read_bucket_count > 0)
         readStringBinary(distributed_read_param_name, ctx.in);
+
+    /// See `serialize`: `initializePipeline` reduces the block size to it unless the parts have lightweight deletes.
+    if (ctx.step_version >= 2)
+        readVarUInt(query_info.trivial_limit, ctx.in);
 
     /// The plan is only being drained off the buffer (TCPHandler::skipData) and will be discarded.
     /// All serialized fields have been consumed above, so return a lightweight placeholder that
@@ -9212,8 +9225,10 @@ void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry);
 void registerReadFromMergeTreeStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `allow_query_condition_cache` flag bit (bit 64 of the flags byte). Every supported plan
-    /// version writes it.
-    registry.registerStep("ReadFromMergeTree", ReadFromMergeTree::deserialize, {{1, 0}});
+    /// version writes it. Version 2 adds the trivial LIMIT (`SelectQueryInfo::trivial_limit`) at the end.
+    const QueryPlanStepRegistry::StepVersions versions{
+        {1, 0}, {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_MERGE_TREE_TRIVIAL_LIMIT}};
+    registry.registerStep("ReadFromMergeTree", ReadFromMergeTree::deserialize, versions);
 }
 
 }
