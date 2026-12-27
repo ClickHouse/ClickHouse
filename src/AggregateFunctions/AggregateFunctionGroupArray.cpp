@@ -79,6 +79,20 @@ constexpr const char * getNameByTrait()
     }
 }
 
+UInt64 addGroupArrayLastValues(UInt64 total, UInt64 count, UInt64 max_elems)
+{
+    UInt64 result;
+    if (likely(!common::addOverflow(total, count, result)))
+        return result;
+
+    /// Once the ring is full, only the next write position matters. Keep the
+    /// count at least `max_elems` so the serialized size still matches it.
+    const auto position = static_cast<UInt64>((static_cast<UInt128>(total) + count) % max_elems);
+    if (common::addOverflow(max_elems, position, result))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot represent groupArrayLast count for array size {}", max_elems);
+    return result;
+}
+
 template <typename T>
 struct GroupArraySamplerData
 {
@@ -204,7 +218,9 @@ public:
         const T row_value = loadStoredValue<T>(*columns[0], row_num);
         auto & cur_elems = this->data(place);
 
-        if constexpr (Trait::sampler == Sampler::NONE)
+        if constexpr (Trait::last)
+            cur_elems.total_values = addGroupArrayLastValues(cur_elems.total_values, 1, max_elems);
+        else if constexpr (Trait::sampler == Sampler::NONE)
             ++cur_elems.total_values;
         else
             cur_elems.addTotalValues(1);
@@ -255,15 +271,17 @@ public:
 
     void mergeNoSamplerLast(Data & cur_elems, const Data & rhs_elems, Arena * arena) const
     {
-        UInt64 new_elements = std::min(static_cast<size_t>(max_elems), cur_elems.value.size() + rhs_elems.value.size());
+        const auto total = addGroupArrayLastValues(cur_elems.total_values, rhs_elems.total_values, max_elems);
+        const auto new_elements = std::min(max_elems, total);
+        auto position = cur_elems.total_values % max_elems;
         cur_elems.value.resize_exact(new_elements, arena);
         for (auto & value : rhs_elems.value)
         {
-            cur_elems.value[cur_elems.total_values % max_elems] = value;
-            ++cur_elems.total_values;
+            cur_elems.value[position] = value;
+            if (++position == max_elems)
+                position = 0;
         }
-        chassert(rhs_elems.total_values >= rhs_elems.value.size());
-        cur_elems.total_values += rhs_elems.total_values - rhs_elems.value.size();
+        cur_elems.total_values = total;
     }
 
     void mergeNoSampler(Data & cur_elems, const Data & rhs_elems, Arena * arena) const
@@ -632,7 +650,9 @@ public:
     {
         auto & cur_elems = data(place);
 
-        if constexpr (Trait::sampler == Sampler::NONE)
+        if constexpr (Trait::last)
+            cur_elems.total_values = addGroupArrayLastValues(cur_elems.total_values, 1, max_elems);
+        else if constexpr (Trait::sampler == Sampler::NONE)
             ++cur_elems.total_values;
         else
             cur_elems.addTotalValues(1);
@@ -684,15 +704,17 @@ public:
 
     void ALWAYS_INLINE mergeNoSamplerLast(Data & cur_elems, const Data & rhs_elems, Arena * arena) const
     {
-        UInt64 new_elements = std::min(static_cast<size_t>(max_elems), cur_elems.value.size() + rhs_elems.value.size());
+        const auto total = addGroupArrayLastValues(cur_elems.total_values, rhs_elems.total_values, max_elems);
+        const auto new_elements = std::min(max_elems, total);
+        auto position = cur_elems.total_values % max_elems;
         cur_elems.value.resize_exact(new_elements, arena);
         for (auto & value : rhs_elems.value)
         {
-            cur_elems.value[cur_elems.total_values % max_elems] = value->clone(arena);
-            ++cur_elems.total_values;
+            cur_elems.value[position] = value->clone(arena);
+            if (++position == max_elems)
+                position = 0;
         }
-        chassert(rhs_elems.total_values >= rhs_elems.value.size());
-        cur_elems.total_values += rhs_elems.total_values - rhs_elems.value.size();
+        cur_elems.total_values = total;
     }
 
     void ALWAYS_INLINE mergeNoSampler(Data & cur_elems, const Data & rhs_elems, Arena * arena) const
