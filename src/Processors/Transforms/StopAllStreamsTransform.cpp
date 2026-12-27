@@ -141,8 +141,10 @@ void addStopAllStreamsTransforms(std::initializer_list<QueryPipelineBuilder *> p
                 {
                     auto transform = std::make_shared<StopAllStreamsTransform>(port->getSharedHeader());
                     connect(*port, transform->getInputs().front());
-                    connect(transform->getOutputs().back(), *signal_input++);
-                    connect(*signal_output++, transform->getInputs().back());
+                    connect(transform->getOutputs().back(), *signal_input);
+                    ++signal_input;
+                    connect(*signal_output, transform->getInputs().back());
+                    ++signal_output;
                     processors.push_back(std::move(transform));
                 }
 
