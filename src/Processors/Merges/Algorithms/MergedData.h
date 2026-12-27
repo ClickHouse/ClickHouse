@@ -2,6 +2,7 @@
 
 #include <array>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Chunk.h>
 #include <Processors/Merges/Algorithms/IMergingAlgorithm.h>
 
@@ -32,8 +33,12 @@ public:
     /// must not change until then: call `flushRows` before the chunk of a source is replaced.
     void insertRowsDeferred(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
 
-    /// Inserts the rows of `insertRowsDeferred` into the columns.
-    void flushRows();
+    /// Inserts the rows of `insertRowsDeferred` into the columns. Inline: `insertRow` and `insertRows` call it for every row.
+    void flushRows()
+    {
+        if (num_deferred_ranges)
+            flushDeferredRows();
+    }
 
     void insertRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
 
@@ -105,6 +110,16 @@ private:
     size_t num_deferred_ranges = 0;
     /// The ranges of `deferred_ranges` in one column, for `flushRows`.
     std::array<IColumn::SourceRange, max_deferred_ranges> column_ranges;
+
+    /// A column with more bytes per row than this inserts the rows of `insertRowsDeferred` at once, see `initialize`.
+    static constexpr size_t max_deferred_bytes_per_row = 192;
+
+    VectorWithMemoryTracking<size_t> immediate_columns;
+    VectorWithMemoryTracking<size_t> deferred_columns;
+
+    void insertRowsDeferredSlow(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
+    void flushDeferredRows();
+    void deferRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size);
 };
 
 }

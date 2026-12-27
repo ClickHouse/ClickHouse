@@ -810,13 +810,23 @@ Strings HudiMetadata::getDataFilesImpl(const ContextPtr & local_context) const
                 log_file.key);
     }
 
-    Strings result;
+    std::vector<FileInfo> base_files;
     for (auto & [partition, partition_data] : files)
     {
         LOG_TRACE(log, "Adding {} data files from partition {}", partition, partition_data.size());
         for (auto & [file_id, file_data] : partition_data)
-            result.push_back(std::move(file_data.key));
+            base_files.push_back(std::move(file_data));
     }
+    /// The structure of a table is inferred from the first file, so the files of the latest write come first.
+    std::ranges::sort(base_files, [](const FileInfo & lhs, const FileInfo & rhs)
+    {
+        if (lhs.timestamp != rhs.timestamp)
+            return lhs.timestamp > rhs.timestamp;
+        return lhs.key < rhs.key;
+    });
+    Strings result;
+    for (auto & base_file : base_files)
+        result.push_back(std::move(base_file.key));
     return result;
 }
 
@@ -831,9 +841,9 @@ HudiMetadata::HudiMetadata(ObjectStoragePtr object_storage_, StorageObjectStorag
 Strings HudiMetadata::getDataFiles(const ActionsDAG *, const ContextPtr & local_context) const
 {
     std::lock_guard lock(data_files_mutex);
-    if (data_files.empty())
+    if (!data_files)
         data_files = getDataFilesImpl(local_context);
-    return data_files;
+    return *data_files;
 }
 
 void HudiMetadata::pauseBeforeIterate()
@@ -844,7 +854,7 @@ void HudiMetadata::pauseBeforeIterate()
 Strings HudiMetadata::getDataFilesIfListed() const
 {
     std::lock_guard lock(data_files_mutex);
-    return data_files;
+    return data_files.value_or(Strings{});
 }
 
 ObjectIterator HudiMetadata::iterate(

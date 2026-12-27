@@ -45,6 +45,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Planner/PlannerExpressionAnalysis.h>
 #include <Planner/PlannerProjection.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -60,6 +61,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool prefer_optimize_projection;
@@ -190,6 +192,10 @@ static bool doesQueryFilterImplyProjectionWhere(
 {
     if (!projection_where)
         return true;
+    /// the rows of a projection are filtered with the server's `cast_keep_nullable`, and a filter of an enclosing
+    /// query, which can have another value, must have the types that it gives
+    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
+        return false;
     if (!query_filter_node)
         return false;
 
@@ -221,7 +227,7 @@ static bool doesQueryFilterImplyProjectionWhere(
         bool found = std::any_of(
             query_atoms.begin(),
             query_atoms.end(),
-            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj); });
+            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
         if (!found)
             return false;
     }
@@ -234,7 +240,8 @@ static bool doesQueryFilterImplyProjectionWhere(
 static const ActionsDAG::Node * buildResidualFilterNode(
     const ActionsDAG::Node * query_filter_node,
     const ASTPtr & projection_where,
-    ActionsDAG & dag)
+    ActionsDAG & dag,
+    const ContextPtr & context)
 {
     if (!query_filter_node || !projection_where)
         return query_filter_node;
@@ -255,7 +262,7 @@ static const ActionsDAG::Node * buildResidualFilterNode(
         bool matched = std::any_of(
             proj_conjuncts.begin(),
             proj_conjuncts.end(),
-            [&](const ASTPtr & proj_conj) { return matchDAGNodeToAST(atom, proj_conj); });
+            [&](const ASTPtr & proj_conj) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
         if (!matched)
             residual_atoms.push_back(atom);
     }
@@ -866,8 +873,24 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
     if (can_use_minmax_projection)
     {
         const auto * projection = &*(metadata->minmax_count_projection);
-        auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
-        if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
+
+        /// Without a partition key the only keys of the implicit projection are part virtual columns.
+        /// If the filter needs any other input, `resolveMatchedInputs` cannot match it. Skip planning
+        /// the projection, keeping the same rejection path so `count()` can still use exact ranges.
+        const bool filter_needs_table_column = dag.filter_node && !metadata->hasPartitionKey()
+            && anyReachableNode({dag.filter_node}, [&](const ActionsDAG::Node * input)
+            {
+                return input->type == ActionsDAG::ActionType::INPUT && !key_virtual_columns.has(input->result_name);
+            });
+
+        AggregateProjectionInfo info;
+        std::optional<ActionsDAG> proj_dag;
+        if (!filter_needs_table_column)
+        {
+            info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
+            proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match);
+        }
+        if (proj_dag)
         {
             AggregateProjectionCandidate candidate{.info = std::move(info), .dag = std::move(*proj_dag)};
             candidate.has_filter = (dag.filter_node != nullptr);
@@ -928,7 +951,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             /// to be computable from projection keys (it is already satisfied by the projection).
             const auto * original_filter = dag.filter_node;
             if (projection->where_clause_ast && dag.filter_node && dag.dag)
-                dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
+                dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag, context);
 
             auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
             if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
@@ -1012,7 +1035,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         /// Strip implied conjuncts from the query filter (see aggregation path above).
         const auto * original_filter = dag.filter_node;
         if (projection->where_clause_ast && dag.filter_node && dag.dag)
-            dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
+            dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag, context);
 
         auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
         if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))

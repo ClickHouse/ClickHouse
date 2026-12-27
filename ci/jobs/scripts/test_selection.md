@@ -29,6 +29,8 @@ CIDB rejects a query longer than 256 KiB (`max_query_size`) or with more than 50
 The exported regions omit straight-line code between branches: `src/Common/CoverageRegions.cpp` keeps one region per LLVM counter, and code after a loop or `if` has no counter of its own. A statement there is in no region even when every test runs it, so a change to it matches only its context lines. With `bracket_gap_lines` set (integration only, 40 lines), a hunk that overlaps no region is attributed to the tests that own both the nearest region before it and the nearest region after it within that distance, since a run that reached both ran the code between them. The two regions are paired within one snapshot, because the snapshots come from different commits whose lines can shift, and a test counts only if it owns both regions of a pair in that snapshot. Like a precise region, a pair of regions is one piece of evidence however many hunks it brackets: it is scored once, like hunk context over the lines between its two regions, and it is dropped when more than `max_precise_region_owners` tests own it. On 109 pull requests that change sources and an existing covered integration test module, this raised the share of those modules selected by coverage from 88.4% to 92.1% and left one pull request instead of four with no selection, for 19% more selected modules.
 `SelectionConfig` is shared by queries, scoring, diagnostics, and monitoring. Change the selector version when changing the persisted contract.
 
+With `coverage_time_budget_ms` set (integration only, 90 minutes), the coverage candidates are limited by their summed duration instead of the count `max_selected_tests_temporary`. They are admitted in order of score per millisecond of their duration in `TEST_DURATIONS` (a module without an entry counts as the median one), and a candidate that does not fit is rejected with the reason `time_budget`. The changed test modules and the modules of packages whose files changed are mandatory and never charged. On 57 pull requests with likely PR-caused targeted integration failures in 30 days, this still detected every pull request the 100-module count detected, and on 160 recent pull requests it cut the summed duration of the selection at p90 from 319 to 90 minutes.
+
 Each targeted job attaches its selection as `stateless-selection.json` to its
 report. It records the cutoff, commit and selector identity, configuration, coverage
 snapshots, source diff coordinates, and an ordered `tests` list. Each test has
@@ -55,9 +57,11 @@ cannot retrieve and score a precise source region.
 
 CIDB still has the legacy eight-column `checks_coverage_lines` schema. Until an
 external migration adds durable workflow/shard identity to coverage rows, the
-selector uses the latest three usable `(check_start_time, check_name)` snapshots
+selector uses the latest usable `(check_start_time, check_name)` snapshot
 per shard, searching 14 days and requiring a snapshot within 72 hours for every
-shard. At least 100 exported tests are required for a usable shard snapshot.
+shard. Only the latest one: the exports run nightly, each on another revision of
+`master`, and a region is keyed by its line numbers in that revision, so an older
+export matches the changed lines against code that has moved since. At least 100 exported tests are required for a usable shard snapshot.
 These temporary keys are **not** workflow-run IDs; shards can start in different
 hours. New exports retain second-resolution timestamps. Selecting complete
 workflow runs directly in CIDB remains dependent on that schema migration.

@@ -168,7 +168,7 @@ namespace
             const auto * data = reinterpret_cast<const uint8_t *>(in.data());
 
             /// `count` is never zero here, so a zero return means malformed input, not an empty block.
-            const size_t consumed = PFor::decodeBlocks<uint32_t>(data, count, PFor::Delta::none, out.data(), data + in.size());
+            const size_t consumed = PFor::decodeBlocks<uint32_t>(data, count, PFor::DecodeMode::none, out.data(), data + in.size());
             if (consumed == 0)
                 throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data: malformed PFor block of {} values in {} available bytes", count, in.size());
 
