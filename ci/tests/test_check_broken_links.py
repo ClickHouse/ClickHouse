@@ -45,6 +45,25 @@ class TestBrokenLinks(unittest.TestCase):
             },
         )
 
+    def test_release_changelogs_are_not_checked(self):
+        entry = (
+            "* Fix a bug. [#1](https://github.com/ClickHouse/ClickHouse/pull/1) "
+            "([author](https://github.com/author))."
+        )
+
+        self.assertEqual(
+            check_broken_links.collect_urls(
+                [
+                    ("docs/changelogs/v26.12.2.9-stable.md", entry),
+                    ("docs/whats-new/changelog/index.md", entry),
+                ]
+            ),
+            {
+                "https://github.com/ClickHouse/ClickHouse/pull/1": "docs/whats-new/changelog/index.md",
+                "https://github.com/author": "docs/whats-new/changelog/index.md",
+            },
+        )
+
     def test_braces_around_concrete_links(self):
         lines = [
             ("ci/x.py", "{https://api.github.com/repos/ClickHouse/ClickHouse}"),

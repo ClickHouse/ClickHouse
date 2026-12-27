@@ -208,7 +208,7 @@ private:
     /// The ProfileEvent incremented when this watch is triggered, identifying the subsystem that owns the callback.
     ProfileEvents::Event triggered_event = ProfileEvents::ZooKeeperWatchTriggeredOther;
 
-    void operator()(WatchResponse response) const
+    void operator()(const WatchResponse & response) const
     {
         if (callback)
             (*callback)(response);
@@ -229,7 +229,7 @@ public:
     [[nodiscard]] ProfileEvents::Event getTriggeredEvent() const { return triggered_event; }
     void setTriggeredEvent(ProfileEvents::Event triggered_event_) { triggered_event = triggered_event_; }
 
-    void invoke(WatchResponse response) const { (*this)(std::move(response)); }
+    void invoke(const WatchResponse & response) const { (*this)(response); }
 
     WatchCallbackPtrOrEventPtr(WatchCallbackPtrOrEventPtr &&) = default;
     WatchCallbackPtrOrEventPtr(const WatchCallbackPtrOrEventPtr &) = default;
@@ -565,6 +565,50 @@ struct SetResponse : virtual Response
     Stat stat;
 
     [[nodiscard]] size_t bytesSize() const override { return sizeof(stat); }
+};
+
+/// Increments the value of a node by `delta` (by one by default) and returns the new value.
+/// The value is a decimal number in the data of the node.
+/// If the node does not exist, it is created as a persistent node, as if its value was 0 before: with the value `delta`.
+/// So the request allocates `delta` consecutive numbers, the new value is the last of them, and the first number of a new node is 1.
+///
+/// The new value can be used by the requests that follow in the same multi request: if `placeholder` is not empty,
+/// every occurrence of it in the paths and in the data of the following requests is replaced with the new value,
+/// up to the next `IncrementRequest` that has a placeholder. For example, a node whose name contains the new value
+/// can be created in the same transaction that allocates the value, so the values that are in use
+/// are ordered in the same way as the transactions.
+///
+/// It is a request of ClickHouse Keeper, which closes the session of a request that it does not support:
+/// check `KeeperFeatureFlag::INCREMENT` before sending it. The feature flag is not enabled by default: the request is written
+/// to the log of Keeper, so it is enabled when all servers of the Keeper cluster have a version that can read it.
+struct IncrementRequest : virtual Request
+{
+    /// The placeholder is not shorter than the longest value, so a replacement never makes a request longer.
+    static constexpr size_t MIN_PLACEHOLDER_SIZE = 20;
+    /// And it is a short string, so looking for it is cheap.
+    static constexpr size_t MAX_PLACEHOLDER_SIZE = 256;
+
+    String path;
+    /// At least 1.
+    int64_t delta = 1;
+    String placeholder;
+    /// The ACLs of the node if it is created.
+    ACLs acls;
+
+    void addRootPath(const String & root_path) override;
+    [[nodiscard]] String getPath() const override { return path; }
+
+    [[nodiscard]] size_t bytesSize() const override
+    {
+        return path.size() + sizeof(delta) + placeholder.size() + acls.size() * sizeof(ACL);
+    }
+};
+
+struct IncrementResponse : virtual Response
+{
+    int64_t value = 0;
+
+    [[nodiscard]] size_t bytesSize() const override { return sizeof(value); }
 };
 
 enum class ListRequestType : uint8_t

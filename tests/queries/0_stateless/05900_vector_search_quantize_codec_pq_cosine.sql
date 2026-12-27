@@ -1,6 +1,4 @@
 -- Tags: no-parallel-replicas
--- Tag no-parallel-replicas: the two-stage quantized-codes rewrite is deliberately disabled for a parallel-replicas
--- read, so the plan-shape assertion below cannot hold there (the query still returns exact results in that case).
 
 -- The `product` method of the `Quantized(...)` column codec (Product Quantization: a per-part codebook trained with
 -- k-means, one m-byte code per vector) estimates both `L2Distance` and `cosineDistance`. With

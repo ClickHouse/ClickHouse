@@ -30,7 +30,7 @@ compare()
 }
 
 # Numeric keys keep their source width in staged records. Compare counts, fixed and variable
-# arguments, and grouping without aggregates across the in-memory and external merge paths.
+# arguments, and grouping without aggregates, with the records in memory and on disk.
 queries=''
 labels=()
 for spill in 0 200000

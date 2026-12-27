@@ -71,9 +71,11 @@ SELECT avg(i + INTERVAL 1 DAY), avg(i - INTERVAL 1 DAY) FROM (SELECT toIntervalD
 SELECT avg(i + INTERVAL 1 DAY), avg(i - INTERVAL 1 DAY) FROM (SELECT toIntervalDay(number) AS i FROM numbers(2))
 SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 
--- Still moved out: a scalar operand, and an hour added to a time. Not moved out: a compound operand, and a day added to a time.
+-- Still moved out: a float product of a scalar operand. Not moved out: an `Int64` product that can overflow, a compound operand, and an hour or a day added to a time, which can wrap around or throw at the bounds of its type.
 SELECT extract(arrayStringConcat(groupArray(explain), ' '), 'function_name: (multiply|plus|min)')
 FROM (EXPLAIN QUERY TREE SELECT min(arr[1] * -1) FROM t_aggregate_arithmetic_array);
+SELECT extract(arrayStringConcat(groupArray(explain), ' '), 'function_name: (multiply|plus|min)')
+FROM (EXPLAIN QUERY TREE SELECT min(arr[1] * 2.5) FROM t_aggregate_arithmetic_array);
 SELECT extract(arrayStringConcat(groupArray(explain), ' '), 'function_name: (multiply|min)')
 FROM (EXPLAIN QUERY TREE SELECT min(arr * -1) FROM t_aggregate_arithmetic_array);
 SELECT extract(arrayStringConcat(groupArray(explain), ' '), 'function_name: (plus|min)')

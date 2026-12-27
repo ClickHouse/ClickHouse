@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/NamesAndTypes.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/BSONTypes.h>
 #include <Formats/FormatSettings.h>
@@ -74,6 +75,8 @@ private:
         size_t row_num,
         const String & name);
 
+    const ISerialization & getMapKeySerialization(const DataTypePtr & key_type);
+
     NamesAndTypes fields;
     FormatSettings settings;
 
@@ -81,6 +84,9 @@ private:
     /// `countBSONFieldSize` fills them, `serializeField` consumes them.
     VectorWithMemoryTracking<size_t> nested_document_sizes;
     size_t next_nested_document = 0;
+
+    /// Default serializations of the `Map` key types, so that they are not looked up for every key.
+    UnorderedMapWithMemoryTracking<DataTypePtr, SerializationPtr> map_key_serializations;
 };
 
 }

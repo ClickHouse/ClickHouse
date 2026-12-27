@@ -1,0 +1,17 @@
+-- ORC
+2858
+2858
+2858
+2858
+-- Parquet
+5
+5
+5
+5
+5
+-- subcolumn of a column with a DEFAULT
+2858
+-- dotted column with a DEFAULT
+2858
+-- a conjunct on a column without a DEFAULT still prunes
+1429

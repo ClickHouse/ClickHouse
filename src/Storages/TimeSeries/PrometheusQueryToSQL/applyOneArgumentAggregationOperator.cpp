@@ -46,7 +46,7 @@ namespace
             {"avg",
              {
                 [](ASTPtr && v) -> ASTPtr
-                { return makeASTFunction("avgForEach", std::move(v)); },
+                { return makeASTFunction("timeSeriesAvgForEach", std::move(v)); },
             }},
 
             {"count",
