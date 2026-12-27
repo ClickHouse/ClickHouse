@@ -73,7 +73,7 @@ struct BucketExchangeLookup : public IExchangeLookup
 
 struct FirstBucketParameter : public IParameterLookup
 {
-    Field getParameter(const String & /*name*/) const override { return String("0"); }
+    [[nodiscard]] Field getParameter(const String & /*name*/) const override { return String("0"); }
 };
 
 /// Sends a step to a worker with a plan of version `plan_version`, runs the step there and returns the bucket of every key.

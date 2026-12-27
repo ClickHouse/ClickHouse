@@ -8,10 +8,11 @@ SET materialize_statistics_on_insert = 1;
 INSERT INTO t_shuffle_streams SELECT number % 10000, number FROM numbers(100000);
 
 -- The local tasks of a stage share `max_threads`, so each of the 8 tasks gets 4 streams.
+-- Without `max_threads_min_free_memory_per_thread = 0` a server with little free memory would lower `max_threads`.
 SET make_distributed_plan = 1, enable_parallel_replicas = 0, distributed_plan_execute_locally = 1,
     distributed_plan_fallback_to_local_execution = 0, distributed_plan_default_shuffle_join_bucket_count = 8,
     distributed_plan_default_reader_bucket_count = 8, distributed_plan_optimize_exchanges = 1,
-    max_threads = 32, max_rows_to_group_by = 0, max_rows_in_distinct = 0, max_bytes_in_distinct = 0,
+    max_threads = 32, max_threads_min_free_memory_per_thread = 0, max_rows_to_group_by = 0, max_rows_in_distinct = 0, max_bytes_in_distinct = 0,
     allow_parallel_distinct = 1, optimize_distinct_in_order = 0, optimize_read_in_order = 0;
 
 SELECT sum(r), max(r) FROM (SELECT row_number() OVER (PARTITION BY k ORDER BY v) AS r FROM t_shuffle_streams)
