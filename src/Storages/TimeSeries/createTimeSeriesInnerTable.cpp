@@ -67,6 +67,9 @@ void createTimeSeriesInnerTable(
     created = false;
 
     auto create_context = Context::createCopy(context);
+    /// `createCopy` does not copy the parent table.
+    if (auto parent_table = context->getParentTable())
+        create_context->setParentTable(*parent_table);
     /// The generated codecs of the samples and recent samples tables are declared for the elements
     /// of the tuples in the `samples` column (subcolumn codecs) independently of the query settings.
     if ((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples))
