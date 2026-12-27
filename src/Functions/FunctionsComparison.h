@@ -15,6 +15,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnStringView.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/AccurateComparison.h>
 #include <Core/DecimalComparison.h>
@@ -42,6 +43,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Functions/ComparisonNames.h>
+#include <algorithm>
 #include <array>
 #include <type_traits>
 
@@ -1237,6 +1239,14 @@ public:
 
     explicit FunctionComparison(ComparisonParams params_) : params(std::move(params_)) {}
 
+    [[nodiscard]] bool canExecuteOnReplicatedRows(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return std::ranges::all_of(arguments, [](const auto & argument)
+        {
+            return isString(argument.type) && ColumnStringView::canRead(*argument.column);
+        });
+    }
+
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForNulls() const override { return is_null_safe_cmp_mode ? false : true; }
     [[nodiscard]] bool ALWAYS_INLINE  useDefaultImplementationForVariant() const override { return is_null_safe_cmp_mode ? false : params.use_variant_default_implementation; }
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
@@ -1285,6 +1295,23 @@ private:
     ColumnPtr executeString(const IColumn * c0, const IColumn * c1) const
     {
         checkStackSize();
+
+        if (c0->isReplicated() || c1->isReplicated())
+        {
+            /// Positions in different dictionaries are unrelated. Compare the bytes at
+            /// the two positions, even when both positions happen to be zero.
+            const ColumnStringView lhs(*c0);
+            const ColumnStringView rhs(*c1);
+            auto result = ColumnUInt8::create(c0->size());
+            auto & data = result->getData();
+            for (size_t row = 0; row < data.size(); ++row)
+            {
+                const auto a = lhs[row];
+                const auto b = rhs[row];
+                data[row] = Op<int, int>::apply(memcmpSmallAllowOverflow15(a.data(), a.size(), b.data(), b.size()), 0);
+            }
+            return result;
+        }
 
         const ColumnString * c0_string = checkAndGetColumn<ColumnString>(c0);
         const ColumnString * c1_string = checkAndGetColumn<ColumnString>(c1);

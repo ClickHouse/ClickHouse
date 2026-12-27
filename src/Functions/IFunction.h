@@ -143,10 +143,13 @@ protected:
       */
     [[nodiscard]] virtual bool useDefaultImplementationForSparseColumns() const { return true; }
 
-    /** If function arguments have replicated columns with the same indexes and all other arguments are constants, call function on nested columns.
-      * Otherwise, convert all replicated columns to ordinary columns.
-      */
+    /// Evaluate the stored values once when all non-constant arguments share their indexes
+    /// and the function permits it. A function opting out handles all replicated inputs itself.
     [[nodiscard]] virtual bool useDefaultImplementationForReplicatedColumns() const { return true; }
+
+    /// When the call must run on logical rows, can it follow the indexes itself? For example,
+    /// comparing two strings with different dictionaries needs one comparison per row.
+    [[nodiscard]] virtual bool canExecuteOnReplicatedRows(const ColumnsWithTypeAndName &) const { return false; }
 
     /** True if function can be called on default arguments and won't throw.
       * Counterexample: modulo(0, 0)
@@ -215,7 +218,7 @@ private:
     [[nodiscard]] ColumnPtr executeOnReplicatedValues(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnReplicated & first, bool dry_run) const;
 
-    [[nodiscard]] ColumnPtr executeWithoutReplicatedColumns(
+    [[nodiscard]] ColumnPtr executeOnRows(
          const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const;
 
     bool short_circuit_function_evaluation_for_nulls = false;
@@ -869,10 +872,13 @@ public:
       */
     [[nodiscard]] virtual bool useDefaultImplementationForSparseColumns() const { return true; }
 
-    /** If function arguments have replicated columns with the same indexes and all other arguments are constants, call function on nested columns.
-      * Otherwise, convert all replicated columns to ordinary columns.
-      */
+    /// Evaluate the stored values once when all non-constant arguments share their indexes
+    /// and the function permits it. A function opting out handles all replicated inputs itself.
     [[nodiscard]] virtual bool useDefaultImplementationForReplicatedColumns() const { return true; }
+
+    /// When the call must run on logical rows, can it follow the indexes itself? For example,
+    /// comparing two strings with different dictionaries needs one comparison per row.
+    [[nodiscard]] virtual bool canExecuteOnReplicatedRows(const ColumnsWithTypeAndName &) const { return false; }
 
     /// If it isn't, will convert all ColumnLowCardinality arguments to full columns.
     [[nodiscard]] virtual bool canBeExecutedOnLowCardinalityDictionary() const { return true; }

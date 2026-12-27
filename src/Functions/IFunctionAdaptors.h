@@ -38,6 +38,10 @@ protected:
     }
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const final { return function->useDefaultImplementationForSparseColumns(); }
     [[nodiscard]] bool useDefaultImplementationForReplicatedColumns() const final { return function->useDefaultImplementationForReplicatedColumns(); }
+    [[nodiscard]] bool canExecuteOnReplicatedRows(const ColumnsWithTypeAndName & arguments) const final
+    {
+        return function->canExecuteOnReplicatedRows(arguments);
+    }
 
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const final { return function->getArgumentsThatAreAlwaysConstant(); }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return function->canBeExecutedOnDefaultArguments(); }

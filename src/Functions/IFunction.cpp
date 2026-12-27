@@ -777,12 +777,12 @@ ColumnPtr IExecutableFunction::execute(
     checkFunctionArgumentSizes(arguments, input_rows_count);
 
     if (!useDefaultImplementationForReplicatedColumns())
-        return executeWithoutReplicatedColumns(arguments, result_type, input_rows_count, dry_run);
+        return executeOnRows(arguments, result_type, input_rows_count, dry_run);
 
     /// A replicated capture alone belongs to the lambda, which evaluates it on the rows of the array.
     const auto it = std::ranges::find_if(arguments, [](const auto & argument) { return argument.column->isReplicated(); });
     if (it == arguments.end())
-        return executeWithoutReplicatedColumns(arguments, result_type, input_rows_count, dry_run);
+        return executeOnRows(arguments, result_type, input_rows_count, dry_run);
 
     const auto & first = assert_cast<const ColumnReplicated &>(*it->column);
     const auto shares_indexes = [&](const ColumnWithTypeAndName & argument)
@@ -801,12 +801,15 @@ ColumnPtr IExecutableFunction::execute(
     if (std::ranges::all_of(arguments, can_use_values) && !callMustRunOnEveryRow(arguments))
         return executeOnReplicatedValues(arguments, result_type, first, dry_run);
 
+    if (canExecuteOnReplicatedRows(arguments))
+        return executeOnRows(arguments, result_type, input_rows_count, dry_run);
+
     auto full_arguments = arguments;
     for (auto & argument : full_arguments)
         if (argument.column->isReplicated())
             argument.column = cache ? cache->getFull(argument.column) : argument.column->convertToFullColumnIfReplicated();
 
-    return executeWithoutReplicatedColumns(full_arguments, result_type, input_rows_count, dry_run);
+    return executeOnRows(full_arguments, result_type, input_rows_count, dry_run);
 }
 
 ColumnPtr IExecutableFunction::executeOnReplicatedValues(
@@ -849,14 +852,14 @@ ColumnPtr IExecutableFunction::executeOnReplicatedValues(
             argument.column = to_values(argument.column);
     }
 
-    auto result = executeWithoutReplicatedColumns(value_arguments, result_type, num_values, dry_run);
+    auto result = executeOnRows(value_arguments, result_type, num_values, dry_run);
     const auto & indexes = compaction ? compaction->compact_indexes : first.getIndexesColumn();
     if (ColumnReplicated::isUsefulFor(*result))
         return ColumnReplicated::create(result, indexes);
     return result->index(*indexes, 0);
 }
 
-ColumnPtr IExecutableFunction::executeWithoutReplicatedColumns(
+ColumnPtr IExecutableFunction::executeOnRows(
     const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const
 {
     bool use_default_implementation_for_sparse_columns = useDefaultImplementationForSparseColumns();
