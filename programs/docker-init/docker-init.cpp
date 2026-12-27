@@ -365,13 +365,19 @@ bool isValidXMLName(const std::string & s)
     return true;
 }
 
-/// The value of a configuration key overridden by the server arguments after `--` (e.g. `--tcp_port=19001`
-/// or `--tcp_port 19001`), parsed the same way the server parses them. Empty if the arguments do not set it.
-std::string getOverriddenConfigValue(const std::vector<std::string> & server_args, const std::string & key)
+/// The configuration file selected by the server arguments, resolved the same way as the server does: the server
+/// accepts both `--config-file` and the spelling of the `config_file` server setting (`--config_file`, also after
+/// `--`), and the last occurrence of either spelling wins (see `ServerSettings::mirrorCommandLineToConfigPaths`).
+std::string getOverriddenConfigFile(const std::vector<std::string> & server_args)
 {
     Poco::AutoPtr<Poco::Util::LayeredConfiguration> config = new Poco::Util::LayeredConfiguration;
-    argsToConfig(Poco::Util::Application::ArgVec(server_args.begin(), server_args.end()), *config, 0);
-    return config->getString(key, "");
+    std::vector<std::pair<std::string, std::string>> ordered_args;
+    argsToConfig(Poco::Util::Application::ArgVec(server_args.begin(), server_args.end()), *config, 0, nullptr, &ordered_args);
+    std::string result;
+    for (const auto & [key, value] : ordered_args)
+        if (key == "config-file" || key == "config_file")
+            result = value;
+    return result;
 }
 
 /// The names of the child elements of a configuration key overridden by the server arguments after `--`
@@ -1659,7 +1665,7 @@ int mainImpl(int argc, char ** argv)
     {
         std::vector<std::string> server_args = {"--config-file=" + config_file};
         server_args.insert(server_args.end(), extra_args.begin(), extra_args.end());
-        config_file = getOverriddenConfigValue(server_args, "config-file");
+        config_file = getOverriddenConfigFile(server_args);
     }
 
     /// First of all: everything started below inherits the limits, including the temporary server of the initialization.
