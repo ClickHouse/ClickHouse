@@ -161,8 +161,9 @@ void BufferEngine::Impl::extractSections(PointsView ring, size_t start_index)
         sections.push_back(section);
 
         section_start = findSectionStart(raw_positions, section_end);
-        if (section_count++ > ring.size())
+        if (section_count > ring.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot find the sections of the offset curve on the buffer of the line");
+        ++section_count;
     } while (section_start != start_index && section_end != start_index);
 }
 

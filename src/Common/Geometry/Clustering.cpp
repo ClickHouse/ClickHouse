@@ -348,7 +348,10 @@ public:
 
             const UInt32 root = find(core);
             if (numbers[root] < 0)
-                numbers[root] = next_number++;
+            {
+                numbers[root] = next_number;
+                ++next_number;
+            }
             clusters[elements[i].position] = numbers[root];
         }
     }

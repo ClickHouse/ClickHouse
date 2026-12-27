@@ -363,7 +363,10 @@ void RelationGeometry::buildUniquePoints() const
     forEachIndexWithInterrupt(0, unique_points.size(), [&](size_t i)
     {
         if (kept == 0 || !(sorted[kept - 1] == sorted[i]))
-            sorted[kept++] = sorted[i];
+        {
+            sorted[kept] = sorted[i];
+            ++kept;
+        }
     });
     unique_points.resize(kept);
 }

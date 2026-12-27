@@ -165,7 +165,8 @@ public:
     {
         Entry stack[stack_capacity];
         size_t stack_size = 0;
-        stack[stack_size++] = Entry{0.0, level_offsets.size() - 2, 0};
+        stack[stack_size] = Entry{0.0, level_offsets.size() - 2, 0};
+        ++stack_size;
 
         Float64 best = infinity;
         /// A box is skipped if the square of its distance is greater than this: the square of the best distance with
@@ -177,10 +178,12 @@ public:
 
         while (stack_size != 0)
         {
-            const Entry entry = stack[--stack_size];
+            --stack_size;
+            const Entry entry = stack[stack_size];
             if (entry.distance_squared > best_bound)
                 continue;
-            checkOpenedNodes(++opened);
+            ++opened;
+            checkOpenedNodes(opened);
 
             if (entry.level == 0)
             {
@@ -215,7 +218,8 @@ public:
                 if (d2 > best_bound)
                     continue;
 
-                size_t position = stack_size++;
+                size_t position = stack_size;
+                ++stack_size;
                 while (position > first_pushed && stack[position - 1].distance_squared < d2)
                 {
                     stack[position] = stack[position - 1];
@@ -251,14 +255,19 @@ public:
         Entry stack[stack_capacity];
         size_t stack_size = 0;
         if (isStabbed(nodes.back(), p))
-            stack[stack_size++] = Entry{0.0, level_offsets.size() - 2, 0};
+        {
+            stack[stack_size] = Entry{0.0, level_offsets.size() - 2, 0};
+            ++stack_size;
+        }
 
         size_t crossings = 0;
         size_t opened = 0;
         while (stack_size != 0)
         {
-            const Entry entry = stack[--stack_size];
-            checkOpenedNodes(++opened);
+            --stack_size;
+            const Entry entry = stack[stack_size];
+            ++opened;
+            checkOpenedNodes(opened);
             if (entry.level == 0)
             {
                 const Leaf & leaf = leaves[entry.index];
@@ -304,7 +313,10 @@ public:
             const size_t end = std::min(level_offsets[child_level + 1] - child_level_begin, begin + node_size);
             for (size_t child = begin; child < end; ++child)
                 if (isStabbed(nodes[child_level_begin + child], p))
-                    stack[stack_size++] = Entry{0.0, child_level, child};
+                {
+                    stack[stack_size] = Entry{0.0, child_level, child};
+                    ++stack_size;
+                }
         }
 
         return (crossings & 1) ? 1 : -1;
@@ -498,7 +510,8 @@ private:
         if (line.size() == 1)
         {
             leaf.points = line.data();
-            leaf.first_id = id++;
+            leaf.first_id = id;
+            ++id;
             leaf.count = 1;
             leaf.step = 0;
             leaves.push_back(leaf);

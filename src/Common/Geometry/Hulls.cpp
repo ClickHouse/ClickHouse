@@ -163,7 +163,10 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate, R
     for (size_t i = 0; i < n; ++i)
     {
         if (is_long)
-            checkInterruptAtStep(steps++);
+        {
+            checkInterruptAtStep(steps);
+            ++steps;
+        }
 
         /// Only the direction of the edge matters, so it is multiplied by a power of two that brings its larger coordinate
         /// to 2^600. Then its products with the differences of coordinates neither overflow nor underflow,
@@ -195,7 +198,10 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate, R
         while (right != i && along_step(right) > zero)
         {
             if (is_long)
-                checkInterruptAtStep(steps++);
+            {
+                checkInterruptAtStep(steps);
+                ++steps;
+            }
             right = next(right);
         }
         /// `top` and `left` continue from `right` if they are behind it, as at the start, or at the start of the edge.
@@ -205,7 +211,10 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate, R
         while (top != i && across_step(top) > zero)
         {
             if (is_long)
-                checkInterruptAtStep(steps++);
+            {
+                checkInterruptAtStep(steps);
+                ++steps;
+            }
             top = next(top);
         }
         if (steps_from_edge(left) < steps_from_edge(right))
@@ -214,7 +223,10 @@ void replaceWithMinimumRotatedRectangle(Ring & points, Float64 max_coordinate, R
         while (left != i && (along_step(left) < zero || (along_step(left) == zero && across_step(left) > zero)))
         {
             if (is_long)
-                checkInterruptAtStep(steps++);
+            {
+                checkInterruptAtStep(steps);
+                ++steps;
+            }
             left = next(left);
         }
 

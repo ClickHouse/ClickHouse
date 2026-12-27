@@ -302,8 +302,10 @@ Found Search::make(const Leg * legs, size_t leg_count) const
         const Operation & operation = *leg.operation;
         if (operation.kind != Operation::CONCATENATED)
         {
-            found.parts[found.part_count++] = leg;
-            found.steps[found.step_count++] = leg;
+            found.parts[found.part_count] = leg;
+            ++found.part_count;
+            found.steps[found.step_count] = leg;
+            ++found.step_count;
             continue;
         }
         Leg sub[2] = {
@@ -313,15 +315,20 @@ Found Search::make(const Leg * legs, size_t leg_count) const
             std::swap(sub[0], sub[1]);
         if (whole)
         {
-            found.parts[found.part_count++] = leg;
+            found.parts[found.part_count] = leg;
+            ++found.part_count;
         }
         else
         {
-            found.parts[found.part_count++] = sub[0];
-            found.parts[found.part_count++] = sub[1];
+            found.parts[found.part_count] = sub[0];
+            ++found.part_count;
+            found.parts[found.part_count] = sub[1];
+            ++found.part_count;
         }
-        found.steps[found.step_count++] = sub[0];
-        found.steps[found.step_count++] = sub[1];
+        found.steps[found.step_count] = sub[0];
+        ++found.step_count;
+        found.steps[found.step_count] = sub[1];
+        ++found.step_count;
     }
 
     for (size_t i = 0; i < found.part_count; ++i)
@@ -983,7 +990,8 @@ bool findProjectionPairCandidates(
                     wgs84 = (next->flags & System::WGS84_ELLIPSOID) != 0;
                 continue;
             }
-            ProjectionPairStep & step = candidate.steps[candidate.step_count++];
+            ProjectionPairStep & step = candidate.steps[candidate.step_count];
+            ++candidate.step_count;
             step.parameters = &parameters[7 * operation.parameters];
             step.pivot = operation.pivot == none ? nullptr : &pivots[3 * operation.pivot];
             step.inverse = item.steps[i].inverse;

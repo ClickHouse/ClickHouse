@@ -345,7 +345,8 @@ void Polygonizer::convertMaximalToMinimalRings()
         do
         {
             checkInterrupt();
-            star_position[half_edge] = position++;
+            star_position[half_edge] = position;
+            ++position;
             half_edge = graph.origin_next[half_edge];
         } while (half_edge != first);
     }

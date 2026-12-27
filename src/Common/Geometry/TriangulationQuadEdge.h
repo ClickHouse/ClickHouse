@@ -345,7 +345,8 @@ private:
         size_t steps = 0;
         while (true)
         {
-            if (++steps > max_steps)
+            ++steps;
+            if (steps > max_steps)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate: cannot locate the point ({}, {})", p.x, p.y);
             /// A walk from the frame is as long as the triangulation is wide.
             if ((steps & 255) == 0)
@@ -426,7 +427,8 @@ private:
         size_t steps = 0;
         auto check_steps = [&]
         {
-            if (++steps > max_steps)
+            ++steps;
+            if (steps > max_steps)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate: cannot insert the point ({}, {})", p.x, p.y);
             /// A point that is on one circle with many sites is connected to all of them, and all these edges are examined.
             if ((steps & 63) == 0)

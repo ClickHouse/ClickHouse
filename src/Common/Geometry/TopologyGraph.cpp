@@ -174,7 +174,8 @@ void sortTileRecursiveOrder(std::span<const Box> boxes, Vector<UInt32> & order, 
                 for (UInt32 i = parent_first[parent];; i = next[i])
                 {
                     checkInterruptAtStep(position);
-                    order[position++] = i;
+                    order[position] = i;
+                    ++position;
                     if (i == parent_last[parent])
                         break;
                 }
@@ -562,7 +563,8 @@ bool TopologyGraph::buildWindingEdges(const SegmentStrings & noded)
     {
         checkInterruptAtStep(i);
         const Passage & passage = passages[i];
-        sorted_passages[sort_buffer[passage.edge]++] = passage;
+        sorted_passages[sort_buffer[passage.edge]] = passage;
+        ++sort_buffer[passage.edge];
     }
 
     buildStars();
@@ -1564,7 +1566,10 @@ bool TopologyGraph::computeFaces()
         checkInterruptAtStep(cycle);
         const UInt32 root = find_face(static_cast<UInt32>(cycle));
         if (face_number[root] == none)
-            face_number[root] = static_cast<UInt32>(face_count++);
+        {
+            face_number[root] = static_cast<UInt32>(face_count);
+            ++face_count;
+        }
     }
     resizeWithInterrupt(face_of_cycle, cycle_count);
     for (size_t cycle = 0; cycle < cycle_count; ++cycle)
@@ -1583,7 +1588,8 @@ bool TopologyGraph::computeFaces()
     for (size_t cycle = 0; cycle < cycle_count; ++cycle)
     {
         checkInterruptAtStep(cycle);
-        face_cycles[sort_buffer[face_of_cycle[cycle]]++] = static_cast<UInt32>(cycle);
+        face_cycles[sort_buffer[face_of_cycle[cycle]]] = static_cast<UInt32>(cycle);
+        ++sort_buffer[face_of_cycle[cycle]];
     }
 
     return true;

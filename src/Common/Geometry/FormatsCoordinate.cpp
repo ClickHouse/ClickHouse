@@ -37,7 +37,10 @@ void toShortestDecimal(Float64 value, Decimal & decimal)
     const char * pos = buf;
     for (; pos != res.ptr && *pos != 'e'; ++pos)
         if (*pos != '.')
-            decimal.digits[decimal.size++] = *pos;
+        {
+            decimal.digits[decimal.size] = *pos;
+            ++decimal.size;
+        }
 
     int exponent = 0;
     if (pos != res.ptr)
@@ -261,7 +264,10 @@ void appendDigitsOfProduct(UInt64 mantissa, size_t power_of_five, size_t power_o
     std::array<UInt32, 96> groups{};
     size_t size = 0;
     for (UInt64 rest = mantissa; rest != 0; rest /= group)
-        groups[size++] = static_cast<UInt32>(rest % group);
+    {
+        groups[size] = static_cast<UInt32>(rest % group);
+        ++size;
+    }
 
     /// A group times a factor of 31 bits, with the carry, is less than 2^64.
     const auto multiply = [&](UInt64 factor)
@@ -274,7 +280,10 @@ void appendDigitsOfProduct(UInt64 mantissa, size_t power_of_five, size_t power_o
             carry = product / group;
         }
         for (; carry != 0; carry /= group)
-            groups[size++] = static_cast<UInt32>(carry % group);
+        {
+            groups[size] = static_cast<UInt32>(carry % group);
+            ++size;
+        }
     };
 
     constexpr size_t fives_at_once = 13;
@@ -351,7 +360,10 @@ NO_INLINE void writeLongFixedNotation(Float64 value, size_t digits_after_point, 
         {
             size_t pos = end;
             while (pos > begin && out[pos - 1] == '9')
-                out[--pos] = '0';
+            {
+                --pos;
+                out[pos] = '0';
+            }
             if (pos > begin)
             {
                 ++out[pos - 1];

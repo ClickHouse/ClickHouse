@@ -772,7 +772,8 @@ bool sameSequence(std::span<const Part> a, std::span<const Part> b)
     size_t step = 0;
     while (true)
     {
-        checkInterruptAtStep(step++);
+        checkInterruptAtStep(step);
+        ++step;
         while (part_a < a.size() && offset_a == a[part_a].size)
         {
             ++part_a;
@@ -936,7 +937,8 @@ void dump(const GeometryView & geometry, GeometryDump & result)
                     Geometry & element = result.next();
                     element.clear(GeometryType::Point);
                     element.add(part.data[i]);
-                    appendPath(result.paths, {++index});
+                    ++index;
+                    appendPath(result.paths, {index});
                 }
             }
             return;
@@ -952,7 +954,8 @@ void dump(const GeometryView & geometry, GeometryDump & result)
                 Geometry & element = result.next();
                 element.clear(GeometryType::LineString);
                 element.add(line.points());
-                appendPath(result.paths, {++index});
+                ++index;
+                appendPath(result.paths, {index});
             }
             return;
         }
@@ -967,7 +970,8 @@ void dump(const GeometryView & geometry, GeometryDump & result)
                 Geometry & element = result.next();
                 element.clear(GeometryType::Polygon);
                 addPolygonRings(element, rings);
-                appendPath(result.paths, {++index});
+                ++index;
+                appendPath(result.paths, {index});
             });
             return;
         }
@@ -995,7 +999,8 @@ void dumpPoints(const GeometryView & geometry, PointDump & result)
                 {
                     checkInterruptAtStep(i);
                     result.points.push_back(part.data[i]);
-                    appendPath(result.paths, {++index});
+                    ++index;
+                    appendPath(result.paths, {index});
                 }
             }
             return;
@@ -1012,7 +1017,8 @@ void dumpPoints(const GeometryView & geometry, PointDump & result)
                 {
                     checkInterruptAtStep(i);
                     result.points.push_back(part.data[i]);
-                    appendPath(result.paths, {++index, 1});
+                    ++index;
+                    appendPath(result.paths, {index, 1});
                 }
             }
             return;
@@ -1095,13 +1101,15 @@ void dumpSegmentsOfPart(const Part & part, bool is_ring, PointDump & result, Add
         checkInterruptAtStep(i);
         result.points.push_back(part.data[i - 1]);
         result.points.push_back(part.data[i]);
-        add_path(++index);
+        ++index;
+        add_path(index);
     }
     if (is_ring && part.size > 1 && !(part.data[0] == part.data[part.size - 1]))
     {
         result.points.push_back(part.data[part.size - 1]);
         result.points.push_back(part.data[0]);
-        add_path(++index);
+        ++index;
+        add_path(index);
     }
 }
 

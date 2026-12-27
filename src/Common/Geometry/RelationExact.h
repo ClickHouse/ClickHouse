@@ -314,14 +314,30 @@ void mergeSort(T * first, T * last, Vector<T> & buffer, Less && less)
                 while (left < middle && right < end)
                 {
                     if (less(from[right], from[left]))
-                        to[out++] = from[right++];
+                    {
+                        to[out] = from[right];
+                        ++out;
+                        ++right;
+                    }
                     else
-                        to[out++] = from[left++];
+                    {
+                        to[out] = from[left];
+                        ++out;
+                        ++left;
+                    }
                 }
                 while (left < middle)
-                    to[out++] = from[left++];
+                {
+                    to[out] = from[left];
+                    ++out;
+                    ++left;
+                }
                 while (right < end)
-                    to[out++] = from[right++];
+                {
+                    to[out] = from[right];
+                    ++out;
+                    ++right;
+                }
             }
             else
             {
@@ -334,14 +350,30 @@ void mergeSort(T * first, T * last, Vector<T> & buffer, Less && less)
                     for (size_t step = 0; step < steps; ++step)
                     {
                         if (less(from[right], from[left]))
-                            to[out++] = from[right++];
+                        {
+                            to[out] = from[right];
+                            ++out;
+                            ++right;
+                        }
                         else
-                            to[out++] = from[left++];
+                        {
+                            to[out] = from[left];
+                            ++out;
+                            ++left;
+                        }
                     }
                     checkInterruptAfterPass(steps);
                 }
-                forEachIndexWithInterrupt(left, middle, [&](size_t i) { to[out++] = from[i]; });
-                forEachIndexWithInterrupt(right, end, [&](size_t i) { to[out++] = from[i]; });
+                forEachIndexWithInterrupt(left, middle, [&](size_t i)
+                {
+                    to[out] = from[i];
+                    ++out;
+                });
+                forEachIndexWithInterrupt(right, end, [&](size_t i)
+                {
+                    to[out] = from[i];
+                    ++out;
+                });
             }
             checkInterrupt(end - begin);
         }

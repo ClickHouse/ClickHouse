@@ -1060,7 +1060,10 @@ private:
             checkInterruptAtStep(i);
             const UInt32 vertex = ring_vertex[i];
             if (size == 0 || ring_vertex[size - 1] != vertex)
-                ring_vertex[size++] = vertex;
+            {
+                ring_vertex[size] = vertex;
+                ++size;
+            }
         }
         while (size > 1 && ring_vertex[size - 1] == ring_vertex[0])
             --size;
@@ -1182,12 +1185,16 @@ private:
                 unchanged_count = 0;
                 unchanged_not_convex_count = 0;
             }
-            else if (++unchanged_count >= vertex_size)
+            else
             {
-                if (unchanged_not_convex_count)
-                    throw Exception(
-                        ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate a polygon that is not valid: unable to find a convex corner");
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate a polygon that is not valid: unable to find a valid ear");
+                ++unchanged_count;
+                if (unchanged_count >= vertex_size)
+                {
+                    if (unchanged_not_convex_count)
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate a polygon that is not valid: unable to find a convex corner");
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot triangulate a polygon that is not valid: unable to find a valid ear");
+                }
             }
 
             corner0 = next[corner0];
@@ -1254,7 +1261,8 @@ private:
                 }
             }
 
-            const size_t place = head++;
+            const size_t place = head;
+            ++head;
             const UInt32 apex = ear_queue[place];
             if (removed[apex] || queue_place[apex] != place)
                 continue;

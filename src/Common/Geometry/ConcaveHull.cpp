@@ -390,7 +390,8 @@ void traceBoundary(const HullTriangles & triangles, Geometry & result)
     auto check_steps = [&]
     {
         checkInterrupt();
-        if (++steps > max_steps)
+        ++steps;
+        if (steps > max_steps)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot build the concave hull: the triangulation is not consistent");
     };
 

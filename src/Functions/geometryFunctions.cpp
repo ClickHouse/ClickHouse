@@ -1607,7 +1607,8 @@ public:
                 pending_steps += views[position].parts.size();
             }
 
-            if (++pending_steps >= 1024)
+            ++pending_steps;
+            if (pending_steps >= 1024)
             {
                 Geo::checkInterrupt(pending_steps);
                 pending_steps = 0;

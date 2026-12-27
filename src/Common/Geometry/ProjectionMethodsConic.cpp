@@ -266,7 +266,8 @@ struct Polyconic
                 if (correction < 1e-8 && correction >= previous_correction)
                     break;
                 previous_correction = correction;
-                if (--i == 0)
+                --i;
+                if (i == 0)
                     return false;
             }
             lam = std::asin(x * std::tan(phi)) / std::sin(phi);

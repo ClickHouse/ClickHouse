@@ -556,14 +556,20 @@ private:
             const size_t size_before = out.size();
             addPoint(point);
             if (out.size() != size_before)
+            {
                 ++builder.kept_arc_points;
-            else if (++builder.dropped_arc_points > max_dropped_arc_points + 2 * builder.kept_arc_points)
-                throw Exception(
-                    ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                    "The number of segments in a quarter of a circle ({}) is too large for a buffer of the distance {} "
-                    "at these coordinates",
-                    parameters.quad_segs,
-                    radius);
+            }
+            else
+            {
+                ++builder.dropped_arc_points;
+                if (builder.dropped_arc_points > max_dropped_arc_points + 2 * builder.kept_arc_points)
+                    throw Exception(
+                        ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                        "The number of segments in a quarter of a circle ({}) is too large for a buffer of the distance {} "
+                        "at these coordinates",
+                        parameters.quad_segs,
+                        radius);
+            }
 
             Int64 advance = 1;
             if (can_skip && out.size() > start)

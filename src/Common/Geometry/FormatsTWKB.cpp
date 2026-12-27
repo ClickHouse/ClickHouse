@@ -132,7 +132,8 @@ public:
             size_t size = 0;
             for (UInt64 value = out.size() - header_size; ; value >>= 7)
             {
-                buffer[size++] = static_cast<char>((value & 0x7F) | (value >= 0x80 ? 0x80 : 0));
+                buffer[size] = static_cast<char>((value & 0x7F) | (value >= 0x80 ? 0x80 : 0));
+                ++size;
                 if (value < 0x80)
                     break;
             }
@@ -417,7 +418,9 @@ private:
     {
         if (pos == data.size())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read TWKB: unexpected end of data at position {}", pos);
-        return static_cast<UInt8>(data[pos++]);
+        const UInt8 res = static_cast<UInt8>(data[pos]);
+        ++pos;
+        return res;
     }
 
     /// A number of up to 64 bits, seven bits in a byte from the lowest ones; the high bit of a byte tells that

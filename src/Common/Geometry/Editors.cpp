@@ -615,7 +615,10 @@ void removeRepeatedPointsOfMultiPoint(const GeometryView & geometry, Float64 tol
         {
             checkInterruptAtStep(i);
             if (!removed[order[i]])
-                order[kept_count++] = order[i];
+            {
+                order[kept_count] = order[i];
+                ++kept_count;
+            }
         }
         order.resize(kept_count);
         interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
@@ -1137,7 +1140,10 @@ void removeRepeatedPointsWithTolerance(const GeometryView & geometry, Float64 to
                 for (const UInt64 end : result.polygon_ends)
                 {
                     if (end != previous_end)
-                        result.polygon_ends[kept++] = end;
+                    {
+                        result.polygon_ends[kept] = end;
+                        ++kept;
+                    }
                     previous_end = end;
                 }
                 checkInterruptAfterPass(result.polygon_ends.size());

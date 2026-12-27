@@ -211,11 +211,13 @@ public:
         }
         if (!intersects(nodes[level_offsets[top_level]], box))
             return false;
-        stack[stack_size++] = Entry{static_cast<UInt32>(top_level), 0};
+        stack[stack_size] = Entry{static_cast<UInt32>(top_level), 0};
+        ++stack_size;
 
         while (stack_size != 0)
         {
-            const Entry entry = stack[--stack_size];
+            --stack_size;
+            const Entry entry = stack[stack_size];
             const size_t child_level = entry.level - 1;
             const size_t child_count = level_offsets[child_level + 1] - level_offsets[child_level];
             const size_t begin = static_cast<size_t>(entry.index) * node_size;
@@ -233,7 +235,10 @@ public:
                 /// In the reverse order, so that the first child is visited first.
                 for (size_t i = end; i > begin; --i)
                     if (intersects(children[i - 1], box))
-                        stack[stack_size++] = Entry{static_cast<UInt32>(child_level), static_cast<UInt32>(i - 1)};
+                    {
+                        stack[stack_size] = Entry{static_cast<UInt32>(child_level), static_cast<UInt32>(i - 1)};
+                        ++stack_size;
+                    }
             }
         }
         return false;
@@ -402,7 +407,9 @@ private:
             UInt64 * const target = to;
             forEachIndexWithInterrupt(0, count, [&](size_t i)
             {
-                target[pass_starts[(source[i] >> shift) & radix_mask]++] = source[i];
+                auto & start = pass_starts[(source[i] >> shift) & radix_mask];
+                target[start] = source[i];
+                ++start;
             });
             std::swap(from, to);
         }

@@ -410,7 +410,10 @@ void removeRepeatedPoints(Vector<Point> & ring)
     size_t size = 0;
     for (size_t i = 0; i < ring.size(); ++i)
         if (size == 0 || !(ring[size - 1] == ring[i]))
-            ring[size++] = ring[i];
+        {
+            ring[size] = ring[i];
+            ++size;
+        }
     while (size > 1 && ring[size - 1] == ring[0])
         --size;
     ring.resize(size);
@@ -927,7 +930,12 @@ void delaunayTriangulation(const GeometryView & geometry, Float64 tolerance, Del
     {
         const bool is_frame = subdivision.isFrameEdge(triangle_edges[0]) || subdivision.isFrameEdge(triangle_edges[1])
             || subdivision.isFrameEdge(triangle_edges[2]);
-        const UInt32 number = is_frame ? DelaunayTriangulation::no_triangle : count++;
+        UInt32 number = DelaunayTriangulation::no_triangle;
+        if (!is_frame)
+        {
+            number = count;
+            ++count;
+        }
         for (size_t i = 0; i < 3; ++i)
         {
             subdivision.setFace(triangle_edges[i], number);

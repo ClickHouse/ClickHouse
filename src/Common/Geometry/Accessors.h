@@ -214,7 +214,9 @@ struct GeometryDump
             growIfFullWithInterrupt(geometries);
             geometries.emplace_back();
         }
-        return geometries[size++];
+        Geometry & res = geometries[size];
+        ++size;
+        return res;
     }
 
     [[nodiscard]] std::span<const Int64> path(size_t index) const

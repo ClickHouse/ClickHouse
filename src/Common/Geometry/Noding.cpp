@@ -131,10 +131,12 @@ void Noder::forEachCandidatePair(const SegmentStrings & strings, Float64 toleran
         checkInterrupt(chain0.end - chain0.begin + chain1.end - chain1.begin);
 
         size_t stack_size = 0;
-        stack[stack_size++] = Range{chain0.begin, chain0.end, chain1.begin, chain1.end};
+        stack[stack_size] = Range{chain0.begin, chain0.end, chain1.begin, chain1.end};
+        ++stack_size;
         while (stack_size != 0)
         {
-            const Range range = stack[--stack_size];
+            --stack_size;
+            const Range range = stack[stack_size];
             if (range.end0 - range.begin0 == 1 && range.end1 - range.begin1 == 1)
             {
                 /// Two chains that go along each other have as many pairs of segments as the product of their sizes.
@@ -151,16 +153,28 @@ void Noder::forEachCandidatePair(const SegmentStrings & strings, Float64 toleran
             if (mid0 < range.end0)
             {
                 if (mid1 < range.end1)
-                    stack[stack_size++] = Range{mid0, range.end0, mid1, range.end1};
+                {
+                    stack[stack_size] = Range{mid0, range.end0, mid1, range.end1};
+                    ++stack_size;
+                }
                 if (range.begin1 < mid1)
-                    stack[stack_size++] = Range{mid0, range.end0, range.begin1, mid1};
+                {
+                    stack[stack_size] = Range{mid0, range.end0, range.begin1, mid1};
+                    ++stack_size;
+                }
             }
             if (range.begin0 < mid0)
             {
                 if (mid1 < range.end1)
-                    stack[stack_size++] = Range{range.begin0, mid0, mid1, range.end1};
+                {
+                    stack[stack_size] = Range{range.begin0, mid0, mid1, range.end1};
+                    ++stack_size;
+                }
                 if (range.begin1 < mid1)
-                    stack[stack_size++] = Range{range.begin0, mid0, range.begin1, mid1};
+                {
+                    stack[stack_size] = Range{range.begin0, mid0, range.begin1, mid1};
+                    ++stack_size;
+                }
             }
         }
         return false;
@@ -742,7 +756,8 @@ void Noder::nodeSnapRounding(const SegmentStrings & input, Float64 grid, Segment
             checkInterruptAtStep(j - i);
             ++j;
         }
-        pixel_points[pixel_count++] = pixel_points[i];
+        pixel_points[pixel_count] = pixel_points[i];
+        ++pixel_count;
         pushBackWithInterrupt(pixel_is_node, j - i > 1);
         i = j;
     }

@@ -123,7 +123,8 @@ constexpr std::array<Float64, order> makeA3()
     {
         const size_t power = j - 1;
         const size_t m = order - power - 1 < power ? order - power - 1 : power;
-        res[k++] = polyval(m, coeff + o, n) / coeff[o + m + 1];
+        res[k] = polyval(m, coeff + o, n) / coeff[o + m + 1];
+        ++k;
         o += m + 2;
     }
     return res;
@@ -166,7 +167,8 @@ constexpr std::array<Float64, c3_size> makeC3()
         {
             const size_t power = j - 1;
             const size_t m = order - power - 1 < power ? order - power - 1 : power;
-            res[k++] = polyval(m, coeff + o, n) / coeff[o + m + 1];
+            res[k] = polyval(m, coeff + o, n) / coeff[o + m + 1];
+            ++k;
             o += m + 2;
         }
     }
@@ -215,7 +217,8 @@ constexpr std::array<Float64, c4_size> makeC4()
         for (size_t j = order; j > l; --j)
         {
             const size_t m = order - j;
-            res[k++] = polyval(m, coeff + o, n) / coeff[o + m + 1];
+            res[k] = polyval(m, coeff + o, n) / coeff[o + m + 1];
+            ++k;
             o += m + 2;
         }
     }
@@ -334,12 +337,19 @@ inline Float64 sinSeries(Float64 sinx, Float64 cosx, const Float64 * c, size_t c
 {
     const Float64 * p = c + count + 1;
     const Float64 ar = 2 * (cosx - sinx) * (cosx + sinx);
-    Float64 y0 = (count & 1) ? *--p : 0;
+    Float64 y0 = 0;
+    if (count & 1)
+    {
+        --p;
+        y0 = *p;
+    }
     Float64 y1 = 0;
     for (size_t i = count / 2; i > 0; --i)
     {
-        y1 = ar * y0 - y1 + *--p;
-        y0 = ar * y1 - y0 + *--p;
+        --p;
+        y1 = ar * y0 - y1 + *p;
+        --p;
+        y0 = ar * y1 - y0 + *p;
     }
     return 2 * sinx * cosx * y0;
 }
@@ -349,12 +359,19 @@ inline Float64 cosSeries(Float64 sinx, Float64 cosx, const Float64 * c, size_t c
 {
     const Float64 * p = c + count;
     const Float64 ar = 2 * (cosx - sinx) * (cosx + sinx);
-    Float64 y0 = (count & 1) ? *--p : 0;
+    Float64 y0 = 0;
+    if (count & 1)
+    {
+        --p;
+        y0 = *p;
+    }
     Float64 y1 = 0;
     for (size_t i = count / 2; i > 0; --i)
     {
-        y1 = ar * y0 - y1 + *--p;
-        y0 = ar * y1 - y0 + *--p;
+        --p;
+        y1 = ar * y0 - y1 + *p;
+        --p;
+        y0 = ar * y1 - y0 + *p;
     }
     return cosx * (y0 - y1);
 }

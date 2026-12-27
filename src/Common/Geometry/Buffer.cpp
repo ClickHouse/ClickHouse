@@ -599,7 +599,10 @@ void BufferEngine::Impl::finishCurve(size_t start, UInt32 tag)
         checkInterruptAtStep(i - start);
         const Point point(points[i].x + 0.0, points[i].y + 0.0);
         if (end == start || !(points[end - 1] == point))
-            points[end++] = point;
+        {
+            points[end] = point;
+            ++end;
+        }
     }
     points.resize(end);
     curves.finish(start, tag);
@@ -855,7 +858,8 @@ bool BufferEngine::Impl::assembleWithReducedPrecision(const GeometryView & geome
             for (const Point & point : curves.string(i))
             {
                 /// The curves of a line of millions of points.
-                checkInterruptAtStep(step++);
+                checkInterruptAtStep(step);
+                ++step;
                 const Point scaled(BufferDetail::roundHalfUp(point.x * scale), BufferDetail::roundHalfUp(point.y * scale));
                 if (scaled_curves.points.size() == begin || !(scaled_curves.points.back() == scaled))
                     pushBackWithInterrupt(scaled_curves.points, scaled);

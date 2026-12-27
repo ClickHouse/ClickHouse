@@ -31,7 +31,10 @@ inline int scaleExpansion(const Float64 * e, int n, Float64 b, Float64 * h)
     Expansion::twoProduct(e[0], b, q, tail);
     int count = 0;
     if (tail != 0.0)
-        h[count++] = tail;
+    {
+        h[count] = tail;
+        ++count;
+    }
     for (int i = 1; i < n; ++i)
     {
         Float64 product = 0;
@@ -40,13 +43,22 @@ inline int scaleExpansion(const Float64 * e, int n, Float64 b, Float64 * h)
         Expansion::twoProduct(e[i], b, product, product_tail);
         Expansion::twoSum(q, product_tail, sum, tail);
         if (tail != 0.0)
-            h[count++] = tail;
+        {
+            h[count] = tail;
+            ++count;
+        }
         Expansion::fastTwoSum(product, sum, q, tail);
         if (tail != 0.0)
-            h[count++] = tail;
+        {
+            h[count] = tail;
+            ++count;
+        }
     }
     if (q != 0.0 || count == 0)
-        h[count++] = q;
+    {
+        h[count] = q;
+        ++count;
+    }
     return count;
 }
 

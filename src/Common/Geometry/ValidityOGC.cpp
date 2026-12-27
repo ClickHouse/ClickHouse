@@ -469,7 +469,8 @@ bool isCounterclockwise(PointsView ring)
     size_t step = 0;
     do
     {
-        checkInterruptAtStep(step++);
+        checkInterruptAtStep(step);
+        ++step;
         down_low_index = (down_low_index + 1) % count;
     } while (down_low_index != up_high_index && ring[down_low_index].y == up_high.y);
 
@@ -783,7 +784,8 @@ private:
 
             for (size_t node_begin = slice_begin; node_begin < slice_end; node_begin += node_capacity)
             {
-                checkInterruptAtStep(parent++);
+                checkInterruptAtStep(parent);
+                ++parent;
                 const size_t node_end = std::min(slice_end, node_begin + node_capacity);
                 Box bound = boxes[node_begin];
                 for (size_t child = node_begin + 1; child < node_end; ++child)
@@ -1535,7 +1537,10 @@ private:
         if (owner.stab_begin == none)
         {
             const size_t segment_count = rings[end_ring - 1].end - rings[first_ring].begin;
-            if (segment_count < min_segments || ++owner.query_count <= queries_without_index)
+            if (segment_count < min_segments)
+                return {};
+            ++owner.query_count;
+            if (owner.query_count <= queries_without_index)
                 return {};
             owner.stab_begin = buildStabIndex(first_ring, end_ring).begin;
         }
@@ -1869,9 +1874,13 @@ private:
         {
             checkInterruptAtStep(i);
             const Touch & touch = touches[i];
-            links[next_link[touch.ring]++] = Link{touch.other, static_cast<Index>(i)};
+            links[next_link[touch.ring]] = Link{touch.other, static_cast<Index>(i)};
+            ++next_link[touch.ring];
             if (touch.ring != touch.other)
-                links[next_link[touch.other]++] = Link{touch.ring, static_cast<Index>(i)};
+            {
+                links[next_link[touch.other]] = Link{touch.ring, static_cast<Index>(i)};
+                ++next_link[touch.other];
+            }
         }
         /// A ring has one touch with another ring, so the order is total: no two links of a ring are equivalent,
         /// and the order does not depend on how the sort is done. One ring can touch millions of other rings.

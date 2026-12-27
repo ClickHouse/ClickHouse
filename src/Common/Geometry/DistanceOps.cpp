@@ -203,11 +203,13 @@ public:
         size_t stack_size = 0;
         size_t opened = 0;
         const size_t top_level = level_offsets.size() - 2;
-        stack[stack_size++] = Entry{top_level, 0, boxDistanceSquared(query, nodes[level_offsets[top_level]])};
+        stack[stack_size] = Entry{top_level, 0, boxDistanceSquared(query, nodes[level_offsets[top_level]])};
+        ++stack_size;
 
         while (stack_size != 0)
         {
-            const Entry entry = stack[--stack_size];
+            --stack_size;
+            const Entry entry = stack[stack_size];
             if (!(entry.distance <= limit_squared))
                 continue;
 
@@ -225,7 +227,8 @@ public:
 
             if (stack_size + node_size > stack_capacity)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The tree of boxes is too deep");
-            checkOpenedNodes(++opened);
+            ++opened;
+            checkOpenedNodes(opened);
 
             /// The nearest one is taken first, so that the limit decreases as soon as possible; of the nodes at the same
             /// distance, the first one. Every node is put into its place among the ones before it (there are at most
@@ -238,7 +241,8 @@ public:
                 if (!(distance <= limit_squared))
                     continue;
 
-                size_t position = stack_size++;
+                size_t position = stack_size;
+                ++stack_size;
                 for (; position > first_new && stack[position - 1].distance <= distance; --position)
                     stack[position] = stack[position - 1];
                 stack[position] = Entry{child_level, i, distance};
@@ -265,11 +269,13 @@ public:
         size_t stack_size = 0;
         size_t opened = 0;
         const size_t top_level = level_offsets.size() - 2;
-        stack[stack_size++] = Entry{top_level, 0, farthest(nodes[level_offsets[top_level]])};
+        stack[stack_size] = Entry{top_level, 0, farthest(nodes[level_offsets[top_level]])};
+        ++stack_size;
 
         while (stack_size != 0)
         {
-            const Entry entry = stack[--stack_size];
+            --stack_size;
+            const Entry entry = stack[stack_size];
             if (!(entry.distance >= limit_squared))
                 continue;
 
@@ -287,7 +293,8 @@ public:
 
             if (stack_size + node_size > stack_capacity)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The tree of boxes is too deep");
-            checkOpenedNodes(++opened);
+            ++opened;
+            checkOpenedNodes(opened);
 
             /// The farthest one is taken first, so that the limit increases as soon as possible; of the nodes at the same
             /// distance, the first one. They are put into their places one by one, as in `visitNear`.
@@ -298,7 +305,8 @@ public:
                 if (!(distance >= limit_squared))
                     continue;
 
-                size_t position = stack_size++;
+                size_t position = stack_size;
+                ++stack_size;
                 for (; position > first_new && stack[position - 1].distance >= distance; --position)
                     stack[position] = stack[position - 1];
                 stack[position] = Entry{child_level, i, distance};
@@ -320,11 +328,15 @@ public:
         size_t opened = 0;
         const size_t top_level = level_offsets.size() - 2;
         if (meets(nodes[level_offsets[top_level]]))
-            stack[stack_size++] = Entry{top_level, 0, 0};
+        {
+            stack[stack_size] = Entry{top_level, 0, 0};
+            ++stack_size;
+        }
 
         while (stack_size != 0)
         {
-            const Entry entry = stack[--stack_size];
+            --stack_size;
+            const Entry entry = stack[stack_size];
             if (entry.level == 0)
             {
                 visit(static_cast<size_t>(ids[entry.index]));
@@ -339,11 +351,15 @@ public:
 
             if (stack_size + node_size > stack_capacity)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "The tree of boxes is too deep");
-            checkOpenedNodes(++opened);
+            ++opened;
+            checkOpenedNodes(opened);
 
             for (size_t i = begin; i < end; ++i)
                 if (meets(nodes[level_begin + i]))
-                    stack[stack_size++] = Entry{child_level, i, 0};
+                {
+                    stack[stack_size] = Entry{child_level, i, 0};
+                    ++stack_size;
+                }
         }
     }
 
@@ -801,7 +817,8 @@ void scanChain(const Box & query_box, Chain & chain, bool query_is_first, Search
                     break;
             }
             /// The elements that are compared can be millions too: all the segments of a circle around a point.
-            checkInterruptAtStep(considered++);
+            checkInterruptAtStep(considered);
+            ++considered;
             consider(index);
             if (best <= search.threshold)
                 break;
@@ -2324,7 +2341,10 @@ private:
             size_t kept = 0;
             for (UInt32 column : columns)
                 if (column_end[column] > index_a)
-                    columns[kept++] = column;
+                {
+                    columns[kept] = column;
+                    ++kept;
+                }
             columns.resize(kept);
             for (; columns_seen < first_b; ++columns_seen)
                 if (column_end[columns_seen] > index_a)

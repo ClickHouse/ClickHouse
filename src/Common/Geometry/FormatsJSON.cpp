@@ -613,7 +613,10 @@ struct ShortString
         else if (size == capacity)
             is_long = true;
         else
-            data[size++] = c;
+        {
+            data[size] = c;
+            ++size;
+        }
     }
 
     [[nodiscard]] std::string_view view() const { return std::string_view(data, size); }

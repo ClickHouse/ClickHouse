@@ -644,7 +644,8 @@ bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
             continue;
 
         /// The maximal ring that starts with this edge.
-        const UInt32 max_ring = max_ring_count++;
+        const UInt32 max_ring = max_ring_count;
+        ++max_ring_count;
         bool touches_itself = false;
         max_ring_edges.clear();
         UInt32 half_edge = start;
@@ -712,7 +713,8 @@ bool PolygonAssembler::buildSubgraph(const Subgraph & subgraph)
             checkInterrupt();
             if (min_ring_of[first] != none)
                 continue;
-            const UInt32 min_ring = min_ring_count++;
+            const UInt32 min_ring = min_ring_count;
+            ++min_ring_count;
             UInt32 ring = none;
             const bool ok = addRing(
                 first,
@@ -829,7 +831,8 @@ bool PolygonAssembler::placeFreeHoles()
                 }
                 locators[locators_used].clear();
                 locators[locators_used].add(ringPoints(shells[candidate]));
-                locator_of_shell[candidate] = static_cast<UInt32>(locators_used++);
+                locator_of_shell[candidate] = static_cast<UInt32>(locators_used);
+                ++locators_used;
             }
             TopologyDetail::SegmentLocator & locator = locators[locator_of_shell[candidate]];
 

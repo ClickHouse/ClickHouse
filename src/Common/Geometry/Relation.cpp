@@ -686,7 +686,10 @@ private:
                     pushBackWithInterrupt(through_b, Incidence{pair.segment_b, node});
                 }
                 else
-                    proper[remaining++] = pair;
+                {
+                    proper[remaining] = pair;
+                    ++remaining;
+                }
             }
             proper.resize(remaining);
 

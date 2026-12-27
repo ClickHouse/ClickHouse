@@ -458,7 +458,9 @@ bool RingFixer::buildSide(UInt8 the_side, Geometry & fixed)
         for (size_t i = begin; i < end; ++i)
         {
             checkInterruptAtStep(i);
-            passes_node_twice |= ++node_count[origin[maximal_edges[i]]] > 1;
+            auto & count_of_node = node_count[origin[maximal_edges[i]]];
+            ++count_of_node;
+            passes_node_twice |= count_of_node > 1;
         }
 
         if (!passes_node_twice)
@@ -568,7 +570,10 @@ bool RingFixer::buildSide(UInt8 the_side, Geometry & fixed)
     hole_cursor.assign(hole_begin.begin(), hole_begin.end() - 1);
     holes_sorted.resize(hole_records.size());
     for (const HoleRecord & record : hole_records)
-        holes_sorted[hole_cursor[record.polygon]++] = record.ring;
+    {
+        holes_sorted[hole_cursor[record.polygon]] = record.ring;
+        ++hole_cursor[record.polygon];
+    }
 
     for (const UInt32 shell : shells)
     {

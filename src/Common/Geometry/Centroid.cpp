@@ -365,7 +365,8 @@ bool centroidOf(const GeometryView & geometry, Point & result)
             size_t step = 0;
             forEachPoint(geometry, [&](const Point & point)
             {
-                checkInterruptAtStep(step++);
+                checkInterruptAtStep(step);
+                ++step;
                 sums.addPoint(point);
             });
             break;
@@ -441,7 +442,8 @@ bool pointOnSurfaceOf(const GeometryView & geometry, Point & result)
         size_t step = 0;
         forEachPoint(geometry, [&](const Point & point)
         {
-            checkInterruptAtStep(step++);
+            checkInterruptAtStep(step);
+            ++step;
             nearest.add(point);
         });
         return nearest.get(result);

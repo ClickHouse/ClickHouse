@@ -37,12 +37,15 @@ Iterator interruptiblePartition(Iterator first, Iterator last, Predicate predica
             if (!predicate(*first))
                 break;
             ++first;
-            checkInterruptAtStep(step++);
+            checkInterruptAtStep(step);
+            ++step;
         }
         do
         {
-            checkInterruptAtStep(step++);
-            if (first == --last)
+            checkInterruptAtStep(step);
+            ++step;
+            --last;
+            if (first == last)
                 return first;
         } while (!predicate(*last));
         std::iter_swap(first, last);
