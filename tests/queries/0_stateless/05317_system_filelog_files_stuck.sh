@@ -2,9 +2,12 @@
 # Tags: no-parallel
 # Tag no-parallel: the FileLog -> MV streaming path depends on `BackgroundSchedulePool` task scheduling latency, and
 # under heavy parallel load pool contention can push file detection past any timeout (as in 02968_file_log_multiple_read).
+# The test also creates row policies on system.errors.
 
 # system.filelog_files shows a file as stuck, with the exception, when a materialized view fails to consume it or a round
 # fails before reading it (also after the file was truncated), and as consuming again once a later read of the file succeeds.
+# The exception can quote the records and other tables that a view reads, so it needs SELECT on the table and on
+# system.errors, and is hidden under a row policy of either.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -130,6 +133,51 @@ ${CLICKHOUSE_CLIENT} -q "SELECT file_name, state FROM system.filelog_files WHERE
 ${CLICKHOUSE_CLIENT} -q "SELECT a FROM dst_4"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE mv_4; DROP TABLE dst_4; DROP TABLE file_log_4"
 rm -rf "${dir_4:?}" "${target_4}" "${target_4}.old"
+
+echo '-- the exception text needs SELECT on the table and on system.errors, and is hidden under a row policy of either'
+dir_5="${dir}_5"
+mkdir -p "${dir_5}"
+rm -rf "${dir_5:?}"/*
+printf '{"s":"CONFIDENTIAL"}\n' > "${dir_5}/s.jsonl"
+${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE file_log_5 (n UInt64, s String) ENGINE = FileLog('${dir_5}/', 'JSONEachRow') SETTINGS poll_directory_watch_events_backoff_max = 1000;
+    CREATE TABLE dst_5 (a UInt64) ENGINE = MergeTree ORDER BY a;
+    CREATE MATERIALIZED VIEW mv_5 TO dst_5 AS SELECT toUInt64(s) AS a FROM file_log_5;
+"
+wait_for_state stuck file_log_5
+for name in show column policy no_errors errors_policy select; do
+    user="u_${name}_${CLICKHOUSE_DATABASE}"
+    ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${user}; CREATE USER ${user} IDENTIFIED WITH no_password; GRANT SELECT ON system.filelog_files TO ${user}"
+    case "${name}" in
+        show) grant="SHOW TABLES" ;;
+        column) grant="SELECT(n)" ;;
+        *) grant="SELECT" ;;
+    esac
+    ${CLICKHOUSE_CLIENT} -q "GRANT ${grant} ON ${CLICKHOUSE_DATABASE}.file_log_5 TO ${user}"
+    [ "${name}" = no_errors ] || ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON system.errors TO ${user}"
+done
+${CLICKHOUSE_CLIENT} -q "
+    CREATE ROW POLICY p_0 ON file_log_5 USING s != 'CONFIDENTIAL' TO u_policy_${CLICKHOUSE_DATABASE};
+    CREATE ROW POLICY p_1 ON file_log_5 USING 1 TO ALL EXCEPT u_policy_${CLICKHOUSE_DATABASE};
+    -- The policy for everybody else comes first: with throw_on_unmatched_row_policies, a user without a policy cannot read.
+    CREATE ROW POLICY p_1_${CLICKHOUSE_DATABASE} ON system.errors USING 1 TO ALL EXCEPT u_errors_policy_${CLICKHOUSE_DATABASE};
+    CREATE ROW POLICY p_0_${CLICKHOUSE_DATABASE} ON system.errors USING 0 TO u_errors_policy_${CLICKHOUSE_DATABASE};
+"
+for name in show column policy no_errors errors_policy select; do
+    ${CLICKHOUSE_CLIENT} --user "u_${name}_${CLICKHOUSE_DATABASE}" -q "SELECT '${name}', state, last_exception_time > 0, last_exception != '', last_exception LIKE '%CONFIDENTIAL%'
+        FROM system.filelog_files WHERE database = '${CLICKHOUSE_DATABASE}' AND table = 'file_log_5'"
+done
+${CLICKHOUSE_CLIENT} -q "
+    DROP ROW POLICY p_0_${CLICKHOUSE_DATABASE} ON system.errors;
+    DROP ROW POLICY p_1_${CLICKHOUSE_DATABASE} ON system.errors;
+    DROP ROW POLICY p_0 ON file_log_5;
+    DROP ROW POLICY p_1 ON file_log_5;
+"
+for name in show column policy no_errors errors_policy select; do
+    ${CLICKHOUSE_CLIENT} -q "DROP USER u_${name}_${CLICKHOUSE_DATABASE}"
+done
+${CLICKHOUSE_CLIENT} -q "DROP TABLE mv_5; DROP TABLE dst_5; DROP TABLE file_log_5"
+rm -rf "${dir_5:?}"
 
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE mv; DROP TABLE dst; DROP TABLE file_log"
 rm -rf "${dir:?}"

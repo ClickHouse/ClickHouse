@@ -2419,7 +2419,9 @@ Contains one row per file of each [FileLog](/reference/engines/table-engines/spe
 
 `current_offset` comes from the metadata of the table. `num_records_read`, `last_poll_time`, `last_exception` and `state` are kept in memory and start over when the table is loaded.
 
-The rows of a table are shown only to users with the `SHOW TABLES` privilege on it. A table of a database with `lazy_load_tables` is shown once it is loaded.
+The rows of a table are shown only to users with the `SHOW TABLES` privilege on it. `last_exception` can contain values of the records and of other tables that the materialized views read. It is shown only to users with the `SELECT` privilege on the table and on [system.errors](/reference/system-tables/errors), and it is empty when a row policy restricts either of them for the user.
+
+A table of a database with `lazy_load_tables` is shown once it is loaded.
 
 .examples
 ```sql

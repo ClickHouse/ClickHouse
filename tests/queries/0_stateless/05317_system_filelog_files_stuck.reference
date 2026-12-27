@@ -10,3 +10,10 @@ x.jsonl	stuck	1	8	16
 bad.jsonl	stuck
 link.jsonl	consuming
 7
+-- the exception text needs SELECT on the table and on system.errors, and is hidden under a row policy of either
+show	stuck	1	0	0
+column	stuck	1	0	0
+policy	stuck	1	0	0
+no_errors	stuck	1	0	0
+errors_policy	stuck	1	0	0
+select	stuck	1	1	1

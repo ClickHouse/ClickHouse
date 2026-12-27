@@ -9,11 +9,14 @@
 #include <Core/StreamingHandleErrorMode.h>
 #include <Storages/IStorage.h>
 #include <Common/SettingsChanges.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <atomic>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <optional>
 
@@ -157,12 +160,13 @@ public:
         UInt64 offset = 0;
         UInt64 num_records_read = 0;
         UInt64 last_poll_time = 0;
-        String last_exception;
+        /// All files of a failed round share one copy of the message.
+        std::shared_ptr<const String> last_exception;
         UInt64 last_exception_time = 0;
         bool stuck = false;
         bool open_failed = false;
     };
-    using InodeToFileStatistics = std::unordered_map<UInt64, FileStatistics>;
+    using InodeToFileStatistics = UnorderedMapWithMemoryTracking<UInt64, FileStatistics>;
 
     InodeToFileStatistics getFileStatistics() const;
 
@@ -249,17 +253,17 @@ private:
     size_t getMaxBlockSize() const;
     size_t getPollTimeoutMillisecond() const;
 
-    bool streamToViews(std::vector<UInt64> & round_inodes);
+    bool streamToViews(VectorWithMemoryTracking<UInt64> & round_inodes);
     bool checkDependencies(const StorageID & table_id);
 
     void syncFileStatistics();
     void eraseFileStatistics(UInt64 inode);
     void setFileProgress(UInt64 inode, const FileMeta & meta);
     void setFilePolled(UInt64 inode);
-    void setFileOpenFailed(UInt64 inode, const String & error);
+    void setFileOpenFailed(UInt64 inode, String error);
     void setFileOpened(UInt64 inode);
-    void setFilesException(const std::vector<UInt64> & inodes, const String & exception);
-    void setFilesConsuming(const std::vector<UInt64> & inodes);
+    void setFilesException(VectorWithMemoryTracking<UInt64> inodes, String exception);
+    void setFilesConsuming(const VectorWithMemoryTracking<UInt64> & inodes);
 
     bool updateFileInfos();
 

@@ -845,7 +845,7 @@ size_t StorageFileLog::getTableDependentCount() const
 void StorageFileLog::threadFunc()
 {
     bool reschedule = false;
-    std::vector<UInt64> round_inodes;
+    VectorWithMemoryTracking<UInt64> round_inodes;
     try
     {
         auto table_id = getStorageID();
@@ -895,7 +895,7 @@ void StorageFileLog::threadFunc()
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
-        setFilesException(round_inodes, getCurrentExceptionMessage(/* with_stacktrace */ false));
+        setFilesException(std::move(round_inodes), getCurrentExceptionMessage(/* with_stacktrace */ false));
     }
 
     // Wait for attached views
@@ -922,7 +922,7 @@ void StorageFileLog::threadFunc()
     }
 }
 
-bool StorageFileLog::streamToViews(std::vector<UInt64> & round_inodes)
+bool StorageFileLog::streamToViews(VectorWithMemoryTracking<UInt64> & round_inodes)
 {
     std::lock_guard lock(file_infos_mutex);
     if (running_streams)
@@ -1557,13 +1557,13 @@ void StorageFileLog::setFilePolled(UInt64 inode)
         it->second.last_poll_time = now;
 }
 
-void StorageFileLog::setFileOpenFailed(UInt64 inode, const String & error)
+void StorageFileLog::setFileOpenFailed(UInt64 inode, String error)
 {
     const auto now = static_cast<UInt64>(time(nullptr));
     std::lock_guard lock(file_statistics_mutex);
     if (auto it = file_statistics.find(inode); it != file_statistics.end())
     {
-        it->second.last_exception = error;
+        it->second.last_exception = std::make_shared<const String>(std::move(error));
         it->second.last_exception_time = now;
         it->second.open_failed = true;
     }
@@ -1576,30 +1576,31 @@ void StorageFileLog::setFileOpened(UInt64 inode)
         it->second.open_failed = false;
 }
 
-void StorageFileLog::setFilesException(const std::vector<UInt64> & inodes, const String & exception)
+void StorageFileLog::setFilesException(VectorWithMemoryTracking<UInt64> inodes, String exception)
 {
     /// Called from a catch handler, where the memory tracker may still throw.
     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
     const auto now = static_cast<UInt64>(time(nullptr));
-    const std::unordered_set<UInt64> in_round(inodes.begin(), inodes.end());
+    const auto shared_exception = std::make_shared<const String>(std::move(exception));
+    std::ranges::sort(inodes);
     std::lock_guard lock(file_statistics_mutex);
     for (auto & [inode, statistics] : file_statistics)
     {
         /// A round can fail before it reads, while files with new data are not part of it yet.
-        if (!in_round.contains(inode))
+        if (!std::ranges::binary_search(inodes, inode))
         {
             struct stat file_stat{};
             if (::stat(getFullDataPath(statistics.file_name).c_str(), &file_stat) != 0 || file_stat.st_ino != inode
                 || static_cast<UInt64>(file_stat.st_size) <= getReadOffset(statistics.offset, file_stat.st_size))
                 continue;
         }
-        statistics.last_exception = exception;
+        statistics.last_exception = shared_exception;
         statistics.last_exception_time = now;
         statistics.stuck = true;
     }
 }
 
-void StorageFileLog::setFilesConsuming(const std::vector<UInt64> & inodes)
+void StorageFileLog::setFilesConsuming(const VectorWithMemoryTracking<UInt64> & inodes)
 {
     std::lock_guard lock(file_statistics_mutex);
     for (const auto inode : inodes)

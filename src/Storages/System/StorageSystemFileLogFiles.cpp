@@ -13,6 +13,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Storages/FileLog/StorageFileLog.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/StorageProxy.h>
 
 #include <sys/stat.h>
@@ -39,7 +40,9 @@ ColumnsDescription StorageSystemFileLogFiles::getColumnsDescription()
          "Time when the table last started reading the file, including reads that returned nothing or failed."},
         {"last_exception", make_intrusive<DataTypeString>(),
          "Text of the most recent exception of a background read round (to materialized views) that included the file or failed while the file had unread bytes, "
-         "or of the most recent failed attempt to open the file. It is kept after the file is consumed again."},
+         "or of the most recent failed attempt to open the file. It is kept after the file is consumed again. "
+         "Empty unless the user has the `SELECT` privilege on the table and on `system.errors`, and when a row policy restricts either of them for the user, "
+         "because the message can contain values of the records and of other tables that the materialized views read."},
         {"last_exception_time", make_intrusive<DataTypeDateTime>(), "Time of `last_exception`."},
         {"state",
          make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
@@ -54,6 +57,12 @@ void StorageSystemFileLogFiles::fillData(MutableColumns & res_columns, ContextPt
 {
     const auto access = context->getAccess();
     const bool show_tables_granted = access->isGranted(AccessType::SHOW_TABLES);
+    /// The message of an exception can quote values of the records and of any table that the materialized views read.
+    /// `system.errors` shows the messages of all tables.
+    const StorageID errors_id(DatabaseCatalog::SYSTEM_DATABASE, "errors");
+    const auto errors_table = DatabaseCatalog::instance().tryGetTable(errors_id, context);
+    const bool can_read_errors = errors_table && access->isGranted(AccessType::SELECT, errors_id.database_name, errors_id.table_name)
+        && !isReadRestrictedByRowPolicies(*errors_table, errors_id, context);
 
     for (const auto & db : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
     {
@@ -67,6 +76,9 @@ void StorageSystemFileLogFiles::fillData(MutableColumns & res_columns, ContextPt
                 continue;
             if (!show_tables_granted && !access->isGranted(AccessType::SHOW_TABLES, it->databaseName(), it->name()))
                 continue;
+
+            const bool can_read_exception = can_read_errors && access->isGranted(AccessType::SELECT, it->databaseName(), it->name())
+                && !isReadRestrictedByRowPolicies(*file_log, StorageID(it->databaseName(), it->name()), context);
 
             for (const auto & [inode, statistics] : file_log->getFileStatistics())
             {
@@ -98,7 +110,10 @@ void StorageSystemFileLogFiles::fillData(MutableColumns & res_columns, ContextPt
                 ++i;
                 res_columns[i]->insert(statistics.last_poll_time);
                 ++i;
-                res_columns[i]->insert(statistics.last_exception);
+                if (can_read_exception && statistics.last_exception)
+                    res_columns[i]->insert(*statistics.last_exception);
+                else
+                    res_columns[i]->insertDefault();
                 ++i;
                 res_columns[i]->insert(statistics.last_exception_time);
                 ++i;
