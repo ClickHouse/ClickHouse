@@ -512,6 +512,17 @@ bool prewhereConditionCannotThrow(const ActionsDAG::Node * condition)
     });
 }
 
+bool canRunOnOtherRows(const ActionsDAG::Node * condition)
+{
+    return prewhereConditionCannotThrow(condition) && allReachableNodes({condition}, [](const ActionsDAG::Node * node)
+    {
+        return allNodeFunctions(*node, [](const IFunctionBase & function)
+        {
+            return function.isDeterministicInScopeOfQuery() && !function.isStateful() && !function.hasObservableSideEffects();
+        });
+    });
+}
+
 bool prewhereIsEntirelyQueryPredicate(const ActionsDAG & prewhere_actions, const String & filter_column_name)
 {
     ActionsDAG::NodeRawConstPtrs atoms;

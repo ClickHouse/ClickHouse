@@ -521,7 +521,7 @@ PartPrewherePtr MergeTreeReadPoolBase::rewritePrewhere(
 
     if (computes_columns && !conjuncts.empty())
     {
-        replaceTextIndexColumnsByPredicates(rewriter, index_read_tasks, computed_columns, prewhere_info->condition_ranks_without_text_index);
+        replaceTextIndexColumnsByPredicates(rewriter, index_read_tasks, computed_columns);
 
         /// The PREWHERE passes on only its outputs, so it has to return the inputs of the predicates that the query needs as well.
         NameSet query_inputs;

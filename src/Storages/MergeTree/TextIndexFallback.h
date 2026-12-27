@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Storages/MergeTree/MergeTreeReadTask.h>
-#include <Storages/SelectQueryInfo.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
@@ -28,11 +27,8 @@ NameOrderedSet getTextIndexColumnsToCompute(
 IndexReadTasks removeColumnsFromIndexReadTasks(const IndexReadTasks & index_read_tasks, const NameOrderedSet & columns);
 
 /// Computes `columns` by their predicates in the PREWHERE. The conjuncts that use them read table columns now, so they are
-/// moved behind the conjuncts that `MergeTreeWhereOptimizer` puts before them (`PrewhereInfo::condition_ranks_without_text_index`).
+/// moved behind the conjuncts that are before them in `IndexReadTask::conditions_order`. `index_read_tasks` are those of the query.
 void replaceTextIndexColumnsByPredicates(
-    PartPrewhereRewriter & rewriter,
-    const IndexReadTasks & index_read_tasks,
-    const NameOrderedSet & columns,
-    const PrewhereInfo::ConditionRanks & condition_ranks);
+    PartPrewhereRewriter & rewriter, const IndexReadTasks & index_read_tasks, const NameOrderedSet & columns);
 
 }
