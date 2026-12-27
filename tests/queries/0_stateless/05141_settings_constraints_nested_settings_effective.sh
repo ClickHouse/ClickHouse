@@ -72,7 +72,7 @@ INSERT INTO ${CLICKHOUSE_DATABASE}.${TABLE2} SELECT * FROM ${CLICKHOUSE_DATABASE
 CREATE TABLE ${CLICKHOUSE_DATABASE}.${DIST1_TABLE} AS ${CLICKHOUSE_DATABASE}.${TABLE}
     ENGINE = Distributed(test_shard_localhost, currentDatabase(), ${TABLE});
 
-CREATE SETTINGS PROFILE ${FILTER_PROFILE} SETTINGS additional_table_filters = '{''${CLICKHOUSE_DATABASE}.${TABLE}'': ''id = 1''}' CONST;
+CREATE SETTINGS PROFILE ${FILTER_PROFILE} SETTINGS additional_table_filters = '{''${CLICKHOUSE_DATABASE}.${TABLE}'': ''id = 1'', ''${CLICKHOUSE_DATABASE}.${DIST_TABLE}'': ''id = 1'', ''${CLICKHOUSE_DATABASE}.${DIST1_TABLE}'': ''id = 1''}' CONST;
 CREATE SETTINGS PROFILE ${CLAMP_PROFILE} SETTINGS max_rows_to_read = 100 MIN 1;
 CREATE USER ${FILTER_USER} IDENTIFIED WITH no_password SETTINGS PROFILE ${FILTER_PROFILE};
 CREATE USER ${CLAMP_USER} IDENTIFIED WITH no_password SETTINGS PROFILE ${CLAMP_PROFILE};
@@ -142,6 +142,8 @@ ${FREE} --query "SELECT count() FROM ${DIST_TABLE} WHERE id IN (SELECT id FROM $
 
 # The shards get a nested clause only inside the query they run: the right side of a JOIN, or the whole query over
 # a one-shard table, whose right side keeps the Distributed table that the shard then reads itself.
+# The clusters have no interserver secret, so the shards get only the filters keyed on the Distributed tables,
+# the filter of the left side translated to the underlying table, which also applies to its right side.
 echo "-- a nested reset refused by a CONST constraint is not forwarded to the shards"
 ${FILTER} --query "
 SELECT 'filtered', count() FROM ${DIST_TABLE} SETTINGS prefer_localhost_replica = 0;
