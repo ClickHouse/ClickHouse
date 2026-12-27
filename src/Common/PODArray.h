@@ -153,7 +153,7 @@ protected:
 
     /// The right guard follows the padding of a full array. The capacity is a whole number of elements,
     /// so a few bytes of the storage may be left after the guard.
-    [[nodiscard]] static char * rightGuardPosition(char * start, char * end_of_storage)
+    [[nodiscard]] static char * rightGuardPosition(char * start, const char * end_of_storage)
     {
         return start + (end_of_storage - start) / ELEMENT_SIZE * ELEMENT_SIZE + pad_right;
     }
@@ -161,7 +161,7 @@ protected:
     [[nodiscard]] char * rightGuardPosition() const { return rightGuardPosition(c_start, c_end_of_storage); }
 
     /// For storage that is accessible as a whole. The element -1 is zeroed separately.
-    static void writeGuardWords(char * start, char * end_of_storage)
+    static void writeGuardWords(char * start, const char * end_of_storage)
     {
         if constexpr (left_guard_size > 0)
             memcpy(start - left_zero_size - left_guard_size, &PODArrayDetails::left_guard, sizeof(PODArrayDetails::left_guard));
