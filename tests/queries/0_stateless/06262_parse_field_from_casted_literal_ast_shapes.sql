@@ -1,6 +1,6 @@
 -- Every parameter of an AggregateFunction type name is read back into a Field by
 -- parseFieldFromCastedLiteral. Its contract (the doc block of
--- src/Parsers/parseFieldFromCastedLiteral.h) accepts three AST shapes: a literal,
+-- src/DataTypes/parseFieldFromCastedLiteral.h) accepts three AST shapes: a literal,
 -- `CAST(<literal>, '<type name>')`, and `array(...)` / `tuple(...)` of those. Every other
 -- shape is BAD_ARGUMENTS. This test pins that shape dispatch; the per-type dispatch inside
 -- the CAST shape is covered by 05079_parse_aggregate_function_typed_param.

@@ -91,4 +91,11 @@ public:
 /// If the maximum length is zero then the function doesn't cut to the maximum length.
 std::string wipeSensitiveDataAndCutToLength(std::string str, size_t max_length, bool wipe_sensitive);
 
+/// The masking of exception messages: `query_masking_rules` first, as they may match text that the built-in masking would
+/// change, then `maskSecretsInText`. For a part of a message that is cut before the message is masked.
+void maskMessageText(std::string & text);
+
+/// The masking of `EXPLAIN` output: `query_masking_rules`, then `maskCredentialsInText`.
+void maskExplainText(std::string & text);
+
 }

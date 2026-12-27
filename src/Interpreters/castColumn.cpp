@@ -1,6 +1,7 @@
 #include <Interpreters/castColumn.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/IFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -80,7 +81,7 @@ ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePt
 
 ColumnPtr castColumnAccurateOrNull(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
 {
-    return castColumn(CastType::accurateOrNull, arg, type, cache);
+    return castColumn(CastType::accurateOrNull, arg, removeSimpleAggregateFunction(type, arg.type), cache);
 }
 
 ColumnPtr castColumnAccurateSkipNulls(
@@ -142,7 +143,7 @@ ColumnPtr castColumnAccurateOrNullSkipNulls(
     auto result = IColumn::mutate(castColumnAccurateOrNull(arg, type, cache));
     auto & result_null_map = assert_cast<ColumnNullable &>(*result).getNullMapData();
     for (size_t i = 0; i < rows; ++i)
-        result_null_map[i] &= !null_map[i];
+        result_null_map[i] = static_cast<UInt8>(result_null_map[i] != 0) & !null_map[i];
     return result;
 }
 

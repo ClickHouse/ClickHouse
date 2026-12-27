@@ -31,8 +31,8 @@ SELECT toUnixTimestamp(bucket), arrayMap(s -> s.2, samples) FROM timeSeriesSampl
 SELECT toUnixTimestamp(bucket) FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_v13) GROUP BY ALL ORDER BY ALL;
 
 SELECT '-- the same two samples of a range ending at 3600 are read from one row in version 14 and from two rows in version 13';
-SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts_v14, 'm', 3541, 3600, 'samples');
-SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts_v13, 'm', 3541, 3600, 'samples');
+SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts_v14, 'm', min_time = 3541, max_time = 3600, return_columns = 'samples');
+SELECT count(), sum(length(samples)) FROM timeSeriesSelector(ts_v13, 'm', min_time = 3541, max_time = 3600, return_columns = 'samples');
 
 SELECT '-- PromQL windows ending at the boundaries of the buckets';
 SELECT value FROM prometheusQuery(ts_v14, 'count_over_time(m[1m])', 3600);
@@ -52,9 +52,9 @@ INSERT INTO ts_uint32 (metric_name, tags, samples) VALUES ('m', map(), [(0, 1.),
 INSERT INTO ts_ns (metric_name, tags, samples) VALUES ('m', map(), [(fromUnixTimestamp64Nano(-9223372036854775808), 1.), (fromUnixTimestamp64Nano(9223372036854775807), 2.)]);
 SELECT bucket, arrayMap(s -> s.2, samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_uint32) ORDER BY bucket;
 SELECT toUnixTimestamp64Nano(bucket), arrayMap(s -> s.2, samples) FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_ns) ORDER BY bucket;
-SELECT arrayMap(s -> s.2, samples) FROM timeSeriesSelector(ts_uint32, 'm', 0, 0, 'samples');
-SELECT arrayMap(s -> s.2, samples) FROM timeSeriesSelector(ts_uint32, 'm', 4294967295, 4294967295, 'samples');
-SELECT arrayMap(s -> s.2, samples) FROM timeSeriesSelector(ts_ns, 'm', fromUnixTimestamp64Nano(-9223372036854775808), fromUnixTimestamp64Nano(-9223372036854775808), 'samples');
-SELECT arrayMap(s -> s.2, samples) FROM timeSeriesSelector(ts_ns, 'm', fromUnixTimestamp64Nano(9223372036854775807), fromUnixTimestamp64Nano(9223372036854775807), 'samples');
+SELECT arrayMap(s -> s.2, samples) FROM timeSeriesSelector(ts_uint32, 'm', min_time = 0, max_time = 0, return_columns = 'samples');
+SELECT arrayMap(s -> s.2, samples) FROM timeSeriesSelector(ts_uint32, 'm', min_time = 4294967295, max_time = 4294967295, return_columns = 'samples');
+SELECT arrayMap(s -> s.2, samples) FROM timeSeriesSelector(ts_ns, 'm', min_time = fromUnixTimestamp64Nano(-9223372036854775808), max_time = fromUnixTimestamp64Nano(-9223372036854775808), return_columns = 'samples');
+SELECT arrayMap(s -> s.2, samples) FROM timeSeriesSelector(ts_ns, 'm', min_time = fromUnixTimestamp64Nano(9223372036854775807), max_time = fromUnixTimestamp64Nano(9223372036854775807), return_columns = 'samples');
 DROP TABLE ts_uint32;
 DROP TABLE ts_ns;

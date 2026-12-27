@@ -154,10 +154,6 @@ if (TARGET ch_contrib::pocketfft)
     list (APPEND PRIVATE_LIBS ch_contrib::pocketfft)
 endif()
 
-if (TARGET ch_contrib::crc32-vpmsum)
-    list (APPEND PUBLIC_LIBS ch_contrib::crc32-vpmsum)
-endif()
-
 add_subdirectory(GatherUtils)
 list (APPEND PRIVATE_LIBS clickhouse_functions_gatherutils)
 

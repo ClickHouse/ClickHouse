@@ -2,8 +2,8 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Processors/Chunk.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <base/scope_guard.h>
 
@@ -13,6 +13,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int TIMEOUT_EXCEEDED;
+}
 
 void ReadFromDistributedPlanSource::cleanupLocked()
 {
@@ -24,7 +29,7 @@ void ReadFromDistributedPlanSource::cleanupLocked()
     /// failure, if any, and the result reader reports one it records later.
     SCOPE_EXIT(cancellation->markExecutionFinished());
     if (distributed_query_executor)
-        distributed_query_executor->cleanup();
+        distributed_query_executor->stop();
 }
 
 std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
@@ -48,7 +53,7 @@ std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
         {
             started = true;
             distributed_query_executor = createDistributedQueryExecutor(
-                unique_query_id, distributed_query_plan, task_to_host_map, CurrentThread::tryGetQueryContext(), cancellation, cancellation->getWakeup());
+                unique_query_id, distributed_query_plan, task_to_host_map, context, cancellation, cancellation->getWakeup());
             distributed_query_executor->start();
         }
 
@@ -83,6 +88,16 @@ std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
 #endif
 
     return Chunk();
+}
+
+void ReadFromDistributedPlanSource::onPipelineFinished()
+{
+    /// The pipeline can finish without this source reaching `cleanupLocked`: it stops reading once the result is complete,
+    /// e.g. with `result_overflow_mode = 'break'`. End the spans now, before the `query` span. Not the cleanup: it can wait
+    /// for the tasks to be torn down, and this runs before the output format writes its end.
+    std::lock_guard lock(executor_mutex);
+    if (distributed_query_executor)
+        distributed_query_executor->finishSpans();
 }
 
 IProcessor::Status ReadFromDistributedPlanSource::prepare()
@@ -121,6 +136,18 @@ void ReadFromDistributedPlanSource::onCancel() noexcept
     /// under the lock. Without active cleanup, cancellation is only seen on the next tryGenerate,
     /// which may never come once the pipeline is cancelled.
     cancellation->cancel();
+    try
+    {
+        /// Stopped by `max_execution_time`: record the timeout, ranked like `tryGenerate` records it, so it replaces only a
+        /// lower-ranked failure recorded before. Not a kill's exception (`KILL QUERY`, the client's Cancel): a cancellation.
+        if (query_status)
+            query_status->checkTimeLimit();
+    }
+    catch (...)
+    {
+        if (getCurrentExceptionCode() == ErrorCodes::TIMEOUT_EXCEEDED)
+            cancellation->recordCurrentException();
+    }
     try
     {
         /// Wake exchange waiters before taking the lock: the lock holder itself may be blocked

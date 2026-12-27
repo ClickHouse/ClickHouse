@@ -53,6 +53,9 @@ struct PrewhereExprStep
     /// Version of mutation if step is a part of on-fly mutation.
     std::optional<UInt64> mutation_version;
 
+    /// Set for every step `AlterConversions::getMutationSteps` builds; not all of them have a `mutation_version`.
+    bool is_mutation_step = false;
+
     /// True only for a step that evaluates the query's `PREWHERE` predicate. A `Filter` step may instead
     /// be a row-level-security filter, a lightweight-delete `_row_exists` mask, or an on-fly mutation
     /// (`UPDATE`/`DELETE`) filter, all of which look identical here. The PREWHERE effect ProfileEvents
@@ -548,7 +551,9 @@ public:
     const Block & getSampleBlock() const { return result_sample_block; }
     const Block & getReadSampleBlock() const { return read_sample_block; }
 
-    void executePrewhereActionsAndFilterColumns(ReadResult & result, const Block & previous_header, bool keep_additional_columns) const;
+    /// `actions_failed` is set while the step's actions run, so it stays set if they throw.
+    void executePrewhereActionsAndFilterColumns(
+        ReadResult & result, const Block & previous_header, bool keep_additional_columns, bool & actions_failed) const;
 
     IMergeTreeReader * getReader() const { return merge_tree_reader; }
     const PrewhereExprStep * getPrewhereInfo() const { return prewhere_info; }

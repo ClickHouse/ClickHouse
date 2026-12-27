@@ -6,7 +6,7 @@
 #endif
 #include <Common/Exception.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -285,7 +285,7 @@ void BackupCoordinationReplicatedTables::prepare() const
         return;
 
     size_t counter = 0;
-    for (const auto & table_info : table_infos | boost::adaptors::map_values)
+    for (const auto & table_info : table_infos | std::views::values)
     {
         try
         {
