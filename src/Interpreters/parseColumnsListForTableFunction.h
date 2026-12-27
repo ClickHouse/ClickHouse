@@ -26,6 +26,8 @@ struct DataTypeValidationSettings
     bool enable_time_time64_type = true;
     bool enable_nullable_tuple_type = true;
     bool allow_experimental_fixed_array_type = true;
+    /// Refuse a type whose name `DataTypeFactory::get` would not read back because it is nested too deep.
+    bool validate_type_name_depth = false;
 };
 
 void validateDataType(const DataTypePtr & type, const DataTypeValidationSettings & settings);

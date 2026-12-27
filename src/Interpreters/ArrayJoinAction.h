@@ -35,6 +35,7 @@ class ArrayJoinAction
 {
 public:
     NameSet columns;
+    NameSet only_sizes_columns;
     bool is_left = false;
     bool is_unaligned = false;
     size_t max_block_size = DEFAULT_BLOCK_SIZE;
