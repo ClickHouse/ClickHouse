@@ -14,8 +14,10 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Interpreters/castColumn.h>
 #include <IO/WriteHelpers.h>
 
 #include <numeric>
@@ -661,9 +663,18 @@ public:
         Columns holders(num_arguments);
         ArrayColumns columns(num_arguments);
 
+        /// `Field`s of different types are never equal, so arrays with different element types, for example `Array(UInt8)` and `Array(Int64)`,
+        /// are cast to their common type. Decimals of one type with different scales are compared without a cast, see `alignScale`.
+        DataTypePtr common_type;
+        const DataTypePtr & from_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
+        const DataTypePtr & to_type = assert_cast<const DataTypeArray &>(*arguments[1].type).getNestedType();
+        if (!from_type->equals(*to_type)
+            && !((isDecimal(from_type) || isDateTime64(from_type)) && from_type->getTypeId() == to_type->getTypeId()))
+            common_type = tryGetLeastSupertype(DataTypes{arguments[0].type, arguments[1].type});
+
         for (size_t i = 0; i < num_arguments; ++i)
         {
-            holders[i] = arguments[i].column->convertToFullColumnIfConst();
+            holders[i] = (i < 2 && common_type ? castColumn(arguments[i], common_type) : arguments[i].column)->convertToFullColumnIfConst();
             if (holders[i]->size() != input_rows_count)
                 throw Exception(
                     ErrorCodes::LOGICAL_ERROR,
