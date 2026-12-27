@@ -42,6 +42,8 @@ class StorageFileLog;
 ///
 /// An unbounded stream checks the directory for new files and new data every `poll_timeout_ms`.
 /// A bounded stream (`STREAM BOUNDED`) reads the files up to their sizes at the start of the query.
+/// With `TAIL`, the complete records that exist at the start of the query are not read: only the records written after it
+/// (and the files that appear after it) are read.
 class FileLogStreamSource final : public ISource
 {
 public:

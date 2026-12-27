@@ -156,6 +156,25 @@ std::optional<UInt64> hashRange(int fd, const String & file_name, UInt64 offset,
     return hash.get64();
 }
 
+/// The offset of the last newline in the bytes [0, end) of the file, or nothing if there is none.
+/// The bytes are read backward in chunks of a fixed size, so that a long record is not allocated as a whole.
+std::optional<UInt64> findLastNewline(int fd, const String & file_name, UInt64 end)
+{
+    constexpr size_t chunk_size = 64 * 1024;
+    while (end > 0)
+    {
+        const UInt64 begin = end > chunk_size ? end - chunk_size : 0;
+        const String chunk = readRange(fd, file_name, begin, end - begin);
+        /// The file was truncated after its size was taken.
+        if (chunk.size() != end - begin)
+            return std::nullopt;
+        if (const size_t pos = chunk.rfind('\n'); pos != String::npos)
+            return begin + pos;
+        end = begin;
+    }
+    return std::nullopt;
+}
+
 struct stat statDescriptor(int fd, const String & file_name)
 {
     struct stat file_stat{};
@@ -449,6 +468,25 @@ bool FileLogStreamSource::tryUpdateFiles(bool initial)
             state.position = offset;
             state.skip_record_at_position = true;
             state.head = readRange(fd, file_name, 0, std::min<UInt64>(state.position, consumed_head_size));
+        }
+
+        else if (initial && stream_settings.tail)
+        {
+            /// `TAIL`: the complete records that exist at the start of the query are not read, as if the file had a cursor
+            /// at its last complete record. An incomplete record at the end of the file is read when it is completed.
+            if (const auto last_newline = findLastNewline(fd, file_name, size))
+            {
+                const auto previous_newline = findLastNewline(fd, file_name, *last_newline);
+                const UInt64 record_offset = previous_newline ? *previous_newline + 1 : 0;
+                const auto record_hash = hashRange(fd, file_name, record_offset, *last_newline - record_offset);
+                if (record_hash)
+                {
+                    state.last_offset = static_cast<Int64>(record_offset);
+                    state.position = *last_newline + 1;
+                    state.head = readRange(fd, file_name, 0, std::min<UInt64>(state.position, consumed_head_size));
+                    state.last_record_hash = *record_hash;
+                }
+            }
         }
 
         if (bounded)
