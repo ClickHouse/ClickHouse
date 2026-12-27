@@ -1,6 +1,6 @@
 -- Tags: no-fasttest
 -- Tag justification:
---   no-fasttest: `encrypt` needs OpenSSL, which a build without libraries does not have.
+--   no-fasttest: the fast test build has no `Kafka` engine, whose `kafka_sasl_password` it then does not hide.
 
 -- A query parameter bound in `SETTINGS` for a placeholder that the query hides is hidden in the logged query too,
 -- and the other bindings stay visible.

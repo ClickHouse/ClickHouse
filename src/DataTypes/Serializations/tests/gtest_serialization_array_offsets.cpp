@@ -177,7 +177,10 @@ TEST(SerializationArrayOffsets, AccumulatesAcrossManyReads)
     {
         std::vector<UInt64> chunk;
         for (size_t i = 0; i < 16; ++i)
-            chunk.push_back(++offset);
+        {
+            ++offset;
+            chunk.push_back(offset);
+        }
         readOffsets(*offsets_column, absoluteOffsets(chunk), chunk.size());
     }
     ASSERT_EQ(offsetValues(*offsets_column).size(), 64u * 16u);

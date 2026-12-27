@@ -1772,8 +1772,7 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
         }
     }
 
-    addDummyColumnWithRowCount(additional_columns, result.num_rows);
-    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, intermediates);
+    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, result.num_rows, intermediates);
 
     if (read_before_patches.empty())
         return;
@@ -1854,7 +1853,7 @@ void MergeTreeReadersChain::executePrewhereActions(
     /// so the caller already keeps the columns for the steps before it.
     /// `columns_filled_by_defaults` is filled only if that may happen, see `mayReevaluateDefaultsAfterPatches`.
     keep_additional_columns = keep_additional_columns || !result.columns_filled_by_defaults.empty();
-    reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns);
+    reader.executePrewhereActionsAndFilterColumns(result, previous_header, keep_additional_columns, prewhere_evaluation_failed);
     result.checkInternalConsistency();
     forgetColumnsOverwrittenByStep(result, reader);
 
@@ -1963,6 +1962,8 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
             evaluateMissingDefaults(
                 range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults, /*keep_intermediates=*/ true);
 
+            /// The block keeps the keys that patches are matched by. Evaluated after patches are applied,
+            /// they could get other values, and the rows would not be sorted by them.
             for (size_t pos = 0; pos < num_columns; ++pos)
             {
                 if (is_missing_key_column(pos))
