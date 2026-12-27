@@ -1,5 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is disabled under parallel replicas)
 -- The codes scan of the `product` method keeps the lookup tables of each part's codebook for all blocks of the part.
 -- Each part trains its own codebook, and the two parts here lie far apart: with the tables of the other part, that
 -- part's rows would look as near to the reference as its own, so the 10 nearest come from the reference's part only

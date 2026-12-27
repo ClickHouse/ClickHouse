@@ -4,6 +4,7 @@
 #include <Common/Arena.h>
 #include <Common/iota.h>
 #include <IO/ReadBuffer.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -13,6 +14,14 @@ namespace ErrorCodes
 {
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
     extern const int NOT_IMPLEMENTED;
+    extern const int TOO_LARGE_ARRAY_SIZE;
+}
+
+void IColumnDummy::checkSizeCanGrow(size_t delta) const
+{
+    size_t new_size = 0;
+    if (common::addOverflow(s, delta, new_size))
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many rows in column {}: {} + {}", getName(), s, delta);
 }
 
 
@@ -51,6 +60,7 @@ std::string_view IColumnDummy::serializeValueIntoArena(size_t /*n*/, Arena & are
 
 void IColumnDummy::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings *)
 {
+    checkSizeCanGrow(1);
     ++s;
     in.ignore(1);
 }

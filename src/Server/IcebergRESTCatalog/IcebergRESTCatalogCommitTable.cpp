@@ -18,7 +18,10 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 
+#include <Poco/JSON/Stringifier.h>
 #include <Poco/String.h>
+
+#include <base/arithmeticOverflow.h>
 
 #include <fmt/ranges.h>
 
@@ -181,6 +184,7 @@ private:
     void removeProperties(const Poco::JSON::Object & update);
     void addSchema(const Poco::JSON::Object & update);
     void setCurrentSchema(const Poco::JSON::Object & update);
+    void upgradeFormatVersion(const Poco::JSON::Object & update);
 
     Poco::JSON::Object::Ptr metadata;
 
@@ -237,7 +241,7 @@ void checkSourceColumns(const Poco::JSON::Object & metadata)
     const auto partition_spec = getCurrentElement(metadata, f_partition_specs, f_spec_id, f_default_spec_id);
     const auto sort_order = getCurrentElement(metadata, f_sort_orders, f_order_id, f_default_sort_order_id);
 
-    const auto column_ids = validateSchema(schema);
+    const auto column_ids = validateSchema(schema, getInteger(metadata, f_format_version));
     checkSourceColumnsExist(*partition_spec, column_ids, "default partition spec");
     checkSourceColumnsExist(*sort_order, column_ids, "default sort order");
 }
@@ -276,7 +280,7 @@ void collectColumns(const Poco::JSON::Object & type, std::optional<Int64> parent
         if (column.isObject(type_key))
         {
             const auto nested_type = getObject(column, type_key);
-            columns[id] = {column_kind, getString(*nested_type, f_type), toJSONString(*nested_type), required, parent_id};
+            columns[id] = {column_kind, getString(*nested_type, f_type), Poco::JSON::Stringifier::stringify(*nested_type), required, parent_id};
             collectColumns(*nested_type, id, columns);
         }
         else
@@ -410,7 +414,7 @@ String getSchemaContent(const Poco::JSON::Object & schema)
 {
     Poco::JSON::Object schema_without_id(schema);
     schema_without_id.remove(f_schema_id);
-    return toJSONString(schema_without_id);
+    return Poco::JSON::Stringifier::stringify(schema_without_id);
 }
 
 void validateSnapshot(const Poco::JSON::Object & snapshot)
@@ -421,6 +425,8 @@ void validateSnapshot(const Poco::JSON::Object & snapshot)
     validateString(snapshot, f_manifest_list);
     validateOptionalInteger(snapshot, f_schema_id);
     validateOptionalInteger(snapshot, f_parent_snapshot_id);
+    validateOptionalInteger(snapshot, f_first_row_id);
+    validateOptionalInteger(snapshot, f_added_rows);
 
     const auto summary = getObject(snapshot, f_summary);
     validateString(*summary, f_operation);
@@ -448,6 +454,28 @@ void TableUpdater::addSnapshot(const Poco::JSON::Object & update)
     if (new_sequence_number <= last_sequence_number)
         throw Exception(
             ErrorCodes::METADATA_MISMATCH, "Snapshot sequence number {} must be greater than {}", new_sequence_number, last_sequence_number);
+
+    /// Format version 3 tracks row lineage. Snapshot takes `added-rows` row ids, starting at `first-row-id`.
+    if (getInteger(*metadata, f_format_version) >= 3)
+    {
+        const auto first_row_id = getInteger(*new_snapshot, f_first_row_id);
+        const auto added_rows = getInteger(*new_snapshot, f_added_rows);
+        const auto next_row_id = getInteger(*metadata, f_next_row_id);
+        if (added_rows < 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Snapshot added-rows must not be negative, got {}", added_rows);
+        /// A stale row id means another commit landed since the client read the metadata. The client reloads and retries.
+        if (first_row_id < next_row_id)
+            throw Exception(
+                ErrorCodes::METADATA_MISMATCH, "Snapshot first-row-id {} must not be less than next-row-id {}", first_row_id, next_row_id);
+
+        Int64 new_next_row_id = 0;
+        if (common::addOverflow(first_row_id, added_rows, new_next_row_id))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "Snapshot first-row-id {} plus added-rows {} overflows", first_row_id, added_rows);
+
+        /// Next snapshot takes row ids after this one.
+        metadata->set(f_next_row_id, new_next_row_id);
+    }
 
     /// Add snapshot.
     getArray(*metadata, f_snapshots)->add(new_snapshot);
@@ -582,7 +610,7 @@ void TableUpdater::addSchema(const Poco::JSON::Object & update)
 {
     /// Validate new schema.
     auto new_schema = getObject(update, f_schema);
-    const auto field_ids = validateSchema(new_schema);
+    const auto field_ids = validateSchema(new_schema, getInteger(*metadata, f_format_version));
     const auto new_schema_content = getSchemaContent(*new_schema);
 
     /// Look for a schema with same content, and for highest schema id.
@@ -651,9 +679,26 @@ void TableUpdater::setCurrentSchema(const Poco::JSON::Object & update)
     metadata->set(f_current_schema_id, schema_id);
 }
 
+void TableUpdater::upgradeFormatVersion(const Poco::JSON::Object & update)
+{
+    const auto old_format_version = getInteger(*metadata, f_format_version);
+    const auto new_format_version = getInteger(update, f_format_version);
+    if (new_format_version == old_format_version)
+        return;
+    if (new_format_version < old_format_version)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS, "Cannot downgrade format-version from {} to {}", old_format_version, new_format_version);
+    if (!isSupportedFormatVersion(new_format_version))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only format-version 2 and 3 are supported, got {}", new_format_version);
+
+    /// Only upgrade from 2 to 3 gets here. Row lineage starts now, so earlier snapshots have no row ids.
+    metadata->set(f_format_version, new_format_version);
+    metadata->set(f_next_row_id, 0);
+}
+
 /// TODO: Support more updates.
 const std::set<String> UNSUPPORTED_UPDATE_ACTIONS = {
-    f_assign_uuid, f_upgrade_format_version, f_add_spec, f_set_default_spec, f_add_sort_order, f_set_default_sort_order,
+    f_assign_uuid, f_add_spec, f_set_default_spec, f_add_sort_order, f_set_default_sort_order,
     f_set_location, f_set_statistics, f_remove_statistics, f_set_partition_statistics, f_remove_partition_statistics,
     f_remove_partition_specs, f_remove_schemas, f_add_encryption_key, f_remove_encryption_key,
 };
@@ -725,6 +770,8 @@ void TableUpdater::apply(const Poco::JSON::Array & updates)
             addSchema(*update_object);
         else if (action == f_set_current_schema)
             setCurrentSchema(*update_object);
+        else if (action == f_upgrade_format_version)
+            upgradeFormatVersion(*update_object);
         else if (UNSUPPORTED_UPDATE_ACTIONS.contains(action))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Update '{}' is not supported", action);
         else
@@ -752,12 +799,12 @@ void setOnce(Poco::JSON::Object::Ptr & target, Poco::JSON::Object::Ptr value, co
 
 }
 
-bool hasSchemaUpdates(const Poco::JSON::Array & updates)
+bool hasDDLUpdates(const Poco::JSON::Array & updates)
 {
     for (const auto & update : updates)
     {
         const auto action = getString(*getUpdateObject(update), f_action);
-        if (action == f_add_schema || action == f_set_current_schema)
+        if (action == f_add_schema || action == f_set_current_schema || action == f_upgrade_format_version)
             return true;
     }
     return false;
@@ -814,6 +861,7 @@ Poco::JSON::Object::Ptr buildMetadataFromStagedCreateCommit(const Poco::JSON::Ar
     Poco::JSON::Object::Ptr schema;
     Poco::JSON::Object::Ptr partition_spec;
     Poco::JSON::Object::Ptr write_order;
+    Int64 format_version = 2;
     Poco::JSON::Array other_updates;
 
     /// Collect the updates that describe the table.
@@ -832,11 +880,10 @@ Poco::JSON::Object::Ptr buildMetadataFromStagedCreateCommit(const Poco::JSON::Ar
         else if (action == f_upgrade_format_version)
         {
             /// The client sends the format version it wants for the new table.
-            /// `buildInitialTableMetadata` always builds version 2 metadata, so only version 2 is accepted.
-            /// TODO: support format versions 1 and 3. Both need changes in `addSnapshot`.
-            const auto format_version = getInteger(*update_object, f_format_version);
-            if (format_version != 2)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only format-version 2 is supported, got {}", format_version);
+            /// TODO: support format version 1. It needs changes in `addSnapshot`.
+            format_version = getInteger(*update_object, f_format_version);
+            if (!isSupportedFormatVersion(format_version))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only format-version 2 and 3 are supported, got {}", format_version);
         }
         else if (action == f_add_schema)
             setOnce(schema, getObject(*update_object, f_schema), action);
@@ -860,7 +907,9 @@ Poco::JSON::Object::Ptr buildMetadataFromStagedCreateCommit(const Poco::JSON::Ar
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A create commit must assign a uuid, set a location and add a schema");
 
     /// Partition field ids start at 1000 again, as in the staged response. So the client and the catalog agree on them.
-    auto metadata = buildInitialTableMetadata(uuid, location, schema, partition_spec, write_order, /*properties*/ {});
+    /// Format version goes as a table property, as in a CreateTableRequest.
+    const std::map<String, String> properties = {{f_format_version, toString(format_version)}};
+    auto metadata = buildInitialTableMetadata(uuid, location, schema, partition_spec, write_order, properties);
     TableUpdater(metadata).apply(other_updates);
     /// The commit may also write data and move `main` to a new snapshot. Record that in `snapshot-log`.
     /// Before the commit, the table had no snapshot, so the previous snapshot id is `-1`.

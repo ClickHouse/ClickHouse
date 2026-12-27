@@ -67,7 +67,7 @@
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -707,7 +707,7 @@ bool commitMetadataFile(
 
             committed = hasSnapshot(
                 getMetadataJSONObject(
-                    attempted_path, object_storage, nullptr, context, log, metadata_file_info.compression_method, std::nullopt),
+                    attempted_path, object_storage, nullptr, context, log, std::nullopt),
                 snapshot_id);
             if (committed)
                 LOG_INFO(log, "Commit of snapshot {} reported a failure, but {} holds it", snapshot_id, attempted_path);
@@ -887,13 +887,17 @@ String readMetadataJSONString(
     ObjectStoragePtr object_storage,
     bool use_metadata_cache,
     const ContextPtr & local_context,
-    LoggerPtr log,
-    CompressionMethod compression_method)
+    LoggerPtr log)
 {
     ProfileEvents::increment(ProfileEvents::IcebergMetadataJSONReads);
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergMetadataJSONReadMicroseconds);
 
     ObjectInfo object_info(metadata_file_path);
+
+    /// The codec is a property of the file, not of the table: an external writer may publish the next
+    /// metadata version under another codec, and the file name says which one it is. A name that
+    /// carries no codec is plain JSON.
+    const auto compression_method = getCompressionMethodFromMetadataFile(metadata_file_path);
 
     auto read_settings = local_context->getReadSettings();
     /// Do not utilize filesystem cache if more precise cache enabled
@@ -1076,6 +1080,18 @@ void checkEntries(
     }
 }
 
+void checkPartitionFieldIds(const Poco::JSON::Array::Ptr & fields, std::string_view field_path, const String & metadata_file_path)
+{
+    const auto field_ids = getPartitionSpecFieldIds(fields);
+    const auto missing = std::ranges::count_if(field_ids, [](const auto & field_id) { return !field_id; });
+    if (missing != 0)
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Iceberg table metadata file '{}' has invalid field '{}': {} of its {} partition fields have no '{}'. "
+            "Field ids are assigned by position only when no field has one",
+            metadata_file_path, field_path, missing, field_ids.size(), f_field_id);
+}
+
 Int64 getLastUpdatedMs(const Poco::JSON::Object & metadata, const String & metadata_file_path)
 {
     checkField(metadata, {f_last_updated_ms, MetadataFieldType::Int64, 1}, 1, "", metadata_file_path);
@@ -1113,7 +1129,17 @@ void validateTableMetadata(const Poco::JSON::Object & metadata, const String & m
     checkEntries(metadata, f_partition_specs, partition_spec_fields, format_version, metadata_file_path, "", partition_field_fields);
     /// The deprecated `partition-spec` is ignored when `partition-specs` is present.
     if (metadata.isNull(f_partition_specs))
+    {
         checkEntries(metadata, f_partition_spec, partition_field_fields, format_version, metadata_file_path);
+        checkPartitionFieldIds(metadata.getArray(f_partition_spec), f_partition_spec, metadata_file_path);
+    }
+    else
+    {
+        const auto specs = metadata.getArray(f_partition_specs);
+        for (UInt32 i = 0; i < specs->size(); ++i)
+            checkPartitionFieldIds(
+                specs->getObject(i)->getArray(f_fields), fmt::format("{}[{}].{}", f_partition_specs, i, f_fields), metadata_file_path);
+    }
     checkEntries(metadata, f_sort_orders, sort_order_fields, format_version, metadata_file_path, "", sort_field_fields);
     checkEntries(metadata, f_snapshots, snapshot_fields, format_version, metadata_file_path);
     checkEntries(metadata, f_snapshot_log, snapshot_log_fields, format_version, metadata_file_path);
@@ -1216,13 +1242,12 @@ static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid,
     bool validate)
 {
     auto read_fn = [&]()
     {
-        return readMetadataJSONString(metadata_file_path, object_storage, metadata_cache != nullptr, local_context, log, compression_method);
+        return readMetadataJSONString(metadata_file_path, object_storage, metadata_cache != nullptr, local_context, log);
     };
 
     if (!metadata_cache || !table_uuid.has_value())
@@ -1262,12 +1287,11 @@ static Poco::JSON::Object::Ptr getMetadataJSONObjectImpl(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid,
     bool validate)
 {
     return getMetadataJSONManagedObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, validate)->getMetadataObject();
+        metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, validate)->getMetadataObject();
 }
 
 Poco::JSON::Object::Ptr getMetadataJSONObject(
@@ -1276,11 +1300,10 @@ Poco::JSON::Object::Ptr getMetadataJSONObject(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid)
 {
     return getMetadataJSONObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+        metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, /* validate = */ true);
 }
 
 IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
@@ -1289,11 +1312,10 @@ IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid)
 {
     return getMetadataJSONManagedObjectImpl(
-        metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ true);
+        metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, /* validate = */ true);
 }
 
 /// Returns type and required
@@ -1351,7 +1373,8 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             for (const auto & element : type_tuple->getElements())
             {
                 Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
-                field->set(Iceberg::f_id, ++iter_fields);
+                ++iter_fields;
+                field->set(Iceberg::f_id, iter_fields);
                 field->set(Iceberg::f_name, type_tuple->getNameByPosition(iter_names));
                 /// Recurse on the element itself: `getNormalizedType` would rename a nested
                 /// tuple's elements to "1", "2", ... (`DataTypeTuple::getNormalizedType`).
@@ -1370,7 +1393,8 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "list");
-            field->set(Iceberg::f_element_id, ++iter);
+            ++iter;
+            field->set(Iceberg::f_element_id, iter);
             auto child_type = getIcebergType(type_array->getNestedType(), iter);
             field->set(Iceberg::f_element, child_type.first);
             field->set(Iceberg::f_element_required, child_type.second);
@@ -1382,8 +1406,10 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "map");
-            field->set(Iceberg::f_key_id, ++iter);
-            field->set(Iceberg::f_value_id, ++iter);
+            ++iter;
+            field->set(Iceberg::f_key_id, iter);
+            ++iter;
+            field->set(Iceberg::f_value_id, iter);
 
             field->set(Iceberg::f_key, getIcebergType(type_map->getKeyType(), iter).first);
             auto value_type = getIcebergType(type_map->getValueType(), iter);
@@ -1520,8 +1546,16 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
         case TypeIndex::Float64:
             return "double";
         case TypeIndex::String:
-        case TypeIndex::UUID:
             return "string";
+        case TypeIndex::UUID:
+        {
+            Poco::JSON::Object::Ptr uuid_type = new Poco::JSON::Object;
+            uuid_type->set("type", "fixed");
+            uuid_type->set("size", 16);
+            uuid_type->set("name", fmt::format("uuid_{}", field_id));
+            uuid_type->set("logicalType", "uuid");
+            return uuid_type;
+        }
         case TypeIndex::Decimal32:
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
@@ -1576,7 +1610,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", field);
         result->set(Iceberg::f_name, field);
         result->set(Iceberg::f_source_id, it->second);
-        result->set(Iceberg::f_field_id, ++partition_iter);
+        ++partition_iter;
+        result->set(Iceberg::f_field_id, partition_iter);
         result->set(Iceberg::f_transform, "identity");
         return result;
     }
@@ -1614,7 +1649,8 @@ static Poco::JSON::Object::Ptr getPartitionField(
     if (!column_name_to_source_id.contains(*field))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown field to partition {}", *field);
     result->set(Iceberg::f_source_id, column_name_to_source_id.at(*field));
-    result->set(Iceberg::f_field_id, ++partition_iter);
+    ++partition_iter;
+    result->set(Iceberg::f_field_id, partition_iter);
 
     const String function_name = normalizeIcebergTransformFunctionName(partition_function->name);
     if (function_name == "identity")
@@ -1853,7 +1889,7 @@ static std::vector<std::pair<String, String>> parseTransformAndColumnPairs(ASTPt
 }
 
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
-    String path_location,
+    const String & path_location,
     const ColumnsDescription & columns,
     ASTPtr partition_by,
     ASTPtr order_by,
@@ -1892,7 +1928,8 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
     for (const auto & column : columns)
     {
         Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
-        field->set(Iceberg::f_id, ++iter_for_initial_columns);
+        ++iter_for_initial_columns;
+        field->set(Iceberg::f_id, iter_for_initial_columns);
         field->set(Iceberg::f_name, column.name);
         auto type = getIcebergType(column.type, iter);
         checkIcebergTypeSupportedByFormatVersion(type.first, format_version, column.name);
@@ -2341,7 +2378,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
                     check_access(metadata_file_path);
                 /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
                 auto metadata_file_object = getMetadataJSONObjectImpl(
-                    metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ false);
+                    metadata_file_path, object_storage, metadata_cache, local_context, log, table_uuid, /* validate = */ false);
                 if (table_uuid.has_value() && use_table_uuid_for_metadata_file_selection)
                 {
                     if (metadata_file_object->has(Iceberg::f_table_uuid))

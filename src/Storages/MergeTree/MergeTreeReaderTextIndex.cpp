@@ -47,7 +47,7 @@ namespace ErrorCodes
 MergeTreeReaderTextIndex::MergeTreeReaderTextIndex(
     const IMergeTreeReader * main_reader_,
     IndexReadTask index_read_task_,
-    NamesAndTypesList columns_,
+    const NamesAndTypesList & columns_,
     MergeTreeIndexGranulePtr index_granule_)
     : IMergeTreeReader(
         main_reader_->data_part_info_for_read,
@@ -131,6 +131,7 @@ void MergeTreeReaderTextIndex::setIndexGranule(MergeTreeIndexGranulePtr index_gr
         && !condition_text->hasSearchPatterns();
 
     postings_serialization = PostingsSerialization(std::move(postings_codec), granule->getSerializationVersion(), granule->getScoringKind());
+    column_sources.clear();
 }
 
 void MergeTreeReaderTextIndex::initializeFallbackReader()
@@ -293,133 +294,36 @@ void MergeTreeReaderTextIndex::readGranule()
     setIndexGranule(std::move(granule_ptr));
 }
 
-namespace
+void MergeTreeReaderTextIndex::initializeColumnSources()
 {
-
-/// A flat list ranks documents by index, a compressed one through its block index.
-bool canUseRankCursor(const TokenPostingsInfo & info)
-{
-    return (info.header & PostingsSerialization::Flags::RawPostings) || (info.header & PostingsSerialization::Flags::HasBlockIndex);
-}
-
-bool canUseRankCursors(const VectorWithMemoryTracking<String> & tokens, const TokenToPostingsInfosMap & token_infos)
-{
-    for (const auto & token : tokens)
-    {
-        auto it = token_infos.find(token);
-        if (it != token_infos.end() && !canUseRankCursor(*it->second))
-            return false;
-    }
-    return true;
-}
-
-}
-
-void MergeTreeReaderTextIndex::classifyVirtualColumns()
-{
-    is_always_true.resize(columns_to_read.size(), false);
-    use_fallback.resize(columns_to_read.size(), false);
-
     const auto & analyzer = granule->getAnalyzer();
+    const size_t num_rows_in_part = data_part_info_for_read->getRowCount();
+    const auto hint_max_selectivity = static_cast<double>(condition_text->getContext()->getSettingsRef()[Setting::text_index_hint_max_selectivity]);
 
+    column_sources.reserve(columns_to_read.size());
     for (size_t i = 0; i < columns_to_read.size(); ++i)
     {
-        const auto & column = columns_to_read[i];
+        const auto & column_name = columns_to_read[i].name;
         const auto & search_query = search_queries[i];
-        const auto & query_builder = analyzer.getQueryBuilder(*search_query);
+        auto source = analyzer.getColumnSource(*search_query, num_rows_in_part, hint_max_selectivity);
 
-        if (search_query->getTokens().empty() && search_query->getPatterns().empty())
+        if (source == TextIndexColumnSource::Predicate)
         {
-            /// Token and phrase searches with no search tokens never match (row-level returns 0, e.g. when a
-            /// postprocessor maps every needle token to empty). Encode this as an explicit no-match so direct
-            /// read agrees with the row-scan path; otherwise an always-true virtual column would wrongly keep
-            /// all rows once granule pruning cannot mask it (e.g. under OR).
-            if (search_query->getFunctionName() == "hasAnyTokens" || search_query->getFunctionName() == "hasAllTokens"
-                || search_query->getSearchMode() == TextSearchMode::Phrase)
-                continue;
+            initializeFallbackReader();
+            const bool has_fallback = fallback_reader && fallback_expressions.contains(column_name);
 
-            /// Always return true for empty needles.
-            is_always_true[i] = true;
-        }
-        else if (query_builder.is_failed)
-        {
-            /// Query is definitely false (e.g. a required token in All mode is missing).
-            continue;
-        }
-        else if (query_builder.is_bypassed)
-        {
-            if (search_query->getDirectReadMode() == TextIndexDirectReadMode::Hint)
-            {
-                is_always_true[i] = true;
-            }
-            else
-            {
-                initializeFallbackReader();
-                if (!fallback_reader || !fallback_expressions.contains(column.name))
-                {
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "The fallback reader or expression for pattern virtual column '{}' is not initialized", column.name);
-                }
+            /// The posting lists found for a pattern are incomplete, but those of a phrase can still be read.
+            if (!has_fallback && !search_query->getPatterns().empty())
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The fallback reader or expression for pattern virtual column '{}' is not initialized", column_name);
 
-                use_fallback[i] = true;
-            }
-        }
-        else if (search_query->getSearchMode() == TextSearchMode::Phrase
-            && !canUseRankCursors(search_query->getTokens(), analyzer.getAllTokenInfos()))
-        {
-            /// Without a posting list codec there is no block index to walk, so the phrase is evaluated on the column.
-            if (search_query->getDirectReadMode() == TextIndexDirectReadMode::Hint)
-            {
-                is_always_true[i] = true;
-            }
-            else
-            {
-                initializeFallbackReader();
-                if (!fallback_reader || !fallback_expressions.contains(column.name))
-                {
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "The fallback reader or expression for phrase virtual column '{}' is not initialized", column.name);
-                }
-
-                use_fallback[i] = true;
+            if (!has_fallback)
+                source = TextIndexColumnSource::Postings;
+            else if (search_query->getSearchMode() == TextSearchMode::Phrase)
                 ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
-            }
         }
-        else if (
-            search_query->getSearchMode() == TextSearchMode::Phrase
-            && search_query->getDirectReadMode() == TextIndexDirectReadMode::Exact)
-        {
-            /// For phrase queries with positions, check selectivity before reading positional data.
-            /// Reading large position lists for common phrases is slower than evaluating `hasPhrase`
-            /// on physical data via the fallback path. Estimate the phrase cardinality as the
-            /// intersection of its tokens (a safe upper bound) from the analyzer's per-token cardinalities.
-            const auto & all_token_infos = analyzer.getAllTokenInfos();
-            const auto & settings = condition_text->getContext()->getSettingsRef();
-            const double selectivity_threshold = static_cast<double>(settings[Setting::text_index_hint_max_selectivity]);
-            /// Cardinalities (granule) and num_rows_in_part (part) share scale - a text index has whole-part granularity.
-            const size_t num_rows_in_part = data_part_info_for_read->getRowCount();
 
-            const bool all_tokens_present = ((num_rows_in_part > 0) && std::ranges::all_of(search_query->getTokens(),
-                    [&](const auto & token) { return all_token_infos.find(token) != all_token_infos.end(); }));
-
-            if (all_tokens_present)
-            {
-                double log_cardinality = 0.0;
-                for (const auto & token : search_query->getTokens())
-                    log_cardinality += std::log(static_cast<double>(all_token_infos.find(token)->second->cardinality));
-
-                log_cardinality -= static_cast<double>(search_query->getTokens().size() - 1) * std::log(static_cast<double>(num_rows_in_part));
-                if (std::exp(log_cardinality) > static_cast<double>(num_rows_in_part) * selectivity_threshold)
-                {
-                    initializeFallbackReader();
-                    if (fallback_reader && fallback_expressions.contains(column.name))
-                    {
-                        use_fallback[i] = true;
-                        ProfileEvents::increment(ProfileEvents::TextIndexPhraseFallbacks);
-                    }
-                }
-            }
-        }
+        column_sources.push_back(source);
     }
 }
 
@@ -500,17 +404,17 @@ size_t MergeTreeReaderTextIndex::readRows(
             readGranule();
 
         is_initialized = true;
-        classifyVirtualColumns();
         initializePositionsFile();
     }
 
-    const bool any_use_fallback = !use_fallback.empty() && std::ranges::any_of(use_fallback, [](bool b) { return b; });
+    if (column_sources.empty() && max_rows_to_read > 0)
+        initializeColumnSources();
 
     /// If any column needs the fallback evaluation, read the physical columns upfront.
     /// We pass the same mark/continue_reading/offset arguments so the fallback reader stays
     /// in sync with the text-index reader across multiple readRows calls.
     Block fallback_block;
-    if (any_use_fallback && fallback_reader && max_rows_to_read > 0)
+    if (max_rows_to_read > 0 && std::ranges::contains(column_sources, TextIndexColumnSource::Predicate))
     {
         MutableColumns fallback_cols(fallback_columns_list.size());
         Columns fallback_shared_cols(fallback_columns_list.size());
@@ -518,27 +422,16 @@ size_t MergeTreeReaderTextIndex::readRows(
         size_t col_idx = 0;
         for (const auto & col_name_type : fallback_columns_list)
         {
-            if (fallback_cols[col_idx])
-                fallback_block.insert({std::move(fallback_cols[col_idx]), col_name_type.type, col_name_type.name});
-            else
-                fallback_block.insert({fallback_shared_cols[col_idx], col_name_type.type, col_name_type.name});
+            ColumnPtr col = fallback_cols[col_idx] ? std::move(fallback_cols[col_idx]) : fallback_shared_cols[col_idx];
+            if (!col)
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Fallback reader of text index '{}' returned no data for column '{}' of part '{}'",
+                    index_read_task.index.index->index.name, col_name_type.name, data_part_info_for_read->getPartName());
+            fallback_block.insert({col, col_name_type.type, col_name_type.name});
             ++col_idx;
         }
     }
 
-    /// Evaluate the fallback expressions once for all rows read rather than for each mark:
-    /// a slice of the physical columns per mark would copy them, which costs as much as the evaluation itself.
-    std::vector<ColumnPtr> fallback_results(res_columns.size());
-    if (!fallback_block.empty())
-    {
-        for (size_t i = 0; i < res_columns.size(); ++i)
-        {
-            if (use_fallback[i] && !is_always_true[i] && !getFoldedPostings(i))
-                fallback_results[i] = evaluateFallback(columns_to_read[i].name, fallback_block);
-        }
-    }
-
-    size_t fallback_offset = 0;
     std::optional<size_t> last_processed_mark;
 
     while (read_rows < max_rows_to_read && from_mark < total_marks)
@@ -567,26 +460,15 @@ size_t MergeTreeReaderTextIndex::readRows(
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
             /// Filled once for all rows read, after the loop.
-            if (getFoldedPostings(i))
+            if (getFoldedPostings(i) || column_sources[i] == TextIndexColumnSource::Predicate)
                 continue;
 
             auto & column_mutable = *res_columns[i];
 
-            if (is_always_true[i])
+            if (column_sources[i] == TextIndexColumnSource::AlwaysTrue)
             {
                 auto & column_data = assert_cast<ColumnUInt8 &>(column_mutable).getData();
                 column_data.resize_fill(column_mutable.size() + rows_to_read, 1);
-            }
-            else if (fallback_results[i])
-            {
-                const auto & result_data = assert_cast<const ColumnUInt8 &>(*fallback_results[i]).getData();
-                if (fallback_offset + rows_to_read > result_data.size())
-                    throw Exception(ErrorCodes::LOGICAL_ERROR,
-                        "The fallback evaluation of the text index returned {} rows, but rows [{}, {}) are needed",
-                        result_data.size(), fallback_offset, fallback_offset + rows_to_read);
-
-                auto & column_data = assert_cast<ColumnUInt8 &>(column_mutable).getData();
-                column_data.insert(result_data.begin() + fallback_offset, result_data.begin() + fallback_offset + rows_to_read);
             }
             else if (const auto & search_query = search_queries[i];
                      search_query && search_query->getSearchMode() == TextSearchMode::Phrase)
@@ -606,7 +488,6 @@ size_t MergeTreeReaderTextIndex::readRows(
 
         from_row += rows_to_read;
         read_rows += rows_to_read;
-        fallback_offset += rows_to_read;
         last_processed_mark = from_mark;
 
         if (from_row == mark_end_row)
@@ -625,7 +506,23 @@ size_t MergeTreeReaderTextIndex::readRows(
         for (size_t i = 0; i < res_columns.size(); ++i)
         {
             if (const auto * folded_postings = getFoldedPostings(i))
+            {
                 fillColumnFromPostings(*res_columns[i], *folded_postings, from_row - read_rows, read_rows);
+            }
+            else if (column_sources[i] == TextIndexColumnSource::Predicate)
+            {
+                /// Evaluated once for all rows read, as a slice of the physical columns per mark would copy them,
+                /// and one column at a time, so that only one result is alive.
+                auto result = evaluateFallback(columns_to_read[i].name, fallback_block);
+                const auto & result_data = assert_cast<const ColumnUInt8 &>(*result).getData();
+                if (read_rows > result_data.size())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The fallback evaluation of the text index returned {} rows, but rows [0, {}) are needed",
+                        result_data.size(), read_rows);
+
+                auto & column_data = assert_cast<ColumnUInt8 &>(*res_columns[i]).getData();
+                column_data.insert(result_data.begin(), result_data.begin() + read_rows);
+            }
         }
     }
 
@@ -697,13 +594,10 @@ std::vector<PostingList> MergeTreeReaderTextIndex::buildPostingsForMark(size_t m
 
     for (size_t i = 0; i < columns_to_read.size(); ++i)
     {
-        if (is_always_true[i] || use_fallback[i])
+        if (column_sources[i] != TextIndexColumnSource::Postings)
             continue;
 
         const auto & search_query = search_queries[i];
-        if (search_query->getTokens().empty() && search_query->getPatterns().empty())
-            continue;
-
         if (getFoldedPostings(i))
             continue;
 
@@ -858,20 +752,18 @@ void MergeTreeReaderTextIndex::fillColumn(IColumn & column, const PostingList & 
 
 const PostingList * MergeTreeReaderTextIndex::getFoldedPostings(size_t column_idx) const
 {
-    if (use_lazy_mode || is_always_true[column_idx] || use_fallback[column_idx])
+    const auto source = column_sources[column_idx];
+    if (use_lazy_mode || source == TextIndexColumnSource::AlwaysTrue || source == TextIndexColumnSource::Predicate)
         return nullptr;
 
     const auto & search_query = search_queries[column_idx];
     if (search_query->getSearchMode() == TextSearchMode::Phrase)
         return nullptr;
 
-    if (search_query->getTokens().empty() && search_query->getPatterns().empty())
+    if (source == TextIndexColumnSource::AlwaysFalse)
         return &empty_postings;
 
     const auto & query_builder = granule->getAnalyzer().getQueryBuilder(*search_query);
-    if (query_builder.is_failed)
-        return &empty_postings;
-
     if (query_builder.needReadPostings())
         return nullptr;
 

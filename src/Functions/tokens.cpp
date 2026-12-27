@@ -6,6 +6,7 @@
 #include <Common/Exception.h>
 #include <Common/memcpySmall.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -50,6 +51,15 @@ struct LikePatternTokensTraits
 
 std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & arguments, std::string_view function_name)
 {
+    if (arguments.size() > arg_tokenizer && arguments[arg_tokenizer].column && arguments[arg_tokenizer].column->onlyNull())
+    {
+        /// A literal `NULL` short-circuits execution. For a typed null, `Array(String)` cannot be made nullable.
+        if (arguments[arg_tokenizer].type->onlyNull())
+            return TokenizerFactory::instance().get(SplitByNonAlphaTokenizer::getExternalName());
+
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tokenizer argument of function {} cannot be NULL", function_name);
+    }
+
     const auto tokenizer_str = arguments.size() < 2 || !arguments[arg_tokenizer].column
         ? SplitByNonAlphaTokenizer::getExternalName()
         : arguments[arg_tokenizer].column->getDataAt(0);
@@ -64,7 +74,15 @@ std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & argum
         if (!col)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Invalid argument of function {}", function_name);
 
-        WhichDataType which_type(arguments[i].type);
+        /// Like the tokenizer argument: a literal `NULL` short-circuits execution, a typed null is an error.
+        if (arguments[i].type->onlyNull())
+            return TokenizerFactory::instance().get(SplitByNonAlphaTokenizer::getExternalName());
+
+        if (col->isNullAt(0))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument {} of function {} cannot be NULL", i + 1 /*1-based*/, function_name);
+
+        /// The type validation accepts `Nullable` and `LowCardinality` constants, so look through them.
+        WhichDataType which_type(removeLowCardinalityAndNullable(arguments[i].type));
         if (which_type.isUInt())
         {
             /// Also matches `Bool` (physically `UInt8`), so `true`/`false` work too.
@@ -184,11 +202,21 @@ private:
                 size_t cur = 0;
                 const char * data = input.data();
                 size_t length = input.size();
-                String token;
+                String token_buffer;
+                std::string_view token;
 
-                while (cur < length && tokenizer_.nextInStringLike(data, length, cur, token))
+                while (cur < length && tokenizer_.nextInStringLikeView(data, length, cur, token_buffer, token))
                 {
-                    column_result.insertData(token.data(), token.size());
+                    if (token.size() <= 16 && token.data() != token_buffer.data())
+                    {
+                        /// The token is a slice of the input column, which has 15 bytes of right padding.
+                        const size_t new_size = result_chars.size() + token.size();
+                        result_chars.resize(new_size);
+                        memcpySmallAllowReadWriteOverflow15(result_chars.data() + new_size - token.size(), token.data(), token.size());
+                        result_offsets.push_back(new_size);
+                    }
+                    else
+                        column_result.insertData(token.data(), token.size());
                 }
             }
             else

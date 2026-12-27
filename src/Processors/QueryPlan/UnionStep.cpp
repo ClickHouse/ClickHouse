@@ -6,6 +6,7 @@
 #include <IO/WriteHelpers.h>
 #include <Core/Block.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -25,10 +26,10 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
 }
 
-static SharedHeader checkHeaders(const SharedHeaders & input_headers)
+static SharedHeader checkHeaders(const SharedHeaders & input_headers, int error_code)
 {
     if (input_headers.empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot unite an empty set of query plan steps");
+        throw Exception(error_code, "Cannot unite an empty set of query plan steps");
 
     /// Branches are optimized independently, so filter push-down may constant-fold a
     /// column in one branch but not its sibling. Tolerate exactly that: compare with the
@@ -50,7 +51,7 @@ static SharedHeader checkHeaders(const SharedHeaders & input_headers)
 
     Block reference = without_top_level_const(*input_headers.front());
     for (const auto & header : input_headers)
-        assertBlocksHaveEqualStructure(without_top_level_const(*header), reference, "UnionStep");
+        assertBlocksHaveEqualStructure(without_top_level_const(*header), reference, "UnionStep", error_code);
 
     /// Build the common header following the same rule as getLeastSuperColumn. The columns were
     /// just asserted to match one by one, so branches are looked up by position.
@@ -75,7 +76,7 @@ UnionStep::UnionStep(SharedHeaders input_headers_, size_t max_threads_, bool all
 
 void UnionStep::updateOutputHeader()
 {
-    output_header = checkHeaders(input_headers);
+    output_header = checkHeaders(input_headers, ErrorCodes::LOGICAL_ERROR);
 }
 
 QueryPipelineBuilderPtr UnionStep::updatePipeline(QueryPipelineBuilders pipelines, const BuildQueryPipelineSettings & settings)
@@ -92,8 +93,10 @@ QueryPipelineBuilderPtr UnionStep::updatePipeline(QueryPipelineBuilders pipeline
 
     size_t new_max_threads = max_threads ? max_threads : settings.max_threads;
 
-    for (auto & cur_pipeline : pipelines)
+    for (size_t input = 0; input < pipelines.size(); ++input)
     {
+        auto & cur_pipeline = pipelines[input];
+
         /// Headers for union must be equal.
         /// But, just in case, convert it to the same header if not.
         /// This can happen when PREWHERE optimization adds extra pass-through columns
@@ -121,6 +124,19 @@ QueryPipelineBuilderPtr UnionStep::updatePipeline(QueryPipelineBuilders pipeline
 #if defined(DEBUG_OR_SANITIZER_BUILD)
         assertCompatibleHeader(cur_pipeline->getHeader(), *getOutputHeader(), "UnionStep");
 #endif
+
+        const size_t num_streams = cur_pipeline->getNumStreams();
+        if (input < inputs_to_concat.size() && inputs_to_concat[input] && num_streams > 1)
+        {
+            /// The merge above lets every stream buffer `concat_max_bytes_per_stream`. A smaller shared budget would read ahead less.
+            const size_t max_buffered_bytes = std::max(concat_max_bytes_to_prefetch, num_streams * concat_max_bytes_per_stream);
+
+            QueryPipelineProcessorsCollector collector(*cur_pipeline, this);
+            cur_pipeline->addTransform(
+                std::make_shared<PrefetchingConcatProcessor>(cur_pipeline->getSharedHeader(), num_streams, max_buffered_bytes));
+            auto added_processors = collector.detachProcessors();
+            processors.insert(processors.end(), added_processors.begin(), added_processors.end());
+        }
     }
 
     *pipeline = QueryPipelineBuilder::unitePipelines(std::move(pipelines), new_max_threads, &processors);
@@ -195,6 +211,10 @@ QueryPlanStepPtr UnionStep::deserialize(Deserialization & ctx)
 
     UInt8 flags = 0;
     readIntBinary(flags, ctx.in);
+
+    /// The constructor checks the same, but with `LOGICAL_ERROR`.
+    checkHeaders(ctx.input_headers, ctx.header_mismatch_error_code);
+
     return std::make_unique<UnionStep>(ctx.input_headers, /*max_threads_=*/0, /*allow_narrowing_=*/flags & 1);
 }
 
