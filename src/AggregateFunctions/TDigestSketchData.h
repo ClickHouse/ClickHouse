@@ -66,7 +66,6 @@ public:
         if (std::isinf(value))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Infinite values are not supported by a TDigest sketch, got {}", value);
         getTDigest()->update(value);
-        getTDigest()->update(value);
     }
 
     void insertSerialized(const uint8_t* data, size_t size)
