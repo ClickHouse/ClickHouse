@@ -305,7 +305,7 @@ Differences from PostGIS:
              {"A polygon that the rectangle divides",
               "SELECT asText(clipByBox2D('POLYGON((0 0,0 10,3 10,3 3,7 3,7 10,10 10,10 0,0 0))', -1, 5, 11, 11))",
               "MULTIPOLYGON(((0 5,0 10,3 10,3 5,0 5)),((7 5,7 10,10 10,10 5,7 5)))"}}),
-        withCollections(clipped_by_box, GeometryCollectionPolicy::Each));
+        withCollectionsOf(withCollections(clipped_by_box, GeometryCollectionPolicy::Each), 1, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "clipByBox2D", {"ST_ClipByBox2D"});
 
     registerGeometryFunction<&Geo::subdivide, &subdivideByDefault>(

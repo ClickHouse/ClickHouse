@@ -97,7 +97,7 @@ If `geometry` is of a geometry data type, such as `LineString`, `origin` is not 
              {"Around a point that is a geometry",
               "SELECT asText(geometryRotate('LINESTRING(1 1,2 3)', pi() / 2, 'POINT(1 1)'), 9)",
               "LINESTRING(1 1,-1 2)"}}),
-        withCollections(same_type, GeometryCollectionPolicy::Each));
+        withCollectionsOf(withCollections(same_type, GeometryCollectionPolicy::Each), 1, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "geometryRotate", {"ST_Rotate", "ST_RotateZ"});
 
     registerGeometryFunction<&Geo::scale, &scaleXYZ, &Geo::scaleByPoint, &Geo::scaleByPointWithOrigin>(
@@ -129,7 +129,10 @@ If all geometry arguments are of geometry data types, such as `LineString` and `
              {"Relative to the first point of the line",
               "SELECT asText(geometryScale('LINESTRING(1 2,3 4)', 'POINT(2 2)', 'POINT(1 2)'))",
               "LINESTRING(1 2,5 6)"}}),
-        withCollections(same_type, GeometryCollectionPolicy::Each));
+        withCollectionsOf(
+            withCollectionsOf(withCollections(same_type, GeometryCollectionPolicy::Each), 1, GeometryCollectionPolicy::Points),
+            2,
+            GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "geometryScale", {"ST_Scale"});
 
     registerGeometryFunction<&Geo::translate, &translateXYZ>(

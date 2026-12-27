@@ -397,7 +397,7 @@ If `geometry` is of a geometry data type, such as `LineString`, `origin` is not 
               "SELECT asText(snapToGrid('LINESTRING(1.1 2.6,3.4 4.5,5.5 6.49)', 0.5, 0.5, 2, 2))",
               "LINESTRING(0.5 2.5,2.5 4.5,4.5 6.5)"},
              {"A line that collapses", "SELECT asText(snapToGrid('LINESTRING(1.1 2.2,1.3 2.4)', 1))", "LINESTRING EMPTY"}}),
-        withCollections(closed_same_type, GeometryCollectionPolicy::Each));
+        withCollectionsOf(withCollections(closed_same_type, GeometryCollectionPolicy::Each), 1, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "snapToGrid", {"ST_SnapToGrid"});
 
     registerGeometryFunction<&Geo::swapOrdinates>(
