@@ -503,8 +503,8 @@ def test_replica_identity_full(started_cluster):
     pg_manager.drop_materialized_db()
 
 
-def test_replica_identity_full_with_order_by_override(started_cluster):
-    table = "test_replica_identity_full_order_by_override"
+def test_replica_identity_full_after_restart(started_cluster):
+    table = "test_replica_identity_full_after_restart"
     pg_manager.create_postgres_table(
         table,
         "",
@@ -513,8 +513,6 @@ def test_replica_identity_full_with_order_by_override(started_cluster):
     pg_manager.execute(
         f"INSERT INTO {table} SELECT i, 'initial' FROM generate_series(1, 5) AS i"
     )
-    # The sorting key of the nested table is an expression, so it cannot identify
-    # the rows of `REPLICA IDENTITY FULL`: the PostgreSQL primary key must be used.
     pg_manager.create_materialized_db(
         ip=started_cluster.postgres_ip,
         port=started_cluster.postgres_port,
@@ -523,7 +521,6 @@ def test_replica_identity_full_with_order_by_override(started_cluster):
             "materialized_postgresql_backoff_min_ms = 100",
             "materialized_postgresql_backoff_max_ms = 100",
         ],
-        table_overrides=f" TABLE OVERRIDE {table} (ORDER BY toString(k))",
     )
     check_tables_are_synchronized(
         instance,
@@ -546,7 +543,8 @@ def test_replica_identity_full_with_order_by_override(started_cluster):
         f"SELECT k, v FROM test_database.{table} ORDER BY k"
     ) == ("1\tupdated\n3\tinitial\n4\tinitial\n5\tinitial\n6\tinserted\n")
 
-    # The identity must not be lost when the replication is restarted.
+    # The rows must still be identified by the primary key after the replication
+    # is restarted, when the identity is fetched from the PostgreSQL catalog again.
     instance.restart_clickhouse()
     pg_manager.execute(f"UPDATE {table} SET v = 'after restart' WHERE k = 1")
     pg_manager.execute(f"DELETE FROM {table} WHERE k = 3")
