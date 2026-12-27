@@ -1589,7 +1589,9 @@ void FuzzConfig::validateClickHouseHealth()
     /// of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
     /// So does a `RESTORE` that creates a replicated database or table at the Keeper path stored in its backup while the
     /// original still holds it, e.g. after a `RENAME`. In a `Replicated` database, the internal `CREATE` logs the error first, without
-    /// the `RESTORE` context, so it is matched by the query id, which it shares with the `RESTORE`
+    /// the `RESTORE` context, so it is matched by the query id, which it shares with the `RESTORE`.
+    /// So does an `ATTACH TABLE` after a Keeper interruption: Keeper keeps the `is_active` node of the old session until it times out.
+    /// `SYSTEM RESTART REPLICA` retries this, and only its final failure counts, since that leaves the table detached
     static const String expected_replica_already_exists
         = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'"
           " AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
@@ -1598,7 +1600,9 @@ void FuzzConfig::validateClickHouseHealth()
           " AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %')"
           " AND NOT (message ILIKE '%(in query: /* ddl_entry=%' AND \"query_id\" IN (SELECT \"query_id\" FROM \"system\".\"text_log\""
           " WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information'"
-          " AND splitByString('(in query: ', message)[1] ILIKE '%already exists: While creating table %'))";
+          " AND splitByString('(in query: ', message)[1] ILIKE '%already exists: While creating table %'))"
+          " AND NOT (msg ILIKE '%There already is an active replica with this replica path %'"
+          " AND message NOT ILIKE '%(in query: %SYSTEM RESTART REPLICA%')";
 
     if (processServerQuery(
             false,
