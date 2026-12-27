@@ -757,7 +757,7 @@ bool matchesAtMostOneRow(const JoinStepLogical & join, const QueryPlan::Node & s
     return isUniqueByColumns(side_node, std::move(key_columns));
 }
 
-bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & description, size_t max_peel)
+bool peelPassThroughExpressions(QueryPlan::Node *& node, PositionalSortDescription & description, size_t max_peel)
 {
     for (size_t peeled = 0; peeled < max_peel; ++peeled)
     {
@@ -772,11 +772,16 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
         if (dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
             return false;
 
+        const auto & inputs = dag.getInputs();
+        const auto columns_to_inputs = mapHeaderColumnsToInputs(inputs, *expression_step->getInputHeaders().front());
+
         for (auto & sort_column : description)
         {
-            const auto * out_node = dag.tryFindInOutputs(sort_column.column_name);
-            if (!out_node)
+            /// A column that passes through is not an output of the expression.
+            if (sort_column.column_number >= dag.getOutputs().size())
                 return false;
+
+            const auto * out_node = dag.getOutputs()[sort_column.column_number];
 
             while (out_node->type == ActionsDAG::ActionType::ALIAS)
                 out_node = out_node->children.front();
@@ -784,7 +789,11 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
             if (out_node->type != ActionsDAG::ActionType::INPUT)
                 return false;
 
-            sort_column.column_name = out_node->result_name;
+            const size_t input = std::ranges::find(inputs, out_node) - inputs.begin();
+            const auto it = std::ranges::find(columns_to_inputs.read_by, input);
+            if (it == columns_to_inputs.read_by.end())
+                return false;
+            sort_column.column_number = it - columns_to_inputs.read_by.begin();
         }
 
         node = node->children.front();

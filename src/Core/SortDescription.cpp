@@ -37,6 +37,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
 }
 
 void dumpSortDescription(const SortDescription & description, ExplainFormatSettings & settings)
@@ -69,23 +71,29 @@ void SortColumnDescription::explain(JSONBuilder::JSONMap & map) const
     map.add("With Fill", with_fill);
 }
 
-bool SortDescription::hasPrefix(const SortDescription & prefix) const
+template <typename Description>
+static bool hasPrefixImpl(const Description & description, const Description & prefix)
 {
-    if (prefix.empty())
-        return true;
-
-    if (prefix.size() > size())
-        return false;
-
-    for (size_t i = 0; i < prefix.size(); ++i)
-    {
-        if ((*this)[i] != prefix[i])
-            return false;
-    }
-    return true;
+    return prefix.size() <= description.size() && std::equal(prefix.begin(), prefix.end(), description.begin());
 }
 
-SortDescription commonPrefix(const SortDescription & lhs, const SortDescription & rhs)
+bool SortDescription::hasPrefix(const SortDescription & prefix) const
+{
+    return hasPrefixImpl(*this, prefix);
+}
+
+bool PositionalSortDescription::hasPrefix(const PositionalSortDescription & prefix) const
+{
+    return hasPrefixImpl(*this, prefix);
+}
+
+bool PositionalSortDescription::hasCollation() const
+{
+    return std::ranges::any_of(*this, [](const auto & column) { return column.collator != nullptr; });
+}
+
+template <typename Description>
+static Description commonPrefixImpl(const Description & lhs, const Description & rhs)
 {
     size_t i = 0;
     for (; i < std::min(lhs.size(), rhs.size()); ++i)
@@ -97,6 +105,73 @@ SortDescription commonPrefix(const SortDescription & lhs, const SortDescription 
     auto res = lhs;
     res.erase(res.begin() + i, res.end());
     return res;
+}
+
+SortDescription commonPrefix(const SortDescription & lhs, const SortDescription & rhs)
+{
+    return commonPrefixImpl(lhs, rhs);
+}
+
+PositionalSortDescription commonPrefix(const PositionalSortDescription & lhs, const PositionalSortDescription & rhs)
+{
+    return commonPrefixImpl(lhs, rhs);
+}
+
+PositionalSortDescription bindSortDescription(const SortDescription & description, const Block & header)
+{
+    PositionalSortDescription result;
+    result.min_count_to_compile_sort_description = description.min_count_to_compile_sort_description;
+    result.compile_sort_description = description.compile_sort_description;
+    result.reserve(description.size());
+    for (const auto & column : description)
+        result.emplace_back(column, header.getPositionByName(column.column_name));
+    return result;
+}
+
+SortDescription getNamedSortDescription(const PositionalSortDescription & description, const Block & header)
+{
+    SortDescription result;
+    result.min_count_to_compile_sort_description = description.min_count_to_compile_sort_description;
+    result.compile_sort_description = description.compile_sort_description;
+    result.reserve(description.size());
+    for (const auto & column : description)
+        result.emplace_back(column, header.getByPosition(column.column_number).name);
+    return result;
+}
+
+NameSet getSortColumnNames(const PositionalSortDescription & description, const Block & header)
+{
+    NameSet names;
+    for (const auto & column : description)
+        names.insert(header.getByPosition(column.column_number).name);
+    return names;
+}
+
+PositionalSortDescription
+rebindSortDescription(const PositionalSortDescription & description, const Block & old_header, const Block & new_header)
+{
+    PositionalSortDescription result = description;
+    for (auto & column : result)
+    {
+        const auto & name = old_header.getByPosition(column.column_number).name;
+        if (column.column_number >= new_header.columns() || new_header.getByPosition(column.column_number).name != name)
+            column.column_number = new_header.getPositionByName(name);
+    }
+    return result;
+}
+
+PositionalSortDescription
+removeHeaderColumns(const PositionalSortDescription & description, const VectorWithMemoryTracking<size_t> & removed_positions)
+{
+    PositionalSortDescription result = description;
+    for (auto & column : result)
+    {
+        const auto it = std::ranges::lower_bound(removed_positions, column.column_number);
+        if (it != removed_positions.end() && *it == column.column_number)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot remove the sort column at position {} from the header", column.column_number);
+        column.column_number -= it - removed_positions.begin();
+    }
+    return result;
 }
 
 bool comparisonCanMergeDistinctValues(const IDataType & type)
@@ -141,12 +216,12 @@ SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & des
     return prefix;
 }
 
-bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header)
+bool sortDescriptionIsAllConstant(const PositionalSortDescription & description, const Block & header)
 {
     for (const auto & column_description : description)
     {
-        const auto * column = header.findByName(column_description.column_name);
-        if (!column || !column->column || !isColumnConst(*column->column))
+        const auto & column = header.getByPosition(column_description.column_number);
+        if (!column.column || !isColumnConst(*column.column))
             return false;
     }
 
@@ -204,7 +279,7 @@ private:
     std::shared_ptr<CHJIT> jit_owner;
 };
 
-static std::string getSortDescriptionDump(const SortDescription & description, const DataTypes & header_types)
+static std::string getSortDescriptionDump(const PositionalSortDescription & description, const DataTypes & header_types)
 {
     WriteBufferFromOwnString buffer;
 
@@ -227,7 +302,7 @@ static LoggerPtr getLogger()
     return ::getLogger("SortDescription");
 }
 
-void compileSortDescriptionIfNeeded(SortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
+void compileSortDescriptionIfNeeded(PositionalSortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
 {
     static UnorderedMapWithMemoryTracking<UInt128, UInt64, UInt128Hash> counter;
     static std::mutex mutex;
@@ -295,7 +370,7 @@ void compileSortDescriptionIfNeeded(SortDescription & description, const DataTyp
 
 #else
 
-void compileSortDescriptionIfNeeded(SortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
+void compileSortDescriptionIfNeeded(PositionalSortDescription & description, const DataTypes & sort_description_types, bool increase_compile_attempts)
 {
     (void)(description);
     (void)(sort_description_types);
@@ -311,6 +386,21 @@ std::string dumpSortDescription(const SortDescription & description)
 
     dumpSortDescription(description, settings);
     return wb.str();
+}
+
+void dumpSortDescription(const PositionalSortDescription & description, const Block & header, ExplainFormatSettings & settings)
+{
+    dumpSortDescription(getNamedSortDescription(description, header), settings);
+}
+
+std::string dumpSortDescription(const PositionalSortDescription & description, const Block & header)
+{
+    return dumpSortDescription(getNamedSortDescription(description, header));
+}
+
+JSONBuilder::ItemPtr explainSortDescription(const PositionalSortDescription & description, const Block & header)
+{
+    return explainSortDescription(getNamedSortDescription(description, header));
 }
 
 JSONBuilder::ItemPtr explainSortDescription(const SortDescription & description)
@@ -543,6 +633,24 @@ void serializeSortDescription(
             serializeFillColumnDescription(desc.fill_description, version.dataTypeEncodingVersion(), out);
         }
     }
+}
+
+void serializeSortDescription(
+    const PositionalSortDescription & sort_description,
+    const Block & header,
+    WriteBuffer & out,
+    QueryPlanSerializationVersion version,
+    bool for_cache_key,
+    const Block * input_header)
+{
+    const auto named = getNamedSortDescription(sort_description, header);
+    if (bindSortDescription(named, header) != sort_description)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot serialize the sort description ({}), because several columns have the name of a sort column in the header: {}",
+            dumpSortDescription(named),
+            header.dumpNames());
+    serializeSortDescription(named, out, version, for_cache_key, input_header);
 }
 
 void deserializeSortDescription(

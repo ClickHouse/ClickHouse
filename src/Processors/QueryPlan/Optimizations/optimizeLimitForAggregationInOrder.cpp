@@ -135,7 +135,7 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root)
                 /// `AggregatingInOrderTransform`), so the groups it drops sort strictly after
                 /// at least `limit` complete groups and the final sort can never pick a group
                 /// with a partial aggregate value (issue #116849).
-                const auto & sort_desc = sorting_step->getSortDescription();
+                const auto sort_desc = sorting_step->getNamedSortDescription();
                 const auto & agg_sort_desc = aggregating_step->getGroupBySortDescription();
                 if (sort_desc.empty() || !agg_sort_desc.hasPrefix(sort_desc))
                     break;
@@ -154,7 +154,7 @@ void optimizeLimitForAggregationInOrder(QueryPlan::Node & root)
 
             if (auto * expression = typeid_cast<ExpressionStep *>(current->step.get()))
             {
-                if (!expressionPreservesSortColumns(*expression, sorting_step->getSortDescription()))
+                if (!expressionPreservesSortColumns(*expression, sorting_step->getNamedSortDescription()))
                     break;
             }
 

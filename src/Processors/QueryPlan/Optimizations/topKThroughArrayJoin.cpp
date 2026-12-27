@@ -25,7 +25,7 @@ namespace
 bool shouldSkipTopKAboveMergeTreeInput(
     QueryPlan::Node & input_node,
     const SortingStep & sort_step,
-    const SortDescription & description,
+    const PositionalSortDescription & description,
     size_t limit,
     const Optimization::ExtraSettings & settings)
 {
@@ -126,7 +126,7 @@ size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes &
     if (sort_node->children.size() != 1)
         return 0;
 
-    SortDescription description = sort_step->getSortDescription();
+    PositionalSortDescription description = sort_step->getSortDescription();
     QueryPlan::Node * first_node_below_sort = sort_node->children.front();
     QueryPlan::Node * array_join_node = first_node_below_sort;
     if (!peelPassThroughExpressions(array_join_node, description))
@@ -144,9 +144,14 @@ size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes &
 
     /// a joined column keeps its name, so the input header alone does not tell that a key is joined
     const auto & array_join_input_header = array_join_step->getInputHeaders().front();
-    for (const auto & sort_column : description)
-        if (std::ranges::contains(array_join_columns, sort_column.column_name) || !array_join_input_header->has(sort_column.column_name))
+    for (auto & sort_column : description)
+    {
+        const auto & name = array_join_step->getOutputHeader()->getByPosition(sort_column.column_number).name;
+        const auto input_position = array_join_input_header->findPositionByName(name);
+        if (std::ranges::contains(array_join_columns, name) || !input_position)
             return 0;
+        sort_column.column_number = *input_position;
+    }
 
     const size_t n = limit_step ? limit_step->getLimitForSorting() : sort_step->getLimit();
     if (n == 0)

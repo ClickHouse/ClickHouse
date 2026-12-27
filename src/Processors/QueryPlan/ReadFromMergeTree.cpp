@@ -1995,7 +1995,7 @@ Pipe ReadFromMergeTree::readByLayers(
                 auto transform = std::make_shared<MergingSortedTransform>(
                     pipe.getSharedHeader(),
                     pipe.numOutputPorts(),
-                    sort_description,
+                    bindSortDescription(sort_description, pipe.getHeader()),
                     block_size.max_block_size_rows,
                     /*max_block_size_bytes=*/ 0,
                     /*max_dynamic_subcolumns*/ std::nullopt,
@@ -2973,7 +2973,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
                 auto transform = std::make_shared<MergingSortedTransform>(
                     pipe.getSharedHeader(),
                     pipe.numOutputPorts(),
-                    sort_description,
+                    bindSortDescription(sort_description, pipe.getHeader()),
                     block_size.max_block_size_rows,
                     /*max_block_size_bytes=*/0,
                     /*max_dynamic_subcolumns=*/ std::nullopt,
@@ -5191,6 +5191,21 @@ void ReadFromMergeTree::updateSortDescription()
         query_info.row_level_filter,
         query_info.prewhere_info,
         enable_vertical_final);
+}
+
+PositionalSortDescription ReadFromMergeTree::getSortDescription() const
+{
+    /// The columns that nothing reads are removed from the header after the description is made. The rows stay sorted by the
+    /// columns before the first removed one.
+    PositionalSortDescription result;
+    for (const auto & column : result_sort_description)
+    {
+        const auto position = output_header->findPositionByName(column.column_name);
+        if (!position)
+            break;
+        result.emplace_back(column, *position);
+    }
+    return result;
 }
 
 String ReadFromMergeTree::getParallelReplicasStreamId() const

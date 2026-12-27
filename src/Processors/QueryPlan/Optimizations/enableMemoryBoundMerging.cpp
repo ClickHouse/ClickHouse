@@ -64,7 +64,7 @@ void enableMemoryBoundMerging(QueryPlan::Node & node)
     {
         if (aggregating_step->memoryBoundMergingWillBeUsed())
         {
-            sort_description = aggregating_step->getSortDescription();
+            sort_description = aggregating_step->getNamedSortDescription();
             enforce_aggregation_in_order = true;
             use_explicit_sorting = aggregating_step->explicitSortingRequired();
         }

@@ -179,7 +179,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
         return false;
 
     /// Read the ORDER BY clause: it must be a single distance_function(vec, reference_vector).
-    const auto & sort_description = sorting_step->getSortDescription();
+    const auto sort_description = sorting_step->getNamedSortDescription();
     if (sort_description.size() != 1)
         return false;
     const String & sort_column = sort_description.front().column_name;

@@ -614,9 +614,10 @@ static bool isMonotonicChain(const ActionsDAG::Node * node, PossiblyMonotonicCha
 }
 
 void applyActionsToSortDescription(
-    SortDescription & description,
+    PositionalSortDescription & description,
     const ActionsDAG & dag,
-    const ActionsDAG::Node * output_to_skip)
+    const Block & header,
+    std::optional<size_t> removed_output)
 {
     if (description.empty())
         return;
@@ -624,12 +625,13 @@ void applyActionsToSortDescription(
     const size_t descr_size = description.size();
 
     const auto & inputs = dag.getInputs();
-    const size_t num_inputs = inputs.size();
+    const auto & outputs = dag.getOutputs();
+    const auto columns_to_inputs = mapHeaderColumnsToInputs(inputs, header);
 
     struct SortColumn
     {
         const ActionsDAG::Node * input = nullptr;
-        const ActionsDAG::Node * output = nullptr;
+        std::optional<size_t> output;
         bool is_monotonic_chain = false;
         bool is_strict = true;
         bool changes_order = false;
@@ -638,26 +640,23 @@ void applyActionsToSortDescription(
     VectorWithMemoryTracking<SortColumn> sort_columns(descr_size);
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> input_to_sort_column;
 
+    for (size_t pos = 0; pos < descr_size; ++pos)
     {
-        UnorderedMapWithMemoryTracking<std::string_view, size_t> desc_name_to_pos;
-        for (size_t pos = 0; pos < descr_size; ++pos)
-            desc_name_to_pos.emplace(description[pos].column_name, pos);
+        const size_t column_number = description[pos].column_number;
+        if (columns_to_inputs.passesThrough(column_number))
+            continue;
 
-        for (size_t pos = 0; pos < num_inputs; ++pos)
-        {
-            auto it = desc_name_to_pos.find(inputs[pos]->result_name);
-            if (it != desc_name_to_pos.end() && !sort_columns[it->second].input)
-            {
-                sort_columns[it->second].input = inputs[pos];
-                input_to_sort_column[inputs[pos]] = it->second;
-            }
-        }
+        const auto * input = inputs[columns_to_inputs.read_by[column_number]];
+        sort_columns[pos].input = input;
+        input_to_sort_column.emplace(input, pos);
     }
 
-    for (const auto * output : dag.getOutputs())
+    for (size_t output_pos = 0; output_pos < outputs.size(); ++output_pos)
     {
-        if (output == output_to_skip)
+        if (output_pos == removed_output)
             continue;
+
+        const auto * output = outputs[output_pos];
 
         /// An output that is not computed from a sort column (a constant, a function of several columns or of
         /// a column the input is not sorted by) says nothing about the sort columns, so it is skipped. Stopping
@@ -687,26 +686,35 @@ void applyActionsToSortDescription(
         if (sort_column.output && !is_strictness_improved)
             continue;
 
-        sort_column.output = output;
+        sort_column.output = output_pos;
         sort_column.is_monotonic_chain = has_functions;
         sort_column.changes_order = chain.changes_order;
         sort_column.is_strict = chain.is_strict;
     }
+
+    /// The positions in the header that the step returns.
+    const auto position_of_output = [&](size_t output_pos) { return output_pos - (removed_output && *removed_output < output_pos); };
+    const auto position_of_passed_through = [&](size_t column_number)
+    {
+        size_t position = outputs.size() - removed_output.has_value();
+        for (size_t i = 0; i < column_number; ++i)
+            position += columns_to_inputs.passesThrough(i);
+        return position;
+    };
 
     size_t prefix_size = 0;
     while (prefix_size < descr_size)
     {
         const auto & sort_colunm = sort_columns[prefix_size];
 
-        /// No input is allowed : it means DAG did not use the column.
+        /// No input is allowed: the expression does not read the column, so it passes through.
         if (sort_colunm.input && !sort_colunm.output)
             break;
 
         auto & descr = description[prefix_size];
         ++prefix_size;
 
-        if (sort_colunm.output)
-            descr.column_name = sort_colunm.output->result_name;
+        descr.column_number = sort_colunm.output ? position_of_output(*sort_colunm.output) : position_of_passed_through(descr.column_number);
 
         /// A decreasing function keeps NaN/NULL at the same end of the stream,
         /// so their placement relative to the flipped direction flips as well.

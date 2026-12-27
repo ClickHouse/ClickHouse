@@ -21,7 +21,7 @@ LimitTransform::LimitTransform(
     size_t num_streams,
     bool always_read_till_end_,
     bool with_ties_,
-    SortDescription description_,
+    PositionalSortDescription description_,
     RuntimeDataflowStatisticsCacheUpdaterPtr updater_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit(limit_)
@@ -53,7 +53,7 @@ LimitTransform::LimitTransform(
     }
 
     for (const auto & desc : description)
-        sort_column_positions.push_back(header_->getPositionByName(desc.column_name));
+        sort_column_positions.push_back(desc.column_number);
 }
 
 Chunk LimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) const

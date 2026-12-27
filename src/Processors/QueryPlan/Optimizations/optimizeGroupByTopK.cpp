@@ -825,7 +825,7 @@ static size_t tryOptimizeGroupByTopKImpl(
 
     if (sorting_step)
     {
-        const auto & sort_description = sorting_step->getSortDescription();
+        const auto sort_description = sorting_step->getNamedSortDescription();
         if (sort_description.empty())
             return 0;
 

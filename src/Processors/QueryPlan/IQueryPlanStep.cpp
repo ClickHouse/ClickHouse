@@ -43,6 +43,10 @@ PlanStepIndex::PlanStepIndex()
 
 void IQueryPlanStep::updateInputHeaders(SharedHeaders input_headers_)
 {
+    for (size_t i = 0; i < std::min(input_headers.size(), input_headers_.size()); ++i)
+        if (input_headers[i] && input_headers_[i])
+            onInputHeaderChange(i, *input_headers[i], *input_headers_[i]);
+
     input_headers = std::move(input_headers_);
     updateOutputHeader();
 }
@@ -53,6 +57,9 @@ void IQueryPlanStep::updateInputHeader(SharedHeader input_header, size_t idx)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Cannot update input header {} for step {} because it has only {} headers",
             idx, getName(), input_headers.size());
+
+    if (input_headers[idx] && input_header)
+        onInputHeaderChange(idx, *input_headers[idx], *input_header);
 
     input_headers[idx] = std::move(input_header);
     updateOutputHeader();
@@ -358,10 +365,10 @@ QueryPlanStepPtr IQueryPlanStep::clone() const
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot clone {} plan step", getName());
 }
 
-const SortDescription & IQueryPlanStep::getSortDescription() const
+SortDescription IQueryPlanStep::getNamedSortDescription() const
 {
-    static SortDescription empty;
-    return empty;
+    const auto description = getSortDescription();
+    return description.empty() ? SortDescription{} : DB::getNamedSortDescription(description, *getOutputHeader());
 }
 
 static void doDescribeHeader(const Block & header, size_t count, IQueryPlanStep::FormatSettings & settings)

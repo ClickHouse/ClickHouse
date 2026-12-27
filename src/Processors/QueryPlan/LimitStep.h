@@ -17,7 +17,15 @@ public:
         size_t limit_, size_t offset_,
         bool always_read_till_end_ = false, /// Read all data even if limit is reached. Needed for totals.
         bool with_ties_ = false, /// Limit with ties.
-        SortDescription description_ = {});
+        PositionalSortDescription description_ = {}); /// For `WITH TIES`, by the positions of `input_header_`.
+
+    /// The same for a description with names, which are found in `input_header_`.
+    LimitStep(
+        const SharedHeader & input_header_,
+        size_t limit_, size_t offset_,
+        bool always_read_till_end_,
+        bool with_ties_,
+        const SortDescription & description_);
 
     [[nodiscard]] String getName() const override { return "Limit"; }
 
@@ -45,7 +53,7 @@ public:
 
     [[nodiscard]] bool withTies() const { return with_ties; }
     /// The columns `WITH TIES` compares rows by.
-    [[nodiscard]] const SortDescription & getTiesDescription() const { return description; }
+    [[nodiscard]] const PositionalSortDescription & getTiesDescription() const { return description; }
     [[nodiscard]] bool alwaysReadTillEnd() const { return always_read_till_end; }
 
     void markAsShardLimit() { is_shard_limit = true; }
@@ -77,12 +85,17 @@ private:
         output_header = input_headers.front();
     }
 
+    void onInputHeaderChange(size_t /*idx*/, const Block & old_header, const Block & new_header) override
+    {
+        description = rebindSortDescription(description, old_header, new_header);
+    }
+
     size_t limit;
     size_t offset;
     bool always_read_till_end;
 
     bool with_ties;
-    const SortDescription description;
+    PositionalSortDescription description;
     bool is_shard_limit = false;
 };
 

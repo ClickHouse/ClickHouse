@@ -697,8 +697,8 @@ void hashStep(const SortingStep & sorting, SipHash & hash)
     hash.update(sorting.getType());
     hash.update(sorting.getLimit() != 0);
     hash.update(sorting.getLimitWithTies() != 0);
-    hashSortDescription(sorting.getSortDescription(), header, hash);
-    hashSortDescription(sorting.getPartitionByDescription(), header, hash);
+    hashSortDescription(sorting.getNamedSortDescription(), header, hash);
+    hashSortDescription(getNamedSortDescription(sorting.getPartitionByDescription(), *header), header, hash);
     hash.update(sorting.isPartialTopN());
 
     /// Whether `LIMIT BY` is applied to each sorted stream.
@@ -710,7 +710,7 @@ void hashStep(const FillingStep & filling, SipHash & hash)
     const Block * header = firstInputHeader(filling);
 
     /// The filled columns; the bounds and steps are literals.
-    hashSortDescription(filling.getSortDescription(), header, hash);
+    hashSortDescription(filling.getNamedSortDescription(), header, hash);
     if (const auto & interpolate = filling.getInterpolateDescription())
     {
         hash.update(1);
@@ -739,7 +739,7 @@ void hashStep(const DistinctStep & distinct, SipHash & hash)
     hash.update(distinct.isPreliminary());
     hash.update(distinct.isDeduplicationSkipped());
     hash.update(distinct.preservesInputOrder());
-    hashSortDescription(distinct.getSortDescription(), header, hash);
+    hashSortDescription(distinct.getNamedSortDescription(), header, hash);
 }
 
 void hashStep(const WindowStep & window, SipHash & hash)

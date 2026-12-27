@@ -152,7 +152,7 @@ using ConstantColumns = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, 
 
 /// move `node` below the `ExpressionStep`s that only pass the sort keys through and rename the keys to the inputs,
 /// false if a step computes a key, has `arrayJoin` or depends on the number of evaluated rows
-[[nodiscard]] bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & description, size_t max_peel = 4);
+[[nodiscard]] bool peelPassThroughExpressions(QueryPlan::Node *& node, PositionalSortDescription & description, size_t max_peel = 4);
 
 /// the `ReadFromMergeTree` at the end of a chain of single-child steps, or nullptr
 const ReadFromMergeTree * findMergeTreeRead(const QueryPlan::Node * node);

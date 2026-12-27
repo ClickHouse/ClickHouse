@@ -362,7 +362,7 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
     if (sorting_step_type != SortingStep::Type::Full)
         return 0;
 
-    const auto & sort_description = sorting_step->getSortDescription();
+    const auto sort_description = sorting_step->getNamedSortDescription();
 
     const size_t num_sort_columns = sort_description.size();
     auto sort_column_name = sort_description.front().column_name;

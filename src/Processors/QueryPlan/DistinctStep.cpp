@@ -257,7 +257,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
                     return nullptr;
 
                 return std::make_shared<DistinctSortedStreamTransform>(
-                    header, settings.set_size_limits, limit_hint, distinct_sort_desc, columns);
+                    header, settings.set_size_limits, limit_hint, bindSortDescription(distinct_sort_desc, *header), columns);
             });
         return;
     }

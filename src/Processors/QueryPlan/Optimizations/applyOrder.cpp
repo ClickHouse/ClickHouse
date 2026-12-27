@@ -41,9 +41,16 @@ struct SortingProperty
         Global = 1, /// Data is globally sorted
     };
 
-    SortDescription sort_description = {};
+    /// By the positions of the output header of the step.
+    PositionalSortDescription sort_description = {};
     SortScope sort_scope = SortScope::Stream;
 };
+
+/// The names of the columns of `header` that lead `description`, for the steps that keep their keys by names.
+static SortDescription getSortPrefixInColumns(const PositionalSortDescription & description, const Names & columns, const Block & header)
+{
+    return getCollationAwareSortPrefixInColumns(getNamedSortDescription(description, header), columns, header);
+}
 
 /// A full sorting merge join emits its result in the order of one of its sorted inputs: `MergeJoinAlgorithm`
 /// walks both inputs with cursors that only move forward, so for an INNER or LEFT join the output rows follow
@@ -80,7 +87,7 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
 
     const auto & ordered_input_header = *join_step.getInputHeaders()[ordered_child];
     auto sort_description
-        = getCollationAwareSortPrefixInColumns(children_properties[ordered_child].sort_description, key_names, ordered_input_header);
+        = getSortPrefixInColumns(children_properties[ordered_child].sort_description, key_names, ordered_input_header);
 
     /// Keep the key columns that reach the output under their own, unambiguous name. The legacy planner lets
     /// both inputs carry a column of the same name - `JOIN ... USING (k)` is the common shape - and renames
@@ -151,7 +158,7 @@ static SortingProperty applyOrderToJoin(const JoinStep & join_step, const Sortin
 
     /// A single merge join is resized to `max_streams` outputs, and a sharded one has one output per shard,
     /// so the order holds within every stream rather than globally.
-    return {std::move(sort_description), SortingProperty::SortScope::Stream};
+    return {bindSortDescription(sort_description, output_header), SortingProperty::SortScope::Stream};
 }
 
 static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * properties, const QueryPlanOptimizationSettings & optimization_settings)
@@ -186,7 +193,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
             (properties->sort_scope == SortingProperty::SortScope::Global
             || (distinct_step->isPreliminary() && properties->sort_scope == SortingProperty::SortScope::Stream)))
         {
-            distinct_step->applyOrder(getCollationAwareSortPrefixInColumns(
+            distinct_step->applyOrder(getSortPrefixInColumns(
                 properties->sort_description, distinct_step->getColumnNames(), *distinct_step->getInputHeaders().front()));
         }
 
@@ -208,25 +215,32 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
     if (auto * expression_step = typeid_cast<ExpressionStep *>(parent->step.get()))
     {
-        applyActionsToSortDescription(properties->sort_description, expression_step->getExpression());
+        applyActionsToSortDescription(
+            properties->sort_description, expression_step->getExpression(), *expression_step->getInputHeaders().front());
         return std::move(*properties);
     }
 
     if (auto * filter_step = typeid_cast<FilterStep *>(parent->step.get()))
     {
-        const auto & expr = filter_step->getExpression();
-        const ActionsDAG::Node * out_to_skip = nullptr;
+        std::optional<size_t> removed_output;
         if (filter_step->removesFilterColumn())
         {
-            out_to_skip = expr.tryFindInOutputs(filter_step->getFilterColumnName());
-            if (!out_to_skip)
+            const auto & outputs = filter_step->getExpression().getOutputs();
+            const auto it = std::ranges::find(outputs, filter_step->getFilterColumnName(), &ActionsDAG::Node::result_name);
+            if (it == outputs.end())
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Output nodes for ActionsDAG do not contain filter column name {}. DAG:\n{}",
                     filter_step->getFilterColumnName(),
-                    expr.dumpDAG());
+                    filter_step->getExpression().dumpDAG());
+
+            removed_output = it - outputs.begin();
         }
 
-        applyActionsToSortDescription(properties->sort_description, expr, out_to_skip);
+        applyActionsToSortDescription(
+            properties->sort_description,
+            filter_step->getExpression(),
+            *filter_step->getInputHeaders().front(),
+            removed_output);
         return std::move(*properties);
     }
 
@@ -259,7 +273,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         if (properties->sort_scope != SortingProperty::SortScope::Global)
             return {};
 
-        auto prefix = getCollationAwareSortPrefixInColumns(
+        auto prefix = getSortPrefixInColumns(
             properties->sort_description, limit_by_step->getColumns(), *limit_by_step->getInputHeaders().front());
         if (prefix.size() == limit_by_step->getColumns().size())
             limit_by_step->applyOrder(prefix);
@@ -270,7 +284,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         /// is kept: this description lacks the columns that the steps below drop, so restoring by it alone
         /// could break the requested order, while restoring the recorded order also keeps this one.
         if (!properties->sort_description.empty() && !limit_by_step->preservesInputOrder())
-            limit_by_step->preserveInputOrder(properties->sort_description);
+            limit_by_step->preserveInputOrder(getNamedSortDescription(properties->sort_description, *limit_by_step->getInputHeaders().front()));
 
         return std::move(*properties);
     }
@@ -280,7 +294,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         if (properties->sort_scope != SortingProperty::SortScope::Global)
             return {};
 
-        auto prefix = getCollationAwareSortPrefixInColumns(
+        auto prefix = getSortPrefixInColumns(
             properties->sort_description, negative_limit_by_step->getColumns(), *negative_limit_by_step->getInputHeaders().front());
         if (prefix.size() == negative_limit_by_step->getColumns().size())
             negative_limit_by_step->applyOrder(prefix);
@@ -310,13 +324,13 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         /// equal values to be adjacent (`DISTINCT`, `LIMIT BY`) drop them themselves.
         if (const auto * filling_step = typeid_cast<const FillingStep *>(transforming))
         {
-            const auto & filling_description = filling_step->getSortDescription();
+            const auto filling_description = filling_step->getSortDescription();
             const size_t preserved = std::min(filling_step->getPreservedSortPrefixSize(), properties->sort_description.size());
 
-            SortDescription prefix;
+            PositionalSortDescription prefix;
             for (size_t i = 0; i < preserved; ++i)
             {
-                if (properties->sort_description[i].column_name != filling_description[i].column_name)
+                if (properties->sort_description[i].column_number != filling_description[i].column_number)
                     break;
                 prefix.push_back(properties->sort_description[i]);
             }
@@ -328,7 +342,7 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
 
     if (auto * union_step = typeid_cast<UnionStep *>(parent->step.get()))
     {
-        SortDescription common_sort_description = std::move(properties->sort_description);
+        PositionalSortDescription common_sort_description = std::move(properties->sort_description);
 
         for (size_t i = 1; i < parent->children.size(); ++i)
             common_sort_description = commonPrefix(common_sort_description, properties[i].sort_description);

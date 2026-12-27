@@ -1464,10 +1464,10 @@ InputOrderInfoPtr buildInputOrderInfo(
     const auto is_declined = [&](const InputOrderInfoPtr & input_order)
     {
         return only_whole_description
-            && (!input_order || input_order->sort_description_for_merging.size() < sorting.getSortDescription().size());
+            && (!input_order || input_order->sort_description_for_merging.size() < sorting.getNamedSortDescription().size());
     };
 
-    SortDescription description = sorting.getSortDescription();
+    SortDescription description = sorting.getNamedSortDescription();
     size_t limit = sorting.getLimit();
     const size_t query_limit = limit;
 
@@ -2039,7 +2039,7 @@ InputOrderInfoPtr getInputOrderIfReadInOrderIsUseful(
     auto order_info = buildInputOrderFromSortDescription(
         fixed_columns,
         dag,
-        sorting.getSortDescription(),
+        sorting.getNamedSortDescription(),
         sorting_key,
         sorting_key.column_names,
         limit);
@@ -2069,7 +2069,7 @@ InputOrderInfoPtr getInputOrderIfReadInOrderIsUseful(
         &merge,
         fixed_columns,
         dag,
-        sorting.getSortDescription(),
+        sorting.getNamedSortDescription(),
         limit);
 
     return order_info.input_order;
@@ -2152,7 +2152,7 @@ void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
                 auto limit = sorting->getLimit();
                 /// If we have limit, it's better to sort up to full description and apply limit.
                 /// We cannot sort up to partial read-in-order description with limit cause result set can be wrong.
-                const auto & descr = limit ? sorting->getSortDescription() : *max_sort_descr;
+                const auto descr = limit ? sorting->getNamedSortDescription() : *max_sort_descr;
                 additional_sorting = std::make_unique<SortingStep>(
                     child->step->getOutputHeader(),
                     descr,

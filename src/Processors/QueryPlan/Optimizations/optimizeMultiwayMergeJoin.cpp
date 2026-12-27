@@ -54,7 +54,7 @@ const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
         if (!sorting || !sorting->isSortingForMergeJoin() || sorting->hasPartitions() || sorting->getScatterPartitions() != 0)
             return nullptr;
 
-        const auto & description = sorting->getSortDescription();
+        const auto description = sorting->getNamedSortDescription();
         if (description.size() != keys.size())
             return nullptr;
         for (size_t i = 0; i < keys.size(); ++i)

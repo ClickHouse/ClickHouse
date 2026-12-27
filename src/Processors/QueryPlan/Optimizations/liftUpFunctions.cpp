@@ -65,7 +65,7 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
             return 0;
 
     NameSet sort_columns;
-    for (const auto & col : sorting_step->getSortDescription())
+    for (const auto & col : sorting_step->getNamedSortDescription())
         sort_columns.insert(col.column_name);
 
     /// Check that all sorting columns are present in the expression's outputs.

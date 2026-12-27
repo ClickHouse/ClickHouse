@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/SortDescription.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
@@ -129,10 +130,10 @@ MatchedTrees::Matches matchTrees(
     bool check_monotonicity = true,
     size_t max_size_for_sets_from_tuple_to_compare = 0);
 
-/// Update SortDescription (inplace) by applying ActionsDAG.
+/// Update the sort description (inplace) by applying the expression of a step.
 ///
-/// Assuming that sorting properties are fulfilled for inputs, calculate sorting properties for the outputs.
-/// If SortColumnDescription does not match any input, we keep it unchanged (the column was not affected by DAG).
+/// Assuming that sorting properties are fulfilled for `header`, the input header of the step, calculate sorting
+/// properties for the header that the step returns: the outputs of the expression, then the columns that no input reads.
 ///
 /// Monotonic functions are supported.
 /// There could be many possible results, e.g. for a DAG
@@ -143,10 +144,11 @@ MatchedTrees::Matches matchTrees(
 /// * (toStartOfHour(ts))                : third, cause non-strict monotonic function is applied to 'ts'
 /// Only one "best" result is returned for now.
 void applyActionsToSortDescription(
-    SortDescription & description,
+    PositionalSortDescription & description,
     const ActionsDAG & dag,
-    /// Ignore this one output of DAG. Used for FilterStep where filter column is removed.
-    const ActionsDAG::Node * output_to_skip = nullptr);
+    const Block & header,
+    /// The step does not return this output. Used for `FilterStep`, where the filter column is removed.
+    std::optional<size_t> removed_output = {});
 
 /// Traverses a set of root nodes (`nodes`) and attempts to replace them (and their subtrees)
 /// with matched input nodes from the `matches` map, under the condition that:

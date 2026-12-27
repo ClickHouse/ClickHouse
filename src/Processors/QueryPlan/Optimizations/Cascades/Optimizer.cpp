@@ -58,8 +58,8 @@ namespace QueryPlanOptimizations
 /// compare equal, so a hash split would tear one group apart).
 static DistributionColumns streamSplitColumns(const SortingStep & sorting_step)
 {
-    const auto & partition_by = sorting_step.getPartitionByDescription();
-    const auto & sort_description = sorting_step.getSortDescription();
+    const auto partition_by = getNamedSortDescription(sorting_step.getPartitionByDescription(), *sorting_step.getInputHeaders().front());
+    const auto sort_description = sorting_step.getNamedSortDescription();
     if (sort_description.size() < partition_by.size()
         || !std::equal(partition_by.begin(), partition_by.end(), sort_description.begin()))
         return {};
@@ -213,7 +213,7 @@ std::pair<GroupId, ExpressionProperties> CascadesOptimizer::addGroup(QueryPlan::
         chassert(node.children.size() == 1);
         auto [child_group_id, _] = addGroup(*node.children.front());
         ExpressionProperties stripped_props;
-        stripped_props.sorting = sorting_step->getSortDescription();
+        stripped_props.sorting = sorting_step->getNamedSortDescription();
         stripped_props.sorting_for_window = sorting_step->isWindowSorting();
         /// The stream layout the sort produced is part of the requirement: a plain sort
         /// merges each node's streams into one, a partitioned sort (the planner builds them

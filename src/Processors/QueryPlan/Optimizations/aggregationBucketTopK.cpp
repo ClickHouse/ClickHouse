@@ -79,7 +79,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     if (n == 0 || n > Aggregator::Params::max_bucket_top_k)
         return 0;
 
-    const auto & description = sorting->getSortDescription();
+    const auto description = sorting->getNamedSortDescription();
     if (description.size() != 1 || description.front().with_fill)
         return 0;
 

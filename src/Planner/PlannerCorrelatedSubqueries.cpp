@@ -1408,7 +1408,7 @@ QueryPlan decorrelateQueryPlan(
         for (const auto & correlated_column_identifier : context.correlated_subquery.correlated_column_identifiers)
             new_description.push_back(SortColumnDescription{correlated_column_identifier});
 
-        for (const auto & col : sorting_step->getSortDescription())
+        for (const auto & col : sorting_step->getNamedSortDescription())
             new_description.push_back(col);
 
         const auto & settings = context.planner_context->getQueryContext()->getSettingsRef();

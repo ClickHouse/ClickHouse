@@ -477,10 +477,11 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
 /// Whether every column `LIMIT WITH TIES` compares rows by is a key of the sorting below it.
 static bool sortKeysContainTiesColumns(const LimitStep & limit_step, const SortingStep & sorting_step)
 {
-    const auto & sort_description = sorting_step.getSortDescription();
+    /// The limit is right above the sorting, and both keep the header, so the positions are of the same header.
+    const auto sort_description = sorting_step.getSortDescription();
     return std::ranges::all_of(limit_step.getTiesDescription(), [&](const auto & column)
     {
-        return std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name);
+        return std::ranges::contains(sort_description, column.column_number, &PositionalSortColumnDescription::column_number);
     });
 }
 
@@ -687,7 +688,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     VectorWithMemoryTracking<bool> required_columns(chain_top_header.columns(), false);
 
     if (sorting_step)
-        for (const auto & descr : sorting_step->getSortDescription())
+        for (const auto & descr : sorting_step->getNamedSortDescription())
             required_columns[chain_top_header.getPositionByName(descr.column_name)] = true;
 
     /// `SHUFFLE` needs no columns (the random choices are made just in time). For `ORDER BY rand()` the key column is kept,

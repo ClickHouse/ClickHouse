@@ -41,7 +41,7 @@ protected:
 GroupExpressions TopNImplementation::applyImpl(GroupExpressionPtr expression, const ExpressionProperties & required_properties, Memo & memo) const
 {
     const auto * sorting_step = typeid_cast<const SortingStep *>(expression->getQueryPlanStep());
-    const SortDescription sort_desc = sorting_step->getSortDescription();
+    const SortDescription sort_desc = sorting_step->getNamedSortDescription();
     GroupExpressions result;
 
     auto make_variant = [&](size_t node_count)

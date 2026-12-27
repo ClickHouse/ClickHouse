@@ -7,6 +7,7 @@
 #include <Processors/FractionalLimitTransform.h>
 #include <Processors/LimitTransform.h>
 #include <Processors/Port.h>
+#include <Processors/QueryPlan/HeaderLayout.h>
 #include <Processors/QueryPlan/FractionalLimitStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -39,7 +40,7 @@ FractionalLimitStep::FractionalLimitStep(
     Float64 offset_fraction_,
     UInt64 offset_,
     bool with_ties_,
-    SortDescription description_)
+    PositionalSortDescription description_)
     : ITransformingStep(input_header_, input_header_, getTraits())
     , limit_fraction(limit_fraction_)
     , offset_fraction(offset_fraction_)
@@ -49,8 +50,22 @@ FractionalLimitStep::FractionalLimitStep(
 {
 }
 
+FractionalLimitStep::FractionalLimitStep(
+    const SharedHeader & input_header_,
+    Float64 limit_fraction_,
+    Float64 offset_fraction_,
+    UInt64 offset_,
+    bool with_ties_,
+    const SortDescription & description_)
+    : FractionalLimitStep(
+        input_header_, limit_fraction_, offset_fraction_, offset_, with_ties_, bindSortDescription(description_, *input_header_))
+{
+}
+
 void FractionalLimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before FractionalLimitStep");
+
     auto transform = std::make_shared<FractionalLimitTransform>(
         pipeline.getSharedHeader(), limit_fraction, offset_fraction, offset, pipeline.getNumStreams(), with_ties, description);
 
@@ -96,7 +111,7 @@ void FractionalLimitStep::serialize(Serialization & ctx) const
     writeVarUInt(offset, ctx.out);
 
     if (with_ties)
-        serializeSortDescription(description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+        serializeSortDescription(description, *input_headers.front(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 }
 
 QueryPlanStepPtr FractionalLimitStep::deserialize(Deserialization & ctx)
@@ -118,7 +133,7 @@ QueryPlanStepPtr FractionalLimitStep::deserialize(Deserialization & ctx)
         deserializeSortDescription(description, ctx.in, ctx.max_type_complexity);
 
     return std::make_unique<FractionalLimitStep>(
-        ctx.input_headers.front(), limit_fraction, offset_fraction, offset, with_ties, std::move(description));
+        ctx.input_headers.front(), limit_fraction, offset_fraction, offset, with_ties, description);
 }
 
 void registerFractionalLimitStep(QueryPlanStepRegistry & registry);

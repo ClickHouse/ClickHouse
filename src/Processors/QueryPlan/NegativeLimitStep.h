@@ -13,7 +13,14 @@ public:
         const SharedHeader & input_header_,
         UInt64 limit_, UInt64 offset_,
         bool with_ties_ = false,
-        SortDescription description_ = {});
+        PositionalSortDescription description_ = {}); /// For `WITH TIES`, by the positions of `input_header_`.
+
+    /// The same for a description with names, which are found in `input_header_`.
+    NegativeLimitStep(
+        const SharedHeader & input_header_,
+        UInt64 limit_, UInt64 offset_,
+        bool with_ties_,
+        const SortDescription & description_);
 
     [[nodiscard]] String getName() const override { return "NegativeLimit"; }
 
@@ -46,10 +53,15 @@ private:
         output_header = input_headers.front();
     }
 
+    void onInputHeaderChange(size_t /*idx*/, const Block & old_header, const Block & new_header) override
+    {
+        description = rebindSortDescription(description, old_header, new_header);
+    }
+
     UInt64 limit;
     UInt64 offset;
     bool with_ties;
-    const SortDescription description;
+    PositionalSortDescription description;
     bool is_shard_limit = false;
 };
 

@@ -1125,7 +1125,7 @@ void tryMakeDistributedSorting(const Stack & stack, QueryPlan::Node & node, Quer
     QueryPlan::Node * source = node.children[0];
 
     const size_t bucket_count = getKeylessScatterBucketCount(source, optimization_settings);
-    auto sort_description = sorting_step->getSortDescription();
+    auto sort_description = sorting_step->getNamedSortDescription();
 
     /// Add "any" scatter exchange step above source. It will allow to optimize out unnecessary shuffle if the input is already parallelized in any way.
     /// TODO: need a special step with "any" partitioning?
@@ -1352,7 +1352,7 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
     /// match - the guard keeps the rule sound if that ever changes.
     if (sorting_step->getLimit() != 0)
         return;
-    const auto & sorting_description = sorting_step->getSortDescription();
+    const auto sorting_description = sorting_step->getNamedSortDescription();
     if (sorting_description.size() < full_sort_description.size()
         || !std::equal(full_sort_description.begin(), full_sort_description.end(), sorting_description.begin()))
         return;
@@ -1398,7 +1398,7 @@ static void tryPushWindowBelowSortedGather(QueryPlan::Node & subtree_root, const
     bucket_window->setStepDescription(*window_step);
     gather_step->updateInputHeader(bucket_window->getOutputHeader());
 
-    sorting_step->setPartitionByDescription(partition_by);
+    sorting_step->setPartitionByDescription(bindSortDescription(partition_by, *sorting_step->getInputHeaders().front()));
 
     /// Move the gather above the window; the children links already form the target chain.
     subtree_root.step = std::move(gather_source.step);

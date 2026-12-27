@@ -154,7 +154,7 @@ bool canPushBelowStep(IQueryPlanStep * step, NameSet & columns_pinned_by_step)
         if (sorting->hasPartitions())
             return false;
 
-        for (const auto & column : sorting->getSortDescription())
+        for (const auto & column : sorting->getNamedSortDescription())
             columns_pinned_by_step.insert(column.column_name);
 
         return true;

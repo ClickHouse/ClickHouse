@@ -47,6 +47,17 @@ public:
         size_t max_block_size_rows_,
         size_t max_block_size_bytes_);
 
+    /// Without seen rows and a precedence order: all inputs have the header of the output, and `key_description` has the
+    /// positions of the keys in it.
+    GroupLimitSortedAlgorithm(
+        const SharedHeaders & input_headers,
+        SharedHeader output_header_,
+        const PositionalSortDescription & key_description,
+        UInt64 group_offset_,
+        UInt64 group_limit_end_,
+        size_t max_block_size_rows_,
+        size_t max_block_size_bytes_);
+
     /// The order of the inputs: the keys, followed by `seen_rows_column` descending if set, which places the seen rows
     /// of a group, whose counts are positive, before its input rows whatever the order of the inputs.
     static SortDescription inputSortDescription(SortDescription key_description, const std::optional<String> & seen_rows_column);
@@ -92,6 +103,8 @@ private:
     {
         /// The header of the input, with the appended columns of the merge order that it lacks.
         SharedHeader header;
+        /// The order of the inputs, `inputSortDescription` followed by `precedence_description`, in `header`.
+        PositionalSortDescription description;
         /// The columns of the merge order that the input lacks, which the merge appends with default values.
         VectorWithMemoryTracking<NameAndTypePair> missing_sort_columns;
         /// Whether the input holds seen rows, which its header shows by carrying the seen-rows column.
@@ -112,8 +125,6 @@ private:
     /// The columns of `precedence_description`, which the merge adds with default values to the seen inputs that
     /// omit them.
     VectorWithMemoryTracking<NameAndTypePair> precedence_columns;
-    /// The order of the inputs: `inputSortDescription`, followed by `precedence_description`.
-    SortDescription description;
     const size_t num_key_columns;
     const UInt64 group_offset;
     const UInt64 group_limit_end;

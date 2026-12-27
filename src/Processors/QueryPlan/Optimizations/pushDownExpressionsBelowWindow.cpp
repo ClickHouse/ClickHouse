@@ -236,8 +236,8 @@ void tryPushDownExpressionsBelowWindow(QueryPlan::Node & parent, QueryPlan::Node
         }
         else if (const auto * sorting = typeid_cast<const SortingStep *>(node->step.get()); sorting && !sorting->getLimit())
         {
-            addColumnNames(sorting->getSortDescription(), columns_read_by_chain);
-            addColumnNames(sorting->getPartitionByDescription(), columns_read_by_chain);
+            addColumnNames(sorting->getNamedSortDescription(), columns_read_by_chain);
+            addColumnNames(getNamedSortDescription(sorting->getPartitionByDescription(), *sorting->getInputHeaders().front()), columns_read_by_chain);
         }
         else
         {

@@ -16,7 +16,16 @@ public:
         Float64 offset_fraction_,
         UInt64 offset = 0,
         bool with_ties_ = false, /// Limit with ties.
-        SortDescription description_ = {});
+        PositionalSortDescription description_ = {}); /// For `WITH TIES`, by the positions of `input_header_`.
+
+    /// The same for a description with names, which are found in `input_header_`.
+    FractionalLimitStep(
+        const SharedHeader & input_header_,
+        Float64 limit_fraction_,
+        Float64 offset_fraction_,
+        UInt64 offset_,
+        bool with_ties_,
+        const SortDescription & description_);
 
     [[nodiscard]] String getName() const override { return "FractionalLimit"; }
 
@@ -45,13 +54,18 @@ public:
 private:
     void updateOutputHeader() override { output_header = input_headers.front(); }
 
+    void onInputHeaderChange(size_t /*idx*/, const Block & old_header, const Block & new_header) override
+    {
+        description = rebindSortDescription(description, old_header, new_header);
+    }
+
     Float64 limit_fraction;
     Float64 offset_fraction;
 
     UInt64 offset;
 
     bool with_ties;
-    const SortDescription description;
+    PositionalSortDescription description;
 };
 
 }

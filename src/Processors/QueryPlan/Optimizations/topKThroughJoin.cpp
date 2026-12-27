@@ -60,12 +60,15 @@ std::optional<JoinSemantics> getJoinSemanticsFromStep(IQueryPlanStep * step)
 }
 
 /// collated and float columns tie on different values, so they prove nothing here
-NameSet getExactSortColumns(const SortDescription & description, const Block & header)
+NameSet getExactSortColumns(const PositionalSortDescription & description, const Block & header)
 {
     NameSet columns;
     for (const auto & column : description)
-        if (!column.collator && !comparisonCanMergeDistinctValues(*header.getByName(column.column_name).type))
-            columns.insert(column.column_name);
+    {
+        const auto & sort_column = header.getByPosition(column.column_number);
+        if (!column.collator && !comparisonCanMergeDistinctValues(*sort_column.type))
+            columns.insert(sort_column.name);
+    }
     return columns;
 }
 
@@ -77,7 +80,8 @@ struct PreservedInput
 };
 
 /// find the join under node, cut description to the leading sort columns of its kept side
-std::optional<PreservedInput> findPreservedInput(QueryPlan::Node * node, SortDescription & description, size_t & depth)
+/// the positions of description are of the output of node, and then of the kept input
+std::optional<PreservedInput> findPreservedInput(QueryPlan::Node * node, PositionalSortDescription & description, size_t & depth)
 {
     /// an `arrayJoin` above the join changes the row count of the preserved side, so its top-n is not the result's (#82279)
     const auto * peeled = node;
@@ -117,15 +121,16 @@ std::optional<PreservedInput> findPreservedInput(QueryPlan::Node * node, SortDes
     const auto & join_output_header = node->step->getOutputHeader();
 
     /// a name that both inputs have is ambiguous, stop there
-    const auto prefix_end = std::ranges::find_if(description, [&](const auto & sort_col)
+    const auto prefix_end = std::ranges::find_if(description, [&](auto & sort_col)
     {
-        const auto * preserved_column = preserved_input_header->findByName(sort_col.column_name);
-        if (!preserved_column || other_input_header->has(sort_col.column_name))
+        const auto & output_column = join_output_header->getByPosition(sort_col.column_number);
+        const auto preserved_position = preserved_input_header->findPositionByName(output_column.name);
+        if (!preserved_position || other_input_header->has(output_column.name))
             return true;
+        sort_col.column_number = *preserved_position;
         /// `USING` outputs its key cast to the supertype of both sides under the input's name, and the input does not sort like
         /// the cast: `Enum8` sorts by value code, `String` by bytes.
-        const auto * output_column = join_output_header->findByName(sort_col.column_name);
-        return !output_column || !output_column->type->equals(*preserved_column->type);
+        return !output_column.type->equals(*preserved_input_header->getByPosition(*preserved_position).type);
     });
     description.erase(prefix_end, description.end());
     if (description.empty())
@@ -306,7 +311,7 @@ size_t tryTopKThroughJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     if (limit_step->withTies() && limit_step->getTiesDescription() != sort_step->getSortDescription())
         return 0;
 
-    SortDescription description = sort_step->getSortDescription();
+    PositionalSortDescription description = sort_step->getSortDescription();
     const size_t sort_key_size = description.size();
     /// the limit and the sort
     size_t depth = 2;

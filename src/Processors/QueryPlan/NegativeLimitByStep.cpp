@@ -40,6 +40,8 @@ NegativeLimitByStep::NegativeLimitByStep(
 
 void NegativeLimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
+    const auto sort_description = bindSortDescription(sorted_columns_descr, pipeline.getHeader());
+
     pipeline.resize(1);
 
     pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
@@ -48,7 +50,7 @@ void NegativeLimitByStep::transformPipeline(QueryPipelineBuilder & pipeline, con
             return nullptr;
 
         if (!sorted_columns_descr.empty())
-            return std::make_shared<NegativeLimitBySortedStreamTransform>(header, group_length, group_offset, sorted_columns_descr);
+            return std::make_shared<NegativeLimitBySortedStreamTransform>(header, group_length, group_offset, sort_description);
 
         return std::make_shared<NegativeLimitByTransform>(header, group_length, group_offset, columns);
     });

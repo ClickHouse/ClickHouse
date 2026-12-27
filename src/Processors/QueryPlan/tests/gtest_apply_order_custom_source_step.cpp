@@ -43,7 +43,10 @@ public:
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The step is only used to test plan optimizations");
     }
 
-    [[nodiscard]] const SortDescription & getSortDescription() const override { return sort_description; }
+    [[nodiscard]] PositionalSortDescription getSortDescription() const override
+    {
+        return bindSortDescription(sort_description, *output_header);
+    }
 
 private:
     SortDescription sort_description;
@@ -126,7 +129,7 @@ TEST(ApplyOrderCustomSourceStep, PreliminaryDistinctReadsInTheSourceOrder)
     QueryPlan::Nodes nodes;
     auto & distinct = applyOrderAboveSource<DistinctStep>(nodes, sortedBy({"k"}), makePreliminaryDistinct({"k", "v"}));
 
-    const auto & distinct_sort_description = distinct.getSortDescription();
+    const auto & distinct_sort_description = distinct.getNamedSortDescription();
     ASSERT_EQ(distinct_sort_description.size(), 1);
     EXPECT_EQ(distinct_sort_description.front().column_name, "k");
 }

@@ -60,7 +60,7 @@ size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes,
     /// limit with ties stays, the sort below it only learns which rows it needs
     if (limit->withTies())
     {
-        SortDescription description = limit->getTiesDescription();
+        PositionalSortDescription description = limit->getTiesDescription();
         QueryPlan::Node * sorting_node = child_node;
         if (!limit->alwaysReadTillEnd() && peelPassThroughExpressions(sorting_node, description))
             if (auto * sorting = typeid_cast<SortingStep *>(sorting_node->step.get()); sorting && sorting->getSortDescription() == description)
@@ -239,7 +239,7 @@ void pushLimitByIntoSort(const Stack & stack, bool push_down_limit)
     /// However, if data is somewhat randomly distributed and high cardinality, then each stream will have a hash table
     /// whose size is the number of unique keys, and this can cause OOM.
     const auto & limit_by_columns = limit_by->getColumns();
-    if (getCollationAwareSortPrefixInColumns(sort->getSortDescription(), limit_by_columns, *limit_by->getInputHeaders().front()).size()
+    if (getCollationAwareSortPrefixInColumns(sort->getNamedSortDescription(), limit_by_columns, *limit_by->getInputHeaders().front()).size()
         != limit_by_columns.size())
         return;
 

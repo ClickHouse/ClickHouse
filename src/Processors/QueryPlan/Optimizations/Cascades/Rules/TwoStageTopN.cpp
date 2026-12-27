@@ -59,7 +59,7 @@ GroupExpressions TwoStageTopN::applyImpl(GroupExpressionPtr expression, const Ex
             expression->inputs.size(), expression->getDescription());
 
     const UInt64 limit = sorting_step->getLimit();
-    const SortDescription sort_desc = sorting_step->getSortDescription();
+    const SortDescription sort_desc = sorting_step->getNamedSortDescription();
 
     /// Phase 1: per-node bounded sort. Same step, marked so it is implemented per node
     /// (TopNImplementation) and not split again.

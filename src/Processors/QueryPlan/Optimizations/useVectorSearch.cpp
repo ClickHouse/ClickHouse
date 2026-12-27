@@ -162,7 +162,7 @@ size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node,
         return no_layers_updated;
 
     /// Read ORDER BY clause
-    const auto & sort_description = sorting_step->getSortDescription();
+    const auto sort_description = sorting_step->getNamedSortDescription();
     if (sort_description.size() > 1)
         return no_layers_updated;
     const String & sort_column = sort_description.front().column_name;
@@ -411,7 +411,7 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
         return false;
 
     /// Read ORDER BY clause
-    const auto & sort_description = sorting_step->getSortDescription();
+    const auto sort_description = sorting_step->getNamedSortDescription();
     if (sort_description.size() > 1)
         return false;
     const String & sort_column = sort_description.front().column_name;

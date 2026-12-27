@@ -32,7 +32,7 @@ void useShuffleForOrderByRand(QueryPlan::Node & node)
         || sorting->hasTopKThresholdTracker())
         return;
 
-    const auto & description = sorting->getSortDescription();
+    const auto description = sorting->getSortDescription();
     if (description.size() != 1 || description.front().with_fill || description.front().collator)
         return;
 
@@ -58,11 +58,13 @@ void useShuffleForOrderByRand(QueryPlan::Node & node)
         return;
 
     const auto & dag = expression->getExpression();
-    const auto & key_column_name = description.front().column_name;
+    const size_t key_position = description.front().column_number;
 
-    const ActionsDAG::Node * key_output = dag.tryFindInOutputs(key_column_name);
-    if (!key_output)
+    /// A column that passes through the expression is not calculated by it.
+    if (key_position >= dag.getOutputs().size())
         return;
+
+    const ActionsDAG::Node * key_output = dag.getOutputs()[key_position];
 
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> num_parents;
     for (const auto & dag_node : dag.getNodes())
@@ -104,7 +106,7 @@ void useShuffleForOrderByRand(QueryPlan::Node & node)
 
     auto shuffle = std::make_unique<ShuffleStep>(
         sorting->getInputHeaders().front(),
-        ShuffleStep::Key{.column_name = key_column_name, .replace = true, .direction = description.front().direction},
+        ShuffleStep::Key{.column_name = key_output->result_name, .replace = true, .direction = description.front().direction},
         limit,
         sort_settings.max_block_size);
     shuffle->setStepDescription("Shuffle for ORDER BY rand()");

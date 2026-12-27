@@ -672,7 +672,7 @@ void explainStepDetails(
 
     if (options.sorting)
     {
-        if (const auto & sort_description = step.getSortDescription(); !sort_description.empty())
+        if (const auto sort_description = step.getNamedSortDescription(); !sort_description.empty())
         {
             settings.out << prefix << "Sorting: ";
             dumpSortDescription(sort_description, settings);

@@ -272,7 +272,7 @@ Block SortedBlocksBuffer::mergeBlocks(Blocks && blocks) const
             auto transform = std::make_shared<MergingSortedTransform>(
                 builder.getSharedHeader(),
                 builder.getNumStreams(),
-                sort_description,
+                bindSortDescription(sort_description, builder.getHeader()),
                 num_rows,
                 /*max_block_size_bytes=*/0,
                 /*max_dynamic_subcolumns=*/std::nullopt,

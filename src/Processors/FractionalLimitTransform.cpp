@@ -39,7 +39,7 @@ FractionalLimitTransform::FractionalLimitTransform(
     UInt64 offset_,
     size_t num_streams,
     bool with_ties_,
-    SortDescription limit_with_ties_sort_description_)
+    PositionalSortDescription limit_with_ties_sort_description_)
     : IProcessor(InputPorts(num_streams, header_), OutputPorts(num_streams, header_))
     , limit_fraction(limit_fraction_)
     , offset_fraction(offset_fraction_)
@@ -73,7 +73,7 @@ FractionalLimitTransform::FractionalLimitTransform(
     }
 
     for (const auto & desc : limit_with_ties_sort_description)
-        sort_key_positions.push_back(header_->getPositionByName(desc.column_name));
+        sort_key_positions.push_back(desc.column_number);
 }
 
 Chunk FractionalLimitTransform::makeChunkWithPreviousRow(const Chunk & chunk, UInt64 row) const

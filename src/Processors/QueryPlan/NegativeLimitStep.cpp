@@ -4,6 +4,7 @@
 #include <IO/ReadHelpers.h>
 #include <Processors/NegativeLimitTransform.h>
 #include <Processors/Port.h>
+#include <Processors/QueryPlan/HeaderLayout.h>
 #include <Processors/QueryPlan/NegativeLimitStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -38,7 +39,7 @@ static ITransformingStep::Traits getTraits()
 
 NegativeLimitStep::NegativeLimitStep(
     const SharedHeader & input_header_, UInt64 limit_, UInt64 offset_,
-    bool with_ties_, SortDescription description_)
+    bool with_ties_, PositionalSortDescription description_)
     : ITransformingStep(input_header_, input_header_, getTraits())
     , limit(limit_)
     , offset(offset_)
@@ -47,8 +48,17 @@ NegativeLimitStep::NegativeLimitStep(
 {
 }
 
+NegativeLimitStep::NegativeLimitStep(
+    const SharedHeader & input_header_, UInt64 limit_, UInt64 offset_,
+    bool with_ties_, const SortDescription & description_)
+    : NegativeLimitStep(input_header_, limit_, offset_, with_ties_, bindSortDescription(description_, *input_header_))
+{
+}
+
 void NegativeLimitStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
+    checkHeaderLayout(pipeline.getHeader(), *input_headers.front(), "the pipeline before NegativeLimitStep");
+
     auto transform = std::make_shared<NegativeLimitTransform>(
         pipeline.getSharedHeader(), limit, offset, pipeline.getNumStreams(), with_ties, description);
     if (is_shard_limit)
@@ -112,7 +122,7 @@ void NegativeLimitStep::serialize(Serialization & ctx) const
     writeVarUInt(offset, ctx.out);
 
     if (with_ties)
-        serializeSortDescription(description, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
+        serializeSortDescription(description, *input_headers.front(), ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 }
 
 QueryPlanStepPtr NegativeLimitStep::deserialize(Deserialization & ctx)
@@ -137,7 +147,7 @@ QueryPlanStepPtr NegativeLimitStep::deserialize(Deserialization & ctx)
     if (with_ties_v)
         deserializeSortDescription(sort_description, ctx.in, ctx.max_type_complexity);
 
-    return std::make_unique<NegativeLimitStep>(ctx.input_headers.front(), limit_v, offset_v, with_ties_v, std::move(sort_description));
+    return std::make_unique<NegativeLimitStep>(ctx.input_headers.front(), limit_v, offset_v, with_ties_v, sort_description);
 }
 
 void registerNegativeLimitStep(QueryPlanStepRegistry & registry);

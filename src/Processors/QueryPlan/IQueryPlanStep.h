@@ -91,7 +91,10 @@ public:
 
     [[nodiscard]] virtual QueryPlanStepPtr clone() const;
 
-    [[nodiscard]] virtual const SortDescription & getSortDescription() const;
+    /// The order of the output, by the positions of the output header.
+    [[nodiscard]] virtual PositionalSortDescription getSortDescription() const { return {}; }
+    /// The same with the names of the output header, for the code that compares the columns by names.
+    [[nodiscard]] SortDescription getNamedSortDescription() const;
 
     using FormatSettings = ExplainFormatSettings;
 
@@ -270,6 +273,10 @@ protected:
     readSubcolumnsOfInputs(ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed, const ReplacedColumns & replaced);
 
     virtual void updateOutputHeader() = 0;
+
+    /// `updateInputHeader` and `updateInputHeaders` call it before the header of the input `idx` is replaced. A step that
+    /// keeps positions of its input header moves them to `new_header` here.
+    virtual void onInputHeaderChange(size_t /*idx*/, const Block & /*old_header*/, const Block & /*new_header*/) {}
 
     SharedHeaders input_headers;
     SharedHeader output_header;

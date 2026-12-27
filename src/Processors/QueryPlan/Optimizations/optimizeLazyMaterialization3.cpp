@@ -1756,9 +1756,9 @@ bool optimizeLazyMaterialization3(
         if (!settings.lazy_materialization_with_ties || !sorting_step)
             return false;
 
-        const auto & sort_description = sorting_step->getSortDescription();
+        const auto sort_description = sorting_step->getSortDescription();
         for (const auto & column : limit_step->getTiesDescription())
-            if (!std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name))
+            if (!std::ranges::contains(sort_description, column.column_number, &PositionalSortColumnDescription::column_number))
                 return false;
     }
 
@@ -1776,7 +1776,7 @@ bool optimizeLazyMaterialization3(
     /// `LIMIT WITH TIES` can let through more rows than the limit, with no bound, and `LazyMaterializingTransform` keeps
     /// all of them before the lazy reads. That is no worse than a full sort, which keeps all its input rows. A sort that
     /// streams keeps one block, and the lazy reads would keep a group of ties of any size.
-    if (limit_step->withTies() && !sortingStaysFull(merged, sorting_step->getSortDescription()))
+    if (limit_step->withTies() && !sortingStaysFull(merged, sorting_step->getNamedSortDescription()))
         return false;
 
     VectorWithMemoryTracking<bool> lazy_sources(merged.sources.size(), false);
@@ -1789,7 +1789,7 @@ bool optimizeLazyMaterialization3(
     /// The sort keys are needed below the LIMIT whatever else is deferred.
     const auto & outputs = merged.getOutputs();
     VectorWithMemoryTracking<size_t> sort_key_positions;
-    for (const auto & description : sorting_step ? sorting_step->getSortDescription() : SortDescription{})
+    for (const auto & description : sorting_step ? sorting_step->getNamedSortDescription() : SortDescription{})
     {
         const auto it = std::ranges::find_if(outputs, [&](const auto * output) { return output->result_name == description.column_name; });
         if (it == outputs.end())

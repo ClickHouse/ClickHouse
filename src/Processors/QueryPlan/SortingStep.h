@@ -1,5 +1,6 @@
 #pragma once
 #include <Processors/QueryPlan/ITransformingStep.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Processors/TopKThresholdTracker.h>
 #include <Core/SortDescription.h>
@@ -70,10 +71,12 @@ public:
         bool operator==(const Settings & other) const = default;
     };
 
+    /// The descriptions have positions of `input_header`. The output has the same header.
+
     /// Full
     SortingStep(
         const SharedHeader & input_header,
-        SortDescription description_,
+        PositionalSortDescription description_,
         UInt64 limit_,
         const Settings & settings_,
         bool is_sorting_for_merge_join_ = false);
@@ -81,23 +84,52 @@ public:
     /// Full with partitioning
     SortingStep(
         const SharedHeader & input_header,
-        const SortDescription & description_,
-        const SortDescription & partition_by_description_,
+        PositionalSortDescription description_,
+        PositionalSortDescription partition_by_description_,
         UInt64 limit_,
         const Settings & settings_);
 
     /// FinishSorting
     SortingStep(
         const SharedHeader & input_header,
-        SortDescription prefix_description_,
-        SortDescription result_description_,
+        PositionalSortDescription prefix_description_,
+        PositionalSortDescription result_description_,
         const Settings & settings_,
         UInt64 limit_);
 
     /// MergingSorted
     SortingStep(
         const SharedHeader & input_header,
-        SortDescription sort_description_,
+        PositionalSortDescription sort_description_,
+        const Settings & settings_,
+        UInt64 limit_ = 0,
+        bool always_read_till_end_ = false);
+
+    /// The same for descriptions with names, which are found in `input_header`.
+    SortingStep(
+        const SharedHeader & input_header,
+        const SortDescription & description_,
+        UInt64 limit_,
+        const Settings & settings_,
+        bool is_sorting_for_merge_join_ = false);
+
+    SortingStep(
+        const SharedHeader & input_header,
+        const SortDescription & description_,
+        const SortDescription & partition_by_description_,
+        UInt64 limit_,
+        const Settings & settings_);
+
+    SortingStep(
+        const SharedHeader & input_header,
+        const SortDescription & prefix_description_,
+        const SortDescription & result_description_,
+        const Settings & settings_,
+        UInt64 limit_);
+
+    SortingStep(
+        const SharedHeader & input_header,
+        const SortDescription & sort_description_,
         const Settings & settings_,
         UInt64 limit_ = 0,
         bool always_read_till_end_ = false);
@@ -116,7 +148,7 @@ public:
     /// the step above needs only the first rows and the rows equal to the last of them
     void setLimitWithTies(UInt64 limit_with_ties_);
 
-    [[nodiscard]] const SortDescription & getSortDescription() const override { return result_description; }
+    [[nodiscard]] PositionalSortDescription getSortDescription() const override { return result_description; }
 
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
 
@@ -125,8 +157,8 @@ public:
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
 
     [[nodiscard]] bool hasPartitions() const { return !partition_by_description.empty(); }
-    [[nodiscard]] const SortDescription & getPartitionByDescription() const { return partition_by_description; }
-    void setPartitionByDescription(SortDescription partition_by_description_) { partition_by_description = std::move(partition_by_description_); }
+    [[nodiscard]] const PositionalSortDescription & getPartitionByDescription() const { return partition_by_description; }
+    void setPartitionByDescription(PositionalSortDescription partition_by_description_) { partition_by_description = std::move(partition_by_description_); }
     [[nodiscard]] Names getPartitionByColumnNames() const;
 
     [[nodiscard]] size_t getScatterPartitions() const { return scatter_partitions; }
@@ -148,7 +180,8 @@ public:
 
     [[nodiscard]] bool hasLimitByHint() const { return !limit_by_columns.empty(); }
 
-    void convertToFinishSorting(SortDescription prefix_description, bool use_buffering_, bool apply_virtual_row_conversions_);
+    void convertToFinishSorting(PositionalSortDescription prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_);
+    void convertToFinishSorting(const SortDescription & prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_);
 
     void enableBuffering() { use_buffering = true; }
     [[nodiscard]] bool getUseBuffering() const { return use_buffering; }
@@ -175,7 +208,7 @@ public:
     static void fullSortStreams(
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         bool skip_partial_sort = false,
         TopKThresholdTrackerPtr threshold_tracker = nullptr,
@@ -224,43 +257,47 @@ private:
         return type == Type::Full && limit == 0 && limit_with_ties != 0 && partition_by_description.empty() && limit_by_columns.empty();
     }
 
+    [[nodiscard]] UnorderedSetWithMemoryTracking<size_t> getReadPositions() const;
+
     void scatterByPartitionIfNeeded(QueryPipelineBuilder& pipeline);
     void updateOutputHeader() override;
+    void onInputHeaderChange(size_t idx, const Block & old_header, const Block & new_header) override;
 
     /// Adds a per-stream `LimitByTransform` before sorted streams are merged into one.
     /// This reduces rows processed by the final merge and later pipeline steps.
     /// It is applied only when `LIMIT BY` keys are a prefix of `stream_sort_desc`.
-    void addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const SortDescription & stream_sort_desc);
+    void addPerStreamLimitByIfNeeded(QueryPipelineBuilder & pipeline, const PositionalSortDescription & stream_sort_desc);
 
     static void mergeSorting(
         QueryPipelineBuilder & pipeline,
         const Settings & sort_settings,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties);
 
     void mergingSorted(
         QueryPipelineBuilder & pipeline,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         UInt64 read_ahead_limit);
     void finishSorting(
         QueryPipelineBuilder & pipeline,
-        const SortDescription & input_sort_desc,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & input_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_);
     void fullSort(
         QueryPipelineBuilder & pipeline,
-        const SortDescription & result_sort_desc,
+        const PositionalSortDescription & result_sort_desc,
         UInt64 limit_,
         QueryPipelineProcessorsCollector & collector,
         bool skip_partial_sort = false);
 
     Type type;
 
-    SortDescription prefix_description;
-    const SortDescription result_description;
+    /// By the positions of the input header.
+    PositionalSortDescription prefix_description;
+    PositionalSortDescription result_description;
+    PositionalSortDescription partition_by_description;
 
-    SortDescription partition_by_description;
     /// When > 0, `scatterByPartitionIfNeeded` scatters into exactly this many partitions (instead of the
     /// pipeline's thread count), so both sides of a hash-sharded merge join get the same shard count.
     size_t scatter_partitions = 0;
