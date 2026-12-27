@@ -21,7 +21,6 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageAlias.h>
 #include <Interpreters/DatabaseCatalog.h>
 
 
@@ -142,10 +141,9 @@ public:
         }
         else
         {
-            const auto table = StorageAlias::bindTarget(inner_storage, context->getCurrentQueryId(), context);
-            const auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
-            auto inner_storage_snapshot = table->getStorageSnapshot(metadata_snapshot, context);
-            table->read(
+            const auto metadata_snapshot = inner_storage->getInMemoryMetadataPtr(context, false);
+            auto inner_storage_snapshot = inner_storage->getStorageSnapshot(metadata_snapshot, context);
+            inner_storage->read(
                     plan,
                     column_names,
                     inner_storage_snapshot,
