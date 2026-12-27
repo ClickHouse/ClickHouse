@@ -12512,7 +12512,8 @@ Intersections of 256 or more tokens always use leapfrog.
         {"26.10", "auto", "auto", "New setting superseding `text_index_lazy_intersection_density_threshold`: selects the posting list intersection algorithm in lazy posting list apply mode. `auto` keeps the previous default behavior, so `compatibility` must not change it."}) \
     DECLARE(Bool, stop_refreshable_materialized_views_on_startup, false, R"(
 On server startup, prevent scheduling of refreshable materialized views, as if with SYSTEM STOP VIEWS. You can manually start them with `SYSTEM START VIEWS` or `SYSTEM START VIEW <name>` afterwards. Also applies to newly created views. Has no effect on non-refreshable materialized views.
-)", EXPERIMENTAL) \
+)", 0, \
+        {"27.1", false, false, "The setting is no longer experimental. The default is unchanged."}) \
     \
     DECLARE_WITH_ALIAS(Bool, enable_database_materialized_postgresql, false, R"(
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
