@@ -34,6 +34,20 @@ function wait_for_query()
     done
 }
 
+# The start of a query is logged only after the query appears in `system.processes`
+function get_start_time()
+{
+    local start_time
+    while [[ -z $start_time ]]; do
+        $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
+        start_time=$($CLICKHOUSE_CLIENT -q "
+            SELECT toUnixTimestamp64Micro(initial_query_start_time_microseconds) FROM system.query_log
+            WHERE current_database = currentDatabase() AND event_date >= yesterday() AND query_id = '$1' AND type = 'QueryStart'")
+        [[ -z $start_time ]] && sleep 0.1
+    done
+    echo "$start_time"
+}
+
 # Arguments: user, query kind, initial query id, start time of the initial query, query id, workload, query
 function send_query()
 {
@@ -72,10 +86,7 @@ victim=${CLICKHOUSE_TEST_UNIQUE_NAME}_victim
 $CLICKHOUSE_CLIENT --query_id "$victim" --workload "$workload" --max_block_size 1 \
     -q "SELECT sum(sleepEachRow(1)) FROM numbers(60) FORMAT Null" >& /dev/null &
 wait_for_query "$victim"
-$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
-start_time=$($CLICKHOUSE_CLIENT -q "
-    SELECT toUnixTimestamp64Micro(initial_query_start_time_microseconds) FROM system.query_log
-    WHERE current_database = currentDatabase() AND event_date >= yesterday() AND query_id = '$victim' AND type = 'QueryStart'")
+start_time=$(get_start_time "$victim")
 send_query "$other_user" secondary "$victim" "$start_time" "${CLICKHOUSE_TEST_UNIQUE_NAME}_forged" "$workload" "SELECT 1"
 send_query default secondary "$victim" "$start_time" "${CLICKHOUSE_TEST_UNIQUE_NAME}_same_user" "$workload" "SELECT 1"
 $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE initial_query_id = '$victim' SYNC" >& /dev/null
@@ -88,10 +99,7 @@ $CLICKHOUSE_CLIENT --user "$user" --query_id "$victim" --workload "$workload" --
 while [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE initial_query_id = '$victim' AND NOT is_initial_query") == 0 ]]; do
     sleep 0.1
 done
-$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
-start_time=$($CLICKHOUSE_CLIENT -q "
-    SELECT toUnixTimestamp64Micro(initial_query_start_time_microseconds) FROM system.query_log
-    WHERE event_date >= yesterday() AND query_id = '$victim' AND type = 'QueryStart'")
+start_time=$(get_start_time "$victim")
 # The forged query takes the only slot of its workload, and its remote part cannot use the slot of the victim instead
 send_query "$other_user" secondary "$victim" "$start_time" "${CLICKHOUSE_TEST_UNIQUE_NAME}_forwarded" "$other_workload" \
     "SELECT (SELECT dummy FROM remote('$address', system.one)) SETTINGS prefer_localhost_replica = 0"
