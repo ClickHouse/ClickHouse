@@ -1131,7 +1131,7 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             /// 'f' - all columns (set replica identity full)
             /// 'i' - user defined index with indisreplident set
             /// 'd', 'i' and 'f' are supported. With 'f' every column is flagged as part of the replica identity,
-            /// so rows are identified by the PostgreSQL primary key or replica identity index instead (see below).
+            /// so rows are identified by the PostgreSQL primary key instead (see below).
             /// 'n' is not supported: UPDATE and DELETE messages would carry no old row at all.
             char replica_identity = readInt8(replication_message, pos, size);
             if (replica_identity != 'd' && replica_identity != 'i' && replica_identity != 'f')
@@ -1237,9 +1237,11 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             if (replica_identity == 'f')
             {
                 /// With REPLICA IDENTITY FULL PostgreSQL flags every column, which does not identify a row.
-                /// Use the PostgreSQL primary key, or the replica identity index if there is no primary key,
-                /// as fetched when the nested table was loaded or attached. Do not use the sorting key of the
-                /// nested table: it can be replaced by an arbitrary expression with `TABLE OVERRIDE ... ORDER BY`.
+                /// Use the PostgreSQL primary key, as fetched when the nested table was loaded or attached.
+                /// Do not use the sorting key of the nested table: it can be replaced by an arbitrary expression
+                /// with `TABLE OVERRIDE ... ORDER BY`. Do not use the former replica identity index either:
+                /// PostgreSQL forgets it when the replica identity is switched to FULL, so it cannot be found
+                /// again after a restart.
                 for (const auto & key_column : storage_data.identity_columns)
                 {
                     auto it = std::find_if(columns.begin(), columns.end(), [&](const auto & column) { return column.name == key_column; });
@@ -1254,7 +1256,7 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
 
                 if (key_column_indices.empty())
                 {
-                    log_table_structure_changed("replica identity is FULL and the table has no primary key or replica identity index");
+                    log_table_structure_changed("replica identity is FULL and the table has no primary key");
                     markTableAsSkipped(relation_id, table_name);
                     return;
                 }

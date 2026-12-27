@@ -508,15 +508,13 @@ def test_replica_identity_full_with_order_by_override(started_cluster):
     pg_manager.create_postgres_table(
         table,
         "",
-        """CREATE TABLE "{}" (k integer NOT NULL, v text)""",
+        """CREATE TABLE "{}" (k integer PRIMARY KEY, v text)""",
     )
-    pg_manager.execute(f"CREATE UNIQUE INDEX {table}_idx ON {table} (k)")
-    pg_manager.execute(f"ALTER TABLE {table} REPLICA IDENTITY USING INDEX {table}_idx")
     pg_manager.execute(
         f"INSERT INTO {table} SELECT i, 'initial' FROM generate_series(1, 5) AS i"
     )
     # The sorting key of the nested table is an expression, so it cannot identify
-    # the rows of `REPLICA IDENTITY FULL`: the replica identity index must be used.
+    # the rows of `REPLICA IDENTITY FULL`: the PostgreSQL primary key must be used.
     pg_manager.create_materialized_db(
         ip=started_cluster.postgres_ip,
         port=started_cluster.postgres_port,
@@ -547,6 +545,20 @@ def test_replica_identity_full_with_order_by_override(started_cluster):
     assert instance.query(
         f"SELECT k, v FROM test_database.{table} ORDER BY k"
     ) == ("1\tupdated\n3\tinitial\n4\tinitial\n5\tinitial\n6\tinserted\n")
+
+    # The identity must not be lost when the replication is restarted.
+    instance.restart_clickhouse()
+    pg_manager.execute(f"UPDATE {table} SET v = 'after restart' WHERE k = 1")
+    pg_manager.execute(f"DELETE FROM {table} WHERE k = 3")
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        order_by="k",
+    )
+    assert instance.query(
+        f"SELECT k, v FROM test_database.{table} ORDER BY k"
+    ) == ("1\tafter restart\n4\tinitial\n5\tinitial\n6\tinserted\n")
 
     assert not instance.contains_in_log(f"Table {table} is skipped from replication stream")
 

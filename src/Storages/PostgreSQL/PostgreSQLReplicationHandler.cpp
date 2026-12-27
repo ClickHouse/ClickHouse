@@ -575,14 +575,15 @@ void PostgreSQLReplicationHandler::adoptLegacyReplicationIdentityIfNeeded(pqxx::
 namespace
 {
 
-/// The columns that identify a row of the PostgreSQL table: its primary key, or its replica identity index
-/// if there is no primary key (`fetchPostgreSQLTableStructure` fetches the latter only in that case).
+/// The columns that identify a row of the PostgreSQL table with `REPLICA IDENTITY FULL`: its primary key.
+/// The replica identity index is not used: switching a table to `REPLICA IDENTITY FULL` clears
+/// `pg_index.indisreplident`, so after a restart the index could not be found in the catalog anymore,
+/// and the identity would differ from the one used before the restart.
 Names getIdentityColumns(const PostgreSQLTableStructure & table_structure)
 {
-    const auto & key_columns = table_structure.primary_key_columns ? table_structure.primary_key_columns : table_structure.replica_identity_columns;
-    if (!key_columns)
+    if (!table_structure.primary_key_columns)
         return {};
-    return key_columns->columns.getNames();
+    return table_structure.primary_key_columns->columns.getNames();
 }
 
 }
