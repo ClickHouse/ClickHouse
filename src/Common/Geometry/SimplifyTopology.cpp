@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <span>
 
 /** The algorithm follows `TopologyPreservingSimplifier`, `TaggedLinesSimplifier`, `TaggedLineStringSimplifier`,
@@ -257,22 +258,24 @@ struct Section
 class Simplifier
 {
 public:
-    Simplifier(const GeometryView & geometry, Float64 tolerance_) : tolerance(tolerance_)
+    /// `parts` are the lines and the rings that are simplified together: of one geometry, or of all the members
+    /// of a collection. `is_ring` tells for every part whether it is a ring of a polygon.
+    Simplifier(std::span<const Part> parts, std::span<const UInt8> is_ring, Float64 tolerance_) : tolerance(tolerance_)
     {
         size_t total = 0;
-        for (const Part & part : geometry.parts)
+        for (const Part & part : parts)
             total += part.size;
-        checkInterruptAfterPass(geometry.parts.size());
+        checkInterruptAfterPass(parts.size());
         /// The indexes of the points and of the slots after them are 32-bit.
         if (total >= dead_slot - 2 * run_size)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many points to simplify: {}", total);
 
-        const bool is_areal = geometry.dimension == Dimension::Areal;
         points.reserve(total);
-        part_lines.reserve(geometry.parts.size());
-        for (const Part & part : geometry.parts)
+        part_lines.reserve(parts.size());
+        for (size_t part_number = 0; part_number < parts.size(); ++part_number)
         {
             checkInterrupt();
+            const Part & part = parts[part_number];
             /// A line of one point has no segments: it is copied to the result as it is.
             if (part.size < 2)
             {
@@ -285,7 +288,7 @@ public:
             appendWithInterrupt(points, part.data, part.data + part.size);
             line.end = static_cast<UInt32>(points.size());
             line.min_size = part.data[0] == part.data[part.size - 1] ? 4 : 2;
-            line.is_ring = is_areal;
+            line.is_ring = is_ring[part_number] != 0;
             line.component_point = line.begin + 1;
             part_lines.push_back(static_cast<UInt32>(lines.size()));
             lines.push_back(line);
@@ -605,37 +608,23 @@ private:
     }
 };
 
+/// A geometry of points is returned as it is; a `MultiPoint` of one point as the point.
+void copyPoints(const GeometryView & geometry, size_t point_count, Geometry & result)
+{
+    result.clear(point_count == 1 ? GeometryType::Point : GeometryType::MultiPoint);
+    for (const Part & part : geometry.parts)
+    {
+        checkInterrupt();
+        result.add(part.points());
+    }
 }
 
-void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, Geometry & result)
+/// Adds what is simplified of a geometry to `parts`: its lines and its rings that have points. A polygon without
+/// the exterior ring is empty whatever holes it has (PostGIS has no such polygons), so its holes are dropped too.
+/// Returns the number of the polygons that have points.
+size_t collectParts(const GeometryView & geometry, Vector<Part> & parts, Vector<UInt8> & is_ring)
 {
-    /// An empty geometry is returned before the tolerance is looked at, as PostGIS does.
-    const size_t point_count = pointCount(geometry);
-    if (point_count == 0)
-    {
-        result.assign(geometry);
-        return;
-    }
-
-    if (tolerance < 0.0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The tolerance of the simplification must not be negative, got {}", tolerance);
-
-    if (geometry.dimension == Dimension::Pointlike)
-    {
-        result.clear(point_count == 1 ? GeometryType::Point : GeometryType::MultiPoint);
-        for (const Part & part : geometry.parts)
-        {
-            checkInterrupt();
-            result.add(part.points());
-        }
-        return;
-    }
-
-    /// What is simplified: the lines and the rings that have points. A polygon without the exterior ring is empty
-    /// whatever holes it has (PostGIS has no such polygons), so its holes are dropped too.
     const bool is_areal = geometry.dimension == Dimension::Areal;
-    Vector<Part> parts;
-    parts.reserve(geometry.parts.size());
     size_t polygon_count = 0;
     bool is_in_empty_polygon = false;
     for (size_t i = 0; i < geometry.parts.size(); ++i)
@@ -650,27 +639,27 @@ void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, 
         }
         if (part.size == 0 || is_in_empty_polygon)
             continue;
-        parts.push_back(part);
+        pushBackWithInterrupt(parts, part);
         parts.back().starts_polygon = starts_polygon;
+        pushBackWithInterrupt(is_ring, static_cast<UInt8>(is_areal));
     }
+    return polygon_count;
+}
 
-    if (parts.empty())
-    {
-        result.clear(geometry.type == GeometryType::Box ? GeometryType::Ring : geometry.type);
-        return;
-    }
-
-    Simplifier simplifier(GeometryView{geometry.dimension, std::span<const Part>(parts.data(), parts.size()), geometry.type}, tolerance);
-    simplifier.simplifyAll();
-
-    if (!is_areal)
+/// Writes a geometry that was simplified. `parts` are its parts that `collectParts` added, and `first_part` is
+/// the number of the first one of them among the parts of the simplifier.
+void writeSimplified(
+    const GeometryView & geometry, std::span<const Part> parts, size_t first_part, size_t polygon_count, const Simplifier & simplifier,
+    Geometry & result)
+{
+    if (geometry.dimension != Dimension::Areal)
     {
         const bool is_single = parts.size() == 1;
         result.clear(is_single ? GeometryType::LineString : GeometryType::MultiLineString);
         for (size_t i = 0; i < parts.size(); ++i)
         {
             checkInterrupt();
-            simplifier.appendResult(i, parts[i], result);
+            simplifier.appendResult(first_part + i, parts[i], result);
             if (!is_single)
                 result.endPart();
         }
@@ -680,7 +669,7 @@ void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, 
     if (geometry.type == GeometryType::Ring && parts.size() == 1)
     {
         result.clear(GeometryType::Ring);
-        simplifier.appendResult(0, parts[0], result);
+        simplifier.appendResult(first_part, parts[0], result);
         return;
     }
 
@@ -691,11 +680,127 @@ void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, 
         checkInterrupt();
         if (!is_single && i != 0 && parts[i].starts_polygon)
             result.endPolygon();
-        simplifier.appendResult(i, parts[i], result);
+        simplifier.appendResult(first_part + i, parts[i], result);
         result.endPart();
     }
     if (!is_single)
         result.endPolygon();
+}
+
+[[noreturn]] void throwNegativeTolerance(Float64 tolerance)
+{
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "The tolerance of the simplification must not be negative, got {}", tolerance);
+}
+
+}
+
+void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, Geometry & result)
+{
+    /// An empty geometry is returned before the tolerance is looked at, as PostGIS does.
+    const size_t point_count = pointCount(geometry);
+    if (point_count == 0)
+    {
+        result.assign(geometry);
+        return;
+    }
+
+    if (tolerance < 0.0)
+        throwNegativeTolerance(tolerance);
+
+    if (geometry.dimension == Dimension::Pointlike)
+    {
+        copyPoints(geometry, point_count, result);
+        return;
+    }
+
+    Vector<Part> parts;
+    Vector<UInt8> is_ring;
+    parts.reserve(geometry.parts.size());
+    is_ring.reserve(geometry.parts.size());
+    const size_t polygon_count = collectParts(geometry, parts, is_ring);
+
+    if (parts.empty())
+    {
+        result.clear(geometry.type == GeometryType::Box ? GeometryType::Ring : geometry.type);
+        return;
+    }
+
+    Simplifier simplifier(parts, is_ring, tolerance);
+    simplifier.simplifyAll();
+    writeSimplified(geometry, parts, 0, polygon_count, simplifier, result);
+}
+
+void simplifyPreserveTopologyOfCollection(const CollectionView & geometry, Float64 tolerance, GeometryOrCollection & result)
+{
+    if (!geometry.is_collection)
+    {
+        simplifyPreserveTopology(geometry.members.front(), tolerance, result.startGeometry());
+        return;
+    }
+
+    result.startCollection();
+
+    /// The lines and the rings of all members are simplified together, one after another in the order of the members:
+    /// a segment that replaces a section of a line of one member must not cross a line or a ring of another one.
+    struct MemberParts
+    {
+        size_t begin = 0;
+        size_t end = 0;
+        size_t polygon_count = 0;
+        size_t point_count = 0;
+    };
+    Vector<MemberParts> parts_of_members;
+    Vector<Part> parts;
+    Vector<UInt8> is_ring;
+    bool has_points = false;
+    for (const GeometryView & member : geometry.members)
+    {
+        checkInterrupt();
+        MemberParts of_member;
+        of_member.point_count = pointCount(member);
+        has_points |= of_member.point_count != 0;
+        of_member.begin = parts.size();
+        if (member.dimension != Dimension::Pointlike)
+            of_member.polygon_count = collectParts(member, parts, is_ring);
+        of_member.end = parts.size();
+        pushBackWithInterrupt(parts_of_members, of_member);
+    }
+
+    /// A collection without points is returned before the tolerance is looked at, as a geometry is.
+    if (has_points && tolerance < 0.0)
+        throwNegativeTolerance(tolerance);
+
+    std::optional<Simplifier> simplifier;
+    if (!parts.empty())
+    {
+        simplifier.emplace(parts, is_ring, tolerance);
+        simplifier->simplifyAll();
+    }
+
+    for (size_t i = 0; i < geometry.members.size(); ++i)
+    {
+        checkInterrupt();
+        const GeometryView & member = geometry.members[i];
+        const MemberParts & of_member = parts_of_members[i];
+
+        /// The empty members are dropped, as the empty elements of a multi-geometry are, and so is a polygon that
+        /// has only holes. But a collection without points is returned as it is, as an empty geometry is.
+        if (!has_points)
+        {
+            result.addMember(member.type).assign(member);
+            continue;
+        }
+        if (of_member.point_count == 0 || (member.dimension != Dimension::Pointlike && of_member.begin == of_member.end))
+            continue;
+
+        Geometry & simplified = result.addMember(member.type);
+        if (member.dimension == Dimension::Pointlike)
+            copyPoints(member, of_member.point_count, simplified);
+        else
+            writeSimplified(
+                member, std::span<const Part>(parts.data() + of_member.begin, of_member.end - of_member.begin), of_member.begin,
+                of_member.polygon_count, *simplifier, simplified);
+    }
 }
 
 }

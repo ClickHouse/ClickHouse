@@ -391,7 +391,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, and no argument is 
         withScaling(same_type));
     registerPostGISAliases(factory, "simplifyPolygonHull", {"ST_SimplifyPolygonHull"});
 
-    registerGeometryFunction<&Geo::simplifyPreserveTopology>(
+    registerGeometryFunction<&Geo::simplifyPreserveTopologyOfCollection>(
         factory,
         "simplifyPreserveTopology",
         geometryFunctionDocumentation(
@@ -403,6 +403,8 @@ A point is kept if it is farther than `tolerance` from the segment between the k
 A line keeps its end points, and a ring keeps at least four points, so no line and no polygon collapses, whatever the tolerance is. The first point of a ring of a polygon can be removed: the ring then starts from another point.
 
 Points and multi-points are returned as they are, and an empty geometry is returned as it is. The empty elements of a multi-geometry are removed. A negative `tolerance` is an exception.
+
+The lines and the rings of all the members of a collection of geometries are simplified together, so a line of one member does not cross a line or a ring of another member after it, as in PostGIS. The result is the collection of the simplified members, without the empty ones.
 
 If `geometry` is of a geometry data type, such as `LineString`, and no argument is `Nullable`, the result is of the same data type. Otherwise it is of the type `Geometry`, and a multi-geometry of one element is returned as the element, as in PostGIS.
 )",
@@ -418,7 +420,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(simplifyPreserveTopology('POLYGON((0 0,0 10,5 10.2,10 10,10 0,5 0.3,0 0))', 100)) AS preserved, "
               "asText(simplify('POLYGON((0 0,0 10,5 10.2,10 10,10 0,5 0.3,0 0))', 100)) AS simplified",
               "POLYGON((10 0,0 10,10 10,10 0))\t\\N"}}),
-        withCollections(withScalingOfLinesAndAreas(same_type, {1}), GeometryCollectionPolicy::Each));
+        withCollectionOnlyForCollections(withScalingOfLinesAndAreas(same_type, {1})));
     registerPostGISAliases(factory, "simplifyPreserveTopology", {"ST_SimplifyPreserveTopology"});
 }
 

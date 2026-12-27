@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Collection.h>
 #include <Common/Geometry/Geometry.h>
 #include <Common/Geometry/Types.h>
 
@@ -41,5 +42,13 @@ namespace DB::Geo
   * `result` must not be the storage of the points of `geometry`.
   */
 void simplifyPreserveTopology(const GeometryView & geometry, Float64 tolerance, Geometry & result);
+
+/// The same for a geometry that can be a collection. The lines and the rings of all the members of a collection
+/// are simplified together, in the order of the members: a segment that replaces a section of a line of one member
+/// does not cross a line or a ring of another member, and no member gets to the other side of a line, as in PostGIS.
+/// The result is the collection of the simplified members, each as `simplifyPreserveTopology` returns a geometry
+/// (a multi-geometry of one element as the element). The members that are points are as they were. The empty members
+/// are dropped, but a collection without points is returned as it is.
+void simplifyPreserveTopologyOfCollection(const CollectionView & geometry, Float64 tolerance, GeometryOrCollection & result);
 
 }
