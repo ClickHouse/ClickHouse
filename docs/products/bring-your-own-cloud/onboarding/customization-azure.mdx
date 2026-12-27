@@ -32,7 +32,7 @@ Sizes are minimums. Larger ranges are fine and recommended for the node and pod 
 
 Unlike EKS and GKE, Azure Kubernetes Service (AKS) requires you to state how cluster nodes reach the internet, so you choose an `outboundType` and prepare the node subnet to match:
 
-- **`userAssignedNATGateway`** (the default): attach a NAT gateway to the node subnet. Create a Standard public IP and a zone-redundant NAT gateway, and associate it with the node subnet.
+- **`userAssignedNATGateway`** (the default): attach a NAT gateway to the node subnet. Create a NAT gateway with public IP addresses of the matching SKU — a `StandardV2` NAT gateway with `StandardV2` public IPs for zone redundancy, or a `Standard` NAT gateway with `Standard` public IPs (zonal, not zone-redundant) — and associate it with the node subnet. Azure does not accept `Standard` public IPs on a `StandardV2` NAT gateway; see [NAT gateway requirements](https://learn.microsoft.com/en-us/azure/reliability/reliability-nat-gateway#requirements).
 - **`userDefinedRouting`**: attach a route table to the node subnet with a `0.0.0.0/0` route to your firewall or network virtual appliance. Use this when all egress must flow through your own inspection point.
 
 Outbound access is required either way, and two things depend on it:
