@@ -117,3 +117,16 @@ INSERT INTO t_default_missing_ephemeral (k, x) VALUES (2, 8);
 OPTIMIZE TABLE t_default_missing_ephemeral FINAL;
 SELECT k, d FROM t_default_missing_ephemeral ORDER BY k;
 DROP TABLE t_default_missing_ephemeral;
+
+-- An alias of a lambda in the DEFAULT with the name of the function that makes the type's default.
+DROP TABLE IF EXISTS t_default_missing_alias;
+CREATE TABLE t_default_missing_alias (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_default_missing_alias VALUES (1);
+ALTER TABLE t_default_missing_alias
+    ADD COLUMN e String,
+    ADD COLUMN d String DEFAULT concat(e, arrayMap((x -> 'x') AS defaultValueOfTypeName, [1])[1], defaultValueOfTypeName(1));
+SELECT d FROM t_default_missing_alias;
+SELECT e, d FROM t_default_missing_alias;
+OPTIMIZE TABLE t_default_missing_alias FINAL;
+SELECT e, d FROM t_default_missing_alias;
+DROP TABLE t_default_missing_alias;
