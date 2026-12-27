@@ -198,6 +198,10 @@ private:
 
     Decision decide(const ActionsDAG::Node * node) const
     {
+        /// Not touched: it crosses the `LIMIT` as its step outputs it.
+        if (merged.step_only_outputs.contains(node))
+            return Decision::Carry;
+
         const auto source = findSourceOfInput(merged, node);
 
         /// Without a second read of its source there is no way to get a column above the `LIMIT`, and an `arrayJoin`
@@ -205,10 +209,6 @@ private:
         const bool can_be_had_above = source ? lazy_sources[*source] : node->type != ActionsDAG::ActionType::ARRAY_JOIN;
 
         if (!can_be_had_above)
-            return Decision::Carry;
-
-        /// A join output with a name clash is not touched: it crosses the `LIMIT` as the join outputs it.
-        if (merged.name_clash_outputs.contains(node))
             return Decision::Carry;
 
         /// A lambda is not a column a step can hand over. It is placed only for the higher-order function that reads it,

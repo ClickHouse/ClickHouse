@@ -78,6 +78,13 @@ public:
 
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
+    [[nodiscard]] bool canRemoveUnusedColumns() const override { return true; }
+    [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
+    RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;
+
+    /// The columns that the step reads itself: the keys of the window and the arguments of the functions.
+    [[nodiscard]] NameSet getReadColumns() const;
+
 private:
     void updateOutputHeader() override;
 

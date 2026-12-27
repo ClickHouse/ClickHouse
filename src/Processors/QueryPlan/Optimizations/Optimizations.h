@@ -418,9 +418,9 @@ void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, cons
 void optimizeAggregationInOrderLayers(QueryPlan::Node & node);
 bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, const Optimization::ExtraSettings & extra_settings, size_t max_limit_for_lazy_materialization);
 
-/// Lazy materialization over joins, decided on one merged `ActionsDAG` for the whole subtree below the
+/// Lazy materialization over joins and through windows, decided on one merged `ActionsDAG` for the whole subtree below the
 /// `LIMIT` rather than by splitting each step's expressions on its own. Enabled by
-/// `query_plan_lazy_materialization_for_join`. Runs while the joins are still `JoinStepLogical`, after
+/// `query_plan_lazy_materialization_for_join` and `query_plan_lazy_materialization_through_window`. Runs while the joins are still `JoinStepLogical`, after
 /// PREWHERE optimization. Returns false for a plan it does not handle.
 bool optimizeLazyMaterialization3(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings);
 void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);

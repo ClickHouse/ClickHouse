@@ -1,0 +1,11 @@
+<test>
+    <!-- The window function and the sort need only `g` and `k`, and `s` is read only for the rows of the result. -->
+    <create_query>CREATE TABLE lazy_window (g UInt32, k UInt64, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>INSERT INTO lazy_window SELECT number % 100000, cityHash64(number), randomString(500) FROM numbers_mt(1000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE lazy_window FINAL</fill_query>
+
+    <query>SELECT g, k, s FROM (SELECT *, row_number() OVER (PARTITION BY g ORDER BY k) AS rn FROM lazy_window) WHERE rn = 1 ORDER BY k LIMIT 10 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS lazy_window</drop_query>
+</test>

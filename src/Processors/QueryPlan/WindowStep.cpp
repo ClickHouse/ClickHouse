@@ -8,6 +8,7 @@
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Parsers/NullsAction.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
@@ -19,6 +20,9 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <WindowFunctions/WindowFunctionFactory.h>
 #include <Common/JSONBuilder.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+
+#include <ranges>
 
 namespace DB
 {
@@ -199,6 +203,49 @@ const WindowDescription & WindowStep::getWindowDescription() const
 QueryPlanStepPtr WindowStep::clone() const
 {
     return std::make_unique<WindowStep>(*this);
+}
+
+NameSet WindowStep::getReadColumns() const
+{
+    NameSet read;
+    for (const auto * description : {&window_description.partition_by, &window_description.order_by, &window_description.full_sort_description})
+        read.insert_range(*description | std::views::transform(&SortColumnDescription::column_name));
+    for (const auto & function : window_functions)
+        read.insert_range(function.argument_names);
+    return read;
+}
+
+IQueryPlanStep::UnneededInputPositions WindowStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
+{
+    /// The input columns come first in the output header, and the columns are found by name, so the first of each name stays.
+    const auto & header = *input_headers.front();
+    UnorderedSetWithMemoryTracking<size_t> read_positions;
+    for (const auto & name : getReadColumns())
+        read_positions.insert(header.getPositionByName(name));
+
+    auto unneeded = unneeded_output_positions;
+    std::erase_if(unneeded, [&](size_t position) { return position >= header.columns() || read_positions.contains(position); });
+
+    /// A child asked for no columns could append one, which would not be the last column of the output.
+    if (!unneeded.empty() && unneeded.size() == header.columns())
+        std::erase(unneeded, header.getPositionByName(ExpressionActions::getSmallestColumn(header.getNamesAndTypesList()).name));
+
+    return {std::move(unneeded)};
+}
+
+IQueryPlanStep::RemoveUnusedColumnsResult
+WindowStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/, const VectorWithMemoryTracking<PrunedInput> & inputs)
+{
+    const auto & pruned = inputs.at(0);
+
+    RemoveUnusedColumnsResult result;
+    result.dropped_output_positions = pruned.dropped_positions;
+    result.step_changed = !blocksHaveEqualStructure(*input_headers.front(), *pruned.header);
+
+    if (result.step_changed)
+        updateInputHeader(pruned.header, 0);
+
+    return result;
 }
 
 static void serializeIntervalKind(const IntervalKind & kind, WriteBuffer & out)
