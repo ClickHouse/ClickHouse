@@ -45,6 +45,16 @@ namespace
 {
     /// Reclaimable total is not sent to the scheduler if it changed less than 1/RECLAIMABLE_REPORT_RATIO
     constexpr ResourceCost RECLAIMABLE_REPORT_RATIO = 8;
+
+    /// Only memory that can be asked to spill needs room for the spill. Returns whether the headroom changed.
+    bool updateHeadroom(Int64 & entry_headroom, ResourceCost & headroom_total, ResourceCost reclaimable_bytes, ResourceCost need_reserved_bytes)
+    {
+        const ResourceCost headroom = reclaimable_bytes > 0 ? std::max<ResourceCost>(need_reserved_bytes, 0) : 0;
+        if (entry_headroom == headroom)
+            return false;
+        headroom_total += headroom - std::exchange(entry_headroom, headroom);
+        return true;
+    }
 }
 
 MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, ResourceCost reserved_size_, ResourceCost min_bytes_to_spill_,
@@ -236,6 +246,7 @@ void MemoryReservation::unregisterSpillable(const ISpillable * spillable, const 
             return;
         chassert(!entry.in_progress);
         reclaimable_total -= std::exchange(entry.reclaimable, 0);
+        headroom_total -= std::exchange(entry.headroom, 0);
         entry.reservation = nullptr;
     }
     reportReclaimable(/*force=*/ true);
@@ -287,7 +298,8 @@ ResourceCost MemoryReservation::updateReclaimable(const ISpillable * spillable, 
     ResourceCost total_bytes = 0;
     {
         std::lock_guard report_lock(spillable->report_mutex);
-        total_bytes = spillable->getMemoryStats().spillable_memory_bytes;
+        const auto stats = spillable->getMemoryStats();
+        total_bytes = stats.spillable_memory_bytes;
         if (total_bytes < min_bytes_to_spill)
             total_bytes = 0;
 
@@ -297,7 +309,8 @@ ResourceCost MemoryReservation::updateReclaimable(const ISpillable * spillable, 
         if (entry.in_progress)
             return entry.reclaimable;
 
-        if (entry.reclaimable == total_bytes)
+        const bool headroom_changed = updateHeadroom(entry.headroom, headroom_total, total_bytes, stats.need_reserved_memory_bytes);
+        if (entry.reclaimable == total_bytes && !headroom_changed)
             return total_bytes;
         ProfileEvents::increment(ProfileEvents::MemoryReservationReclaimableBytes, std::max<ResourceCost>(total_bytes - entry.reclaimable, 0));
         reclaimable_total = reclaimable_total - entry.reclaimable + total_bytes;
@@ -315,10 +328,13 @@ void MemoryReservation::reportReclaimable(bool force)
     {
         ResourceCost reclaimable_total;
         ResourceCost settled_bytes;
+        ResourceCost headroom_total;
+        bool headroom_changed;
     } report{};
     {
         std::lock_guard lock(mutex);
         const auto total = reclaimable_total;
+        const auto headroom = headroom_total;
 
         /// No processor can service the remaining demand. Claimed requests are settled by `finishSpill` instead.
         if (total == 0)
@@ -327,17 +343,23 @@ void MemoryReservation::reportReclaimable(bool force)
         /// A completion must settle its claim even if the estimate is unchanged or below the reporting threshold.
         if (pending_settled_bytes == 0)
         {
-            if (total == reported_reclaimable)
-                return;
-            if (!force && reported_reclaimable != 0 && total != 0
-                && std::abs(total - reported_reclaimable) * RECLAIMABLE_REPORT_RATIO < reported_reclaimable)
+            auto is_small_change = [force](ResourceCost value, ResourceCost reported)
+            {
+                return value == reported
+                    || (!force && reported != 0 && value != 0 && std::abs(value - reported) * RECLAIMABLE_REPORT_RATIO < reported);
+            };
+            if (is_small_change(total, reported_reclaimable) && is_small_change(headroom, reported_headroom))
                 return;
         }
-        report = {total, std::exchange(pending_settled_bytes, 0)};
+        report = {total, std::exchange(pending_settled_bytes, 0), headroom, headroom != reported_headroom};
         reported_reclaimable = total;
+        reported_headroom = headroom;
         reclaimable_increment.changeTo(total);
     }
 
+    /// The headroom goes first: the report below schedules the activation that publishes both.
+    if (report.headroom_changed)
+        queue.setSpillHeadroom(*this, report.headroom_total);
     if (report.settled_bytes > 0)
         queue.finishSpill(*this, report.settled_bytes, report.reclaimable_total);
     else
@@ -384,15 +406,17 @@ ResourceCost MemoryReservation::finishSpill(const ISpillable * spillable, Resour
     {
         std::lock_guard report_lock(spillable->report_mutex);
 
+        ProcessorMemoryStats stats;
         try
         {
-            total_bytes = spillable->getMemoryStats().spillable_memory_bytes;
+            stats = spillable->getMemoryStats();
         }
         catch (...)
         {
             cancelSpill(spillable, settled_bytes);
             throw;
         }
+        total_bytes = stats.spillable_memory_bytes;
 
         if (total_bytes < min_bytes_to_spill)
             total_bytes = 0;
@@ -412,6 +436,7 @@ ResourceCost MemoryReservation::finishSpill(const ISpillable * spillable, Resour
             reclaimable_total = reclaimable_total - entry.reclaimable + total_bytes;
             entry.reclaimable = total_bytes;
         }
+        updateHeadroom(entry.headroom, headroom_total, total_bytes, stats.need_reserved_memory_bytes);
         /// Any concurrent reporter must publish the completion's estimate together with its settlement.
         pending_settled_bytes += settled_bytes;
     }

@@ -31,6 +31,7 @@ public:
     void increaseAllocation(ResourceAllocation & allocation, ResourceCost increase_size) override;
     void decreaseAllocation(ResourceAllocation & allocation, ResourceCost decrease_size) override;
     void setReclaimable(ResourceAllocation & allocation, ResourceCost reclaimable_total) override;
+    void setSpillHeadroom(ResourceAllocation & allocation, ResourceCost allocation_headroom) override;
     ResourceCost requestSpill(ResourceAllocation & allocation, ResourceCost max_bytes) override;
     void finishSpill(ResourceAllocation & allocation, ResourceCost settled_bytes, ResourceCost reclaimable_total) override;
     void removeAllocation(ResourceAllocation & allocation) override;
@@ -40,7 +41,7 @@ public:
     void approveIncrease() override;
     void approveDecrease() override;
     ResourceAllocation * selectAllocationToKill(IncreaseRequest & killer, ResourceCost limit, String & details) override;
-    ResourceAllocation * selectAllocationToSpill(ResourceCost at_least, String & details) override;
+    ResourceAllocation * selectAllocationToSpill(ResourceCost at_least, ResourceCost headroom_limit, String & details) override;
     void processActivation() override;
     void attachChild(const SchedulerNodePtr &) override;
     void removeChild(ISchedulerNode *) override;
@@ -85,6 +86,7 @@ private:
     ResourceCost pending_allocations_size = 0;
     ResourceCost pending_reclaimable_delta = 0; /// Net change to uncommitted capacity, drained and propagated in `processActivation`.
     ResourceCost pending_spilled_settled_bytes = 0; /// Credits to retire on activation, together with pending decreases.
+    ResourceCost pending_headroom_delta = 0; /// Net change to the headroom of the allocations, drained and propagated with `pending_reclaimable_delta`.
 
     UInt64 rejects = 0; /// Number of rejected allocations
 };

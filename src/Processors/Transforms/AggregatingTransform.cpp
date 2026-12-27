@@ -1,3 +1,4 @@
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <bit>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
@@ -1942,7 +1943,11 @@ ProcessorMemoryStats AggregatingTransform::getMemoryStats() const
     else if (variants.hasData() && params->aggregator.canSpill(variants))
     {
         res.spillable_memory_bytes = variants.memoryUsage();
-        res.need_reserved_memory_bytes = variants.isTwoLevel() ? /* negligible */ 0 : res.spillable_memory_bytes;
+        /// The spill writes through the buffers of a temporary file. A single-level table is converted to two-level
+        /// first, which copies its cells but not the states in the arenas.
+        res.need_reserved_memory_bytes = getTemporaryFileWriteBuffersSize(params->params.tmp_data_scope->getSettings().buffer_size);
+        if (!variants.isTwoLevel())
+            res.need_reserved_memory_bytes += variants.hashTableBufferBytes();
     }
     return res;
 }

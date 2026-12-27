@@ -134,7 +134,7 @@ public:
         return nullptr;
     }
 
-    ResourceAllocation * selectAllocationToSpill(ResourceCost, String &) override
+    ResourceAllocation * selectAllocationToSpill(ResourceCost, ResourceCost, String &) override
     {
         // Spill selection is initiated by `AllocationLimit`, never at the root.
         chassert(false);

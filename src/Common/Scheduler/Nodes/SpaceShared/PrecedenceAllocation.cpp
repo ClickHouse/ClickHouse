@@ -212,12 +212,14 @@ void PrecedenceAllocation::syncReclaimableMembership(ISpaceSharedNode & from_chi
         reclaimable_children.erase(reclaimable_children.iterator_to(from_child));
 }
 
-ResourceAllocation * PrecedenceAllocation::selectAllocationToSpill(ResourceCost at_least, String & details)
+ResourceAllocation * PrecedenceAllocation::selectAllocationToSpill(ResourceCost at_least, ResourceCost headroom_limit, String & details)
 {
-    if (reclaimable_children.empty())
-        return nullptr; // No reclaimable child in this subtree — fail-close.
-    // Descend into the least-precedence reclaimable child (the tail), matching the kill order.
-    return reclaimable_children.rbegin()->selectAllocationToSpill(at_least, details);
+    // Descend into the least-precedence reclaimable child (the tail), matching the kill order. Go on to the next
+    // child only if no spill under that one fits in `headroom_limit`. Empty set: nothing reclaimable, fail-close.
+    for (auto it = reclaimable_children.rbegin(); it != reclaimable_children.rend(); ++it)
+        if (auto * victim = it->selectAllocationToSpill(at_least, headroom_limit, details))
+            return victim;
+    return nullptr;
 }
 
 void PrecedenceAllocation::updateMinMaxAllocated(ResourceCost new_value)

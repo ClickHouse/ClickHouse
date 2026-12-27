@@ -412,6 +412,21 @@ public:
         peak.store(std::max<Int64>(amount.load(std::memory_order_relaxed), 0), std::memory_order_relaxed);
     }
 
+    /// Measures the peak of a scope on a tracker that only one thread updates, e.g. the thread's own:
+    /// the peak starts from what is held now, also below zero. Returns the peak of the whole lifetime.
+    Int64 startPeakMeasurement()
+    {
+        return peak.exchange(amount.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+
+    /// Returns the peak since `startPeakMeasurement` and puts back the peak of the whole lifetime.
+    Int64 finishPeakMeasurement(Int64 lifetime_peak)
+    {
+        const Int64 scope_peak = peak.load(std::memory_order_relaxed);
+        peak.store(std::max(scope_peak, lifetime_peak), std::memory_order_relaxed);
+        return scope_peak;
+    }
+
     /// update values based on external information (e.g. jemalloc's stat)
     static void updateRSS(Int64 rss_);
     static void updateAllocated(Int64 allocated_, bool log_change);

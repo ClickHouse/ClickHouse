@@ -1189,8 +1189,9 @@ ProcessorMemoryStats GraceHashJoin::getMemoryStats() const
     const auto bytes = hash_join->getTotalByteCount();
     /// One split moves about half of the in-memory bucket to disk.
     res.spillable_memory_bytes = bytes / 2;
-    /// Reserve for hash-table growth using the full bucket size.
-    res.need_reserved_memory_bytes = bytes * 3;
+    /// The split doubles the bucket count, and each new bucket opens a temporary file for each side. The table is
+    /// released before its blocks are scattered, which covers the copies.
+    res.need_reserved_memory_bytes = getNumBuckets() * 2 * getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size);
     return res;
 }
 

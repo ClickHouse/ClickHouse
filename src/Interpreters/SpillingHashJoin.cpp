@@ -1,3 +1,4 @@
+#include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/SpillingHashJoin.h>
 
 #include <Interpreters/GraceHashJoin.h>
@@ -254,17 +255,16 @@ ProcessorMemoryStats SpillingHashJoin::getMemoryStats() const
         if (getMaxBuildThreads() > 1)
         {
             /// Unconverted build streams still own memory; their counters are cleared by `releaseBuildStreamBlocks`.
-            const auto unconverted_bytes = hash_join->getTotalByteCount();
-            res.spillable_memory_bytes += unconverted_bytes;
-            res.need_reserved_memory_bytes += unconverted_bytes;
+            res.spillable_memory_bytes += hash_join->getTotalByteCount();
         }
         return res;
     }
 
     ProcessorMemoryStats res;
     res.spillable_memory_bytes = hash_join->getTotalByteCount();
-    /// The released blocks stay alive while the grace join re-inserts them.
-    res.need_reserved_memory_bytes = res.spillable_memory_bytes;
+    /// The switch opens a temporary file for each side of each bucket of the grace join. The maps are released before
+    /// the blocks are moved to the grace join, which covers the copies.
+    res.need_reserved_memory_bytes = std::max<size_t>(initial_num_buckets, 2) * 2 * getTemporaryFileWriteBuffersSize(tmp_data->getSettings().buffer_size);
     return res;
 }
 

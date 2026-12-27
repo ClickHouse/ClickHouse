@@ -30,12 +30,16 @@ namespace DB
 ///      `reclaiming` can exceed `allocated` until a request is settled.
 ///  - Spilling never blocks the increase chain. Only the hard limit (`AllocationLimit::max_allocated`)
 ///      can null out `increase`; a soft-limit breach merely issues a `spillAllocation` signal.
-///  - Spill victim selection (`selectAllocationToSpill`) touches at most one root-to-leaf path — no more
-///      scheduling nodes than the existing kill path (`selectAllocationToKill`).
+///  - Spill victim selection (`selectAllocationToSpill`) follows one root-to-leaf path, like the kill path
+///      (`selectAllocationToKill`), unless no spill under a node fits its headroom limit (see `headroom`).
 ///  - Fail-close: if nothing on the chosen path is reclaimable, no spill is issued and the hard limit
 ///      remains the sole enforcement mechanism (reclaimable == 0 everywhere reproduces today's behavior).
 ///  - Membership follows positive uncommitted capacity. Child sets preserve workload ordering;
 ///      queues order allocations by their uncommitted reclaimable bytes.
+///  - `headroom` sums the memory that the spills of the allocations need on top of what they hold
+///      (`ResourceAllocation::headroom`), propagated as `Update::headroom_delta` like `reclaimable_delta`.
+///      `AllocationLimit` spills early enough to keep it free under `max_allocated`, and the victim
+///      selection skips allocations whose headroom does not fit, trying the next child instead.
 class ISpaceSharedNode : public ISchedulerNode
 {
 public:
@@ -47,6 +51,7 @@ public:
     size_t allocations = 0; /// Number of currently running allocations under this node.
     ResourceCost reclaimable = 0; /// Sum of uncommitted capacity available for new spill requests (advisory).
     ResourceCost reclaiming = 0; /// Bytes requested for spilling but not yet settled, including requests not yet executing.
+    ResourceCost headroom = 0; /// Memory that the spills of the allocations under this node need on top of what they hold.
 
     /// Requests to be processed next from the node or its children.
     /// Keeping these fields up-to-date is part of request processing and activation logic
@@ -70,10 +75,11 @@ public:
         std::optional<DecreaseRequest *> decrease; /// New decrease request or nullptr if no more decrease requests, null_opt means no change
         ResourceCost reclaimable_delta = 0; /// Change to `reclaimable` to add on every node on the path to the root.
         ResourceCost reclaiming_delta = 0; /// Positive on issuance, negative on settlement.
+        ResourceCost headroom_delta = 0; /// Change to `headroom` to add on every node on the path to the root.
 
         explicit operator bool() const
         {
-            return attached || detached || increase || decrease || reclaimable_delta != 0 || reclaiming_delta != 0;
+            return attached || detached || increase || decrease || reclaimable_delta != 0 || reclaiming_delta != 0 || headroom_delta != 0;
         }
 
         Update & setAttached(ISpaceSharedNode * new_attached) & noexcept { attached = new_attached; return *this; }
@@ -82,6 +88,7 @@ public:
         Update & setDecrease(DecreaseRequest * new_decrease) & noexcept { decrease = new_decrease; return *this; }
         Update & setReclaimableDelta(ResourceCost value) & noexcept { reclaimable_delta = value; return *this; }
         Update & setReclaimingDelta(ResourceCost value) & noexcept { reclaiming_delta = value; return *this; }
+        Update & setHeadroomDelta(ResourceCost value) & noexcept { headroom_delta = value; return *this; }
         Update & resetAttached() & noexcept { attached = nullptr; return *this; }
         Update & resetDetached() & noexcept { detached = nullptr; return *this; }
         Update & resetIncrease() & noexcept { increase = std::nullopt; return *this; }
@@ -94,6 +101,7 @@ public:
         Update && setDecrease(DecreaseRequest * new_decrease) && noexcept { decrease = new_decrease; return std::move(*this); }
         Update && setReclaimableDelta(ResourceCost value) && noexcept { reclaimable_delta = value; return std::move(*this); }
         Update && setReclaimingDelta(ResourceCost value) && noexcept { reclaiming_delta = value; return std::move(*this); }
+        Update && setHeadroomDelta(ResourceCost value) && noexcept { headroom_delta = value; return std::move(*this); }
         Update && resetAttached() && noexcept { attached = nullptr; return std::move(*this); }
         Update && resetDetached() && noexcept { detached = nullptr; return std::move(*this); }
         Update && resetIncrease() && noexcept { increase = std::nullopt; return std::move(*this); }
@@ -102,13 +110,14 @@ public:
         // For debugging purposes only
         [[nodiscard]] String toString() const
         {
-            return fmt::format("{{ attached={}, detached={}, increase={}, decrease={}, reclaimable_delta={}, reclaiming_delta={} }}",
+            return fmt::format("{{ attached={}, detached={}, increase={}, decrease={}, reclaimable_delta={}, reclaiming_delta={}, headroom_delta={} }}",
                 attached ? attached->getPath() : "nullptr",
                 detached ? detached->getPath() : "nullptr",
                 increase ? (*increase ? (*increase)->allocation.id : "nullptr") : "no_change",
                 decrease ? (*decrease ? (*decrease)->allocation.id : "nullptr") : "no_change",
                 reclaimable_delta,
-                reclaiming_delta);
+                reclaiming_delta,
+                headroom_delta);
         }
     };
 
@@ -132,9 +141,10 @@ public:
     virtual ResourceAllocation * selectAllocationToKill(IncreaseRequest & killer, ResourceCost limit, String & details) = 0;
 
     /// Returns an allocation that should be asked to spill (reclaim) `at_least` bytes, or nullptr if this
-    /// subtree has no uncommitted reclaimable memory. Selection follows workload ordering through
-    /// available subtrees and chooses the allocation with the most available bytes in the selected queue.
-    virtual ResourceAllocation * selectAllocationToSpill(ResourceCost at_least, String & details) = 0;
+    /// subtree has no uncommitted reclaimable memory whose spill needs at most `headroom_limit` bytes on
+    /// top of what it holds. Selection follows workload ordering through available subtrees and chooses
+    /// the allocation with the most available bytes in the selected queue.
+    virtual ResourceAllocation * selectAllocationToSpill(ResourceCost at_least, ResourceCost headroom_limit, String & details) = 0;
 
     /// For parent only. Sets the usage key.
     void setUsageKey(double value, size_t tie_breaker)
@@ -169,6 +179,7 @@ public:
             allocations += update.attached->allocations;
             reclaimable += update.attached->reclaimable;
             reclaiming += update.attached->reclaiming;
+            headroom += update.attached->headroom;
         }
         if (update.detached)
         {
@@ -176,10 +187,12 @@ public:
             allocations -= update.detached->allocations;
             reclaimable -= update.detached->reclaimable;
             reclaiming -= update.detached->reclaiming;
+            headroom -= update.detached->headroom;
         }
         reclaimable += update.reclaimable_delta;
         reclaiming += update.reclaiming_delta;
-        chassert(reclaiming >= 0 && reclaimable >= 0);
+        headroom += update.headroom_delta;
+        chassert(reclaiming >= 0 && reclaimable >= 0 && headroom >= 0);
         ++updates;
     }
 
