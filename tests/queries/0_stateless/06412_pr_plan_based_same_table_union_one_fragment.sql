@@ -34,20 +34,14 @@ SELECT count(), sum(k) FROM
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') AS remote_reads, countIf(explain LIKE 'MergingAggregated%') AS merging_aggregated
 FROM (SELECT trimLeft(explain) AS explain FROM (EXPLAIN SELECT count() FROM (SELECT k FROM t_pr_stu1 UNION ALL SELECT k FROM t_pr_stu1)));
 
--- A table whose own name looks like the name of a read with a suffix is not shipped: a replica would read another table.
-DROP TABLE IF EXISTS `t_pr_stu1#read_0123456789abcdef_1`;
-CREATE TABLE `t_pr_stu1#read_0123456789abcdef_1` (k UInt64) ENGINE = MergeTree ORDER BY k;
-INSERT INTO `t_pr_stu1#read_0123456789abcdef_1` SELECT number FROM numbers(10);
-SELECT sum(k) FROM `t_pr_stu1#read_0123456789abcdef_1`;
+-- A table whose name looks like a stream of another read is read as itself.
+DROP TABLE IF EXISTS `t_pr_stu1#read_0`;
+CREATE TABLE `t_pr_stu1#read_0` (k UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO `t_pr_stu1#read_0` SELECT number FROM numbers(10);
+SELECT count(), sum(k) FROM (SELECT k FROM t_pr_stu1 UNION ALL SELECT k FROM t_pr_stu1 UNION ALL SELECT k FROM `t_pr_stu1#read_0`);
 SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') AS remote_reads
-FROM (EXPLAIN SELECT sum(k) FROM `t_pr_stu1#read_0123456789abcdef_1`);
-SELECT countIf(explain LIKE '%ReadFromParallelReplicas%') AS remote_reads
-FROM (EXPLAIN SELECT sum(k) FROM t_pr_stu1_other);
--- A distributed plan ships the table name as is.
-SELECT sum(k) FROM `t_pr_stu1#read_0123456789abcdef_1`
-SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0,
-    enable_parallel_replicas = 0, distributed_plan_default_reader_bucket_count = 1, max_rows_to_group_by = 0;
+FROM (EXPLAIN SELECT count() FROM (SELECT k FROM t_pr_stu1 UNION ALL SELECT k FROM t_pr_stu1 UNION ALL SELECT k FROM `t_pr_stu1#read_0`));
 
-DROP TABLE `t_pr_stu1#read_0123456789abcdef_1`;
+DROP TABLE `t_pr_stu1#read_0`;
 DROP TABLE t_pr_stu1_other;
 DROP TABLE t_pr_stu1;

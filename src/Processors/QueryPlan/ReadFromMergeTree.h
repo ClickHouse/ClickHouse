@@ -628,14 +628,7 @@ public:
         query_info.parallel_replicas_coordinated_under_storage_name = true;
     }
 
-    /// Starts the suffix of a table name that tells apart the reads of one table in a plan fragment:
-    /// `#read_<hash of the initial query id, 16 hex digits>_<number of the read>`.
-    static constexpr std::string_view parallel_replicas_read_suffix_marker = "#read_";
-    /// The position of the suffix in `table_name`, or `npos`.
-    static size_t findParallelReplicasReadSuffix(std::string_view table_name);
-    /// The suffix up to the number of the read, for the query of `context`.
-    static String getParallelReplicasReadSuffixPrefix(const Context & query_context);
-    /// Coordinate the read as its own stream, see `SelectQueryInfo::parallel_replicas_read_suffix`.
+    /// Coordinate the read as its own stream: the name of the table with `#read_<read_number>`.
     void setParallelReplicasReadSuffix(size_t read_number);
 
     bool supportsDataflowStatisticsCollection() const override { return !isQueryWithFinal(); }

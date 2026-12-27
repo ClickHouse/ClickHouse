@@ -1,6 +1,5 @@
 #include <functional>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <memory>
 #include <optional>
@@ -133,10 +132,6 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     /// is planted above it, and a join whose broadcast side reads it is not lifted into one - while the other
     /// subtrees of the query can still be distributed.
     if (mergetree_data.getStorageID().database_name == DatabaseCatalog::TEMPORARY_DATABASE)
-        return false;
-
-    /// A replica would take the end of such a name for the suffix of a read of another table.
-    if (ReadFromMergeTree::findParallelReplicasReadSuffix(mergetree_data.getStorageID().table_name) != std::string_view::npos)
         return false;
 
     /// A read through `mergeTreeProjection` reads the parts of a projection, but it is serialized as a read of the
@@ -940,20 +935,20 @@ private:
         /// Mark only the coordinated reads (collectReadsToDistribute follows a join's coordinated side) so they
         /// are deserialized in parallel-reading mode; the other side stays unmarked and is broadcast.
         const auto reads = collectReadsToDistribute(plan_fragment.getRootNode());
-        UnorderedMapWithMemoryTracking<StorageID, size_t, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>
-            reads_of_table;
+        UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> tables;
+        bool reads_a_table_more_than_once = false;
         for (const auto & read : reads)
-            ++reads_of_table[read.storage_id];
+            reads_a_table_more_than_once |= !tables.insert(read.storage_id).second;
 
-        /// The coordinator keeps a stream per table, so the reads of a table which the fragment reads more than once,
-        /// e.g. in two branches of a `UNION ALL`, get distinct suffixes. The shipped table name ends with the suffix, so
-        /// it holds the hash of the initial query id: an older replica must fail to find a table of that name, not read one.
+        /// The coordinator keeps a stream per table, so if the fragment reads a table more than once, e.g. in two branches
+        /// of a `UNION ALL`, every read gets a stream of its own. All of them do, so that a stream of a table never has the
+        /// name of a table that only looks like it, e.g. `t#read_0`.
         size_t read_number = 0;
         for (const auto & read : reads)
         {
             auto * read_step = typeid_cast<ReadFromMergeTree *>(read.node->step.get());
             read_step->enableParallelReadingFromReplicasForSerialization();
-            if (reads_of_table.at(read.storage_id) > 1)
+            if (reads_a_table_more_than_once)
                 read_step->setParallelReplicasReadSuffix(read_number++);
             context = read_step->getContext();
         }
