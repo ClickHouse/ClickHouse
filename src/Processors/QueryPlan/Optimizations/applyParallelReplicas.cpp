@@ -943,13 +943,12 @@ private:
         /// The coordinator keeps a stream per table, so if the fragment reads a table more than once, e.g. in two branches
         /// of a `UNION ALL`, every read gets a stream of its own. All of them do, so that a stream of a table never has the
         /// name of a table that only looks like it, e.g. `t#read_0`.
-        size_t read_number = 0;
-        for (const auto & read : reads)
+        for (size_t read_number = 0; read_number < reads.size(); ++read_number)
         {
-            auto * read_step = typeid_cast<ReadFromMergeTree *>(read.node->step.get());
+            auto * read_step = typeid_cast<ReadFromMergeTree *>(reads[read_number].node->step.get());
             read_step->enableParallelReadingFromReplicasForSerialization();
             if (reads_a_table_more_than_once)
-                read_step->setParallelReplicasReadSuffix(read_number++);
+                read_step->setParallelReplicasReadSuffix(read_number);
             context = read_step->getContext();
         }
 
