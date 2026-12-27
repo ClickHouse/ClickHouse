@@ -8818,7 +8818,7 @@ Possible values:
 )", 0, \
         {"26.5", false, true, "New setting to enable a query-plan-level optimization that pushes ORDER BY ... LIMIT n through a LEFT/RIGHT join when the sort key only references the preserved side."}) \
     DECLARE(Bool, query_plan_top_k_through_join_with_ties, true, R"(
-Allows [query_plan_top_k_through_join](#query_plan_top_k_through_join) to push `ORDER BY <prefix> LIMIT n WITH TIES` below a `LEFT` or `RIGHT` join. This applies when only a leading part of the sort key references the preserved side and the planner cannot prove that this part is unique there. The pushed sort keeps all the rows that tie with the `n`-th row. If many rows have equal values in that part, the query can be slower than without this setting.
+Allows [query_plan_top_k_through_join](#query_plan_top_k_through_join) to push `ORDER BY <prefix> LIMIT n WITH TIES` below a `LEFT` or `RIGHT` join. This applies when only a leading part of the sort key references the preserved side and the planner cannot prove it unique there. The pushed sort keeps all the rows that tie with the `n`-th row. If many rows have equal values in that part, the query can be slower than without this setting.
 )", 0, \
         {"27.1", false, true, "New setting to push `ORDER BY ... LIMIT n WITH TIES` below a LEFT/RIGHT join by a leading part of the sort key that is not known to be unique."}) \
     DECLARE(Bool, query_plan_top_k_through_array_join, true, R"(
