@@ -129,12 +129,12 @@ public:
         auto & recursive_cte_table = recursive_cte_union_node_typed.getRecursiveCTETable();
 
         const auto & cte_name = recursive_cte_union_node_typed.getCTEName();
+        /// Analysis validates the recursive reference before optimization. Optimization can remove
+        /// every working-table read; the recursive member still determines when evaluation stops.
         recursive_table_nodes = collectTableNodesWithTemporaryTableName(cte_name, recursive_cte_union_node.get());
         /// With USING KEY, the recursive members may read only the accumulated state `<cte_name>_settled`.
         if (!recursive_cte_table->key_columns.empty())
             settled_table_nodes = collectTableNodesWithTemporaryTableName(cte_name + "_settled", recursive_cte_union_node.get());
-        if (recursive_table_nodes.empty() && settled_table_nodes.empty())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "UNION query {} is not recursive", recursive_cte_union_node->formatASTForErrorMessage());
 
         size_t recursive_cte_union_node_queries_size = recursive_cte_union_node_typed.getQueries().getNodes().size();
         chassert(recursive_cte_union_node_queries_size > 1);
@@ -269,7 +269,7 @@ private:
         auto & query_to_execute = is_recursive_member ? recursive_query : non_recursive_query;
         ++recursive_step;
 
-        SelectQueryOptions select_query_options;
+        SelectQueryOptions select_query_options(QueryProcessingStage::Complete, /*subquery_depth_=*/1);
 
         const auto & recursive_table_name = recursive_cte_union_node->as<UnionNode &>().getCTEName();
         recursive_query_context->addOrUpdateExternalTable(recursive_table_name, working_temporary_table_holder);

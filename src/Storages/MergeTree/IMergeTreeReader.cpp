@@ -578,7 +578,11 @@ bool IMergeTreeReader::isSubcolumnOffsetsOfNested(const String & name_in_storage
         return false;
 
     /// We cannot read separate subcolumn with offsets from compact parts.
-    if (!data_part_info_for_read->isWidePart() || !SerializationArray::isTopLevelArraySizesSubcolumn(required_column))
+    if (!data_part_info_for_read->isWidePart())
+        return false;
+
+    /// The columns of a `Nested` share only the sizes of their outer arrays, the subcolumn `size0`.
+    if (required_column.getSubcolumnName() != "size0")
         return false;
 
     auto split = Nested::splitName(name_in_storage);
@@ -587,6 +591,11 @@ bool IMergeTreeReader::isSubcolumnOffsetsOfNested(const String & name_in_storage
 
     auto nested_column = part_columns.tryGetColumn(GetColumnsOptions::All, split.first);
     if (!nested_column || !isNested(nested_column->type))
+        return false;
+
+    /// A subcolumn named `size0` can also be something else, such as a `Tuple` element or a path of `JSON` (`n.j.size0` of
+    /// `Nested(j JSON)`): reading the shared sizes for it would return other data.
+    if (!SerializationArray::isTopLevelArraySizesSubcolumn(required_column))
         return false;
 
     /// A column named `size0` takes the name of the shared array sizes. Read under any other name, they would be consumed

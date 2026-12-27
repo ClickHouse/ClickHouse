@@ -265,7 +265,7 @@ private:
         auto match = [&pos, end](const char * str) mutable
         {
             size_t length = strlen(str);
-            if (pos + length <= end && 0 == memcmp(pos, str, length))
+            if (static_cast<size_t>(end - pos) >= length && 0 == memcmp(pos, str, length))
             {
                 pos += length;
                 return true;

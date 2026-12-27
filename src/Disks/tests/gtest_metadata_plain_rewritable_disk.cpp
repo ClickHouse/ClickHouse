@@ -5669,6 +5669,108 @@ TEST_F(MetadataPlainRewritableDiskTest, UnfinishedRemovalUnderPathSharedWithOthe
     EXPECT_EQ(listAllBlobs(test), std::vector<std::string>());
 }
 
+/// A removal under a directory that other servers write to leaves out of its leftovers the files whose blobs have links
+/// outside of the removed subtree. If those links are removed by a concurrent transaction (it locks only its own paths)
+/// after the leftovers are written, the blob becomes the one that the removal deletes, but its leftovers do not list it,
+/// and nobody would delete it if the removal were not finished. So the removal is reversed instead, and the next one
+/// lists the blob.
+TEST_F(MetadataPlainRewritableDiskTest, RemovalUnderSharedPathRetriedAfterConcurrentRemovalOfOtherLinks)
+{
+    thread_local_rng.seed(42);
+
+    const std::string test = "RemovalUnderSharedPathRetriedAfterConcurrentRemovalOfOtherLinks";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+    metadata->registerPathSharedWithOtherServers("table/", /*writer=*/ nullptr);
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectoryRecursive("table/part_1");
+        tx->createDirectoryRecursive("table/part_2");
+        size_t size = writeObject(object_storage, tx->generateObjectKeyForPath("table/part_1/linked").serialize(), "linked");
+        tx->createMetadataFile("table/part_1/linked", {StoredObject("linked", "linked", size)});
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    {
+        auto tx = metadata->createTransaction();
+        tx->createHardLink("table/part_1/linked", "table/part_2/linked");
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    const auto linked_blob = metadata->getStorageObjects("table/part_1/linked").front().remote_path;
+    const auto metadata_object_of_part_1 = createMetadataObjectPath(metadata, "table/part_1/");
+
+    /// The removal of the first part has written its leftovers, which keep the blob, when the other link is removed.
+    {
+        const std::string pause_point = "plain_object_storage_pause_after_remove_recursive_move";
+        FailPointInjection::enableFailPoint(pause_point);
+        SCOPE_EXIT(FailPointInjection::disableFailPoint(pause_point));
+
+        auto removal = std::async(std::launch::async, [&]
+        {
+            auto tx = metadata->createTransaction();
+            tx->removeRecursive("table/part_1", /*should_remove_objects=*/nullptr);
+            tx->commit(DB::NoCommitOptions{});
+        });
+
+        FailPointInjection::waitForPause(pause_point);
+
+        {
+            const auto leftover = parsePrefixPath(readObject(object_storage, metadata_object_of_part_1));
+            EXPECT_TRUE(leftover.files.empty());
+            ASSERT_EQ(leftover.kept_files.size(), 1);
+            EXPECT_EQ(leftover.kept_files.front().name, "linked");
+        }
+
+        {
+            auto tx = metadata->createTransaction();
+            tx->unlinkFile("table/part_2/linked", /*if_exists=*/ false, /*should_remove_objects=*/ true);
+            tx->commit(DB::NoCommitOptions{});
+        }
+
+        FailPointInjection::disableFailPoint(pause_point);
+        EXPECT_THROW(removal.get(), Exception);
+    }
+
+    /// The removal is reversed: the part is there with its file.
+    EXPECT_EQ(sorted(metadata->listDirectory("table")), (std::vector<std::string>{"part_1", "part_2"}));
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part_1/linked").front().remote_path), "linked");
+    metadata = restartMetadataStorage(test);
+    metadata->registerPathSharedWithOtherServers("table/", /*writer=*/ nullptr);
+    EXPECT_EQ(sorted(metadata->listDirectory("table")), (std::vector<std::string>{"part_1", "part_2"}));
+    EXPECT_EQ(readObject(object_storage, metadata->getStorageObjects("table/part_1/linked").front().remote_path), "linked");
+
+    /// The next removal lists the blob as the one that it deletes, so a server that finishes it deletes the blob.
+    {
+        FailPointInjection::enableFailPoint("plain_object_storage_fail_on_finalize");
+        SCOPE_EXIT(FailPointInjection::disableFailPoint("plain_object_storage_fail_on_finalize"));
+
+        auto tx = metadata->createTransaction();
+        tx->removeRecursive("table/part_1", /*should_remove_objects=*/nullptr);
+        tx->commit(DB::NoCommitOptions{});
+    }
+
+    {
+        /// The directory is in the implicit form (only the target of the link has switched to the explicit one),
+        /// so its files are the blobs under its prefix.
+        const auto leftover = parsePrefixPath(readObject(object_storage, metadata_object_of_part_1));
+        EXPECT_FALSE(leftover.has_explicit_file_list);
+        EXPECT_TRUE(leftover.kept_files.empty());
+        EXPECT_TRUE(object_storage->exists(StoredObject(linked_blob)));
+    }
+
+    auto writer = std::make_shared<SharedPathWriterForTest>();
+    writer->is_writer = true;
+    metadata->registerPathSharedWithOtherServers("table/", writer);
+    metadata->dropCache();
+
+    EXPECT_EQ(listTombstoneMarkers(test), std::vector<std::string>());
+    EXPECT_FALSE(object_storage->exists(StoredObject(metadata_object_of_part_1)));
+    EXPECT_FALSE(object_storage->exists(StoredObject(linked_blob)));
+    EXPECT_EQ(sorted(metadata->listDirectory("table")), (std::vector<std::string>{"part_2"}));
+}
+
 /// A server dies in the middle of a removal under a directory that other servers write to as well: the directory is
 /// under the removed name already, with the list of only the files whose blobs the removal deletes, and the removal
 /// is not committed. The server that takes over the writes gives the directory its path back with all its files,

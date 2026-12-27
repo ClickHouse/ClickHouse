@@ -918,7 +918,11 @@ ALWAYS_INLINE char * IColumnHelper<Derived, Parent>::serializeValueIntoMemory(si
 
     const auto & self = static_cast<const Derived &>(*this);
     auto raw_data = self.getDataAt(n);
-    memcpy(memory, raw_data.data(), raw_data.size());
+    if constexpr (std::endian::native != std::endian::little && EndianSerialization<Derived>)
+        reverseMemcpy(memory, raw_data.data(), raw_data.size());
+    else
+        memcpy(memory, raw_data.data(), raw_data.size());
+
     return memory + raw_data.size();
 }
 

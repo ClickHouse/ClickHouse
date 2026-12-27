@@ -3,6 +3,8 @@
 #include <Disks/registerDisks.h>
 #include <Disks/IDiskTransaction.h>
 #include <Disks/DiskObjectStorage/DiskObjectStorage.h>
+#include <Disks/SingleDiskVolume.h>
+#include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <base/clickhouseGetEnv.h>
 
 #include <IO/FileEncryptionCommon.h>
@@ -139,6 +141,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int DATA_PART_CHANGED_ON_SHARED_STORAGE;
 }
 
 namespace FailPoints
@@ -1307,3 +1310,68 @@ catch (...)
     FAIL() << DB::getCurrentExceptionMessage(true);
 }
 #endif
+
+/// A storage of a part bound to its directory (as under `leader_election`, see `pinSharedStorageIdentity`) must not
+/// read the files of another directory that has got the same name: a reader that still holds the part after another
+/// server has replaced or removed the directory gets an exception instead of the data of the replacement. The identity
+/// of the directory is also what tells the cache entries of the two directories apart (`getCacheKeySuffix`).
+TEST_F(DiskObjectStorageTest, PartStorageBoundToItsDirectory)
+{
+    auto disk = getDiskObjectStorage("local_plain_rewritable_disk");
+    auto volume = std::make_shared<DB::SingleDiskVolume>("volume", disk);
+
+    auto write_part = [&](const std::string & contents)
+    {
+        disk->createDirectories("table/part");
+        auto buf = disk->writeFile("table/part/data.bin", DB::DBMS_DEFAULT_BUFFER_SIZE, DB::WriteMode::Rewrite, DB::WriteSettings{});
+        DB::writeString(contents, *buf);
+        buf->finalize();
+    };
+
+    auto expect_changed = [](auto && action)
+    {
+        try
+        {
+            action();
+            FAIL() << "Expected DATA_PART_CHANGED_ON_SHARED_STORAGE";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::DATA_PART_CHANGED_ON_SHARED_STORAGE) << e.message();
+        }
+    };
+
+    write_part("first");
+
+    DB::DataPartStorageOnDiskFull storage(volume, "table", "part");
+    const auto identity = storage.getSharedStorageIdentity();
+    ASSERT_TRUE(identity);
+    storage.pinSharedStorageIdentity(*identity);
+    EXPECT_TRUE(storage.isPinnedToSharedStorageIdentity());
+    EXPECT_EQ(readAll(*storage.readFile("data.bin", DB::ReadSettings{}, std::nullopt)), "first");
+    storage.assertSharedStorageIdentityUnchanged();
+
+    /// Another directory with the same name, as if another server has removed the part and written a new one.
+    disk->removeRecursive("table/part");
+    write_part("second");
+
+    const auto identity_of_replacement = DB::DataPartStorageOnDiskFull(volume, "table", "part").getSharedStorageIdentity();
+    ASSERT_TRUE(identity_of_replacement);
+    EXPECT_NE(*identity_of_replacement, *identity);
+
+    expect_changed([&] { storage.assertSharedStorageIdentityUnchanged(); });
+    expect_changed([&] { (void)storage.readFile("data.bin", DB::ReadSettings{}, std::nullopt); });
+    expect_changed([&] { (void)storage.readFileIfExists("data.bin", DB::ReadSettings{}, std::nullopt); });
+    /// A file that is missing in the replacement only is not reported as missing either.
+    expect_changed([&] { (void)storage.readFileIfExists("missing.bin", DB::ReadSettings{}, std::nullopt); });
+
+    /// A storage bound to the replacement reads it.
+    DB::DataPartStorageOnDiskFull storage_of_replacement(volume, "table", "part");
+    storage_of_replacement.pinSharedStorageIdentity(*identity_of_replacement);
+    EXPECT_EQ(readAll(*storage_of_replacement.readFile("data.bin", DB::ReadSettings{}, std::nullopt)), "second");
+
+    /// And without any directory under the name, both throw.
+    disk->removeRecursive("table/part");
+    expect_changed([&] { storage.assertSharedStorageIdentityUnchanged(); });
+    expect_changed([&] { storage_of_replacement.assertSharedStorageIdentityUnchanged(); });
+}

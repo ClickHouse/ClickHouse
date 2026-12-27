@@ -709,6 +709,8 @@ protected:
     bool is_analyzing_background_expressions = false;
     /// `EXPLAIN WHATIF` plans the query without the projections that it weighs, so its plans skip the forced projection check
     bool skip_forced_projection_check = false;
+    /// The hypothetical objects that `EXPLAIN WHATIF` validates in this query, outermost first. Used in the query context only
+    mutable std::vector<String> hypothetical_objects_in_validation;
     /// True when this context belongs to the inner query of an expanded view.
     bool is_view_inner_query = false;
 
@@ -736,6 +738,8 @@ protected:
     /// True while building the plan with parallel replicas that `automatic_parallel_replicas_mode` costs against the
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
+    /// That plan can replace the single-node plan as a whole, so it keeps the query's settings, which `getSetting` and
+    /// the replicas see, and the code that must act differently for it asks this mark instead.
     bool is_automatic_parallel_replicas_probe = false;
     /// Set below a nested `SETTINGS` clause that changes a value; unlike a setting, no deeper `SETTINGS` clause can undo it.
     bool settings_differ_from_enclosing_scope = false;
@@ -1023,6 +1027,14 @@ public:
     TemporaryDataOnDiskScopePtr getTempDataOnDisk() const;
     TemporaryDataOnDiskScopePtr getSharedTempDataOnDisk() const;
     void setTempDataOnDisk(TemporaryDataOnDiskScopePtr temp_data_on_disk_);
+
+    /// The temporary-data scope under which every part write creates the scope of its serialization spills: a child of
+    /// the root scope whose limit is the server's limit of all those spills together, or the root scope when that limit
+    /// was not set.
+    TemporaryDataOnDiskScopePtr getSerializationSpillsParentScope() const;
+    /// Creates that scope with the limit: `max_size` bytes, or when they are 0 `max_size_ratio` of the total size of the
+    /// temporary storage. Called once, after the temporary storage is set.
+    void setSerializationSpillsLimit(size_t max_size, double max_size_ratio);
 
     void setFilesystemCachesPath(const String & path);
     void setFilesystemCacheUser(const String & user) const;
@@ -2282,6 +2294,11 @@ public:
 
     bool skipsForcedProjectionCheck() const { return skip_forced_projection_check; }
     void setSkipForcedProjectionCheck() { skip_forced_projection_check = true; }
+    /// A scalar subquery of a hypothetical object can run `EXPLAIN WHATIF`, whose table function runs with the query context.
+    /// Returns false when the object is in validation already.
+    bool tryAddHypotheticalObjectInValidation(const String & object) const;
+    void removeHypotheticalObjectInValidation(const String & object) const;
+    std::vector<String> getHypotheticalObjectsInValidation() const;
     void setRecoveryFromStoredMetadata(bool value) { is_recovery_from_stored_metadata = value; }
 
     bool isAnalyzingBackgroundExpressions() const { return is_analyzing_background_expressions; }
@@ -2497,6 +2514,13 @@ public:
     /// `automatic_parallel_replicas_mode`, except that forcing parallel replicas (`enable_parallel_replicas = 2`) turns the
     /// automatic mode off. Read the mode through it rather than from the setting.
     static UInt64 getAutomaticParallelReplicasMode(const Settings & settings_ref);
+    /// The same for this context, where the automatic mode is off as well
+    /// * in the plan with parallel replicas it builds
+    /// * on a follower, which reads what the initiator asks.
+    UInt64 getAutomaticParallelReplicasMode() const;
+    /// `force_primary_key`, which the plan with parallel replicas of the automatic mode does not check: it does not
+    /// analyze the primary key, and takes the index analysis over from the single-node plan, which checks it.
+    bool forcesPrimaryKey() const;
     bool canUseTaskBasedParallelReplicas() const;
     /// Whether the settings let a query read with parallel replicas, if the automatic mode (when it is on) decides so.
     bool mayUseTaskBasedParallelReplicas() const;

@@ -124,6 +124,7 @@ namespace Setting
     extern const SettingsBool use_concurrency_control;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
+    extern const SettingsBool log_query_settings;
     extern const SettingsBool log_query_views;
     extern const SettingsBool log_queries;
     extern const SettingsUInt64 log_queries_cut_to_length;
@@ -712,7 +713,8 @@ private:
                 result_metadata->getColumns(),
                 local_context,
                 insert_null_as_default,
-                inner_share_nested_offsets);
+                inner_share_nested_offsets,
+                /*nested_sizes_from_defaults=*/ true);
 
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
                 Block(to_convert),
@@ -2083,7 +2085,8 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
         inner_metadata->getColumns(),
         insert_context,
         insert_null_as_default,
-        inner_share_nested_offsets);
+        inner_share_nested_offsets,
+        /*nested_sizes_from_defaults=*/ true);
 
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         Block(to_convert),
@@ -2350,6 +2353,12 @@ void InsertDependenciesBuilder::logQueryView(StorageID view_id, std::exception_p
 
             if (settings[Setting::log_profile_events] != 0)
                 element.profile_counters.emplace(profile_counters);
+
+            if (settings[Setting::log_query_settings])
+            {
+                if (auto it = insert_contexts.find(view_id); it != insert_contexts.end())
+                    element.view_settings = it->second->getSettingsRef().changedToPackedString();
+            }
 
             element.status = event_status;
             element.exception_code = 0;

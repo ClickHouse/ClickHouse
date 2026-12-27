@@ -147,7 +147,7 @@ public:
     /// Readers with streams pass it on to them.
     virtual void updateReadRequestMap(MarkRangesPtr request_map);
 
-    [[nodiscard]] StorageSnapshotPtr getStorageSnapshot() const { return storage_snapshot; }
+    [[nodiscard]] const StorageSnapshotPtr & getStorageSnapshot() const { return storage_snapshot; }
 
     /// Read hints (currently vector-search results) are per-reader state: they are set once after the
     /// reader is created and consumed later by `MergeTreeRangeReader`. They live on the reader rather
