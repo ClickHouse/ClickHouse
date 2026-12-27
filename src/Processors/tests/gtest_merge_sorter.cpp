@@ -825,7 +825,8 @@ TEST(MergeSorter, ReplicatedSparsePayloadKeepsReusingItsRows)
         ColumnPtr payload_column = ColumnReplicated::create(ColumnPtr(std::move(payload)), ColumnPtr(std::move(indexes)));
         return Chunk(Columns{std::move(key), std::move(payload_column)}, rows_in_chunk);
     };
-    Chunks lazy, converted;
+    Chunks lazy;
+    Chunks converted;
     for (size_t parity = 0; parity < 2; ++parity)
     {
         lazy.push_back(make_chunk(parity));
