@@ -148,6 +148,10 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AG
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `ArrayJoin`, with its sizes-only columns.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_ONLY_SIZES = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 2 of `ArrayJoin`, which carries the `array_join_use_nulls`
+/// flag (bit 32). A step with the flag set is not written below it, because an older peer would silently pad with default
+/// values instead of `NULL`s.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_USE_NULLS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `Filter`, which may carry the query condition cache
 /// key. Release 26.12 is at version 23 and knows only version 0 of `Filter`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;

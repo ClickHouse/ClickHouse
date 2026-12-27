@@ -4,9 +4,11 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNothing.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNothing.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
@@ -78,10 +80,11 @@ ColumnWithTypeAndName convertArrayJoinColumn(const ColumnWithTypeAndName & src_c
     return array_col;
 }
 
-ArrayJoinAction::ArrayJoinAction(const Names & columns_, bool is_left_, bool is_unaligned_, size_t max_block_size_, bool enable_lazy_columns_replication_)
+ArrayJoinAction::ArrayJoinAction(const Names & columns_, bool is_left_, bool is_unaligned_, size_t max_block_size_, bool enable_lazy_columns_replication_, bool array_join_use_nulls_)
     : columns(columns_.begin(), columns_.end())
     , is_left(is_left_)
     , is_unaligned(is_unaligned_)
+    , array_join_use_nulls(array_join_use_nulls_)
     , max_block_size(max_block_size_)
     , enable_lazy_columns_replication(enable_lazy_columns_replication_)
 {
@@ -97,13 +100,13 @@ ArrayJoinAction::ArrayJoinAction(const Names & columns_, bool is_left_, bool is_
         function_builder = std::make_unique<FunctionToOverloadResolverAdaptor>(FunctionEmptyArrayToSingle::createImpl());
 }
 
-void ArrayJoinAction::prepare(const Names & columns, ColumnsWithTypeAndName & sample)
+void ArrayJoinAction::prepare(const Names & columns, ColumnsWithTypeAndName & sample, bool array_join_use_nulls)
 {
     NameSet columns_set(columns.begin(), columns.end());
-    prepare(columns_set, sample);
+    prepare(columns_set, sample, array_join_use_nulls);
 }
 
-void ArrayJoinAction::prepare(const NameSet & columns, ColumnsWithTypeAndName & sample)
+void ArrayJoinAction::prepare(const NameSet & columns, ColumnsWithTypeAndName & sample, bool array_join_use_nulls)
 {
     for (auto & current : sample)
     {
@@ -113,7 +116,10 @@ void ArrayJoinAction::prepare(const NameSet & columns, ColumnsWithTypeAndName & 
         if (const auto & type = getArrayJoinDataType(current.type))
         {
             current.column = nullptr;
-            current.type = type->getNestedType();
+            auto nested_type = type->getNestedType();
+            if (array_join_use_nulls)
+                nested_type = makeNullableOrLowCardinalityNullableSafe(nested_type);
+            current.type = nested_type;
         }
         else
             throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN requires array or map argument");
@@ -208,6 +214,33 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
     any_array_map_ptr = block.getByName(*columns.begin()).column->convertToFullColumnIfConst();
     initAnyArray();
 
+    /// Wrap array elements as Nullable so that padding/default values become NULL.
+    /// For LowCardinality(T) the Nullable goes inside the wrapper, i.e. LowCardinality(Nullable(T)),
+    /// so use the low-cardinality-aware conversion for both the type and the column.
+    /// A lazily replicated array (`ColumnReplicated` over a `ColumnArray`) stays lazy: only the elements of its nested
+    /// array are wrapped, so that its copies are not expanded at once (they are cut into windows in `next`).
+    auto wrap_array_elements_as_nullable = [](ColumnWithTypeAndName array_col) -> ColumnWithTypeAndName
+    {
+        const auto & arr_type = assert_cast<const DataTypeArray &>(*array_col.type);
+        auto nested_type = arr_type.getNestedType();
+        auto nullable_nested_type = makeNullableOrLowCardinalityNullableSafe(nested_type);
+        if (!nullable_nested_type->equals(*nested_type))
+        {
+            auto wrap_array = [](const ColumnArray & col_array) -> ColumnPtr
+            {
+                auto nullable_data = makeNullableOrLowCardinalityNullableSafe(col_array.getDataPtr());
+                return ColumnArray::create(nullable_data->assumeMutable(), col_array.getOffsetsPtr());
+            };
+            if (const auto * replicated = typeid_cast<const ColumnReplicated *>(array_col.column.get()))
+                array_col.column = ColumnReplicated::create(
+                    wrap_array(assert_cast<const ColumnArray &>(*replicated->getNestedColumn())), replicated->getIndexesColumn());
+            else
+                array_col.column = wrap_array(assert_cast<const ColumnArray &>(*array_col.column));
+            array_col.type = make_intrusive<DataTypeArray>(nullable_nested_type);
+        }
+        return array_col;
+    };
+
     if (is_unaligned)
     {
         /// Resize all array joined columns to the longest one, (at least 1 if LEFT ARRAY JOIN), padded with default values.
@@ -231,6 +264,9 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
             auto & src_col = block.getByName(name);
 
             ColumnWithTypeAndName array_col = convertArrayJoinColumn(src_col);
+            if (is_left && array_join->array_join_use_nulls)
+                array_col = wrap_array_elements_as_nullable(std::move(array_col));
+
             ColumnsWithTypeAndName tmp_block{array_col, column_of_max_length};
             array_col.column = function_array_resize->build(tmp_block)->execute(tmp_block, array_col.type, rows, /* dry_run = */ false);
 
@@ -252,6 +288,9 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
             }
             /// emptyArrayToSingle is fine with a replicated input, no need to materialize it.
             ColumnWithTypeAndName array_col{getArrayJoinColumn(src_col.column->convertToFullColumnIfConst()), getArrayJoinDataType(src_col.type), src_col.name};
+            /// Wrap before emptyArrayToSingle, so that the single element of an empty array is `NULL`.
+            if (array_join->array_join_use_nulls)
+                array_col = wrap_array_elements_as_nullable(std::move(array_col));
             ColumnsWithTypeAndName tmp_block{array_col};
             non_empty_array_columns[name] = function_builder->build(tmp_block)->execute(tmp_block, array_col.type, array_col.column->size(), /* dry_run = */ false);
         }
@@ -306,6 +345,15 @@ ColumnPtr ArrayJoinResultIterator::cutArrayJoinColumn(const String & name, const
         ? non_empty_array_columns.at(name)->cut(current_row, window_rows)
         : getArrayJoinColumn(column->cut(current_row, window_rows)->convertToFullColumnIfConst()->convertToFullColumnIfReplicated());
     return array_ptr->convertToFullColumnIfConst()->convertToFullColumnIfReplicated();
+}
+
+DataTypePtr ArrayJoinResultIterator::getArrayJoinElementType(const DataTypeArray & type) const
+{
+    /// Under `array_join_use_nulls` the joined columns were already wrapped as `Nullable` in the constructor.
+    auto nested_type = type.getNestedType();
+    if (array_join->array_join_use_nulls)
+        nested_type = makeNullableOrLowCardinalityNullableSafe(nested_type);
+    return nested_type;
 }
 
 bool ArrayJoinResultIterator::hasNext() const
@@ -363,7 +411,7 @@ Block ArrayJoinResultIterator::next()
                 continue;
 
             current.column = array.getDataPtr();
-            current.type = type->getNestedType();
+            current.type = getArrayJoinElementType(*type);
         }
         else if (enable_lazy_columns_replication && isLazyReplicationUseful(current.column))
         {
@@ -420,7 +468,7 @@ Block ArrayJoinResultIterator::nextWithElementFilter()
             if (!is_unaligned && !array.hasEqualOffsets(*cut_any_array))
                 throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH, "Sizes of ARRAY-JOIN-ed arrays do not match");
 
-            element_block.insert({array.getDataPtr(), type->getNestedType(), name});
+            element_block.insert({array.getDataPtr(), getArrayJoinElementType(*type), name});
         }
 
         /// Row columns the filter reads are broadcast to the row's elements.

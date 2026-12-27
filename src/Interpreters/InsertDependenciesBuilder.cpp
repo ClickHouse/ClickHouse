@@ -21,6 +21,7 @@
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
+#include <Storages/StorageView.h>
 
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -150,6 +151,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int TOO_DEEP_RECURSION;
+    extern const int INCORRECT_QUERY;
 }
 
 /// Maximum length of a chain of forwarding storages (`MaterializedView` -> `Alias` -> ...) the probes
@@ -684,6 +686,27 @@ private:
 
         pipeline.resize(1);
         pipeline.dropTotalsAndExtremes();
+
+        /// The target table of the view has the column types fixed at creation time, but the `SELECT` runs
+        /// with the settings of the `INSERT`, possibly overridden by `SETTINGS` clauses of the view query.
+        /// `LEFT ARRAY JOIN` under `array_join_use_nulls` makes the joined columns `Nullable`, which cannot be
+        /// stored into the non-`Nullable` columns of the target table. Report it explicitly, like `StorageView`
+        /// does for ordinary views.
+        /// A column that is `Nullable` regardless of the setting is converted as it always was.
+        auto analyze = [](const ASTPtr & query, const ContextPtr & analyze_context)
+        {
+            InterpreterSelectQueryAnalyzer analyze_interpreter(
+                query, analyze_context, SelectQueryOptions().ignoreAccessCheck().analyze(), analyze_context->getViewSource());
+            return *analyze_interpreter.getSampleBlock();
+        };
+        if (arrayJoinUseNullsChangedNullability(select_query, local_context, pipeline.getHeader(), inner_metadata->getSampleBlock(), analyze))
+        {
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                            "Query from materialized view {} returned Nullable column having not Nullable type in the target table {}. "
+                            "If query from materialized view has LEFT ARRAY JOIN, it may be caused by different values of 'array_join_use_nulls' setting. "
+                            "You may explicitly specify 'array_join_use_nulls' in the SETTINGS clause of the materialized view query to avoid this error",
+                            view_id.getFullTableName(), inner_id.getFullTableName());
+        }
 
         bool insert_null_as_default = false;
 
