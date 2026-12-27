@@ -1,4 +1,6 @@
 -- FINAL of engines that build values from several rows must not prune by an index over such a value.
+SET use_skip_indexes = 1, use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1;
+
 DROP TABLE IF EXISTS t_sum;
 CREATE TABLE t_sum (k UInt64, v UInt64, INDEX idx_v v TYPE minmax GRANULARITY 1) ENGINE = SummingMergeTree(v) ORDER BY k;
 SYSTEM STOP MERGES t_sum;
@@ -15,10 +17,31 @@ INSERT INTO t_agg VALUES (1, 1);
 SELECT k, v FROM t_agg FINAL WHERE v = 2;
 DROP TABLE t_agg;
 
+-- Each part is rejected by one of the two indexes, while the merged row matches both conditions.
 DROP TABLE IF EXISTS t_coal;
-CREATE TABLE t_coal (k UInt64, a Nullable(UInt64), b Nullable(UInt64), INDEX idx_a a TYPE minmax GRANULARITY 1) ENGINE = CoalescingMergeTree ORDER BY k;
+CREATE TABLE t_coal (k UInt64, a Nullable(UInt64), b Nullable(UInt64), INDEX idx_a a TYPE minmax GRANULARITY 1, INDEX idx_b b TYPE minmax GRANULARITY 1) ENGINE = CoalescingMergeTree ORDER BY k;
 SYSTEM STOP MERGES t_coal;
 INSERT INTO t_coal VALUES (1, 1, NULL);
 INSERT INTO t_coal VALUES (1, NULL, 2);
 SELECT k, a, b FROM t_coal FINAL WHERE b = 2 AND a = 1;
 DROP TABLE t_coal;
+
+-- An index over a column that is not aggregated is still used.
+DROP TABLE IF EXISTS t_agg_plain;
+CREATE TABLE t_agg_plain (k UInt64, p UInt64, v SimpleAggregateFunction(sum, UInt64), INDEX idx_p p TYPE minmax GRANULARITY 1) ENGINE = AggregatingMergeTree ORDER BY k
+SETTINGS allow_dimensions_outside_sorting_key = 1;
+INSERT INTO t_agg_plain VALUES (1, 1, 1);
+SELECT k, p, v FROM t_agg_plain FINAL WHERE p = 1 SETTINGS force_data_skipping_indices = 'idx_p';
+DROP TABLE t_agg_plain;
+
+-- The replicas of the distributed index analysis must not use the index either: their analysis query is not FINAL.
+DROP TABLE IF EXISTS t_sum_dist;
+CREATE TABLE t_sum_dist (k UInt64, v UInt64, INDEX idx_v v TYPE minmax GRANULARITY 1) ENGINE = SummingMergeTree(v) ORDER BY k
+SETTINGS distributed_index_analysis_min_parts_to_activate = 0, distributed_index_analysis_min_indexes_bytes_to_activate = 0;
+SYSTEM STOP MERGES t_sum_dist;
+INSERT INTO t_sum_dist VALUES (1, 1);
+INSERT INTO t_sum_dist VALUES (1, 1);
+SELECT k, v FROM t_sum_dist FINAL WHERE v = 2
+SETTINGS allow_experimental_parallel_reading_from_replicas = 0, cluster_for_parallel_replicas = 'parallel_replicas',
+    distributed_index_analysis = 1, distributed_index_analysis_for_non_shared_merge_tree = 1, send_logs_level = 'error';
+DROP TABLE t_sum_dist;

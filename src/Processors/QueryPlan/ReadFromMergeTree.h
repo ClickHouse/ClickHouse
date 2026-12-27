@@ -358,6 +358,8 @@ public:
         bool use_skip_indexes_for_disjunctions;
         bool use_skip_indexes_if_final_exact_mode;
         bool use_skip_indexes_on_data_read;
+        /// Some skip indexes are not used because `FINAL` builds the values they index from several rows (see `buildOffsetAndSkipIndexConditions`).
+        bool final_rejected_skip_indexes = false;
         std::optional<std::unordered_set<String>> part_values; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- returned by `MergeTreeDataSelectExecutor::filterPartsByVirtualColumns`
     };
 
@@ -721,7 +723,7 @@ public:
         [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
         const ContextPtr & query_context,
         bool is_final,
-        bool final_builds_values_from_several_rows = false);
+        const NameSet * columns_kept_by_final = nullptr);
 
     /// The primary-key condition of `buildIndexes`.
     static ConditionTemplate<KeyCondition>::Ptr buildPrimaryKeyCondition(

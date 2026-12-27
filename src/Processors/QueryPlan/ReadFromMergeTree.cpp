@@ -20,6 +20,8 @@
 #include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
@@ -4075,6 +4077,40 @@ bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const To
     return true;
 }
 
+/// For the engines whose `FINAL` builds some values from several rows, the columns whose merged value is still the value
+/// of one input row, the same row for all of them: the columns of the partition and sorting keys, and the columns
+/// `AggregatingMergeTree` does not aggregate. A merged row matching a filter over these columns keeps its input row,
+/// so the exact mode can restore the key. `std::nullopt` for the other engines, whose merged row is one of the input rows.
+static std::optional<NameSet> columnsKeptByFinal(const MergeTreeData::MergingParams & merging_params, const StorageInMemoryMetadata & metadata)
+{
+    if (merging_params.mode != MergeTreeData::MergingParams::Summing
+        && merging_params.mode != MergeTreeData::MergingParams::Aggregating
+        && merging_params.mode != MergeTreeData::MergingParams::Coalescing)
+        return std::nullopt;
+
+    NameSet result;
+    for (const auto & column : metadata.getColumnsRequiredForPartitionKey())
+        result.insert(column);
+    for (const auto & column : metadata.getColumnsRequiredForSortingKey())
+        result.insert(column);
+
+    if (merging_params.mode == MergeTreeData::MergingParams::Aggregating)
+    {
+        for (const auto & column : metadata.getColumns().getAllPhysical())
+        {
+            bool is_aggregated = anyInTypeTree(*column.type, [](const IDataType & type)
+            {
+                return typeid_cast<const DataTypeAggregateFunction *>(&type)
+                    || dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName());
+            });
+            if (!is_aggregated)
+                result.insert(column.name);
+        }
+    }
+
+    return result;
+}
+
 void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     ReadFromMergeTree::Indexes & indexes,
     const IndexAnalysisFilter & filter,
@@ -4084,7 +4120,7 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
     const ContextPtr & query_context,
     bool is_final,
-    bool final_builds_values_from_several_rows)
+    const NameSet * columns_kept_by_final)
 {
     const auto & primary_key = metadata_snapshot->getPrimaryKey();
     const auto & settings = query_context->getSettingsRef();
@@ -4148,14 +4184,17 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         if (index_helper->isInert())
             continue;
 
-        /// `FINAL` of `SummingMergeTree`, `AggregatingMergeTree` and `CoalescingMergeTree` builds non-key values from several rows,
-        /// so an index over such a value can reject every input row of a key whose merged row matches.
-        if (is_final && final_builds_values_from_several_rows)
+        /// `FINAL` of `SummingMergeTree`, `AggregatingMergeTree` and `CoalescingMergeTree` builds some values from several rows,
+        /// so an index over such a value can reject every input row of a key whose merged row matches, and the exact mode
+        /// has no row to restore the key from. Without the exact mode the result is allowed to be inexact anyway.
+        if (is_final && columns_kept_by_final && settings[Setting::use_skip_indexes_if_final_exact_mode])
         {
-            const auto key_columns = sortingKeyNamesSafeBeforeFinal(primary_key);
             const auto & index_columns = index.column_names;
-            if (!std::all_of(index_columns.begin(), index_columns.end(), [&](const auto & c) { return key_columns.contains(c); }))
+            if (!std::all_of(index_columns.begin(), index_columns.end(), [&](const auto & c) { return columns_kept_by_final->contains(c); }))
+            {
+                indexes.final_rejected_skip_indexes = true;
                 continue;
+            }
         }
 
         ConditionTemplate<MergeTreeIndexConditionPtr>::Factory factory;
@@ -4250,12 +4289,13 @@ void ReadFromMergeTree::buildIndexes(
         = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(
             metadata_snapshot, data, parts, filter.dag->predicate, query_context, keepSetElementsForParallelReplicas(query_context));
 
+    std::optional<NameSet> columns_kept_by_final;
+    if (query_info_.isFinal())
+        columns_kept_by_final = columnsKeptByFinal(data.merging_params, *metadata_snapshot);
+
     buildOffsetAndSkipIndexConditions(
         *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
-        query_info_.isFinal(),
-        data.merging_params.mode == MergeTreeData::MergingParams::Summing
-            || data.merging_params.mode == MergeTreeData::MergingParams::Aggregating
-            || data.merging_params.mode == MergeTreeData::MergingParams::Coalescing);
+        query_info_.isFinal(), columns_kept_by_final ? &*columns_kept_by_final : nullptr);
 }
 
 String SkipIndexOrderCache::makeKey(const IMergeTreeDataPart & part)
@@ -4867,6 +4907,8 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             /// The replicas' analysis query is not FINAL, so they would use the skip indexes `use_skip_indexes_if_final = 0` disables.
             && !(query_info_.isFinal() && !settings[Setting::use_skip_indexes_if_final] && settings[Setting::use_skip_indexes]
                 && !metadata_snapshot->getSecondaryIndices().empty())
+            /// Nor would they leave out the indexes over the values `FINAL` builds from several rows.
+            && !indexes->final_rejected_skip_indexes
             && settings[Setting::distributed_index_analysis]
             && (settings[Setting::distributed_index_analysis_for_non_shared_merge_tree] || data.isSharedStorage())
             && (total_parts >= distributed_index_analysis_min_parts_to_activate)
