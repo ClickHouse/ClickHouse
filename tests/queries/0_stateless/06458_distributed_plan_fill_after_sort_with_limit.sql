@@ -1,6 +1,5 @@
--- `WITH FILL` between a sort that keeps the first rows of each task and the limit. The first rows after the fill need only
--- the first rows before it, so the check of the exchange places must accept the plan. The new rows can break the order, so
--- it must refuse a plan that sorts the rows again.
+-- `WITH FILL` between a sort that keeps the first rows of each task and the limit. The fill must get only the first rows of
+-- all tasks, so a plan needs a limit directly above the gather. Both planners add it, and a document must have it.
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 SET distributed_plan_execute_locally = 1, distributed_plan_max_rows_to_broadcast = 0, max_rows_to_group_by = 0;
@@ -34,30 +33,24 @@ RUN PLAN $plan${"version": 1, "result": "l", "nodes": [
   {"id": "r", "op": "read", "table": "t_fill_limit", "columns": ["x"], "mode": "parallel"},
   {"id": "s", "op": "sort", "input": "r", "by": ["x"], "limit": 5},
   {"id": "g", "op": "exchange", "kind": "gather", "input": "s", "sorted_by": ["x"]},
-  {"id": "f", "op": "fill", "input": "g", "by": ["x WITH FILL"]},
+  {"id": "m", "op": "limit", "input": "g", "limit": 5},
+  {"id": "f", "op": "fill", "input": "m", "by": ["x WITH FILL"]},
   {"id": "l", "op": "limit", "input": "f", "limit": 5}]}$plan$;
 
--- The limit needs more rows than each task keeps
+-- No limit above the gather
 RUN PLAN $plan${"version": 1, "result": "l", "nodes": [
   {"id": "r", "op": "read", "table": "t_fill_limit", "columns": ["x"], "mode": "parallel"},
   {"id": "s", "op": "sort", "input": "r", "by": ["x"], "limit": 5},
   {"id": "g", "op": "exchange", "kind": "gather", "input": "s", "sorted_by": ["x"]},
   {"id": "f", "op": "fill", "input": "g", "by": ["x WITH FILL"]},
-  {"id": "l", "op": "limit", "input": "f", "limit": 6}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "l", "op": "limit", "input": "f", "limit": 5}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
--- No limit
+-- The limit above the gather needs more rows than each task keeps
 RUN PLAN $plan${"version": 1, "result": "f", "nodes": [
   {"id": "r", "op": "read", "table": "t_fill_limit", "columns": ["x"], "mode": "parallel"},
   {"id": "s", "op": "sort", "input": "r", "by": ["x"], "limit": 5},
   {"id": "g", "op": "exchange", "kind": "gather", "input": "s", "sorted_by": ["x"]},
-  {"id": "f", "op": "fill", "input": "g", "by": ["x WITH FILL"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
-
--- A sort above the fill
-RUN PLAN $plan${"version": 1, "result": "t", "nodes": [
-  {"id": "r", "op": "read", "table": "t_fill_limit", "columns": ["x"], "mode": "parallel"},
-  {"id": "s", "op": "sort", "input": "r", "by": ["x"], "limit": 5},
-  {"id": "g", "op": "exchange", "kind": "gather", "input": "s", "sorted_by": ["x"]},
-  {"id": "f", "op": "fill", "input": "g", "by": ["x WITH FILL"]},
-  {"id": "t", "op": "sort", "input": "f", "by": ["x"], "limit": 5}]}$plan$; -- { serverError BAD_ARGUMENTS }
+  {"id": "m", "op": "limit", "input": "g", "limit": 6},
+  {"id": "f", "op": "fill", "input": "m", "by": ["x WITH FILL"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_fill_limit;
