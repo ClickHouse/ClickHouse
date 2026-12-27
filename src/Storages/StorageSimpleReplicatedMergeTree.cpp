@@ -129,6 +129,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_pause_before_adding_fetched_part[];
+    extern const char simple_replicated_merge_tree_pause_before_adding_merged_part[];
     extern const char simple_replicated_merge_tree_pause_before_registering_fetched_part[];
     extern const char simple_replicated_merge_tree_session_expired[];
     extern const char simple_replicated_merge_tree_pause_before_removing_lost_part[];
@@ -3951,6 +3952,9 @@ bool StorageSimpleReplicatedMergeTree::commitMergedOrMutatedPart(MutableDataPart
     if (!registerReplicaForPart(zookeeper, part->info, part_name, header, &may_be_registered))
         return false;
 
+    /// The other replicas can see that this replica has the part, while the part is not in its working set yet.
+    FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_adding_merged_part);
+
     /// The part is in the common set of parts, as the replica has just registered itself for it. The state in memory
     /// is not checked, because it can be obsolete. If the part is removed from the common set right now,
     /// it will be removed from the replica when the replica finds it out.
@@ -3990,7 +3994,14 @@ void StorageSimpleReplicatedMergeTree::waitForPartBeingAdded(const String & part
         if (shutdown_called)
             return true;
         if (until_in_working_set)
-            return !mayBeBeingCommitted(part_name);
+        {
+            if (getPartIfExists(part_name, {DataPartState::Active, DataPartState::Outdated}))
+                return true;
+
+            /// The part is being added by an `INSERT`, or by a merge, a mutation or a query that stores a duplicate:
+            /// these register the replica for the part while the part is in the `PreActive` state, see `commitMergedOrMutatedPart`.
+            return !mayBeBeingCommitted(part_name) && !getPartIfExists(part_name, {DataPartState::PreActive});
+        }
         return commits_with_unknown_part_names == 0 && !parts_being_moved_to_their_places.contains(part_name);
     });
 }
@@ -4043,13 +4054,21 @@ bool StorageSimpleReplicatedMergeTree::commitRenamedPart(const DataPartPtr & par
 
         if (!isInRemovedRange(part->info))
         {
-            auto parts_lock = lockParts();
-            transaction.commit(parts_lock);
+            {
+                auto parts_lock = lockParts();
+                transaction.commit(parts_lock);
+            }
+            /// For `waitForPartBeingAdded`.
+            state_changed.notify_all();
             return true;
         }
     }
 
     transaction.rollback();
+    {
+        std::lock_guard state_lock(state_mutex);
+        state_changed.notify_all();
+    }
     return false;
 }
 
