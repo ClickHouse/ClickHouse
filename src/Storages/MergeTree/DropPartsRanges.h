@@ -38,6 +38,8 @@ public:
     /// Remove DROP_RANGE from map
     void removeDropPart(const ReplicatedMergeTreeLogEntryPtr & entry);
 
+    /// Remove all DROP_RANGEs from map
+    void clear();
 };
 
 }

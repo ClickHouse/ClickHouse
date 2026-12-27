@@ -17,6 +17,7 @@
 #include <Common/assert_cast.h>
 #include <Common/HashTable/Hash.h>
 #include <base/arithmeticOverflow.h>
+#include <base/unaligned.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
 #include <algorithm>
@@ -112,7 +113,8 @@ ColumnPtr gatherArrayRows(
             const size_t size = offsets_data[row] - offset;
             if (size == 1)
             {
-                *out++ = static_cast<Index>(offset);
+                *out = static_cast<Index>(offset);
+                ++out;
                 continue;
             }
             for (size_t j = 0; j < size; ++j)
@@ -501,7 +503,7 @@ ColumnArray::serializeValueIntoArena(size_t n, Arena & arena, char const *& begi
     size_t offset = offsetAt(n);
 
     char * pos = arena.allocContinue(sizeof(array_size), begin);
-    memcpy(pos, &array_size, sizeof(array_size));
+    unalignedStoreLittleEndian<size_t>(pos, array_size);
 
     std::string_view res(pos, sizeof(array_size));
 
@@ -519,7 +521,7 @@ char * ColumnArray::serializeValueIntoMemory(size_t n, char * memory, const ICol
     size_t array_size = sizeAt(n);
     size_t offset = offsetAt(n);
 
-    memcpy(memory, &array_size, sizeof(array_size));
+    unalignedStoreLittleEndian<size_t>(memory, array_size);
     memory += sizeof(array_size);
     for (size_t i = 0; i < array_size; ++i)
         memory = getData().serializeValueIntoMemory(offset + i, memory, settings);
@@ -1611,7 +1613,8 @@ void ColumnArray::filterString(FilterView filt)
             }
 
             prev_res_offset += array_size;
-            src_offsets[prev_res_array_offset++] = prev_res_offset;
+            src_offsets[prev_res_array_offset] = prev_res_offset;
+            ++prev_res_array_offset;
         }
 
         if (array_size)
@@ -1696,7 +1699,8 @@ void ColumnArray::filterTuple(FilterView filt)
         if (filt[i])
         {
             current_offset += res_offsets[i] - prev_offset;
-            res_offsets[offset_size++] = current_offset;
+            res_offsets[offset_size] = current_offset;
+            ++offset_size;
         }
         prev_offset = res_offsets[i];
     }
@@ -1811,7 +1815,8 @@ void ColumnArray::filterGeneric(FilterView filt)
         if (filt[i])
         {
             current_offset += res_offsets[i] - prev_offset;
-            res_offsets[offset_size++] = current_offset;
+            res_offsets[offset_size] = current_offset;
+            ++offset_size;
         }
 
         prev_offset = res_offsets[i];

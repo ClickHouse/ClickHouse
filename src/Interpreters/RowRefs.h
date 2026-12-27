@@ -352,7 +352,8 @@ struct RowRefList
             }
 
             /// Range mode (inline ref / rerange run): consecutive rows live in one block, only row_no advances.
-            if (--range_remaining)
+            --range_remaining;
+            if (range_remaining)
                 ++range_word;
         }
 

@@ -112,11 +112,13 @@ namespace
                 size_t cur_line = 1;
                 while (char_index != promql_query.length())
                 {
-                    char c = promql_query[char_index++];
+                    char c = promql_query[char_index];
+                    ++char_index;
                     /// ANTLR4 considers only '\n' as end-of-line (see LexerATNSimulator::consume()).
                     if (c == '\n')
                     {
-                        if (++cur_line == line)
+                        ++cur_line;
+                        if (cur_line == line)
                             break;
                     }
                 }
@@ -1223,7 +1225,7 @@ namespace
 
 #endif
 
-bool PrometheusQueryParsingUtil::tryParseQuery([[maybe_unused]] std::string_view input, [[maybe_unused]] UInt32 time_scale, [[maybe_unused]] PrometheusQueryTree & res_query, [[maybe_unused]] String * error_message, [[maybe_unused]] size_t * error_pos)
+bool PrometheusQueryParsingUtil::tryParseQuery(std::string_view input, UInt32 time_scale, PrometheusQueryTree & res_query, String * error_message, size_t * error_pos)
 {
 #if USE_ANTLR4_GRAMMARS
     ErrorListener error_listener{input};
@@ -1285,6 +1287,7 @@ bool PrometheusQueryParsingUtil::tryParseQuery([[maybe_unused]] std::string_view
     res_query = PrometheusQueryTree{std::move(parsed_nodes), parsed_root, time_scale};
     return true;
 #else
+    UNUSED(input, time_scale, res_query, error_message, error_pos);
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ANTLR4 support is disabled");
 #endif
 

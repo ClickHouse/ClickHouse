@@ -274,7 +274,8 @@ static void fuzzerSigalrmHandler(int sig, siginfo_t * info, void * ctx)
                 int tmp = rc;
                 do
                 {
-                    err_buf[--pos] = '0' + (tmp % 10);
+                    --pos;
+                    err_buf[pos] = '0' + (tmp % 10);
                     tmp /= 10;
                 } while (tmp > 0 && pos > 0);
                 signalSafeWrite(err_buf + pos);

@@ -92,7 +92,9 @@ void RabbitMQPublisher::setupChannel()
 
     /// Delivery tags are scoped per channel.
     delivery_tag = 0;
-    channel_id = channel_id_base + "_" + std::to_string(channel_id_counter++);
+    const UInt64 counter = channel_id_counter;
+    ++channel_id_counter;
+    channel_id = channel_id_base + "_" + std::to_string(counter);
     channel_ready = true;
     LOG_DEBUG(log, "Producer's channel {} is ready", channel_id);
 }
