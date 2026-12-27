@@ -12442,6 +12442,10 @@ If true, ALTER MODIFY COLUMN on a named Tuple that only adds new subfields is me
 Set to false to force the old full-mutation behavior.
 )", 0, \
         {"26.8", false, false, "New setting to control metadata-only ALTER for named Tuple subfield additions."}) \
+    DECLARE(Bool, allow_experimental_distributed_bucket_map, false, R"(
+Allow creating `Distributed` tables with the `bucket_map_zookeeper_path` setting. Such a table routes rows to shards by a bucket map stored in ZooKeeper instead of the shard weights.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to enable the experimental bucket map of `Distributed` tables."}) \
     DECLARE(Bool, enable_streaming_queries, false, R"(
 Allow `SELECT ... FROM t STREAM [CURSOR '{...}']` continuous queries.
 When off, any table expression using the `STREAM` modifier is rejected
