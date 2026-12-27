@@ -332,6 +332,8 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
 
     auto wait_for_slots_and_start_threads = [&, waiter]
     {
+        /// An overloaded server has such a thread for every query, so it looks less often while no slot is granted.
+        std::chrono::milliseconds pause{1};
         UniqueLock lock(waiter->mutex);
         while (!waiter->finished && has_parts())
         {
@@ -339,6 +341,7 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
             {
                 if (auto granted_slot = cpu_slots->tryAcquire())
                 {
+                    pause = std::chrono::milliseconds(1);
                     ThreadGroupSwitcher switcher(thread_group, ThreadName::MERGETREE_INDEX);
                     start_thread(std::move(granted_slot));
                     start_threads();
@@ -350,7 +353,8 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
                 stopped.store(true, std::memory_order_relaxed);
                 return;
             }
-            waiter->finished_cv.wait_for(lock.getUnderlyingLock(), std::chrono::milliseconds(1));
+            waiter->finished_cv.wait_for(lock.getUnderlyingLock(), pause);
+            pause = std::min(pause * 2, std::chrono::milliseconds(8));
         }
     };
 
