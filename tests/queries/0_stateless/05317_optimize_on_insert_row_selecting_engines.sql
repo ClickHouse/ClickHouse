@@ -4,6 +4,8 @@
 
 SET async_insert = 0;
 SET log_queries = 1;
+-- Disable force_primary_key_reverse_order: the test checks the stored order of the rows.
+SET force_primary_key_reverse_order = 0;
 
 -- Unique keys in shuffled order: every row is kept, sorted.
 CREATE TABLE t_unique (k UInt64, ver UInt32, s String, lc LowCardinality(String), a Array(LowCardinality(String)), f Nullable(Float64))
@@ -103,11 +105,20 @@ SELECT count() > 0, countIf(merge_algorithm != 'Vertical')
 FROM system.part_log
 WHERE database = currentDatabase() AND table = 't_vertical' AND event_type = 'MergeParts' AND event_date >= yesterday();
 
--- Invalid values are rejected even when no key repeats.
+-- Rows with another sign than 1 and -1 are kept when the check before the merge is disabled, the others still cancel.
+CREATE TABLE t_versioned_invalid (k UInt64, ver UInt32, sign Int8, s String) ENGINE = VersionedCollapsingMergeTree(sign, ver) ORDER BY k
+SETTINGS add_implicit_sign_column_constraint_for_collapsing_engine = 0;
+SET log_comment = '05317_versioned_invalid';
+INSERT INTO t_versioned_invalid VALUES (2, 1, 1, 'g'), (1, 1, 1, 'a'), (1, 1, 0, 'b'), (1, 1, -1, 'c'), (1, 1, 5, 'd'), (1, 2, 3, 'e'), (2, 1, 7, 'f');
+SELECT * FROM t_versioned_invalid ORDER BY ALL;
+
+-- The merge rejects invalid values even when no key repeats and the check before the merge is disabled.
 SET log_comment = '05317_invalid';
-CREATE TABLE t_bad_sign (k UInt64, sign Int8, s String) ENGINE = CollapsingMergeTree(sign) ORDER BY k;
+CREATE TABLE t_bad_sign (k UInt64, sign Int8, s String) ENGINE = CollapsingMergeTree(sign) ORDER BY k
+SETTINGS add_implicit_sign_column_constraint_for_collapsing_engine = 0;
 INSERT INTO t_bad_sign VALUES (1, 1, 'a'), (2, 2, 'b'); -- { serverError INCORRECT_DATA }
-CREATE TABLE t_bad_deleted (k UInt64, ver UInt32, is_deleted UInt8, s String) ENGINE = ReplacingMergeTree(ver, is_deleted) ORDER BY k;
+CREATE TABLE t_bad_deleted (k UInt64, ver UInt32, is_deleted UInt8, s String) ENGINE = ReplacingMergeTree(ver, is_deleted) ORDER BY k
+SETTINGS add_implicit_is_deleted_column_constraint_for_replacing_engine = 0;
 INSERT INTO t_bad_deleted VALUES (1, 1, 0, 'a'), (2, 1, 2, 'b'); -- { serverError INCORRECT_DATA }
 
 -- Which INSERTs skipped the merge, and which merged the key columns only.

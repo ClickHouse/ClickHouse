@@ -25,6 +25,11 @@
 10	45
 150	0	0
 1	0
+1	1	0	b
+1	1	5	d
+1	2	3	e
+2	1	1	g
+2	1	7	f
 05317_cancel	0	1
 05317_collapse	0	1
 05317_collapse_unique	1	0
@@ -35,4 +40,5 @@
 05317_runs	0	1
 05317_unique	1	0
 05317_versioned	0	1
+05317_versioned_invalid	0	1
 05317_versioned_unique	1	0
