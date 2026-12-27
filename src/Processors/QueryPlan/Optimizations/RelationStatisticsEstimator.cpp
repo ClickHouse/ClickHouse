@@ -3,6 +3,7 @@
 
 #include <algorithm>
 
+#include <Columns/ColumnConst.h>
 #include <Core/Settings.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
@@ -238,8 +239,8 @@ UnaryStepStatsKind classifyUnaryStepStats(const IQueryPlanStep & step)
 }
 
 /// A runtime filter prunes nothing at plan time, so it must not count as a filter when estimating.
-/// True for a `__applyFilter` call or an always-true `x = x`, an `and` of such predicates, or an `or`
-/// with at least one such operand. Aliases are looked through.
+/// True for a `__applyFilter` call, an always-true `x = x` or a true constant, also under `materialize`, an `and` of
+/// such predicates, or an `or` with at least one such operand. Aliases are looked through.
 bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
 {
     if (!node)
@@ -248,8 +249,14 @@ bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
     if (node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
         return prunesNothingAtPlanTime(node->children.front());
 
+    auto is_true_constant = [&]
+    {
+        const auto constant = ActionsDAG::tryFoldPredicateThroughMaterialize(node);
+        return constant && constant->getBool(0);
+    };
+
     if (node->type != ActionsDAG::ActionType::FUNCTION || !node->function_base)
-        return false;
+        return is_true_constant();
 
     const auto & function_name = node->function_base->getName();
     if (function_name == "__applyFilter" || isAlwaysTrueEquality(*node))
@@ -266,7 +273,7 @@ bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
     if (function_name == "or")
         return std::ranges::any_of(node->children, prunesNothingAtPlanTime);
 
-    return false;
+    return is_true_constant();
 }
 
 /// The conditions on the rows of a read: the filter above it and the `PREWHERE`, as MergeTree estimates them, and the row policy.

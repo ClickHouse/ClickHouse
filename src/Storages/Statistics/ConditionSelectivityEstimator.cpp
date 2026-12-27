@@ -422,6 +422,13 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
         auto func = node.toFunctionNode();
         size_t num_args = func.getArgumentsSize();
 
+        /// NULL stays undecided: `ALWAYS_FALSE` would become `ALWAYS_TRUE` under `NOT`.
+        if (auto folded = ActionsDAG::tryFoldPredicateThroughMaterialize(func.getDAGNode()); folded && !folded->isNullAt(0))
+        {
+            out.function = folded->getBool(0) ? RPNElement::ALWAYS_TRUE : RPNElement::ALWAYS_FALSE;
+            return true;
+        }
+
         String func_name = func.getFunctionName();
         auto atom_it = atom_map.find(func_name);
         if (atom_it == atom_map.end())
@@ -443,13 +450,6 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
 
             out.finalized = true;
             return false;
-        }
-
-        /// NULL stays undecided: `ALWAYS_FALSE` would become `ALWAYS_TRUE` under `NOT`.
-        if (auto folded = ActionsDAG::tryFoldPredicateThroughMaterialize(func.getDAGNode()); folded && !folded->isNullAt(0))
-        {
-            out.function = folded->getBool(0) ? RPNElement::ALWAYS_TRUE : RPNElement::ALWAYS_FALSE;
-            return true;
         }
 
         if (num_args == 1)
