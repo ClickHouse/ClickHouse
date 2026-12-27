@@ -390,7 +390,7 @@ static SplitResult trySplitNonIntersectingParts(
     return {.non_intersecting_plan = std::make_unique<QueryPlan>(std::move(*plan))};
 }
 
-void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::Nodes & nodes [[maybe_unused]], const QueryPlanOptimizationSettings & optimization_settings)
+void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, const QueryPlanOptimizationSettings & optimization_settings)
 {
     /// Match ReadFromMergeTree at the bottom of the stack.
     /// This runs after optimizePrimaryKeyConditionAndLimit, so the WHERE filter

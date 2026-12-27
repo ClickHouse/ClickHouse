@@ -380,7 +380,7 @@ protected:
 
             UInt64 num_rows = columns.empty() ? 0 : columns.front()->size();
             if (!columns.empty())
-                fillVirtualColumns(columns, num_rows);
+                fillVirtualColumns();
 
             if (block_start_rows)
             {
@@ -675,7 +675,7 @@ private:
         return chunk;
     }
 
-    void fillVirtualColumns([[maybe_unused]] Columns & result_columns, [[maybe_unused]] UInt64 num_rows) const
+    void fillVirtualColumns() const
     {
         if (!virtual_columns.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown virtual columns: '{}'", virtual_columns.getNames());

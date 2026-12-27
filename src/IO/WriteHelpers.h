@@ -1323,11 +1323,6 @@ inline void writeTimeTextISO(Time64 time64, UInt32 scale, WriteBuffer & buf, con
     buf.write('Z');
 }
 
-inline void writeTimeTextCutTrailingZerosAlignToGroupOfThousands(Time64 time64, UInt32 scale, WriteBuffer & buf, [[maybe_unused]]const DateLUTImpl & time_zone = DateLUT::instance())
-{
-    writeTime64Text<':', '.', true>(time64, scale, buf);
-}
-
 /// Methods for output in binary format.
 template <is_trivially_serializable T>
 inline void writeBinary(const T & x, WriteBuffer & buf) { writePODBinary(x, buf); }

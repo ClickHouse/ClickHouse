@@ -85,8 +85,7 @@ private:
         const ServerSettings & server_settings,
         Poco::Net::ServerSocket & socket,
         const std::string & host,
-        UInt16 port,
-        [[maybe_unused]] bool secure = false) const;
+        UInt16 port) const;
 
     /// `authenticates_users` receives whether the handlers of the stack authenticate users by the credentials of the client
     /// (see `ProtocolServerAdapter::authenticatesUsers`).
@@ -96,7 +95,6 @@ private:
         const std::string & protocol,
         Poco::Net::HTTPServerParams::Ptr http_params,
         AsynchronousMetrics & async_metrics,
-        bool & is_secure,
         ServerType::Type & protocol_type,
         bool & authenticates_users);
 

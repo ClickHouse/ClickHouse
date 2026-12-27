@@ -28,7 +28,7 @@ using JoinPtr = std::shared_ptr<IJoin>;
 class PasteJoinAlgorithm final : public IMergingAlgorithm
 {
 public:
-    explicit PasteJoinAlgorithm(JoinPtr table_join, const SharedHeaders & input_headers, size_t max_block_size_);
+    explicit PasteJoinAlgorithm(JoinPtr table_join, const SharedHeaders & input_headers);
 
     [[nodiscard]] const char * getName() const override { return "PasteJoinAlgorithm"; }
     void initialize(Inputs inputs) override;
@@ -68,7 +68,6 @@ public:
         JoinPtr table_join,
         SharedHeaders & input_headers,
         SharedHeader output_header,
-        size_t max_block_size,
         UInt64 limit_hint = 0);
 
     String getName() const override { return "PasteJoinTransform"; }

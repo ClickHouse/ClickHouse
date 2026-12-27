@@ -755,8 +755,7 @@ Poco::Net::SocketAddress Server::socketBindListen(
     const ServerSettings & server_settings,
     Poco::Net::ServerSocket & socket,
     const std::string & host,
-    UInt16 port,
-    [[maybe_unused]] bool secure) const
+    UInt16 port) const
 {
     return DB::socketBindListen(server_settings, socket, host, port, &logger());
 }
@@ -3496,7 +3495,7 @@ try
                 {
 #if USE_SSL
                     Poco::Net::SecureServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                    auto address = socketBindListen(server_settings, socket, listen_host, port);
                     socket.setReceiveTimeout(Poco::Timespan(server_settings[ServerSetting::keeper_server_socket_receive_timeout_sec], 0));
                     socket.setSendTimeout(Poco::Timespan(server_settings[ServerSetting::keeper_server_socket_send_timeout_sec], 0));
                     return ProtocolServerAdapter(
@@ -3580,7 +3579,7 @@ try
                     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
                     Poco::Net::SecureServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                    auto address = socketBindListen(server_settings, socket, listen_host, port);
                     socket.setReceiveTimeout(http_context->getReceiveTimeout());
                     socket.setSendTimeout(http_context->getSendTimeout());
                     return ProtocolServerAdapter(
@@ -4649,7 +4648,6 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     const std::string & protocol,
     Poco::Net::HTTPServerParams::Ptr http_params,
     AsynchronousMetrics & async_metrics,
-    bool & is_secure,
     ServerType::Type & protocol_type,
     bool & authenticates_users)
 {
@@ -4725,6 +4723,7 @@ std::unique_ptr<TCPProtocolStackFactory> Server::buildProtocolStackFromConfig(
     /// `tls` and `proxy1` only wrap another protocol; the innermost layer of the chain is
     /// what the server actually speaks, and it determines which metrics are reported for it.
     std::string leaf_type;
+    bool is_secure = false;
     bool has_proxy = false;
 
     while (true)
@@ -4873,11 +4872,10 @@ void Server::createServers(
 
         for (const auto & host : hosts)
         {
-            bool is_secure = false;
             auto protocol_type = ServerType::Type::END;
             bool authenticates_users = true;
             auto stack = buildProtocolStackFromConfig(
-                config, server_settings, protocol, http_params, async_metrics, is_secure, protocol_type, authenticates_users);
+                config, server_settings, protocol, http_params, async_metrics, protocol_type, authenticates_users);
 
             if (stack->empty())
                 throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Protocol '{}' stack empty", protocol);
@@ -4885,7 +4883,7 @@ void Server::createServers(
             createServer(config, host, port_name.c_str(), listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
                 Poco::Net::ServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, host, port, is_secure);
+                auto address = socketBindListen(server_settings, socket, host, port);
                 socket.setReceiveTimeout(settings[Setting::receive_timeout]);
                 socket.setSendTimeout(settings[Setting::send_timeout]);
 
@@ -4955,7 +4953,7 @@ void Server::createServers(
                 {
 #if USE_SSL
                     Poco::Net::SecureServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                    auto address = socketBindListen(server_settings, socket, listen_host, port);
                     socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
                     socket.setSendTimeout(settings[Setting::http_send_timeout]);
                     return ProtocolServerAdapter(
@@ -5052,7 +5050,7 @@ void Server::createServers(
             {
     #if USE_SSL
                 Poco::Net::SecureServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 socket.setReceiveTimeout(settings[Setting::receive_timeout]);
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 return ProtocolServerAdapter(
@@ -5087,7 +5085,7 @@ void Server::createServers(
                 {
 #if USE_SSH && defined(OS_LINUX)
                     Poco::Net::ServerSocket socket;
-                    auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ false);
+                    auto address = socketBindListen(server_settings, socket, listen_host, port);
                     return ProtocolServerAdapter(
                         listen_host,
                         port_name,
@@ -5112,7 +5110,7 @@ void Server::createServers(
             createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
                 Poco::Net::ServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 socket.setReceiveTimeout(Poco::Timespan());
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 bool secure_required = server_settings[ServerSetting::mysql_require_secure_transport];
@@ -5136,7 +5134,7 @@ void Server::createServers(
             createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
             {
                 Poco::Net::ServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, listen_host, port);
                 socket.setReceiveTimeout(Poco::Timespan());
                 socket.setSendTimeout(settings[Setting::send_timeout]);
                 bool secure_required = server_settings[ServerSetting::postgresql_require_secure_transport];
@@ -5269,7 +5267,7 @@ void Server::createServers(
                     {
 #if USE_SSL
                         Poco::Net::SecureServerSocket socket;
-                        auto address = socketBindListen(server_settings, socket, listen_host, port, /* secure = */ true);
+                        auto address = socketBindListen(server_settings, socket, listen_host, port);
                         socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
                         socket.setSendTimeout(settings[Setting::http_send_timeout]);
                         return ProtocolServerAdapter(
@@ -5347,7 +5345,7 @@ void Server::createInterserverServers(
             {
 #if USE_SSL
                 Poco::Net::SecureServerSocket socket;
-                auto address = socketBindListen(server_settings, socket, interserver_listen_host, port, /* secure = */ true);
+                auto address = socketBindListen(server_settings, socket, interserver_listen_host, port);
                 socket.setReceiveTimeout(settings[Setting::http_receive_timeout]);
                 socket.setSendTimeout(settings[Setting::http_send_timeout]);
                 return ProtocolServerAdapter(
