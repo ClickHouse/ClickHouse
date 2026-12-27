@@ -305,6 +305,8 @@ protected:
 
     /// Resolve the deferred hive partitioning sample path. Requires listing the object storage.
     void resolveHivePartitioningSamplePathIfDeferred(const ContextPtr & query_context);
+    /// `http_forbid_headers` can change after the table is loaded, and a stored definition can load with the format unresolved.
+    void checkHeadersAndFormat(const ContextPtr & context) const;
 
     VirtualColumnsDescription createVirtualColumns(ColumnsDescription & columns, const std::string & sample_path, const ContextPtr & context) const;
 
@@ -328,6 +330,8 @@ protected:
     const bool distributed_processing;
     bool supports_prewhere = false;
     bool supports_tuple_elements = false;
+    /// Set only in the constructor: the format stays `auto`, see `checkHeadersAndFormat`.
+    bool format_unresolved = false;
     bool is_table_function = false;
     bool has_cluster_variant = false;
 

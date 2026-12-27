@@ -1,7 +1,7 @@
 -- A partition key containing `modulo` whose left operand is unsigned and whose right operand is
 -- signed. Every value rendered for such a part (in `system.parts`, `parts_columns`,
 -- `projection_parts`, the part log and the partition pruner) must be the value partition manipulation
--- accepts; `projection_parts_columns` is a control that must keep printing `tuple()`.
+-- accepts.
 
 CREATE TABLE mod_drop (c0 Int32) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (37528 % c0);
 INSERT INTO mod_drop VALUES (167682982);
@@ -31,8 +31,8 @@ ALTER TABLE mod_wide DROP PARTITION 37528;
 SELECT 'wide key', count() FROM mod_wide;
 DROP TABLE mod_wide;
 
--- A projection part has no partition value of its own; `system.projection_parts` renders its parent's,
--- so it needs the same adjusted key.
+-- A projection part has no partition value of its own; `system.projection_parts` and
+-- `system.projection_parts_columns` render its parent's, so they need the same adjusted key.
 CREATE TABLE mod_proj (c0 Int128, c1 Int32) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (CAST(37528, 'UInt64') % c0);
 ALTER TABLE mod_proj ADD PROJECTION p (SELECT c1 ORDER BY c1);
 INSERT INTO mod_proj VALUES (167682982, 1);

@@ -64,7 +64,7 @@
 #include <IO/VarInt.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/IcebergMetadataLog.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
@@ -285,7 +285,7 @@ std::pair<Iceberg::PersistentTableComponents, Iceberg::MetadataFileWithInfo> Ice
     LOG_DEBUG(log, "Latest metadata file path is {}, version {}", metadata_file_path, metadata_version);
     if (check_access)
         check_access(metadata_file_path, /* is_uri */ false);
-    auto metadata_json_str = readMetadataJSONString(metadata_file_path, object_storage, cache_ptr != nullptr, context_, log, compression_method);
+    auto metadata_json_str = readMetadataJSONString(metadata_file_path, object_storage, cache_ptr != nullptr, context_, log);
     auto metadata_object = parseMetadataJSONString(metadata_json_str, metadata_file_path);
     validateTableMetadata(*metadata_object, metadata_file_path);
     Int32 format_version = metadata_object->getValue<Int32>(f_format_version);
@@ -461,7 +461,7 @@ void IcebergMetadata::backgroundMetadataPrefetcherThread()
                 /// second, we fetch, parse and cache each manifest file
                 auto manifest_file_ptr = getManifestFileEntriesHandle(
                     object_storage, persistent_components, ctx, log, entry, actual_table_state_snapshot.schema_id,
-                    actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
+                    actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope, actual_data_snapshot->partition_specs);
             }
         }
 
@@ -819,7 +819,7 @@ IcebergMetadata::getState(const ContextPtr & local_context, const String & metad
     /// files, and an external writer may pick a different one altogether. It is fully described
     /// by the file name.
     auto metadata_cell = getMetadataJSONManagedObject(
-        metadata_path, object_storage, persistent_components.metadata_cache, local_context, log, getCompressionMethodFromMetadataFile(metadata_path), persistent_components.table_uuid);
+        metadata_path, object_storage, persistent_components.metadata_cache, local_context, log, persistent_components.table_uuid);
     const auto & metadata_object = metadata_cell->getMetadataObject();
 
     insertRowToLogTable(
@@ -853,7 +853,7 @@ void IcebergMetadata::registerManifestSchemaIfUnknown(const ContextPtr & local_c
     for (const auto & manifest_list_entry : data_snapshot->manifest_list_entries)
         getManifestFileEntriesHandle(
             object_storage, persistent_components, local_context, log, manifest_list_entry, table_state_snapshot.schema_id,
-            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 }
 
 std::shared_ptr<NamesAndTypesList> IcebergMetadata::getInitialSchemaByPath(ContextPtr local_context, ObjectInfoPtr object_info) const
@@ -958,7 +958,6 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
             persistent_components.metadata_cache,
             context,
             log,
-            compression_method,
             persistent_components.table_uuid));
 
         /// -1 means that the table has no snapshot yet.
@@ -1121,16 +1120,29 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
             "iceberg_read_with_snapshot_lease",
             "iceberg_snapshot_lease_seconds",
             "iceberg_outdated_snapshot_lifetime_seconds",
-            "iceberg_compaction_commit_batch_size",
             "iceberg_max_number_datafiles_to_compact",
             "iceberg_data_file_size_lower_threshold_compaction",
             "iceberg_compaction_max_bytes_to_merge",
             "iceberg_compaction_max_rows_to_merge",
+            "iceberg_compaction_max_parsing_threads",
+            "iceberg_compaction_max_download_threads",
+            "iceberg_compaction_parquet_memory_high_watermark",
+            "iceberg_compaction_parquet_row_group_size_bytes",
         });
 
-        auto check_setting = [](std::string_view setting_name)
+        auto check_setting = [](std::string_view setting_name, bool reset)
         {
-            if (std::find(modifiable_settings.begin(), modifiable_settings.end(), setting_name) == modifiable_settings.end())
+            if (DataLakeStorageSettings::isObsolete(setting_name))
+            {
+                if (reset)
+                    return;
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Setting '{}' is obsolete and has no effect. Use RESET SETTING to remove it from the table definition",
+                    setting_name);
+            }
+
+            if (!std::ranges::contains(modifiable_settings, setting_name))
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
                     "Setting '{}' cannot be modified for Iceberg storage. Modifiable settings: {}",
@@ -1141,9 +1153,9 @@ void IcebergMetadata::checkAlterIsPossible(const AlterCommands & commands)
         for (const auto & command : commands)
         {
             for (const auto & change : command.settings_changes)
-                check_setting(change.name);
+                check_setting(change.name, /* reset */ false);
             for (const auto & setting_name : command.settings_resets)
-                check_setting(setting_name);
+                check_setting(setting_name, /* reset */ true);
 
             /// Validates the values before anything is changed.
             DataLakeStorageSettings new_settings;
@@ -1218,6 +1230,7 @@ Pipe IcebergMetadata::alterPartition(
             case DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE:
             case DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING:
             case DatabaseDataLakeCatalogType::ICEBERG_HORIZON:
+            case DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE:
             case DatabaseDataLakeCatalogType::S3_TABLES:
             case DatabaseDataLakeCatalogType::UNITY:
                 break;
@@ -1511,7 +1524,6 @@ Iceberg::IcebergDataSnapshotPtr IcebergMetadata::getRelevantDataSnapshotFromTabl
         persistent_components.metadata_cache,
         local_context,
         log,
-        getCompressionMethodFromMetadataFile(table_state_snapshot.metadata_file_path),
         persistent_components.table_uuid);
     if (!table_state_snapshot.snapshot_id.has_value())
         return nullptr;
@@ -1569,7 +1581,7 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
         persistent_components.metadata_compression_method);
 
     auto metadata_object
-        = getMetadataJSONObject(metadata_file_path, object_storage, persistent_components.metadata_cache, local_context, log, compression_method, persistent_components.table_uuid);
+        = getMetadataJSONObject(metadata_file_path, object_storage, persistent_components.metadata_cache, local_context, log, persistent_components.table_uuid);
 
     /// History
     std::vector<Iceberg::IcebergHistoryRecord> iceberg_history;
@@ -1593,7 +1605,7 @@ IcebergMetadata::IcebergHistory IcebergMetadata::getHistory(ContextPtr local_con
     }
 
     /// For empty table we may have no snapshots
-    if (metadata_object->has(f_current_snapshot_id))
+    if (metadata_object->has(f_current_snapshot_id) && !metadata_object->isNull(f_current_snapshot_id))
     {
         auto current_snapshot_id = metadata_object->getValue<Int64>(f_current_snapshot_id);
         /// Add current snapshot-id to ancestors list
@@ -1692,7 +1704,6 @@ IcebergMetadata::IcebergMetadataLogEntries IcebergMetadata::getMetadataLogEntrie
         persistent_components.metadata_cache,
         local_context,
         log,
-        compression_method,
         persistent_components.table_uuid);
 
     using SnapshotTimestamps = std::vector<std::pair<Int64, Int64>>;
@@ -1850,7 +1861,7 @@ IcebergMetadata::IcebergFiles IcebergMetadata::getFilesForManifest(
     const auto & manifest_list_entry = data_snapshot->manifest_list_entries[manifest_index];
     auto handle = getManifestFileEntriesHandle(
         object_storage, persistent_components, local_context, log, manifest_list_entry, table_state.schema_id,
-        data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+        data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 
     IcebergFiles result;
     for (auto content_type : {FileContentType::DATA, FileContentType::POSITION_DELETE, FileContentType::EQUALITY_DELETE})
@@ -1885,8 +1896,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
         return true;
 
     auto metadata_object = getMetadataJSONObject(
-        table_state_snapshot->metadata_file_path, object_storage, persistent_components.metadata_cache, context, log,
-        getCompressionMethodFromMetadataFile(table_state_snapshot->metadata_file_path), persistent_components.table_uuid);
+        table_state_snapshot->metadata_file_path, object_storage, persistent_components.metadata_cache, context, log, persistent_components.table_uuid);
     /// Reading in order merges files with NULLs placed the ClickHouse way; files sorted with the other null order
     /// are only in that order if they have no NULLs.
     const auto mismatched_null_order_source_ids = getSourceIdsWithMismatchedNullOrder(metadata_object, *sorting_key.sort_order_id);
@@ -1901,7 +1911,7 @@ bool IcebergMetadata::isDataSortedBySortingKey(StorageMetadataPtr storage_metada
     {
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
-            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 
         if (!files_handle.areAllDataFilesSortedBySortOrderID(sorting_key.sort_order_id.value()))
             return false;
@@ -1966,7 +1976,7 @@ bool IcebergMetadata::supportsLazyMaterialization(StorageMetadataPtr storage_met
     {
         auto files_handle = getManifestFileEntriesHandle(
             object_storage, persistent_components, context, log, manifest_list_entry, table_state_snapshot->schema_id,
-            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 
         if (!files_handle.areAllDataFilesEligibleForLazyMaterialization(table_state_snapshot->schema_id))
             return false;
@@ -2196,7 +2206,7 @@ IcebergMetadata::estimateRead(
         const auto & manifest_list_entry = fetch->key();
         const auto files_handle = getManifestFileEntriesHandle(
             fetch->get(), persistent_components, context, manifest_list_entry, table_state_snapshot->schema_id,
-            data_snapshot->format_version, data_snapshot->legacy_schema_scope);
+            data_snapshot->format_version, data_snapshot->legacy_schema_scope, data_snapshot->partition_specs);
 
         const auto & manifest_position_deletes = files_handle.getFilesWithoutDeleted(FileContentType::POSITION_DELETE);
         position_deletes.insert(position_deletes.end(), manifest_position_deletes.begin(), manifest_position_deletes.end());
@@ -2301,7 +2311,7 @@ std::optional<size_t> IcebergMetadata::totalRows(ContextPtr local_context, const
     {
         auto manifest_file_ptr = getManifestFileEntriesHandle(
             fetch->get(), persistent_components, local_context, fetch->key(), schema_id,
-            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
+            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope, actual_data_snapshot->partition_specs);
 
         if (!manifest_file_ptr.getFilesWithoutDeleted(FileContentType::EQUALITY_DELETE).empty()
             || !manifest_file_ptr.getFilesWithoutDeleted(FileContentType::POSITION_DELETE).empty())
@@ -2334,7 +2344,7 @@ std::optional<size_t> IcebergMetadata::totalBytes(ContextPtr local_context) cons
     {
         auto manifest_file_ptr = getManifestFileEntriesHandle(
             object_storage, persistent_components, local_context, log, manifest_list_entry, actual_table_state_snapshot.schema_id,
-            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
+            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope, actual_data_snapshot->partition_specs);
         auto count = manifest_file_ptr.getBytesCountInAllDataFilesExcludingDeleted();
         if (!count.has_value())
             return {};
@@ -2567,7 +2577,8 @@ IcebergMetadata::getMinMaxCountStatistics(
 
                         auto manifest_file = getManifestFileEntriesHandle(
                             object_storage, persistent_components, local_context, log, entries[manifest], schema_id,
-                            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope);
+                            actual_data_snapshot->format_version, actual_data_snapshot->legacy_schema_scope,
+                            actual_data_snapshot->partition_specs);
                         auto & manifest_result = workers_state->manifest_results[manifest];
                         manifest_result = getManifestMinMaxCountStatistics(
                             manifest_file, *persistent_components.schema_processor, workers_state->requested_columns,
@@ -2708,6 +2719,9 @@ void IcebergMetadata::addDeleteTransformers(
     LOG_DEBUG(log, "Constructing filter transform for equality delete, there are {} delete files", delete_files.size());
     for (const EqualityDeleteObject & delete_file : delete_files)
     {
+        if (auto query_status = local_context->getProcessListElementSafe())
+            query_status->checkTimeLimit();
+
         auto simple_transform_adder = [&](const SharedHeader & header)
         {
             /// get header of delete file
@@ -2718,6 +2732,8 @@ void IcebergMetadata::addDeleteTransformers(
             auto read_settings = local_context->getReadSettings();
             read_settings.remote_fs_settings.random_access
                 = FormatFactory::instance().checkIfFormatIsRandomAccessInput(delete_file.file_format, local_context);
+            /// Columns of the delete file are bound by field id, like the columns of data files.
+            ColumnMapperPtr delete_mapper = persistent_components.schema_processor->getColumnMapperById(delete_file.schema_id);
             {
                 auto schema_read_buffer = createReadBuffer(delete_file_object, object_storage, local_context, log, read_settings);
                 /// The set below must keep the delete file's NULLs, so take nullability from the file whatever the query settings say.
@@ -2725,6 +2741,8 @@ void IcebergMetadata::addDeleteTransformers(
                 delete_schema_format_settings.schema_inference_make_columns_nullable = 3;
                 auto schema_reader = FormatFactory::instance().getSchemaReader(
                     delete_file.file_format, *schema_read_buffer, local_context, delete_schema_format_settings);
+                if (delete_mapper)
+                    schema_reader->setColumnMapper(delete_mapper);
                 auto columns_with_names = schema_reader->readSchema();
                 ColumnsWithTypeAndName initial_header_data;
                 for (const auto & elem : columns_with_names)
@@ -2735,9 +2753,6 @@ void IcebergMetadata::addDeleteTransformers(
             }
             /// with equality ids, we can know which columns should be deleted, here we calculate the indexes.
             const std::vector<Int32> & equality_ids = *(delete_file.equality_ids);
-            /// Iceberg `time` keys are read as the stored microseconds, like the data columns.
-            ColumnMapperPtr delete_mapper = persistent_components.schema_processor->getColumnMapperById(delete_file.schema_id);
-            bool has_time_equality_column = false;
             Block block_for_set;
             std::vector<size_t> equality_indexes_delete_file;
             for (Int32 col_id : equality_ids)
@@ -2745,12 +2760,12 @@ void IcebergMetadata::addDeleteTransformers(
                 NameAndTypePair name_and_type
                     = persistent_components.schema_processor->getFieldCharacteristics(delete_file.schema_id, col_id);
                 size_t position_in_delete_file = delete_file_header.getPositionByName(name_and_type.name);
+                /// Iceberg `time` keys are read as the stored microseconds, like the data columns.
                 if (delete_mapper && delete_mapper->isIcebergTimeFieldId(col_id))
                 {
                     auto & column = delete_file_header.getByPosition(position_in_delete_file);
                     DataTypePtr key_type = removeNullable(name_and_type.type);
                     column.type = column.type->isNullable() ? makeNullable(key_type) : key_type;
-                    has_time_equality_column = true;
                 }
                 /// Take the type from the delete file header rather than from the table schema:
                 /// the nullability of a column in the delete file may differ from its nullability
@@ -2770,14 +2785,15 @@ void IcebergMetadata::addDeleteTransformers(
                 local_context->getSettingsRef()[DB::Setting::max_block_size],
                 format_settings,
                 parser_shared_resources,
-                has_time_equality_column
-                    ? std::make_shared<FormatFilterInfo>(nullptr, local_context, delete_mapper, nullptr, nullptr)
-                    : nullptr,
+                delete_mapper ? std::make_shared<FormatFilterInfo>(nullptr, local_context, delete_mapper, nullptr, nullptr) : nullptr,
                 object_storage->isRemote(),
                 compression_method);
             /// only get the delete columns and construct a set by 'block_for_set'
             while (true)
             {
+                if (auto query_status = local_context->getProcessListElementSafe())
+                    query_status->checkTimeLimit();
+
                 Chunk delete_chunk = delete_format->read();
                 if (!delete_chunk)
                     break;
@@ -2950,14 +2966,13 @@ IcebergNameMappingPtr IcebergMetadata::getNameMappingOfMetadataFile(const String
         persistent_components.metadata_cache,
         local_context,
         log,
-        getCompressionMethodFromMetadataFile(metadata_file_path),
         persistent_components.table_uuid));
     std::lock_guard lock(last_name_mapping_mutex);
     last_name_mapping.emplace(metadata_file_path, name_mapping);
     return name_mapping;
 }
 
-KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, TableStateSnapshot actual_table_state_snapshot) const
+KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, const TableStateSnapshot & actual_table_state_snapshot) const
 {
     auto metadata_object = getMetadataJSONObject(
         actual_table_state_snapshot.metadata_file_path,
@@ -2965,7 +2980,6 @@ KeyDescription IcebergMetadata::getSortingKey(ContextPtr local_context, TableSta
         persistent_components.metadata_cache,
         local_context,
         log,
-        getCompressionMethodFromMetadataFile(actual_table_state_snapshot.metadata_file_path),
         persistent_components.table_uuid);
 
     if (!metadata_object->has(f_sort_orders) && metadata_object->getValue<Int32>(f_format_version) == 1)

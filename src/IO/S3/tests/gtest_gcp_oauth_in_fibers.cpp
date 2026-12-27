@@ -103,9 +103,7 @@ std::string makeServiceAccountKey(const std::string & token_uri)
     key.set("client_email", "fiber-test@example.com");
     key.set("private_key", private_key.str());
     key.set("token_uri", token_uri);
-    std::ostringstream key_json;
-    key.stringify(key_json);
-    return key_json.str();
+    return key.stringify();
 }
 
 }
@@ -115,7 +113,6 @@ std::string makeServiceAccountKey(const std::string & token_uri)
 /// its I/O, the fibers waiting for that mutex would block every scheduler thread, and the rest would never start.
 TEST(GCPOAuthInFibers, ConcurrentFibersWaitForOneTokenRefresh)
 {
-    /// `Silk::FiberMutex` of the client is chosen when the client is constructed.
     initializeFiberSchedulerForTests();
 
     TokenEndpoint endpoint;

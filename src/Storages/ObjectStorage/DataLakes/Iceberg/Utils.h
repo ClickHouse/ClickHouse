@@ -155,13 +155,13 @@ String normalizeIcebergTransformFunctionName(const String & function_name);
 CompressionMethod getCompressionMethodFromMetadataFile(const String & path);
 
 /// The metadata file of the table, checked with validateTableMetadata and IcebergSchemaProcessor::checkTableSchemas.
+/// It is decoded with the codec of `metadata_file_path`, which an external writer may change between versions.
 Poco::JSON::Object::Ptr getMetadataJSONObject(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid);
 
 /// The same, in the cell of the metadata cache that holds it, or in a new cell if the cache is not used.
@@ -171,7 +171,6 @@ IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObject(
     IcebergMetadataFilesCachePtr metadata_cache,
     const ContextPtr & local_context,
     LoggerPtr log,
-    CompressionMethod compression_method,
     const std::optional<String> & table_uuid);
 
 String readMetadataJSONString(
@@ -179,8 +178,7 @@ String readMetadataJSONString(
     ObjectStoragePtr object_storage,
     bool use_metadata_cache,
     const ContextPtr & local_context,
-    LoggerPtr log,
-    CompressionMethod compression_method);
+    LoggerPtr log);
 
 Poco::JSON::Object::Ptr parseMetadataJSONString(const String & metadata_json_str, const String & metadata_file_path);
 
@@ -202,7 +200,7 @@ bool canGetAvroType(const DataTypePtr & type);
 
 /// Spec: https://iceberg.apache.org/spec/?h=metadata.json#table-metadata-fields
 std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
-    String path_location,
+    const String & path_location,
     const ColumnsDescription & columns,
     ASTPtr partition_by,
     ASTPtr order_by,

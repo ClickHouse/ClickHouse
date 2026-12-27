@@ -1,0 +1,9 @@
+first	20000	199990000
+cached	20000	199990000
+ACCESS_DENIED
+after-denied	20000	199990000
+after-drop	20000	199990000
+first	0	1
+cached	1	0
+after-denied	1	0
+after-drop	0	1

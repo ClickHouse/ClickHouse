@@ -6,8 +6,8 @@
 #include <Common/SettingsChanges.h>
 #include <Common/SecretString.h>
 #include <IO/CompressionMethod.h>
-#include <Interpreters/StorageID.h>
 #include <Parsers/IAST_fwd.h>
+#include <Parsers/StorageID.h>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSettings.h>
 #include <Databases/DataLake/DatabaseDataLakeStorageType.h>
@@ -124,6 +124,7 @@ public:
     [[nodiscard]] bool requiresPartitionAndSortingKeys() const { return with_partition_and_sorting_keys; }
 
     [[nodiscard]] StorageType getStorageType() const;
+    [[nodiscard]] std::optional<StorageType> tryGetStorageType() const;
     [[nodiscard]] bool isS3Location() const;
 
     /// Some catalogs (Unity or Glue) may store not only Iceberg/DeltaLake tables but other kinds of "tables"
@@ -292,6 +293,8 @@ public:
 
     /// Catalog-wide base location for new tables, e.g. `s3://warehouse/data`. Empty if unknown.
     [[nodiscard]] virtual String getDefaultBaseLocation() const { return ""; }
+    /// The S3 endpoint that the catalog sets for all its tables, empty if it sets none.
+    [[nodiscard]] virtual std::string getStorageEndpoint() const { return ""; }
 
     [[nodiscard]] virtual std::optional<std::string> getDefaultTableLocation(
         const std::string & namespace_name,

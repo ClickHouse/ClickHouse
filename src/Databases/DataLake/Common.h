@@ -3,6 +3,7 @@
 #include <Core/NamesAndTypes.h>
 #include <Core/SettingsEnums.h>
 #include <Core/Types.h>
+#include <Parsers/IAST_fwd.h>
 #include <Poco/Dynamic/Var.h>
 
 #include <optional>
@@ -34,5 +35,10 @@ String constructTableLocation(
     const String & table_name,
     DB::S3UriStyle uri_style = DB::S3UriStyle::AUTO);
 std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name);
+
+/// Rewrites the S3 table arguments `url, user, password[, session_token]` of a database with `DB::addS3CredentialArguments`,
+/// which writes the form that reads them as credentials,
+/// and keeps the named arguments after them.
+void rewriteS3CredentialArguments(DB::ASTs & engine_args);
 
 }
