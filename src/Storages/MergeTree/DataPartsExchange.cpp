@@ -38,7 +38,6 @@
 #include <Core/UUID.h>
 #include <base/errnoToString.h>
 #include <base/sleep.h>
-#include <base/scope_guard.h>
 
 #include <fcntl.h>
 #include <optional>
@@ -149,7 +148,7 @@ void dropPageCache([[maybe_unused]] const String & file_name, [[maybe_unused]] L
         LOG_WARNING(log, "Cannot open file {} to drop it from the page cache: {}", file_name, errnoToString(errno));
         return;
     }
-    SCOPE_EXIT({ ::close(fd); });
+    SCOPE_EXIT({ [[maybe_unused]] int err = ::close(fd); });
     dropPageCache(fd, file_name, log);
 #endif
 }
