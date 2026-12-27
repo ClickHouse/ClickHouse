@@ -359,8 +359,7 @@ private:
     void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
 
     /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
-    /// removal: since the clone runs after the removal is committed, a clone that cannot pick a free name
-    /// in `detached/` would leave the parts neither in the table nor in `detached/`. Find that out first.
+    /// removal: find out that the clone cannot pick a free name in `detached/` before anything is written.
     static void checkPartsCanBeClonedToDetached(const DataPartsVector & parts);
 
     /// Make part state outdated and queue it to remove without timeout
