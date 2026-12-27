@@ -156,11 +156,11 @@ void MergeTreeMarksFileReader::readFileRange(const MarksInCompressedFile & marks
     pipeline.boundEncryptionHeaderRead();
     ReadBufferFromFileView view(pipeline.build(), path_for_errors, range.begin, range.end, /*bound_cache_reads=*/ true);
 
-    PODArray<char> content(size);
+    PODArray<char, 4096, JemallocCacheAllocator> content(size);
     view.readStrict(content.data(), size);
 
     size_t memory_before = marks.approximateMemoryUsage();
-    size_t num_loaded_marks = marks.addFileRange(range, content.data());
+    size_t num_loaded_marks = marks.addFileRange(range, std::move(content));
     size_t memory_after = marks.approximateMemoryUsage();
 
     ProfileEvents::increment(ProfileEvents::LoadedMarksCount, num_loaded_marks);
@@ -377,9 +377,11 @@ MergeTreeMarksLoader::OpenedMarks MergeTreeMarksLoader::openMarksReader()
             ErrorCodes::CORRUPTED_DATA, "Bad size of marks file '{}': {}, must be: {}", full_mark_path, file_size, expected_uncompressed_size);
 
     /// A compressed file does not tell where its blocks are, so it is read as a whole, unless the part has the sizes
-    /// of its blocks (see `MergeTreeMarksBlocksFile`): then it is loaded on demand too. It is not worth it for a file
-    /// that one read takes anyway: the sizes of the blocks are a read as well.
-    if (!decode_all_marks && index_granularity_info.mark_type.compressed && file_size > getMinMarksReadSize(read_settings))
+    /// of its blocks (see `MergeTreeMarksBlocksFile`): then it is loaded on demand. The sizes of the blocks are a read
+    /// of their own, so it is worth it only for a file that is larger than what a seek costs
+    /// (`remote_read_min_bytes_for_seek`): a smaller file is as cheap to read as a whole.
+    if (!decode_all_marks && index_granularity_info.mark_type.compressed
+        && file_size > read_settings.remote_fs_settings.min_bytes_for_seek)
     {
         if (auto block_sizes = MergeTreeMarksBlocksFile::tryReadBlockSizes(
                 *data_part_storage, data_part_reader->getChecksums(), mrk_path, read_settings))

@@ -431,7 +431,8 @@ size_t loadMarks(const MarksInCompressedFile & marks, const String & file, size_
         return 0;
 
     EXPECT_LE(claimed->end, file.size());
-    marks.addFileRange(*claimed, file.data() + claimed->begin);
+    PODArray<char, 4096, JemallocCacheAllocator> content(file.data() + claimed->begin, file.data() + claimed->end);
+    marks.addFileRange(*claimed, std::move(content));
     marks.releaseFileRange(*claimed);
     return claimed->end - claimed->begin;
 }
@@ -539,13 +540,26 @@ TEST(Marks, CompressedFileLoadedOnDemandWithWrongBlocks)
     /// The blocks do not have as many bytes of marks as the file has to have.
     ASSERT_THROW(MarksInCompressedFile::createForCompressedFile(block_sizes, plain.size() + 1, 1, false, "test.cmrk"), Exception);
 
-    /// A block of the file is not what its checksum says.
+    /// A block of the file is not what its checksum says: it is found when a mark of the block is asked for.
     auto marks = MarksInCompressedFile::createForCompressedFile(block_sizes, plain.size(), 1, false, "test.cmrk");
     file[file.size() / 2] ^= 1;
-    auto range = marks->claimFileRange(*marks->getMissingFileRange(0, plain.size()));
-    ASSERT_TRUE(range);
-    ASSERT_THROW(marks->addFileRange(*range, file.data() + range->begin), Exception);
-    marks->releaseFileRange(*range);
+    ASSERT_EQ(loadMarks(*marks, file, 0, plain.size()), file.size());
+    size_t num_failed_marks = 0;
+    for (size_t i = 0; i < plain.size(); ++i)
+    {
+        try
+        {
+            ASSERT_EQ(marks->get(i), plain[i]) << "mark " << i;
+        }
+        catch (const Exception &)
+        {
+            ++num_failed_marks;
+        }
+    }
+    /// The marks of that block at least: a read of another mark fails too if it is the one that makes the marks
+    /// of the whole file be bit-packed.
+    ASSERT_GT(num_failed_marks, 0);
+    ASSERT_FALSE(marks->getPacked());
 }
 
 TEST(Marks, CompressedFileLoadedOnDemandByManyThreads)

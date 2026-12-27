@@ -2,10 +2,10 @@
 -- and a compressed marks file of the part is loaded on demand: a read reads from the file only the blocks with the
 -- marks it needs. Without them a compressed marks file is read as a whole.
 --
--- A read of marks is 256 KiB at least, and a marks file that is not larger is read as a whole, unless a seek is said
--- to cost less: with `remote_read_min_bytes_for_seek = 0` a read is the blocks of the marks that are needed, and the
--- small parts of this test show what is loaded. The parts are small because merging and mutating granules is what
--- a test pays for.
+-- A marks file that is not larger than what a seek costs (`remote_read_min_bytes_for_seek`, 4 MiB by default) is read
+-- as a whole, and a read of marks is 256 KiB at least, unless a seek costs less. With a seek that costs nothing
+-- a read is the blocks of the marks that are needed, and the small parts of this test show what is loaded.
+-- The parts are small because merging and mutating granules is what a test pays for.
 
 DROP TABLE IF EXISTS t_marks_wide;
 DROP TABLE IF EXISTS t_marks_compact;
@@ -88,7 +88,7 @@ CHECK TABLE t_marks_compact SETTINGS check_query_single_value_result = 1;
 SYSTEM FLUSH LOGS query_log;
 
 -- The marks of the two columns are 602. A read of ten rows loads the marks of a few blocks, if the part has the
--- sizes of the blocks, and if a read does not have to be 256 KiB.
+-- sizes of the blocks, and if the file is larger than what a seek costs.
 SELECT log_comment, ProfileEvents['LoadedMarksCount'] > 0 AS loaded, ProfileEvents['LoadedMarksCount'] < 300 AS a_part_of_the_marks
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()

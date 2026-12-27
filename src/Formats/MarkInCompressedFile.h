@@ -57,9 +57,10 @@ struct MarkInCompressedFile
  * than the bit-packed representation would, up to the marks of one compressed block.
  *
  * A compressed file whose blocks are known without reading it can also be loaded on demand (see
- * `createForCompressedFile`): the object does not hold the file, and a read reads from the file only the blocks
- * with the marks it needs (see `isLoadedOnDemand`). The marks of these blocks are kept the same way, and when all
- * blocks are loaded, the object is to be replaced with the bit-packed representation as well.
+ * `createForCompressedFile`): the object does not hold the whole file, and a read reads from the file only the ranges
+ * with the marks it needs (see `isLoadedOnDemand`). The ranges are held and decoded on demand the same way as the
+ * whole file is, and the object is to be replaced with the bit-packed representation by the same rule, once the
+ * whole file is loaded.
  */
 class MarksInCompressedFile
 {
@@ -134,10 +135,10 @@ public:
     /// with the mark, unless they are already decoded.
     [[nodiscard]] MarkInCompressedFile get(size_t idx) const;
 
-    /// Whether the marks are loaded on demand: the object does not hold the content of the file, and the caller
-    /// reads the blocks with the marks it needs from the file. Before `get`, the caller asks for the range of the
-    /// file that is missing for the marks (`getMissingFileRange`), claims it (`claimFileRange`), reads it, gives it
-    /// to `addFileRange`, and releases it (`releaseFileRange`).
+    /// Whether the marks are loaded on demand: the object does not hold the whole file, and the caller reads the
+    /// blocks with the marks it needs from the file. Before `get`, the caller asks for the range of the file that
+    /// is missing for the marks (`getMissingFileRange`), claims it (`claimFileRange`), reads it, gives it to
+    /// `addFileRange`, and releases it (`releaseFileRange`).
     /// Such marks are decoded on demand as well, so the methods for the owner of a mark cache entry apply to them.
     [[nodiscard]] bool isLoadedOnDemand() const;
 
@@ -161,10 +162,11 @@ public:
     [[nodiscard]] std::optional<FileRange> claimFileRange(FileRange range) const;
     void releaseFileRange(FileRange range) const;
 
-    /// Decodes the blocks of a range of the file, which `getMissingFileRange` or `claimFileRange` has returned,
-    /// from its content. Thread safe: a block that another thread has loaded in the meantime is skipped.
-    /// Returns the number of marks that it has decoded.
-    size_t addFileRange(FileRange range, const char * data) const;
+    /// Takes the content of a range of the file, which `getMissingFileRange` or `claimFileRange` has returned.
+    /// The blocks of the range are kept as they are in the file and are decoded on demand, as the blocks of a file
+    /// that is held as a whole are. Thread safe: a block that another thread has loaded in the meantime is skipped.
+    /// Returns the number of marks in the blocks that it has loaded.
+    size_t addFileRange(FileRange range, PODArray<char, 4096, JemallocCacheAllocator> && data) const;
 
     /// The methods below are for the owner of a mark cache entry with a compressed file that is decoded on demand.
     /// Decoding a block makes the object larger, and at some point the object should be replaced with the bit-packed
