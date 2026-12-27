@@ -61,3 +61,5 @@ v	5	6	4000000042	4000000043
 ['d','id','secret','v']
 2	['id','secret']
 t_policy values shown iff readable
+--- EXCHANGE TABLES during the query
+1	0	1

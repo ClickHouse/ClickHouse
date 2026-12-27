@@ -2,6 +2,7 @@
 # `system.parts_columns` shows a column only with `SHOW COLUMNS` on it, and its values only with `SELECT` on it.
 # `system.projection_parts_columns` needs `SHOW COLUMNS` on the table, not only on each of its columns.
 # Under a row policy that filters the user's rows, `system.parts_columns` shows no values of the table.
+# The policies are those of the name the table was listed by, also when `EXCHANGE TABLES` renames it during the query.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -50,6 +51,7 @@ $CLICKHOUSE_CLIENT --multiline -q "
     GRANT SHOW COLUMNS ON t_map TO $u_show;
     GRANT SHOW COLUMNS(id, secret, n, v, j) ON t TO $u_each;
     GRANT SELECT ON t_policy TO $u_rp;
+    GRANT SHOW COLUMNS ON a_slow TO $u_rp;
     GRANT SELECT ON t_policy TO $u_all;
     GRANT SELECT ON t TO $u_all;
 "
@@ -179,11 +181,40 @@ if as_user default "SELECT count() FROM t_policy" >/dev/null 2>&1; then can_read
 shown=$(as_user default "SELECT countIf(estimates.min IS NOT NULL) > 0 FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_policy' AND active")
 if [ "$shown" = "$can_read" ]; then echo "t_policy values shown iff readable"; else echo "values shown=$shown readable=$can_read"; fi
 
+echo "--- EXCHANGE TABLES during the query"
+# The parts of `a_slow` are listed first, one per block, so the query prepares `t_policy` only after the exchange.
+$CLICKHOUSE_CLIENT --multiline -q "
+    CREATE TABLE a_slow (id UInt64) ENGINE = MergeTree ORDER BY id
+    SETTINGS enable_block_number_column = 0, enable_block_offset_column = 0;
+    SYSTEM STOP MERGES a_slow;
+    INSERT INTO a_slow SELECT number FROM numbers(10)
+    SETTINGS max_block_size = 1, max_insert_threads = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1;
+    CREATE TABLE t_policy_other AS t_policy;
+"
+query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_exchange"
+out="${CLICKHOUSE_TMP}/${query_id}.out"
+$CLICKHOUSE_CLIENT --user "$u_rp" --password password --query_id "$query_id" -q "
+    SELECT countIf(table = 't_policy') > 0, countIf(table = 't_policy' AND (estimates.min IS NOT NULL OR column_ttl_min IS NOT NULL)),
+        sum(sleepEachRow(0.3)) = 0
+    FROM (SELECT * FROM system.parts_columns WHERE database = '${CLICKHOUSE_DATABASE}' AND table IN ('a_slow', 't_policy') AND active)
+    SETTINGS max_block_size = 1, max_threads = 1" > "$out" 2>&1 &
+for _ in {1..300}
+do
+    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.processes WHERE query_id = '$query_id' AND ProfileEvents['SleepFunctionCalls'] > 0")" = 1 ] && break
+    sleep 0.1
+done
+$CLICKHOUSE_CLIENT -q "EXCHANGE TABLES t_policy AND t_policy_other"
+wait
+cat "$out"
+rm -f "$out"
+
 $CLICKHOUSE_CLIENT --multiline -q "
     DROP ROW POLICY $rp ON ${CLICKHOUSE_DATABASE}.t_policy;
     DROP ROW POLICY $rp_all ON ${CLICKHOUSE_DATABASE}.t_policy;
     DROP USER $u_col, $u_show, $u_each, $u_rp, $u_all;
     DROP TABLE t;
     DROP TABLE t_policy;
+    DROP TABLE t_policy_other;
+    DROP TABLE a_slow;
     DROP TABLE t_map;
 "

@@ -57,7 +57,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
     extern const int LOGICAL_ERROR;
 }
 
@@ -262,21 +261,10 @@ StoragesInfo::getProjectionParts(MergeTreeData::DataPartStateVector & state, boo
 
 bool StoragesInfo::hasRowOrMaskingPolicy(const ContextPtr & context) const
 {
-    try
-    {
-        Exception::SuppressErrorCodesScope suppress_error_codes;
-        if (getEffectiveRowPolicyFilter(*data, context))
-            return true;
-    }
-    catch (Exception & e)
-    {
-        /// For example `throw_on_unmatched_row_policies` refuses a user none of the table's row policies is for.
-        if (e.code() == ErrorCodes::ACCESS_DENIED)
-            return true;
-        e.recordToSystemErrors();
-        throw;
-    }
-    return data->hasEnabledMaskingPolicies(context);
+    /// Reads apply masking policies by the table's current name, so both names are checked.
+    const StorageID listed_id(database, table);
+    return isReadRestrictedByRowPolicies(*data, listed_id, context) || MergeTreeData::hasEnabledMaskingPolicies(listed_id, context)
+        || data->hasEnabledMaskingPolicies(context);
 }
 
 StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_database, std::optional<ActionsDAG> filter_by_other_columns, ContextPtr context)
