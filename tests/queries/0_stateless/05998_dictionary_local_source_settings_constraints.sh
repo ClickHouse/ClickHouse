@@ -115,7 +115,7 @@ SETTINGS(profile = '${READONLY_PROFILE}', additional_table_filters = ${FILTERS})
 SELECT dictHas('profile_filters', 2);
 " 2>&1 | grep -o -m1 'do not allow its source user to change them'
 
-${CLICKHOUSE_CLIENT} -q "SELECT dictGet('invalid_value', 'met', 1)" 2>&1 | grep -o -m1 'CANNOT_PARSE_NUMBER'
+${CLICKHOUSE_CLIENT} -q "SELECT dictGet('invalid_value', 'met', 1)" 2>&1 | grep -o -m1 'CANNOT_PARSE_INPUT_ASSERTION_FAILED'
 
 ${CLICKHOUSE_CLIENT} -m -q "
 DROP DICTIONARY above_max;

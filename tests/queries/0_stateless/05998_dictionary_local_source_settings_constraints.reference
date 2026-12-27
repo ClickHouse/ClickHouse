@@ -10,4 +10,4 @@ unknown name	5
 READONLY
 should not be changed
 do not allow its source user to change them
-CANNOT_PARSE_NUMBER
+CANNOT_PARSE_INPUT_ASSERTION_FAILED
