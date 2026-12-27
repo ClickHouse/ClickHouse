@@ -512,6 +512,8 @@ StorageMaterializedView::StorageMaterializedView(
             new_columns_list->set(new_columns_list->indices, query.columns_list->indices->ptr());
         if (storage_features.supports_skipping_indices)
         {
+            if (query.columns_list->lookup_indices && !query.columns_list->lookup_indices->children.empty())
+                new_columns_list->set(new_columns_list->lookup_indices, query.columns_list->lookup_indices->ptr());
             if (query.columns_list->primary_key)
                 new_columns_list->set(new_columns_list->primary_key, query.columns_list->primary_key->ptr());
             if (query.columns_list->primary_key_from_columns)
