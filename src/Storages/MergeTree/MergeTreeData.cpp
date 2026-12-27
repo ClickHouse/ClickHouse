@@ -93,6 +93,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
@@ -16114,14 +16115,9 @@ void MergeTreeData::checkColumnFilenamesForCollision(const ColumnsDescription & 
 
 bool MergeTreeData::hasSamePartitionKey(const StorageInMemoryMetadata & lhs, const StorageInMemoryMetadata & rhs)
 {
-    /// The definitions are compared as text, so the text must not depend on whether the user has
-    /// written redundant parentheses: `PARTITION BY (a)` and `PARTITION BY a` are the same key.
-    auto query_to_string = [] (const ASTPtr & ast)
-    {
-        return ast ? ast->formatIgnoringRedundantParentheses() : "";
-    };
-
-    return query_to_string(lhs.getPartitionKeyAST()) == query_to_string(rhs.getPartitionKeyAST());
+    /// Keys are compared as ASTs, so keys whose stored form differs only in formatting are
+    /// interchangeable. `extractKeyExpressionList` additionally unwraps the optional `tuple(...)`.
+    return sameAST(*extractKeyExpressionList(lhs.getPartitionKeyAST()), *extractKeyExpressionList(rhs.getPartitionKeyAST()));
 }
 
 std::shared_ptr<const MergeTreeData> MergeTreeData::tryGetSourceTableWithDifferentPartitionKey(const PartitionCommand & command, ContextPtr local_context) const
@@ -16181,14 +16177,10 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         }
     }
 
-    /// The definitions are compared as text, so the text must not depend on whether the user has
-    /// written redundant parentheses: `PARTITION BY (a)` and `PARTITION BY a` are the same key.
-    auto query_to_string = [] (const ASTPtr & ast)
-    {
-        return ast ? ast->formatIgnoringRedundantParentheses() : "";
-    };
+    /// Keys are compared as ASTs, so keys whose stored form differs only in formatting are
+    /// interchangeable. `extractKeyExpressionList` additionally unwraps the optional `tuple(...)`.
 
-    if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST()))
+    if (!sameAST(*extractKeyExpressionList(my_snapshot->getSortingKeyAST()), *extractKeyExpressionList(src_snapshot->getSortingKeyAST())))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different ordering");
 
     if (format_version != src_data->format_version)
@@ -16204,8 +16196,7 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         && (!allow_different_partition_key || format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different partition key");
 
-    if (query_to_string(my_snapshot->getPrimaryKey().expression_list_ast)
-        != query_to_string(src_snapshot->getPrimaryKey().expression_list_ast))
+    if (!sameAST(my_snapshot->getPrimaryKey().expression_list_ast, src_snapshot->getPrimaryKey().expression_list_ast))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different primary key");
 
     const auto check_definitions = [this](const auto & my_descriptions, const auto & src_descriptions)
@@ -16215,12 +16206,22 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
             (strict_match && my_descriptions.size() != src_descriptions.size()))
             return false;
 
-        std::unordered_set<std::string> my_query_strings;
+        /// The definition keeps the function name of an `APPLY` transformer as written, so
+        /// canonicalize clones before hashing: `APPLY SUM` and `APPLY sum` are the same
+        /// definition.
+        const auto comparison_hash = [](const ASTPtr & definition_ast)
+        {
+            auto ast = definition_ast->clone();
+            FunctionNameNormalizer::visitForComparison(ast.get());
+            return ast->getTreeHash(/*ignore_aliases=*/ false);
+        };
+
+        std::set<IASTHash> my_definition_hashes;
         for (const auto & description : my_descriptions)
-            my_query_strings.insert(description.definition_ast->formatIgnoringRedundantParentheses());
+            my_definition_hashes.insert(comparison_hash(description.definition_ast));
 
         for (const auto & src_description : src_descriptions)
-            if (!my_query_strings.contains(src_description.definition_ast->formatIgnoringRedundantParentheses()))
+            if (!my_definition_hashes.contains(comparison_hash(src_description.definition_ast)))
                 return false;
 
         return true;
@@ -16243,11 +16244,14 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
                 "Tables have different projections: projection {} is sorted by ({}) in the source table and by ({}) in the "
                 "destination table. Declare the columns in the same order in both tables, or drop the projection",
                 src_projection.name, fmt::join(src_key, ", "), fmt::join(my_key, ", "));
-        if (query_to_string(my_projection.where_clause_ast) != query_to_string(src_projection.where_clause_ast))
+        if (!sameAST(my_projection.where_clause_ast, src_projection.where_clause_ast))
+        {
+            const auto where_to_string = [](const ASTPtr & ast) { return ast ? ast->formatForErrorMessage() : String{}; };
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Tables have different projections: projection {} filters rows by ({}) in the source table and by ({}) in the "
                 "destination table. Declare the columns in the same order in both tables, or drop the projection",
-                src_projection.name, query_to_string(src_projection.where_clause_ast), query_to_string(my_projection.where_clause_ast));
+                src_projection.name, where_to_string(src_projection.where_clause_ast), where_to_string(my_projection.where_clause_ast));
+        }
     }
 
     return *src_data;
