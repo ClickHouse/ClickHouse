@@ -680,3 +680,130 @@ TEST(Marks, CompressedFileLoadedOnDemandLastBlockWithGranularity)
             ASSERT_EQ(packed->get(i), plain[i]) << "mark " << i;
     }
 }
+
+TEST(Marks, CompressedFileLoadedOnDemandOverlappingRanges)
+{
+    UInt64 seed = randomSeed();
+    SCOPED_TRACE(fmt::format("seed {}", seed));
+    pcg64 rng(seed);
+
+    /// 20000 marks of 16 bytes in blocks of 1000 bytes: 320 blocks, and 500 marks are eight blocks.
+    const size_t num_marks = 20000;
+    auto plain = generateMarks(num_marks, rng);
+
+    for (const String codec : {"NONE", "ZSTD"})
+    {
+        auto [file, block_sizes] = writeCompressedFile(plain, 1, false, codec, 1000);
+
+        /// What the blocks with the marks [begin, end) take in the file.
+        auto bytes_of_blocks = [&](size_t begin, size_t end)
+        {
+            size_t res = 0;
+            size_t offset = 0;
+            for (const auto & block : block_sizes)
+            {
+                if (offset < end * 16 && begin * 16 < offset + block.decompressed_size)
+                    res += block.compressed_size;
+                offset += block.decompressed_size;
+            }
+            return res;
+        };
+
+        /// Blocks in the middle of a request that are loaded already are never read once more, are read once more
+        /// if they take less than 3000 bytes of the file (they take more here), and are always read once more.
+        for (size_t max_loaded_gap : {size_t{0}, size_t{3000}, std::numeric_limits<size_t>::max()})
+        {
+            SCOPED_TRACE(fmt::format("{}, max_loaded_gap {}", codec, max_loaded_gap));
+
+            auto marks = MarksInCompressedFile::createForCompressedFile(block_sizes, plain.size(), 1, false, "test.cmrk");
+            size_t memory_without_blocks = marks->approximateMemoryUsage();
+
+            /// Requests that grow at both ends, as queries with a wider and wider range of a key make them: the blocks
+            /// in the middle of a request are loaded already, and the blocks at both of its ends are not.
+            const size_t middle = num_marks / 2;
+            size_t begin = middle;
+            size_t end = middle;
+            size_t bytes_read = 0;
+            size_t num_reads = 0;
+            for (size_t width = 500; width <= 8000; width += 500)
+            {
+                begin = middle - width;
+                end = middle + width;
+
+                while (auto missing = marks->getMissingFileRange(begin, end, 0, max_loaded_gap))
+                {
+                    auto claimed = marks->claimFileRange(*missing);
+                    ASSERT_TRUE(claimed);
+                    PODArray<char, 4096, JemallocCacheAllocator> content(file.data() + claimed->begin, file.data() + claimed->end);
+                    marks->addFileRange(*claimed, std::move(content));
+                    marks->releaseFileRange(*claimed);
+                    bytes_read += claimed->end - claimed->begin;
+                    ++num_reads;
+                }
+
+                /// Nothing is decoded yet, so what the object has grown by is the content that it keeps: every loaded
+                /// block once, whatever was read from the file.
+                ASSERT_EQ(marks->approximateMemoryUsage() - memory_without_blocks, bytes_of_blocks(begin, end)) << "width " << width;
+            }
+
+            if (max_loaded_gap == std::numeric_limits<size_t>::max())
+            {
+                /// One read for a request, with the blocks in the middle of it.
+                ASSERT_EQ(num_reads, 16);
+                ASSERT_GT(bytes_read, 4 * bytes_of_blocks(begin, end));
+            }
+            else
+            {
+                /// A read for each end of a request, and no block is read twice.
+                ASSERT_EQ(num_reads, 31);
+                ASSERT_EQ(bytes_read, bytes_of_blocks(begin, end));
+            }
+
+            /// The file is not loaded as a whole.
+            ASSERT_TRUE(marks->getMissingFileRange(0, plain.size()));
+            ASSERT_FALSE(marks->getPacked());
+
+            /// The content that is kept is the content of the blocks.
+            for (size_t i = begin; i < end; ++i)
+                ASSERT_EQ(marks->get(i), plain[i]) << "mark " << i;
+        }
+    }
+}
+
+TEST(Marks, CompressedFileLoadedOnDemandRangeWithLoadedBlocks)
+{
+    UInt64 seed = randomSeed();
+    SCOPED_TRACE(fmt::format("seed {}", seed));
+    pcg64 rng(seed);
+
+    /// Rows of 24 bytes in blocks of 300 bytes.
+    const size_t num_marks = 5000;
+    auto plain = generateMarks(num_marks, rng);
+    auto [file, block_sizes] = writeCompressedFile(plain, 1, true, "ZSTD", 300);
+    auto marks = MarksInCompressedFile::createForCompressedFile(block_sizes, plain.size(), 1, true, "test.cmrk2");
+    size_t memory_without_blocks = marks->approximateMemoryUsage();
+
+    /// Blocks here and there.
+    size_t bytes_read = 0;
+    for (size_t i = 0; i < 100; ++i)
+    {
+        size_t idx = rng() % num_marks;
+        bytes_read += loadMarks(*marks, file, idx, idx + 1);
+    }
+    ASSERT_EQ(marks->approximateMemoryUsage() - memory_without_blocks, bytes_read);
+
+    /// A read of most of the file goes over the blocks that are loaded, and keeps only the other ones.
+    bytes_read += loadMarks(*marks, file, 100, num_marks - 100);
+    ASSERT_LT(marks->approximateMemoryUsage() - memory_without_blocks, file.size());
+    ASSERT_GT(bytes_read, file.size());
+
+    /// So does the read of what is left, at both ends of the file. Now the object keeps the file, no block twice.
+    loadMarks(*marks, file, 0, num_marks);
+    ASSERT_FALSE(marks->getMissingFileRange(0, num_marks));
+    ASSERT_EQ(marks->approximateMemoryUsage() - memory_without_blocks, file.size());
+
+    auto packed = marks->decodeAll();
+    ASSERT_TRUE(packed);
+    for (size_t i = 0; i < plain.size(); ++i)
+        ASSERT_EQ(packed->get(i), plain[i]) << "mark " << i;
+}

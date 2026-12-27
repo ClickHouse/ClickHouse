@@ -85,7 +85,12 @@ namespace
 
 void MergeTreeMarksFileReader::loadMissingMarks(const MarksInCompressedFile & marks, size_t begin, size_t end) const
 {
-    if (auto range = marks.getMissingFileRange(begin, end, getMinMarksReadSize(read_settings)))
+    size_t min_read_size = getMinMarksReadSize(read_settings);
+    size_t min_bytes_for_seek = read_settings.remote_fs_settings.min_bytes_for_seek;
+
+    /// It is more than one read if blocks in the middle are loaded already and take more than a seek costs:
+    /// then they are not read once more, see `MarksInCompressedFile::getMissingFileRange`.
+    while (auto range = marks.getMissingFileRange(begin, end, min_read_size, min_bytes_for_seek))
         readFileRange(marks, *range);
 }
 
@@ -97,36 +102,45 @@ void MergeTreeMarksFileReader::loadMissingMarks(
     size_t min_bytes_for_seek = read_settings.remote_fs_settings.min_bytes_for_seek;
 
     VectorWithMemoryTracking<MarksInCompressedFile::FileRange> file_ranges;
-    for (const auto & range : ranges)
+
+    /// Usually it is one pass. There are more if blocks in the middle of what a range of rows needs are loaded
+    /// already and take more than a seek costs: then the range of the file ends before them, and the next pass
+    /// gets what is after them, see `MarksInCompressedFile::getMissingFileRange`.
+    while (true)
     {
-        /// A read of a range of rows also looks at the marks of the row after it, to find where the range ends.
-        size_t begin = std::min(range.begin, num_rows);
-        size_t end = std::min(range.end + 1, num_rows);
-        if (auto file_range = marks.getMissingFileRange(begin * num_columns_in_mark, end * num_columns_in_mark, min_read_size))
-            file_ranges.push_back(*file_range);
-    }
-
-    if (file_ranges.empty())
-        return;
-
-    std::sort(file_ranges.begin(), file_ranges.end(), [](const auto & lhs, const auto & rhs) { return lhs.begin < rhs.begin; });
-
-    /// Every range consists of whole blocks, and so do two ranges with everything between them.
-    auto current = file_ranges.front();
-    for (size_t i = 1; i < file_ranges.size(); ++i)
-    {
-        const auto & next = file_ranges[i];
-        if (next.begin <= current.end || next.begin - current.end < min_bytes_for_seek)
+        file_ranges.clear();
+        for (const auto & range : ranges)
         {
-            current.end = std::max(current.end, next.end);
+            /// A read of a range of rows also looks at the marks of the row after it, to find where the range ends.
+            size_t begin = std::min(range.begin, num_rows);
+            size_t end = std::min(range.end + 1, num_rows);
+            if (auto file_range = marks.getMissingFileRange(
+                    begin * num_columns_in_mark, end * num_columns_in_mark, min_read_size, min_bytes_for_seek))
+                file_ranges.push_back(*file_range);
         }
-        else
+
+        if (file_ranges.empty())
+            return;
+
+        std::sort(file_ranges.begin(), file_ranges.end(), [](const auto & lhs, const auto & rhs) { return lhs.begin < rhs.begin; });
+
+        /// Every range consists of whole blocks, and so do two ranges with everything between them.
+        auto current = file_ranges.front();
+        for (size_t i = 1; i < file_ranges.size(); ++i)
         {
-            readFileRange(marks, current);
-            current = next;
+            const auto & next = file_ranges[i];
+            if (next.begin <= current.end || next.begin - current.end < min_bytes_for_seek)
+            {
+                current.end = std::max(current.end, next.end);
+            }
+            else
+            {
+                readFileRange(marks, current);
+                current = next;
+            }
         }
+        readFileRange(marks, current);
     }
-    readFileRange(marks, current);
 }
 
 bool MergeTreeMarksFileReader::hasMissingMarks(

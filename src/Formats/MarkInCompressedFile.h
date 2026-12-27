@@ -1,5 +1,6 @@
 #pragma once
 
+#include <limits>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -152,7 +153,11 @@ public:
     /// or `nullopt` if nothing is missing, as it is for marks that are not loaded on demand. Thread safe.
     /// A range smaller than `min_size` is extended with the blocks after it that are not loaded either,
     /// so that the marks which are likely to be read next do not take a read of their own.
-    [[nodiscard]] std::optional<FileRange> getMissingFileRange(size_t begin, size_t end, size_t min_size = 0) const;
+    /// Blocks in the middle that are loaded already are inside the range only while a run of them takes less than
+    /// `max_loaded_gap` bytes, which is what another read costs. The range ends before a longer run, so the caller
+    /// loads the range and asks again, until nothing is missing.
+    [[nodiscard]] std::optional<FileRange> getMissingFileRange(
+        size_t begin, size_t end, size_t min_size = 0, size_t max_loaded_gap = std::numeric_limits<size_t>::max()) const;
 
     /// Claims a range that `getMissingFileRange` has returned, so that the caller alone reads it from the file.
     /// While a range is claimed, another caller that asks for a range with a block of it waits, and then gets only
@@ -165,6 +170,8 @@ public:
     /// Takes the content of a range of the file, which `getMissingFileRange` or `claimFileRange` has returned.
     /// The blocks of the range are kept as they are in the file and are decoded on demand, as the blocks of a file
     /// that is held as a whole are. Thread safe: a block that another thread has loaded in the meantime is skipped.
+    /// A block is kept once: if some blocks of the range are loaded already, only the content of the other ones
+    /// is kept, so the object never holds more than its loaded blocks take in the file.
     /// Returns the number of marks in the blocks that it has loaded.
     size_t addFileRange(FileRange range, PODArray<char, 4096, JemallocCacheAllocator> && data) const;
 
