@@ -3,12 +3,12 @@
 #include <Common/HashTable/HashSet.h>
 #include <Compression/PFor/bitpack.h>
 #include <IO/WriteHelpers.h>
-#include <IO/VarInt.h>
 
 #include <base/constexpr_helpers.h>
 #include <base/unaligned.h>
 #include <bit>
 #include <bitset>
+#include <functional>
 
 namespace DB::StringGranules
 {
@@ -82,12 +82,6 @@ void Statistics::observeBounds(std::string_view value, UInt64 head)
     }
 }
 
-size_t Statistics::headerBytes() const
-{
-    size_t bytes_for_bounds = empty == rows ? 0 : 2 + std::min(minimum.size(), prefix) + std::min(maximum.size(), prefix);
-    return 1 + getLengthOfVarUInt(rows) + getLengthOfVarUInt(empty) + bytes_for_bounds;
-}
-
 std::optional<UInt32> Dictionary::find(std::string_view value, size_t hash) const
 {
     if (const auto * it = positions.find(value, hash))
@@ -105,54 +99,80 @@ void Dictionary::clear()
     positions.clear();
     ordered.clear();
     arena.reset();
-    bytes = granules = longest = key_width = 0;
-    empty_id = max_keys;
+    bytes = granules = 0;
+    layout = {};
     smallest = std::numeric_limits<size_t>::max();
 }
 
-UInt32 Dictionary::widthAfter(const Statistics & stats) const
+std::optional<UInt32> Granule::emptyKey(DictionaryUsage usage) const
 {
+    if (!stats.empty)
+        return {};
+    return usage == DictionaryUsage::Start ? empty_id : keys[empty_id].shared_id;
+}
+
+DictionaryLayout Dictionary::layoutAfter(const Granule & granule, DictionaryUsage usage) const
+{
+    const bool extend = usage == DictionaryUsage::Continue;
+    DictionaryLayout result = extend ? layout : DictionaryLayout{};
+    const bool has_nonempty = result.key_count > result.empty_id.has_value();
+    result.key_count += static_cast<UInt32>(granule.keys.size() - (extend ? granule.hits : 0));
+    if (!result.empty_id)
+        result.empty_id = granule.emptyKey(usage);
+
+    /// An empty key has its own slot, so ["AB", "", "CD"] still has width two.
+    const auto & stats = granule.stats;
     if (stats.empty == stats.rows)
-        return key_width;
-    if (!stats.equal_width || (longest && key_width != stats.minimum.size()))
-        return 0;
-    return static_cast<UInt32>(stats.minimum.size());
+        return result;
+    const auto * fixed = std::get_if<FixedWidth>(&result.lengths);
+    if (stats.equal_width && (!has_nonempty || (fixed && fixed->bytes_per_value == stats.minimum.size())))
+        result.lengths = FixedWidth{stats.minimum.size()};
+    else
+    {
+        const auto width = fixed ? lengthWidth(fixed->bytes_per_value) : std::get<VariableLengths>(result.lengths).bytes_per_length;
+        result.lengths = VariableLengths{std::max(width, lengthWidth(stats.longest))};
+    }
+    return result;
+}
+
+size_t Dictionary::additionalBytes(const Granule & granule, DictionaryUsage usage) const
+{
+    const auto next = layoutAfter(granule, usage);
+    const bool extend = usage == DictionaryUsage::Continue;
+    const size_t added = next.key_count - (extend ? layout.key_count : 0);
+    const size_t chars = (extend ? granule.new_bytes : granule.all_bytes) - added * sizeof(UInt64);
+
+    /// Appending a 256-byte key to ["A", "BC"] widens all three lengths. Charge the
+    /// new granule for the two extra bytes of the earlier keys as well.
+    return chars + next.sizeStreamBytes() - (extend ? layout.sizeStreamBytes() : 0);
 }
 
 void Dictionary::borrowKeys(const Granule & granule)
 {
     chassert(ordered.empty());
-    key_width = widthAfter(granule.stats);
-    longest = granule.stats.longest;
+    layout = layoutAfter(granule, DictionaryUsage::Start);
     bytes = granule.all_bytes;
     ordered.reserve(granule.keys.size());
     for (const auto & key : granule.keys)
-    {
-        if (key.value.empty())
-            empty_id = static_cast<UInt32>(ordered.size());
         ordered.push_back(key.value);
-    }
 }
 
-void Dictionary::commit(const Granule & granule, const Choice & choice)
+void Dictionary::commit(const Granule & granule, DictionaryUsage usage)
 {
-    chassert(choice.usesDictionary());
-    if (choice.form == Form::Fresh)
+    if (usage == DictionaryUsage::Start)
     {
         if (!ordered.empty())
             clear();
         arena.emplace(4096, 2, 65536);
     }
 
-    key_width = widthAfter(granule.stats);
-    longest = std::max(longest, granule.stats.longest);
-    size_t previous_size = ordered.size();
-    size_t additions = granule.keys.size() - (choice.reusesDictionary() ? granule.hits : 0);
-    if (additions)
+    layout = layoutAfter(granule, usage);
+    const size_t previous_size = ordered.size();
+    if (layout.key_count > previous_size)
     {
-        positions.reserve(previous_size + additions);
-        if (!previous_size)
-            ordered.reserve(additions);
+        positions.reserve(layout.key_count);
+        if (usage == DictionaryUsage::Start)
+            ordered.reserve(layout.key_count);
         for (const auto & key : granule.keys)
         {
             if (key.shared_id < previous_size)
@@ -161,15 +181,13 @@ void Dictionary::commit(const Granule & granule, const Choice & choice)
             if (!value.empty())
                 value = {arena->insert(value.data(), value.size()), value.size()};
             else
-            {
-                empty_id = static_cast<UInt32>(ordered.size());
                 value = "";
-            }
             positions.insertIfNotPresent(value, key.hash, static_cast<UInt32>(ordered.size()));
             ordered.push_back(value);
         }
     }
-    bytes += previous_size ? granule.new_bytes : granule.all_bytes;
+    chassert(ordered.size() == layout.key_count);
+    bytes += usage == DictionaryUsage::Start ? granule.all_bytes : granule.new_bytes;
     smallest = std::min(smallest, granule.standalone);
     ++granules;
 }
@@ -702,82 +720,84 @@ void Granule::mapKeys(const Dictionary & dictionary, const Policy & policy)
     }
 }
 
-void Granule::price(Selection selection, size_t position_bytes, bool translate)
+Layout directLayout(Selection selection, const Statistics & stats)
 {
-    bool sparse = selection != Selection::Dense;
-    size_t count = stats.rows - (sparse ? stats.empty : 0);
-    size_t layout = stats.headerBytes() + position_bytes;
-    bool uniform = sparse || !stats.empty || stats.empty == stats.rows;
-    bool constant = uniform && stats.constant;
-    bool fixed = uniform && stats.equal_width;
-    Choice direct{constant ? Form::Constant : fixed ? Form::Fixed : Form::Plain, selection};
-    direct.length_width = fixed ? 0 : lengthWidth(stats.longest);
-    direct.layout_bytes = layout + getLengthOfVarUInt(fixed ? stats.minimum.size() : stats.bytes) + !fixed;
-    direct.payload_bytes = constant ? stats.minimum.size() : stats.bytes + count * direct.length_width;
-    choices.push_back(direct);
-    standalone = std::min(standalone, direct.cost());
+    if (selection != Selection::Dense || !stats.empty || stats.empty == stats.rows)
+    {
+        if (stats.constant)
+            return {selection, RepeatedString{stats.minimum.size()}};
+        if (stats.equal_width)
+            return {selection, FixedWidth{stats.minimum.size()}};
+    }
+    return {selection, VariableLengths{lengthWidth(stats.longest)}};
+}
+
+Choice Granule::dictionaryChoice(Selection selection, DictionaryUsage usage, bool translate) const
+{
+    const bool sparse = selection != Selection::Dense;
+    const bool start = usage == DictionaryUsage::Start;
+    const auto count = static_cast<UInt32>(keys.size() - sparse);
+    const auto omitted = sparse ? emptyKey(usage) : std::nullopt;
+    auto candidate = [&](IdEncoding encoding)
+    {
+        Layout layout{selection, DictionaryIds{usage, count, omitted, encoding}};
+        return Choice{layout, layoutBytes(layout, stats), start ? all_payload : new_payload};
+    };
+
+    UInt32 lowest = lowest_shared;
+    UInt32 highest = highest_shared;
+    if (start)
+    {
+        highest = static_cast<UInt32>(keys.size() - 1);
+        if (omitted == highest)
+            --highest;
+    }
+    else if (!sparse && stats.empty)
+    {
+        lowest = std::min(lowest, keys[empty_id].shared_id);
+        highest = std::max(highest, keys[empty_id].shared_id);
+    }
+    if (count == 1)
+        return candidate(SingleId{highest});
+
+    const auto bits = static_cast<UInt8>(std::bit_width(highest));
+    Choice cheapest = candidate(PackedIds{0, bits});
+    if (start)
+        return cheapest;
+
+    /// All continuations add the same keys. Only the ID header, translation and row codes differ.
+    auto consider = [&](const Choice & alternative)
+    {
+        if (alternative.layout_bytes < cheapest.layout_bytes)
+            cheapest = alternative;
+    };
+    const auto range_bits = static_cast<UInt8>(std::bit_width(highest - lowest));
+    if (range_bits < bits)
+        consider(candidate(PackedIds{lowest, range_bits}));
+    if (translate)
+        consider(candidate(TranslatedIds{bits}));
+    return cheapest;
+}
+
+void Granule::price(Selection selection, bool translate)
+{
+    const auto direct = directLayout(selection, stats);
+    const auto payload = directPayloadSize(direct, stats);
+    choices.push_back({direct, layoutBytes(direct, stats), payload.lengths + payload.characters});
+    standalone = std::min(standalone, choices.back().cost());
     if (stop != Stop::Complete)
         return;
-
-    size_t count_keys = keys.size() - sparse;
-    size_t base = layout + getLengthOfVarUInt(count_keys) + getLengthOfVarUInt(stats.bytes) + 1;
-    auto add = [&](Form form, UInt32 highest_id, size_t payload, UInt32 base_id = 0)
-    {
-        Choice choice{form, selection};
-        choice.empty_id = sparse ? (form == Form::Fresh ? empty_id : keys[empty_id].shared_id) : 0;
-        choice.layout_bytes = base + (sparse ? getLengthOfVarUInt(choice.empty_id) : 0);
-        choice.width = static_cast<UInt8>(std::bit_width(highest_id - base_id));
-        if (form == Form::Offset)
-        {
-            choice.base_id = base_id;
-            choice.layout_bytes += getLengthOfVarUInt(base_id);
-        }
-        if (count_keys == 1)
-        {
-            choice.width = 0;
-            if (form == Form::Shared)
-            {
-                choice.base_id = highest_id;
-                choice.layout_bytes += getLengthOfVarUInt(highest_id);
-            }
-        }
-        if (form == Form::Translated)
-        {
-            choice.translation_width = choice.width;
-            choice.width = static_cast<UInt8>(std::bit_width(count_keys - 1));
-            choice.layout_bytes += packedBytes(count_keys, choice.translation_width);
-        }
-        choice.layout_bytes += packedBytes(count, choice.width);
-        choice.payload_bytes = payload;
-        choices.push_back(choice);
-        if (form == Form::Fresh)
-            standalone = std::min(standalone, choice.cost());
-    };
 
     /// The first granule can seed a small dictionary even if every string is unique. Otherwise
     /// a fresh dictionary needs repetitions to pay for its IDs. An existing dictionary can save
     /// the strings themselves even when each occurs just once in this granule.
     if (fits_small_dictionary || nonEmptyKeys() < stats.rows - stats.empty || (stats.constant && stats.rows > 1))
     {
-        UInt32 last_id = static_cast<UInt32>(keys.size() - 1);
-        add(Form::Fresh, last_id - (sparse && empty_id == last_id), sizeof(UInt32) + all_payload);
+        choices.push_back(dictionaryChoice(selection, DictionaryUsage::Start, translate));
+        standalone = std::min(standalone, choices.back().cost());
     }
-
-    if (reuse != Reuse::Eligible)
-        return;
-
-    UInt32 lowest = lowest_shared;
-    UInt32 highest = highest_shared;
-    if (!sparse && stats.empty)
-    {
-        lowest = std::min(lowest, keys[empty_id].shared_id);
-        highest = std::max(highest, keys[empty_id].shared_id);
-    }
-    add(Form::Shared, highest, new_payload);
-    if (count_keys > 1 && std::bit_width(highest - lowest) < std::bit_width(highest))
-        add(Form::Offset, highest, new_payload, lowest);
-    if (translate && count_keys > 1)
-        add(Form::Translated, highest, new_payload);
+    if (reuse == Reuse::Eligible)
+        choices.push_back(dictionaryChoice(selection, DictionaryUsage::Continue, translate));
 }
 
 bool Granule::trySmallDictionary(auto rows, const Dictionary & dictionary, const Policy & policy)
@@ -824,6 +844,21 @@ bool Granule::trySmallDictionary(auto rows, const Dictionary & dictionary, const
     return true;
 }
 
+/// Collects statistics for the whole granule, even when a sample suggests that building a
+/// dictionary would cost more than it saves. `mapKeys` looks up each distinct local key in the
+/// open dictionary and assigns tentative IDs to new keys.
+///
+/// At the start of a `Wide` part, `trySmallDictionary` can finish collecting keys after sampling.
+/// By default the writer keeps one dictionary while the combined keys fit within 1,024 entries
+/// and 64 KiB including offsets, even if a granule would be cheaper on its own. From the first
+/// granule that exceeds either limit, sharing competes with the other encodings on cost.
+///
+/// `price` compares direct strings, a new dictionary and a continuation when eligible. It prices
+/// dense rows and, for a mix of empty and non-empty rows, the cheaper of a bitmap and positions.
+/// Both sparse selections store the same values, so only the size of the selection differs.
+///
+/// The remaining rules protect readers seeking into a large group and avoid breaking a group for
+/// a small constant. `best` picks the cheapest surviving layout. Only then can the writer commit keys.
 void Granule::analyze(auto rows, const Dictionary & dictionary, const Policy & policy)
 {
     collect(rows, dictionary, policy);
@@ -840,44 +875,30 @@ void Granule::analyze(auto rows, const Dictionary & dictionary, const Policy & p
             && dictionary.values().size() > 1 && !nonEmptyHits(dictionary))
             reuse = Reuse::NoHits;
 
-        /// Appending a 256-byte key to ["A", "BC"] widens all three lengths. Charge the
-        /// new granule for the two extra bytes of the earlier keys as well.
-        auto length_bytes = [](size_t count, size_t longest, size_t fixed_width)
-        {
-            return fixed_width ? getLengthOfVarUInt(fixed_width) : count * lengthWidth(longest);
-        };
-        all_payload = all_bytes - keys.size() * sizeof(UInt64)
-            + length_bytes(keys.size(), stats.longest, stats.equal_width ? stats.minimum.size() : 0);
+        all_payload = dictionary.additionalBytes(*this, DictionaryUsage::Start);
         if (reuse == Reuse::Eligible)
-        {
-            const size_t previous = dictionary.values().size();
-            const size_t added = keys.size() - hits;
-            new_payload = new_bytes - added * sizeof(UInt64)
-                + length_bytes(previous + added, std::max(dictionary.longest, stats.longest), dictionary.widthAfter(stats))
-                - length_bytes(previous, dictionary.longest, dictionary.key_width);
-        }
+            new_payload = dictionary.additionalBytes(*this, DictionaryUsage::Continue);
     }
     else
         reuse = Reuse::None;
 
     choices.clear();
     standalone = std::numeric_limits<size_t>::max();
-    price(Selection::Dense, 0, policy.translate);
+    price(Selection::Dense, policy.translate);
     if (stats.empty && stats.empty < rows.size())
     {
-        size_t bitmap = packedBytes(rows.size(), 1);
-        size_t positions_bytes = packedBytes(rows.size() - stats.empty, std::bit_width(rows.size() - 1));
-        if (positions_bytes < bitmap)
-            price(Selection::Positions, positions_bytes, policy.translate);
-        else
-            price(Selection::Bitmap, bitmap, policy.translate);
+        const size_t bitmap = selectionBytes(Selection::Bitmap, stats.rows, stats.empty);
+        const size_t positions_bytes = selectionBytes(Selection::Positions, stats.rows, stats.empty);
+        price(positions_bytes < bitmap ? Selection::Positions : Selection::Bitmap, policy.translate);
     }
 
     if (fits_small_dictionary)
     {
-        std::erase_if(choices, [&](const Choice & choice)
+        const auto required = dictionary.granules ? DictionaryUsage::Continue : DictionaryUsage::Start;
+        std::erase_if(choices, [required](const Choice & choice)
         {
-            return dictionary.granules ? !choice.reusesDictionary() : choice.form != Form::Fresh;
+            const auto * indexed = choice.layout.dictionary();
+            return !indexed || indexed->usage != required;
         });
         return;
     }
@@ -886,7 +907,7 @@ void Granule::analyze(auto rows, const Dictionary & dictionary, const Policy & p
     if (policy.protect_incoming && reuse == Reuse::Eligible && dictionary.bytes + new_bytes > policy.growth_allowance + 2 * standalone)
     {
         reuse = Reuse::Incoming;
-        std::erase_if(choices, [](const Choice & choice) { return choice.reusesDictionary(); });
+        std::erase_if(choices, [](const Choice & choice) { return choice.layout.continuesDictionary(); });
     }
 
     /// A constant can start a dictionary at ID zero or name a single shared ID. Both take
@@ -900,7 +921,8 @@ void Granule::analyze(auto rows, const Dictionary & dictionary, const Policy & p
         const bool extend = reuse == Reuse::Eligible && dictionary.bytes + new_bytes <= policy.growth_allowance;
         std::erase_if(choices, [extend](const Choice & choice)
         {
-            return choice.form == Form::Constant || (extend && choice.form == Form::Fresh);
+            const auto * indexed = choice.layout.dictionary();
+            return std::holds_alternative<RepeatedString>(choice.layout.values) || (extend && indexed && indexed->startsDictionary());
         });
     }
 }
@@ -970,60 +992,14 @@ void pack(WriteBuffer & out, const Codes & codes, UInt8 width)
     }
 }
 
-bool canPackLocalIds(const Granule & granule, const Choice & choice)
+bool canPackLocalIds(const Granule & granule, UInt32 base)
 {
-    if (choice.form == Form::Fresh || choice.form == Form::Translated)
-        return true;
-
     /// Sorted keys [C, D] appended after [A, B] have shared IDs [2, 3]. With base 2, the
     /// local IDs [0, 1] already match the stored codes, so no row needs a lookup.
     for (size_t i = 0; i < granule.keys.size(); ++i)
-        if (granule.keys[i].shared_id != choice.base_id + i)
+        if (granule.keys[i].shared_id != base + i)
             return false;
     return true;
-}
-
-void writeHeader(WriteBuffer & out, const Granule & granule, const Choice & choice)
-{
-    const auto & stats = granule.stats;
-    auto flags = static_cast<UInt8>(choice.form) | (static_cast<UInt8>(choice.selection) << 3)
-        | ((stats.minimum_truncated || stats.minimum.size() > Statistics::prefix) << 5)
-        | ((stats.maximum_truncated || stats.maximum.size() > Statistics::prefix) << 6)
-        | (choice.usesDictionary() << 7);
-    writeBinary(static_cast<UInt8>(flags), out);
-    writeVarUInt(stats.rows, out);
-    writeVarUInt(stats.empty, out);
-    if (stats.empty != stats.rows)
-    {
-        for (auto bound : {stats.minimum, stats.maximum})
-        {
-            auto prefix = bound.substr(0, Statistics::prefix);
-            writeBinary(static_cast<UInt8>(prefix.size()), out);
-            out.write(prefix.data(), prefix.size());
-        }
-    }
-
-    if (choice.usesDictionary())
-    {
-        /// The logical byte count includes every occurrence. For ["ab", "ab", "x"] it is
-        /// five, even though the dictionary stores only three character bytes.
-        writeVarUInt(granule.keys.size() - choice.sparse(), out);
-        writeVarUInt(stats.bytes, out);
-        writeBinary(choice.form == Form::Translated ? choice.translation_width : choice.width, out);
-        if (choice.sparse())
-            writeVarUInt(choice.empty_id, out);
-        if (choice.form == Form::Offset || (choice.form == Form::Shared && granule.keys.size() - choice.sparse() == 1))
-            writeVarUInt(choice.base_id, out);
-    }
-    else
-    {
-        size_t parameter = stats.bytes;
-        if (choice.form != Form::Plain && stats.rows != stats.empty)
-            parameter /= stats.rows - stats.empty;
-        writeVarUInt(parameter, out);
-        if (choice.form == Form::Plain)
-            writeBinary(choice.length_width, out);
-    }
 }
 
 /// Narrow a whole run directly into the output buffer. Only a length crossing the buffer
@@ -1058,19 +1034,11 @@ void writeLengths(WriteBuffer & out, UInt8 width, std::span<const UInt64> length
 
 void writeDictionaryLengths(WriteBuffer & lengths, const Dictionary & dictionary)
 {
-    UInt32 count = static_cast<UInt32>(dictionary.values().size());
-    if (dictionary.key_width)
+    dictionary.layout.writeDescriptor(lengths);
+    if (const auto * variable = std::get_if<VariableLengths>(&dictionary.layout.lengths))
     {
-        UInt32 empty_slot = dictionary.empty_id == max_keys ? 0 : dictionary.empty_id + 1;
-        writeBinaryLittleEndian(fixed_dictionary | (empty_slot << 16) | count, lengths);
-        writeVarUInt(dictionary.key_width, lengths);
-    }
-    else
-    {
-        const UInt8 width = lengthWidth(dictionary.longest);
-        writeBinaryLittleEndian((UInt32{width} << 16) | count, lengths);
         const auto values = dictionary.values();
-        writeLengthRange(lengths, width, count, [&](size_t i) { return values[i].size(); });
+        writeLengthRange(lengths, variable->bytes_per_length, values.size(), [&](size_t i) { return values[i].size(); });
     }
 }
 
@@ -1094,63 +1062,65 @@ void selectNonEmpty(auto rows, PaddedPODArray<UInt32> & selected)
             selected.push_back(static_cast<UInt32>(i));
 }
 
-void writeLayout(WriteBuffer & layout, const Granule & granule, const Choice & choice, const Codes & selected)
+void writeLayout(WriteBuffer & out, const Granule & granule, const Layout & layout, const Codes & selected)
 {
-    writeHeader(layout, granule, choice);
-    if (choice.selection == Selection::Positions)
-        pack(layout, selected, static_cast<UInt8>(std::bit_width(granule.stats.rows - 1)));
-    else if (choice.selection == Selection::Bitmap)
+    writeHeader(out, layout, granule.stats);
+    if (layout.selection == Selection::Positions)
+        pack(out, selected, positionWidth(granule.stats.rows));
+    else if (layout.selection == Selection::Bitmap)
     {
-        PaddedPODArray<UInt8> bitmap(packedBytes(granule.stats.rows, 1), 0);
+        PaddedPODArray<UInt8> bitmap(selectionBytes(layout.selection, granule.stats.rows, granule.stats.empty), 0);
         for (auto row : selected)
             bitmap[row / 8] |= 1U << (row % 8);
-        layout.write(reinterpret_cast<const char *>(bitmap.data()), bitmap.size());
+        out.write(reinterpret_cast<const char *>(bitmap.data()), bitmap.size());
     }
 
-    if (choice.usesDictionary())
+    const auto * ids = layout.dictionary();
+    if (!ids || std::holds_alternative<SingleId>(ids->encoding))
+        return;
+
+    const auto * table = std::get_if<TranslatedIds>(&ids->encoding);
+    if (table)
     {
-        Codes remap;
-        if (choice.form == Form::Translated)
-        {
-            Codes translation;
-            for (const auto & key : granule.keys)
-            {
-                remap.push_back(static_cast<UInt32>(translation.size()));
-                if (!choice.sparse() || !key.value.empty())
-                    translation.push_back(key.shared_id);
-            }
-            pack(layout, translation, choice.translation_width);
-        }
-
-        if (choice.width == 0)
-            return;
-        if (!choice.sparse() && canPackLocalIds(granule, choice))
-        {
-            pack(layout, granule.ids, choice.width);
-            return;
-        }
-        Codes codes;
-        if (!choice.sparse())
-        {
-            codes.resize(granule.ids.size());
-            for (size_t i = 0; i < granule.ids.size(); ++i)
-                codes[i] = granule.keys[granule.ids[i]].shared_id - choice.base_id;
-            pack(layout, codes, choice.width);
-            return;
-        }
-        codes.reserve(selected.size());
-        for (UInt32 row : selected)
-        {
-            UInt32 id = granule.ids[row];
-            if (choice.form == Form::Shared || choice.form == Form::Offset)
-                codes.push_back(granule.keys[id].shared_id - choice.base_id);
-            else if (choice.form == Form::Translated)
-                codes.push_back(remap[id]);
-            else
-                codes.push_back(id);
-        }
-        pack(layout, codes, choice.width);
+        Codes translation;
+        translation.reserve(ids->referenced_keys);
+        for (const auto & key : granule.keys)
+            if (!layout.sparse() || !key.value.empty())
+                translation.push_back(key.shared_id);
+        pack(out, translation, table->bits_per_entry);
     }
+
+    const UInt32 base = table ? 0 : std::get<PackedIds>(ids->encoding).base;
+    const UInt8 width = ids->rowBitWidth();
+    if (!layout.sparse() && (ids->startsDictionary() || table || canPackLocalIds(granule, base)))
+    {
+        pack(out, granule.ids, width);
+        return;
+    }
+
+    Codes codes;
+    if (!layout.sparse())
+    {
+        codes.resize(granule.ids.size());
+        for (size_t i = 0; i < granule.ids.size(); ++i)
+            codes[i] = granule.keys[granule.ids[i]].shared_id - base;
+    }
+    else
+    {
+        codes.reserve(selected.size());
+        auto gather = [&](auto map)
+        {
+            for (UInt32 row : selected)
+                codes.push_back(map(granule.ids[row]));
+        };
+        if (ids->startsDictionary())
+            gather(std::identity{});
+        else if (table)
+            gather([&](UInt32 id) { return granule.nonEmptyKeyIndex(id); });
+        else
+            gather([&](UInt32 id) { return granule.keys[id].shared_id - base; });
+    }
+    pack(out, codes, width);
 }
 
 template void Granule::analyze(IndexedSlice, const Dictionary &, const Policy &);

@@ -25,22 +25,51 @@ protected:
     Granule granule;
     Granule column;
     Granule indexed;
+    PaddedPODArray<UInt32> selected;
     size_t payload = 0;
+
+    const DictionaryIds & dictionaryIds() const { return std::get<DictionaryIds>(granule.best().layout.values); }
 
     /// Lengths are written only when a group closes. After each append, check what closing the
     /// group now would cost against the sum charged to the granules that built it.
-    void commit(Form form)
+    void commit(DictionaryUsage usage)
     {
         const auto & choice = granule.best();
-        ASSERT_EQ(choice.form, form);
-        if (form == Form::Fresh)
+        ASSERT_EQ(dictionaryIds().usage, usage);
+        if (usage == DictionaryUsage::Start)
             payload = 0;
         payload += choice.payload_bytes;
-        dictionary.commit(granule, choice);
+        dictionary.commit(granule, usage);
         WriteBufferFromOwnString lengths;
         WriteBufferFromOwnString strings;
         writeDictionary(lengths, strings, dictionary);
         ASSERT_EQ(lengths.count() + strings.count(), payload);
+
+        /// A seek can start at any mark in a `Wide` part. Decode just this granule with the
+        /// group's dictionary, without replaying the granules that assigned the shared IDs.
+        WriteBufferFromOwnString layout;
+        writeLayout(layout, granule, choice.layout, selected);
+        ReadBufferFromMemory layout_in(layout.str());
+        ReadBufferFromMemory lengths_in(lengths.str());
+        ReadBufferFromMemory strings_in(strings.str());
+        ISerialization::DeserializeBinaryBulkSettings settings;
+        settings.data_part_type = MergeTreeDataPartType::Wide;
+        settings.getter = [&](const auto & path) -> ReadBuffer *
+        {
+            if (path.back().type == ISerialization::Substream::StringLayout)
+                return &layout_in;
+            if (path.back().type == ISerialization::Substream::StringSizes)
+                return &lengths_in;
+            return &strings_in;
+        };
+        ISerialization::DeserializeBinaryBulkStatePtr state;
+        auto decoded = ColumnString::create();
+        readPrefix(settings, state, nullptr, false);
+        read(*decoded, granule.ids.size(), settings, state, nullptr, false);
+        ASSERT_EQ(decoded->size(), granule.ids.size());
+        for (size_t i = 0; i < decoded->size(); ++i)
+            ASSERT_EQ(decoded->getDataAt(i), granule.keys[granule.ids[i]].value) << i;
+        ASSERT_TRUE(layout_in.eof() && lengths_in.eof() && strings_in.eof());
     }
 
     /// Compares the writer's three input representations with a full scan of the logical strings.
@@ -84,7 +113,6 @@ protected:
         column.analyze(ColumnSlice{chars.data(), offsets}, dictionary, {});
         indexed.analyze(IndexedSlice{values, positions}, dictionary, {});
 
-        PaddedPODArray<UInt32> selected;
         selectNonEmpty(rows, selected);
         String expected_layout;
         for (const Granule * actual : {&granule, &column, &indexed})
@@ -97,10 +125,6 @@ protected:
             ASSERT_EQ(stats.longest, longest);
             ASSERT_EQ(stats.equal_width, equal_width);
             ASSERT_EQ(stats.constant, minimum == maximum);
-            ASSERT_EQ(stats.minimum.substr(0, Statistics::prefix), minimum.substr(0, Statistics::prefix));
-            ASSERT_EQ(stats.maximum.substr(0, Statistics::prefix), maximum.substr(0, Statistics::prefix));
-            ASSERT_EQ(stats.minimum.size() > Statistics::prefix, minimum.size() > Statistics::prefix);
-            ASSERT_EQ(stats.maximum.size() > Statistics::prefix, maximum.size() > Statistics::prefix);
             if (stop == Stop::Complete)
             {
                 ASSERT_EQ(actual->ids.size(), rows.size());
@@ -115,7 +139,7 @@ protected:
             for (const auto & choice : actual->choices)
             {
                 size_t before = layout.count();
-                writeLayout(layout, *actual, choice, selected);
+                writeLayout(layout, *actual, choice.layout, selected);
                 ASSERT_EQ(layout.count() - before, choice.layout_bytes);
             }
             if (actual == &granule)
@@ -124,6 +148,31 @@ protected:
                 ASSERT_EQ(layout.str(), expected_layout);
             ASSERT_EQ(actual->best().cost(), granule.best().cost());
         }
+
+        /// A query answered from the header must reach the next record even when the selection,
+        /// translation table and row IDs each end partway through a byte. Writing the decoded
+        /// layout must reproduce all three sections, including their individual bit widths.
+        ReadBufferFromMemory input(expected_layout);
+        WriteBufferFromOwnString round_trip;
+        Header header;
+        for (const auto & choice : granule.choices)
+        {
+            const size_t before = input.count();
+            header.read(input);
+            ASSERT_EQ(header.rows, rows.size());
+            ASSERT_EQ(header.empty, empty);
+            ASSERT_EQ(header.total_bytes, bytes);
+            ASSERT_EQ(header.low, minimum.substr(0, Statistics::prefix));
+            ASSERT_EQ(header.high, maximum.substr(0, Statistics::prefix));
+            ASSERT_EQ(header.low_prefix, minimum.size() > Statistics::prefix);
+            ASSERT_EQ(header.high_prefix, maximum.size() > Statistics::prefix);
+
+            writeLayout(round_trip, granule, header.layout, selected);
+            header.skipCodes(input);
+            ASSERT_EQ(input.count() - before, choice.layout_bytes);
+        }
+        ASSERT_TRUE(input.eof());
+        ASSERT_EQ(round_trip.str(), expected_layout);
     }
 };
 
@@ -156,6 +205,11 @@ TEST(StringGranuleReader, CompactDictionary)
     for (size_t length = 1; length < bytes.size(); ++length)
         EXPECT_THROW(decode(std::span(bytes).first(length)), Exception);
 
+    /// The same IDs can continue a dictionary in a `Wide` part. Every `Compact` mark starts fresh.
+    bytes[0] = 0x84;
+    EXPECT_THROW(decode(bytes), Exception);
+    bytes[0] = 0x83;
+
     /// The fourth code fits in two bits, but the dictionary has no key with ID 3.
     bytes[10] = 0xe2;
     EXPECT_THROW(decode(bytes), Exception);
@@ -163,6 +217,19 @@ TEST(StringGranuleReader, CompactDictionary)
 
 TEST_F(StringGranule, ExhaustiveSmallGranules)
 {
+    /// Only a fresh dictionary omits the single ID. Put `"FR"` at row 0 or 1 so its slot in
+    /// the new dictionary is 0 or 1 respectively. The reader must infer it from the empty slot.
+    for (UInt32 row : {0U, 1U})
+    {
+        Views sparse(32, "");
+        sparse[row] = "FR";
+        check(sparse);
+        commit(DictionaryUsage::Start);
+        ASSERT_EQ(granule.best().layout.selection, Selection::Positions);
+        ASSERT_EQ(std::get<SingleId>(dictionaryIds().encoding).id, row);
+        dictionary.clear();
+    }
+
     /// Padded prefixes tie for "\0" and "\0\0". The last three keys tie on all 64 stored bytes,
     /// but only the first is an exact bound. Different suffixes must still get distinct IDs.
     const String prefix(Statistics::prefix, 'x');
@@ -170,7 +237,7 @@ TEST_F(StringGranule, ExhaustiveSmallGranules)
     const String second = prefix + 'B';
     const std::array<std::string_view, 7> alphabet{"", {"\0", 1}, {"\0\0", 2}, "\xff", prefix, first, second};
     check(Views{first, "", prefix, first, prefix});
-    commit(Form::Fresh);
+    commit(DictionaryUsage::Start);
 
     size_t combinations = 1;
     for (size_t length = 1; length <= 5; ++length)
@@ -204,7 +271,7 @@ TEST_F(StringGranule, SampleAndTail)
     check(Rows(rows).first(sample));
     check(Rows(rows).first(sample + 1), Stop::Sample);
     check(rows, Stop::Sample);
-    ASSERT_EQ(granule.best().form, Form::Fixed);
+    ASSERT_TRUE(std::holds_alternative<FixedWidth>(granule.best().layout.values));
 
     rows[1] = rows[2] = rows[0];
     check(rows, Stop::Sample);
@@ -216,26 +283,26 @@ TEST_F(StringGranule, SampleAndTail)
     rows[sample] = "one byte short!";
     rows[sample + 1] = "one byte too long";
     check(rows, Stop::Sample);
-    ASSERT_EQ(granule.best().form, Form::Plain);
+    ASSERT_TRUE(std::holds_alternative<VariableLengths>(granule.best().layout.values));
 
     /// The first two tail keys are new. No adjacent pair repeats, even in the dense case.
     for (size_t i = sample; i < rows.size(); ++i)
         rows[i] = keys[sample + i % 2];
     check(rows);
-    ASSERT_EQ(granule.best().form, Form::Fresh);
+    ASSERT_TRUE(dictionaryIds().startsDictionary());
 
     /// After the sample and at most 64 probes, only the first occurrence of either key needs the map.
     ASSERT_LE(column.hashed, sample + 64 + 2);
     for (size_t i = sample; i < rows.size(); i += 2)
         rows[i] = "";
     check(rows);
-    ASSERT_EQ(granule.best().form, Form::Fresh);
+    ASSERT_TRUE(dictionaryIds().startsDictionary());
 
     /// A stride of four would sample 64 distinct keys from this cycle of 65.
     for (size_t i = sample; i < rows.size(); ++i)
         rows[i] = keys[sample + i % 65];
     check(rows);
-    ASSERT_EQ(granule.best().form, Form::Fresh);
+    ASSERT_TRUE(dictionaryIds().startsDictionary());
 
     /// Only non-empty rows count towards the sample.
     rows.clear();
@@ -245,15 +312,15 @@ TEST_F(StringGranule, SampleAndTail)
         rows.push_back(key);
     }
     check(rows, Stop::Sample);
-    ASSERT_EQ(granule.best().selection, Selection::Positions);
-    ASSERT_EQ(granule.best().form, Form::Fixed);
+    ASSERT_EQ(granule.best().layout.selection, Selection::Positions);
+    ASSERT_TRUE(std::holds_alternative<FixedWidth>(granule.best().layout.values));
 
     /// Even a three-key input needs the tail probe. Here all non-empty keys occur in the sample.
     rows.assign(5 * sample, "");
     for (size_t i = 0; i < sample; ++i)
         rows[i] = i % 2 ? "tag-10" : "tag-11";
     check(rows, Stop::Sample);
-    ASSERT_EQ(granule.best().form, Form::Fixed);
+    ASSERT_TRUE(std::holds_alternative<FixedWidth>(granule.best().layout.values));
 
     /// The first 256 copies alone would admit a dictionary for 1024 distinct trailing rows.
     keys.clear();
@@ -262,7 +329,7 @@ TEST_F(StringGranule, SampleAndTail)
     rows.assign(sample, "tag-10");
     rows.insert(rows.end(), keys.begin(), keys.end());
     check(rows, Stop::Sample);
-    ASSERT_EQ(granule.best().form, Form::Plain);
+    ASSERT_TRUE(std::holds_alternative<VariableLengths>(granule.best().layout.values));
     ASSERT_LE(column.hashed, sample + 64);
 
     /// The sample still determines the minimum and the width of the length stream when
@@ -340,10 +407,10 @@ TEST_F(StringGranule, PackedIDs)
             rows.push_back(keys[i % count]);
         granule.analyze(Rows(rows), dictionary, Policy{.sample = 0});
         const auto & choice = granule.best();
-        ASSERT_EQ(choice.form, Form::Fresh);
-        ASSERT_EQ(choice.width, bits);
+        ASSERT_TRUE(dictionaryIds().startsDictionary());
+        ASSERT_EQ(dictionaryIds().rowBitWidth(), bits);
         WriteBufferFromOwnString layout;
-        writeLayout(layout, granule, choice, {});
+        writeLayout(layout, granule, choice.layout, {});
         String expected(PFor::detail::packedBytes(rows.size(), bits), '\0');
         PFor::detail::packBits(granule.ids.data(), rows.size(), bits, reinterpret_cast<uint8_t *>(expected.data()));
         auto bytes = layout.str();
@@ -362,60 +429,81 @@ TEST_F(StringGranule, SharedDictionaryCosts)
     for (size_t i = 0; i < 256; ++i)
         rows.insert(rows.end(), 2, keys[i]);
     check(rows);
-    commit(Form::Fresh);
-    ASSERT_EQ(dictionary.key_width, 128);
+    commit(DictionaryUsage::Start);
+    ASSERT_EQ(std::get<FixedWidth>(dictionary.layout.lengths).bytes_per_value, 128);
     ASSERT_EQ(payload, sizeof(UInt32) + 2 + 256 * 128);
 
     /// IDs [250, 256] need nine bits per row, or three bits with an offset of 250.
     for (size_t i = 0; i < rows.size(); ++i)
         rows[i] = keys[250 + i % 7];
     check(rows);
-    commit(Form::Offset);
-    ASSERT_EQ(granule.best().base_id, 250);
-    ASSERT_EQ(granule.best().width, 3);
+    commit(DictionaryUsage::Continue);
+    ASSERT_EQ(std::get<PackedIds>(dictionaryIds().encoding).base, 250);
+    ASSERT_EQ(dictionaryIds().rowBitWidth(), 3);
     ASSERT_EQ(granule.best().payload_bytes, 128);
 
     for (size_t i = 0; i < rows.size(); ++i)
         if (i % 4)
             rows[i] = "";
     check(rows);
-    commit(Form::Offset);
-    ASSERT_EQ(granule.best().selection, Selection::Bitmap);
+    commit(DictionaryUsage::Continue);
+    ASSERT_EQ(std::get<PackedIds>(dictionaryIds().encoding).base, 250);
+    ASSERT_EQ(granule.best().layout.selection, Selection::Bitmap);
     ASSERT_EQ(granule.best().payload_bytes, 0);
-    ASSERT_EQ(dictionary.empty_id, 257);
-    ASSERT_EQ(dictionary.key_width, 128);
+    ASSERT_EQ(dictionary.layout.empty_id, 257);
+    ASSERT_EQ(std::get<FixedWidth>(dictionary.layout.lengths).bytes_per_value, 128);
+
+    /// The local keys have shared IDs [250, 257, 0]. Omitting the empty key in the middle
+    /// leaves the translation [250, 0], so the last local key needs row code 1.
+    for (size_t i = 0; i < rows.size(); i += 4)
+        rows[i] = keys[i % 8 ? 0 : 250];
+    check(rows);
+    commit(DictionaryUsage::Continue);
+    ASSERT_EQ(granule.best().layout.selection, Selection::Bitmap);
+    ASSERT_EQ(std::get<TranslatedIds>(dictionaryIds().encoding).bits_per_entry, 8);
+    ASSERT_EQ(dictionaryIds().rowBitWidth(), 1);
+
+    /// Shared ID zero still needs an explicit ID and a position for its only occurrence.
+    rows.assign(rows.size(), "");
+    rows[137] = keys[0];
+    check(rows);
+    commit(DictionaryUsage::Continue);
+    ASSERT_EQ(granule.best().layout.selection, Selection::Positions);
+    ASSERT_EQ(std::get<SingleId>(dictionaryIds().encoding).id, 0);
 
     check(Views(128, keys[250]));
-    commit(Form::Shared);
-    ASSERT_EQ(granule.best().base_id, 250);
-    ASSERT_EQ(granule.best().width, 0);
+    commit(DictionaryUsage::Continue);
+    ASSERT_EQ(std::get<SingleId>(dictionaryIds().encoding).id, 250);
+    ASSERT_EQ(dictionaryIds().rowBitWidth(), 0);
 
     /// Appending a wider key restores lengths for all 257 earlier keys and the empty string.
     const String wider(129, 'w');
     for (size_t i = 0; i < rows.size(); ++i)
         rows[i] = i % 17 == 16 ? wider : keys[i % 17];
     check(rows);
-    commit(Form::Translated);
-    ASSERT_EQ(dictionary.key_width, 0);
+    commit(DictionaryUsage::Continue);
+    ASSERT_TRUE(std::holds_alternative<TranslatedIds>(dictionaryIds().encoding));
+    ASSERT_TRUE(std::holds_alternative<VariableLengths>(dictionary.layout.lengths));
     ASSERT_EQ(granule.best().payload_bytes, dictionary.values().size() - 2 + wider.size());
 }
 
 TEST_F(StringGranule, ConstantDictionary)
 {
     check(Views(512, ""));
-    commit(Form::Fresh);
-    ASSERT_EQ(granule.best().width, 0);
+    commit(DictionaryUsage::Start);
+    ASSERT_EQ(dictionaryIds().rowBitWidth(), 0);
     check(Views(512, "Paris"));
-    commit(Form::Shared);
-    ASSERT_EQ(dictionary.key_width, 5);
+    commit(DictionaryUsage::Continue);
+    ASSERT_EQ(std::get<SingleId>(dictionaryIds().encoding).id, 1);
+    ASSERT_EQ(std::get<FixedWidth>(dictionary.layout.lengths).bytes_per_value, 5);
     check(Views(512, "Rome"));
-    commit(Form::Shared);
-    ASSERT_EQ(dictionary.key_width, 0);
-    ASSERT_EQ(granule.best().base_id, 2);
+    commit(DictionaryUsage::Continue);
+    ASSERT_TRUE(std::holds_alternative<VariableLengths>(dictionary.layout.lengths));
+    ASSERT_EQ(std::get<SingleId>(dictionaryIds().encoding).id, 2);
     check(Views(512, "Paris"));
-    commit(Form::Shared);
-    ASSERT_EQ(granule.best().base_id, 1);
-    ASSERT_EQ(granule.best().width, 0);
+    commit(DictionaryUsage::Continue);
+    ASSERT_EQ(std::get<SingleId>(dictionaryIds().encoding).id, 1);
+    ASSERT_EQ(dictionaryIds().rowBitWidth(), 0);
     ASSERT_EQ(granule.best().payload_bytes, 0);
     ASSERT_EQ(dictionary.values().size(), 3);
 }
@@ -427,18 +515,19 @@ TEST_F(StringGranule, LengthWidths)
     {
         const String value(size, 'x');
         check(Views{"x", value});
-        ASSERT_EQ(granule.best().form, Form::Plain);
-        ASSERT_EQ(granule.best().length_width, size == 255 ? 1 : size == 65536 ? 4 : 2);
+        ASSERT_TRUE(std::holds_alternative<VariableLengths>(granule.best().layout.values));
+        ASSERT_EQ(std::get<VariableLengths>(granule.best().layout.values).bytes_per_length, size == 255 ? 1 : size == 65536 ? 4 : 2);
         check(Views{"x", value, "x", value});
-        commit(Form::Fresh);
+        commit(DictionaryUsage::Start);
         ASSERT_EQ(payload, sizeof(UInt32) + size + 1 + 2 * lengthWidth(size));
         dictionary.clear();
     }
     check(Views{"a", "bb", "a", "bb", "a", "bb", "a", "bb"});
-    commit(Form::Fresh);
+    commit(DictionaryUsage::Start);
     const String wider(256, 'x');
     check(Views{"a", wider, "a", wider});
-    commit(Form::Shared);
+    commit(DictionaryUsage::Continue);
+    ASSERT_EQ(std::get<PackedIds>(dictionaryIds().encoding).base, 0);
     ASSERT_EQ(granule.best().payload_bytes, wider.size() + 3 * 2 - 2);
 }
 
@@ -451,7 +540,7 @@ TEST_F(StringGranule, KeyLimit)
     for (size_t i = 0; i < max_keys; ++i)
         rows.insert(rows.end(), 2, keys[i]);
     check(rows);
-    commit(Form::Fresh);
+    commit(DictionaryUsage::Start);
     ASSERT_EQ(dictionary.values().size(), max_keys);
 
     check(Views{keys.front(), keys.back(), keys.front(), keys.back()});
@@ -459,7 +548,7 @@ TEST_F(StringGranule, KeyLimit)
     rows.push_back(keys.back());
     rows.push_back("");
     check(rows, Stop::KeyLimit);
-    ASSERT_FALSE(granule.best().usesDictionary());
+    ASSERT_FALSE(granule.best().layout.dictionary());
 }
 
 TEST_F(StringGranule, SharingBudget)
@@ -467,7 +556,7 @@ TEST_F(StringGranule, SharingBudget)
     const String first(128, 'a');
     const String second(128, 'b');
     check(Views{first, second, "", first, second});
-    commit(Form::Fresh);
+    commit(DictionaryUsage::Start);
     check(Views{"", "other", "another", "other"});
     ASSERT_EQ(granule.reuse, Reuse::NoHits);
 
@@ -480,7 +569,7 @@ TEST_F(StringGranule, SharingBudget)
     large.push_back('c');
     check(Views{first, large, first, large});
     ASSERT_EQ(granule.reuse, Reuse::Growth);
-    commit(Form::Fresh);
+    commit(DictionaryUsage::Start);
     check(Views{first, first});
     ASSERT_EQ(granule.reuse, Reuse::Incoming);
 }
@@ -496,7 +585,7 @@ TEST_F(StringGranule, ByteLimit)
 
     large.resize(max_bytes - 2 * sizeof(UInt64) - 1);
     check(Views{"a", large, "a", large});
-    commit(Form::Fresh);
+    commit(DictionaryUsage::Start);
     check(Views{"a", "b", "a", "b"});
     ASSERT_EQ(granule.reuse, Reuse::ByteLimit);
 
@@ -509,9 +598,9 @@ TEST_F(StringGranule, ByteLimit)
     String other = large;
     other.back() = 'b';
     check(Views{large, large}, Stop::ByteLimit);
-    ASSERT_EQ(granule.best().form, Form::Constant);
+    ASSERT_TRUE(std::holds_alternative<RepeatedString>(granule.best().layout.values));
     check(Views{large, other}, Stop::ByteLimit);
-    ASSERT_EQ(granule.best().form, Form::Fixed);
+    ASSERT_TRUE(std::holds_alternative<FixedWidth>(granule.best().layout.values));
 }
 
 }

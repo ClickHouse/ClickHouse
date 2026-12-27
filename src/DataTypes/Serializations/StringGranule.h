@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/Serializations/StringGranuleFormat.h>
 #include <Common/Arena.h>
 #include <Common/PODArray.h>
 #include <Common/HashTable/ClearableHashMap.h>
@@ -15,6 +16,10 @@ namespace DB
 class WriteBuffer;
 }
 
+/// The writer chooses a `Layout` for one granule at a time. `Granule` holds its statistics and
+/// candidate encodings. `Dictionary` keeps shared keys alive after the writer releases the input
+/// blocks. A merge can supply ordinary strings (`ColumnSlice`) or positions in a values column
+/// (`IndexedSlice`).
 namespace DB::StringGranules
 {
 
@@ -50,11 +55,6 @@ using Positions = ClearableHashMap<
     DefaultHash<std::string_view>,
     ClearableHashMapCellWithSavedHash<std::string_view, UInt32, DefaultHash<std::string_view>>>;
 
-/// A seek to any granule can load its entire dictionary. The format limits both the number of
-/// keys and the bytes in the decoded strings, including one `UInt64` offset per key.
-inline constexpr size_t max_keys = 10000;
-inline constexpr size_t max_bytes = 4 << 20;
-
 struct Policy
 {
     /// Limits how much later keys can increase the cost of reading the smallest granule in a group.
@@ -73,66 +73,18 @@ struct Policy
     bool keep_small_dictionary = false;
 };
 
-/// The layout header stores the form in bits 0..2 and the selection in bits 3..4. For example,
-/// 32 consecutive IDs starting at 9000 take five bits each with `Offset`. For IDs 1 and 9000,
-/// `Translated` stores both shared IDs once and uses one bit per row to choose between them.
-enum class Form : UInt8 { Plain = 0, Fixed = 1, Constant = 2, Fresh = 3, Shared = 4, Translated = 5, Offset = 6 };
-enum class Selection : UInt8 { Dense = 0, Bitmap = 1, Positions = 2 };
+/// `Stop` records why the writer stopped collecting local keys. `Reuse` records whether the granule
+/// can continue the open dictionary. Hitting the group's key limit can still leave a complete local
+/// dictionary that is worth writing as the start of a new group.
 enum class Stop : UInt8 { Complete, Sample, KeyLimit, ByteLimit };
 enum class Reuse : UInt8 { None, NoHits, KeyLimit, ByteLimit, Growth, Incoming, Eligible };
 
-struct Statistics
+/// A candidate costs the uncompressed bytes it adds across all three streams. `layout_bytes`
+/// includes the header, selection and codes. `payload_bytes` covers lengths and characters.
+/// Reusing every key can cost zero payload bytes even when thousands of rows refer to them.
+struct Choice
 {
-    size_t rows = 0;
-    size_t empty = 0;
-    size_t bytes = 0;
-    size_t longest = 0;
-    std::string_view minimum;
-    std::string_view maximum;
-
-    /// A merge can receive just the stored prefixes. Preserve the distinction between
-    /// an exact 64-byte bound and the first 64 bytes of a longer string.
-    bool minimum_truncated = false;
-    bool maximum_truncated = false;
-    bool equal_width = true;
-    bool constant = false;
-    UInt64 low_prefix = 0;
-    UInt64 high_prefix = 0;
-
-    void observe(std::string_view value);
-
-    /// Updates existing bounds when the caller already knows the lengths. The big-endian word
-    /// `head` holds the first eight bytes of `value`, padded on the right with zeros if shorter.
-    void observeBounds(std::string_view value, UInt64 head);
-    [[nodiscard]] size_t headerBytes() const;
-    static constexpr size_t prefix = 64;
-};
-
-/// The writer prices several layouts. The reader decodes the one stored in the header.
-/// The form describes the values and the selection describes which rows have a payload.
-struct Layout
-{
-    Form form = Form::Plain;
-    Selection selection = Selection::Dense;
-
-    [[nodiscard]] bool usesDictionary() const { return form == Form::Fresh || reusesDictionary(); }
-    [[nodiscard]] bool reusesDictionary() const { return form == Form::Shared || form == Form::Translated || form == Form::Offset; }
-    [[nodiscard]] bool sparse() const { return selection != Selection::Dense; }
-};
-
-struct Choice : Layout
-{
-    Choice() = default;
-    Choice(Form form_, Selection selection_) : Layout{form_, selection_} {}
-
-    UInt8 width = 0;
-    UInt8 translation_width = 0;
-    UInt8 length_width = 0;
-    UInt32 empty_id = 0;
-
-    /// Shared IDs [9000, 9002, 9001] cost two bits each with base 9000. A single shared key
-    /// stores its ID as the base and needs no bits per row.
-    UInt32 base_id = 0;
+    Layout layout;
     size_t layout_bytes = 0;
     size_t payload_bytes = 0;
 
@@ -148,13 +100,27 @@ struct Key
 
 class Dictionary;
 
-/// The input bytes stay alive until the caller has encoded the chosen layout and committed its keys.
+/// `analyze` builds candidates without changing the open dictionary. The caller writes the layout
+/// selected by `best` and keeps the input bytes alive until it has written or copied the keys.
+///
+/// With an open dictionary `["FR", "IT"]`, the rows `["IT", "USA", "IT"]` have local keys
+/// `["IT", "USA"]` and local `ids` of `[0, 1, 0]`. If the group continues, the keys' `shared_id`
+/// fields are `[1, 2]`, so those same rows refer to dictionary entries `[1, 2, 1]`.
 class Granule
 {
 public:
     void analyze(auto rows, const Dictionary & dictionary, const Policy & policy);
     [[nodiscard]] const Choice & best() const;
+    [[nodiscard]] std::optional<UInt32> emptyKey(DictionaryUsage usage) const;
     [[nodiscard]] size_t allocatedBytes() const;
+
+    /// A sparse translation table keeps local key order and omits the empty key. For
+    /// `["FR", "", "IT"]` the caller supplies local ID 0 or 2 and gets table index 0 or 1.
+    [[nodiscard]] UInt32 nonEmptyKeyIndex(UInt32 id) const
+    {
+        chassert(stats.empty && id != empty_id);
+        return id - (id > empty_id);
+    }
 
     Statistics stats;
     VectorWithMemoryTracking<Choice> choices;
@@ -167,7 +133,12 @@ public:
     size_t hashed = 0;
     size_t hits = 0;
     size_t lookups = 0;
+
+    /// The cheapest way to store this granule independently sets a limit on the cost of a seek.
     size_t standalone = 0;
+
+    /// The memory limits charge each key for its characters and one `UInt64` offset. `new_bytes`
+    /// counts only additions to the open dictionary. `all_bytes` counts every local key once.
     size_t new_bytes = 0;
     size_t all_bytes = 0;
 
@@ -190,7 +161,8 @@ private:
     bool collectIndexed(IndexedSlice rows, size_t sample);
     void collect(auto rows, const Dictionary & dictionary, const Policy & policy);
     bool trySmallDictionary(auto rows, const Dictionary & dictionary, const Policy & policy);
-    void price(Selection selection, size_t position_bytes, bool translate);
+    [[nodiscard]] Choice dictionaryChoice(Selection selection, DictionaryUsage usage, bool translate) const;
+    void price(Selection selection, bool translate);
 };
 
 /// Keeps the keys of consecutive granules in first-seen order. For example, a granule containing
@@ -201,8 +173,8 @@ class Dictionary
 {
 public:
     void clear();
-    [[nodiscard]] UInt32 widthAfter(const Statistics & stats) const;
-    void commit(const Granule & granule, const Choice & choice);
+    [[nodiscard]] size_t additionalBytes(const Granule & granule, DictionaryUsage usage) const;
+    void commit(const Granule & granule, DictionaryUsage usage);
 
     /// Borrows one granule's keys for immediate serialization. The caller clears the dictionary
     /// before the source column goes out of scope. Only `commit` builds an index for later lookups.
@@ -216,14 +188,12 @@ public:
     size_t bytes = 0;
     size_t granules = 0;
 
-    /// Zero means variable lengths. An empty key has its own slot and does not change the
-    /// common width of non-empty keys, so ["AB", "", "CD"] still has width two.
-    UInt32 key_width = 0;
-    size_t longest = 0;
-    UInt32 empty_id = max_keys;
+    DictionaryLayout layout;
     size_t smallest = std::numeric_limits<size_t>::max();
 
 private:
+    [[nodiscard]] DictionaryLayout layoutAfter(const Granule & granule, DictionaryUsage usage) const;
+
     VectorWithMemoryTracking<std::string_view> ordered;
     Positions positions;
     std::optional<Arena> arena;
@@ -232,42 +202,11 @@ private:
 /// For ["", "x", "", "yz"] both the layout and the payload need rows [1, 3].
 /// Build this list only after a sparse encoding wins, then reuse it for lengths and IDs.
 void selectNonEmpty(auto rows, PaddedPODArray<UInt32> & selected);
-void writeLayout(WriteBuffer & out, const Granule & granule, const Choice & choice, const PaddedPODArray<UInt32> & selected);
-
-/// The longest string determines the width of every length in a plain granule or dictionary.
-/// For ["A", "BC", ""] the size stream contains just three bytes, [1, 2, 0].
-constexpr UInt8 lengthWidth(size_t longest)
-{
-    return longest <= UINT8_MAX ? 1 : longest <= UINT16_MAX ? 2 : longest <= UINT32_MAX ? 4 : 8;
-}
-
-/// The caller checks the width once when reading the layout or dictionary descriptor.
-decltype(auto) withLengthType(UInt8 width, auto && action)
-{
-    switch (width)
-    {
-        case 1: return action.template operator()<UInt8>();
-        case 2: return action.template operator()<UInt16>();
-        case 4: return action.template operator()<UInt32>();
-        default:
-            chassert(width == 8);
-            return action.template operator()<UInt64>();
-    }
-}
+Layout directLayout(Selection selection, const Statistics & stats);
+void writeLayout(WriteBuffer & out, const Granule & granule, const Layout & layout, const PaddedPODArray<UInt32> & selected);
 
 void writeLengths(WriteBuffer & out, UInt8 width, std::span<const UInt64> lengths);
 
-/// The first word of the size payload stores the final key count in its low 16 bits. The writer
-/// learns this count only when the group closes. Putting it in the first layout would require
-/// buffering all intervening IDs. Even a dictionary of just 128 keys can span 100 million rows
-/// and require 87.5 MB of packed IDs. Every mark can seek directly to this size payload.
-///
-/// For variable lengths, bits 16..30 hold the number of bytes per length (1, 2 or 4).
-/// For a fixed width, bit 31 is set and bits 16..30 store the empty key's ID plus one, or zero
-/// if all keys are non-empty. For `["AA", "", "BB"]` the header is `0x80020003` followed by
-/// width 2, and the character stream contains `"AABB"`.
-inline constexpr UInt32 fixed_dictionary = 1U << 31;
-static_assert(max_keys < 1U << 15);
 void writeDictionaryLengths(WriteBuffer & lengths, const Dictionary & dictionary);
 void writeDictionaryStrings(WriteBuffer & strings, const Dictionary & dictionary);
 void writeDictionary(WriteBuffer & lengths, WriteBuffer & strings, const Dictionary & dictionary);

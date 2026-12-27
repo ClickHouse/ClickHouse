@@ -76,16 +76,26 @@ struct ReadOptions
     const StringSizePredicate * size_predicate = nullptr;
 };
 
+/// A block boundary can split a granule. `write` accumulates the unfinished rows until the caller
+/// sets `granule_is_complete`. In a `Wide` part the writer can then emit this granule's layout
+/// while keeping its dictionary open for later granules. The suffix flushes the last group.
 void write(
     const IColumn & column, size_t offset, size_t limit,
     ISerialization::SerializeBinaryBulkSettings & settings, ISerialization::SerializeBinaryBulkStatePtr & state);
 
+/// Sets up the state for reading values, lengths or both. The two subcolumns share a layout
+/// cursor, so a query asking for both `s` and `s.size` decodes each granule only once.
 void readPrefix(
     ISerialization::DeserializeBinaryBulkSettings & settings,
     ISerialization::DeserializeBinaryBulkStatePtr & state,
     ISerialization::SubstreamsDeserializeStatesCache * cache,
     bool sizes_only);
 
+/// Reads up to `limit` logical rows. The layout describes a granule on disk, while the result
+/// column represents a block that can span several granules or contain only part of one.
+/// With `ReadOptions::encoded_result`, a block containing one repeated string can become a
+/// `ColumnConst` and a block of dictionary IDs can keep its keys in a `ColumnReplicated`. Other
+/// callers receive expanded strings in a `ColumnString` or lengths in a `ColumnUInt64`.
 void read(
     IColumn & column, size_t limit,
     ISerialization::DeserializeBinaryBulkSettings & settings, ISerialization::DeserializeBinaryBulkStatePtr & state,
