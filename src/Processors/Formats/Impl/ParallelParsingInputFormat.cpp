@@ -102,6 +102,7 @@ void ParallelParsingInputFormat::parserThreadFunction(size_t current_ticket_numb
 
         unit.chunk_ext.chunk.clear();
         unit.chunk_ext.block_missing_values.clear();
+        unit.chunk_ext.approx_chunk_sizes.clear();
 
         /// Propagate column_mapping to other parsers.
         /// Note: column_mapping is used only for *WithNames types

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest
-# Tag no-fasttest: needs MinIO
+# Tag no-fasttest: requires S3
 
 # `count()` over Parquet objects in object storage reads the row counts of several next files ahead.
 
@@ -10,8 +10,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DIR="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
-# Few client calls and few columns: they cost the most in sanitizer builds. The footer has the min and max of the
-# strings of at most 4096 bytes, so they make it long.
+# Few client calls and few columns: they cost the most in sanitizer builds. The footer has the min and max of a String,
+# at most 4096 bytes of each, so long strings make it long. It has none of a longer FixedString.
 PLAIN="output_format_parquet_write_page_index = 0, output_format_parquet_write_bloom_filter = 0, output_format_parquet_max_dictionary_size = 0, output_format_parquet_compression_method = 'none'"
 QUERY="INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/bad/0.parquet', format = Parquet) SELECT number AS x FROM numbers(100);
 INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/bad/1.parquet', format = RawBLOB) SELECT 'not a parquet file';"
@@ -24,12 +24,12 @@ for i in 0 1 2 3 4; do
 done
 # 16 files of 300 KB with 73 KB footers.
 for i in $(seq 0 15); do
-    QUERY+="INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/wide/${i}.parquet', format = Parquet) SELECT repeat('a', 3600) AS s, repeat('b', 5000) AS p FROM numbers(10) SETTINGS output_format_parquet_row_group_size = 1, ${PLAIN};"
+    QUERY+="INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/wide/${i}.parquet', format = Parquet) SELECT repeat('a', 3600) AS s, toFixedString(repeat('b', 5000), 5000) AS p FROM numbers(10) SETTINGS output_format_parquet_row_group_size = 1, ${PLAIN};"
 done
 # The first file has a 440 KB footer, the next 12 have 500 KB of data and tiny footers.
 QUERY+="INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/outlier/0.parquet', format = Parquet) SELECT repeat('a', 4000) AS s FROM numbers(55) SETTINGS output_format_parquet_row_group_size = 1, ${PLAIN};"
 for i in $(seq 1 12); do
-    QUERY+="INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/outlier/${i}.parquet', format = Parquet) SELECT repeat('b', 5000) AS s FROM numbers(100) SETTINGS ${PLAIN};"
+    QUERY+="INSERT INTO FUNCTION s3(s3_conn, filename = '${DIR}/outlier/${i}.parquet', format = Parquet) SELECT toFixedString(repeat('b', 5000), 5000) AS s FROM numbers(100) SETTINGS ${PLAIN};"
 done
 ${CLICKHOUSE_CLIENT} --query "$QUERY"
 
