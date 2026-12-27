@@ -443,9 +443,12 @@ bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
     const size_t spill_bytes_limit = min_bytes_in_block_before_external_sort
         ? min_bytes_in_block_before_external_sort
         : max_bytes_in_block_before_external_sort;
-    const double held_next = spill_bytes_limit && spill_bytes_limit < max_bytes_before_remerge
+    double held_next = spill_bytes_limit && spill_bytes_limit < max_bytes_before_remerge
         ? static_cast<double>(spill_bytes_limit)
         : static_cast<double>(max_bytes_before_remerge);
+    /// The query may have less room than that: a finite input can end below the threshold.
+    if (const std::optional<UInt64> available = getCurrentQueryAvailableMemory())
+        held_next = std::min(held_next, input + static_cast<double>(*available));
 
     const size_t lookup_again_after = std::max<size_t>(remergeThreshold() / 4, 1024 * 1024);
     if (!lowered_result_known || lowered_bytes_since_lookup >= lookup_again_after)
