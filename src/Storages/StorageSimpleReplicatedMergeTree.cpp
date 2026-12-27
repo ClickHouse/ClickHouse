@@ -3979,6 +3979,19 @@ bool StorageSimpleReplicatedMergeTree::renamePartToItsPlace(MutableDataPartPtr &
     return renameTempPartAndReplaceUnlocked(part, transaction, parts_lock, /*rename_in_transaction=*/ false, /*check_table_size_limits=*/ false);
 }
 
+void StorageSimpleReplicatedMergeTree::waitForPartBeingAdded(const String & part_name)
+{
+    /// While a query of this replica is adding parts whose names are not known yet, the part can be one of them.
+    /// The wait is limited: it is only as long as a transaction in Keeper and a rename of a directory.
+    constexpr auto max_wait = std::chrono::seconds(10);
+
+    std::unique_lock lock(state_mutex);
+    state_changed.wait_for(lock, max_wait, [&]
+    {
+        return shutdown_called || (commits_with_unknown_part_names == 0 && !parts_being_moved_to_their_places.contains(part_name));
+    });
+}
+
 bool StorageSimpleReplicatedMergeTree::hasPartWithBlockNumbersOf(const MergeTreePartInfo & info, DataPartsLock & parts_lock) const
 {
     static const DataPartStates all_states{

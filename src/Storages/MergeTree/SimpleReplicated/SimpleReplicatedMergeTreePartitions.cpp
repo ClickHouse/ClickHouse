@@ -190,7 +190,12 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
         if (are_names_unknown)
             --commits_with_unknown_part_names;
         for (const auto & name : new_names)
+        {
             parts_being_committed.erase(name);
+            parts_being_moved_to_their_places.erase(name);
+        }
+        /// For `waitForPartBeingAdded`.
+        state_changed.notify_all();
     });
 
     /// For every request: the index of the part and the index of the block identifier, or -1 if the request is not about a block identifier.
@@ -349,6 +354,7 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             std::lock_guard lock(state_mutex);
             --commits_with_unknown_part_names;
             are_names_unknown = false;
+            state_changed.notify_all();
         }
 
         chassert(failed_request_index < request_origins.size());
@@ -488,10 +494,12 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
                 new_infos[i] = info;
                 new_names[i] = parts[i].part->getNewName(info);
                 parts_being_committed.insert(new_names[i]);
+                parts_being_moved_to_their_places.insert(new_names[i]);
             }
 
             --commits_with_unknown_part_names;
             are_names_unknown = false;
+            state_changed.notify_all();
         }
 
         /// The names in Keeper are made by Keeper from the names with the placeholder.
@@ -527,6 +535,13 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             }
             /// The directory is renamed without the lock.
             transactions.back()->renameParts();
+
+            /// The part can be sent to the other replicas.
+            {
+                std::lock_guard lock(state_mutex);
+                parts_being_moved_to_their_places.erase(new_names[i]);
+                state_changed.notify_all();
+            }
         }
     }
 

@@ -987,6 +987,10 @@ public:
     DataPartPtr getPartIfExists(const String & part_name, const DataPartStates & valid_states) const;
     DataPartPtr getPartIfExists(const MergeTreePartInfo & part_info, const DataPartStates & valid_states) const;
 
+    /// It is called by the endpoint that sends the parts to other replicas when a part is not in the working set.
+    /// A storage that tells the other replicas about a part before the part is at its place waits here for that part.
+    virtual void waitForPartBeingAdded(const String & /*part_name*/) {}
+
     bool checkPartCanBeRemoved(const MergeTreePartInfo & part_info);
     bool checkPartCanBeRemoved(const String & part_name);
     bool hasPartInAnyState(const String & part_name) const;
