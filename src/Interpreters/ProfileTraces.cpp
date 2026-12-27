@@ -13,6 +13,7 @@
 #include <Common/ProfileTracesBlocker.h>
 #include <Common/StackTrace.h>
 #include <Common/SymbolIndex.h>
+#include <Common/TraceSender.h>
 #include <Common/logger_useful.h>
 #include <base/EnumReflection.h>
 #include <base/demangle.h>
@@ -209,6 +210,11 @@ void InternalProfileTracesQueue::finish()
             return;
     }
 
+#if defined(OS_WINDOWS)
+    /// There is no trace collector on Windows (see `TraceCollector.cpp`), so no samples are pending in its pipe.
+    std::lock_guard lock(mutex);
+    finished = true;
+#else
     /// This runs on the transport thread, never in a profiler signal handler. The pipe marker
     /// orders the final drain after all samples accepted before query execution finished.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
@@ -231,6 +237,7 @@ void InternalProfileTracesQueue::finish()
 
     if (result == TraceSender::ProfileTracesFlushResult::TimedOut)
         LOG_WARNING(getLogger("ProfileTraces"), "Timed out flushing profile traces for query {}; remaining samples were discarded", query_id);
+#endif
 }
 
 void InternalProfileTracesQueue::cancel()
