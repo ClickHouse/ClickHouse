@@ -91,8 +91,10 @@ inline bool readDigits(ReadBuffer & buf, T & x, uint32_t & digits, int32_t & exp
         {
             /// Amortize `Decimal256` arithmetic over machine-word chunks. Smaller types keep
             /// their scalar path, which is faster for short inputs. Deferred fractional zeroes
-            /// and precision boundaries are handled by the scalar cases below.
-            if (places == 0 && max_digits - digits >= 2 && buf.available() >= 2
+            /// and precision boundaries are handled by the scalar cases below. The unbounded
+            /// `check_overflow` mode (`Field` dumps) needs signed, checked accumulation, so it
+            /// keeps the scalar path too.
+            if (!check_overflow && places == 0 && max_digits - digits >= 2 && buf.available() >= 2
                 && byte >= '0' && byte <= '9' && (!leading_zeroes || byte != '0')
                 && buf.position()[1] >= '0' && buf.position()[1] <= '9')
             {

@@ -114,3 +114,9 @@ FROM file(currentDatabase() || '_decimal_parse_chunks.csv', 'CSV', 'x Decimal256
 SETTINGS max_read_buffer_size = 19;
 
 DROP TABLE decimal_refill_expected;
+
+-- `Field` dumps are parsed with unbounded digits and checked, signed accumulation: the chunk path must not bypass it.
+SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"x","value":{"field_type":"Decimal256","value":"Decimal256_'-12'"}}]}$$) FORMAT TSVRaw;
+SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"x","value":{"field_type":"Decimal256","value":"Decimal256_'-1.23'"}}]}$$) FORMAT TSVRaw;
+SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"x","value":{"field_type":"Decimal256","value":"Decimal256_'-123456789012345678901234567890.123456789'"}}]}$$) FORMAT TSVRaw;
+SELECT formatQueryFromJSON($${"type":"SetQuery","changes":[{"name":"x","value":{"field_type":"Decimal256","value":"Decimal256_'115792089237316195423570985008687907853269984665640564039457584007913129639936'"}}]}$$) FORMAT TSVRaw; -- { serverError ARGUMENT_OUT_OF_BOUND }
