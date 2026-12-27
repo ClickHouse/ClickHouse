@@ -1,3 +1,5 @@
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/hasNullable.h>
 #include <algorithm>
 #include <atomic>
 #include <optional>
@@ -800,11 +802,24 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
     /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
     /// types have no top-level `LowCardinality`, see `setHeader`, and without it the NULLs of a
     /// `LowCardinality(Nullable)` probe are those of a `Nullable` one.
-    const ColumnWithTypeAndName probe = {
+    ColumnWithTypeAndName probe = {
         column.column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality(),
         removeLowCardinality(column.type),
         column.name};
     const DataTypePtr & key_type = data_types[key];
+
+    /// Tuple equality is positional. For a tuple key with runtime-typed elements, discard
+    /// only the outer field names for the cast. The types inside Variant or Dynamic values
+    /// (including any named tuples they hold) must remain unchanged.
+    if (isTuple(removeNullable(key_type)) && hasRuntimeTypedType(key_type))
+    {
+        const auto source = removeNullable(probe.type);
+        if (const auto * tuple = typeid_cast<const DataTypeTuple *>(source.get()); tuple && tuple->hasExplicitNames())
+        {
+            DataTypePtr positional = make_intrusive<DataTypeTuple>(tuple->getElements());
+            probe.type = probe.type->isNullable() ? makeNullable(positional) : positional;
+        }
+    }
 
     ColumnPtr result;
     if (canContainNull(*key_type) && !key_type->isNullable() && !probe.type->isNullable())
