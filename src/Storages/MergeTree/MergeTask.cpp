@@ -505,8 +505,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
 
     /// Snapshot columns required by merge semantics before adding columns used only
     /// to rebuild skip indexes, projections, or TTL filters. This covers defaults
-    /// for `SummingMergeTree`, `CoalescingMergeTree`, and `AggregatingMergeTree`
-    /// (except for the omitted `SimpleAggregateFunction` columns skipped above),
+    /// for `SummingMergeTree`, `CoalescingMergeTree`, and `AggregatingMergeTree` (except the omitted columns skipped above),
     /// and configured rollup columns for `GraphiteMergeTree`.
     /// Expired required columns may later be removed from Wide parts; Compact
     /// parts keep them because per-column file removal is not applicable.

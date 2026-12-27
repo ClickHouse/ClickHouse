@@ -222,7 +222,6 @@ namespace
         + ", `bucket` DateTime64(3)" + DEFAULT_TIMESTAMP_CODEC
         + ", `min_time` SimpleAggregateFunction(min, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC
         + ", `max_time` SimpleAggregateFunction(max, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC + DEFAULT_SAMPLES_CODECS + DEFAULT_HISTOGRAMS_CODECS;
-    /// The settings with which a part of a samples table doesn't store a column which is empty in every row.
     const String OMIT_EMPTY_COLUMNS_SETTINGS = ", skip_empty_columns_on_insert = 1, serialization_info_version = 'with_missing_columns'";
     const String DEFAULT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
         "SETTINGS index_granularity = 256, index_granularity_bytes = 262144" + OMIT_EMPTY_COLUMNS_SETTINGS;
@@ -1034,7 +1033,6 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, OmittedEmptyColumns)
 {
     const String version_before = versionSetting(TimeSeriesVersion::MIN_WITH_OMITTED_EMPTY_COLUMNS - 1);
 
-    /// The settings are generated for both samples tables, but not in the earlier versions.
     const String src = normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries");
     const String src_before = normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS " + version_before);
     for (const String & target : {"SAMPLES", "RECENT SAMPLES"})
@@ -1044,7 +1042,6 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, OmittedEmptyColumns)
         EXPECT_FALSE(extractInnerEngine(src_before, target).contains("serialization_info_version")) << src_before;
     }
 
-    /// Declared values are kept.
     auto definition = normalizeNewTable(
         "CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = AggregatingMergeTree SETTINGS skip_empty_columns_on_insert = 0, serialization_info_version = 'with_types'");
     EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").contains("SETTINGS skip_empty_columns_on_insert = 0, serialization_info_version = 'with_types', ")) << definition;

@@ -74,9 +74,8 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
-///  17 - The inner "samples" and "recent samples" tables are generated with the settings `skip_empty_columns_on_insert = 1` and
-///       `serialization_info_version = 'with_missing_columns'`, so a part doesn't store the column `histograms` or `samples`
-///       if it is empty in every row of the part.
+///  17 - The inner "samples" and "recent samples" tables have the settings `skip_empty_columns_on_insert = 1` and
+///       `serialization_info_version = 'with_missing_columns'`, so a part doesn't store a column which is empty in every row.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -156,7 +155,7 @@ namespace TimeSeriesVersion
     /// The first version with the `samples_downsampling_periods` setting.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
-    /// The first version whose generated samples tables omit the columns which are empty in a whole part (see the version history above).
+    /// The first version whose samples tables omit empty columns (see the version history above).
     constexpr UInt64 MIN_WITH_OMITTED_EMPTY_COLUMNS = 17;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
