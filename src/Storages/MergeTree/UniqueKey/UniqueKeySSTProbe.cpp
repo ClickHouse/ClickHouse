@@ -490,7 +490,7 @@ void SSTProbeTargetPart::findRowIndexBatch(
 {
     out.assign(encoded_keys.keys.size(), std::nullopt);
 
-    /// Fail closed: `NOT_FOUND` must mean "no active part holds the key", never
+    /// Fail closed: `NOT_FOUND` must mean "none of the given parts holds the key", never
     /// "could not read this part" - a silent miss could let a duplicate through.
     if (!reader)
         throw Exception(ErrorCodes::CANNOT_OPEN_FILE,

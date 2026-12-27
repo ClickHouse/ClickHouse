@@ -350,8 +350,10 @@ PatchIndicesPtr applyPatchMerge(const Block & result_block, const Block & patch_
             }
             else
             {
-                patch_indices->patch_row_indices.push_back(patch_it++);
-                patch_indices->result_row_indices.push_back(result_it++);
+                patch_indices->patch_row_indices.push_back(patch_it);
+                ++patch_it;
+                patch_indices->result_row_indices.push_back(result_it);
+                ++result_it;
             }
         }
     }
