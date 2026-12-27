@@ -1940,7 +1940,9 @@ getColumnsForNewDataPart(
                 ? alter_conversions.getColumnNewName(frozen.name)
                 : frozen.name;
 
-            if (!storage_columns_set.contains(new_name) || updated_header.has(new_name))
+            /// A column in `updated_header` is written by the mutation, unless `CLEAR COLUMN` removes it from the new
+            /// part (`CLEAR COLUMN y, MODIFY COLUMN y UInt16 DEFAULT 6` reads `y` for the type change).
+            if (!storage_columns_set.contains(new_name) || (updated_header.has(new_name) && !is_removed_from_new_part(new_name)))
                 continue;
 
             /// The part stores a stale column under the name, and a later mutation removes it.
