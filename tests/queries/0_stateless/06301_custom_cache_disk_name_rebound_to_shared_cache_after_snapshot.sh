@@ -51,8 +51,15 @@ grep -q -F "of a released disk with a different path is still in use" <<< "$outp
 
 wait
 
+# Other queries reading `system.filesystem_cache` (e.g. of tests running in parallel) may also keep the old cache in use
+# for a while, so the definition is retried while it is refused for that reason.
+for _ in {1..600}; do
+    output=$($CLIENT -q "CREATE TABLE IF NOT EXISTS a2 (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = $(cache_disk "$first_disk" p2)" 2>&1) && break
+    grep -q -F "of a released disk with a different path is still in use" <<< "$output" || { echo -n "$output"; break; }
+    sleep 0.1
+done
+
 $CLIENT -q "
-CREATE TABLE IF NOT EXISTS a2 (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS disk = $(cache_disk "$first_disk" p2);
 SELECT 'same cache path', countDistinct(cache_path), count() FROM system.disks WHERE name IN ('$first_disk', '$second_disk');
 SYSTEM CLEAR FILESYSTEM CACHE '$first_disk';
 SELECT 'entries of the shared cache after clearing it by the first name', count() FROM system.filesystem_cache WHERE cache_name = '$second_disk';
