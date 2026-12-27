@@ -36,7 +36,7 @@ INSERT INTO t_lazy_final_sample SELECT 100 + number % 10, number, 1, toString(nu
 
 SELECT 'partial split', count(), sum(_sample_factor) FROM t_lazy_final_sample FINAL SAMPLE 1 / 2 WHERE s = '7';
 
--- All parts are non-intersecting: the whole read is replaced by a non-FINAL read that keeps SAMPLE.
+-- All parts are non-intersecting: the result must still match regular FINAL with SAMPLE.
 SYSTEM START MERGES t_lazy_final_sample;
 OPTIMIZE TABLE t_lazy_final_sample FINAL;
 
