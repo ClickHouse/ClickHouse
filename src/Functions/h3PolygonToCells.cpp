@@ -6,14 +6,15 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/geometryConverters.h>
-#include <Common/Geometry/Measures.h>
 #include <Functions/h3GeometryToCells.h>
 #include <Functions/IFunction.h>
 
+#include <boost/geometry.hpp>
+#include <boost/geometry/geometries/point_xy.hpp>
 
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Interpreters/CancellationBudget.h>
+#include <Functions/CancellationBudget.h>
 #include <Functions/FunctionHelpers.h>
 #include <IO/WriteHelpers.h>
 
@@ -34,19 +35,19 @@ class FunctionH3PolygonToCells final : public IFunction
 {
 public:
     static constexpr auto name = "h3PolygonToCells";
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionH3PolygonToCells>(); }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    size_t getNumberOfArguments() const override { return 2; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes &) const override
     {
-        return "(Any, Any) -> Array(UInt64)";
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         /// One polygon can expand to hundreds of millions of cells, so the executor's between-blocks check
         /// cannot bound this call. Resolved from the executing thread rather than captured: this instance
@@ -85,19 +86,19 @@ public:
         auto & dst_data = *dst_data_column;
         auto & dst_offsets = dst_offsets_column->getData();
 
-        callOnGeometryDataType(arguments[0].type, [&] (const auto & type)
+        callOnGeometryDataType<SphericalPoint>(arguments[0].type, [&] (const auto & type)
         {
             using TypeConverter = std::decay_t<decltype(type)>;
             using Converter = typename TypeConverter::Type;
 
             // polygonToCells does not work for points and lines
-            if constexpr (std::is_same_v<ColumnToPointsConverter, Converter>)
+            if constexpr (std::is_same_v<ColumnToPointsConverter<SphericalPoint>, Converter>)
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The first argument of function {} must not be Point", getName());
-            if constexpr (std::is_same_v<ColumnToLineStringsConverter, Converter>)
+            if constexpr (std::is_same_v<ColumnToLineStringsConverter<SphericalPoint>, Converter>)
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The first argument of function {} must not be LineString", getName());
-            if constexpr (std::is_same_v<ColumnToMultiLineStringsConverter, Converter>)
+            if constexpr (std::is_same_v<ColumnToMultiLineStringsConverter<SphericalPoint>, Converter>)
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The first argument of function {} must not be MultiLineString", getName());
-            if constexpr (std::is_same_v<ColumnToMultiPointsConverter, Converter>)
+            if constexpr (std::is_same_v<ColumnToMultiPointsConverter<SphericalPoint>, Converter>)
                 throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The first argument of function {} must not be MultiPoint", getName());
 
             if (input_rows_count == 0)
@@ -106,24 +107,22 @@ public:
             /// All geometries will be of same kind
             auto geometries = Converter::convert(col_array->getPtr());
 
-            auto to_multi_polygon = [](auto && geom) -> Geo::MultiPolygon
+            auto to_multi_polygon = [](auto && geom) -> SphericalMultiPolygon
             {
-                /// Points and lines were rejected above, but this code is still compiled for them.
-                if constexpr (requires { Geo::correct<Geo::Spherical>(geom); })
-                    Geo::correct<Geo::Spherical>(geom);
+                boost::geometry::correct(geom);
 
-                if constexpr (std::is_same_v<ColumnToMultiPolygonsConverter, Converter>)
+                if constexpr (std::is_same_v<ColumnToMultiPolygonsConverter<SphericalPoint>, Converter>)
                     return std::forward<decltype(geom)>(geom);
-                else if constexpr (std::is_same_v<ColumnToPolygonsConverter, Converter>)
-                    return Geo::MultiPolygon{std::forward<decltype(geom)>(geom)};
-                else if constexpr (std::is_same_v<ColumnToRingsConverter, Converter>)
-                    return Geo::MultiPolygon{Geo::Polygon{std::forward<decltype(geom)>(geom), {}}};
+                else if constexpr (std::is_same_v<ColumnToPolygonsConverter<SphericalPoint>, Converter>)
+                    return SphericalMultiPolygon({std::forward<decltype(geom)>(geom)});
+                else if constexpr (std::is_same_v<ColumnToRingsConverter<SphericalPoint>, Converter>)
+                    return SphericalMultiPolygon({SphericalPolygon({std::forward<decltype(geom)>(geom)})});
 
                 return {};
             };
 
             /// When the geometry argument is const, correct and wrap it once and reuse across rows.
-            Geo::MultiPolygon const_multi_polygon;
+            SphericalMultiPolygon const_multi_polygon;
             if (is_const_geometry)
                 const_multi_polygon = to_multi_polygon(std::move(geometries[0]));
 
@@ -137,10 +136,10 @@ public:
                         "The argument 'resolution' ({}) of function {} is out of bounds because the maximum resolution in H3 library is {}",
                         toString(resolution), getName(), toString(MAX_H3_RES));
 
-                Geo::MultiPolygon row_multi_polygon;
+                SphericalMultiPolygon row_multi_polygon;
                 if (!is_const_geometry)
                     row_multi_polygon = to_multi_polygon(std::move(geometries[row]));
-                const Geo::MultiPolygon & multi_polygon = is_const_geometry ? const_multi_polygon : row_multi_polygon;
+                const SphericalMultiPolygon & multi_polygon = is_const_geometry ? const_multi_polygon : row_multi_polygon;
 
                 /// CONTAINMENT_CENTER: the rule `polygonToCells` documents for itself.
                 appendH3Cells(multi_polygon, resolution, 0, function_name, budget, dst_data);

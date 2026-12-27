@@ -5,13 +5,15 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
+#include <Compression/ICompressionCodec.h>
 #include <Compression/getCompressionCodecForFile.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
+#include <Parsers/IAST.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -45,7 +47,7 @@ const String PART_NAME_COLUMN = "part_name";
 const String COLUMN_COLUMN = "column";
 const String SUBSTREAM_COLUMN = "substream";
 const String DATA_COMPRESSED_BYTES_COLUMN = "data_compressed_bytes";
-[[clang::no_destroy]] const String DATA_UNCOMPRESSED_BYTES_COLUMN = "data_uncompressed_bytes";
+const String DATA_UNCOMPRESSED_BYTES_COLUMN = "data_uncompressed_bytes";
 const String CODEC_BLOCK_COUNTS_COLUMN = "codec_block_counts";
 
 Map codecCountsToField(const std::map<String, UInt64> & counts)
@@ -97,7 +99,7 @@ protected:
         auto component_guard = Coordination::setCurrentComponent("MergeTreeCodecBlockCountsSource::generate");
 
         /// One part per call. generate is called repeatedly until it returns an empty chunk.
-        /// Thus we skip parts with empty ColumnsSubstreams (e.g. written by an older version) and parts
+        /// Thus we skip parts with empty ColumnsSubstreams (e.g. Compact without substream marks) and parts
         /// where keys_filter drops every row, instead of returning an empty chunk for them.
         while (part_index < data_parts.size())
         {
@@ -168,7 +170,7 @@ private:
         }
 
         const size_t num_rows = column_column->size();
-        const auto string_type = make_intrusive<DataTypeString>();
+        const auto string_type = std::make_shared<DataTypeString>();
         return Block{
             {string_type->createColumnConst(num_rows, part->name), string_type, PART_NAME_COLUMN},
             {std::move(column_column), string_type, COLUMN_COLUMN},
@@ -211,7 +213,7 @@ private:
             UInt32 size_compressed = 0;
             UInt32 size_decompressed = 0;
             auto codec = getCompressionCodecForFile(*read_buffer, size_compressed, size_decompressed, true);
-            ++counts[getCodecFamilyChain(codec)];
+            ++counts[codec->getCodecDescription()->formatForLogging()];
         }
         return codecCountsToField(counts);
     }
@@ -251,7 +253,7 @@ public:
     {
     }
 
-    [[nodiscard]] std::string getName() const override { return "ReadFromMergeTreeCodecBlockCounts"; }
+    std::string getName() const override { return "ReadFromMergeTreeCodecBlockCounts"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
@@ -271,9 +273,9 @@ void ReadFromMergeTreeCodecBlockCounts::applyFilters(ActionDAGNodes added_filter
         return;
 
     Block block_to_filter{
-        {{}, make_intrusive<DataTypeString>(), PART_NAME_COLUMN},
-        {{}, make_intrusive<DataTypeString>(), COLUMN_COLUMN},
-        {{}, make_intrusive<DataTypeString>(), SUBSTREAM_COLUMN},
+        {{}, std::make_shared<DataTypeString>(), PART_NAME_COLUMN},
+        {{}, std::make_shared<DataTypeString>(), COLUMN_COLUMN},
+        {{}, std::make_shared<DataTypeString>(), SUBSTREAM_COLUMN},
     };
 
     auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
@@ -309,12 +311,7 @@ StorageMergeTreeCodecBlockCounts::StorageMergeTreeCodecBlockCounts(
 void StorageMergeTreeCodecBlockCounts::checkSourceTableAccess(const StoragePtr & source_table, const ContextPtr & context)
 {
     const auto source_metadata = source_table->getInMemoryMetadataPtr(context, false);
-    const auto & columns = source_metadata->getColumns();
-    const auto source_table_id = source_table->getStorageID();
-    context->checkAccess(
-        AccessType::SELECT,
-        source_table_id,
-        columns.getColumnNamesForSelectAccessCheck(columns.getNamesOfPhysical(), context, source_table_id));
+    context->checkAccess(AccessType::SELECT, source_table->getStorageID(), source_metadata->getColumns().getNamesOfPhysical());
 }
 
 std::shared_ptr<MergeTreeData> StorageMergeTreeCodecBlockCounts::resolveSourceTable(const StorageID & source_table_id, const ContextPtr & context)

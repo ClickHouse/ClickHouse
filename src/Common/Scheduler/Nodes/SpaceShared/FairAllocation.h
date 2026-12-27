@@ -13,7 +13,7 @@ public:
     ~FairAllocation() override;
 
     // ISchedulerNode
-    [[nodiscard]] std::string_view getTypeName() const override;
+    std::string_view getTypeName() const override;
     void attachChild(const std::shared_ptr<ISchedulerNode> & child_base) override;
     void removeChild(ISchedulerNode * child_base) override;
     ISchedulerNode * getChild(const String & child_name) override;
@@ -30,7 +30,6 @@ private:
     bool setIncrease(ISpaceSharedNode & from_child, IncreaseRequest * new_increase, bool detach_child);
     bool setDecrease(ISpaceSharedNode & from_child, DecreaseRequest * new_decrease, bool detach_child);
     void updateKey(ISpaceSharedNode & from_child, IncreaseRequest * new_increase, bool detach_child);
-    void selectIncrease();
     void syncReclaimableMembership(ISpaceSharedNode & from_child, bool detach_child);
 
     RunningSetByUsage running_children; /// Children with currently running allocations

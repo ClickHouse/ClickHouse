@@ -1,10 +1,7 @@
-#include <base/arithmeticOverflow.h>
-#include <algorithm>
 #include <filesystem>
 #include <memory>
 #include <DataTypes/DataTypeArray.h>
 #include <mutex>
-#include <optional>
 
 #include <IO/EmptyReadBuffer.h>
 #include <Interpreters/QueryExecutionCounters.h>
@@ -28,7 +25,6 @@
 #include <IO/ReadBufferFromEmptyFile.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
-#include <IO/copyData.h>
 
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/WriteBufferToFileSegment.h>
@@ -39,7 +35,6 @@
 #include <Common/filesystemHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
 
 #if ENABLE_DISTRIBUTED_CACHE
 #include <Core/DistributedCacheProtocol.h>
@@ -54,8 +49,6 @@ namespace ProfileEvents
     extern const Event ExternalProcessingFilesTotal;
     extern const Event ExternalProcessingCompressedBytesTotal;
     extern const Event ExternalProcessingUncompressedBytesTotal;
-    extern const Event ExternalProcessingFilesFallbackFromCache;
-    extern const Event ExternalProcessingCompressedBytesFallbackFromCache;
 
 #if ENABLE_DISTRIBUTED_CACHE
     extern const Event DistrCacheTemporaryFilesCreated;
@@ -68,12 +61,10 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int CANNOT_USE_DISTRIBUTED_CACHE;
     extern const int INVALID_STATE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_ENOUGH_SPACE;
-    extern const int NOT_IMPLEMENTED;
     extern const int TOO_MANY_ROWS_OR_BYTES;
 }
 
@@ -88,54 +79,14 @@ inline CompressionCodecPtr getCodec(const TemporaryDataOnDiskSettings & settings
     return CompressionCodecFactory::instance().get(settings.compression_codec);
 }
 
-[[noreturn]] void throwNotEnoughSpace(size_t reserve_size, const Disks & disks)
-{
-    Strings disks_info;
-    for (const auto & d : disks)
-    {
-        auto to_double = [](auto x) { return static_cast<double>(x); };
-        disks_info.push_back(fmt::format("{}: available: {} unreserved: {}, total: {}, keeping: {}",
-            d->getName(),
-            ReadableSize(d->getAvailableSpace().transform(to_double).value_or(NaNOrZero<double>())),
-            ReadableSize(d->getUnreservedSpace().transform(to_double).value_or(NaNOrZero<double>())),
-            ReadableSize(d->getTotalSpace().transform(to_double).value_or(NaNOrZero<double>())),
-            ReadableSize(d->getKeepingFreeSpace())));
-    }
-
-    throw Exception(ErrorCodes::NOT_ENOUGH_SPACE,
-        "Not enough space on temporary disk, cannot reserve {} bytes on [{}]",
-        reserve_size, fmt::join(disks_info, ", "));
-}
-
-}
-
-size_t getTemporaryFileReserveSize(size_t data_size, size_t min_free_disk_space)
-{
-    size_t reserve_size = 0;
-    if (common::addOverflow(data_size, min_free_disk_space, reserve_size))
-        throw Exception(ErrorCodes::NOT_ENOUGH_SPACE,
-            "Cannot reserve {} bytes for temporary data with {} bytes of free disk space to keep",
-            data_size, min_free_disk_space);
-    return reserve_size;
-}
-
-size_t getTemporaryFileWriteBuffersSize(size_t buffer_size)
-{
-    return 3 * buffer_size;
 }
 
 TemporaryFileHolder::TemporaryFileHolder(const TemporaryDataMetrics & metrics)
-    : metric_increment(std::in_place, metrics.current_metric)
+    : metric_increment(metrics.current_metric)
 {
     ProfileEvents::increment(ProfileEvents::ExternalProcessingFilesTotal);
     if (metrics.num_files)
         ProfileEvents::increment(metrics.num_files.value());
-}
-
-const DiskPtr & TemporaryFileHolder::getDisk() const
-{
-    static const DiskPtr no_disk;
-    return no_disk;
 }
 
 
@@ -145,17 +96,6 @@ public:
     explicit TemporaryFileInLocalCache(FileCache & file_cache,
                                        size_t reserve_size,
                                        const TemporaryDataOnDiskSettings & settings)
-        : TemporaryFileInLocalCache(file_cache, reserve_size, settings, /* allow_no_space_left_on_device = */ false)
-    {
-    }
-
-protected:
-    /// With `allow_no_space_left_on_device`, the file is created even if the filesystem of the cache has no space
-    /// for the directory of the file: `no_space_for_directory` then has the reason, and the file must not be written to the cache.
-    TemporaryFileInLocalCache(FileCache & file_cache,
-                              size_t reserve_size,
-                              const TemporaryDataOnDiskSettings & settings,
-                              bool allow_no_space_left_on_device)
         : TemporaryFileHolder(settings.metrics)
         , buffer_size(settings.buffer_size)
     {
@@ -167,36 +107,27 @@ protected:
 
         chassert(segment_holder->size() == 1);
         if (auto ec = segment_holder->front().getKeyMetadata()->createBaseDirectory(); ec)
-        {
-            const bool is_no_space = ec.category() == std::generic_category() && isNoSpaceLeftOnDevice(ec.value());
-            if (!allow_no_space_left_on_device || !is_no_space)
-                throw std::filesystem::filesystem_error(fmt::format("createBaseDirectory failed for {}", key), ec);
-            no_space_for_directory = PreformattedMessage::create(
-                "No space left on the filesystem of the cache for the directory of {}: {}", key, ec.message());
-        }
+            throw std::filesystem::filesystem_error(fmt::format("createBaseDirectory failed for {}", key), ec);
     }
-
-public:
 
     std::unique_ptr<WriteBuffer> write() override
     {
         return std::make_unique<WriteBufferToFileSegment>(&segment_holder->front(), /* buffer_size = */ buffer_size);
     }
 
-    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size_) const override
+    std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size_) const override
     {
         return std::make_unique<ReadBufferFromFile>(segment_holder->front().getPath(), /* buf_size = */ buffer_size_);
     }
 
-    [[nodiscard]] String describeFilePath() const override
+    String describeFilePath() const override
     {
         return fmt::format("fscache://{}", segment_holder->front().getPath());
     }
 
-protected:
+private:
     FileSegmentsHolderPtr segment_holder;
     size_t buffer_size;
-    std::optional<PreformattedMessage> no_space_for_directory;
 };
 
 #if ENABLE_DISTRIBUTED_CACHE
@@ -324,16 +255,36 @@ public:
         , path_to_file("tmp" + toString(UUIDHelpers::generateV4()))
         , buffer_size(settings.buffer_size)
     {
-        chooseDisk(volume, reserve_size);
-    }
+        LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Creating temporary file '{}'", path_to_file);
+        if (reserve_size > 0)
+        {
+            auto reservation = volume->reserve(reserve_size);
+            if (!reservation)
+            {
+                auto disks = volume->getDisks();
+                Strings disks_info;
+                for (const auto & d : disks)
+                {
+                    auto to_double = [](auto x) { return static_cast<double>(x); };
+                    disks_info.push_back(fmt::format("{}: available: {} unreserved: {}, total: {}, keeping: {}",
+                        d->getName(),
+                        ReadableSize(d->getAvailableSpace().transform(to_double).value_or(NaNOrZero<double>())),
+                        ReadableSize(d->getUnreservedSpace().transform(to_double).value_or(NaNOrZero<double>())),
+                        ReadableSize(d->getTotalSpace().transform(to_double).value_or(NaNOrZero<double>())),
+                        ReadableSize(d->getKeepingFreeSpace())));
+                }
 
-    /// The file with the tail of a temporary file that began in the cache: see `TemporaryFileInLocalCacheWithFallback`.
-    TemporaryFileOnLocalDisk(PartOfAnotherFile part, const VolumePtr & volume, size_t reserve_size, size_t buffer_size_)
-        : TemporaryFileHolder(part)
-        , path_to_file("tmp" + toString(UUIDHelpers::generateV4()))
-        , buffer_size(buffer_size_)
-    {
-        chooseDisk(volume, reserve_size);
+                throw Exception(ErrorCodes::NOT_ENOUGH_SPACE,
+                    "Not enough space on temporary disk, cannot reserve {} bytes on [{}]",
+                    reserve_size, fmt::join(disks_info, ", "));
+            }
+            disk = reservation->getDisk();
+        }
+        else
+        {
+            disk = volume->getDisk();
+        }
+        chassert(disk);
     }
 
     std::unique_ptr<WriteBuffer> write() override
@@ -341,7 +292,7 @@ public:
         return disk->writeFile(path_to_file, buffer_size);
     }
 
-    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size_) const override
+    std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size_) const override
     {
         ReadSettings settings;
         settings.local_fs_settings.buffer_size = buffer_size_;
@@ -351,24 +302,15 @@ public:
         return disk->readFile(path_to_file, settings);
     }
 
-    [[nodiscard]] String describeFilePath() const override
+    String describeFilePath() const override
     {
         return fmt::format("disk({})://{}/{}", disk->getName(), disk->getPath(), path_to_file);
-    }
-
-    [[nodiscard]] const DiskPtr & getDisk() const override
-    {
-        return disk;
     }
 
     ~TemporaryFileOnLocalDisk() override
     {
         try
         {
-            /// Remove the file also when its query is cancelled. A request to a remote disk throws in a
-            /// thread of a cancelled query, and nothing removes the file later until the server restarts.
-            ThreadStatus::QueryCancellationBlocker cancellation_blocker;
-
             if (disk->existsFile(path_to_file))
             {
                 LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Removing temporary file '{}'", path_to_file);
@@ -386,274 +328,9 @@ public:
     }
 
 private:
-    void chooseDisk(const VolumePtr & volume, size_t reserve_size)
-    {
-        LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Creating temporary file '{}'", path_to_file);
-        if (reserve_size > 0)
-        {
-            auto reservation = volume->reserve(reserve_size);
-            if (!reservation)
-                throwNotEnoughSpace(reserve_size, volume->getDisks());
-            disk = reservation->getDisk();
-        }
-        else
-        {
-            disk = volume->getDisk();
-        }
-        chassert(disk);
-    }
-
     DiskPtr disk;
     String path_to_file;
     size_t buffer_size;
-};
-
-/// The write buffer of `TemporaryFileInLocalCacheWithFallback`. Writes to the file segment while the
-/// cache has space for the data, and passes the rest of the data to the buffer of the fallback file.
-class WriteBufferToFileSegmentWithFallback final : public WriteBufferToFileSegment
-{
-public:
-    /// Creates the fallback file. Called once, with the reason, when the cache has no space for the data.
-    using FallbackCreator = std::function<std::unique_ptr<WriteBuffer>(const PreformattedMessage & reason)>;
-
-    /// `no_space_` is the reason why the file segment cannot take any data, if it is known from the start.
-    WriteBufferToFileSegmentWithFallback(
-        FileSegment * file_segment_, size_t buffer_size, FallbackCreator create_fallback_, std::optional<PreformattedMessage> no_space_)
-        : WriteBufferToFileSegment(file_segment_, buffer_size)
-        , create_fallback(std::move(create_fallback_))
-        , no_space_from_start(std::move(no_space_))
-    {
-    }
-
-    void nextImpl() override
-    {
-        size_t written_to_file_segment = 0;
-        if (!fallback_out)
-        {
-            /// The filesystem of the cache can have less space than the cache takes, e.g. when it is shared with other files.
-            std::optional<NoSpace> no_space;
-            if (no_space_from_start)
-                no_space = NoSpace{std::move(*no_space_from_start)};
-            else
-                no_space = tryWriteToFileSegment(/* stop_on_no_space_left_on_device = */ true);
-            if (!no_space)
-                return;
-            written_to_file_segment = no_space->written_bytes;
-            fallback_out = create_fallback(no_space->reason);
-        }
-
-        const size_t bytes_to_fallback = offset() - written_to_file_segment;
-        if (!bytes_to_fallback)
-            return;
-        fallback_out->write(working_buffer.begin() + written_to_file_segment, bytes_to_fallback);
-        ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesFallbackFromCache, bytes_to_fallback);
-    }
-
-    void sync() override
-    {
-        WriteBufferToFileSegment::sync();
-        if (fallback_out)
-            fallback_out->sync();
-    }
-
-protected:
-    void finalizeImpl() override
-    {
-        WriteBufferToFileSegment::finalizeImpl();
-        if (fallback_out)
-            fallback_out->finalize();
-    }
-
-    void cancelImpl() noexcept override
-    {
-        WriteBufferToFileSegment::cancelImpl();
-        if (fallback_out)
-            fallback_out->cancel();
-    }
-
-private:
-    /// The buffer of the file segment reads only the file in the cache.
-    std::unique_ptr<ReadBuffer> getReadBufferImpl() override
-    {
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A temporary file with a fallback from the cache is read through its holder");
-    }
-
-    FallbackCreator create_fallback;
-    std::optional<PreformattedMessage> no_space_from_start;
-    std::unique_ptr<WriteBuffer> fallback_out;
-};
-
-/// Reads a file whose first `head_size` bytes are in one file and the rest in another.
-/// Unlike `ConcatReadBufferFromFile`, passes the bounds of the read to the tail, which can be a remote file.
-class ReadBufferFromHeadAndTail final : public SeekableReadBuffer
-{
-public:
-    ReadBufferFromHeadAndTail(std::unique_ptr<SeekableReadBuffer> head_, size_t head_size_, std::unique_ptr<SeekableReadBuffer> tail_)
-        : SeekableReadBuffer(nullptr, 0)
-        , head(std::move(head_))
-        , head_size(head_size_)
-        , tail(std::move(tail_))
-        , current(head.get())
-    {
-        chassert(head_size);
-        useBufferOfCurrent();
-    }
-
-    off_t getPosition() override
-    {
-        return currentStart() + current->getPosition() + (pos - current->position());
-    }
-
-    off_t seek(off_t off, int whence) override
-    {
-        const off_t current_position = getPosition();
-        off_t new_position = 0;
-        if (whence == SEEK_SET)
-            new_position = off;
-        else if (whence == SEEK_CUR)
-            new_position = current_position + off;
-        else
-            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek expects SEEK_SET or SEEK_CUR as whence");
-
-        if (new_position < 0)
-            throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Seek to a negative position {}", new_position);
-
-        /// The position stays in the data that is already in the buffer.
-        const off_t shift = new_position - current_position;
-        if (working_buffer.begin() - pos <= shift && shift <= working_buffer.end() - pos)
-        {
-            pos += shift;
-            return new_position;
-        }
-
-        current = static_cast<size_t>(new_position) < head_size ? head.get() : tail.get();
-        const off_t position_in_current = current->seek(new_position - currentStart(), SEEK_SET);
-        useBufferOfCurrent();
-        return currentStart() + position_in_current;
-    }
-
-    void setReadUntilPosition(size_t position) override
-    {
-        if (position <= head_size)
-            return;
-
-        /// The tail may drop its buffer, which this buffer uses.
-        current->position() = pos;
-        tail->setReadUntilPosition(position - head_size);
-        useBufferOfCurrent();
-    }
-
-    void setReadUntilEnd() override
-    {
-        current->position() = pos;
-        tail->setReadUntilEnd();
-        useBufferOfCurrent();
-    }
-
-private:
-    bool nextImpl() override
-    {
-        current->position() = pos;
-        bool has_data = !current->eof();
-        if (!has_data && current == head.get())
-        {
-            current = tail.get();
-            tail->seek(0, SEEK_SET);
-            has_data = !tail->eof();
-        }
-
-        useBufferOfCurrent();
-        return has_data;
-    }
-
-    /// The position in the whole file at which the current file begins.
-    [[nodiscard]] off_t currentStart() const { return current == head.get() ? 0 : static_cast<off_t>(head_size); }
-
-    /// Takes the data of the current file from its position on, so the position of this buffer is the one of the file.
-    void useBufferOfCurrent() { BufferBase::set(current->position(), current->available(), 0); }
-
-    std::unique_ptr<SeekableReadBuffer> head;
-    const size_t head_size;
-    std::unique_ptr<SeekableReadBuffer> tail;
-    SeekableReadBuffer * current;
-};
-
-/// A temporary file that is written to the cache while the cache has space for it. When the cache has
-/// no space for the next portion of data, that portion and all the data after it are written to a file
-/// on the fallback volume: the file then has its head in the cache and its tail on a disk of the volume.
-class TemporaryFileInLocalCacheWithFallback final : public TemporaryFileInLocalCache
-{
-public:
-    TemporaryFileInLocalCacheWithFallback(
-        FileCache & file_cache, VolumePtr fallback_volume_, size_t reserve_size_, const TemporaryDataOnDiskSettings & settings_)
-        : TemporaryFileInLocalCache(file_cache, reserve_size_, settings_, /* allow_no_space_left_on_device = */ true)
-        , fallback_volume(std::move(fallback_volume_))
-        , reserve_size(reserve_size_)
-    {
-    }
-
-    std::unique_ptr<WriteBuffer> write() override
-    {
-        return std::make_unique<WriteBufferToFileSegmentWithFallback>(
-            &segment_holder->front(), buffer_size, [this](const PreformattedMessage & reason) { return startTail(reason); },
-            no_space_for_directory);
-    }
-
-    [[nodiscard]] std::unique_ptr<SeekableReadBuffer> read(size_t buffer_size_) const override
-    {
-        if (!tail)
-        {
-            /// The file is empty, and there is no file in the cache.
-            if (no_space_for_directory)
-                return std::make_unique<ReadBufferFromEmptyFile>();
-            return TemporaryFileInLocalCache::read(buffer_size_);
-        }
-
-        const size_t head_size = segment_holder->front().getDownloadedSize();
-        if (!head_size)
-            return tail->read(buffer_size_);
-
-        return std::make_unique<ReadBufferFromHeadAndTail>(
-            TemporaryFileInLocalCache::read(std::min(buffer_size_, head_size)), head_size, tail->read(buffer_size_));
-    }
-
-    [[nodiscard]] String describeFilePath() const override
-    {
-        if (!tail)
-            return TemporaryFileInLocalCache::describeFilePath();
-        return fmt::format("{} + {}", TemporaryFileInLocalCache::describeFilePath(), tail->describeFilePath());
-    }
-
-    /// The appends go to the disk of the tail once the file has it.
-    [[nodiscard]] const DiskPtr & getDisk() const override
-    {
-        if (!tail)
-            return TemporaryFileHolder::getDisk();
-        return tail->getDisk();
-    }
-
-private:
-    std::unique_ptr<WriteBuffer> startTail(const PreformattedMessage & reason)
-    {
-        LOG_DEBUG(getLogger("TemporaryFileInLocalCacheWithFallback"),
-            "The cache has no space for temporary file {}, writing the rest of it to volume '{}': {}",
-            TemporaryFileInLocalCache::describeFilePath(), fallback_volume->getName(), reason.text);
-
-        /// The reserved size includes `min_free_disk_space_for_temporary_data` and is not always an estimate
-        /// of the whole file, so the head that is already in the cache is not subtracted from it: the volume
-        /// must have as much space as it would need for the whole file without the cache.
-        auto file = std::make_unique<TemporaryFileOnLocalDisk>(PartOfAnotherFile{}, fallback_volume, reserve_size, buffer_size);
-        auto out = file->write();
-
-        /// The file has its tail from now on.
-        tail = std::move(file);
-        ProfileEvents::increment(ProfileEvents::ExternalProcessingFilesFallbackFromCache);
-        return out;
-    }
-
-    const VolumePtr fallback_volume;
-    const size_t reserve_size;
-    std::unique_ptr<TemporaryFileOnLocalDisk> tail;
 };
 
 TemporaryFileProvider createTemporaryFileProvider(VolumePtr volume)
@@ -673,18 +350,6 @@ TemporaryFileProvider createTemporaryFileProvider(FileCache * file_cache)
     return [file_cache](const TemporaryDataOnDiskSettings & settings, size_t max_size) -> std::unique_ptr<TemporaryFileHolder>
     {
         return std::make_unique<TemporaryFileInLocalCache>(*file_cache, max_size, settings);
-    };
-}
-
-TemporaryFileProvider createTemporaryFileProvider(FileCache * file_cache, VolumePtr fallback_volume)
-{
-    if (!file_cache || !file_cache->isInitialized())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "File cache is not initialized");
-    if (!fallback_volume)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Volume is not initialized");
-    return [file_cache, fallback_volume](const TemporaryDataOnDiskSettings & settings, size_t max_size) -> std::unique_ptr<TemporaryFileHolder>
-    {
-        return std::make_unique<TemporaryFileInLocalCacheWithFallback>(*file_cache, fallback_volume, max_size, settings);
     };
 }
 
@@ -709,19 +374,6 @@ TemporaryFileProvider createTemporaryFileProvider(DistributedCacheTag)
 }
 #endif
 
-TemporaryFileProvider createTemporaryFileProvider(NoTemporaryFiles no_files)
-{
-    return [reason = std::move(no_files.reason)](const TemporaryDataOnDiskSettings & settings, size_t /*max_size*/) -> std::unique_ptr<TemporaryFileHolder>
-    {
-        const auto & spilling_operator = settings.metrics.spilled_to_disk_operator;
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "Cannot write temporary data{} to disk: {}",
-            spilling_operator.empty() ? "" : fmt::format(" of `{}`", spilling_operator),
-            reason);
-    };
-}
-
 TemporaryDataOnDiskScopePtr TemporaryDataOnDiskScope::childScope(TemporaryDataMetrics metrics_, UInt64 buffer_size_, String compression_codec_)
 {
     TemporaryDataOnDiskSettings child_settings = settings;
@@ -737,7 +389,7 @@ TemporaryDataReadBuffer::TemporaryDataReadBuffer(std::unique_ptr<ReadBuffer> in_
     : ReadBuffer(nullptr, 0)
     , compressed_buf(std::move(in_))
 {
-    setWorkingBuffer(compressed_buf->buffer(), compressed_buf->offset());
+    BufferBase::set(compressed_buf->buffer().begin(), compressed_buf->buffer().size(), compressed_buf->offset());
 }
 
 bool TemporaryDataReadBuffer::nextImpl()
@@ -748,7 +400,7 @@ bool TemporaryDataReadBuffer::nextImpl()
         set(compressed_buf->position(), 0);
         return false;
     }
-    setWorkingBuffer(compressed_buf->buffer(), compressed_buf->offset());
+    BufferBase::set(compressed_buf->buffer().begin(), compressed_buf->buffer().size(), compressed_buf->offset());
     return true;
 }
 
@@ -776,11 +428,6 @@ void TemporaryDataBuffer::nextImpl()
 String TemporaryDataBuffer::describeFilePath() const
 {
     return file_holder->describeFilePath();
-}
-
-const DiskPtr & TemporaryDataBuffer::getDisk() const
-{
-    return file_holder->getDisk();
 }
 
 void TemporaryDataBuffer::cancelImpl() noexcept
@@ -842,25 +489,6 @@ std::unique_ptr<SeekableReadBuffer> TemporaryDataBuffer::readRaw(size_t buffer_s
     return file_holder->read(buffer_size);
 }
 
-size_t TemporaryDataBuffer::startNewBlock()
-{
-    if (!out_compressed_buf)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary file buffer writing has been finished");
-
-    /// After `next` all written data is compressed into the underlying buffer, so the next block starts at its end.
-    next();
-    return out_compressed_buf.getHolder()->count();
-}
-
-std::unique_ptr<ReadBuffer> TemporaryDataBuffer::readFromPosition(size_t position, size_t until_position)
-{
-    auto in = readRaw();
-    if (until_position)
-        in->setReadUntilPosition(until_position);
-    in->seek(position, SEEK_SET);
-    return std::make_unique<TemporaryDataReadBuffer>(std::move(in));
-}
-
 CompressedWriteBuffer & TemporaryDataBuffer::getCompressedWriteBuffer()
 {
     return *out_compressed_buf;
@@ -909,106 +537,32 @@ void TemporaryDataBuffer::updateAllocAndCheck()
 void TemporaryDataBuffer::freeAlloc()
 {
     if (parent)
-        parent->deltaAllocAndCheck(-static_cast<ssize_t>(stat.compressed_size), -static_cast<ssize_t>(stat.uncompressed_size));
+        parent->deltaAllocAndCheck(-stat.compressed_size, -stat.uncompressed_size);
     stat.compressed_size = 0;
     stat.uncompressed_size = 0;
 }
 
-/// The caller checks that a negative `delta` does not take `size` below zero.
-static size_t applySizeDelta(size_t size, ssize_t delta)
-{
-    if (delta < 0)
-        return size - common::negateIgnoreOverflow(static_cast<size_t>(delta));
-    return size + static_cast<size_t>(delta);
-}
-
-/// The same as `applySizeDelta`, but atomically: the buffers of several threads update one scope concurrently.
-static void addSizeDelta(std::atomic<size_t> & size, ssize_t delta)
-{
-    if (delta < 0)
-        size.fetch_sub(common::negateIgnoreOverflow(static_cast<size_t>(delta)));
-    else
-        size.fetch_add(static_cast<size_t>(delta));
-}
-
 void TemporaryDataOnDiskScope::deltaAllocAndCheck(ssize_t compressed_delta, ssize_t uncompressed_delta)
 {
-    /// The local checks go before the update of the parent: if they throw, the parent must stay unchanged,
-    /// because the caller does not account the delta and will not subtract it later.
+    if (parent)
+        parent->deltaAllocAndCheck(compressed_delta, uncompressed_delta);
 
     /// check that we don't go negative
-    if ((compressed_delta < 0 && stat.compressed_size < common::negateIgnoreOverflow(static_cast<size_t>(compressed_delta))) ||
-        (uncompressed_delta < 0 && stat.uncompressed_size < common::negateIgnoreOverflow(static_cast<size_t>(uncompressed_delta))))
+    if ((compressed_delta < 0 && stat.compressed_size < -static_cast<size_t>(compressed_delta)) ||
+        (uncompressed_delta < 0 && stat.uncompressed_size < -static_cast<size_t>(uncompressed_delta)))
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Negative temporary data size");
     }
 
-    size_t new_consumption = applySizeDelta(stat.compressed_size, compressed_delta);
+    size_t new_consumption = stat.compressed_size + compressed_delta;
     if (compressed_delta > 0 && settings.max_size_on_disk && new_consumption > settings.max_size_on_disk)
         throw Exception(ErrorCodes::TOO_MANY_ROWS_OR_BYTES,
             "Limit for temporary files size exceeded (would consume {} / {} bytes)", new_consumption, settings.max_size_on_disk);
 
-    if (parent)
-        parent->deltaAllocAndCheck(compressed_delta, uncompressed_delta);
-
-    addSizeDelta(stat.compressed_size, compressed_delta);
-    addSizeDelta(stat.uncompressed_size, uncompressed_delta);
+    stat.compressed_size += compressed_delta;
+    stat.uncompressed_size += uncompressed_delta;
     if (compressed_delta > 0)
         spilled_bytes.fetch_add(compressed_delta, std::memory_order_relaxed);
-}
-
-TemporaryDataRawFile::TemporaryDataRawFile(TemporaryDataOnDiskScopePtr parent_, size_t size_, size_t min_free_disk_space)
-    : parent(std::move(parent_))
-    , size(size_)
-{
-    /// Throws before it changes anything, so only a failure to create the file needs the charge undone.
-    parent->deltaAllocAndCheck(static_cast<ssize_t>(size), static_cast<ssize_t>(size));
-    try
-    {
-        file_holder = parent->file_provider(parent->getSettings(), getTemporaryFileReserveSize(size, min_free_disk_space));
-    }
-    catch (...)
-    {
-        parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size));
-        throw;
-    }
-}
-
-TemporaryDataRawFile::~TemporaryDataRawFile()
-{
-    file_holder.reset();
-    parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size));
-}
-
-void TemporaryDataRawFile::writeFrom(ReadBuffer & in)
-{
-    auto out = file_holder->write();
-    copyData(in, *out, size);
-    out->finalize();
-    file_holder->releaseWriteBuffer(std::move(out));
-    const auto & metrics = parent->getSettings().metrics;
-    if (metrics.bytes_compressed)
-        ProfileEvents::increment(metrics.bytes_compressed.value(), size);
-    if (metrics.bytes_uncompressed)
-        ProfileEvents::increment(metrics.bytes_uncompressed.value(), size);
-    ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesTotal, size);
-    ProfileEvents::increment(ProfileEvents::ExternalProcessingUncompressedBytesTotal, size);
-}
-
-std::unique_ptr<SeekableReadBuffer> TemporaryDataRawFile::read(size_t buffer_size) const
-{
-    return file_holder->read(buffer_size);
-}
-
-void TemporaryAppendSpaceCheck::beforeAppend(const TemporaryDataBuffer & buffer, size_t reserve_size)
-{
-    const auto & disk = buffer.getDisk();
-    if (!disk || std::ranges::find(checked_disks, disk) != checked_disks.end())
-        return;
-
-    if (!disk->reserve(reserve_size))
-        throwNotEnoughSpace(reserve_size, {disk});
-    checked_disks.push_back(disk);
 }
 
 TemporaryBlockStreamHolder::TemporaryBlockStreamHolder(SharedHeader header_, std::shared_ptr<TemporaryDataOnDiskScope> parent_, size_t reserve_size)
@@ -1034,13 +588,6 @@ TemporaryBlockStreamReaderHolder TemporaryBlockStreamHolder::getReadStream() con
     if (!holder)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary block stream is not initialized");
     return TemporaryBlockStreamReaderHolder(holder->read(), header, DBMS_TCP_PROTOCOL_VERSION);
-}
-
-TemporaryBlockStreamReaderHolder TemporaryBlockStreamHolder::getReadStream(size_t position, size_t until_position) const
-{
-    if (!holder)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary block stream is not initialized");
-    return TemporaryBlockStreamReaderHolder(holder->readFromPosition(position, until_position), header, DBMS_TCP_PROTOCOL_VERSION);
 }
 
 TemporaryDataBuffer::~TemporaryDataBuffer()

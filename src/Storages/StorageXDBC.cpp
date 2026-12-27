@@ -129,7 +129,6 @@ std::function<void(WriteBuffer &)> StorageXDBC::getReadPOSTDataCallback(
         auto column_data = columns_description.getPhysical(name);
         cols.emplace_back(column_data.name, column_data.type);
     }
-    bridge_helper->checkColumnTypes(cols);
 
     auto write_body_callback = [query, cols](WriteBuffer & out)
     {
@@ -159,7 +158,6 @@ void StorageXDBC::read(
 
 SinkToStoragePtr StorageXDBC::write(const ASTPtr & /* query */, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
-    bridge_helper->checkColumnTypes(metadata_snapshot->getSampleBlock().getNamesAndTypesList());
     bridge_helper->startBridgeSync();
 
     auto request_uri = Poco::URI(uri);
@@ -272,6 +270,8 @@ namespace
         Documentation documentation = is_jdbc
             ? Documentation{
                 .description = R"DOCS_MD(
+import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
+
 # JDBC table engine
 
 <CloudNotSupportedBadge/>
@@ -373,6 +373,8 @@ FROM system.numbers
                 .related = {"ODBC"}}
             : Documentation{
                 .description = R"DOCS_MD(
+import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
+
 # ODBC table engine
 
 <CloudNotSupportedBadge/>
@@ -587,7 +589,6 @@ SELECT * FROM odbc_t
         xdbcSecretArguments(),
         {
             .source_access_type = BridgeHelperMixin::getSourceAccessObject(),
-            .named_collection_argument = true,
         },
         documentation);
     }
