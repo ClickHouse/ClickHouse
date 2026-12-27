@@ -335,3 +335,11 @@ else:
         print('MISMATCH: data packets =', len(data_packets))
 "
 ${CLICKHOUSE_CLIENT} -q "SYSTEM DISABLE FAILPOINT framing_throw_during_payload_reset"
+
+# A synchronous backup emits its logs inside the interpreter, before the pipeline starts.
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE backup_logs_04513 (x UInt64) ENGINE = Memory"
+${CLICKHOUSE_CURL} -sS "${URL}&framing_output_format=JSONEachPacketString&send_logs_level=none" \
+    -d "BACKUP TABLE backup_logs_04513 TO Null SETTINGS send_logs_level='trace'" > "$result_file"
+grep -q 'Opened backup for writing' "$result_file" && echo 'SQL backup logs: OK'
+rm "$result_file"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE backup_logs_04513"

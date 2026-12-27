@@ -2796,6 +2796,12 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
 }
 
 
+namespace
+{
+struct FramingQueues;
+void syncFramingQueuesWithSettings(const ContextMutablePtr & context, FramingQueues & queues);
+}
+
 static BlockIO executeQueryImpl(
     const char * begin,
     const char * end,
@@ -2807,7 +2813,8 @@ static BlockIO executeQueryImpl(
     ASTPtr & out_ast_for_fuzzer,
     ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
     HTTPContinueCallback http_continue_callback,
-    QueryResultDetails & result_details)
+    QueryResultDetails & result_details,
+    FramingQueues * framing_queues = nullptr)
 {
     if (flags.internal)
         context->getClientInfo().is_internal = true;
@@ -4014,6 +4021,11 @@ static BlockIO executeQueryImpl(
                         span = std::make_unique<OpenTelemetry::SpanHolder>(class_name + "::execute()");
                     }
 
+                    /// Some interpreters, including synchronous `BACKUP`, do the work here
+                    /// before returning a pipeline. Capture their logs with the SQL settings.
+                    if (framing_queues)
+                        syncFramingQueuesWithSettings(context, *framing_queues);
+
                     res = interpreter->execute();
                     /// If it is a non-internal SELECT query, and active (write) use of the query cache is enabled, then add a processor on
                     /// top of the pipeline which stores the result in the query cache.
@@ -5071,12 +5083,12 @@ struct FramingQueues
 /// HTTP, plus `send_logs_level` / `send_profile_events`. The queues are owned by `queues` here (the
 /// thread group keeps only a weak reference), so dropping one detaches it and stops the capture.
 ///
-/// This is idempotent and is called twice, because the settings that govern framing are only final
+/// This is idempotent and is called at several stages, because the settings that govern framing are only final
 /// after the query's own `SETTINGS` clause has been applied inside `executeQueryImpl`:
 ///  - before the query is interpreted, so the logs and profile events emitted during parsing,
 ///    planning and analysis are captured (matching the native protocol) when framing is requested
 ///    from the session or the URL;
-///  - after `executeQueryImpl`, to reconcile the queues with the effective settings - so a framing
+///  - before the interpreter executes and after `executeQueryImpl`, to reconcile the queues with the effective settings - so a framing
 ///    format (or `send_logs_level` / `send_profile_events`) enabled only by the query's `SETTINGS`
 ///    clause gets its queues, and the inverse override (framing or the queues disabled by the query)
 ///    drops them instead of capturing packets that nobody drains.
@@ -5512,7 +5524,7 @@ void executeQuery(
 
     try
     {
-        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor, http_continue_callback, result_details);
+        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor, http_continue_callback, result_details, &framing_queues);
     }
     catch (...)
     {
