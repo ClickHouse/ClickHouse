@@ -286,7 +286,7 @@ namespace
                 /// In CapnProto Enum fields are numbered sequentially starting from zero.
                 /// Check if max CapnProto value exceeds max ClickHouse value.
                 constexpr auto max_value = std::is_same_v<EnumType, Int8> ? INT8_MAX : INT16_MAX;
-                if (enumerants.size() > max_value)
+                if (enumerants.size() > static_cast<size_t>(max_value) + 1)
                 {
                     ch_enum_is_superset = false;
                 }
@@ -402,6 +402,10 @@ namespace
 
             if (enum_comparing_mode == FormatSettings::CapnProtoEnumComparingMode::BY_VALUES)
             {
+                const auto & enum_type = assert_cast<const DataTypeEnum<EnumType> &>(*data_type);
+                if (capnp_enum_value > std::numeric_limits<EnumType>::max() || !enum_type.hasValue(static_cast<EnumType>(capnp_enum_value)))
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected value {} in CapnProto enum", capnp_enum_value);
+
                 assert_cast<ColumnVector<EnumType> &>(column).insertValue(static_cast<EnumType>(capnp_enum_value));
             }
             else

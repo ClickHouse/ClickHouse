@@ -1155,7 +1155,7 @@ namespace
         bool has_fractional = false;
 
         /// If we read from String, we can do it in a more efficient way.
-        if (auto * /*string_buf*/ _ = dynamic_cast<ReadBufferFromString *>(&buf))
+        if (typeid(buf) == typeid(ReadBufferFromString) || typeid(buf) == typeid(ReadBufferFromOwnString))
         {
             /// Remember the pointer to the start of the number to delimit the span.
             /// We can safely get back to the start of the number, because we read from a string and we didn't reach eof.

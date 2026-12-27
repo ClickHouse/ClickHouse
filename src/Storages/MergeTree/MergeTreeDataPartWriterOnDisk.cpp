@@ -341,7 +341,7 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializeSkipIndices(const Block
             if (skip_index_accumulated_marks[i] == index_helper->index.granularity)
             {
                 auto index_granule = skip_indices_aggregators[i]->getGranuleAndReset();
-                index_granule->serializeBinaryWithMultipleStreams(index_streams);
+                index_granule->serializeBinaryWithMultipleStreams(index_streams, getIndexSerializationState());
                 skip_index_accumulated_marks[i] = 0;
             }
 
@@ -461,7 +461,7 @@ void MergeTreeDataPartWriterOnDisk::fillSkipIndicesChecksums(MergeTreeData::Data
         {
             auto & index_streams = skip_indices_streams[i];
             auto index_granule = skip_indices_aggregators[i]->getGranuleAndReset();
-            index_granule->serializeBinaryWithMultipleStreams(index_streams);
+            index_granule->serializeBinaryWithMultipleStreams(index_streams, getIndexSerializationState());
         }
     }
 
@@ -671,6 +671,9 @@ void MergeTreeDataPartWriterOnDisk::prepareBlockForWriting(Block & block)
     for (auto & column : block)
         column.column = column.column->convertToFullColumnIfConst();
 
+    const IColumn::CalculateStatisticsSettings statistics_settings{
+        .object_shared_data_max_paths = settings.object_shared_data_max_paths_in_statistics};
+
     /// If block sample is empty, initialize it using current block (it will be the first block to write).
     if (block_sample.empty())
     {
@@ -687,7 +690,7 @@ void MergeTreeDataPartWriterOnDisk::prepareBlockForWriting(Block & block)
             if (column.column->hasDynamicStructure())
                 mutable_column->takeExactDynamicStructureFrom(*column.column);
             if (column.column->hasStatistics())
-                mutable_column->takeOrCalculateStatisticsFrom({column.column});
+                mutable_column->takeOrCalculateStatisticsFrom({column.column}, statistics_settings);
             sample_column.column = std::move(mutable_column);
             block_sample.insert(std::move(sample_column));
         }
@@ -718,7 +721,7 @@ void MergeTreeDataPartWriterOnDisk::prepareBlockForWriting(Block & block)
             if (column.column->hasStatistics())
             {
                 auto mutable_column = IColumn::mutate(std::move(column.column));
-                mutable_column->takeOrCalculateStatisticsFrom({sample_column.column});
+                mutable_column->takeOrCalculateStatisticsFrom({sample_column.column}, statistics_settings);
                 column.column = std::move(mutable_column);
             }
         }

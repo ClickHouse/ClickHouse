@@ -167,6 +167,8 @@ private:
 
     /// Whether readAheadColumnData starts ColumnData prefetches of schedulable row groups ahead of their decoding.
     bool column_data_read_ahead = false;
+    /// Row groups a reader may keep in flight, decoding or read ahead, at least.
+    size_t min_read_ahead_depth = 0;
     /// Held shared by ColumnData admission rounds and exclusively by readAheadColumnData, which never overlaps them.
     SharedMutex column_data_prefetch_mutex;
     /// Row groups whose current ColumnData prefetches were started by read-ahead and whose decoding
@@ -217,6 +219,8 @@ private:
     void addTasksToReadColumns(size_t row_group_idx, size_t row_subgroup_idx, ReadStage stage, size_t step_idx, MemoryUsageDiff & diff);
     void advanceDeliveryPtrIfNeeded(size_t row_group_idx, MemoryUsageDiff & diff);
     void admitTopKRowGroups(MemoryUsageDiff & diff);
+    /// Drops the task's row subgroup if the top-K threshold now excludes its row group.
+    void skipIfExcludedByTopK(const Task & task);
     /// Called when the row group is fully read or skipped; no-op if it wasn't admitted by admitTopKRowGroups.
     void releaseTopKAdmission(size_t row_group_idx, MemoryUsageDiff & diff);
     void flushMemoryUsageDiff(MemoryUsageDiff && diff);

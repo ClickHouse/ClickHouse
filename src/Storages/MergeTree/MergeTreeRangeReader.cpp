@@ -15,6 +15,8 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <base/range.h>
 #include <base/scope_guard.h>
+#include <base/simd.h>
+#include <base/simd_intrinsics.h>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/qvm/vec_traits.hpp>
 #include <fmt/ranges.h>
@@ -30,7 +32,7 @@
 #include <immintrin.h>
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #    include <arm_neon.h>
 #      pragma clang diagnostic ignored "-Wreserved-identifier"
 #endif
@@ -452,7 +454,7 @@ void MergeTreeRangeReader::ReadResult::shrink(Columns & old_columns, const NumRo
 
         auto new_column = column->cloneEmpty();
         new_column->reserve(total_rows_per_granule);
-        for (size_t j = 0, pos = 0; j < rows_per_granule_previous.size(); pos += rows_per_granule_previous[j++])
+        for (size_t j = 0, pos = 0; j < rows_per_granule_previous.size(); pos += rows_per_granule_previous[j], ++j)
         {
             if (rows_per_granule[j])
                 new_column->insertRangeFrom(*column, pos, rows_per_granule[j]);
@@ -974,7 +976,7 @@ size_t MergeTreeRangeReader::ReadResult::numZerosInTail(const UInt8 * begin, con
         ++count;
     }
     return count;
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
     const uint8x16_t bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
     while (end - begin >= 64)
     {
@@ -1692,7 +1694,7 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
 {
     constexpr size_t AVX512_VEC_SIZE_IN_BYTES = 64;
 
-    while (first_begin + AVX512_VEC_SIZE_IN_BYTES <= first_end)
+    while (static_cast<size_t>(first_end - first_begin) >= AVX512_VEC_SIZE_IN_BYTES)
     {
         UInt64 mask = bytes64MaskToBits64Mask(first_begin);
         __m512i src = _mm512_loadu_si512(reinterpret_cast<void *>(first_begin));
@@ -1707,7 +1709,8 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
     {
         if (*first_begin)
         {
-            *first_begin = *second_begin++;
+            *first_begin = *second_begin;
+            ++second_begin;
         }
     }
 }
@@ -1719,13 +1722,12 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
  *
  * Do not replace this with `_pdep_u64`: it is microcoded on AMD Zen 1 and Zen 2, where it is slower than the scalar loop.
  *
- * The shuffle has no portable spelling: `__builtin_shufflevector` needs constant indices, and a per-lane
- * `source[control[i]]` loop becomes `pshufb` only in isolation, never `tbl`. As a fallback, that loop is ~2x slower
- * than the scalar loop (the table layout also assumes little-endian).
+ * The shuffle is `SIMD::shuffleBytes` (`pshufb` or `tbl`). Other targets keep the scalar loop: a per-lane
+ * `source[control[i]]` loop in place of the shuffle is ~2x slower (the table layout also assumes little-endian).
  *
  * Both filters are `PaddedPODArray`, so loading 16 bytes at `second_begin` is safe near the end.
  */
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
 static constexpr auto combine_filters_expand_table = []
 {
     std::array<UInt64, 256> table{};
@@ -1733,17 +1735,22 @@ static constexpr auto combine_filters_expand_table = []
     {
         UInt64 source_index = 0;
         for (size_t i = 0; i < 8; ++i)
-            table[mask] |= ((mask >> i) & 1 ? source_index++ : 0x80) << (8 * i);
+        {
+            if ((mask >> i) & 1)
+            {
+                table[mask] |= source_index << (8 * i);
+                ++source_index;
+            }
+            else
+                table[mask] |= static_cast<UInt64>(0x80) << (8 * i);
+        }
     }
     return table;
 }();
 
 inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, const UInt8 * second_begin)
 {
-    using UInt8x16 = UInt8 __attribute__((vector_size(16)));
-    using UInt64x2 = UInt64 __attribute__((vector_size(16)));
-
-    while (first_begin + 64 <= first_end)
+    while (first_end - first_begin >= 64)
     {
         UInt64 mask = bytes64MaskToBits64Mask(first_begin);
         for (size_t i = 0; i < 4; ++i, mask >>= 16)
@@ -1756,13 +1763,8 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
                 combine_filters_expand_table[high] + static_cast<UInt64>(std::popcount(low)) * 0x0101010101010101ULL};
 
             UInt8x16 source;
-            memcpy(&source, second_begin, sizeof(source));
-#if defined(__SSSE3__)
-            auto result = _mm_shuffle_epi8(std::bit_cast<__m128i>(source), std::bit_cast<__m128i>(control));
-#else
-            auto result = vqtbl1q_u8(std::bit_cast<uint8x16_t>(source), std::bit_cast<uint8x16_t>(control));
-#endif
-            memcpy(first_begin, &result, sizeof(result));
+            SIMD::load(source, second_begin);
+            SIMD::store(first_begin, SIMD::shuffleBytes(source, __builtin_bit_cast(UInt8x16, control)));
 
             first_begin += 16;
             second_begin += std::popcount(mask & 0xFFFF);
@@ -1773,7 +1775,8 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
     {
         if (*first_begin)
         {
-            *first_begin = *second_begin++;
+            *first_begin = *second_begin;
+            ++second_begin;
         }
     }
 }
@@ -1829,7 +1832,7 @@ static ColumnPtr combineFilters(ColumnPtr first, ColumnPtr second)
     else
 #endif
     {
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
         combineFiltersImpl(first_data.begin(), first_data.end(), second_data);
 #else
         for (auto & val : first_data)
@@ -1846,7 +1849,8 @@ static ColumnPtr combineFilters(ColumnPtr first, ColumnPtr second)
     return mut_first;
 }
 
-void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(ReadResult & result, const Block & previous_header, bool keep_additional_columns) const
+void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(
+    ReadResult & result, const Block & previous_header, bool keep_additional_columns, bool & actions_failed) const
 {
     result.checkInternalConsistency();
 
@@ -1917,7 +1921,9 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(ReadResult & r
 
             LOG_TEST(log, "Executing prewhere actions on block: {}", block.dumpStructure());
 
+            actions_failed = true;
             prewhere_info->actions->execute(block);
+            actions_failed = false;
 
             if (!dummy_column.empty())
                 block.erase(dummy_column);

@@ -1,0 +1,59 @@
+LIMIT BY key is a prefix of the whole sort order
+"Prefix Sort Description": [
+"Result Sort Description": [
+"Per-stream LIMIT BY Columns": ["__table1.a"],
+"Per-stream LIMIT BY Length": 5,
+0	8
+0	12
+0	16
+1	9
+1	13
+1	17
+2	10
+2	14
+2	18
+3	11
+3	15
+3	19
+the sort has a suffix, so the hint is not printed
+"Prefix Sort Description": [
+"Result Sort Description": [
+0	8
+0	12
+0	16
+1	9
+1	13
+1	17
+2	10
+2	14
+2	18
+3	11
+3	15
+3	19
+a LIMIT above the LIMIT BY bounds the rows each stream needs
+"Prefix Sort Description": [
+"Result Sort Description": [
+"Per-stream LIMIT BY Columns": ["__table1.a"],
+"Per-stream LIMIT BY Length": 5,
+"Per-stream LIMIT BY Outer Limit": 5,
+0	8
+0	12
+0	16
+1	9
+1	13
+the window sort reuses the table partitions
+"Skip scatter by partition": true,
+0	0	0
+0	4	4
+0	8	12
+1	1	1
+1	5	6
+1	9	15
+2	2	2
+2	6	8
+2	10	18
+3	3	3
+3	7	10
+3	11	21
+without the optimization the field is absent
+0

@@ -2,6 +2,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 
+#include <Columns/IColumn.h>
 #include <Core/CaseAwareBlockNameMap.h>
 
 #include <DataTypes/NestedUtils.h>
@@ -177,8 +178,7 @@ void JSONEachRowRowInputFormat::readJSONObject(MutableColumns & columns)
     {
         std::string_view name_ref = readColumnName(*in);
         /// Without `input_format_skip_unknown_fields`, only the lookup below tells a repeated field from an unknown one.
-        if (seen_columns_count >= total_columns && format_settings.json.ignore_unnecessary_fields
-            && (format_settings.skip_unknown_fields || !format_settings.skip_duplicated_fields))
+        if (seen_columns_count >= total_columns && format_settings.json.ignore_unnecessary_fields && format_settings.skip_unknown_fields)
         {
             // Keep parsing the remaining fields in case of the json is invalid.
             // But not look up the name in the name_map since the cost cannot be ignored
@@ -430,6 +430,7 @@ void registerInputFormatJSONEachRow(FormatFactory & factory)
         {
             return std::make_shared<JSONEachRowRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings, json_strings);
         }, /*supports_reset_parser=*/ true);
+        factory.markInputFormatIsText(format_name);
     };
 
     register_format("JSONEachRow", false);
@@ -630,6 +631,10 @@ Importing data columns with unknown names will be skipped if setting [input_form
 ## Description {#description}
 
 Differs from the [`JSONEachRow`](/reference/formats/JSON/JSONEachRow) only in that data fields are output in strings, not in typed JSON values.
+
+A `NULL` field is written as `"ᴺᵁᴸᴸ"`.
+
+Since version 27.1, `"null"` (in any case) is read as text in a column that can hold it, such as `Nullable(String)`. In other columns, such as `Nullable(UInt8)`, it is read as `NULL`.
 
 ## Example usage {#example-usage}
 

@@ -1,10 +1,7 @@
-#include "config.h"
-
-#if USE_BZIP2
-#    include <IO/Bzip2ReadBuffer.h>
-#    include <IO/CompressionLibraryErrors.h>
-#    include <bzlib.h>
-#    include <IO/WithFileName.h>
+#include <IO/Bzip2ReadBuffer.h>
+#include <IO/CompressionLibraryErrors.h>
+#include <IO/WithFileName.h>
+#include <Common/Exception.h>
 
 namespace DB
 {
@@ -15,54 +12,8 @@ namespace ErrorCodes
     extern const int UNEXPECTED_END_OF_FILE;
 }
 
-
-class Bzip2ReadBuffer::Bzip2StateWrapper
-{
-public:
-    Bzip2StateWrapper()
-    {
-        memset(&stream, 0, sizeof(stream));
-
-        int ret = BZ2_bzDecompressInit(&stream, 0, 0);
-
-        if (ret != BZ_OK)
-            throw Exception(ErrorCodes::BZIP2_STREAM_DECODER_FAILED, "bzip2 stream decoder init failed: {}", bzip2ErrorToString(ret));
-    }
-
-    ~Bzip2StateWrapper()
-    {
-        BZ2_bzDecompressEnd(&stream);
-    }
-
-    void reinitialize()
-    {
-        auto avail_out = stream.avail_out;
-        auto * next_out = stream.next_out;
-
-        int ret = BZ2_bzDecompressEnd(&stream);
-
-        if (ret != BZ_OK)
-            throw Exception(
-                ErrorCodes::BZIP2_STREAM_DECODER_FAILED, "bzip2 stream decoder reinit decompress end failed: {}", bzip2ErrorToString(ret));
-
-        memset(&stream, 0, sizeof(bz->stream));
-
-        ret = BZ2_bzDecompressInit(&stream, 0, 0);
-
-        if (ret != BZ_OK)
-            throw Exception(ErrorCodes::BZIP2_STREAM_DECODER_FAILED, "bzip2 stream decoder reinit failed: {}", bzip2ErrorToString(ret));
-
-        stream.avail_out = avail_out;
-        stream.next_out = next_out;
-    }
-
-    bz_stream stream{};
-};
-
-Bzip2ReadBuffer::Bzip2ReadBuffer(std::unique_ptr<ReadBuffer> in_, size_t buf_size, char *existing_memory, size_t alignment)
+Bzip2ReadBuffer::Bzip2ReadBuffer(std::unique_ptr<ReadBuffer> in_, size_t buf_size, char * existing_memory, size_t alignment)
     : CompressedReadBufferWrapper(std::move(in_), buf_size, existing_memory, alignment)
-    , bz(std::make_unique<Bzip2StateWrapper>())
-    , eof_flag(false)
 {
 }
 
@@ -73,56 +24,57 @@ bool Bzip2ReadBuffer::nextImpl()
     if (eof_flag)
         return false;
 
-    int ret = 0;
+    UInt8 * const output_begin = reinterpret_cast<UInt8 *>(internal_buffer.begin());
+    UInt8 * const output_end = output_begin + internal_buffer.size();
+    UInt8 * output_pos = nullptr;
+    Bzip2::Status status = Bzip2::Status::Ok;
+
     do
     {
-        if (!bz->stream.avail_in)
+        if (!in->available())
         {
             in->nextIfAtEnd();
-            bz->stream.avail_in = static_cast<unsigned>(in->buffer().end() - in->position());
-            bz->stream.next_in = in->position();
 
             /// If the inner stream is completely empty (e.g. a URL returned 404
             /// and http_skip_not_found_url_for_globs is set), there is nothing to decompress.
-            if (!bz->stream.avail_in && in->eof()
-                && bz->stream.total_in_lo32 == 0 && bz->stream.total_in_hi32 == 0)
+            if (!in->available() && in->eof() && !has_read_input)
             {
                 eof_flag = true;
                 return false;
             }
         }
 
-        bz->stream.avail_out = static_cast<unsigned>(internal_buffer.size());
-        bz->stream.next_out = internal_buffer.begin();
+        const UInt8 * input_pos = reinterpret_cast<const UInt8 *>(in->position());
+        const UInt8 * const input_end = reinterpret_cast<const UInt8 *>(in->buffer().end());
+        if (input_pos != input_end)
+            has_read_input = true;
 
-        ret = BZ2_bzDecompress(&bz->stream);
+        output_pos = output_begin;
+        status = decoder.decode(input_pos, input_end, output_pos, output_end);
+        in->position() = const_cast<char *>(reinterpret_cast<const char *>(input_pos));
 
-        in->position() = in->buffer().end() - bz->stream.avail_in;
-
-        if (ret == BZ_STREAM_END && !in->eof())
+        /// Another stream follows.
+        if (status == Bzip2::Status::StreamEnd && !in->eof())
         {
-            bz->reinitialize();
-            bz->stream.avail_in = static_cast<unsigned>(in->buffer().end() - in->position());
-            bz->stream.next_in = in->position();
-
-            ret = BZ_OK;
+            decoder.reset();
+            status = Bzip2::Status::Ok;
         }
     }
-    while (bz->stream.avail_out == internal_buffer.size() && ret == BZ_OK && !in->eof());
+    while (output_pos == output_begin && status == Bzip2::Status::Ok && !in->eof());
 
-    working_buffer.resize(internal_buffer.size() - bz->stream.avail_out);
+    working_buffer.resize(output_pos - output_begin);
 
-    if (ret == BZ_STREAM_END && in->eof())
+    if (status == Bzip2::Status::StreamEnd && in->eof())
     {
         eof_flag = true;
         return !working_buffer.empty();
     }
 
-    if (ret != BZ_OK)
+    if (status != Bzip2::Status::Ok)
         throw Exception(
             ErrorCodes::BZIP2_STREAM_DECODER_FAILED,
             "bzip2 stream decoder failed: {}{}",
-            bzip2ErrorToString(ret),
+            bzip2ErrorToString(status),
             getExceptionEntryWithFileName(*in));
 
     if (in->eof())
@@ -136,6 +88,5 @@ bool Bzip2ReadBuffer::nextImpl()
 
     return true;
 }
-}
 
-#endif
+}

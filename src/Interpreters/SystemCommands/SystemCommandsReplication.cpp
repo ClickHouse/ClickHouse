@@ -294,7 +294,8 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
             }
             catch (...)
             {
-                if (++non_zk_retries > max_non_zk_retries)
+                ++non_zk_retries;
+                if (non_zk_retries > max_non_zk_retries)
                     throw;
 
                 tryLogCurrentException(
@@ -362,7 +363,9 @@ void ReplicationCommands::restartReplicas()
 
         if (!access_is_granted_globally && !show_tables_is_granted_globally && !access->isGranted(AccessType::SHOW_TABLES, elem.first))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
+            /// The log is sent to the client with `send_logs_level`, so it must not name a database the user cannot see.
+            if (access->isGranted(AccessType::SHOW_DATABASES, elem.first))
+                LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
             continue;
         }
 

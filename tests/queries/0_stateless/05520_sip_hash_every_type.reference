@@ -1,166 +1,167 @@
 Row 1:
 ──────
-rows:                                                       64
+rows:                                                       16
 max_block_size:                                             1
-UInt8 sipHash64:                                            8105800163746628331
-UInt8 sipHash128:                                           6066383263989115003
-UInt16 sipHash64:                                           6966199519076550420
-UInt16 sipHash128:                                          14179329270316618761
-UInt32 sipHash64:                                           11841299835435619693
-UInt32 sipHash128:                                          3983319110249728298
-UInt64 sipHash64:                                           1875548789919808393
-UInt64 sipHash128:                                          11987824915043141153
-UInt128 sipHash64:                                          3948457762040329930
-UInt128 sipHash128:                                         15439434008503079864
-UInt256 sipHash64:                                          2465860234253287043
-UInt256 sipHash128:                                         3592260868162537228
-Int8 sipHash64:                                             8105800163746628331
-Int8 sipHash128:                                            6066383263989115003
-Int16 sipHash64:                                            6966199519076550420
-Int16 sipHash128:                                           14179329270316618761
-Int32 sipHash64:                                            11841299835435619693
-Int32 sipHash128:                                           3983319110249728298
-Int64 sipHash64:                                            1875548789919808393
-Int64 sipHash128:                                           11987824915043141153
-Int128 sipHash64:                                           3948457762040329930
-Int128 sipHash128:                                          15439434008503079864
-Int256 sipHash64:                                           2465860234253287043
-Int256 sipHash128:                                          3592260868162537228
-Float32 sipHash64:                                          3705721960198351115
-Float32 sipHash128:                                         6690003442818147782
-Float64 sipHash64:                                          18169867556462398222
-Float64 sipHash128:                                         3742433665619268332
-BFloat16 sipHash64:                                         970043360326004723
-BFloat16 sipHash128:                                        5928148015136777982
-Bool sipHash64:                                             4512881810765677500
-Bool sipHash128:                                            5588814074225804834
-Decimal32 sipHash64:                                        12709213853046888396
-Decimal32 sipHash128:                                       17102074967632025103
-Decimal64 sipHash64:                                        447251246785835116
-Decimal64 sipHash128:                                       10992503191866919993
-Decimal128 sipHash64:                                       15451837788001758131
-Decimal128 sipHash128:                                      997873297607544474
-Decimal256 sipHash64:                                       9348100639271451866
-Decimal256 sipHash128:                                      6256200892169426350
-Date sipHash64:                                             18106785359039664775
-Date sipHash128:                                            17331580515742361352
-Date32 sipHash64:                                           1454971490215317658
-Date32 sipHash128:                                          477667498817296665
-DateTime sipHash64:                                         14886682087449896934
-DateTime sipHash128:                                        2879365191966893160
-DateTime64(3) sipHash64:                                    3319479534371854263
-DateTime64(3) sipHash128:                                   6921392238191883689
-Time sipHash64:                                             16032488736604883469
-Time sipHash128:                                            5710501923391777573
-Time64(6) sipHash64:                                        6837949259107844365
-Time64(6) sipHash128:                                       13134831837475436512
-Enum8 sipHash64:                                            15572097022747741913
-Enum8 sipHash128:                                           8398379476300691753
-Enum16 sipHash64:                                           16137227149971226091
-Enum16 sipHash128:                                          9427343775835737534
-UUID sipHash64:                                             3948457762040329930
-UUID sipHash128:                                            15439434008503079864
-IPv4 sipHash64:                                             14886682087449896934
-IPv4 sipHash128:                                            2879365191966893160
-IPv6 sipHash64:                                             177601760265719254
-IPv6 sipHash128:                                            60217458958430030
-IntervalSecond sipHash64:                                   1875548789919808393
-IntervalSecond sipHash128:                                  11987824915043141153
-String sipHash64:                                           2641836509796214099
-String sipHash128:                                          15173084345319138410
-FixedString(1) sipHash64:                                   15455865746691719054
-FixedString(1) sipHash128:                                  1996837987112879527
-FixedString(5) sipHash64:                                   6409086428842338453
-FixedString(5) sipHash128:                                  11626339241946183940
-FixedString(8) sipHash64:                                   14610077175489688250
-FixedString(8) sipHash128:                                  12615573732614336420
-FixedString(16) sipHash64:                                  185152671015701169
-FixedString(16) sipHash128:                                 14356822809909282878
-FixedString(33) sipHash64:                                  2291479404986383697
-FixedString(33) sipHash128:                                 14188098344238052899
-Nullable(UInt32) sipHash64:                                 5735446643316427079
-Nullable(UInt32) sipHash128:                                15987350275660824563
-Nullable(String) sipHash64:                                 12314011534328980887
-Nullable(String) sipHash128:                                17394562769899582634
-LowCardinality(String) sipHash64:                           2641836509796214099
-LowCardinality(String) sipHash128:                          15173084345319138410
-LowCardinality(Nullable(String)) sipHash64:                 12314011534328980887
-LowCardinality(Nullable(String)) sipHash128:                17394562769899582634
-Array(UInt8) sipHash64:                                     18139876883132893478
-Array(UInt8) sipHash128:                                    8535066486167779109
-Array(String) sipHash64:                                    8237274936349489347
-Array(String) sipHash128:                                   15345388479202069445
-Array(Array(UInt32)) sipHash64:                             5920019137750044042
-Array(Array(UInt32)) sipHash128:                            3452427145066189444
-Array(Nullable(String)) sipHash64:                          9981133557050651505
-Array(Nullable(String)) sipHash128:                         18440345712848679153
-Array(Tuple(UInt64, String)) sipHash64:                     17366709635292093416
-Array(Tuple(UInt64, String)) sipHash128:                    15597051077380979546
-Map(String, UInt64) sipHash64:                              871817482778392662
-Map(String, UInt64) sipHash128:                             14499502813208956251
-Map(UInt32, Array(String)) sipHash64:                       18125361392637712234
-Map(UInt32, Array(String)) sipHash128:                      782306256863721855
-Array(UInt32) sipHash64:                                    5241268164187982827
-Array(UInt32) sipHash128:                                   1996710578153343451
-Map(UInt64, String) sipHash64:                              9007731893901187107
-Map(UInt64, String) sipHash128:                             14776174922061539272
-Tuple(UInt64, String, Float64) sipHash64:                   16443437974142307018
-Tuple(UInt64, String, Float64) sipHash128:                  9788066068592825407
-Tuple(Nullable(UInt32), Nullable(String)) sipHash64:        16267303643827803631
-Tuple(Nullable(UInt32), Nullable(String)) sipHash128:       4341880680846824020
-Tuple(LowCardinality(String)) sipHash64:                    2641836509796214099
-Tuple(LowCardinality(String)) sipHash128:                   15173084345319138410
-Empty Tuple sipHash64:                                      3555092439328849513
-Empty Tuple sipHash128:                                     16893205635527158607
-Nested Tuple sipHash64:                                     16237653911484331222
-Nested Tuple sipHash128:                                    7318278927389719395
-Variant(UInt64, String, Array(UInt32)) sipHash64:           7516036522900442690
-Variant(UInt64, String, Array(UInt32)) sipHash128:          17620893955505384496
-Dynamic sipHash64:                                          7377470706150705420
-Dynamic sipHash128:                                         3719770490324992213
-Dynamic(max_types = 1) sipHash64:                           7377470706150705420
-Dynamic(max_types = 1) sipHash128:                          3719770490324992213
-Tuple(Dynamic) sipHash64:                                   16804814446326806807
-Tuple(Dynamic) sipHash128:                                  11135528496595953205
-Tuple(Dynamic(max_types = 1)) sipHash64:                    16804814446326806807
-Tuple(Dynamic(max_types = 1)) sipHash128:                   11135528496595953205
-JSON sipHash64:                                             1100123862947716418
-JSON sipHash128:                                            3232469067904500739
-JSON(max_dynamic_paths = 1, a.b UInt32) sipHash64:          1100123862947716418
-JSON(max_dynamic_paths = 1, a.b UInt32) sipHash128:         3232469067904500739
-Tuple(JSON) sipHash64:                                      1100123862947716418
-Tuple(JSON) sipHash128:                                     3232469067904500739
-Tuple(JSON(max_dynamic_paths = 1, a.b UInt32)) sipHash64:   1100123862947716418
-Tuple(JSON(max_dynamic_paths = 1, a.b UInt32)) sipHash128:  3232469067904500739
-AggregateFunction(sum, UInt64) sipHash64:                   8377451183522702412
-AggregateFunction(sum, UInt64) sipHash128:                  9712567662501378107
-AggregateFunction(uniq, String) sipHash64:                  10140547316822286706
-AggregateFunction(uniq, String) sipHash128:                 4196206939793767262
-QBit(Float32, 8) sipHash64:                                 12331164835430196611
-QBit(Float32, 8) sipHash128:                                3956580778062442408
+UInt8 sipHash64:                                            2947826629583912596
+UInt8 sipHash128:                                           779565830480769865
+UInt16 sipHash64:                                           13255618897096161213
+UInt16 sipHash128:                                          308434715672121430
+UInt32 sipHash64:                                           7896039054143679794
+UInt32 sipHash128:                                          8753979107182718708
+UInt64 sipHash64:                                           4727103407056199696
+UInt64 sipHash128:                                          12629128510343238941
+UInt128 sipHash64:                                          4890956794447076156
+UInt128 sipHash128:                                         8936111424255928516
+UInt256 sipHash64:                                          5433315000965568278
+UInt256 sipHash128:                                         1300230293868695704
+Int8 sipHash64:                                             2947826629583912596
+Int8 sipHash128:                                            779565830480769865
+Int16 sipHash64:                                            13255618897096161213
+Int16 sipHash128:                                           308434715672121430
+Int32 sipHash64:                                            7896039054143679794
+Int32 sipHash128:                                           8753979107182718708
+Int64 sipHash64:                                            4727103407056199696
+Int64 sipHash128:                                           12629128510343238941
+Int128 sipHash64:                                           4890956794447076156
+Int128 sipHash128:                                          8936111424255928516
+Int256 sipHash64:                                           5433315000965568278
+Int256 sipHash128:                                          1300230293868695704
+Float32 sipHash64:                                          15325585455066260666
+Float32 sipHash128:                                         12152195156219732857
+Float64 sipHash64:                                          1248407116298624382
+Float64 sipHash128:                                         17309772938698587569
+BFloat16 sipHash64:                                         2687844273843357154
+BFloat16 sipHash128:                                        13068247630067638391
+Bool sipHash64:                                             1615533966046872237
+Bool sipHash128:                                            1230062599258570217
+Decimal32 sipHash64:                                        1244421269846629894
+Decimal32 sipHash128:                                       606477488315707464
+Decimal64 sipHash64:                                        4344223924368264396
+Decimal64 sipHash128:                                       10186875718397094504
+Decimal128 sipHash64:                                       10459725540558155361
+Decimal128 sipHash128:                                      17681566119852800609
+Decimal256 sipHash64:                                       4954194174733843403
+Decimal256 sipHash128:                                      6898252795622765442
+Date sipHash64:                                             7116856747286442716
+Date sipHash128:                                            6767457154059231876
+Date32 sipHash64:                                           4577100504043252406
+Date32 sipHash128:                                          10629720559294330003
+DateTime sipHash64:                                         2965551792402158475
+DateTime sipHash128:                                        4023985144958634805
+DateTime64(3) sipHash64:                                    3133672781137246819
+DateTime64(3) sipHash128:                                   651351802028181161
+Time sipHash64:                                             5983602528646333979
+Time sipHash128:                                            14147029433848602156
+Time64(6) sipHash64:                                        10384990027701395975
+Time64(6) sipHash128:                                       14761503999269011610
+Enum8 sipHash64:                                            2097136186119928996
+Enum8 sipHash128:                                           8592779231655349308
+Enum16 sipHash64:                                           11268485690126663813
+Enum16 sipHash128:                                          15836867323087348182
+UUID sipHash64:                                             4890956794447076156
+UUID sipHash128:                                            8936111424255928516
+IPv4 sipHash64:                                             2965551792402158475
+IPv4 sipHash128:                                            4023985144958634805
+IPv6 sipHash64:                                             1471092391209419437
+IPv6 sipHash128:                                            5346361914485471629
+IntervalSecond sipHash64:                                   4727103407056199696
+IntervalSecond sipHash128:                                  12629128510343238941
+String sipHash64:                                           8427015408823229088
+String sipHash128:                                          5258143983905107205
+FixedString(1) sipHash64:                                   6799841047879869002
+FixedString(1) sipHash128:                                  8834324176322183493
+FixedString(5) sipHash64:                                   9160481251299430205
+FixedString(5) sipHash128:                                  5384100209524791392
+FixedString(8) sipHash64:                                   6671398478307675236
+FixedString(8) sipHash128:                                  16196887611707259903
+FixedString(16) sipHash64:                                  1867672929341277940
+FixedString(16) sipHash128:                                 15919014368550639947
+FixedString(33) sipHash64:                                  888190466159448702
+FixedString(33) sipHash128:                                 15546055242447155478
+Nullable(UInt32) sipHash64:                                 7707633938284620571
+Nullable(UInt32) sipHash128:                                7809525037416320192
+Nullable(String) sipHash64:                                 15039700985882222706
+Nullable(String) sipHash128:                                413695695360586263
+LowCardinality(String) sipHash64:                           8427015408823229088
+LowCardinality(String) sipHash128:                          5258143983905107205
+LowCardinality(Nullable(String)) sipHash64:                 15039700985882222706
+LowCardinality(Nullable(String)) sipHash128:                413695695360586263
+Array(UInt8) sipHash64:                                     15802960992917765257
+Array(UInt8) sipHash128:                                    12989382726727936090
+Array(String) sipHash64:                                    14064718990192104832
+Array(String) sipHash128:                                   7902439621369064797
+Array(Array(UInt32)) sipHash64:                             2402061127527283977
+Array(Array(UInt32)) sipHash128:                            6090066397743761852
+Array(Nullable(String)) sipHash64:                          15125063546907776792
+Array(Nullable(String)) sipHash128:                         8468973365911319414
+Array(Tuple(UInt64, String)) sipHash64:                     7919025572567204669
+Array(Tuple(UInt64, String)) sipHash128:                    16578873759591331165
+Map(String, UInt64) sipHash64:                              1650566971308627381
+Map(String, UInt64) sipHash128:                             1542261517364566897
+Map(UInt32, Array(String)) sipHash64:                       10064558570130099586
+Map(UInt32, Array(String)) sipHash128:                      150404871731962430
+Array(UInt32) sipHash64:                                    2576581468323522127
+Array(UInt32) sipHash128:                                   2321373549925484325
+Map(UInt64, String) sipHash64:                              4463918034352809677
+Map(UInt64, String) sipHash128:                             8912014415251759578
+Tuple(UInt64, String, Float64) sipHash64:                   243431049788178422
+Tuple(UInt64, String, Float64) sipHash128:                  4406799649129574795
+Tuple(Nullable(UInt32), Nullable(String)) sipHash64:        6654776115394506956
+Tuple(Nullable(UInt32), Nullable(String)) sipHash128:       906068377631359539
+Tuple(LowCardinality(String)) sipHash64:                    8427015408823229088
+Tuple(LowCardinality(String)) sipHash128:                   5258143983905107205
+Empty Tuple sipHash64:                                      6521705995186361871
+Empty Tuple sipHash128:                                     17104132175339046105
+Nested Tuple sipHash64:                                     12630328104172792208
+Nested Tuple sipHash128:                                    5752716569912268218
+Variant(UInt64, String, Array(UInt32)) sipHash64:           11446332409397086712
+Variant(UInt64, String, Array(UInt32)) sipHash128:          9818621041103681501
+Dynamic sipHash64:                                          18192640478313910625
+Dynamic sipHash128:                                         15400914791497201905
+Dynamic(max_types = 1) sipHash64:                           18192640478313910625
+Dynamic(max_types = 1) sipHash128:                          15400914791497201905
+Tuple(Dynamic) sipHash64:                                   97947671936840640
+Tuple(Dynamic) sipHash128:                                  8190848632177235033
+Tuple(Dynamic(max_types = 1)) sipHash64:                    97947671936840640
+Tuple(Dynamic(max_types = 1)) sipHash128:                   8190848632177235033
+JSON sipHash64:                                             7030100752606365008
+JSON sipHash128:                                            7708153185783131214
+JSON(max_dynamic_paths = 1, a.b UInt32) sipHash64:          7030100752606365008
+JSON(max_dynamic_paths = 1, a.b UInt32) sipHash128:         7708153185783131214
+Tuple(JSON) sipHash64:                                      7030100752606365008
+Tuple(JSON) sipHash128:                                     7708153185783131214
+Tuple(JSON(max_dynamic_paths = 1, a.b UInt32)) sipHash64:   7030100752606365008
+Tuple(JSON(max_dynamic_paths = 1, a.b UInt32)) sipHash128:  7708153185783131214
+AggregateFunction(sum, UInt64) sipHash64:                   5390194800598248755
+AggregateFunction(sum, UInt64) sipHash128:                  5606356905553051826
+AggregateFunction(uniq, String) sipHash64:                  2374949577876745517
+AggregateFunction(uniq, String) sipHash128:                 17270317419585387628
+QBit(Float32, 8) sipHash64:                                 1983572138096650469
+QBit(Float32, 8) sipHash128:                                7450116746556256544
 NULL sipHash64:                                             ᴺᵁᴸᴸ
 NULL sipHash128:                                            ᴺᵁᴸᴸ
-Empty Array sipHash64:                                      425073107282697950
-Empty Array sipHash128:                                     3129181437414756803
-UInt64, String, Nullable(Float64), Array(UInt8) sipHash64:  6393887367328075241
-UInt64, String, Nullable(Float64), Array(UInt8) sipHash128: 11401777750249585730
-String and constant String sipHash64:                       14164016011378927939
-String and constant String sipHash128:                      5034587984872747915
-Constant UInt32 and String sipHash64:                       10432898166946007729
-Constant UInt32 and String sipHash128:                      1062446870613037073
-Constant Tuple sipHash64:                                   2344648856449067997
-Constant Tuple sipHash128:                                  10113043603047197827
-String and constant Tuple sipHash64:                        7996981947292254897
-String and constant Tuple sipHash128:                       5981383015043799280
-String and JSON sipHash64:                                  3844995047006882970
-String and JSON sipHash128:                                 17831152743408638816
-UInt64 and Variant sipHash64:                               5272256088480870223
-UInt64 and Variant sipHash128:                              763922931041471977
-Constant Tuple(JSON) and String sipHash64:                  15314674583770090252
-Constant Tuple(JSON) and String sipHash128:                 6544091404423592588
-String and constant Tuple(JSON, Variant) sipHash64:         9847312105388382837
-String and constant Tuple(JSON, Variant) sipHash128:        6062606149321210495
-Row 1:
+Empty Array sipHash64:                                      17741945635940173653
+Empty Array sipHash128:                                     13113062392079367742
+UInt64, String, Nullable(Float64), Array(UInt8) sipHash64:  17411414953420682673
+UInt64, String, Nullable(Float64), Array(UInt8) sipHash128: 16986594213386753637
+String and constant String sipHash64:                       1877843945645928163
+String and constant String sipHash128:                      10565515403934284786
+Constant UInt32 and String sipHash64:                       10134560583454092468
+Constant UInt32 and String sipHash128:                      6470460138423404075
+Constant Tuple sipHash64:                                   7857036943542985256
+Constant Tuple sipHash128:                                  6682163506420670679
+String and constant Tuple sipHash64:                        10988958734161602371
+String and constant Tuple sipHash128:                       1362634461159290501
+String and JSON sipHash64:                                  5340705285223749231
+String and JSON sipHash128:                                 398179420457501054
+UInt64 and Variant sipHash64:                               10062650583642426039
+UInt64 and Variant sipHash128:                              3067747918648030445
+Constant Tuple(JSON) and String sipHash64:                  10874315876043252978
+Constant Tuple(JSON) and String sipHash128:                 16404079512577432763
+String and constant Tuple(JSON, Variant) sipHash64:         7913845641973755957
+String and constant Tuple(JSON, Variant) sipHash128:        590792980763521617
+
+Row 2:
 ──────
 rows:                                                       301
 max_block_size:                                             7
@@ -322,7 +323,8 @@ Constant Tuple(JSON) and String sipHash64:                  3232088511374912134
 Constant Tuple(JSON) and String sipHash128:                 12194762007043400163
 String and constant Tuple(JSON, Variant) sipHash64:         7056023786183446877
 String and constant Tuple(JSON, Variant) sipHash128:        4336986072753817807
-Row 1:
+
+Row 3:
 ──────
 rows:                                                       301
 max_block_size:                                             9
@@ -484,7 +486,8 @@ Constant Tuple(JSON) and String sipHash64:                  3232088511374912134
 Constant Tuple(JSON) and String sipHash128:                 12194762007043400163
 String and constant Tuple(JSON, Variant) sipHash64:         7056023786183446877
 String and constant Tuple(JSON, Variant) sipHash128:        4336986072753817807
-Row 1:
+
+Row 4:
 ──────
 rows:                                                       1003
 max_block_size:                                             257
@@ -646,10 +649,11 @@ Constant Tuple(JSON) and String sipHash64:                  7103393461857601105
 Constant Tuple(JSON) and String sipHash128:                 8932071798970269065
 String and constant Tuple(JSON, Variant) sipHash64:         481977240171327700
 String and constant Tuple(JSON, Variant) sipHash128:        15833233286489447448
-Row 1:
+
+Row 5:
 ──────
 rows:                                                       1003
-max_block_size:                                             65536
+max_block_size:                                             1003
 UInt8 sipHash64:                                            16115608619335502289
 UInt8 sipHash128:                                           11955568681658596459
 UInt16 sipHash64:                                           13619197526455880891

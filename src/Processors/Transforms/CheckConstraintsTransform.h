@@ -2,7 +2,7 @@
 
 #include <Interpreters/Context_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/Transforms/ExceptionKeepingTransform.h>
 
 
@@ -45,6 +45,7 @@ private:
     const ASTs constraints_to_check;
     ContextPtr context;
     const ConstraintsExpressions expressions;
+    VectorWithMemoryTracking<VectorWithMemoryTracking<ssize_t>> input_positions;
     size_t rows_written = 0;
     Chunk cur_chunk;
 };

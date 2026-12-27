@@ -460,6 +460,44 @@ def test_executable_function_query_cache(started_cluster):
 
     node.query("SYSTEM CLEAR QUERY CACHE");
 
+def test_executable_function_parameter_query_cache(started_cluster):
+    '''Test for issue #135948: the query cache asks whether a function is deterministic by the name of the function
+    only, and this must not fail for a function with parameters.'''
+    skip_test_msan(node)
+
+    node.query("SYSTEM CLEAR QUERY CACHE")
+
+    # Both functions return the parameter and the argument; only the second one is declared deterministic.
+    query = "SELECT test_function_parameter_python(1)(number) FROM numbers(2)"
+    query_deterministic = "SELECT test_function_parameter_python_deterministic(1)(number) FROM numbers(2)"
+    expected = "Parameter 1 key 0\nParameter 1 key 1\n"
+
+    def entries():
+        return node.query("SELECT count() FROM system.query_cache")
+
+    # Not declared deterministic: refused by default, with the error of the query cache and not with BAD_ARGUMENTS.
+    error = node.query_and_get_error(query, settings={"use_query_cache": 1})
+    assert "QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS" in error
+    assert entries() == "0\n"
+
+    # The same function: 'save' stores the result.
+    settings = {"use_query_cache": 1, "query_cache_nondeterministic_function_handling": "save"}
+    assert node.query(query, settings=settings) == expected
+    assert entries() == "1\n"
+
+    # The same function: 'ignore' runs the query and stores nothing. The cache is cleared first: the settings of the
+    # query cache are not part of its key, so the query would otherwise be answered from the entry stored above.
+    node.query("SYSTEM CLEAR QUERY CACHE")
+    settings = {"use_query_cache": 1, "query_cache_nondeterministic_function_handling": "ignore"}
+    assert node.query(query, settings=settings) == expected
+    assert entries() == "0\n"
+
+    # Declared deterministic: the result is stored with the default settings.
+    assert node.query(query_deterministic, settings={"use_query_cache": 1}) == expected
+    assert entries() == "1\n"
+
+    node.query("SYSTEM CLEAR QUERY CACHE")
+
 def test_executable_function_deterministic_declaration_deduplicates(started_cluster):
     '''A function declared deterministic is entitled to run once per distinct value of a
     LowCardinality argument instead of once per row.'''
