@@ -56,6 +56,8 @@ DROP TABLE IF EXISTS s_nbool;
 DROP TABLE IF EXISTS l_i64_b3;
 DROP TABLE IF EXISTS s_u8;
 DROP TABLE IF EXISTS l_bool;
+DROP TABLE IF EXISTS s_un_left;
+DROP TABLE IF EXISTS s_un_full;
 
 -- 1. The reported query (issue #104918) returns the correct answer instead of INCOMPATIBLE_TYPE_OF_JOIN.
 CREATE TABLE jt (k UInt32, jv Int64) ENGINE = Join(ANY, LEFT, k);
@@ -320,6 +322,20 @@ CREATE TABLE l_bool (k Bool) ENGINE = Memory;
 INSERT INTO l_bool VALUES (false), (true);
 SELECT sum(r.jv), arraySort(groupArray((l.k, r.jv))) FROM l_bool AS l ANY LEFT JOIN s_u8 AS r USING (k);
 
+-- 16. A table with join_use_nulls = 1 returns its key as Nullable, and USING then widens it to the left key type.
+SET join_use_nulls = 1;
+CREATE TABLE s_un_left (k UInt32, jv Int64) ENGINE = Join(ANY, LEFT, k) SETTINGS join_use_nulls = 1;
+INSERT INTO s_un_left VALUES (2, 10), (4, 20);
+SELECT arraySort(groupArray((l.k, r.k, r.jv))), any(toTypeName(r.k)) FROM l_r64 AS l ANY LEFT JOIN o_f32 AS r USING (k);
+SELECT arraySort(groupArray((l.k, r.k, r.jv))), any(toTypeName(r.k)) FROM l_r64 AS l ANY LEFT JOIN s_un_left AS r USING (k);
+CREATE TABLE s_un_full (k UInt32, jv Int64) ENGINE = Join(ALL, FULL, k) SETTINGS join_use_nulls = 1;
+INSERT INTO s_un_full VALUES (2, 10), (4, 20);
+SELECT arraySort(groupArray((l.k, r.k, r.jv))), any(toTypeName(r.k)) FROM l_r64 AS l ALL FULL JOIN o_f32 AS r USING (k);
+SELECT arraySort(groupArray((l.k, r.k, r.jv))), any(toTypeName(r.k)) FROM l_r64 AS l ALL FULL JOIN s_un_full AS r USING (k);
+SELECT count() > 0 FROM (EXPLAIN PLAN description = 1
+    SELECT r.k FROM l_r64 AS l ALL FULL JOIN s_un_full AS r USING (k))
+WHERE explain ILIKE '%FilledJoin%';
+
 -- Leave nothing behind for the next run in the shared-database mode described above.
 DROP TABLE IF EXISTS jt;
 DROP TABLE IF EXISTS big_04652;
@@ -368,3 +384,5 @@ DROP TABLE IF EXISTS s_nbool;
 DROP TABLE IF EXISTS l_i64_b3;
 DROP TABLE IF EXISTS s_u8;
 DROP TABLE IF EXISTS l_bool;
+DROP TABLE IF EXISTS s_un_left;
+DROP TABLE IF EXISTS s_un_full;

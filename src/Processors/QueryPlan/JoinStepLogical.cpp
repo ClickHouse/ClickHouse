@@ -1901,7 +1901,7 @@ static void addSortingForMergeJoin(
 static void constructPhysicalStep(
     QueryPlanNode & node,
     ActionsDAG left_pre_join_actions,
-    ActionsDAG right_after_join_actions,
+    const NamesAndTypes & right_output_columns,
     ActionsDAG post_join_actions,
     const std::pair<String, bool> & residual_filter_condition,
     JoinPtr join_ptr,
@@ -1922,8 +1922,21 @@ static void constructPhysicalStep(
     node.step = std::move(filled_join_step);
     node.step->setStepDescription("Filled JOIN");
 
-    if (!right_after_join_actions.getNodes().empty())
-        makeExpressionNodeOnTopOf(node, std::move(right_after_join_actions), nodes, makeDescription("Right Type Conversion Actions"));
+    if (!right_output_columns.empty())
+    {
+        /// The step returns the types that the prebuilt join holds, not the ones the storage declares:
+        /// a table with `join_use_nulls = 1` holds `Nullable` columns.
+        ActionsDAG right_type_correction_actions;
+        for (const auto & column : right_output_columns)
+        {
+            const auto & joined_type = node.step->getOutputHeader()->getByName(column.name).type;
+            const auto * output = &right_type_correction_actions.addInput(column.name, joined_type);
+            if (!joined_type->equals(*column.type))
+                output = &right_type_correction_actions.addAlias(right_type_correction_actions.addCast(*output, column.type, {}, nullptr), column.name);
+            right_type_correction_actions.getOutputs().push_back(output);
+        }
+        makeExpressionNodeOnTopOf(node, std::move(right_type_correction_actions), nodes, makeDescription("Right Type Conversion Actions"));
+    }
 
     post_join_actions.appendInputsForUnusedColumns(*node.step->getOutputHeader());
     makeFilterNodeOnTopOf(
@@ -2812,19 +2825,18 @@ static QueryPlanNode buildPhysicalJoinImpl(
     }
     else
     {
-        ActionsDAG right_type_correction_actions;
+        NamesAndTypes right_output_columns;
         if (logical_lookup && prepared_join_storage.storage_join)
         {
-            right_type_correction_actions = JoinExpressionActions::getSubDAG(
-                actions_after_join
-                    | std::views::transform([&](const auto * action) { return JoinActionRef(action, expression_actions); })
-                    | std::views::filter([](const auto & action) { return action.fromRight() && action.getNode()->type != ActionsDAG::ActionType::INPUT; }));
+            for (const auto * action : actions_after_join)
+                if (action->type != ActionsDAG::ActionType::INPUT && JoinActionRef(action, expression_actions).fromRight())
+                    right_output_columns.emplace_back(action->result_name, action->result_type);
         }
 
         constructPhysicalStep(
             node,
             std::move(left_dag),
-            std::move(right_type_correction_actions),
+            right_output_columns,
             std::move(residual_dag),
             std::make_pair(residual_filter_condition_name, can_remove_residual_filter),
             std::move(join_algorithm_ptr),
