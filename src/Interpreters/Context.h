@@ -162,6 +162,7 @@ struct FileProgress;
 class Clusters;
 class QueryResultCache;
 class QueryConditionCache;
+class PartialAggregateCache;
 class IQueryConditionCacheSink;
 using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 class AICallResultCache;
@@ -2029,6 +2030,10 @@ public:
     std::shared_ptr<QueryConditionCache> getQueryConditionCache() const;
     void clearQueryConditionCache() const;
 
+    void setPartialAggregateCache(size_t max_size_in_bytes, size_t max_entries);
+    void updatePartialAggregateCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
+    std::shared_ptr<PartialAggregateCache> getPartialAggregateCache() const;
+    void clearPartialAggregateCache() const;
     void setAICallResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds);
     void updateAICallResultCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<AICallResultCache> getAICallResultCache() const;
@@ -2042,6 +2047,7 @@ public:
     void updateEncryptionHeaderCacheConfiguration(const Poco::Util::AbstractConfiguration & config, size_t max_cache_size);
     std::shared_ptr<EncryptionHeaderCache> getEncryptionHeaderCache() const;
     void clearEncryptionHeaderCache() const;
+
 
     /** Clear the caches of the uncompressed blocks and marks.
       * This is usually done when renaming tables, changing the type of columns, deleting a table.
