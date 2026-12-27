@@ -10,10 +10,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # - Two keys take turns, so their rows combine through the tails of their partitions, which stay open. The blocks
 #   of 1000 rows cut the keys, so a record fills while it is pending and after the writer appended it.
 # - The keys of the first 4096 rows of a lane are their own, so the tails close, and the keys after them come in
-#   runs, which the closed tails combine as repeats of the previous miss.
-# Each shape prints whether the results of `argMax` with `count` equal those of the ordinary aggregation, whether
-# the count staged more records than the same selection without it, which only the full records explain, and how
-# many times the tails closed.
+#   runs, which the closed tails combine as repeats of the previous miss: with one ordering group, and with two.
+# Each shape prints whether the results of the selection with `count` equal those of the ordinary aggregation,
+# whether the count staged more records than the same selection without it, which only the full records
+# explain, and how many times the tails closed.
 #
 # Everything runs in one clickhouse-local process, so the counters in `system.events` belong to these queries, and
 # each query's share is the difference of the counters around it. Four UNION ALL lanes feed the four producers, one
@@ -31,20 +31,23 @@ RUNS_ROWS="SELECT number AS x, if(number % 16384 < 4096, number, 1000000000 + in
 queries=""
 counters="SELECT sumIf(value, event = 'AdaptiveAggregationStagedRecords'), sumIf(value, event = 'AdaptiveAggregationTailClosures')
     FROM system.events"
+# A shape takes the aggregates of its selection besides the count, `argMax(x, o), max(o)` unless it gives
+# others.
 function add_shape()
 {
-    local label=$1 rows=$2
-    local query="SELECT k, argMax(x, o), max(o), count() FROM (${rows}) GROUP BY k"
+    local label=$1 rows=$2 aggregates=${3:-"argMax(x, o), max(o)"}
+    local query="SELECT k, ${aggregates}, count() FROM (${rows}) GROUP BY k"
     queries+="
     SELECT 'result', '${label}', count(), sum(cityHash64(*)) FROM (${query} SETTINGS enable_adaptive_aggregator = 0);
     SELECT 'result', '${label}', count(), sum(cityHash64(*)) FROM (${query} SETTINGS enable_adaptive_aggregator = 1);
     SELECT 'with count', '${label}', * FROM (${counters});
-    SELECT k, argMax(x, o), max(o) FROM (${rows}) GROUP BY k SETTINGS enable_adaptive_aggregator = 1 FORMAT Null;
+    SELECT k, ${aggregates} FROM (${rows}) GROUP BY k SETTINGS enable_adaptive_aggregator = 1 FORMAT Null;
     SELECT 'without count', '${label}', * FROM (${counters});"
 }
 
 add_shape "keys taking turns" "${TURNS_ROWS}"
 add_shape "runs after the tails closed" "${RUNS_ROWS}"
+add_shape "runs after the tails closed, two groups" "${RUNS_ROWS}" "argMax(x, o), argMin(x, o)"
 
 $CLICKHOUSE_LOCAL --query "
 SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size = 1000;

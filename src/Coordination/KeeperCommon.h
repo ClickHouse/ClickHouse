@@ -72,7 +72,7 @@ struct KeeperResponseForSession
 using KeeperResponsesForSessions = std::vector<KeeperResponseForSession>;
 
 /// Delivers a response whose waiter is not a per-session response callback, and returns whether it
-/// took the response. Required: both dispatchers reject an empty router at construction.
+/// took the response. Required: KeeperRequestDispatcher rejects an empty router at construction.
 using KeeperSpecialResponseRouter = std::function<bool(const KeeperResponseForSession &)>;
 
 struct KeeperRequestForSession
@@ -81,6 +81,9 @@ struct KeeperRequestForSession
     int64_t time{0};
     Coordination::ZooKeeperRequestPtr request;
     bool use_xid_64{false};
+    /// Queue byte cost of `request`, set by KeeperRequestDispatcher::tryPutRequest (0 = not computed).
+    /// Used only by this server's dispatcher, never written to the log.
+    size_t request_bytes_cost = 0;
 };
 using KeeperRequestsForSessions = std::vector<KeeperRequestForSession>;
 
@@ -233,6 +236,8 @@ struct KeeperNodeStats
     void makeTTL(int64_t ttl);
     void makeContainer();
     void setNumChildren(uint32_t new_num_children);
+    /// Whether `ctime` fits in the bits of `ctime_and_flags` that are not flags.
+    [[nodiscard]] static constexpr bool isValidCTime(int64_t ctime) { return (int64_t(uint64_t(ctime) << NUM_FLAGS) >> NUM_FLAGS) == ctime; }
     void setCTime(int64_t ctime);
 
     void increaseNumChildren();

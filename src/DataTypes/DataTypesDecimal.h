@@ -169,11 +169,12 @@ NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
     size_t size,
     UInt32 scale_from,
     UInt32 scale_to,
-    ReturnType * __restrict nullmap = nullptr);
+    ReturnType * __restrict nullmap = nullptr,
+    const UInt8 * __restrict source_null_map = nullptr);
 
 #define DISPATCH(FROM_DATA_TYPE, TO_DATA_TYPE) \
-    extern template void convertDecimalsBatch<FROM_DATA_TYPE, TO_DATA_TYPE, void>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt32, void *); \
-    extern template void convertDecimalsBatch<FROM_DATA_TYPE, TO_DATA_TYPE, UInt8>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt32, UInt8 *);
+    extern template void convertDecimalsBatch<FROM_DATA_TYPE, TO_DATA_TYPE, void>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt32, void *, const UInt8 * __restrict); \
+    extern template void convertDecimalsBatch<FROM_DATA_TYPE, TO_DATA_TYPE, UInt8>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt32, UInt8 *, const UInt8 * __restrict);
 #define INVOKE(X) FOR_EACH_DECIMAL_TYPE_PASS(DISPATCH, X)
 FOR_EACH_DECIMAL_TYPE(INVOKE);
 #undef INVOKE
@@ -247,13 +248,33 @@ void convertFromDecimalBatch(
     const typename FromDataType::FieldType * __restrict from,
     typename ToDataType::FieldType * __restrict to,
     size_t size,
-    UInt32 scale);
+    UInt32 scale,
+    const UInt8 * __restrict source_null_map = nullptr);
 
 #define DISPATCH(FROM_DATA_TYPE, TO_DATA_TYPE) \
-    extern template void convertFromDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32);
+    extern template void convertFromDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, const UInt8 * __restrict);
 #define INVOKE(X) FOR_EACH_DECIMAL_TYPE_PASS(DISPATCH, X)
 FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef INVOKE
+#undef DISPATCH
+
+/// `convertFromDecimalBatch` from a `Decimal128` of a scale with a multiplier wider than 64 bits (see
+/// `DecimalUtils::getWholePart`) to an integer. A function of its own, so that the other scales keep their code.
+template <typename ToDataType>
+void convertFromDecimal128OfWideScaleBatch(
+    const Decimal128 * __restrict from,
+    typename ToDataType::FieldType * __restrict to,
+    size_t size,
+    UInt32 scale,
+    const UInt8 * __restrict source_null_map = nullptr);
+
+#define FOR_EACH_INTEGER_DATA_TYPE(M) \
+    M(DataTypeInt8) M(DataTypeUInt8) M(DataTypeInt16) M(DataTypeUInt16) M(DataTypeInt32) M(DataTypeUInt32) M(DataTypeInt64) \
+    M(DataTypeUInt64) M(DataTypeInt128) M(DataTypeUInt128) M(DataTypeInt256) M(DataTypeUInt256) M(DataTypeInt512) M(DataTypeUInt512)
+
+#define DISPATCH(TO_DATA_TYPE) \
+    extern template void convertFromDecimal128OfWideScaleBatch<TO_DATA_TYPE>(const Decimal128 * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, const UInt8 * __restrict);
+FOR_EACH_INTEGER_DATA_TYPE(DISPATCH)
 #undef DISPATCH
 
 
@@ -277,11 +298,12 @@ NO_SANITIZE_UNDEFINED void convertToDecimalBatch(
     typename ToDataType::FieldType * __restrict to,
     size_t size,
     UInt32 scale,
-    ReturnType * __restrict nullmap = nullptr);
+    ReturnType * __restrict nullmap = nullptr,
+    const UInt8 * __restrict source_null_map = nullptr);
 
 #define DISPATCH(FROM_DATA_TYPE, TO_DATA_TYPE) \
-    extern template void convertToDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE, void>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, void *); \
-    extern template void convertToDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE, UInt8>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt8 *);
+    extern template void convertToDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE, void>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, void *, const UInt8 * __restrict); \
+    extern template void convertToDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE, UInt8>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32, UInt8 *, const UInt8 * __restrict);
 #define INVOKE(X) FOR_EACH_ARITHMETIC_TYPE_PASS(DISPATCH, X)
 FOR_EACH_DECIMAL_TYPE(INVOKE);
 #undef INVOKE

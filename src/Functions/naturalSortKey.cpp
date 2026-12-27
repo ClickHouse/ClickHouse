@@ -243,19 +243,27 @@ private:
                     {
                         const UInt8 c = *p;
                         if (c > ' ')
-                            *out++ = c;
+                        {
+                            *out = c;
+                            ++out;
+                        }
                         else
                         {
                             /// A character with code 32 (space) or less would sort before the end mark or look like a part of it,
                             /// so it is written as two bytes that start with a space.
-                            *out++ = ' ';
+                            *out = ' ';
+                            ++out;
                             /// The second byte is from '!' to 'A': greater than the second space of the end mark,
                             /// in the order of the original characters, and printable.
-                            *out++ = static_cast<UInt8>('!' + c);
+                            *out = static_cast<UInt8>('!' + c);
+                            ++out;
                         }
                     }
                     for (const UInt8 c : end_mark)
-                        *out++ = c;
+                    {
+                        *out = c;
+                        ++out;
+                    }
                     chassert(out == res_data.end());
                 }
                 break;

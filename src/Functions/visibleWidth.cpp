@@ -6,6 +6,7 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <IO/WriteBufferFromString.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>

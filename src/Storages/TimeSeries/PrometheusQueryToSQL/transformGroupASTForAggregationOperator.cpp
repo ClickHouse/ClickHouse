@@ -63,4 +63,11 @@ ASTPtr transformGroupASTForAggregationOperator(
         make_intrusive<ASTLiteral>(Array{tags_to_remove.begin(), tags_to_remove.end()}));
 }
 
+
+bool aggregationOperatorKeepsMetricName(const PrometheusQueryTree::AggregationOperator * operator_node)
+{
+    const auto & labels = operator_node->labels;
+    return operator_node->by && (std::find(labels.begin(), labels.end(), kMetricName) != labels.end());
+}
+
 }

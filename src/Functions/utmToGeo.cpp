@@ -139,8 +139,8 @@ public:
 
         const IColumn * easting_column = columns[0];
         const IColumn * northing_column = columns[1];
-        const IColumn * zone_column = columns[2];
-        const IColumn * hemisphere_column = columns[3];
+        const ColumnPtr zone_column = clampIntegerColumnToInt64(columns[2]->getPtr());
+        const ColumnPtr hemisphere_column = clampIntegerColumnToInt64(columns[3]->getPtr());
 
         /// The hemisphere is given either as an integer flag or as the MGRS latitude band letter returned by `geoToUTM`.
         const bool hemisphere_is_band = isStringOrFixedString(*removeNullable(arguments[3].type));

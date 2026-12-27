@@ -17,11 +17,25 @@ struct IcebergRESTCatalogS3Location
     static IcebergRESTCatalogS3Location parse(const String & location);
 };
 
-/// IAM role that the server assumes to access the warehouse storage.
+/// How the server accesses the warehouse storage.
 struct IcebergRESTCatalogWarehouseCredential
 {
+    /// IAM role that the server assumes.
     static constexpr auto TYPE_AWS_ROLE = "aws_role";
 
+    /// Web identity of the server itself: `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`.
+    static constexpr auto TYPE_SERVER = "server";
+
+    enum class Type : uint8_t
+    {
+        AwsRole,
+        Server,
+    };
+    Type type = Type::AwsRole;
+
+    [[nodiscard]] bool usesServerIdentity() const { return type == Type::Server; }
+
+    /// Only for `aws_role`.
     String role_arn;
     String external_id;
     String role_session_name;
@@ -29,7 +43,7 @@ struct IcebergRESTCatalogWarehouseCredential
     /// `role_session_name`, or `ClickHouseSession` if it is empty. ClickHouse S3 clients use same default.
     [[nodiscard]] String getSessionName() const;
 
-    /// Shape of the `credential` object in the management API: `{"type": "aws_role", "role_arn": ..., ...}`.
+    /// Shape of the `credential` object in the management API: `{"type": "aws_role", "role_arn": ..., ...}` or `{"type": "server"}`.
     static IcebergRESTCatalogWarehouseCredential fromJSON(const Poco::JSON::Object & json);
     /// With `hide_secrets`, `external_id` and `role_session_name` are shown as `[HIDDEN]`, like `SHOW CREATE TABLE` does.
     [[nodiscard]] Poco::JSON::Object::Ptr toJSON(bool hide_secrets) const;

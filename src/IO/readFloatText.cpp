@@ -194,7 +194,7 @@ inline bool tryReadLongIntegerToFloat(T & x, const char * first, const char * la
     const char * const digits_begin = p;
     unsigned __int128 value = 0;
     /// Accumulate 8 digits at a time via SWAR (byteswap on big-endian; see parse_eight_digits_unrolled).
-    while (p + 8 <= last && is_made_of_eight_digits_fast(p))
+    while (last - p >= 8 && is_made_of_eight_digits_fast(p))
     {
         /// Eight more digits would exceed what fits exactly, and the tail loop below rejects it.
         if (p - digits_begin + 8 > max_u128_integer_digits)
@@ -254,7 +254,7 @@ inline bool tryReadBigIntegerToFloat(T & x, const char * first, const char * las
 
     /// Count (do not accumulate) the remaining significant digits, 8 at a time.
     const char * const rest_begin = p;
-    while (p + 8 <= last && is_made_of_eight_digits_fast(p))
+    while (last - p >= 8 && is_made_of_eight_digits_fast(p))
         p += 8;
     while (p < last && isNumericASCII(*p))
         ++p;
@@ -386,17 +386,8 @@ parseFloatFromRange(T & x, const char * first, const char * last)
     }
 
     const bool is_short = length <= max_short_float_chars;
-    if constexpr (std::endian::native == std::endian::little)
-        return is_short ? fast_float::from_chars(first, last, x, fmt)
-                        : fromCharsLong(first, last, x, fmt);
-    else
-    {
-        Float64 wide = 0.0;
-        auto answer = is_short ? fast_float::from_chars(first, last, wide, fmt)
-                               : fromCharsLong(first, last, wide, fmt);
-        x = static_cast<T>(wide);
-        return answer;
-    }
+    return is_short ? fast_float::from_chars(first, last, x, fmt)
+                    : fromCharsLong(first, last, x, fmt);
 }
 
 
@@ -419,7 +410,7 @@ ALWAYS_INLINE inline T withSign(T value, bool negative)
 /// `padded` means at least 15 bytes after `last` are readable (ReadBuffer::isPadded), as in column data.
 template <typename T>
 ALWAYS_INLINE inline fast_float::from_chars_result_t<char>
-parseUnsignedFloatFromBuffer(T & x, const char * first, const char * last, [[maybe_unused]] bool padded)
+parseUnsignedFloatFromBuffer(T & x, const char * first, const char * last, bool padded)
 {
 #if CH_SIMD_X86 || CH_SIMD_ARM
     /// The byte masks assume little-endian lane order.
@@ -466,6 +457,7 @@ parseUnsignedFloatFromBuffer(T & x, const char * first, const char * last, [[may
     x = static_cast<T>(static_cast<int64_t>(mantissa)) / static_cast<T>(common::exp10_i64(frac_len));
     return {end, std::errc()};
 #else
+    UNUSED(padded);
     /// The vector path is tested only on x86 and AArch64.
     return parseFloatFromRange(x, first, last);
 #endif
@@ -628,7 +620,7 @@ template <size_t N, typename T>
 inline void readUIntTextUpToNSignificantDigits(T & x, ReadBuffer & buf)
 {
     /// In optimistic case we can skip bound checking for first loop.
-    if (buf.position() + N <= buf.buffer().end())
+    if (static_cast<size_t>(buf.buffer().end() - buf.position()) >= N)
     {
         for (size_t i = 0; i < N; ++i)
         {
@@ -657,7 +649,7 @@ inline void readUIntTextUpToNSignificantDigits(T & x, ReadBuffer & buf)
         }
     }
 
-    while (!buf.eof() && (buf.position() + 8 <= buf.buffer().end()) && is_made_of_eight_digits_fast(buf.position()))
+    while (!buf.eof() && (buf.buffer().end() - buf.position() >= 8) && is_made_of_eight_digits_fast(buf.position()))
         buf.position() += 8;
 
     while (!buf.eof() && isNumericASCII(*buf.position()))

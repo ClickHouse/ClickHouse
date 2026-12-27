@@ -112,11 +112,13 @@ namespace
                 size_t cur_line = 1;
                 while (char_index != promql_query.length())
                 {
-                    char c = promql_query[char_index++];
+                    char c = promql_query[char_index];
+                    ++char_index;
                     /// ANTLR4 considers only '\n' as end-of-line (see LexerATNSimulator::consume()).
                     if (c == '\n')
                     {
-                        if (++cur_line == line)
+                        ++cur_line;
+                        if (cur_line == line)
                             break;
                     }
                 }
@@ -864,10 +866,22 @@ namespace
                 operator_name = ">=";
             else if (ctx->LE())
                 operator_name = "<=";
+            else if (ctx->TRIM_LOWER())
+                operator_name = ">/";
+            else if (ctx->TRIM_UPPER())
+                operator_name = "</";
             else
                 throwInconsistentSchema("CompareOp", ctx->getText());
 
             bool bool_modifier = (ctx->BOOL() != nullptr);
+
+            /// The trim operators share the grammar rule with the comparison operators, but they aren't comparisons.
+            if (bool_modifier && (ctx->TRIM_LOWER() || ctx->TRIM_UPPER()))
+            {
+                error_listener.setError("bool modifier can only be used on comparison operators", getStartPos(ctx->BOOL()));
+                return nullptr;
+            }
+
             return makeBinaryOperator(operator_name, left_argument, right_argument, ctx->grouping(), bool_modifier);
         }
 
@@ -1211,7 +1225,7 @@ namespace
 
 #endif
 
-bool PrometheusQueryParsingUtil::tryParseQuery([[maybe_unused]] std::string_view input, [[maybe_unused]] UInt32 time_scale, [[maybe_unused]] PrometheusQueryTree & res_query, [[maybe_unused]] String * error_message, [[maybe_unused]] size_t * error_pos)
+bool PrometheusQueryParsingUtil::tryParseQuery(std::string_view input, UInt32 time_scale, PrometheusQueryTree & res_query, String * error_message, size_t * error_pos)
 {
 #if USE_ANTLR4_GRAMMARS
     ErrorListener error_listener{input};
@@ -1273,6 +1287,7 @@ bool PrometheusQueryParsingUtil::tryParseQuery([[maybe_unused]] std::string_view
     res_query = PrometheusQueryTree{std::move(parsed_nodes), parsed_root, time_scale};
     return true;
 #else
+    UNUSED(input, time_scale, res_query, error_message, error_pos);
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "ANTLR4 support is disabled");
 #endif
 

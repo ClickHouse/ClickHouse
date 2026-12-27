@@ -237,7 +237,8 @@ void UserDefinedSQLObjectsStorageBase::removeAllObjectsExcept(const Strings & ob
         std::lock_guard lock(mutex);
         for (auto it = object_name_to_create_object_map.begin(); it != object_name_to_create_object_map.end();)
         {
-            auto current = it++;
+            auto current = it;
+            ++it;
             if (!names_set_to_keep.contains(current->first))
                 object_name_to_create_object_map.erase(current);
         }

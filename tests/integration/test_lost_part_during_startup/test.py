@@ -81,7 +81,9 @@ def test_lost_part_during_startup(start_cluster):
             node2.query("INSERT INTO test_lost VALUES(11)")
             node2.query("INSERT INTO test_lost VALUES(12)")
 
-            node2.query("OPTIMIZE TABLE test_lost FINAL")
+            # node1 is down, so OPTIMIZE cannot select all_0_0_0 and all_3_3_0 until all_0_3_1 is fetched.
+            # It retries 10 times and waits receive_timeout / 10 for the replication queue before each retry.
+            node2.query("OPTIMIZE TABLE test_lost FINAL SETTINGS receive_timeout = 3")
             break
         except Exception as ex:
             print("Exception", ex)

@@ -164,6 +164,10 @@ private:
         const ProjectionNames & parameters_projection_names,
         const ProjectionNames & arguments_projection_names);
 
+    static ProjectionName calculateInlinedCallProjectionName(const QueryTreeNodePtr & call_node,
+        ProjectionNames arguments_projection_names,
+        const IdentifierResolveScope & scope);
+
     static ProjectionName calculateWindowProjectionName(const QueryTreeNodePtr & window_node,
         const QueryTreeNodePtr & parent_window_node,
         const String & parent_window_name,
@@ -303,6 +307,10 @@ private:
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
 
+    /// Count the nodes of a copy of a lambda and `created_nodes` new nodes against `max_expanded_ast_elements` of the whole query,
+    /// and check the memory limit
+    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
+
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
 
     ProjectionNames resolveExpressionNode(
@@ -424,6 +432,9 @@ private:
     /// Global resolve expression node to tree size
     std::unordered_map<QueryTreeNodePtr, size_t> node_to_tree_size;
 
+    /// The number of nodes in all the copies of lambdas made by the analysis, including the copies that were dropped
+    size_t lambda_copies_tree_size = 0;
+
     /// Global scalar subquery to scalar value map
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_local;
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_global;
@@ -473,6 +484,13 @@ private:
     /// True while a parameterized view argument value is resolved: a scalar subquery there must
     /// fold to a literal, not a `__getScalar` reference. See `evaluateScalarSubqueryIfNeeded`.
     bool parameterized_view_arguments_in_resolve_process = false;
+
+    /// The working table and the `<cte_name>_settled` table of each `USING KEY` recursive CTE whose
+    /// recursive members are being resolved, with the name of the table. A scalar subquery or `EXISTS`
+    /// is evaluated once during analysis, while these tables are still empty, so reading them there
+    /// would silently fold a wrong constant instead of reading the state of each iteration.
+    /// See `evaluateScalarSubqueryIfNeeded`.
+    std::vector<std::pair<StoragePtr, String>> keyed_recursive_cte_tables_in_resolve_process;
 };
 
 }

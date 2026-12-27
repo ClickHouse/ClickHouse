@@ -86,5 +86,12 @@ CREATE TABLE t_datetime64 (ts DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY 
 SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO t_datetime64 SELECT toDateTime64('2026-01-09 00:00:00', 3, 'UTC') + INTERVAL number HOUR FROM numbers(96);
 
--- Only integer, `Date`, `Date32` and `DateTime` columns move the bound, so a `DateTime64` column keeps it.
+-- `toDate` may wrap a `DateTime64`, so it carries no range condition; `toStartOfDay` does.
 {{ check('t_datetime64', "ts >= '2026-01-10 00:00:00' AND ts < '2026-01-11 00:00:00'") }}
+
+CREATE TABLE t_datetime64_start_of_day (ts DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY toStartOfDay(ts)
+SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_datetime64_start_of_day SELECT toDateTime64('2026-01-09 00:00:00', 3, 'UTC') + INTERVAL number HOUR FROM numbers(96);
+
+-- Only integer, `Date`, `Date32` and `DateTime` columns move the bound, so a `DateTime64` column keeps it.
+{{ check('t_datetime64_start_of_day', "ts >= '2026-01-10 00:00:00' AND ts < '2026-01-11 00:00:00'") }}

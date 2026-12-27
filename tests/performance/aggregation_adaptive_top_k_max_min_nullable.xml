@@ -1,0 +1,10 @@
+<test>
+    <!-- `ORDER BY max(x) DESC LIMIT n` and `min(x) ASC` of a `Nullable` `x`: the groups are selected by the value, and the
+         adaptive aggregator skips merging the bins that cannot reach the top n. A NULL ranks after every value. Two queries
+         have NULL in a third of the rows, made in a subquery: `max(if(c, NULL, x))` itself is rewritten to `maxOrNullIf`. -->
+    <query>SELECT UserID, max(toNullable(EventTime)) AS m FROM hits_100m_single GROUP BY UserID ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, min(toNullable(EventTime)) AS m FROM hits_100m_single GROUP BY UserID ORDER BY m ASC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, max(t) AS m FROM (SELECT UserID, if(intHash32(WatchID) % 3 = 0, NULL, EventTime) AS t FROM hits_100m_single) GROUP BY UserID ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, max(toNullable(WatchID)) AS m FROM hits_100m_single GROUP BY UserID ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT k, max(v) AS m FROM (SELECT number % 10000000 AS k, if(number % 3 = 0, NULL, intHash32(number)) AS v FROM numbers_mt(20000000)) GROUP BY k ORDER BY m DESC LIMIT 10 FORMAT Null</query>
+</test>
