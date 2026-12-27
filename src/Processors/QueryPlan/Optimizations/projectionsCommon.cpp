@@ -26,6 +26,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <algorithm>
 #include <cmath>
@@ -45,6 +46,11 @@ namespace Setting
     extern const SettingsBool parallel_replicas_support_projection;
     extern const SettingsUInt64 max_projection_rows_to_use_projection_index;
     extern const SettingsUInt64 min_table_rows_to_use_projection_index;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsUInt64 index_granularity;
 }
 
 namespace ErrorCodes
@@ -618,26 +624,39 @@ bool analyzeProjectionCandidate(
     candidate.selected_rows = projection_result_ptr->selected_rows;
     candidate.filtered_parts = filtered_parts;
 
-    /// The marks of a projection with its own `index_granularity` can hold fewer rows than the marks of its parent part,
-    /// so they are scaled to the marks of the parent part, see `ProjectionCandidate::sum_cost`. The scale is taken from the
-    /// rows that the granules actually hold rather than from the configured `index_granularity`: adaptive granules can be
-    /// limited by `index_granularity_bytes`, and a part does not always record the configured granularity.
+    /// The marks of a projection with a smaller `index_granularity` than the table hold fewer rows than the marks of its
+    /// parent part, so they are scaled to the marks of the parent part, see `ProjectionCandidate::sum_cost`. The weight of
+    /// a mark is the larger of two ratios: of the configured `index_granularity` of the projection and the table, and of
+    /// the rows per mark that the granules of the projection part and its parent part actually hold. The configured ratio
+    /// is taken from the description of the projection because a merged projection part does not record its own
+    /// granularity. The actual ratio prevents a discount when the granules are limited by `index_granularity_bytes`.
     candidate.selected_cost = 0;
+    double configured_weight = 1;
+    if (candidate.projection->has_index_granularity_overrides && !projection_result_ptr->parts_with_ranges.empty())
+    {
+        const auto & storage = projection_result_ptr->parts_with_ranges.front().data_part->storage;
+        const size_t projection_granularity
+            = (*storage.getSettings(&candidate.projection->settings_changes))[MergeTreeSetting::index_granularity];
+        const size_t table_granularity = (*storage.getSettings())[MergeTreeSetting::index_granularity];
+        if (projection_granularity != 0 && projection_granularity < table_granularity)
+            configured_weight = static_cast<double>(projection_granularity) / static_cast<double>(table_granularity);
+    }
     for (const auto & part : projection_result_ptr->parts_with_ranges)
     {
-        const auto marks = static_cast<double>(part.getMarksCount());
-        double cost = marks;
-        if (candidate.projection->has_index_granularity_overrides && part.parent_part)
+        const size_t marks = part.getMarksCount();
+        double weight = 1;
+        if (configured_weight < 1 && marks != 0 && part.parent_part)
         {
             const size_t parent_marks = part.parent_part->index_granularity->getMarksCountWithoutFinal();
             const size_t parent_rows = part.parent_part->index_granularity->getTotalRows();
             if (parent_marks != 0 && parent_rows != 0)
             {
+                const double rows_per_mark = static_cast<double>(part.getRowsCount()) / static_cast<double>(marks);
                 const double parent_rows_per_mark = static_cast<double>(parent_rows) / static_cast<double>(parent_marks);
-                cost = std::min(marks, static_cast<double>(part.getRowsCount()) / parent_rows_per_mark);
+                weight = std::min(1.0, std::max(configured_weight, rows_per_mark / parent_rows_per_mark));
             }
         }
-        candidate.selected_cost += cost;
+        candidate.selected_cost += static_cast<double>(marks) * weight;
     }
 
     candidate.merge_tree_projection_select_result_ptr = std::move(projection_result_ptr);
