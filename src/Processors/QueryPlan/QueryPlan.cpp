@@ -969,6 +969,7 @@ namespace QueryPlanOptimizations
 
 std::optional<PreformattedMessage> getReasonPlanUnsupportedForRemoteExecution(const QueryPlan::Node & root);
 bool planContainsLogicalExchange(const QueryPlan::Node & root);
+bool planContainsDistributedPlanTaskStep(const QueryPlan::Node & root);
 DistributedQueryPlan
 makeDistributedPlan(QueryPlan::Nodes nodes, QueryPlan::Node * root, const QueryPlanOptimizationSettings & optimization_settings);
 std::optional<PreformattedMessage>
@@ -1041,6 +1042,10 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
     /// It goes before the plan check because `tryMakeDistributed*` sizes exchange fan-outs and
     /// read-bucket vectors from the raw values.
     QueryPlanOptimizations::validateDistributedPlanBucketCounts(settings);
+
+    /// Only a task of a distributed plan has these steps. A plan from a client can hold them, and they cannot be distributed again.
+    if (QueryPlanOptimizations::planContainsDistributedPlanTaskStep(*root))
+        throwMissingDistributedPlanTaskLookup();
 
     const auto reason = QueryPlanOptimizations::getReasonPlanCannotBeDistributed(*root, settings);
     if (!reason.has_value())
@@ -1398,11 +1403,16 @@ void QueryPlan::explainEstimate(MutableColumns & columns) const
         size_t index = 0;
         const auto & database_name = counter.second->database_name;
         const auto & table_name = counter.second->table_name;
-        columns[index++]->insertData(database_name.c_str(), database_name.size());
-        columns[index++]->insertData(table_name.c_str(), table_name.size());
-        columns[index++]->insert(counter.second->parts);
-        columns[index++]->insert(counter.second->rows);
-        columns[index++]->insert(counter.second->marks);
+        columns[index]->insertData(database_name.c_str(), database_name.size());
+        ++index;
+        columns[index]->insertData(table_name.c_str(), table_name.size());
+        ++index;
+        columns[index]->insert(counter.second->parts);
+        ++index;
+        columns[index]->insert(counter.second->rows);
+        ++index;
+        columns[index]->insert(counter.second->marks);
+        ++index;
     }
 }
 

@@ -38,6 +38,7 @@ TIMEOUT_PR = 30 * 60  # 30 minutes for PR runs
 # fuzzing budget.
 TIMEOUT_MINIMIZATION = 60 * 60
 NO_CHANGES_MSG = "Nothing to run"
+NO_STACK_TRACES_MSG = "No stack traces found - this is unusual - check output files"
 # `format_fuzzer` instances fixed to one format by `FORMAT_NAME`, each with its own corpus,
 # so the inputs one reader accepts do not crowd out the others in a shared corpus.
 FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow", "Vortex")
@@ -384,11 +385,17 @@ def deploy_seeds(path):
         )
 
 
+# The line `abortOnFailedAssertion` writes to stderr in fuzzer builds (`src/Common/Exception.cpp`) before a
+# LOGICAL_ERROR or `chassert` aborts: the PID, the thread and the escaped message on one line.
+LOGICAL_ERROR_MESSAGE = re.compile(r'^==(\d+)== Logical error in thread (\d+): (".*")$')
+
+
 def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
-    ERROR = r"^==\d+==\s?ERROR: (\S+): (.*)"
+    ERROR = r"^==(\d+)==\s?ERROR: (\S+): (.*)"
     # UBSan reports have no `==PID==ERROR` header: "<file>:<line>:<column>: runtime error: <message>"
     UBSAN_ERROR = r"^(\S+:\d+:\d+): runtime error: (.*)"
-    ERROR_END = r"^SUMMARY: .*"
+    # The next attempt of a merge also ends a report: the process that printed it is gone.
+    ERROR_END = r"^(?:SUMMARY: |MERGE-OUTER: attempt )"
     error_source = ""
     error_reason = ""
     test_unit = ""
@@ -400,6 +407,10 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
     error_info = []  # [(error_source, error_reason, test_unit, trace_file), ...]
     is_error = False
 
+    # The last `LOGICAL_ERROR_MESSAGE` line of each process, and the one of the current report.
+    messages = {}
+    message = ""
+
     with open(output_log, "r", encoding="utf-8", errors="replace") as file:
         for line in file:
             line = line.rstrip("\n")
@@ -410,9 +421,10 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
                 trace_file = f"{test_unit}.trace"
                 trace_path = f"{fuzzer_result_dir}/{trace_file}"
 
-                if not is_error and len(stack_trace) > 0:
+                # libFuzzer writes a timeout unit before its own report, so a finished report is not its stack.
+                if not is_error and len(stack_trace) > 0 and not test_unit.startswith(("timeout-", "mini-timeout-")):
                     with open(trace_path, "w", encoding="utf-8") as tracef:
-                        tracef.write("\n".join(stack_trace))
+                        tracef.write("\n".join(([message] if message else []) + stack_trace))
                     error_info.append(
                         (error_source, error_reason, test_unit, trace_file)
                     )
@@ -422,16 +434,20 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
                     test_unit = ""
                     trace_file = ""
                     stack_trace = []
+                    message = ""
                 continue
 
-            if is_error:
+            # A header inside an unfinished report: another error interrupted it, and the header starts its own report.
+            if is_error and not re.search(ERROR, line):
                 match = re.search(ERROR_END, line)
                 if match:
                     is_error = False
+                    # The last line of the report names the sanitizer's own type of the error.
+                    stack_trace.append(line)
                     if test_unit:
                         trace_path = f"{fuzzer_result_dir}/{trace_file}"
                         with open(trace_path, "w", encoding="utf-8") as tracef:
-                            tracef.write("\n".join(stack_trace))
+                            tracef.write("\n".join(([message] if message else []) + stack_trace))
                         error_info.append(
                             (error_source, error_reason, test_unit, trace_file)
                         )
@@ -441,6 +457,7 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
                         test_unit = ""
                         trace_file = ""
                         stack_trace = []
+                        message = ""
                     continue
                 stack_trace.append(line)
                 continue
@@ -450,8 +467,10 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
                 # A report that no test unit followed did not stop the fuzzer (a UBSan report in code compiled
                 # to recover from it), so it is not the stack of the crash that follows.
                 stack_trace = [line]
-                error_source = match.group(1)
-                error_reason = match.group(2)
+                error_source = match.group(2)
+                error_reason = match.group(3)
+                # Only a line of the same process: another process cannot have caused this report.
+                message = messages.get(match.group(1), "")
                 is_error = True
                 continue
 
@@ -460,7 +479,13 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
                 stack_trace = [line]
                 error_source = "UndefinedBehaviorSanitizer"
                 error_reason = f"{match.group(2)} at {match.group(1)}"
+                message = ""
                 is_error = True
+                continue
+
+            match = LOGICAL_ERROR_MESSAGE.match(line)
+            if match:
+                messages[match.group(1)] = line
 
     return error_info
 
@@ -478,6 +503,38 @@ def read_stats(stats_path: Path) -> dict:
         return {}
     with open(stats_path, "r", encoding="utf-8") as file:
         return json.load(file)
+
+
+# `contrib/CMakeLists.txt` compiles only the third-party libraries to recover from UBSan reports.
+THIRD_PARTY_LOCATION = re.compile(r"(?:^|/)contrib/")
+UBSAN_STATE_SUFFIXES = {
+    "interrupted": " (interrupted by another error)",
+    "fatal": " (stopped the process)",
+}
+
+
+def ubsan_report_lines(tsv_path: Path, stopped: str):
+    """Report lines for the UBSan reports that `runner.py` collected, and the locations of those in ClickHouse code."""
+    recovered = 0
+    interrupted = 0
+    lines = []
+    own_code = []
+    with open(tsv_path, "r", encoding="utf-8") as file:
+        next(file)
+        for row in file:
+            location, state, _, message, _ = row.rstrip("\n").split("\t")
+            if THIRD_PARTY_LOCATION.search(location):
+                # A `fatal` one is already listed as a finding.
+                recovered += state == "recovered"
+                interrupted += state == "interrupted"
+            else:
+                own_code.append(location)
+                lines.append(f"UBSan report in ClickHouse code{UBSAN_STATE_SUFFIXES.get(state, '')}: {location}: {message}")
+    if interrupted:
+        lines.insert(0, f"UBSan reports in third-party code interrupted by another error before their summary: {interrupted} locations, see {tsv_path.name}")
+    if recovered:
+        lines.insert(0, f"UBSan reports in third-party code (did not stop the {stopped}): {recovered} locations, see {tsv_path.name}")
+    return lines, own_code
 
 
 def format_fuzzing_stats(stats: dict) -> list:
@@ -542,83 +599,288 @@ def format_minimization_stats(stats: dict) -> list:
 # history of these lines in CI DB.
 FINGERPRINT_PREFIX = "fingerprint: "
 FINGERPRINT_FRAMES = 3
-SANITIZER_HEADER = re.compile(r"^==\d+==\s?ERROR: (\S+): (\S+)")
-STACK_FRAME = re.compile(r"^\s*#\d+\s+0x[0-9a-fA-F]+\s+in\s+(.+?)\s+(?:/|\(|$)")
-# Frames of the sanitizer runtime, libFuzzer and the allocator: the same for every report.
-RUNTIME_FRAME_PREFIXES = (
-    "__sanitizer",
-    "__asan",
-    "__lsan",
-    "__msan",
-    "__ubsan",
-    "__interceptor",
-    "___interceptor",
-    "fuzzer::",
-    "__libc",
-    "abort",
-    "raise",
-    "malloc",
-    "calloc",
-    "realloc",
-    "free",
-    "operator new",
-    "operator delete",
+REPORT_HEADER = re.compile(r"^==\d+==\s?ERROR: (\S+): (.*)")
+UBSAN_HEADER = re.compile(r"^(\S+:\d+:\d+): runtime error: (.*)")
+# The crash report of the server of the targets that embed `clickhouse local` (`SignalHandlers.cpp`).
+SERVER_HEADER = re.compile(r"^\(version .*\) \(from thread (\d+)\) Received signal (\d+) ")
+SERVER_FAULT_INFO = "########## Short fault info ############"
+SERVER_REPORT_SEPARATOR = "########################################"
+REPORT_SUMMARY = re.compile(r"^SUMMARY: (\S+): (\S+)")
+# The message of a fatal `std::logic_error` (`getCurrentExceptionMessageAndPattern`), escaped: the stack of the throw.
+STD_EXCEPTION_MESSAGE = re.compile(
+    r"^std::exception\. Code: \d+, type: (.+?), e\.what\(\) = (.*?)"
+    r"(?:, Stack trace(?: \(when copying this message, always include the lines below\))?:\\n\\n(.*))?$"
 )
+# ` (version <version>[ (official build)])` after `e.what()` of a message without the stack of the throw.
+VERSION_SUFFIX = re.compile(r" \(version [^()]*(?:\([^()]*\))?\)$")
+# `#N 0x<address> [in <function>] [<location>]`, location = a path with `:line[:column]` or `(<binary>+0x...)`.
+SANITIZER_FRAME = re.compile(r"^\s*#\d+\s+0x[0-9a-fA-F]+\s(.*)$")
+FRAME_BINARY = re.compile(r"\s*\([^()\s]+\+0x[0-9a-fA-F]+\)(?:\s+\(BuildId: [0-9a-fA-F]+\))?$")
+FRAME_PATH = re.compile(r"(?:^|\s)([^\s()<>]*[/.][^\s()<>]*?\.\w+(?::\d+){0,2})$")
+# `N. [<path>:<line>[:<column>]: ]<function> @ 0x<address>`
+SERVER_FRAME = re.compile(r"^\d+\. (?:(\S+?):(\d+)(?::\d+)?: )?(.+?) @ 0x[0-9a-fA-F]+$")
+# `N.M. inlined from <path>:<line>[:<column>]: <function>`, printed before the frame `N.` it is inlined into.
+SERVER_INLINE_FRAME = re.compile(r"^\d+\.\d+\. (?:inlined from )?(?:(\S+?):(\d+)(?::\d+)?: )?(.+)$")
+# Any frame line of the server report, also `N. ?` of a frame without a symbol and an address.
+SERVER_FRAME_LINE = re.compile(r"^\d+\.(?:\d+\.)? ")
+REPOSITORY_PATH_PREFIX = re.compile(r"^(?:\.clickhouse-source/|/(?:[^/]+/)*?(?=(?:src|programs|base|contrib|utils)/))")
+CLICKHOUSE_PATH_PREFIXES = ("src/", "programs/", "base/base/")
+# Files of the exception, the allocator and `assert_cast`: the same for every report, never the place of the error.
+SKIPPED_CLICKHOUSE_FILES = tuple(
+    f"src/Common/{name}.{ext}"
+    for name in ("Exception", "Allocator", "AllocatorWithMemoryTracking", "assert_cast")
+    for ext in ("h", "cpp")
+)
+EXCEPTION_CPP_FUNCTIONS = (
+    "DB::Exception::",
+    "DB::getCurrentExceptionMessage",
+    "DB::tryLogCurrentException",
+    "DB::tryLogException",
+)
+TEMPLATE_ARGUMENTS = re.compile(r"(?<!operator)(?<!operator<)<[^<>]*>")
+ANONYMOUS_NAMESPACE = "(anonymous namespace)"
+ANONYMOUS_NAMESPACE_KEPT = "{anonymous namespace}"
+CLICKHOUSE_FUNCTION = re.compile(r"^DB::(?:\w+|\(anonymous namespace\))(?:::(?:\w+|\(anonymous namespace\)))*$")
+SANITIZER_NAMES = {
+    "AddressSanitizer": "ASan",
+    "UndefinedBehaviorSanitizer": "UBSan",
+    "LeakSanitizer": "LSan",
+    "MemorySanitizer": "MSan",
+}
+SUMMARY_MESSAGE_LENGTH = 300
 # libFuzzer reports whose stack shows wherever the target happened to be, not a cause.
 STACKLESS_LIBFUZZER_REPORTS = ("timeout", "out-of-memory", "fuzz", "rss")
 
 
-def failure_fingerprint(target: str, trace: str) -> str:
-    """`<target>: <kind> in <top frames>` for the report in a `.trace` file of `process_error`."""
-    lines = trace.splitlines()
-    kind = "crash"
+def repository_path(path: str) -> str:
+    return REPOSITORY_PATH_PREFIX.sub("", path)
+
+
+def function_name(function: str) -> str:
+    """The function without its template arguments, from `DB::` when present, cut at the first `(`."""
+    function = re.sub(r"^\w+_LLVMFuzzerTestOneInput\b", "LLVMFuzzerTestOneInput", function.strip())
+    function = function.replace(", DB::", "").replace(ANONYMOUS_NAMESPACE, ANONYMOUS_NAMESPACE_KEPT)
+    while (stripped := TEMPLATE_ARGUMENTS.sub("", function)) != function:
+        function = stripped
+    head = function.split("(", 1)[0]
+    last = head.rfind(" DB::")
+    if last != -1 and not head[:last].endswith("operator"):
+        function = function[last + 1 :]
+    elif not function.startswith("DB::") and " DB::" in function:
+        function = function[function.find(" DB::") + 1 :]
+    name = function.split("(", 1)[0].strip()
+    if function[len(name) :].startswith("()") and name.endswith("operator"):
+        name += "()"
+    return name.replace(ANONYMOUS_NAMESPACE_KEPT, ANONYMOUS_NAMESPACE)
+
+
+def parse_frame(line: str):
+    """(function name, repository path with `:line`) of a frame line of a report, or None for another line."""
+    match = SANITIZER_FRAME.match(line)
+    if match:
+        rest = FRAME_BINARY.sub("", match.group(1).strip())
+        function = rest
+        path = ""
+        location = FRAME_PATH.search(rest)
+        if location:
+            function = rest[: location.start(1)]
+            path = repository_path(location.group(1))
+        function = function.strip()
+        if function.startswith("in "):
+            function = function[len("in ") :]
+        return function_name(function), re.sub(r"^([^:]+:\d+):\d+$", r"\1", path)
+    match = SERVER_FRAME.match(line)
+    if match:
+        path = f"{repository_path(match.group(1))}:{match.group(2)}" if match.group(1) else ""
+        return function_name(match.group(3)), path
+    match = SERVER_INLINE_FRAME.match(line)
+    if match:
+        path = f"{repository_path(match.group(1))}:{match.group(2)}" if match.group(1) else ""
+        return function_name(match.group(3)), path
+    return None
+
+
+def is_clickhouse_frame(function: str, path: str) -> bool:
+    if path:
+        file = path.split(":", 1)[0]
+        return file.startswith(CLICKHOUSE_PATH_PREFIXES) and file not in SKIPPED_CLICKHOUSE_FILES
+    return (
+        CLICKHOUSE_FUNCTION.match(function) is not None
+        and function != "DB::abortOnFailedAssertion"
+        and not function.startswith(EXCEPTION_CPP_FUNCTIONS)
+    )
+
+
+def abort_kind(functions: list) -> str:
+    """LOGICAL_ERROR, `std::logic_error` or `chassert` when the stack shows the abort of `abortOnFailedAssertion`."""
+    if "DB::Exception::handleErrorCode" in functions:
+        return "LOGICAL_ERROR"
+    if "DB::getCurrentExceptionMessageAndPattern" in functions:
+        return "std::logic_error"
+    if "DB::abortOnFailedAssertion" in functions:
+        return "chassert"
+    return ""
+
+
+def describe_failure(target: str, report: str):
+    """(summary, fingerprint) of a report in a `.trace` file of `process_error` or of `server_crash_report`.
+
+    summary = `<kind>[: <message>][ at <function>[ (<path>:<line>)]]`, the first line of the row of a red target.
+    fingerprint = `<target>: <kind>[ in <the first FINGERPRINT_FRAMES ClickHouse frames>]`, stable across nights,
+    so that `ci/jobs/scripts/libfuzzer_notify.py` can tell a new failure from a known one.
+    """
+    lines = report.splitlines()
+    message = ""
+    if lines:
+        match = LOGICAL_ERROR_MESSAGE.match(lines[0])
+        if match:
+            # Shown escaped as printed, so that a message is always one line.
+            message = match.group(3)[1:-1]
+            lines = lines[1:]
+
+    tool = reason = summary_tool = summary_type = ubsan_path = signal = ""
+    header = lines[0] if lines else ""
+    if match := REPORT_HEADER.match(header):
+        tool, reason = match.group(1), match.group(2)
+    elif match := UBSAN_HEADER.match(header):
+        tool, reason = "UndefinedBehaviorSanitizer", match.group(2)
+        ubsan_path = re.sub(r":\d+$", "", repository_path(match.group(1)))
+    elif match := SERVER_HEADER.match(header):
+        signal = match.group(2)
+
     frames = []
-    header = SANITIZER_HEADER.match(lines[0]) if lines else None
-    if header:
-        kind = header.group(2).rstrip(":;,")
-        if header.group(1) == "libFuzzer" and kind in STACKLESS_LIBFUZZER_REPORTS:
-            return f"{target}: {kind}"
-    elif lines and "runtime error:" in lines[0]:
-        kind = "runtime error"
     for line in lines[1:]:
-        match = STACK_FRAME.match(line)
-        if not match:
+        if match := REPORT_SUMMARY.match(line):
+            summary_tool, summary_type = match.group(1), match.group(2)
+        elif frame := parse_frame(line):
+            frames.append(frame)
+    functions = [function for function, _ in frames]
+
+    if tool and tool != "libFuzzer":
+        # The reason without the addresses and the location, which differ from run to run.
+        cut_reason = re.split(r" on address | at pc | \(| at (?=\S*/)", reason, maxsplit=1)[0]
+        error_type = summary_type if summary_tool == tool else cut_reason
+        kind = f"{SANITIZER_NAMES.get(tool, tool)} {error_type}"
+        message = cut_reason if cut_reason != error_type else ""
+    else:
+        if tool == "libFuzzer":
+            kind = (abort_kind(functions) or reason) if reason == "deadly signal" else reason
+        elif signal:
+            kind = abort_kind(functions) or f"signal {signal}"
+        else:
+            kind = "crash"
+        from_std_exception = kind == "std::logic_error"
+        if from_std_exception and (match := STD_EXCEPTION_MESSAGE.match(message)):
+            kind, message = match.group(1), VERSION_SUFFIX.sub("", match.group(2))
+            if match.group(3) is not None:
+                exception_frames = [f for f in (parse_frame(piece) for piece in match.group(3).split("\\n")) if f]
+                if any(is_clickhouse_frame(function, path) for function, path in exception_frames):
+                    frames = exception_frames
+        # The message of the abort belongs to a LOGICAL_ERROR, `chassert` or `std::logic_error` only.
+        if kind not in ("LOGICAL_ERROR", "chassert") and not from_std_exception:
+            message = ""
+
+    clickhouse_frames = []
+    for index, (function, path) in enumerate(frames):
+        if not is_clickhouse_frame(function, path):
             continue
-        # The function name without its arguments, which are noisy for templates.
-        function = match.group(1).split("(", 1)[0]
-        if function.startswith(RUNTIME_FRAME_PREFIXES):
-            continue
-        frames.append(function)
-        if len(frames) == FINGERPRINT_FRAMES:
+        if index == 0 and ubsan_path.startswith(CLICKHOUSE_PATH_PREFIXES):
+            # The location of the runtime error is the one of the first frame, with the line.
+            path = ubsan_path
+        if not clickhouse_frames or clickhouse_frames[-1][0] != function:
+            clickhouse_frames.append((function, path))
+
+    summary = kind
+    if message:
+        summary += f": {message[:SUMMARY_MESSAGE_LENGTH]}"
+    if clickhouse_frames:
+        function, path = clickhouse_frames[0]
+        summary += f" at {function}" + (f" ({path})" if path else "")
+
+    if tool == "libFuzzer" and reason.split(" ", 1)[0].rstrip(":;,") in STACKLESS_LIBFUZZER_REPORTS:
+        fingerprint = f"{target}: {reason.split(' ', 1)[0].rstrip(':;,')}"
+    elif clickhouse_frames:
+        names = " < ".join(function for function, _ in clickhouse_frames[:FINGERPRINT_FRAMES])
+        fingerprint = f"{target}: {kind} in {names}"
+    else:
+        fingerprint = f"{target}: {kind}"
+    return summary, fingerprint
+
+
+def server_crash_report(out_txt: str):
+    """The crash report of the embedded server in `out.txt` as one report text, or None.
+
+    The server's own crash handler runs before libFuzzer's, so no test unit is written for it. The report is the
+    signal line after the last `Short fault info` marker, the `LOGICAL_ERROR_MESSAGE` line of the same thread before
+    it, and the symbolized frames of the full report that follows.
+    """
+    lines = out_txt.splitlines()
+    anchor = None
+    for index in range(len(lines) - 1):
+        if lines[index] == SERVER_FAULT_INFO and SERVER_HEADER.match(lines[index + 1]):
+            anchor = index
+    if anchor is None:
+        return None
+    header = lines[anchor + 1]
+    thread = SERVER_HEADER.match(header).group(1)
+    report = [header]
+    for line in reversed(lines[:anchor]):
+        match = LOGICAL_ERROR_MESSAGE.match(line)
+        if match and match.group(2) == thread:
+            report.insert(0, line)
             break
-    if not frames:
-        return f"{target}: {kind}"
-    return f"{target}: {kind} in {' < '.join(frames)}"
+    index = anchor + 2
+    while index < len(lines) and lines[index] != SERVER_REPORT_SEPARATOR:
+        index += 1
+    while index < len(lines) and not lines[index].startswith("Stack trace: "):
+        index += 1
+    index += 1
+    while index < len(lines) and SERVER_FRAME_LINE.match(lines[index]):
+        report.append(lines[index])
+        index += 1
+    return "\n".join(report)
 
 
 def add_failure_fingerprints(test_results: list, result_path: Path) -> None:
-    """Append a fingerprint line per failure to the report of every failed fuzzing target."""
+    """Start the report of every failed fuzzing target with a line per failure, and end it with its fingerprints."""
     by_name = {result.name: result for result in test_results}
     for fuzzer_result_dir in result_path.glob("*.results"):
         target = fuzzer_result_dir.stem
         result = by_name.get(target)
         if result is None or result.status not in (Result.Status.FAIL, Result.Status.ERROR):
             continue
+        summaries = []
         fingerprints = []
+        info = result.info
         if result.status == Result.Status.ERROR:
             fingerprints.append(f"{target}: exited without a finding")
         else:
-            for trace_path in sorted(fuzzer_result_dir.glob("*.trace")):
+            reports = [
+                trace_path.read_text(encoding="utf-8", errors="replace")
+                for trace_path in sorted(fuzzer_result_dir.glob("*.trace"))
                 # Traces of the corpus minimization belong to its own report row.
-                if trace_path.name.startswith("mini-"):
-                    continue
-                fingerprint = failure_fingerprint(
-                    target, trace_path.read_text(encoding="utf-8", errors="replace")
-                )
+                if not trace_path.name.startswith("mini-")
+            ]
+            out_path = fuzzer_result_dir / "out.txt"
+            if not reports and out_path.exists():
+                report = server_crash_report(out_path.read_text(encoding="utf-8", errors="replace"))
+                if report is not None:
+                    reports.append(report)
+                    info = info.replace(
+                        NO_STACK_TRACES_MSG,
+                        "No libFuzzer report: the embedded server's report of the fatal signal in out.txt is summarized above",
+                    )
+            for report in reports:
+                summary, fingerprint = describe_failure(target, report)
+                if summary not in summaries:
+                    summaries.append(summary)
                 if fingerprint not in fingerprints:
                     fingerprints.append(fingerprint)
             if not fingerprints:
+                if FINGERPRINT_PREFIX in result.info:
+                    continue
                 fingerprints.append(f"{target}: failed without a stack trace")
+        result.info = "\n".join(summaries + ([info] if info else []))
         result.set_info("\n".join(FINGERPRINT_PREFIX + f for f in fingerprints))
 
 
@@ -677,10 +939,13 @@ def process_results(result_path: Path):
 
             file_path_ubsan_mini = fuzzer_result_dir / "ubsan_reports_mini.tsv"
             if file_path_ubsan_mini.exists():
-                with open(file_path_ubsan_mini, "r", encoding="utf-8") as file:
-                    ubsan_locations = sum(1 for _ in file) - 1
-                raw_logs.append(f"UBSan reports in third-party code (did not stop the minimization): {ubsan_locations} locations, see ubsan_reports_mini.tsv")
+                lines, own_code = ubsan_report_lines(file_path_ubsan_mini, "minimization")
+                raw_logs += lines
                 log_files.append(str(file_path_ubsan_mini))
+                if own_code and result.status == Result.Status.OK:
+                    result.set_status(Result.Status.FAIL)
+                    oks -= 1
+                    fails += 1
 
             # Collect all crash, timeout and trace files
             for file in list(fuzzer_result_dir.glob("mini-crash-*")):
@@ -732,17 +997,21 @@ def process_results(result_path: Path):
                     for line in err:
                         raw_logs.append("\t".join(s for s in line))
                 else:
-                    raw_logs.append(
-                        "No stack traces found - this is unusual - check output files"
-                    )
+                    raw_logs.append(NO_STACK_TRACES_MSG)
 
-        # UBSan reports that did not stop the fuzzer, collected by `runner.py` (`ubsan_reports.tsv`, with a count per location).
+        # UBSan reports collected by `runner.py` (`ubsan_reports.tsv`, with a count per location).
         file_path_ubsan = fuzzer_result_dir / "ubsan_reports.tsv"
         if file_path_ubsan.exists():
-            with open(file_path_ubsan, "r", encoding="utf-8") as file:
-                ubsan_locations = sum(1 for _ in file) - 1
-            raw_logs.append(f"UBSan reports in third-party code (did not stop the fuzzer): {ubsan_locations} locations, see ubsan_reports.tsv")
+            lines, own_code = ubsan_report_lines(file_path_ubsan, "fuzzer")
+            raw_logs += lines
+            # Without the line number, which moves between nights.
+            for path in sorted({location.rsplit(":", 2)[0] for location in own_code}):
+                raw_logs.append(f"{FINGERPRINT_PREFIX}{fuzzer}: UBSan report in {path}")
             log_files.append(str(file_path_ubsan))
+            if own_code and result.status == Result.Status.OK:
+                result.set_status(Result.Status.FAIL)
+                oks -= 1
+                fails += 1
 
         # Collect all crash-, timeout-, slow-unit-, oom- and .trace files
         for file in list(fuzzer_result_dir.glob("crash-*")):

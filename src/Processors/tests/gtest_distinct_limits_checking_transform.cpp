@@ -55,9 +55,12 @@ struct ConnectedLimit
         for (auto & source : upstream)
         {
             connect(source, *input);
-            connect(*output, *sink++);
-            inputs.push_back(&*input++);
-            outputs.push_back(&*output++);
+            connect(*output, *sink);
+            ++sink;
+            inputs.push_back(&*input);
+            ++input;
+            outputs.push_back(&*output);
+            ++output;
         }
     }
 
