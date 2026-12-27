@@ -1,5 +1,6 @@
 #include <Processors/Transforms/SortingTransform.h>
 
+#include <Columns/ColumnBatch.h>
 #include <Common/Exception.h>
 #include <Core/SortCursor.h>
 #include <Processors/Transforms/MergeSorter.h>
@@ -221,7 +222,7 @@ void SortingTransform::work()
         generate();
 }
 
-void SortingTransform::removeConstColumns(Chunk & chunk)
+void SortingTransform::prepareChunkForBuffering(Chunk & chunk)
 {
     size_t num_columns = chunk.getNumColumns();
     size_t num_rows = chunk.getNumRows();
@@ -240,6 +241,7 @@ void SortingTransform::removeConstColumns(Chunk & chunk)
             column_without_constants.push_back(std::move(columns[position]));
     }
 
+    ColumnBatch(column_without_constants).compactForBuffering();
     chunk.setColumns(std::move(column_without_constants), num_rows);
 }
 

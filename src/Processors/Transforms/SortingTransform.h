@@ -44,7 +44,7 @@ protected:
     /// Marks columns that are constant in the input header and must be removed from incoming chunks.
     VectorWithMemoryTracking<bool> const_columns_to_remove;
 
-    void removeConstColumns(Chunk & chunk);
+    void prepareChunkForBuffering(Chunk & chunk);
     void enrichChunkWithConstants(Chunk & chunk);
 
     enum class Stage : uint8_t

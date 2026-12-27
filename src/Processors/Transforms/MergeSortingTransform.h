@@ -4,6 +4,7 @@
 #include <Processors/Transforms/MergeSorter.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/TopKThresholdTracker.h>
@@ -81,6 +82,11 @@ private:
     size_t sum_rows_in_blocks = 0;
     size_t sum_bytes_in_blocks = 0;
     size_t bytes_kept_by_remerge = 0;
+
+    /// The buffered chunks own these columns. Release their identities with the chunks.
+    UnorderedSetWithMemoryTracking<const IColumn *> counted_columns;
+    size_t accountChunk(const Chunk & chunk);
+    Chunks takeChunks();
 
     LoggerPtr log = getLogger("MergeSortingTransform");
 

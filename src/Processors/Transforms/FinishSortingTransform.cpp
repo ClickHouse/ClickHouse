@@ -69,7 +69,7 @@ void FinishSortingTransform::consume(Chunk chunk)
         return;
     }
 
-    removeConstColumns(chunk);
+    prepareChunkForBuffering(chunk);
 
     /// We don't support sorting by replicated or sparse columns because `compareAt` over a full column
     /// does not accept a `ColumnReplicated` or a `ColumnSparse`.
@@ -78,9 +78,6 @@ void FinishSortingTransform::consume(Chunk chunk)
     for (const auto & desc : description_with_positions)
         columns[desc.column_number] = columns[desc.column_number]->convertToFullIfWrapped();
     chunk.setColumns(std::move(columns), num_rows);
-
-    /// Compact the remaining duplicated columns.
-    chunk.compactReplicatedColumns();
 
     /// Find the position of last already read key in current chunk.
     if (!chunks.empty())

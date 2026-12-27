@@ -68,6 +68,10 @@ public:
     /// where storing indexes no longer saves copies.
     void compactReplicatedColumns();
 
+    /// Keep shared dictionaries that fit in the space of the selected rows. A later merge
+    /// can copy just the indexes if several buffered chunks still point to the same values.
+    void compactForBuffering();
+
     /// Restore sharing after a format such as `Native` wrote separate copies of equal indexes.
     void shareEqualIndexes();
 
@@ -129,7 +133,13 @@ private:
     }
 
     void apply(std::function<ColumnPtr(const ColumnPtr &)> select);
-    void optimizeReplicatedColumns(bool drop_unused_values);
+    enum class ReplicatedValues
+    {
+        Keep,
+        KeepSharedIfSmaller,
+        DropUnused,
+    };
+    void optimizeReplicatedColumns(ReplicatedValues policy);
 
     /// Only one of the two spans is populated.
     std::span<ColumnPtr> columns;

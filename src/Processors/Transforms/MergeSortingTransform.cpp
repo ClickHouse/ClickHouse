@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include <Columns/ColumnReplicated.h>
+#include <Common/typeid_cast.h>
 #include <Processors/Sources/ExternalMergeSource.h>
 #include <Processors/Transforms/BufferingFileTransforms.h>
 #include <Processors/Merges/GroupLimitSortedTransform.h>
@@ -133,11 +135,10 @@ void MergeSortingTransform::consume(Chunk chunk)
         return;
     }
 
-    removeConstColumns(chunk);
-    chunk.compactReplicatedColumns();
+    prepareChunkForBuffering(chunk);
 
     sum_rows_in_blocks += chunk.getNumRows();
-    sum_bytes_in_blocks += chunk.allocatedBytes();
+    sum_bytes_in_blocks += accountChunk(chunk);
     chunks.push_back(std::move(chunk));
 
     /// Remerge buffered chunks when the row limit can discard enough rows to reduce memory use. When a
@@ -163,6 +164,34 @@ void MergeSortingTransform::consume(Chunk chunk)
         processors.emplace_back(write_sink);
         stage = Stage::Serialize;
     }
+}
+
+size_t MergeSortingTransform::accountChunk(const Chunk & chunk)
+{
+    /// Different chunks can share values. Different columns of a join can share indexes.
+    /// Charge each allocation once when deciding whether to spill or remerge.
+    size_t bytes = 0;
+    for (const auto & column : chunk.getColumns())
+    {
+        if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+        {
+            const auto & values = replicated->getNestedColumn();
+            const auto & indexes = replicated->getIndexesColumn();
+            if (counted_columns.insert(values.get()).second)
+                bytes += values->allocatedBytes();
+            if (counted_columns.insert(indexes.get()).second)
+                bytes += indexes->allocatedBytes();
+        }
+        else
+            bytes += column->allocatedBytes();
+    }
+    return bytes;
+}
+
+Chunks MergeSortingTransform::takeChunks()
+{
+    counted_columns.clear();
+    return std::move(chunks);
 }
 
 bool MergeSortingTransform::isSpillDue() const
@@ -228,7 +257,7 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
     SharedHeader shared_header_without_constants = std::make_shared<const Block>(header_without_constants);
     TemporaryBlockStreamHolder tmp_stream(shared_header_without_constants, tmp_data, reserve_size);
     merge_sorter = std::make_unique<MergeSorter>(
-        shared_header_without_constants, std::move(chunks), description, max_merged_block_size, limit,
+        shared_header_without_constants, takeChunks(), description, max_merged_block_size, limit,
         merge_mode, max_block_bytes);
     if (runs.empty())
         external_merge_block_size = merge_sorter->getMaxMergedBlockSize();
@@ -259,7 +288,7 @@ void MergeSortingTransform::generate()
         {
             merge_sorter = std::make_unique<MergeSorter>(
                 std::make_shared<const Block>(header_without_constants),
-                std::move(chunks),
+                takeChunks(),
                 description,
                 max_merged_block_size,
                 limit,
@@ -319,7 +348,7 @@ ProcessorPtr MergeSortingTransform::createExternalMerge()
     SourcePtr tail;
     if (!chunks.empty())
         tail = std::make_shared<MergeSorterSource>(
-            header, std::move(chunks), description, max_merged_block_size, limit, merge_mode);
+            header, takeChunks(), description, max_merged_block_size, limit, merge_mode);
     /// a merge of runs cannot keep the ties, so it takes no limit then
     auto merge_sorted = [header, description = description, block_size = external_merge_block_size,
                          limit = merge_mode == MergeSorter::Mode::WithTies ? 0 : limit](const SharedHeaders & headers)
@@ -379,7 +408,7 @@ void MergeSortingTransform::remerge()
 
     /// NOTE Maybe concat all blocks and partial sort will be faster than merge?
     MergeSorter remerge_sorter(
-        std::make_shared<const Block>(header_without_constants), std::move(chunks), description, max_merged_block_size, limit, merge_mode);
+        std::make_shared<const Block>(header_without_constants), takeChunks(), description, max_merged_block_size, limit, merge_mode);
 
     Chunks new_chunks;
     size_t new_sum_rows_in_blocks = 0;
@@ -404,7 +433,7 @@ void MergeSortingTransform::remerge()
             break;
 
         new_sum_rows_in_blocks += chunk.getNumRows();
-        new_sum_bytes_in_blocks += chunk.allocatedBytes();
+        new_sum_bytes_in_blocks += accountChunk(chunk);
         new_chunks.emplace_back(std::move(chunk));
     }
 

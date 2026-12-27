@@ -26,7 +26,11 @@
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Processors/Executors/PullingPipelineExecutor.h>
+#include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/MergeSorter.h>
+#include <Processors/Transforms/MergeSortingTransform.h>
+#include <QueryPipeline/QueryPipeline.h>
 
 using namespace DB;
 
@@ -312,6 +316,47 @@ TEST(MergeSorter, SharedStringValues)
             merged += key->getDataAt(i);
     }
     EXPECT_EQ(merged, "abcc");
+}
+
+TEST(MergeSorter, BufferPreservesOverlappingDictionaries)
+{
+    const auto header = makeHeader(DB::make_intrusive<DataTypeString>());
+    auto strings = ColumnString::create();
+    strings->insert("c");
+    strings->insert("a");
+    strings->insert("b");
+    const ColumnPtr dictionary = std::move(strings);
+
+    /// Each chunk omits one key. The merge can still copy only indexes if buffering
+    /// preserves the common dictionary until both chunks reach the writer.
+    Chunks chunks;
+    for (UInt8 first : {UInt8{1}, UInt8{2}})
+    {
+        auto indexes = ColumnUInt8::create();
+        indexes->getData() = {first, first, 0, 0};
+        auto key = ColumnReplicated::create(dictionary, ColumnPtr(std::move(indexes)));
+        chunks.emplace_back(Columns{std::move(key), ColumnUInt64::create(4, first)}, 4);
+    }
+
+    auto source = std::make_shared<SourceFromChunks>(header, std::move(chunks));
+    auto sort = std::make_shared<MergeSortingTransform>(
+        header, ascending(), /*max_merged_block_size_=*/ 4, 0, 0, false, 0, 0., 0, 0, 0, nullptr, 0, 0);
+    connect(source->getPort(), sort->getInputs().front());
+    auto processors = std::make_shared<Processors>(Processors{source, sort});
+    QueryPipeline pipeline(QueryPlanResourceHolder{}, processors, &sort->getOutputs().front());
+    PullingPipelineExecutor executor(pipeline);
+
+    Chunk chunk;
+    String merged;
+    while (executor.pull(chunk))
+    {
+        const auto & key = chunk.getColumns().front();
+        ASSERT_TRUE(key->isReplicated());
+        EXPECT_EQ(assert_cast<const ColumnReplicated &>(*key).getNestedColumn(), dictionary);
+        for (size_t row = 0; row < chunk.getNumRows(); ++row)
+            merged += key->getDataAt(row);
+    }
+    EXPECT_EQ(merged, "aabbcccc");
 }
 
 TEST(MergeSorter, MixedPayloadAcrossOutputBlocks)

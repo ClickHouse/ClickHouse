@@ -352,15 +352,20 @@ Columns ColumnBatch::concatenate(VectorWithMemoryTracking<Slice> slices)
 
 void ColumnBatch::materializeIfNotUseful()
 {
-    optimizeReplicatedColumns(/*drop_unused_values=*/false);
+    optimizeReplicatedColumns(ReplicatedValues::Keep);
 }
 
 void ColumnBatch::compactReplicatedColumns()
 {
-    optimizeReplicatedColumns(/*drop_unused_values=*/true);
+    optimizeReplicatedColumns(ReplicatedValues::DropUnused);
 }
 
-void ColumnBatch::optimizeReplicatedColumns(bool drop_unused_values)
+void ColumnBatch::compactForBuffering()
+{
+    optimizeReplicatedColumns(ReplicatedValues::KeepSharedIfSmaller);
+}
+
+void ColumnBatch::optimizeReplicatedColumns(ReplicatedValues policy)
 {
     MapWithMemoryTracking<ColumnReplicated::IndexLayout, VectorWithMemoryTracking<ColumnPtr *>> groups;
     forEach([&](ColumnPtr & column)
@@ -370,8 +375,16 @@ void ColumnBatch::optimizeReplicatedColumns(bool drop_unused_values)
         if (!replicated)
             return;
 
+        /// Chunks with indexes [0, 2, 0, 2] and [0, 1, 0, 1] can share [Paris, London, Rome].
+        /// Compacting each separately would turn one dictionary into two. Another owner is
+        /// only a hint that sharing is possible, so bound the retained rows and bytes too.
+        const auto & values = replicated->getNestedColumn();
+        if (policy == ReplicatedValues::KeepSharedIfSmaller && values->use_count() > 1
+            && values->size() <= replicated->size() && values->byteSize() <= replicated->estimateByteSizeOfFull())
+            return;
+
         /// More rows than stored values guarantees a repeat without scanning the indexes.
-        if (drop_unused_values || replicated->getNestedColumn()->size() >= replicated->size())
+        if (policy != ReplicatedValues::Keep || values->size() >= replicated->size())
             groups[replicated->getIndexLayout()].push_back(&column);
     });
 
@@ -385,7 +398,7 @@ void ColumnBatch::optimizeReplicatedColumns(bool drop_unused_values)
                 *column = (*column)->convertToFullColumnIfReplicated();
             continue;
         }
-        if (!drop_unused_values)
+        if (policy == ReplicatedValues::Keep)
             continue;
 
         const auto compaction = first.buildCompaction();
