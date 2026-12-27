@@ -3,6 +3,7 @@
 #include <Client/Connection.h>
 #include <Client/SecondaryQuerySettings.h>
 #include <Common/logger_useful.h>
+#include <Common/Scheduler/CurrentCPULease.h>
 
 #include <Common/NetException.h>
 #include <Common/CurrentThread.h>
@@ -12,6 +13,8 @@
 #include <Interpreters/ProfileEventsExt.h>
 #include <IO/ConnectionTimeouts.h>
 #include <Core/Settings.h>
+
+#include <optional>
 
 
 namespace ProfileEvents
@@ -31,10 +34,41 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int SOCKET_TIMEOUT;
     extern const int SYSTEM_ERROR;
     extern const int UNEXPECTED_PACKET_FROM_SERVER;
 }
 
+namespace
+{
+
+/// While a send to the connection or a receive from it would block, the CPU lease of the current thread is parked.
+class ParkCPUOnBlockedSocket
+{
+public:
+    explicit ParkCPUOnBlockedSocket(Connection & connection)
+    {
+        const auto * socket = connection.getSocket();
+        if (!getCurrentCPUSlot() || !socket || !socket->impl()->supportsExternalPolling())
+            return;
+
+        async_setter.emplace(&connection, [socket](int, Poco::Timespan timeout, AsyncEventTimeoutType, const std::string & description, uint32_t events)
+        {
+            CPULeaseParkGuard cpu_park;
+            const bool is_send = events & AsyncEvent::WRITE;
+            /// Zero is no timeout for a socket and an immediate return for `poll`.
+            const auto poll_timeout = timeout.totalMicroseconds() > 0 ? timeout : Poco::Timespan(-1);
+            if (!socket->impl()->poll(poll_timeout, is_send ? Poco::Net::Socket::SELECT_WRITE : Poco::Net::Socket::SELECT_READ))
+                throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while {} {} ({} ms)",
+                    is_send ? "writing to" : "reading from", description, timeout.totalMilliseconds());
+        });
+    }
+
+private:
+    std::optional<AsyncCallbackSetter<Connection>> async_setter;
+};
+
+}
 
 RemoteInserter::RemoteInserter(
     Connection & connection_,
@@ -144,6 +178,8 @@ void RemoteInserter::write(const Block & block)
     sent_rows += block.rows();
     sent_bytes += block.bytes();
 
+    ParkCPUOnBlockedSocket park_on_blocked_socket(connection);
+
     try
     {
         connection.sendData(block, /* name */"", /* scalar */false);
@@ -172,6 +208,8 @@ void RemoteInserter::writePrepared(ReadBuffer & buf, size_t size)
 
 void RemoteInserter::onFinish()
 {
+    ParkCPUOnBlockedSocket park_on_blocked_socket(connection);
+
     /// Empty block means end of data.
     connection.sendData(Block(), /* name */"", /* scalar */false);
 

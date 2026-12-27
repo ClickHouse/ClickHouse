@@ -294,7 +294,8 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
             }
             catch (...)
             {
-                if (++non_zk_retries > max_non_zk_retries)
+                ++non_zk_retries;
+                if (non_zk_retries > max_non_zk_retries)
                     throw;
 
                 tryLogCurrentException(
