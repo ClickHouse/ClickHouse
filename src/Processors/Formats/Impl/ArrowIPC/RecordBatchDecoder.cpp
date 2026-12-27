@@ -19,6 +19,7 @@
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -188,12 +189,13 @@ DataTypePtr stripHint(const DataTypePtr & type)
 {
     if (!type)
         return nullptr;
-    return removeLowCardinalityAndNullable(type);
+    return removeSimpleAggregateFunction(removeLowCardinalityAndNullable(type));
 }
 
 DataTypePtr arrayElementHint(const DataTypePtr & hint)
 {
-    if (const auto * array = typeid_cast<const DataTypeArray *>(stripHint(hint).get()))
+    const DataTypePtr stripped = stripHint(hint);
+    if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
         return array->getNestedType();
     return nullptr;
 }
@@ -201,7 +203,9 @@ DataTypePtr arrayElementHint(const DataTypePtr & hint)
 DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_names, bool by_position, bool case_insensitive)
 {
     DataTypes hints(field_names.size());
-    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripHint(hint).get());
+    /// Keep the stripped type alive: `stripHint` may return a new type that `hint` does not own.
+    const DataTypePtr stripped = stripHint(hint);
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripped.get());
     if (!tuple)
         return hints;
     const auto & elements = tuple->getElements();
@@ -220,7 +224,8 @@ DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_name
 
 DataTypePtr mapEntriesHint(const DataTypePtr & hint)
 {
-    if (const auto * map = typeid_cast<const DataTypeMap *>(stripHint(hint).get()))
+    const DataTypePtr stripped = stripHint(hint);
+    if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
         return make_intrusive<DataTypeTuple>(DataTypes{map->getKeyType(), map->getValueType()});
     return nullptr;
 }
@@ -434,6 +439,27 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
     return out;
 }
 
+namespace
+{
+
+/// A tag of an older version can spell the type as `getStoredDataType` reads it, also outside the `Nullable` of
+/// the column: `SimpleAggregateFunction(f, T)` of a `Nullable(SimpleAggregateFunction(f, T))` column names `T`.
+bool opaqueTagNamesType(std::string_view tag, const IDataType & type)
+{
+    if (tag == type.getName())
+        return true;
+    if (!tag.contains("SimpleAggregateFunction"))
+        return false;
+    const auto names_type = [&](const String & spelling)
+    {
+        const DataTypePtr stored = tryGetStoredDataType(spelling);
+        return stored && removeLowCardinalityAndNullable(stored)->getName() == type.getName();
+    };
+    return names_type(String(tag)) || names_type(fmt::format("Nullable({})", tag));
+}
+
+}
+
 /// Only the binary encoding needs this. The text one lands in a `Utf8` field, and the `String` -> type cast
 /// the caller applies afterwards parses it, that cast being the text route.
 MutableColumnPtr deserializeOpaqueBinaryLeaf(
@@ -443,7 +469,7 @@ MutableColumnPtr deserializeOpaqueBinaryLeaf(
     const ArrowField & field,
     const FormatSettings & format_settings)
 {
-    if (!to_no_null || opaqueFieldTypeName(field) != to_no_null->getName())
+    if (!to_no_null || !opaqueTagNamesType(opaqueFieldTypeName(field), *to_no_null))
         return nullptr;
 
     const auto serialization = to_no_null->getDefaultSerialization();
@@ -492,7 +518,9 @@ const flatbuf::FieldNode & RecordBatchDecoder::nextNode()
 {
     if (node_index >= current_num_nodes)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC record batch has fewer field nodes than the schema requires");
-    return current_nodes[node_index++];
+    const flatbuf::FieldNode & node = current_nodes[node_index];
+    ++node_index;
+    return node;
 }
 
 const flatbuf::FieldNode & RecordBatchDecoder::peekNode(size_t offset) const
@@ -752,7 +780,9 @@ RecordBatchDecoder::Slice RecordBatchDecoder::nextBuffer()
 {
     if (buffer_index >= buffer_slices.size())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC record batch has fewer buffers than the schema requires");
-    return buffer_slices[buffer_index++];
+    const Slice slice = buffer_slices[buffer_index];
+    ++buffer_index;
+    return slice;
 }
 
 namespace
@@ -1728,7 +1758,8 @@ bool RecordBatchDecoder::isSizeDeterminedSubtree(const ArrowField & field) const
 
 bool RecordBatchDecoder::bufferlessSubtreeDeclaresNulls(const ArrowField & field, size_t & node_offset) const
 {
-    const flatbuf::FieldNode & node = peekNode(node_offset++);
+    const flatbuf::FieldNode & node = peekNode(node_offset);
+    ++node_offset;
     /// A `null` array reports every row as null: that is its content, not validity data.
     if (field.type.kind == TypeKind::Null)
         return false;
@@ -2086,8 +2117,10 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
         /// the offsets-referenced row of another dense child, the row itself in the sparse layout.
         ChildState & child_state = child_states[local];
         const size_t src = child_state.size_determined
-            ? child_state.next_row++
+            ? child_state.next_row
             : (dense ? static_cast<size_t>(value_offsets[row]) : row);
+        if (child_state.size_determined)
+            ++child_state.next_row;
         /// A referenced null value in a nullable child becomes a `Variant` NULL.
         if (child_state.null_map && child_state.null_map->getData()[src])
         {

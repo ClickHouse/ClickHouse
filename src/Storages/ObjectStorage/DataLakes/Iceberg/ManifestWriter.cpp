@@ -6,6 +6,7 @@
 
 #include <Columns/IColumn.h>
 #include <Core/Block.h>
+#include <Core/UUID.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
@@ -16,6 +17,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <base/Decimal.h>
+#include <base/unaligned.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
@@ -23,6 +25,7 @@
 #include <Common/isValidUTF8.h>
 
 #include <cmath>
+#include <unordered_map>
 
 #include <Compiler.hh>
 #include <DataFile.hh>
@@ -310,7 +313,7 @@ static void extendSchemaForPartitions(
     const std::vector<String> & partition_columns,
     const DataTypes & partition_types,
     const Poco::JSON::Array::Ptr & partition_spec_fields,
-    const Poco::JSON::Object::Ptr & table_schema)
+    const std::unordered_map<Int64, String> & source_types)
 {
     /// Iceberg projects the manifest `partition` values onto the spec by field-id, so reuse
     /// the persisted spec ids. A legacy v1 spec may omit them; there the spec assigns partition
@@ -328,8 +331,6 @@ static void extendSchemaForPartitions(
         }
     }
 
-    std::optional<std::unordered_map<Int64, String>> source_types;
-
     Poco::JSON::Array::Ptr partition_fields = new Poco::JSON::Array;
     for (size_t i = 0; i < partition_columns.size(); ++i)
     {
@@ -337,29 +338,26 @@ static void extendSchemaForPartitions(
             ? partition_spec_fields->getObject(static_cast<UInt32>(i))->getValue<Int32>(Iceberg::f_field_id)
             : static_cast<Int32>(1000 + i);
 
-        /// `adjust-to-utc` follows the Iceberg type of the source field in the manifest's schema, not the ClickHouse time zone.
-        bool adjust_to_utc = false;
-        if (isDateTime64(removeNullable(partition_types[i])))
+        String source_type;
+        if (partition_spec_fields && partition_spec_fields->size() == partition_columns.size()
+            && partition_spec_fields->getObject(static_cast<UInt32>(i))->has(Iceberg::f_source_id))
         {
-            if (!partition_spec_fields || i >= partition_spec_fields->size()
-                || !partition_spec_fields->getObject(static_cast<UInt32>(i))->has(Iceberg::f_source_id))
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "Iceberg manifest timestamp partition field '{}' has no source field in the partition spec",
-                    partition_columns[i]);
-
-            if (!source_types)
-                source_types = Iceberg::IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(table_schema->getArray(Iceberg::f_fields));
-            auto source_type = source_types->find(
-                partition_spec_fields->getObject(static_cast<UInt32>(i))->getValue<Int64>(Iceberg::f_source_id));
-            adjust_to_utc = source_type != source_types->end()
-                && (source_type->second == Iceberg::f_timestamptz || source_type->second == Iceberg::f_timestamptz_ns);
+            auto it = source_types.find(partition_spec_fields->getObject(static_cast<UInt32>(i))->getValue<Int64>(Iceberg::f_source_id));
+            if (it != source_types.end())
+                source_type = it->second;
+        }
+        else if (isDateTime64(removeNullable(partition_types[i])))
+        {
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Iceberg manifest timestamp partition field '{}' has no source field in the partition spec",
+                partition_columns[i]);
         }
 
         Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
         field->set(Iceberg::f_field_id, field_id);
         field->set(Iceberg::f_name, partition_columns[i]);
-        field->set(Iceberg::f_type, Iceberg::getAvroType(partition_types[i], field_id, adjust_to_utc));
+        field->set(Iceberg::f_type, Iceberg::getAvroType(partition_types[i], field_id, source_type));
         partition_fields->add(field);
     }
 
@@ -533,7 +531,7 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
         for (size_t i = 0; i < field_ids.size(); ++i)
             field_id_to_column_index[field_ids[i]] = i;
 
-        auto dump_fields = [&](size_t field_id, Field value)
+        auto dump_fields = [&](size_t field_id, const Field & value)
         { return dumpFieldToBytes(value, sample_block->getDataTypes()[field_id_to_column_index.at(field_id)]); };
 
         auto lower_statistics
@@ -633,6 +631,8 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                 case Field::Types::String:
                 {
                     const auto & value = partition_values[i].safeGet<String>();
+                    if (value_schema->type() == avro::AVRO_BYTES)
+                        return avro::GenericDatum(std::vector<uint8_t>(value.begin(), value.end()));
                     /// Avro strings must be UTF-8.
                     if (value_schema->type() == avro::AVRO_STRING
                         && !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))
@@ -650,6 +650,16 @@ void ManifestEntry::serialize(avro::GenericRecord & record, const Manifest & man
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal32>().getValue());
                 case Field::Types::Decimal64:
                     return avro::GenericDatum(partition_values[i].safeGet<Decimal64>().getValue());
+                case Field::Types::UUID:
+                {
+                    /// Iceberg writes a `uuid` as a 16-byte `fixed` in big-endian order.
+                    const auto & uuid = partition_values[i].safeGet<UUID>();
+                    avro::GenericDatum datum(value_schema);
+                    auto & bytes = datum.value<avro::GenericFixed>().value();
+                    unalignedStoreBigEndian<UInt64>(bytes.data(), UUIDHelpers::getHighBytes(uuid));
+                    unalignedStoreBigEndian<UInt64>(bytes.data() + sizeof(UInt64), UUIDHelpers::getLowBytes(uuid));
+                    return datum;
+                }
                 default:
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS,
@@ -769,8 +779,9 @@ void Manifest::write(WriteBuffer & buf, const Poco::JSON::Object::Ptr & metadata
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported iceberg format-version {}", version);
 
     Poco::JSON::Object::Ptr schema_object_to_write = schema ? schema : getCurrentSchema(metadata);
+    const auto source_types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema_object_to_write->getArray(Iceberg::f_fields));
     extendSchemaForPartitions(
-        schema_representation, partition_columns, partition_types, partitioning.spec->getArray(Iceberg::f_fields), schema_object_to_write);
+        schema_representation, partition_columns, partition_types, partitioning.spec->getArray(Iceberg::f_fields), source_types);
     auto avro_schema = avro::compileJsonSchemaFromString(schema_representation);
 
     const avro::NodePtr & root_schema = avro_schema.root(); // NOLINT
