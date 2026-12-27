@@ -429,10 +429,12 @@ public:
             return;
 
         /// With `group_by_use_nulls` the analyzer makes the expressions that are equal to a key `Nullable` where they are used,
-        /// so a call is not equal to the same call in the key any more. A key that is replaced would not be found by the other
-        /// expressions, which are matched to the keys by the nodes, and they would be evaluated from the document again.
+        /// in the queries with `ROLLUP`, `CUBE`, `GROUPING SETS` and `WITH TOTALS`. A call is not equal to the same call in the key
+        /// any more, a key that is replaced would not be found by the other expressions, which are matched to the keys by the nodes,
+        /// and they would be evaluated from the document again. `WITH TOTALS` is skipped whatever `group_by_use_nulls_with_totals` is.
         if (settings[Setting::group_by_use_nulls]
-            && (query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets()))
+            && (query_node->isGroupByWithRollup() || query_node->isGroupByWithCube() || query_node->isGroupByWithGroupingSets()
+                || query_node->isGroupByWithTotals()))
             return;
 
         CollectCallsVisitor collector(getContext());

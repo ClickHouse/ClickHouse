@@ -52,6 +52,9 @@ rollup uses nulls: same
 rollup uses nulls without the document: same
 cube uses nulls: same
 grouping sets uses nulls: same
+totals: same
+totals uses nulls: same
+totals uses nulls in a lambda: same
 many calls: same
 -- rewritten
 numbers: fused
@@ -68,6 +71,7 @@ shared where and other calls: fused
 where and other calls: fused
 grouped projection: fused
 rollup: fused
+totals: fused
 many calls: fused
 -- not rewritten
 one call: not fused
@@ -98,6 +102,7 @@ grouped top n: not fused
 grouped having: not fused
 rollup uses nulls: not fused
 cube uses nulls: not fused
+totals uses nulls: not fused
 -- indexes
 where: Granules: 1/10
 shared where: Granules: 1/10

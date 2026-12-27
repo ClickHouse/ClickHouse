@@ -155,6 +155,9 @@ check "rollup uses nulls" "SELECT j, JSONExtractInt(j, 'a') AS a, JSONExtractInt
 check "rollup uses nulls without the document" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b, arrayMap(x -> x + JSONExtractInt(j, 'a'), [1]) AS r, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY JSONExtractInt(j, 'a'), JSONExtractInt(j, 'b') WITH ROLLUP ORDER BY ALL SETTINGS group_by_use_nulls = 1"
 check "cube uses nulls" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, count() FROM t_fuse_json GROUP BY CUBE(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')) ORDER BY ALL SETTINGS group_by_use_nulls = 1"
 check "grouping sets uses nulls" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, count() FROM t_fuse_json GROUP BY GROUPING SETS ((JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')), (JSONExtractInt(data, 'a')), ()) ORDER BY ALL SETTINGS group_by_use_nulls = 1"
+check "totals" "SELECT JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b, count() FROM t_fuse_json GROUP BY a, b WITH TOTALS ORDER BY a, b"
+check "totals uses nulls" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY a, b WITH TOTALS ORDER BY a, b SETTINGS group_by_use_nulls = 1"
+check "totals uses nulls in a lambda" "SELECT arrayMap(x -> x + JSONExtractInt(j, 'a'), [1]) AS r, count() FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY j, JSONExtractInt(j, 'a'), JSONExtractInt(j, 'b') WITH TOTALS ORDER BY r SETTINGS group_by_use_nulls = 1"
 check "many calls" "SELECT id${many_calls} FROM t_fuse_json ORDER BY id"
 
 echo "-- rewritten"
@@ -172,6 +175,7 @@ is_fused "shared where and other calls" "WITH abs(JSONExtractInt(data, 'a')) AS 
 is_fused "where and other calls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json WHERE JSONExtractInt(data, 'a') > 0"
 is_fused "grouped projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY data"
 is_fused "rollup" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY ROLLUP(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'))"
+is_fused "totals" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') WITH TOTALS"
 is_fused "many calls" "SELECT id${many_calls} FROM t_fuse_json"
 
 echo "-- not rewritten"
@@ -203,6 +207,7 @@ is_fused "grouped top n" "SELECT JSONExtract(data, 'c', 'Array(UInt8)') FROM t_f
 is_fused "grouped having" "SELECT JSONExtract(data, 'c', 'Array(UInt8)') FROM t_fuse_json GROUP BY data HAVING JSONExtractInt(data, 'a') = 1"
 is_fused "rollup uses nulls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY ROLLUP(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')) SETTINGS group_by_use_nulls = 1"
 is_fused "cube uses nulls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY CUBE(JSONExtractInt(data, 'a'), JSONExtractString(data, 'b')) SETTINGS group_by_use_nulls = 1"
+is_fused "totals uses nulls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') WITH TOTALS SETTINGS group_by_use_nulls = 1"
 
 echo "-- indexes"
 index_granules "where" "SELECT id FROM t_fuse_json_index WHERE abs(JSONExtractInt(data, 'a')) = 25"
