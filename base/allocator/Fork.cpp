@@ -10,6 +10,8 @@
 #include <allocator/ThreadCache.h>
 #include <allocator/ThreadState.h>
 
+#include <unistd.h>
+
 /// The functions used by threading libraries for protection of malloc during fork (jemalloc: `jemalloc_prefork`,
 /// `jemalloc_postfork_parent`, `jemalloc_postfork_child` in `src/jemalloc.c`). The lock acquisition order must be
 /// preserved exactly. Registration: see `mallocInitHardRecursible` (Linux), `_malloc_prefork` / `_malloc_postfork`
@@ -17,6 +19,15 @@
 
 namespace jemalloc
 {
+
+namespace
+{
+
+/// With `JEMALLOC_MUTEX_INIT_CB`, FreeBSD's libthr calls `_malloc_postfork` in both the parent and the child. The child
+/// is detected by the change of the process id since `_malloc_prefork`. jemalloc: jemalloc_prefork_pid
+[[maybe_unused]] constinit pid_t prefork_pid = 0;
+
+}
 
 /// jemalloc: jemalloc_prefork (`_malloc_prefork` with `JEMALLOC_MUTEX_INIT_CB`)
 void jemallocPrefork()
@@ -27,6 +38,9 @@ void jemallocPrefork()
             return;
     }
     ALLOCATOR_ASSERT(mallocInitialized());
+
+    if constexpr (config::mutex_init_callback)
+        prefork_pid = getpid();
 
     ThreadState & thread_state = ThreadState::fetch();
     ThreadState * thread_state_ptr = &thread_state;
@@ -79,6 +93,11 @@ void jemallocPostforkParent()
     {
         if (!mallocInitialized())
             return;
+        if (getpid() != prefork_pid)
+        {
+            jemallocPostforkChild();
+            return;
+        }
     }
     ALLOCATOR_ASSERT(mallocInitialized());
 
@@ -134,7 +153,8 @@ void jemallocPostforkChild()
 }
 
 #if defined(__FreeBSD__)
-/// FreeBSD's libc calls these around `fork` (`JEMALLOC_MUTEX_INIT_CB`); the parent version is also used for the child.
+/// FreeBSD's libc calls these around `fork` (`JEMALLOC_MUTEX_INIT_CB`); `_malloc_postfork` is called in both the parent
+/// and the child, and `jemallocPostforkParent` dispatches to `jemallocPostforkChild` in the child.
 /// jemalloc: _malloc_prefork, _malloc_postfork
 extern "C" __attribute__((visibility("default"))) void _malloc_prefork()
 {
