@@ -61,7 +61,8 @@ std::string toDisplay(std::string_view text)
         {
             /// U+0080..U+009F, the C1 controls: some terminals execute them like the `ESC` sequences.
             res[i] = '?';
-            res[++i] = '?';
+            ++i;
+            res[i] = '?';
         }
     }
     return res;
@@ -157,7 +158,7 @@ public:
 private:
     int in_fd;
     int out_fd;
-    /// Unbuffered input: bytes typed after the picker closes belong to replxx.
+    /// Unbuffered input: bytes typed after the picker closes belong to the line editor.
     ReadBufferFromFileDescriptor in;
     WriteBufferFromFileDescriptor out;
     const std::vector<std::string> & history;
@@ -567,7 +568,10 @@ private:
                     break;
                 default:
                     if (!isControlASCII(c))
-                        query.insert(cursor++, 1, c);
+                    {
+                        query.insert(cursor, 1, c);
+                        ++cursor;
+                    }
                     break;
             }
 

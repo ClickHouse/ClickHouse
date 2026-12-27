@@ -106,4 +106,16 @@ ${CLICKHOUSE_CLIENT} --query "
     FORMAT Vertical;
 "
 
+echo '--- a user granted only t0 sees the same files ---'
+user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+${CLICKHOUSE_CLIENT} --query "
+    DROP USER IF EXISTS ${user};
+    CREATE USER ${user} IDENTIFIED WITH no_password;
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t0 TO ${user};
+    GRANT SELECT ON system.iceberg_files TO ${user};
+"
+query="SELECT count() FROM system.iceberg_files WHERE database = '${CLICKHOUSE_DATABASE}' AND table = 't0'"
+echo "$(${CLICKHOUSE_CLIENT} --query "${query}") $(${CLICKHOUSE_CLIENT} --user "${user}" --query "${query}")"
+${CLICKHOUSE_CLIENT} --query "DROP USER ${user}"
+
 rm -rf "${ICEBERG_TABLE_PATH}"

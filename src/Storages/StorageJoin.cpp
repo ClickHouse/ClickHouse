@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/StorageJoin.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageSet.h>
@@ -14,11 +15,12 @@
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/TableJoin.h>
 #include <Interpreters/castColumn.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Common/Exception.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
@@ -96,12 +98,28 @@ StorageJoin::StorageJoin(
     optimizeUnlocked();
 }
 
+RWLockImpl::LockHolder StorageJoin::lockTimed(
+    const RWLock & lock, RWLockImpl::Type type, const String & query_id, std::chrono::milliseconds acquire_timeout) const
+{
+    auto holder = lock->getLock(type, query_id, acquire_timeout, /*throw_in_fast_path=*/ false);
+    if (!holder)
+        throw Exception(
+            ErrorCodes::DEADLOCK_AVOIDED,
+            "Cannot lock Join table {} for {}: a query with the same initial query id holds the lock, "
+            "or the locking attempt timed out ({} ms). Owner query ids: {}",
+            getStorageID().getNameForLogs(),
+            type == RWLockImpl::Read ? "reading" : "writing",
+            acquire_timeout.count(),
+            lock->getOwnerQueryIdsDescription());
+    return holder;
+}
+
 RWLockImpl::LockHolder StorageJoin::tryLockTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context) const
 {
     const String query_id = context ? context->getInitialQueryId() : RWLockImpl::NO_QUERY;
     const std::chrono::milliseconds acquire_timeout
         = context ? std::chrono::milliseconds(context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds()) : std::chrono::seconds(DBMS_DEFAULT_LOCK_ACQUIRE_TIMEOUT_SEC);
-    return tryLockTimed(lock, type, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
+    return lockTimed(lock, type, query_id, acquire_timeout);
 }
 
 RWLockImpl::LockHolder StorageJoin::tryLockForCurrentQueryTimedWithContext(const RWLock & lock, RWLockImpl::Type type, ContextPtr context)
@@ -154,7 +172,7 @@ void StorageJoin::optimizeUnlocked()
     size_t dummy = current_bytes;
     {
         /// Table data belongs to the server, not to the query releasing it.
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         join->shrinkStoredBlocksToFit(dummy, true);
     }
 
@@ -165,6 +183,7 @@ void StorageJoin::optimizeUnlocked()
 
 void StorageJoin::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr context, TableExclusiveLockHolder &)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageJoin::truncate");
     std::lock_guard mutate_lock(mutate_mutex);
     TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Write, context);
 
@@ -174,11 +193,11 @@ void StorageJoin::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPt
         LOG_INFO(getLogger("StorageJoin"), "Path {} is already removed from disk {}", path, disk->getName());
 
     disk->createDirectories(path);
-    disk->createDirectories(fs::path(path) / "tmp/");
+    disk->createDirectories(pathToGenericString(fs::path(path) / "tmp/"));
 
     increment = 0;
     {
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         join = HashJoin::create(
             table_join, std::make_shared<const Block>(getRightSampleBlock()), HashJoinBuildLayout::oneBucket(1), overwrite);
     }
@@ -193,6 +212,7 @@ void StorageJoin::checkMutationIsPossible(const MutationCommands & commands, con
 
 void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageJoin::mutate");
     /// Firstly acquire lock for mutation, that locks changes of data.
     /// We cannot acquire rwlock here, because read lock is needed
     /// for execution of mutation interpreter.
@@ -231,7 +251,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
     TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Write, context);
 
     {
-        MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+        ServerOwnedMemoryScope table_data_not_charged_to_the_query;
         join = std::move(new_data);
     }
     setCurrentQueryMemoryDriftExpected();
@@ -260,7 +280,7 @@ void StorageJoin::mutate(const MutationCommands & commands, ContextPtr context)
     }
 }
 
-HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, String query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const
+HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join, const String & query_id, std::chrono::milliseconds acquire_timeout, const Names & required_columns_names) const
 {
     auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
     if (!analyzed_join->sameStrictnessAndKind(strictness, kind))
@@ -333,7 +353,7 @@ HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join,
     HashJoinPtr join_clone
         = HashJoin::create(analyzed_join, std::make_shared<const Block>(std::move(right_sample_block)), HashJoinBuildLayout::oneBucket(1));
 
-    RWLockImpl::LockHolder holder = tryLockTimed(rwlock, RWLockImpl::Read, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
+    RWLockImpl::LockHolder holder = lockTimed(rwlock, RWLockImpl::Read, query_id, acquire_timeout);
     join_clone->setLock(holder);
     join_clone->reuseJoinedData(*join);
 
@@ -410,8 +430,11 @@ std::optional<UInt64> StorageJoin::totalBytes(ContextPtr query_context) const
     return join->getTotalByteCount();
 }
 
-DataTypePtr StorageJoin::joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const
+DataTypePtr StorageJoin::joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null, ContextPtr context) const
 {
+    /// `truncate` and `mutate` replace `join` under the write lock and destroy the previous instance,
+    /// so it must not be accessed without the lock, even to check the types.
+    TableLockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Read, context);
     return join->joinGetCheckAndGetReturnType(data_types, column_name, or_null);
 }
 
@@ -767,7 +790,7 @@ public:
     JoinSource(HashJoinPtr join_, TableLockHolder lock_holder_, UInt64 max_block_size_, SharedHeader sample_block_)
         : ISource(sample_block_)
         , join(join_)
-        , lock_holder(lock_holder_)
+        , lock_holder(std::move(lock_holder_))
         , max_block_size(max_block_size_)
         , sample_block(std::move(sample_block_))
     {
@@ -959,6 +982,18 @@ Pipe StorageJoin::read(
     auto source_sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
     RWLockImpl::LockHolder holder = tryLockTimedWithContext(rwlock, RWLockImpl::Read, context);
     return Pipe(std::make_shared<JoinSource>(join, std::move(holder), max_block_size, source_sample_block));
+}
+
+QualifiedTableName StorageJoin::qualifyTableNameWithDatabase(const String & table_name, const ContextPtr & context)
+{
+    /// The lookup of `getJoin` (`FunctionJoinGet.cpp`), which finds a temporary table first. Only the name is resolved:
+    /// the database is not asked whether the table exists, because this runs before `getJoin` checks the access to the
+    /// table, and an external database (e.g. `PostgreSQL`) would answer by querying its remote server.
+    return QualifiedTableName::qualifyWithDatabaseIfExists(table_name, context->getCurrentDatabase(), [&](const QualifiedTableName & qualified)
+    {
+        auto storage_id = context->tryResolveStorageID({"", qualified.table});
+        return storage_id && storage_id.database_name == qualified.database;
+    });
 }
 
 }

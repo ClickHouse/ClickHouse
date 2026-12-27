@@ -61,6 +61,16 @@ Especifica los datos de conexión recopilados durante la configuración de Click
 
 Tableau Online inspeccionará la base de datos y proporcionará una lista de tablas disponibles. Arrastra la tabla deseada al lienzo de la derecha. Además, puedes hacer clic en &quot;Update Now&quot; para obtener una vista previa de los datos, así como ajustar los tipos o nombres de los campos detectados.
 
+<Note>
+  Tableau usa `INFORMATION_SCHEMA` para descubrir las tablas disponibles. En ClickHouse, `information_schema` e `INFORMATION_SCHEMA` son bases de datos distintas. Para un usuario MySQL con privilegios mínimos, concede `SELECT` sobre ambas bases de datos y sobre `system.parts`, además de sobre las tablas que el usuario necesite consultar:
+
+  ```sql
+  GRANT SELECT ON information_schema.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON INFORMATION_SCHEMA.* TO mysql4<subdomain>_tableau;
+  GRANT SELECT ON system.parts TO mysql4<subdomain>_tableau;
+  ```
+</Note>
+
 <div className="ch-image-md">
   <Frame>
     ![Página de origen de datos de Tableau Online que muestra las tablas de la base de datos a la izquierda y el lienzo a la derecha con funcionalidad de arrastrar y soltar](/images/integrations/data-visualization/tableau_online_04.webp)

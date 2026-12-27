@@ -1,13 +1,10 @@
 #include <Storages/System/IStorageSystemOneBlock.h>
-// #include <Core/NamesAndAliases.h>
-// #include <DataTypes/DataTypeString.h>
-// #include <Storages/ColumnsDescription.h>
-// #include <Storages/IStorage.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Processors/Sources/NullSource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -48,6 +45,7 @@ private:
     std::shared_ptr<IStorageSystemOneBlock> storage;
     std::vector<UInt8> columns_mask;
     std::optional<ActionsDAG> filter;
+    bool read_nothing = false;
 };
 
 void IStorageSystemOneBlock::readImpl(
@@ -83,6 +81,14 @@ void IStorageSystemOneBlock::readImpl(
 void ReadFromSystemOneBlock::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
     auto sample_block = getOutputHeader();
+    storage->checkAccessRights(context);
+
+    if (read_nothing)
+    {
+        pipeline.init(Pipe(std::make_shared<NullSource>(sample_block)));
+        return;
+    }
+
     MutableColumns res_columns = sample_block->cloneEmptyColumns();
     const ActionsDAG::Node * predicate = filter ? filter->getOutputs().at(0) : nullptr;
     storage->fillData(res_columns, context, predicate, std::move(columns_mask));
@@ -110,15 +116,17 @@ void ReadFromSystemOneBlock::applyFilters(ActionDAGNodes added_filter_nodes)
     filter = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &sample, context);
 
     /// Must prepare sets here, initializePipeline() would be too late, see comment on FutureSetFromSubquery.
-    if (filter)
-        VirtualColumnUtils::buildSetsForDAG(*filter, context);
+    /// A set this build leaves unready is never built: the build consumed its subquery. That happens when a
+    /// time limit in `break` mode stops the query, which then returns no rows anyway.
+    if (filter && !VirtualColumnUtils::buildSetsForDAG(*filter, context))
+        read_nothing = true;
 }
 
 VirtualColumnsDescription IStorageSystemOneBlock::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
