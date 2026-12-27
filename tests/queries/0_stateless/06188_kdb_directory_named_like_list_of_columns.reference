@@ -1,0 +1,13 @@
+--- A table of a database
+--- A table by the path of its directory
+--- A partition of a table
+2024-01-03	2
+--- Without that directory, the tables are created
+1
+2
+2024-01-02	1
+2024-01-03	2
+db/t/.d
+parted/2024.01.02/t/.d
+parted/2024.01.03/t/.d
+splayed/.d

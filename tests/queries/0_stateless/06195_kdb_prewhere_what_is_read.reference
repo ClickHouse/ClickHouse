@@ -1,0 +1,33 @@
+--- What is read: a column of numbers takes 0.9 MB of 100000 rows, and the column of strings takes 10.8 MB
+10000	1000000
+10000	1000000
+100	10000
+1000	100000
+0	0
+5000
+5000
+--- A table in one file
+43	63339	31669.5	86
+43	63339	31669.5	86
+5	2.5	s5
+2999	1499.5	s3
+0
+--- A row policy: its filter is calculated first, and the other columns are read for the rows that it leaves
+10000
+10000	1000000
+5000	174995000
+10000
+10000
+10000
+5	500
+100000
+10	45
+10
+3
+3000	4498500
+--- What is wrong with the file of a column fails the query, whatever rows pass the conditions and wherever they are calculated
+45
+10	45
+10	45
+10	45
+10	45

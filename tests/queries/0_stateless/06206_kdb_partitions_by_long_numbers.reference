@@ -1,0 +1,27 @@
+--- A partition with a number that does not fit into 32 bits is read
+100000000000	1	Int64
+1
+--- An INSERT creates such partitions and appends to them
+7	1	10
+2147483647	1	10
+2147483648	1	10
+4294967301	1	10
+100000000000	3	111
+9223372036854775807	2	1010
+100000000000
+2147483647
+2147483648
+4294967301
+7
+9223372036854775807
+--- The conditions choose the partitions
+100000000000	111
+7	1141
+2147483648	10
+4294967301	10
+9223372036854775807	1010
+0
+--- A number that is not a partition is not inserted
+9223372036854775807	UInt64	8
+--- A name of digits that is not a number of the partitions is not a partition
+8	5	9223372036854775807

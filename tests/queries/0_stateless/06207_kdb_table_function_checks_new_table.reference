@@ -1,0 +1,28 @@
+--- A kdb+ table that exists
+0
+0
+1
+2
+0	0	10
+1	1	11
+2	2	12
+0	0
+1	1
+2	2
+does not have the column y, so a table with this column cannot be created over it. It has the columns: x, s.
+--- A partitioned table
+0
+0	2024-01-01
+1	2024-01-02
+does not have the column y, so a table with this column cannot be created over it. It has the columns: date, x, s.
+--- A kdb+ table that does not exist
+0
+1	a
+2	b
+1	a
+2	b
+--- A path outside of the directory of the files of users
+0
+--- A table that is created before the files, and a table that is attached
+1
+1

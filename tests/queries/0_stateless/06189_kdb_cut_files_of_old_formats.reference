@@ -1,0 +1,15 @@
+1	c	[10,20]
+2	a	[]
+3	b	[30,40,50]
+--- s, 2 bytes more in the file s
+3	6
+--- l, 4 bytes more in the file l
+3	6
+--- l, 4 bytes more in the file l#
+3	6
+--- l, 7 bytes more in the file l#
+3	6
+--- Whole values after the last list are not a part of a row, and the column is read
+1	c	[10,20]
+2	a	[]
+3	b	[30,40,50]

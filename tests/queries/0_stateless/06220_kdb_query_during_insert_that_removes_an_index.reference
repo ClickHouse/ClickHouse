@@ -1,0 +1,16 @@
+before	3	3	3	3
+--- A query opens a file, an INSERT removes the index, the query reads the header
+the query that waited	4
+after	4	[1,1,2,3]	[10,20,30,40]
+the query that waited	1	10
+the query that waited	1	20
+the query that waited	2	30
+the query that waited	3	40
+after	4	[1,1,2,3]	[10,20,30,40]
+--- A query in the middle of an INSERT: the other columns have the new rows, the first one does not
+unique, in the middle	3
+unique, in the middle	3	[1,2,3]	[10,20,30]
+unique, after	4	[1,2,3,4]	[10,20,30,40]
+parted, in the middle	3
+parted, in the middle	3	[1,1,2]	[10,20,30]
+parted, after	4	[1,1,2,4]	[10,20,30,40]
