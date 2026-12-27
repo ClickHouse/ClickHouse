@@ -1,0 +1,11 @@
+<test>
+    <!-- The aggregation needs only `g` and `k`, and `s` is read only for the groups of the result. -->
+    <create_query>CREATE TABLE lazy_aggregation (g UInt32, k UInt64, s String) ENGINE = MergeTree ORDER BY tuple()</create_query>
+
+    <fill_query>INSERT INTO lazy_aggregation SELECT number % 100000, cityHash64(number), randomString(500) FROM numbers_mt(1000000)</fill_query>
+    <fill_query>OPTIMIZE TABLE lazy_aggregation FINAL</fill_query>
+
+    <query>SELECT g, max(k) AS m, argMax(s, k) FROM lazy_aggregation GROUP BY g ORDER BY m LIMIT 10 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS lazy_aggregation</drop_query>
+</test>

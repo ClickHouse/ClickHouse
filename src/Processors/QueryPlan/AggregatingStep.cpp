@@ -1967,6 +1967,36 @@ void AggregatingStep::replaceAggregateFunction(size_t aggregate, AggregateFuncti
     updateOutputHeader();
 }
 
+void AggregatingStep::replaceAggregatesWithOne(const VectorWithMemoryTracking<bool> & replaced, AggregateDescription replacement)
+{
+    const size_t first = std::ranges::find(replaced, true) - replaced.begin();
+    chassert(replaced.size() == params.aggregates.size() && first < replaced.size());
+
+    auto new_index = [&](size_t index)
+    {
+        chassert(!replaced[index]);
+        return index - std::count(replaced.begin(), replaced.begin() + index, true) + (index > first ? 1 : 0);
+    };
+    if (params.bucket_top_k)
+        params.bucket_top_k_rank_index = new_index(params.bucket_top_k_rank_index);
+    if (params.result_bucket_top_k)
+        params.result_bucket_top_k_rank_index = new_index(params.result_bucket_top_k_rank_index);
+    if (params.threshold_top_k)
+        params.threshold_top_k->aggregate_index = new_index(params.threshold_top_k->aggregate_index);
+    if (params.having_prefilter_op != Aggregator::Params::HavingPrefilterOp::Disabled)
+        params.having_prefilter_count_index = new_index(params.having_prefilter_count_index);
+
+    params.aggregates[first] = std::move(replacement);
+    AggregateDescriptions aggregates;
+    for (size_t i = 0; i < replaced.size(); ++i)
+    {
+        if (i == first || !replaced[i])
+            aggregates.push_back(std::move(params.aggregates[i]));
+    }
+    params.aggregates = std::move(aggregates);
+    params.aggregates_size = params.aggregates.size();
+}
+
 void AggregatingStep::rebaseOntoInput(const SharedHeader & new_input_header, Names new_keys)
 {
     /// The sort descriptions are not rebased and could name dropped keys; the only caller
