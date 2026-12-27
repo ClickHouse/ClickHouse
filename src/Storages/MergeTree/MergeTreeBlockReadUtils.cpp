@@ -214,7 +214,10 @@ bool defaultReadsColumns(const ColumnsDescription & columns, const String & colu
     /// Cyclic defaults are rejected by `ALTER` and `CREATE`, so a column is never revisited before its answer is known.
     cache.emplace(column_name, false);
     const auto * column = columns.tryGet(column_name);
-    if (!column || !column->default_desc.expression)
+    /// The prefix of a flattened `Nested` is not a column: an expression over it reads its members.
+    if (!column)
+        return cache[column_name] = columns.hasNested(column_name);
+    if (!column->default_desc.expression)
         return false;
 
     /// An alias or ephemeral column is not stored: its own expression is computed instead.
