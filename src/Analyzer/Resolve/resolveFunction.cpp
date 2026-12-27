@@ -3089,8 +3089,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       *
       * `arguments_projection_names` is already calculated at this point, so the column name of the
       * expression stays exactly as it was written by the user.
+      *
+      * A scoped lambda named `plus` or `minus` (`WITH (d, s) -> s AS plus ...`) is not the arithmetic function,
+      * so its arguments are kept as is.
       */
-    if (function_name == "plus" || function_name == "minus")
+    if (!lambda_expression_untyped && (function_name == "plus" || function_name == "minus"))
     {
         auto & arguments = function_node_ptr->getArguments().getNodes();
         if (arguments.size() == 2)
@@ -3101,8 +3104,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 if (!constant || constant->hasSourceExpression() || !isString(constant->getResultType()))
                     continue;
 
+                /// The type of a lambda argument is not resolved yet, and it is rejected later anyway.
+                if (arguments[1 - i]->getNodeType() == QueryTreeNodeType::LAMBDA)
+                    continue;
+
                 const auto & other_type = arguments[1 - i]->getResultType();
-                if (!isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(removeNullable(removeLowCardinality(other_type))))
+                if (!other_type || !isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(removeNullable(removeLowCardinality(other_type))))
                     continue;
 
                 auto interval = tryBuildIntervalFromString(constant->getValue().safeGet<String>());
