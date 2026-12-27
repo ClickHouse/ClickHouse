@@ -6,7 +6,9 @@
 #include <Processors/Transforms/BufferingFileTransforms.h>
 #include <Processors/Merges/GroupLimitSortedTransform.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
 #include <Common/formatReadable.h>
@@ -19,6 +21,11 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+namespace FailPoints
+{
+    extern const char merge_sorting_transform_remerge_pause[];
 }
 
 MergeSortingTransform::MergeSortingTransform(
@@ -39,7 +46,7 @@ MergeSortingTransform::MergeSortingTransform(
     TopKThresholdTrackerPtr threshold_tracker_,
     MergeSorter::Mode merge_mode_,
     ProfileEvents::Event external_merge_event_)
-    : SortingTransform(header, description_, max_merged_block_size_, limit_, increase_sort_description_compile_attempts)
+    : SortingTransform(std::move(header), description_, max_merged_block_size_, limit_, increase_sort_description_compile_attempts)
     , max_bytes_before_remerge(max_bytes_before_remerge_)
     , remerge_lowered_memory_bytes_ratio(remerge_lowered_memory_bytes_ratio_)
     , max_bytes_in_block_before_external_sort(max_bytes_in_block_before_external_sort_)
@@ -53,7 +60,7 @@ MergeSortingTransform::MergeSortingTransform(
     , merge_mode(merge_mode_)
     , external_merge_event(external_merge_event_)
 {
-    chassert(merge_mode == MergeSorter::Mode::PreserveRows || limit_ == 0);
+    chassert(merge_mode != MergeSorter::Mode::LimitGroupRows || limit_ == 0);
 }
 
 void MergeSortingTransform::updatePipeline(PipelineUpdate & update)
@@ -313,8 +320,9 @@ ProcessorPtr MergeSortingTransform::createExternalMerge()
     if (!chunks.empty())
         tail = std::make_shared<MergeSorterSource>(
             header, std::move(chunks), description, max_merged_block_size, limit, merge_mode);
-    auto merge_sorted = [header, description = description, block_size = external_merge_block_size, limit = limit](
-                            const SharedHeaders & headers)
+    /// a merge of runs cannot keep the ties, so it takes no limit then
+    auto merge_sorted = [header, description = description, block_size = external_merge_block_size,
+                         limit = merge_mode == MergeSorter::Mode::WithTies ? 0 : limit](const SharedHeaders & headers)
     {
         return std::make_shared<MergingSortedTransform>(
             header,
@@ -370,14 +378,29 @@ void MergeSortingTransform::remerge()
     LOG_DEBUG(log, "Re-merging intermediate ORDER BY data ({} blocks with {} rows) to save memory consumption", chunks.size(), sum_rows_in_blocks);
 
     /// NOTE Maybe concat all blocks and partial sort will be faster than merge?
-    MergeSorter remerge_sorter(std::make_shared<const Block>(header_without_constants), std::move(chunks), description, max_merged_block_size, limit);
+    MergeSorter remerge_sorter(
+        std::make_shared<const Block>(header_without_constants), std::move(chunks), description, max_merged_block_size, limit, merge_mode);
 
     Chunks new_chunks;
     size_t new_sum_rows_in_blocks = 0;
     size_t new_sum_bytes_in_blocks = 0;
 
-    while (auto chunk = remerge_sorter.read())
+    while (true)
     {
+        /// A pass merges every accumulated block, so it is not bounded by one output block, and
+        /// the `read` below would start another one; poll before each read, so a cancelled query
+        /// stops at the next block instead of finishing the pass. The check is
+        /// `CurrentThread::checkIfNotCancelled` and not `IProcessor::isCancelled`: the executor
+        /// also sets the processor flag for `CancelReason::CancelledByTimeout`
+        /// (`timeout_overflow_mode = 'break'`) and for `PartialResult`, where the query must still
+        /// return the rows it has.
+        FailPointInjection::pauseFailPoint(FailPoints::merge_sorting_transform_remerge_pause);
+        CurrentThread::checkIfNotCancelled();
+
+        auto chunk = remerge_sorter.read();
+        if (!chunk)
+            break;
+
         new_sum_rows_in_blocks += chunk.getNumRows();
         new_sum_bytes_in_blocks += chunk.allocatedBytes();
         new_chunks.emplace_back(std::move(chunk));

@@ -545,6 +545,7 @@ try
         Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
         http_params->setTimeout(http_context->getReceiveTimeout());
         http_params->setKeepAliveTimeout(keep_alive_timeout);
+        http_params->setShutdownPollInterval(Poco::Timespan(config.getUInt("http_shutdown_poll_interval", 1), 0));
         http_params->setMaxQueued(config.getUInt("listen_backlog", 64));
 
         /// Prometheus (if defined and not setup yet with http_port)
@@ -738,10 +739,10 @@ try
         else
             LOG_INFO(log, "Closed Keeper TCP connections.");
 
-        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
-
-        /// Wait server pool to avoid use-after-free of destroyed context in the handlers
+        /// The handlers can read the RAFT state and the context, so wait for them before the dispatcher stops RAFT.
         server_pool.wait();
+
+        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         LOG_DEBUG(log, "Destroyed global context.");
 

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/Elasticsearch/ElasticsearchSettings.h>
 #include <Storages/IStorage.h>
 #include <Common/logger_useful.h>
