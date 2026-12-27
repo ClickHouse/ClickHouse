@@ -58,26 +58,38 @@ namespace
 {
 
 /// The folded constants of a resolved key expression: the names of their source expressions with
-/// their values, see `foldedConstantMatches`.
-using FoldedConstants = std::unordered_map<String, std::pair<DataTypePtr, Field>>;
+/// their types and values (one-row constant columns), see `foldedConstantMatches`.
+using FoldedConstants = std::unordered_map<String, std::pair<DataTypePtr, ColumnPtr>>;
 
-/// Whether two values of a constant of the type `type` are the same value. `Field` comparison is
-/// not enough: it equates `-0.0` with `+0.0`, but functions can distinguish them (e.g. `cityHash64`
-/// hashes the bits), so the binary representations are compared. A set or a lambda has no binary
-/// representation, and `Nothing` has no values to tell apart and no serialization, so their values are
-/// compared as `Field`.
-bool isSameConstantValue(const DataTypePtr & type, const Field & lhs, const Field & rhs)
+/// Whether two one-row columns of a constant of the type `type` hold the same value. `Field` comparison
+/// is not enough: it equates `-0.0` with `+0.0`, but functions can distinguish them (e.g. `cityHash64`
+/// hashes the bits), so the binary representations are compared. These are taken from the columns,
+/// not from `Field`, because a `Field` loses the types of the values inside `Dynamic` (a `Float32` and
+/// a `Float64` zero inside `Array(Dynamic)` are the same `Field`, but different values for functions).
+/// A set or a lambda has no binary representation, and `Nothing` has no values to tell apart and no
+/// serialization, so their values are compared as `Field`.
+bool isSameConstantValue(const DataTypePtr & type, const IColumn & lhs, const IColumn & rhs)
 {
     const auto value_type = removeLowCardinality(type);
     if (!value_type->isComparable() || isNothing(value_type))
-        return lhs == rhs;
+        return lhs[0] == rhs[0];
+
+    /// A constant column of an `ActionsDAG` may have zero rows, but its nested column holds the value.
+    /// The `LowCardinality` of the columns may differ, see `isSameKeyExpressionNode`.
+    auto value_column = [](const IColumn & column)
+    {
+        const auto * column_const = typeid_cast<const ColumnConst *>(&column);
+        return (column_const ? column_const->getDataColumnPtr() : column.getPtr())->convertToFullColumnIfLowCardinality();
+    };
+    const auto lhs_full = value_column(lhs);
+    const auto rhs_full = value_column(rhs);
 
     const auto serialization = value_type->getDefaultSerialization();
     const FormatSettings format_settings;
     WriteBufferFromOwnString lhs_buf;
     WriteBufferFromOwnString rhs_buf;
-    serialization->serializeBinary(lhs, lhs_buf, format_settings);
-    serialization->serializeBinary(rhs, rhs_buf, format_settings);
+    serialization->serializeBinary(*lhs_full, 0, lhs_buf, format_settings);
+    serialization->serializeBinary(*rhs_full, 0, rhs_buf, format_settings);
     return lhs_buf.str() == rhs_buf.str();
 }
 
@@ -105,7 +117,7 @@ bool isSameKeyExpressionNode(const ActionsDAG::Node * lhs, const ActionsDAG::Nod
         if (lhs->result_name != rhs->result_name)
             return false;
     }
-    else if (lhs_is_const && !isSameConstantValue(lhs->result_type, (*lhs->column)[0], (*rhs->column)[0]))
+    else if (lhs_is_const && !isSameConstantValue(lhs->result_type, *lhs->column, *rhs->column))
         return false;
 
     switch (lhs->type)
@@ -167,7 +179,7 @@ void collectFoldedConstants(const QueryTreeNodePtr & node, FoldedConstants & fol
     if (const auto * constant_node = node->as<ConstantNode>(); constant_node && constant_node->hasSourceExpression())
         folded_constants.emplace(
             constant_node->getSourceExpression()->toAST()->getColumnName(),
-            std::make_pair(constant_node->getResultType(), constant_node->getValue()));
+            std::make_pair(constant_node->getResultType(), ColumnPtr(constant_node->getColumn())));
 
     for (const auto & child : node->getChildren())
         if (child)
@@ -231,7 +243,7 @@ bool foldedConstantMatches(const ConstantNode & constant_node, const FoldedConst
         return isEnumCastIntroducedByRewrite(constant_node, folded_constants);
 
     const auto & [type, value] = it->second;
-    return type->equals(*constant_node.getResultType()) && isSameConstantValue(type, value, constant_node.getValue());
+    return type->equals(*constant_node.getResultType()) && isSameConstantValue(type, *value, *constant_node.getColumn());
 }
 
 bool foldedConstantsMatch(const QueryTreeNodePtr & node, const FoldedConstants & folded_constants)
