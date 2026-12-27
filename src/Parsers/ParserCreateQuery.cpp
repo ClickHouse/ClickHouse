@@ -1252,6 +1252,9 @@ bool ParserTableOverrideDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expecte
     ASTPtr sample_by;
     ASTPtr ttl_table;
 
+    /// A key with a top-level alias would be formatted as `(expr) AS alias`, which cannot be parsed back.
+    auto parse_key = [&](ASTPtr & key) { return expression_p.parse(pos, key, expected) && !key->hasAlias(); };
+
     if (is_standalone)
     {
         if (!s_table_override.ignore(pos, expected))
@@ -1277,28 +1280,28 @@ bool ParserTableOverrideDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expecte
 
         if (!partition_by && s_partition_by.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, partition_by, expected))
+            if (parse_key(partition_by))
                 continue;
             return false;
         }
 
         if (!primary_key && s_primary_key.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, primary_key, expected))
+            if (parse_key(primary_key))
                 continue;
             return false;
         }
 
         if (!order_by && s_order_by.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, order_by, expected))
+            if (parse_key(order_by))
                 continue;
             return false;
         }
 
         if (!sample_by && s_sample_by.ignore(pos, expected))
         {
-            if (expression_p.parse(pos, sample_by, expected))
+            if (parse_key(sample_by))
                 continue;
             return false;
         }
@@ -2894,9 +2897,15 @@ You can't decompress ClickHouse database files with external utilities like `lz4
 Compression is supported for the following table engines:
 
 - [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family. Supports column compression codecs and selecting the default compression method by [compression](/reference/settings/server-settings/settings/other#compression) settings.
-- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default and supports column compression codecs.
+- [Log](/reference/engines/table-engines/log-family/index) family. Uses `ZSTD(3)` by default. `Log` and `TinyLog` support column compression codecs, `StripeLog` supports only the default compression.
 - [Set](/reference/engines/table-engines/special/set). Only supported the default compression.
 - [Join](/reference/engines/table-engines/special/join). Only supported the default compression.
+
+Since version 27.1, table engines that don't apply column codecs refuse them, for example `StripeLog`, `File`, `S3` or `SQLite`.
+So does `INSERT INTO FUNCTION` for a codec in the structure of such a table function, for example `file`.
+`CREATE TABLE ... AS` another table drops the copied codecs for these engines, except an encryption codec, which is refused.
+Engines that store no table data of their own, such as `Memory`, `Null`, `Buffer`, `Distributed` and `Merge`, accept them.
+Tables created by earlier versions still load.
 
 ClickHouse supports general purpose codecs and specialized codecs.
 
