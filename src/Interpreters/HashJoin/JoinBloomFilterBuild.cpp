@@ -220,6 +220,9 @@ leaveBloomFiltersToJoin(const TableJoin & table_join, const Block & right_keys, 
             !AdaptiveSetRuntimeFilter::isDataTypeSupported(descriptor.filter_type)
             || DenseBitsetRuntimeFilter::isDataTypeSupported(descriptor.filter_type))
             skip_reason = "the stream filter of its type is never a Bloom filter";
+        /// The stream filter hashes a tuple key by its elements, while the join hashes the bytes of the key.
+        else if (isTuple(removeLowCardinalityAndNullable(descriptor.filter_type)))
+            skip_reason = "the stream filter hashes a tuple key by its elements";
         if (skip_reason)
         {
             LOG_TRACE(log, "The join does not take over the runtime filter {}: {}", descriptor.filter_key, skip_reason);

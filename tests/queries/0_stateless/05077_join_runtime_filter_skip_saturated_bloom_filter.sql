@@ -27,7 +27,8 @@ SELECT count() FROM t_rf_left SEMI LEFT JOIN t_rf_right USING (k);
 SELECT count() FROM t_rf_left SEMI LEFT JOIN t_rf_right USING (k);
 
 -- The statistics count distinct pairs, which only bounds the distinct values of the per-column filters:
--- those are sized by the count, but never skipped.
+-- those are sized by the count, but never skipped. The filter on the tuple of the keys has exactly these pairs
+-- as its keys, so it is skipped on the second run.
 SELECT count() FROM t_rf_left_pair SEMI LEFT JOIN t_rf_right_pair USING (a, b);
 SELECT count() FROM t_rf_left_pair SEMI LEFT JOIN t_rf_right_pair USING (a, b);
 

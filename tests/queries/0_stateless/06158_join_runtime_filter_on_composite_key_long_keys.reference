@@ -1,0 +1,31 @@
+-- bloom filter
+50	62475
+50	62475
+50	62475
+50	62475
+-- exact set
+50	62475
+-- exact set full of bytes
+50	62475
+BuildRuntimeFilter (Build runtime join filter on key tuple)
+Runtime filter (bloom filter)
+BuildRuntimeFilter (Build runtime join filter on k)
+Runtime filter (exact set, 50 unique keys)
+BuildRuntimeFilter (Build runtime join filter on ends)
+Runtime filter (bloom filter)
+-- LowCardinality keys
+50	62475
+BuildRuntimeFilter (Build runtime join filter on key tuple)
+Runtime filter (exact set, 50 unique keys)
+BuildRuntimeFilter (Build runtime join filter on k)
+Runtime filter (exact set, 50 unique keys)
+BuildRuntimeFilter (Build runtime join filter on ends)
+Runtime filter (exact set, 50 unique keys)
+-- no filters
+50	62475
+-- rows rejected by the filters
+06158_bloom_ends	1
+06158_bloom_fixed	1
+06158_bloom_middle	1
+06158_bytes_ends	1
+06158_exact_middle	1
