@@ -1,6 +1,7 @@
 #include <Interpreters/substituteLambdaAliases.h>
 
 #include <Common/checkStackSize.h>
+#include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -32,10 +33,32 @@ VectorWithMemoryTracking<String> getLambdaParameterNames(const ASTFunction & lam
     return names;
 }
 
+/// Whether `ast` refers to one of `names`. A parameter of a nested lambda with one of these names shadows it in the body:
+/// `x` in `arrayMap(x -> x + 1, ...)` is not the `x` of `names`.
 bool hasIdentifier(const ASTPtr & ast, const VectorWithMemoryTracking<String> & names)
 {
+    checkStackSize();
+
     if (const auto * identifier = ast->as<ASTIdentifier>())
         return std::find(names.begin(), names.end(), identifier->name()) != names.end();
+
+    if (const auto * function = ast->as<ASTFunction>(); function && function->arguments && isASTLambdaFunction(*function))
+    {
+        auto parameters = getLambdaParameterNames(*function);
+        VectorWithMemoryTracking<String> free_names;
+        for (const auto & name : names)
+            if (std::find(parameters.begin(), parameters.end(), name) == parameters.end())
+                free_names.push_back(name);
+        if (free_names.empty())
+            return false;
+
+        const auto & arguments = function->arguments->children;
+        for (size_t i = 1; i < arguments.size(); ++i)
+            if (hasIdentifier(arguments[i], free_names))
+                return true;
+        return false;
+    }
+
     for (const auto & child : ast->children)
         if (hasIdentifier(child, names))
             return true;
@@ -113,7 +136,8 @@ void substituteLambdaAliasesImpl(
     const LambdaAliases & aliases,
     VectorWithMemoryTracking<const IAST *> & lambdas,
     VectorWithMemoryTracking<String> & lambda_parameters,
-    VectorWithMemoryTracking<String> & expanding)
+    VectorWithMemoryTracking<String> & expanding,
+    ExpandedASTBudget & budget)
 {
     checkStackSize();
 
@@ -131,7 +155,8 @@ void substituteLambdaAliasesImpl(
             return;
 
         String alias = identifier->tryGetAlias();
-        ast = it->second.expression->clone();
+        /// A chain of aliases, each referring to the previous one twice, doubles with every alias, so the copies are counted.
+        ast = budget.replace(ast, it->second.expression);
         ast->setAlias(alias);
 
         /// The expression may refer to other aliases of lambdas, which are not seen outside them either: `(a AS c) + (c AS z)`.
@@ -141,7 +166,7 @@ void substituteLambdaAliasesImpl(
         VectorWithMemoryTracking<const IAST *> defining_scope_lambdas;
         VectorWithMemoryTracking<String> defining_scope_parameters;
         expanding.push_back(name);
-        substituteLambdaAliasesImpl(ast, aliases, defining_scope_lambdas, defining_scope_parameters, expanding);
+        substituteLambdaAliasesImpl(ast, aliases, defining_scope_lambdas, defining_scope_parameters, expanding, budget);
         expanding.pop_back();
         return;
     }
@@ -161,7 +186,7 @@ void substituteLambdaAliasesImpl(
 
     auto & arguments = function->arguments->children;
     for (size_t i = is_lambda ? 1 : 0; i < arguments.size(); ++i)
-        substituteLambdaAliasesImpl(arguments[i], aliases, lambdas, lambda_parameters, expanding);
+        substituteLambdaAliasesImpl(arguments[i], aliases, lambdas, lambda_parameters, expanding, budget);
 
     if (is_lambda)
     {
@@ -176,6 +201,7 @@ void collectCompoundAliases(
     const ASTPtr & ast,
     VectorWithMemoryTracking<String> & compound_aliases,
     UnorderedSetWithMemoryTracking<String> & used_names,
+    UnorderedSetWithMemoryTracking<String> & referenced_names,
     bool inside_subquery)
 {
     checkStackSize();
@@ -196,10 +222,13 @@ void collectCompoundAliases(
         used_names.insert(identifier->name());
         if (!identifier->name_parts.empty())
             used_names.insert(identifier->name_parts.front());
+        /// `c.x AS \`c.x\`` defines the alias by the column, and does not refer to it.
+        if (!inside_subquery && identifier->name() != alias)
+            referenced_names.insert(identifier->name());
     }
 
     for (const auto & child : ast->children)
-        collectCompoundAliases(child, compound_aliases, used_names, inside_subquery);
+        collectCompoundAliases(child, compound_aliases, used_names, referenced_names, inside_subquery);
 }
 
 /// Renames the compound aliases and the identifiers that refer to them, outside the expressions that define them.
@@ -270,7 +299,11 @@ void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, cons
 {
     VectorWithMemoryTracking<String> compound_aliases;
     UnorderedSetWithMemoryTracking<String> used_names;
-    collectCompoundAliases(ast, compound_aliases, used_names, /*inside_subquery=*/ false);
+    UnorderedSetWithMemoryTracking<String> referenced_names;
+    collectCompoundAliases(ast, compound_aliases, used_names, referenced_names, /*inside_subquery=*/ false);
+    /// An alias that nothing refers to keeps its name, which can be seen in the result: it names an element of a tuple
+    /// with `enable_named_columns_in_function_tuple`, and a name with a dot does not.
+    std::erase_if(compound_aliases, [&](const String & alias) { return !referenced_names.contains(alias); });
     if (compound_aliases.empty())
         return;
 
@@ -296,7 +329,7 @@ void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, cons
     renameCompoundAliasesImpl(ast, new_names, defining_aliases);
 }
 
-void substituteLambdaAliases(ASTPtr & ast)
+void substituteLambdaAliases(ASTPtr & ast, size_t max_expanded_ast_elements)
 {
     LambdaAliases aliases;
     UnorderedSetWithMemoryTracking<String> outer_aliases;
@@ -310,7 +343,8 @@ void substituteLambdaAliases(ASTPtr & ast)
 
     VectorWithMemoryTracking<const IAST *> lambdas;
     VectorWithMemoryTracking<String> expanding;
-    substituteLambdaAliasesImpl(ast, aliases, lambdas, lambda_parameters, expanding);
+    ExpandedASTBudget budget(max_expanded_ast_elements, *ast, "aliases");
+    substituteLambdaAliasesImpl(ast, aliases, lambdas, lambda_parameters, expanding, budget);
 }
 
 }

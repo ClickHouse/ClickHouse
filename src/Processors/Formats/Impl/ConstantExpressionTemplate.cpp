@@ -48,6 +48,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_named_columns_in_function_tuple;
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -236,7 +237,7 @@ public:
     ContextPtr context;
     const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec;
     size_t token_info_index = 0;
-    /// Inside the set of `IN` the literals are not replaced.
+    /// Inside the set of `IN` (an enumeration of values) the literals are not replaced.
     bool inside_set_of_in = false;
 
     ReplaceLiteralsVisitor(ContextPtr context_, const VectorWithMemoryTracking<std::optional<LiteralTokenInfo>> & token_info_vec_)
@@ -296,7 +297,11 @@ private:
             if (idx < force_nullable_arguments.size())
                 force_nullable_arguments[idx] = true;
 
+        /// Only an enumeration of values (`x IN (1, 2)`, `x IN [1, 2]`) is a constant set. Any other function on the right of
+        /// `IN` (`x IN range(3)`) is calculated as an array, and its literals can become placeholders.
+        bool was_inside_set_of_in = std::exchange(inside_set_of_in, inside_set_of_in && (function.name == "tuple" || function.name == "array"));
         visitChildren(function.arguments, dont_visit_children, force_nullable_arguments, functionIsInOrGlobalInOperator(function.name));
+        inside_set_of_in = was_inside_set_of_in;
     }
 
     bool visitIfLiteral(ASTPtr & ast, bool force_nullable)
@@ -548,7 +553,7 @@ ConstantExpressionTemplate::TemplateStructure::TemplateStructure(LiteralsInfo & 
     /// `TreeRewriter` also substituted the aliases defined in the bodies of lambdas outside them, where the analysis does not see them,
     /// and resolved a compound alias (`c.x`) by its full name, while the analysis looks up only its first part.
     renameCompoundAliases(expression, literals.getNamesAndTypesList(), "__values_compound_alias_");
-    substituteLambdaAliases(expression);
+    substituteLambdaAliases(expression, context->getSettingsRef()[Setting::max_expanded_ast_elements]);
     TreeOptimizer::foldIfWithConstantCondition(expression);
 
     /// After the `if` is replaced: the branch with an alias may become an argument of a tuple.

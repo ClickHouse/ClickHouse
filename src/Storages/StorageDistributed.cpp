@@ -463,7 +463,7 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
         ExecuteScalarSubqueriesVisitor(udf_scalar_subqueries_data).visit(folded_query);
     }
     renameCompoundAliases(folded_query, columns, "__sharding_key_compound_alias_");
-    substituteLambdaAliases(folded_query);
+    substituteLambdaAliases(folded_query, context->getSettingsRef()[Setting::max_expanded_ast_elements]);
     TreeOptimizer::foldIfWithConstantCondition(folded_query);
     return analyzeExpressionToActions(folded_query, columns, context, project, CompileExpressions::no, /*build_subquery_sets=*/ false);
 }
