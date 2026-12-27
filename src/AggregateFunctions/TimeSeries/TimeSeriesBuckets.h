@@ -105,16 +105,16 @@ private:
 
     ALWAYS_INLINE Bucket & getUncached(size_t index, size_t limit, bool may_move_to_array)
     {
-        /// An index inside the array, or right after it within the reserved capacity, takes no call.
+        /// An index inside the array, or ahead of it within the reserved capacity, takes no call.
         if (!map && index >= first)
         {
             const size_t slot = index - first;
             if (slot < slots.size())
                 return addToArray(slot);
-            if (slot == slots.size() && slot < slots.capacity() && slot < 2 * (count + 1))
+            if (slot < slots.capacity() && slot < 2 * (count + 1) && slot + 1 <= maxSlotsInMapMemory(count + 1))
             {
-                present.push_back(0);
-                slots.emplace_back();
+                present.resize(slot + 1);
+                slots.resize(slot + 1);
                 return addToArray(slot);
             }
         }
