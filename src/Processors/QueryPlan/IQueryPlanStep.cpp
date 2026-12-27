@@ -190,7 +190,8 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
     {
         if (header_columns.passesThrough(position))
         {
-            const auto it = needed.find(output_position++);
+            const auto it = needed.find(output_position);
+            ++output_position;
             if (it != needed.end() && has_free_names(input_header.getByPosition(position).name, it->second))
                 result.emplace(position, it->second);
             continue;
@@ -240,7 +241,8 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         if (passes_by)
         {
             input = &dag.addInput(column.name, column.type);
-            outputs.emplace_back(input, output_position++);
+            outputs.emplace_back(input, output_position);
+            ++output_position;
         }
 
         for (const auto & [subcolumn, name] : it->second)
