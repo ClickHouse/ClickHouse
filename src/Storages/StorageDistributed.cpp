@@ -1,12 +1,8 @@
 #include <Analyzer/IQueryTreeNode.h>
 #include <Storages/StorageDistributed.h>
 
-#include <Access/AccessControl.h>
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
-#include <Access/EnabledRolesInfo.h>
-#include <Access/SettingsProfilesInfo.h>
-#include <Access/User.h>
 
 #include <Databases/DatabaseBackup.h>
 #include <Databases/IDatabase.h>
@@ -201,7 +197,6 @@ namespace Setting
     extern const SettingsUInt64 parallel_distributed_insert_select;
     extern const SettingsBool prefer_localhost_replica;
     extern const SettingsBool prefer_global_in_and_join;
-    extern const SettingsBool serialize_query_plan;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
     extern const SettingsMap additional_table_filters;
@@ -401,6 +396,46 @@ KeyColumns getKeyColumns(const SelectQueryInfo & query_info, bool shards_finaliz
     }
 
     return result;
+}
+
+void checkRemoteTableConversionPreservesOrder(
+    const ContextPtr & local_context,
+    const StorageID & distributed_table_id,
+    const StorageMetadataPtr & declared_metadata,
+    const StorageID & remote_table_id,
+    const KeyColumns & key_columns)
+{
+    auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
+    if (!remote_table_storage)
+        return;
+
+    /// `ALIAS` columns cross the same cast, so they are compared too.
+    const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
+    const auto & declared_columns = declared_metadata->getColumns();
+    const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
+    for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
+    {
+        if (!key_columns.unknown && !key_columns.names.contains(remote_column.name))
+            continue;
+
+        auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
+        if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
+            throw Exception(
+                ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
+                "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
+                "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
+                "cannot be processed. Declare the column with "
+                "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
+                "a Nullable of it",
+                backQuoteIfNeed(remote_column.name),
+                remote_column.type->getName(),
+                remote_table_id.getNameForLogs(),
+                declared_column->type->getName(),
+                distributed_table_id.getNameForLogs(),
+                remote_column.type->getName(),
+                declared_column->type->getName());
+    }
 }
 
 std::string makeFormattedListOfShards(const ClusterPtr & cluster)
@@ -798,35 +833,7 @@ QueryProcessingStage::Enum StorageDistributed::getQueryProcessingStage(
         }
     }
 
-    const auto stage = chooseQueryProcessingStage(to_stage, settings, nodes, query_info);
-
-    /// The query was analyzed against the columns declared here, but a shard resolves the remote
-    /// table's own columns and sorts by those. `read` casts the shard's result to the declared types
-    /// only afterwards (`createLocalPlan`, `RemoteQueryExecutor::adaptBlockStructure`), so a cast that
-    /// does not preserve the order, say `String` to `Int8`, reorders the values after they were sorted,
-    /// while the initiator takes the shards' order on trust: it merges the streams as sorted, cuts them
-    /// with LIMIT and applies DISTINCT and LIMIT BY to them as sorted, and in a debug build
-    /// `DistinctSortedStreamTransform` throws `Equal values are not contiguous`. A shard sorts and
-    /// applies its preliminary LIMIT at every stage from `WithMergeableState` on, and `FetchColumns`
-    /// is not a stage this storage can be read at (the shard query is built from the whole query
-    /// tree), so there is no stage to fall back to: refuse the query instead of returning wrong rows.
-    /// `StorageMerge` refuses the same conversion for its children by dropping to `FetchColumns`.
-    /// Only the columns the query sorts by matter: without ORDER BY the shards' sort is not relied
-    /// upon at all, and a column that no sorting key expression reads is just carried along, so a
-    /// table with one sloppily declared column keeps working as long as nothing orders by it.
-    /// The same holds for GROUP BY, LIMIT BY and DISTINCT, but only while the initiator redoes them
-    /// over the converted values: at `Complete` and the stages above it (a single shard,
-    /// `distributed_group_by_no_merge`, a GROUP BY by the sharding key) a shard finalizes them by its
-    /// own type, and a conversion that merges distinct values leaves duplicate groups behind.
-    if (nodes > 0)
-    {
-        const auto key_columns = getKeyColumns(query_info, stage >= QueryProcessingStage::Complete);
-        if (!key_columns.none())
-            checkRemoteTableConversionPreservesOrder(
-                local_context, storage_snapshot, cluster, key_columns.unknown ? std::nullopt : std::make_optional(key_columns.names));
-    }
-
-    return stage;
+    return chooseQueryProcessingStage(to_stage, settings, nodes, query_info);
 }
 
 QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
@@ -888,128 +895,6 @@ QueryProcessingStage::Enum StorageDistributed::chooseQueryProcessingStage(
     }
 
     return QueryProcessingStage::WithMergeableState;
-}
-
-void StorageDistributed::checkRemoteTableConversionPreservesOrder(
-    ContextPtr local_context,
-    const StorageSnapshotPtr & storage_snapshot,
-    const ClusterPtr & cluster,
-    const std::optional<NameSet> & key_columns) const
-{
-    if (remote_table_function_ptr)
-        return;
-
-    /// A replica on this server reads `remote_table` here, whatever `prefer_localhost_replica` says; nothing is known about the
-    /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
-    /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
-    /// A local replica that `SelectStreamFactory::createForShardImpl` queries over TCP instead starts in the default database of
-    /// the session's user, or of the server. A serialized plan names the table in the `default_database` of the shard's first
-    /// replica, or in the current database, whichever replica serves it; but `RemoteQueryExecutor::sendQueryUnlocked` falls back
-    /// to SQL when a replica does not support the plan's version, so both databases are checked then.
-    const auto & settings = local_context->getSettingsRef();
-    const bool serialized_plan = settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge]
-        && !local_context->canUseOffsetParallelReplicas();
-    const auto session_default_database = [&](const Cluster::Address & replica) -> String
-    {
-        const auto & access_control = local_context->getAccessControl();
-        const String & user_name = replica.cluster_secret.empty() ? replica.user : local_context->getClientInfo().initial_user;
-        auto user_id = access_control.find<User>(user_name);
-        if (auto user = user_id ? access_control.tryRead<User>(*user_id) : nullptr)
-        {
-            if (!user->default_database.empty())
-                return user->default_database;
-            /// `executeQuery` applies a `database` setting from the user's profiles when the user has no default database.
-            auto enabled_roles = access_control.getEnabledRolesInfo(user->granted_roles.findGranted(user->default_roles), {});
-            auto enabled_profiles = access_control.getEnabledSettingsInfo(
-                *user_id, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
-            String profile_database;
-            for (const auto & change : enabled_profiles->settings)
-                if (change.name == "database")
-                    profile_database = change.value.safeGet<String>();
-            if (!profile_database.empty())
-                return profile_database;
-        }
-        return local_context->getGlobalContext()->getCurrentDatabase();
-    };
-
-    const auto & shards_info = cluster->getShardsInfo();
-    const auto & shards_addresses = cluster->getShardsAddresses();
-    NameOrderedSet remote_database_names;
-    for (size_t shard_index = 0; shard_index < shards_info.size(); ++shard_index)
-    {
-        const Cluster::Addresses no_replicas;
-        const auto & replicas = shard_index < shards_addresses.size() ? shards_addresses[shard_index] : no_replicas;
-        const bool parallel_replicas_enabled = replicas.size() > 1 && local_context->canUseTaskBasedParallelReplicas()
-            && !local_context->isSQLSecurityOverriddenBody();
-        const bool use_local_plan = shards_info[shard_index].isLocal() && settings[Setting::prefer_localhost_replica]
-            && !parallel_replicas_enabled;
-        /// Without the table here, `SelectStreamFactory::createForShardImpl` reads the shard over TCP, this server included.
-        bool local_plan_reads_local_replica = use_local_plan;
-        if (use_local_plan)
-        {
-            const StorageID local_table_id{remote_database.empty() ? local_context->getCurrentDatabase() : remote_database, remote_table};
-            remote_database_names.insert(local_table_id.database_name);
-            local_plan_reads_local_replica = !shards_info[shard_index].hasRemoteConnections()
-                || DatabaseCatalog::instance().isTableExist(local_table_id, local_context);
-        }
-        for (const auto & replica : replicas)
-        {
-            if (!replica.is_this_server || (replica.is_local && local_plan_reads_local_replica))
-                continue;
-            if (!remote_database.empty())
-            {
-                remote_database_names.insert(remote_database);
-                continue;
-            }
-            if (!replica.default_database.empty())
-                remote_database_names.insert(replica.default_database);
-            else
-                remote_database_names.insert(session_default_database(replica));
-            if (serialized_plan)
-                remote_database_names.insert(shards_info[shard_index].default_database.empty()
-                    ? local_context->getCurrentDatabase() : shards_info[shard_index].default_database);
-        }
-    }
-
-    /// `ALIAS` columns cross the same cast, so they are compared too.
-    const GetColumnsOptions order_relevant_columns(GetColumnsOptions::AllPhysicalAndAliases);
-    const auto & declared_columns = storage_snapshot->metadata->getColumns();
-    for (const auto & remote_database_name : remote_database_names)
-    {
-        StorageID remote_table_id{remote_database_name, remote_table};
-        auto remote_table_storage = DatabaseCatalog::instance().tryGetTable(remote_table_id, local_context);
-        if (!remote_table_storage)
-            continue;
-
-        const auto remote_metadata = remote_table_storage->getInMemoryMetadataPtr(local_context, false);
-        for (const auto & remote_column : remote_metadata->getColumns().get(order_relevant_columns))
-        {
-            /// A column no key reads is converted above the shards' sort and reductions like any other
-            /// expression: its values are wrong nowhere, they are simply carried along, so a mismatch
-            /// there is none of this check's business. `std::nullopt` means the key columns are unknown
-            /// and every column has to be checked.
-            if (key_columns && !key_columns->contains(remote_column.name))
-                continue;
-
-            auto declared_column = declared_columns.tryGetColumn(order_relevant_columns, remote_column.name);
-            if (declared_column && !conversionPreservesOrder(*remote_column.type, *declared_column->type))
-                throw Exception(
-                    ErrorCodes::INCOMPATIBLE_COLUMNS,
-                    "Column {} has type {} in the shard table {} and type {} in the Distributed table {}, and converting "
-                    "between them does not preserve the order or the distinctness of values: the shards would sort, group or "
-                    "deduplicate by {} and the initiator would treat their result as if it were done by {}, so the query "
-                    "cannot be processed. Declare the column with "
-                    "the shard table's type, or with a type it converts to without reordering, such as a wider integer or "
-                    "a Nullable of it",
-                    backQuoteIfNeed(remote_column.name),
-                    remote_column.type->getName(),
-                    remote_table_id.getNameForLogs(),
-                    declared_column->type->getName(),
-                    getStorageID().getNameForLogs(),
-                    remote_column.type->getName(),
-                    declared_column->type->getName());
-        }
-    }
 }
 
 /// Reuses the logic of isPartitionKeySuitsGroupByKey in useDataParallelAggregation.cpp
@@ -1404,6 +1289,24 @@ void StorageDistributed::read(
             header,
             storage_snapshot,
             processed_stage);
+
+    /// A shard sorts and applies its preliminary `LIMIT` before the initiator casts the result to the
+    /// declared types. A conversion such as `String` to `Int8` can therefore change which rows survive.
+    /// At `Complete` or above the shard also finalizes `GROUP BY`, `LIMIT BY` and `DISTINCT`, so a cast
+    /// that merges distinct values can leave duplicate groups. `Distributed` cannot use `FetchColumns`
+    /// to move these operations above the cast.
+    ///
+    /// Get the keys from the original query tree, but wait until the read path is chosen to check them.
+    /// Even a preferred local replica can be queried over TCP if its table is missing or stale.
+    auto key_columns = getKeyColumns(query_info, processed_stage >= QueryProcessingStage::Complete);
+    if (!remote_table_function_ptr && !key_columns.none())
+    {
+        select_stream_factory.check_local_table = [local_context, table_id = getStorageID(), metadata = storage_snapshot->metadata,
+                                                  table = remote_table, keys = std::move(key_columns)](const String & database)
+        {
+            checkRemoteTableConversionPreservesOrder(local_context, table_id, metadata, StorageID{database, table}, keys);
+        };
+    }
 
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
     auto shard_filter_generator = ClusterProxy::getShardFilterGeneratorForCustomKey(
