@@ -200,6 +200,8 @@ std::optional<ElasticsearchFieldInfo> tryBuildFieldInfo(
             return std::nullopt;
 
         field_info.query_path = joinPath(path, *keyword_subfield);
+        if (mapping_structure.runtime_names.contains(field_info.query_path))
+            return std::nullopt;
 
         auto it = fields_parameters_map.find(field_info.query_path);
         if (it == fields_parameters_map.end())
@@ -238,6 +240,9 @@ std::optional<ElasticsearchFieldInfo> tryBuildFieldInfo(
 
 ElasticsearchFieldCatalog buildCatalog(const Poco::JSON::Object::Ptr & mapping, const Poco::JSON::Object::Ptr & mapping_with_fields)
 {
+    if (!mapping->optValue<bool>("enabled", true))
+        return {};
+
     ElasticsearchFieldCatalog catalog;
     MappingStructure mapping_structure;
     FieldParametersMap fields_parameters_map;
@@ -247,7 +252,16 @@ ElasticsearchFieldCatalog buildCatalog(const Poco::JSON::Object::Ptr & mapping, 
     if (auto runtime = mapping->getObject("runtime"))
     {
         for (const auto & [name, _] : *runtime)
+        {
             mapping_structure.runtime_names.insert(name);
+
+            auto subfields = runtime->getObject(name)->getObject("fields");
+            if (!subfields)
+                continue;
+
+            for (const auto & [subfield_name, subfield_value] : *subfields)
+                mapping_structure.runtime_names.insert(joinPath(name, subfield_name));
+        }
     }
 
     collectFieldParameters(mapping_with_fields, fields_parameters_map);

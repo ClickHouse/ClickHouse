@@ -834,9 +834,19 @@ def test_basic_auth_with_forbidden_authorization():
 
 
 PUSHDOWN_MAPPING = {
-    "runtime": {"hidden": {"type": "long", "script": {"source": "emit(2)"}}},
+    "runtime": {
+        "hidden": {"type": "long", "script": {"source": "emit(2)"}},
+        "obj": {
+            "type": "composite",
+            "script": {"source": "emit(['k': 2])"},
+            "fields": {"k": {"type": "long"}},
+        },
+        "title.keyword": {"type": "keyword", "script": {"source": "emit('other')"}},
+    },
     "properties": {
         "hidden": {"type": "long"},
+        "obj": {"properties": {"k": {"type": "long"}, "z": {"type": "long"}}},
+        "title": {"type": "text", "fields": {"keyword": {"type": "keyword"}}},
         "n": {"type": "long"},
         "k": {"type": "long"},
         "small": {"type": "integer"},
@@ -887,6 +897,8 @@ PUSHDOWN_DOCUMENTS = {
     27: {"nv": "NULL"},
     28: {"hidden": 1},
     29: {"nest": {"k": "v"}},
+    30: {"obj": {"k": 1, "z": 1}},
+    31: {"title": "Hello"},
 }
 
 
@@ -975,6 +987,23 @@ def test_filter_pushdown_numbers(pushdown_index):
         condition="document.flag::Nullable(Bool) = true",
         pushed_filter={"term": {"flag": True}},
         expected_ids=[4],
+    )
+
+    # The cast to `Int64` drops the fraction of these constants.
+    for condition, expected_ids in [
+        ("document.n::Nullable(Int64) < toDecimal64('7.5', 1)", [1, 3]),
+        ("document.n::Nullable(Int64) > toDecimal64('-1.5', 1)", [1, 2, 3]),
+        ("document.n::Nullable(Int64) < toDateTime64('1970-01-01 00:00:07.5', 3)", [1, 3]),
+        ("document.n::Int64 < toDecimal64('0.5', 1)", all_ids_except(2, 3)),
+    ]:
+        check_filter_pushdown(
+            table_function, condition, pushed_filter=None, expected_ids=expected_ids
+        )
+    check_filter_pushdown(
+        table_function,
+        condition="document.n::Nullable(Int64) < toDecimal64('8', 1)",
+        pushed_filter={"range": {"n": {"lt": 8}}},
+        expected_ids=[1, 3],
     )
 
 
@@ -1247,6 +1276,18 @@ def test_filter_pushdown_date_type(pushdown_index):
         session_timezone="Asia/Tokyo",
     )
 
+    # The typed path reads a date without a time zone as Tokyo time, and `CAST` does not change this.
+    typed_tokyo = elasticsearch_table_function(
+        pushdown_index,
+        extra_arguments="structure = 'document JSON(ts Nullable(DateTime64(3, \\'Asia/Tokyo\\')))'",
+    )
+    check_filter_pushdown(
+        typed_tokyo,
+        condition="document.ts::Nullable(DateTime64(3, 'UTC')) < '2026-01-01 05:00:00'",
+        pushed_filter=None,
+        expected_ids=[14, 16],
+    )
+
     # The year 1900 does not fit into `DateTime` and becomes 2036.
     check_filter_pushdown(
         table_function,
@@ -1340,6 +1381,26 @@ def test_filter_pushdown_mapping_parameters(pushdown_index):
         pushed_filter=None,
         expected_ids=[28],
     )
+    # The composite runtime field hides `obj.k`, but not `obj.z`.
+    check_filter_pushdown(
+        table_function,
+        condition="document.obj.k::Nullable(Int64) = 1",
+        pushed_filter=None,
+        expected_ids=[30],
+    )
+    check_filter_pushdown(
+        table_function,
+        condition="document.obj.z::Nullable(Int64) = 1",
+        pushed_filter={"term": {"obj.z": 1}},
+        expected_ids=[30],
+    )
+    # The runtime field hides the multi-field `title.keyword`.
+    check_filter_pushdown(
+        table_function,
+        condition="document.title::Nullable(String) = 'Hello'",
+        pushed_filter=None,
+        expected_ids=[31],
+    )
     # A usual query does not find the fields of `nested` objects.
     check_filter_pushdown(
         table_function,
@@ -1423,6 +1484,20 @@ def test_filter_pushdown_different_mappings():
         condition,
         pushed_filter=None,
         expected_ids=[1, 1],
+    )
+
+
+def test_filter_pushdown_disabled_mapping():
+    create_index_with_documents(
+        "disabled_mapping",
+        [{"s": "hello"}],
+        mapping={"enabled": False, "properties": {"s": {"type": "keyword"}}},
+    )
+    check_filter_pushdown(
+        elasticsearch_table_function("disabled_mapping"),
+        condition="document.s::Nullable(String) = 'hello'",
+        pushed_filter=None,
+        expected_ids=[1],
     )
 
 

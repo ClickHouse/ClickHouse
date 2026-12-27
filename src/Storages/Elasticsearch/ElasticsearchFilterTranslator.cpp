@@ -256,6 +256,10 @@ std::optional<FieldRef> resolveField(const ActionsDAG::Node * node, const NamesA
     bool missing_field_gives_null = can_be_null(input->result_type) && can_be_null(node->result_type);
 
     auto type = removeLowCardinalityAndNullable(node->result_type);
+    if (source_path->kind == ElasticsearchSubcolumnPath::Kind::Path && !isDynamic(input->result_type)
+        && removeLowCardinalityAndNullable(input->result_type)->getName() != type->getName())
+        return std::nullopt;
+
     bool read_without_conversion = source_path->kind == ElasticsearchSubcolumnPath::Kind::TypedSubcolumn
         && removeLowCardinalityAndNullable(input->result_type)->equals(*type);
     bool read_from_dynamic = source_path->kind == ElasticsearchSubcolumnPath::Kind::TypedSubcolumn
@@ -519,7 +523,16 @@ ColumnPtr castValuesAccurate(const ColumnWithTypeAndName & values, const DataTyp
     for (size_t i = 0; i < nullable.size(); ++i)
         if (nullable.isNullAt(i))
             return nullptr;
-    return nullable.getNestedColumnPtr();
+
+    auto result = nullable.getNestedColumnPtr();
+    if (isInteger(type))
+    {
+        auto restored = castColumn({result, type, ""}, values.type);
+        for (size_t i = 0; i < result->size(); ++i)
+            if (restored->compareAt(i, i, *converted_to_full_column.column, 1) != 0)
+                return nullptr;
+    }
+    return result;
 }
 
 bool wouldLoseDocumentsWithMissingField(const IColumn & converted, const DataTypePtr & type, const Predicate & predicate)

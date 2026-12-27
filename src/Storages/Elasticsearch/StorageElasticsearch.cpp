@@ -532,6 +532,7 @@ Recommendations:
 - We recommend that you specify the types of the fields that you use in filters. ClickHouse does not send a condition on a field without a type, such as `document.level = 'error'`.
 - `Nullable` types are usually the best choice, because any field can be missing in an Elasticsearch document. For dates, we recommend `Nullable(DateTime64(3, 'UTC'))`.
 - If a field can contain arrays, it is better not to specify a scalar type for it.
+- Filter pushdown uses the current mapping of the index. If the mapping changed after documents were indexed, for example `ignore_above` was increased or a `.keyword` field was added, Elasticsearch does not index the old documents again, and a filter on this field can skip them. To index them again, run `_update_by_query` in Elasticsearch.
 - Filter pushdown works best when the matching documents form a continuous range in the order in which Elasticsearch stores them, much longer than `page_size`. Then the query is usually fast even if many documents match. An example is a time range, when the documents were indexed in the order of time.
 - If there are many gaps between the matching documents, filter pushdown helps only when few documents match. Otherwise, the query can be many times slower than without pushdown: Elasticsearch stores documents in compressed blocks, and it can decompress the same block again for each document that it returns. The operator does not matter: a condition such as `document.price < 100` can also match documents with many gaps between them.
 
@@ -588,6 +589,7 @@ CREATE TABLE logs ENGINE = Elasticsearch(my_elasticsearch, index = 'logs');
 - Only filters are sent to Elasticsearch: the `query` parameter and, with [filter pushdown](#filter-pushdown), some of the `WHERE` conditions. For full-text search, use `query`. Aggregations, sorting, `size`, highlighting and other parts of a search body are not available; use SQL instead.
 - Documents are returned in the order in which Elasticsearch stores them, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
 - The `JSON` column holds the `_source` of each document. Values that exist only in the index are not available: multi-fields such as `title.keyword`, `copy_to` fields, runtime fields and stored fields.
+- Elasticsearch reads a number in a `date` field as milliseconds by default, but ClickHouse reads it as seconds, so the date and the filters on it are wrong. If your documents store dates as integer milliseconds, specify the type `Nullable(DateTime64(3, 'UTC'))` in the `JSON` column and set `input_format_read_datetime_number_as_raw_value = 1`.
 - `count()` reads every document; `count(_id)` reads only the document ids.
 - `LIMIT 10` still downloads a whole page of `page_size` documents.
 - A `knn` query returns up to `k` nearest neighbors from each shard, so an index with several shards returns more than `k` documents. Without `k`, Elasticsearch uses `page_size` as `k`.
