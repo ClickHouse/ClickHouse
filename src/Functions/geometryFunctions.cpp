@@ -2254,23 +2254,25 @@ public:
                         throw Exception(
                             ErrorCodes::LOGICAL_ERROR, "Function {} cannot combine its results for the members of a collection", getName());
 
-                    /// Every combination of the members of two collections is a call, and a collection can have thousands
-                    /// of points. These policies are the ones of the functions whose result for a union of geometries
-                    /// follows from the results for the geometries, so the points and the lines of a large collection
-                    /// are taken as one geometry each.
+                    /// A function of two geometries with these policies is one whose result for a union of geometries
+                    /// follows from its results for the geometries (the distance, an intersection). A collection can have
+                    /// thousands of points, and every combination of the members of two collections is a call:
+                    /// the points and the lines of a collection are taken as one geometry each, which also gives
+                    /// the result of the multi-geometry of them in every bit. A function of one geometry is called
+                    /// for the members as they are: whether a geometry is simple is not what its lines are together.
                     /// The collection of a constant argument stays as it is for the next rows: the members that
                     /// the function is called for are kept apart.
                     fold_members.clear();
                     for (const size_t position : expanded_positions)
                         fold_members.push_back(collections[position].members);
 
-                    if (expanded_positions.size() > 1 && policy != GeometryCollectionPolicy::Sum && policy != GeometryCollectionPolicy::Max)
+                    if (geometry_positions.size() > 1 && policy != GeometryCollectionPolicy::Sum && policy != GeometryCollectionPolicy::Max)
                     {
                         if (merged_for_pairs.empty())
                             merged_for_pairs.resize(arity);
                         for (size_t k = 0; k < expanded_positions.size(); ++k)
                         {
-                            if (fold_members[k].size() >= Geo::MembersWithMergedPointsAndLines::min_members)
+                            if (fold_members[k].size() > 1)
                                 fold_members[k] = merged_for_pairs[expanded_positions[k]].assign(fold_members[k]);
                         }
                     }

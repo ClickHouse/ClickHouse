@@ -49,14 +49,13 @@ void membersOfOneDimension(std::span<const GeometryView> members, Geometry & res
   * cannot. The members without points are left out.
   *
   * It is for a function of two geometries whose result for a union of geometries follows from its results
-  * for the geometries (the distance, an intersection): for two collections it is computed for every pair of their
-  * members, and a collection can have thousands of points, which are one geometry here.
+  * for the geometries (the distance, an intersection). Such a function is computed for the members of a collection,
+  * and a collection can have thousands of points, which are one geometry here: one call in place of thousands, and
+  * the same result as for the `MultiPoint` of the points in every bit.
   */
 class MembersWithMergedPointsAndLines
 {
 public:
-    /// A collection of that many members and more is worth the copy of its points.
-    static constexpr size_t min_members = 8;
 
     /// The result refers to the object and to the members that were given.
     std::span<const GeometryView> assign(std::span<const GeometryView> members);

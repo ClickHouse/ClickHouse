@@ -586,8 +586,10 @@ struct Parameter<Geo::Geometry &>
 /// The members of two geometries that can be collections that are the nearest to each other, by a function of the distance
 /// between two geometries (it returns nothing if one of them is empty): the functions of the nearest points
 /// of two geometries are computed for them. False if there are no such members.
-/// The points and the lines of a large collection are one member each (`merged` is the memory for them, which
-/// the result refers to), so that two collections of thousands of points are not millions of pairs.
+/// Of several pairs of members that are equally near (members that intersect are all at the distance zero) it is
+/// the first one in the order of the members, as in PostGIS. In a collection of many members the points and the lines
+/// are one member each (`merged` is the memory for them, which the result refers to), so that two collections
+/// of thousands of points are not millions of pairs.
 template <typename Distance>
 bool findNearestMembers(
     const Geo::CollectionView & a,
@@ -607,13 +609,11 @@ bool findNearestMembers(
 
     std::span<const Geo::GeometryView> members_a = a.members;
     std::span<const Geo::GeometryView> members_b = b.members;
-    if (members_a.size() > 1 && members_b.size() > 1)
-    {
-        if (members_a.size() >= Geo::MembersWithMergedPointsAndLines::min_members)
-            members_a = merged[0].assign(members_a);
-        if (members_b.size() >= Geo::MembersWithMergedPointsAndLines::min_members)
-            members_b = merged[1].assign(members_b);
-    }
+    static constexpr size_t min_members_to_merge = 8;
+    if (members_a.size() >= min_members_to_merge)
+        members_a = merged[0].assign(members_a);
+    if (members_b.size() >= min_members_to_merge)
+        members_b = merged[1].assign(members_b);
 
     std::optional<Float64> nearest;
     for (const Geo::GeometryView & member_a : members_a)
