@@ -34,19 +34,21 @@ void traverseQueryTree(const QueryTreeNodePtr & node, ShouldVisitPredicate shoul
 
     while (!nodes_to_process.empty())
     {
-        auto [current_node, children_processed] = nodes_to_process.back();
+        const size_t current_index = nodes_to_process.size() - 1;
+        Frame & frame = nodes_to_process.back();
 
-        if (children_processed)
+        if (frame.children_processed)
         {
-            func_leave(current_node);
+            func_leave(frame.node);
             nodes_to_process.pop_back();
             continue;
         }
-        else
-        {
-            func_enter(current_node);
-            nodes_to_process.back().children_processed = true;
-        }
+
+        func_enter(frame.node);
+        frame.children_processed = true;
+
+        /// `push_back` invalidates `frame`, but not the node, which the frame keeps alive at `current_index`.
+        IQueryTreeNode * current_node = frame.node.get();
 
         if (auto * table_function_node = current_node->template as<TableFunctionNode>())
         {
@@ -71,7 +73,7 @@ void traverseQueryTree(const QueryTreeNodePtr & node, ShouldVisitPredicate shoul
                 }
                 else
                 {
-                    if (should_visit_predicate(current_node, child))
+                    if (should_visit_predicate(nodes_to_process[current_index].node, child))
                         nodes_to_process.push_back({ .node = child });
                 }
             }
@@ -83,7 +85,7 @@ void traverseQueryTree(const QueryTreeNodePtr & node, ShouldVisitPredicate shoul
                 if (!child)
                     continue;
 
-                if (should_visit_predicate(current_node, child))
+                if (should_visit_predicate(nodes_to_process[current_index].node, child))
                     nodes_to_process.push_back({ .node = child });
             }
         }

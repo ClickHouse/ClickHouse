@@ -600,12 +600,16 @@ void TableJoin::setUsedColumns(const Names & column_names)
     {
         if (auto lit = left_columns_idx.find(column_name); lit != left_columns_idx.end())
         {
-            if (++left_seen_count[column_name] <= left_columns_max_count[column_name])
+            size_t & seen_count = left_seen_count[column_name];
+            ++seen_count;
+            if (seen_count <= left_columns_max_count[column_name])
                 setUsedColumn(*lit->second, JoinTableSide::Left);
         }
         else if (auto rit = right_columns_idx.find(column_name); rit != right_columns_idx.end())
         {
-            if (++right_seen_count[column_name] <= right_columns_max_count[column_name])
+            size_t & seen_count = right_seen_count[column_name];
+            ++seen_count;
+            if (seen_count <= right_columns_max_count[column_name])
                 setUsedColumn(*rit->second, JoinTableSide::Right);
         }
         else
