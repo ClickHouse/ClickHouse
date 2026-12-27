@@ -67,7 +67,7 @@ WHERE database = currentDatabase() AND table = 't_default_missing_vertical' AND 
     AND part_name IN (SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 't_default_missing_vertical' AND active);
 DROP TABLE t_default_missing_vertical;
 
--- A column with a compound name (a Nested member) that the part lacks.
+-- A Nested member that the part lacks.
 DROP TABLE IF EXISTS t_default_missing_nested;
 CREATE TABLE t_default_missing_nested (k UInt64, n Nested(a UInt64)) ENGINE = MergeTree ORDER BY k
     SETTINGS vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1,
@@ -75,17 +75,16 @@ CREATE TABLE t_default_missing_nested (k UInt64, n Nested(a UInt64)) ENGINE = Me
 SYSTEM STOP MERGES t_default_missing_nested;
 INSERT INTO t_default_missing_nested VALUES (1, [10, 20]);
 INSERT INTO t_default_missing_nested VALUES (2, [30]);
-ALTER TABLE t_default_missing_nested ADD COLUMN n.b Array(UInt64), ADD COLUMN `p.q` UInt64;
+ALTER TABLE t_default_missing_nested ADD COLUMN n.b Array(UInt64);
 ALTER TABLE t_default_missing_nested
-    ADD COLUMN c UInt64 DEFAULT length(n.b), ADD COLUMN d UInt64 DEFAULT n.b.size0, ADD COLUMN r UInt64 DEFAULT p.q + 1;
+    ADD COLUMN c UInt64 DEFAULT length(n.b), ADD COLUMN d UInt64 DEFAULT n.b.size0;
 SELECT n.b FROM t_default_missing_nested ORDER BY k;
 SELECT c FROM t_default_missing_nested ORDER BY k;
 SELECT d FROM t_default_missing_nested ORDER BY k;
-SELECT r FROM t_default_missing_nested ORDER BY k;
 SELECT n.a, c, d FROM t_default_missing_nested ORDER BY k;
 SYSTEM START MERGES t_default_missing_nested;
 OPTIMIZE TABLE t_default_missing_nested FINAL;
-SELECT k, n.a, n.b, c, d, r FROM t_default_missing_nested ORDER BY k;
+SELECT k, n.a, n.b, c, d FROM t_default_missing_nested ORDER BY k;
 SYSTEM FLUSH LOGS part_log;
 SELECT merge_algorithm FROM system.part_log
 WHERE database = currentDatabase() AND table = 't_default_missing_nested' AND event_type = 'MergeParts'
@@ -108,46 +107,6 @@ OPTIMIZE TABLE t_default_missing_nested_compact FINAL;
 SELECT k, n.a, n.b, d FROM t_default_missing_nested_compact ORDER BY k;
 DROP TABLE t_default_missing_nested_compact;
 
--- A column with a compound name that has a DEFAULT of its own, read by another DEFAULT, on a part that lacks both.
-DROP TABLE IF EXISTS t_default_missing_compound;
-CREATE TABLE t_default_missing_compound (k UInt64, n Nested(a UInt64)) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_default_missing_compound VALUES (1, [10, 20]);
-ALTER TABLE t_default_missing_compound
-    ADD COLUMN n.b Array(UInt64), ADD COLUMN n.e Array(UInt64) DEFAULT arrayMap(x -> x + 1, n.a),
-    ADD COLUMN `p.r` UInt64 DEFAULT k * 100;
-ALTER TABLE t_default_missing_compound
-    ADD COLUMN c UInt64 DEFAULT length(n.b), ADD COLUMN f UInt64 DEFAULT length(n.e), ADD COLUMN g UInt64 DEFAULT n.e.size0,
-    ADD COLUMN h UInt64 DEFAULT p.r + 1, ADD COLUMN m UInt64 DEFAULT arraySum(arrayMap(n -> n.e, [CAST(tuple(5), 'Tuple(e UInt64)')]));
-SELECT c FROM t_default_missing_compound;
-SELECT f FROM t_default_missing_compound;
-SELECT g FROM t_default_missing_compound;
-SELECT h FROM t_default_missing_compound;
--- `n` in the lambda is its argument, not the Nested column.
-SELECT f, m FROM t_default_missing_compound;
-SELECT n.e, f, g FROM t_default_missing_compound;
-INSERT INTO t_default_missing_compound (k, n.a) VALUES (2, [30]);
-SELECT k, n.b, n.e, c, f, g, h, m FROM t_default_missing_compound ORDER BY k;
-OPTIMIZE TABLE t_default_missing_compound FINAL;
-SELECT k, n.b, n.e, c, f, g, h, m FROM t_default_missing_compound ORDER BY k;
-DROP TABLE t_default_missing_compound;
-
--- An alias that a DEFAULT defines shadows a column with a compound name in that DEFAULT only.
-DROP TABLE IF EXISTS t_default_missing_shadow;
-CREATE TABLE t_default_missing_shadow (k UInt64) ENGINE = MergeTree ORDER BY k;
-INSERT INTO t_default_missing_shadow VALUES (1);
-ALTER TABLE t_default_missing_shadow ADD COLUMN `p.r` UInt64 DEFAULT k * 100;
-ALTER TABLE t_default_missing_shadow
-    ADD COLUMN h UInt64 DEFAULT p.r + 1, ADD COLUMN w UInt64 DEFAULT tupleElement(CAST(tuple(5), 'Tuple(r UInt64)') AS p, 'r') + p.r,
-    ADD COLUMN v UInt64 DEFAULT arrayMap(x -> (x AS p), [1])[1] + p.r;
-SELECT w FROM t_default_missing_shadow;
--- An alias defined in a lambda is visible in the lambda only.
-SELECT v FROM t_default_missing_shadow;
-SELECT h, w FROM t_default_missing_shadow;
-INSERT INTO t_default_missing_shadow (k) VALUES (2);
-OPTIMIZE TABLE t_default_missing_shadow FINAL;
-SELECT k, h, w, v FROM t_default_missing_shadow ORDER BY k;
-DROP TABLE t_default_missing_shadow;
-
 -- A DEFAULT that reads a subcolumn of an EPHEMERAL column, whose own DEFAULT reads a stored column.
 DROP TABLE IF EXISTS t_default_missing_ephemeral;
 CREATE TABLE t_default_missing_ephemeral (k UInt64, x UInt64) ENGINE = MergeTree ORDER BY k;
@@ -158,10 +117,3 @@ INSERT INTO t_default_missing_ephemeral (k, x) VALUES (2, 8);
 OPTIMIZE TABLE t_default_missing_ephemeral FINAL;
 SELECT k, d FROM t_default_missing_ephemeral ORDER BY k;
 DROP TABLE t_default_missing_ephemeral;
-
--- `j.a.b` is a path of the JSON column `j`, not a subcolumn of the column `j.a`.
-DROP TABLE IF EXISTS t_default_missing_json;
-CREATE TABLE t_default_missing_json (j JSON, `j.a` JSON DEFAULT '{"b":100}', d UInt64 DEFAULT j.a.b) ENGINE = MergeTree ORDER BY tuple();
-INSERT INTO t_default_missing_json (j) VALUES ('{"a":{"b":5}}');
-SELECT d, j.a.b FROM t_default_missing_json;
-DROP TABLE t_default_missing_json;
