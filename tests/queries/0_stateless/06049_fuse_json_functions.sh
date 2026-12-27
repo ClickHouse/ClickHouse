@@ -97,6 +97,11 @@ index_granules()
     echo "$label: ${granules:-index not used}"
 }
 
+many_calls=""
+for i in $(seq 1 40); do
+    many_calls="$many_calls, JSONExtractInt(data, 'c', $i)"
+done
+
 echo "-- values"
 $CLICKHOUSE_CLIENT --optimize_fuse_json_functions 1 -q "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json WHERE id < 4 ORDER BY id"
 
@@ -140,6 +145,12 @@ check "window and projection" "SELECT id, JSONExtractInt(data, 'a'), JSONExtract
 check "short-circuit" "SELECT id, if(JSONHas(data, 'a'), JSONExtractInt(data, 'a'), JSONExtractInt(data, 'c', 1)), JSONExtractString(data, 'b') FROM t_fuse_json ORDER BY id"
 check "where and other calls" "SELECT id, JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json WHERE JSONExtractInt(data, 'a') > 0 ORDER BY id"
 check "qualify" "SELECT id, JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b FROM t_fuse_json QUALIFY row_number() OVER (ORDER BY id) < 8 AND a > -10 ORDER BY id"
+check "limit until" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY a, b ORDER BY a LIMIT UNTIL a >= 3"
+check "limit after" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY a, b ORDER BY a LIMIT AFTER a >= 1"
+check "grouped top n" "SELECT JSONExtract(data, 'c', 'Array(UInt8)'), count() FROM t_fuse_json GROUP BY data ORDER BY JSONExtractInt(data, 'a'), data LIMIT 3"
+check "grouped having" "SELECT JSONExtract(data, 'c', 'Array(UInt8)'), count() FROM t_fuse_json GROUP BY data HAVING JSONExtractInt(data, 'a') > 0 ORDER BY data"
+check "grouped projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY data ORDER BY data"
+check "many calls" "SELECT id${many_calls} FROM t_fuse_json ORDER BY id"
 
 echo "-- rewritten"
 is_fused "numbers" "SELECT JSONExtractInt(data, 'a'), JSONExtractFloat(data, 'g') FROM t_fuse_json"
@@ -154,6 +165,8 @@ is_fused "projection next to order by" "SELECT JSONExtractInt(data, 'a'), JSONEx
 is_fused "window and projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), row_number() OVER (ORDER BY JSONExtractFloat(data, 'g')) FROM t_fuse_json"
 is_fused "shared where and other calls" "WITH abs(JSONExtractInt(data, 'a')) AS k SELECT k, JSONExtractInt(data, 'b'), JSONExtractInt(data, 'c') FROM t_fuse_json_index WHERE k = 25"
 is_fused "where and other calls" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), JSONExtractFloat(data, 'g') FROM t_fuse_json WHERE JSONExtractInt(data, 'a') > 0"
+is_fused "grouped projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b'), count() FROM t_fuse_json GROUP BY data"
+is_fused "many calls" "SELECT id${many_calls} FROM t_fuse_json"
 
 echo "-- not rewritten"
 is_fused "one call" "SELECT JSONExtractInt(data, 'a') FROM t_fuse_json"
@@ -179,6 +192,9 @@ is_fused "short-circuit if" "SELECT if(JSONHas(data, 'a'), JSONExtractInt(data, 
 is_fused "short-circuit and" "SELECT JSONExtractInt(data, 'a') > 0 AND JSONExtractString(data, 'b') != '' FROM t_fuse_json"
 is_fused "calls of where in projection" "SELECT JSONExtractInt(data, 'a'), JSONExtractString(data, 'b') FROM t_fuse_json WHERE JSONExtractInt(data, 'a') > 0 AND JSONExtractString(data, 'b') != ''"
 is_fused "qualify" "SELECT id, JSONExtractInt(data, 'a') AS a, JSONExtractString(data, 'b') AS b FROM t_fuse_json QUALIFY row_number() OVER (ORDER BY id) < 8 AND a > -10"
+is_fused "limit until" "SELECT JSONExtractInt(j, 'a') AS a, JSONExtractInt(j, 'b') AS b FROM values('j String', ('{\"a\": 1, \"b\": 2}'), ('{\"a\": 3, \"b\": 4}')) GROUP BY a, b ORDER BY a LIMIT UNTIL a >= 3"
+is_fused "grouped top n" "SELECT JSONExtract(data, 'c', 'Array(UInt8)') FROM t_fuse_json GROUP BY data ORDER BY JSONExtractInt(data, 'a') LIMIT 1"
+is_fused "grouped having" "SELECT JSONExtract(data, 'c', 'Array(UInt8)') FROM t_fuse_json GROUP BY data HAVING JSONExtractInt(data, 'a') = 1"
 
 echo "-- indexes"
 index_granules "where" "SELECT id FROM t_fuse_json_index WHERE abs(JSONExtractInt(data, 'a')) = 25"

@@ -17,21 +17,28 @@ namespace DB
   * `tupleElement(__JSONFused(json, 'JSONExtractString', 1, 'a', 'JSONExtractInt', 2, 'b', 'c', 'JSONHas', 1, 'd'), 1)`,
   * `tupleElement(__JSONFused(...), 2)`, `tupleElement(__JSONFused(...), 3)`.
   *
-  * A call is left as it is where fusing it would change the rows that it is evaluated for, or what the query is matched with:
-  * - in the conditions of `WHERE`, `PREWHERE` and `QUALIFY`, and in the join: they are evaluated on all the rows, and the
-  *   other expressions only on the rows that pass them, so a call that is fused with the calls of the condition would be
-  *   evaluated on all of them too. A call of a condition is evaluated once, and the other expressions that have the same
-  *   call use its column, so a fused call would be evaluated again. The conditions are also what the indexes are
-  *   matched against. The same call stays as it is in the other expressions, also when they share its node with the
-  *   condition, as the expression of an alias of `WITH` does;
+  * Only the calls in the projection, `GROUP BY`, `HAVING`, `ORDER BY` and `LIMIT BY` are replaced. A call is left as it
+  * is, with the same calls elsewhere, where fusing it would change the rows that it is evaluated for, or what the query
+  * is matched with:
+  * - in the conditions of `WHERE`, `PREWHERE` and `QUALIFY`, in the join, in `LIMIT AFTER` and `LIMIT UNTIL`, and in
+  *   the other expressions that are not replaced: the conditions are evaluated on all the rows, and the other expressions
+  *   only on the rows that pass them, so a call that is fused with the calls of a condition would be evaluated on all of
+  *   them too. A call of a condition is evaluated once, and the other expressions that have the same call use its column,
+  *   so a fused call would be evaluated again. The conditions are also what the indexes are matched against. The same
+  *   holds if another expression shares the node of the call, as the expression of an alias of `WITH` does;
   * - in the arguments of a function with the short-circuit evaluation, as `if` and `and`, which evaluates an argument only
   *   for the rows that need it, and in window functions and windows;
   * - in a lambda.
   *
-  * In a query without aggregation, the projection is evaluated for the rows that remain after the sorting, `LIMIT` and
-  * `LIMIT BY`, so the calls of the projection are fused with each other, and the calls of the other expressions with each
-  * other: `SELECT JSONExtractInt(json, 'a'), JSONExtractInt(json, 'b') ORDER BY JSONExtractInt(json, 'c') LIMIT 1`
+  * The expressions of a query are evaluated for different rows: the keys of `GROUP BY` and the arguments of the aggregate
+  * functions for all the rows before the aggregation, `HAVING` for all the groups, `ORDER BY` and `LIMIT BY` for the groups
+  * that remain, and the projection only for the groups that remain after the sorting and `LIMIT`. The calls of every stage
+  * are fused with each other, and a call that is in several stages is in the earliest of them:
+  * `SELECT JSONExtractInt(json, 'a'), JSONExtractInt(json, 'b') ORDER BY JSONExtractInt(json, 'c') LIMIT 1`
   * evaluates `a` and `b` for one row, and `c` for all of them.
+  *
+  * Not more than a few calls are fused into one `__JSONFused`: every element of its result has all of its calls in
+  * the expression, so the planning of a query would be quadratic in their number.
   *
   * Nothing is rewritten for the queries that can be sent to other servers, as the other servers can run versions that
   * do not know `__JSONFused`, for the columns of the tables that have projections or a sorting key that calls the functions,

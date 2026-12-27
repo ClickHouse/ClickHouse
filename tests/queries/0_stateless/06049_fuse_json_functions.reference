@@ -42,6 +42,12 @@ window and projection: same
 short-circuit: same
 where and other calls: same
 qualify: same
+limit until: same
+limit after: same
+grouped top n: same
+grouped having: same
+grouped projection: same
+many calls: same
 -- rewritten
 numbers: fused
 generic: fused
@@ -55,6 +61,8 @@ projection next to order by: fused
 window and projection: fused
 shared where and other calls: fused
 where and other calls: fused
+grouped projection: fused
+many calls: fused
 -- not rewritten
 one call: not fused
 the same call twice: not fused
@@ -79,6 +87,9 @@ short-circuit if: not fused
 short-circuit and: not fused
 calls of where in projection: not fused
 qualify: not fused
+limit until: not fused
+grouped top n: not fused
+grouped having: not fused
 -- indexes
 where: Granules: 1/10
 shared where: Granules: 1/10

@@ -30,6 +30,7 @@
 #include <Storages/ProjectionsDescription.h>
 
 #include <algorithm>
+#include <array>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -46,6 +47,28 @@ namespace Setting
 
 namespace
 {
+
+/// Every element of the result of `__JSONFused` has all of its calls in the expression, so the planning of a query is
+/// quadratic in their number. More calls on a column are evaluated by several functions, each parses the document once.
+constexpr size_t max_calls_in_fused_function = 16;
+
+/// The stages of the evaluation of an expression of a query that evaluate it for different rows, from the earliest. A call is
+/// fused only with the calls of the same stage, otherwise the fused function would evaluate a call for the rows that the stage
+/// of the call does not need: the projection is evaluated for the rows that remain after the sorting and `LIMIT`, and
+/// the expressions of `ORDER BY` for the rows that remain after `HAVING`.
+enum class Stage : uint8_t
+{
+    /// Before the aggregation, for all the rows: the keys of `GROUP BY` and the arguments of the aggregate functions.
+    Aggregation,
+    /// After the aggregation, for all the rows (groups): `HAVING`.
+    Having,
+    /// For the rows that remain after `HAVING`: `ORDER BY` and `LIMIT BY`.
+    Sorting,
+    /// For the rows that remain after the sorting and `LIMIT`: the projection.
+    Projection,
+};
+
+constexpr size_t stages_count = 4;
 
 /// Whether the tree reads from a table that is not on this server.
 class RemoteStorageVisitor : public InDepthQueryTreeVisitor<RemoteStorageVisitor, true>
@@ -130,8 +153,8 @@ bool leavesArgumentsAlone(const FunctionNode & function_node)
 struct CallsOnColumn
 {
     QueryTreeNodePtr column;
-    /// Places of the calls in the tree, so that they can be replaced, and whether the place is in the projection.
-    std::vector<std::pair<QueryTreeNodePtr *, bool>> calls;
+    /// Places of the calls in the tree, so that they can be replaced.
+    std::vector<QueryTreeNodePtr *> calls;
 };
 
 using ColumnWithSource = std::pair<QueryTreeNodePtrWithHash, QueryTreeNodePtr>;
@@ -179,13 +202,13 @@ public:
     {
     }
 
-    /// Collects the calls of an expression of the query.
-    void collect(QueryTreeNodePtr & expression, bool in_projection_)
+    /// Collects the calls of an expression of the query, which is evaluated in the stage.
+    void collect(QueryTreeNodePtr & expression, Stage expression_stage)
     {
         if (!expression || expression->as<QueryNode>() || expression->as<UnionNode>())
             return;
 
-        in_projection = in_projection_;
+        stage = expression_stage;
         visit(expression);
     }
 
@@ -193,17 +216,17 @@ public:
     {
         /// The expressions of a subquery are fused when the subquery is visited, in its own context.
         /// The expression of a column belongs to the table. The calls in a lambda or in the arguments of some functions
-        /// are not rewritten, see `blocked_calls`.
+        /// are not rewritten, see `blocked_calls`. The arguments of an aggregate function are visited by `visitImpl`.
         if (parent->as<ColumnNode>() || parent->as<LambdaNode>() || child->as<QueryNode>() || child->as<UnionNode>())
             return false;
 
         const auto * function_node = parent->as<FunctionNode>();
-        return !function_node || !leavesArgumentsAlone(*function_node);
+        return !function_node || !(leavesArgumentsAlone(*function_node) || function_node->isAggregationCall());
     }
 
     void visitImpl(QueryTreeNodePtr & node)
     {
-        const auto * function_node = node->as<FunctionNode>();
+        auto * function_node = node->as<FunctionNode>();
 
         if (node->as<LambdaNode>() || (function_node && leavesArgumentsAlone(*function_node)))
         {
@@ -216,13 +239,22 @@ public:
             return;
 
         if (function_node->isAggregationCall())
-            has_aggregation = true;
+        {
+            /// The arguments are evaluated before the aggregation, wherever the aggregate function is.
+            const Stage expression_stage = std::exchange(stage, Stage::Aggregation);
+            for (auto & argument : function_node->getArguments().getNodes())
+                visit(argument);
+            stage = expression_stage;
+            return;
+        }
 
         if (!isFusableCall(*function_node))
             return;
 
-        if (!in_projection)
-            calls_outside_projection.emplace(node);
+        /// The same call can be in several stages, it is evaluated once, in the earliest one, and the other expressions use its column.
+        auto [stage_it, stage_inserted] = call_to_stage.emplace(node, stage);
+        if (!stage_inserted)
+            stage_it->second = std::min(stage_it->second, stage);
 
         /// The same place is reached again through a node that has several parents.
         if (!visited_places.insert(&node).second)
@@ -236,25 +268,22 @@ public:
         auto [it, inserted] = column_to_index.emplace(ColumnWithSource(column, source), columns.size());
         if (inserted)
             columns.push_back({column, {}});
-        columns[it->second].calls.emplace_back(&node, in_projection);
+        columns[it->second].calls.push_back(&node);
     }
 
     /// In the order the columns are found, so that the plans do not depend on the addresses of the nodes.
     std::vector<CallsOnColumn> columns;
 
     /// The calls that are left as they are: the calls that a lambda, a window function, a function with the short-circuit
-    /// evaluation, a window, or a condition contains. Such a call stays as it is, and so must the same call elsewhere: for example
-    /// the planner finds the keys of `GROUP BY` that a lambda uses by the expression, and a rewritten key would not match it.
-    /// A call of a condition is evaluated once, and its column is used by the other expressions, so a fused call
-    /// would be evaluated again, and a node of the condition can be the node of another expression too, as the expression
-    /// of an alias of `WITH` is.
+    /// evaluation, or an expression that is not collected contains, as a condition. Such a call stays as it is, and so must
+    /// the same call elsewhere: for example the planner finds the keys of `GROUP BY` that a lambda uses by the expression,
+    /// and a rewritten key would not match it. A call of a condition is evaluated once, and its column is used by the other
+    /// expressions, so a fused call would be evaluated again. A node of a condition can be the node of another expression too,
+    /// as the expression of an alias of `WITH` is.
     QueryTreeNodePtrWithHashIgnoreAliasesSet blocked_calls;
 
-    /// The calls that are in the other expressions than the projection.
-    QueryTreeNodePtrWithHashIgnoreAliasesSet calls_outside_projection;
-
-    /// Whether the query has an aggregate function.
-    bool has_aggregation = false;
+    /// The stage of every call, the earliest one that has it.
+    std::unordered_map<QueryTreeNodePtrWithHashIgnoreAliases, Stage> call_to_stage;
 
 private:
     /// The projections and the sorting key (to read and aggregate in its order) are matched by the expressions of the query,
@@ -275,13 +304,66 @@ private:
     }
 
     ContextPtr context;
-    bool in_projection = false;
+    Stage stage = Stage::Projection;
     std::unordered_set<QueryTreeNodePtr *> visited_places;
     std::unordered_map<ColumnWithSource, size_t, ColumnWithSourceHash> column_to_index;
     std::unordered_map<const IQueryTreeNode *, bool> source_is_matched_by_expressions;
 };
 
-/// Replaces the calls at `call_places` with the elements of one `__JSONFused`, if there are at least two different calls.
+/// Replaces the calls with the indexes in [begin, end) among the distinct calls with the elements of one `__JSONFused`,
+/// if there are at least two of them.
+void fuseDistinctCalls(
+    const QueryTreeNodePtr & column,
+    const std::vector<QueryTreeNodePtr> & distinct_calls,
+    size_t begin,
+    size_t end,
+    const std::vector<std::pair<QueryTreeNodePtr *, size_t>> & places,
+    const ContextPtr & context)
+{
+    if (end - begin < 2)
+        return;
+
+    QueryTreeNodes fused_arguments;
+    fused_arguments.push_back(column);
+    for (size_t call_index = begin; call_index < end; ++call_index)
+    {
+        const auto & function_node = distinct_calls[call_index]->as<const FunctionNode &>();
+        const auto & arguments = function_node.getArguments().getNodes();
+
+        fused_arguments.push_back(std::make_shared<ConstantNode>(function_node.getFunctionName()));
+        /// Without the type, the constant would get the smallest type that holds the value.
+        fused_arguments.push_back(
+            std::make_shared<ConstantNode>(Field(static_cast<UInt64>(arguments.size() - 1)), make_intrusive<DataTypeUInt64>()));
+        for (size_t i = 1; i < arguments.size(); ++i)
+            fused_arguments.push_back(arguments[i]->clone());
+    }
+
+    auto fused_node = createResolvedFunction(context, String(FUSED_JSON_FUNCTION_NAME), std::move(fused_arguments));
+
+    /// Every element has the type of the call it replaces, otherwise the query would have another type.
+    std::vector<std::pair<QueryTreeNodePtr *, QueryTreeNodePtr>> replacements;
+    for (const auto & [place, call_index] : places)
+    {
+        if (call_index < begin || call_index >= end)
+            continue;
+
+        auto replacement = createTupleElementFunction(context, fused_node, call_index - begin + 1);
+        if (!replacement->getResultType()->equals(*(*place)->getResultType()))
+            return;
+        replacements.emplace_back(place, std::move(replacement));
+    }
+
+    for (auto & [place, replacement] : replacements)
+    {
+        QueryTreeNodePtr & call = *place;
+
+        /// Keep the name of the column, for the consumers that match columns by name.
+        replacement->setAlias(call->hasAlias() ? call->getAlias() : call->formatConvertedASTForErrorMessage());
+        call = std::move(replacement);
+    }
+}
+
+/// Replaces the calls at `call_places` with the elements of `__JSONFused`.
 void fuseCallsAtPlaces(const QueryTreeNodePtr & column, const std::vector<QueryTreeNodePtr *> & call_places, const ContextPtr & context)
 {
     /// The same call can be in several places, it is evaluated once.
@@ -299,71 +381,26 @@ void fuseCallsAtPlaces(const QueryTreeNodePtr & column, const std::vector<QueryT
         places.emplace_back(place, it->second);
     }
 
-    if (distinct_calls.size() < 2)
-        return;
-
-    QueryTreeNodes fused_arguments;
-    fused_arguments.push_back(column);
-    for (const auto & call : distinct_calls)
+    for (size_t begin = 0; begin < distinct_calls.size(); begin += max_calls_in_fused_function)
     {
-        const auto & function_node = call->as<const FunctionNode &>();
-        const auto & arguments = function_node.getArguments().getNodes();
-
-        fused_arguments.push_back(std::make_shared<ConstantNode>(function_node.getFunctionName()));
-        /// Without the type, the constant would get the smallest type that holds the value.
-        fused_arguments.push_back(
-            std::make_shared<ConstantNode>(Field(static_cast<UInt64>(arguments.size() - 1)), make_intrusive<DataTypeUInt64>()));
-        for (size_t i = 1; i < arguments.size(); ++i)
-            fused_arguments.push_back(arguments[i]->clone());
-    }
-
-    auto fused_node = createResolvedFunction(context, String(FUSED_JSON_FUNCTION_NAME), std::move(fused_arguments));
-
-    /// Every element has the type of the call it replaces, otherwise the query would have another type.
-    std::vector<QueryTreeNodePtr> replacements;
-    replacements.reserve(places.size());
-    for (const auto & [place, call_index] : places)
-    {
-        auto replacement = createTupleElementFunction(context, fused_node, call_index + 1);
-        if (!replacement->getResultType()->equals(*(*place)->getResultType()))
-            return;
-        replacements.push_back(std::move(replacement));
-    }
-
-    for (size_t i = 0; i < places.size(); ++i)
-    {
-        QueryTreeNodePtr & call = *places[i].first;
-
-        /// Keep the name of the column, for the consumers that match columns by name.
-        replacements[i]->setAlias(call->hasAlias() ? call->getAlias() : call->formatConvertedASTForErrorMessage());
-        call = std::move(replacements[i]);
+        const size_t end = std::min(begin + max_calls_in_fused_function, distinct_calls.size());
+        fuseDistinctCalls(column, distinct_calls, begin, end, places, context);
     }
 }
 
-/// Fuses the calls on a column. In a query without aggregation, the projection is evaluated for the rows that remain after
-/// the sorting, `LIMIT` and `LIMIT BY`, while the expressions of these are evaluated for all the rows, so a call that is only
-/// in the projection is fused with the other calls of the projection, not with the calls of the other expressions, which would
-/// be evaluated for all the rows because of it. A call that is in both stays with the expressions that need it for all the rows,
-/// so it is evaluated once.
-void fuseCalls(
-    const CallsOnColumn & calls_on_column, const CollectCallsVisitor & collector, bool split_by_stages, const ContextPtr & context)
+/// Fuses the calls on a column, the calls of every stage separately.
+void fuseCalls(const CallsOnColumn & calls_on_column, const CollectCallsVisitor & collector, const ContextPtr & context)
 {
-    std::vector<QueryTreeNodePtr *> projection_places;
-    std::vector<QueryTreeNodePtr *> other_places;
+    std::array<std::vector<QueryTreeNodePtr *>, stages_count> places_of_stages;
 
-    for (const auto & [place, in_projection] : calls_on_column.calls)
+    for (QueryTreeNodePtr * place : calls_on_column.calls)
     {
-        if (collector.blocked_calls.contains(*place))
-            continue;
-
-        if (split_by_stages && in_projection && !collector.calls_outside_projection.contains(*place))
-            projection_places.push_back(place);
-        else
-            other_places.push_back(place);
+        if (!collector.blocked_calls.contains(*place))
+            places_of_stages[static_cast<size_t>(collector.call_to_stage.at(*place))].push_back(place);
     }
 
-    fuseCallsAtPlaces(calls_on_column.column, other_places, context);
-    fuseCallsAtPlaces(calls_on_column.column, projection_places, context);
+    for (const auto & places : places_of_stages)
+        fuseCallsAtPlaces(calls_on_column.column, places, context);
 }
 
 class FuseJSONFunctionsVisitor : public InDepthQueryTreeVisitorWithContext<FuseJSONFunctionsVisitor>
@@ -392,31 +429,34 @@ public:
 
         CollectCallsVisitor collector(getContext());
 
-        /// The conditions and the join are left as they are, see the description of the pass.
-        BlockCallsVisitor condition_visitor(collector.blocked_calls);
-        for (const QueryTreeNodePtr * condition :
-             {&query_node->getPrewhere(), &query_node->getWhere(), &query_node->getQualify(), &query_node->getJoinTreeNode()})
+        /// Only the calls of these expressions are replaced, the calls of every other expression of the query are left as they are:
+        /// the conditions (`WHERE`, `PREWHERE`, `QUALIFY`), the join, the windows, `LIMIT AFTER` and `LIMIT UNTIL`, which keep the
+        /// nodes of their expressions or are evaluated for other rows, see the description of the pass.
+        const std::array<std::pair<QueryTreeNodePtr *, Stage>, 5> collected_expressions = {{
+            {&query_node->getProjectionNode(), Stage::Projection},
+            {&query_node->getGroupByNode(), Stage::Aggregation},
+            {&query_node->getHaving(), Stage::Having},
+            {&query_node->getOrderByNode(), Stage::Sorting},
+            {&query_node->getLimitByNode(), Stage::Sorting},
+        }};
+
+        BlockCallsVisitor block_visitor(collector.blocked_calls);
+        for (const auto & child : query_node->getChildren())
         {
-            if (*condition && !(*condition)->as<QueryNode>() && !(*condition)->as<UnionNode>())
-                condition_visitor.visit(*condition);
+            const bool is_collected = std::any_of(
+                collected_expressions.begin(),
+                collected_expressions.end(),
+                [&](const auto & expression) { return expression.first == &child; });
+
+            if (child && !is_collected && !child->as<QueryNode>() && !child->as<UnionNode>())
+                block_visitor.visit(child);
         }
 
-        collector.collect(query_node->getProjectionNode(), true);
-        collector.collect(query_node->getGroupByNode(), false);
-        collector.collect(query_node->getHaving(), false);
-        collector.collect(query_node->getOrderByNode(), false);
-        collector.collect(query_node->getLimitByNode(), false);
+        for (const auto & [expression, stage] : collected_expressions)
+            collector.collect(*expression, stage);
 
-        /// The calls in the windows are left as they are, as the calls in the window functions are.
-        if (query_node->hasWindow())
-        {
-            BlockCallsVisitor window_visitor(collector.blocked_calls);
-            window_visitor.visit(query_node->getWindowNode());
-        }
-
-        const bool split_by_stages = !query_node->hasGroupBy() && !collector.has_aggregation;
         for (const auto & calls_on_column : collector.columns)
-            fuseCalls(calls_on_column, collector, split_by_stages, getContext());
+            fuseCalls(calls_on_column, collector, getContext());
     }
 };
 
