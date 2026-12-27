@@ -28,5 +28,7 @@ Content-Type: application/x-ndjson; charset=UTF-8
 -- a query that fails in the middle gives an error instead of a chart of a part of the result
 0
 FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
+FUNCTION_THROW_IF_VALUE_IS_NON_ZERO
 -- the format is chosen by the extension of the output file
 <svg
