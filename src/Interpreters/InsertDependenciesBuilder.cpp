@@ -1003,8 +1003,10 @@ void registerHiddenDependentViewsPreWriteChecks(
     /// INSERT creates for the view observes its outcome, see `InsertStartGate::Check::enforced_by`. The same
     /// nested INSERT also runs the views depending on that target - the cascade of views - with the same error
     /// policy, and their sinks may be created after the decision as well, so their checks are registered the
-    /// same way, and so are the views depending on the table behind an `Alias` the view writes into. The other
-    /// writes further behind such a view (through another forwarding hop) are left to their own sinks.
+    /// same way, and so are the views depending on the table behind an `Alias` the view writes into. A view writing
+    /// into a `Buffer` (possibly behind an `Alias`) has the checks of the buffer's destination registered as enforced
+    /// later by the `BufferSink`. The other writes further behind such a view (through another forwarding hop) are
+    /// left to their own sinks.
 
     if (depth > max_insert_forwarding_depth)
         return;
@@ -1043,8 +1045,26 @@ void registerHiddenDependentViewsPreWriteChecks(
             /// `Alias`, that sink is an `AliasSink`, which observes the outcome of this check by the isolated check it
             /// registers for the table behind the alias, see `collectHiddenPreWriteChecks`.
             if (auto write_target = resolveAliasWriteTarget(target, view_context))
-                registerIsolatedViewPreWriteCheck(
-                    write_target, view, view_context, gates, origin.forwarded_to, /* enforced_here= */ false, result);
+            {
+                if (dynamic_cast<const StorageBuffer *>(write_target.get()))
+                {
+                    /// A `Buffer` writes into its destination with the limits of its own context, and the `BufferSink`
+                    /// the nested INSERT creates for the view enforces them only when it actually writes there - possibly
+                    /// after a looser sibling branch has made the decision. Its checks are registered in advance as for a
+                    /// view whose errors are not ignored, enforced later by that sink, which observes their outcome, see
+                    /// `InsertStartGate::Check::enforced_later`. Their failure rejects only the write of that sink, and
+                    /// so only the branch of the view. The buffer and every hop to it have been authorized already.
+                    /// Not enforced by the forwarding sink either: a failure to prepare them is left to the nested INSERT.
+                    registerHiddenPreWriteChecks(
+                        write_target, view_context, gates, HiddenCheckOrigin{origin.forwarded_to, write_target, /* enforced_here= */ false},
+                        depth + 1, result, /* follow_dependent_views= */ false, /* insert_columns= */ nullptr, ignore_errors);
+                }
+                else
+                {
+                    registerIsolatedViewPreWriteCheck(
+                        write_target, view, view_context, gates, origin.forwarded_to, /* enforced_here= */ false, result);
+                }
+            }
 
             /// The views depending on the target of the view, as in `registerHiddenPreWriteChecksImpl`. The target
             /// has been authorized with the context of the view above.
