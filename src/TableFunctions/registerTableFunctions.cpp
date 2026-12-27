@@ -30,8 +30,6 @@ void registerTableFunctions()
 #endif
     registerTableFunctionRedis(factory);
     registerTableFunctionBigQuery(factory);
-    registerTableFunctionElasticsearch(factory);
-    registerTableFunctionMSSQL(factory);
 
 #if USE_ARROWFLIGHT
     registerTableFunctionArrowFlight(factory);
@@ -57,8 +55,6 @@ void registerTableFunctions()
     registerTableFunctionView(factory);
     registerTableFunctionViewIfPermitted(factory);
 
-    registerTableFunctionObfuscate(factory);
-
 #if USE_MYSQL
     registerTableFunctionMySQL(factory);
 #endif
@@ -71,13 +67,10 @@ void registerTableFunctions()
     registerTableFunctionSQLite(factory);
 #endif
 
-    registerTableFunctionOracle(factory);
-
     registerTableFunctionDictionary(factory);
 
     registerTableFunctionFormat(factory);
     registerTableFunctionExplain(factory);
-    registerTableFunctionTraceView(factory);
     registerTableFunctionTimeSeries(factory);
 
     registerTableFunctionObjectStorage(factory);

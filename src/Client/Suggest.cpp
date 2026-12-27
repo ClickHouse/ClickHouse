@@ -15,10 +15,8 @@
 #include <Functions/FunctionFactory.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
-#include <Client/ClientBaseHelpers.h>
 #include <Client/Connection.h>
 #include <Client/LocalConnection.h>
-#include <Core/Settings.h>
 
 
 namespace DB
@@ -150,7 +148,7 @@ static String getLoadSuggestionQuery(IServerConnection & connection, Int32 sugge
 template <typename ConnectionType>
 void Suggest::load(ContextPtr context, const ConnectionParameters & connection_parameters, Int32 suggestion_limit, bool wait_for_load)
 {
-    loading_thread = LoadingThread([my_context=Context::createCopy(context), connection_parameters, suggestion_limit, this]
+    loading_thread = std::thread([my_context=Context::createCopy(context), connection_parameters, suggestion_limit, this]
     {
         /// Creates new QueryScope/ThreadStatus to avoid sharing global context, which settings can be modified by the client in another thread.
         ThreadStatus thread_status;
@@ -171,8 +169,7 @@ void Suggest::load(ContextPtr context, const ConnectionParameters & connection_p
                 fetch(*connection,
                     connection_parameters.timeouts,
                     suggestion_query,
-                    my_context->getClientInfo(),
-                    my_context->getSettingsRef());
+                    my_context->getClientInfo());
             }
             catch (const Exception & e)
             {
@@ -181,8 +178,8 @@ void Suggest::load(ContextPtr context, const ConnectionParameters & connection_p
                     continue;
                 if (e.code() != ErrorCodes::USER_SESSION_LIMIT_EXCEEDED)
                 {
-                    /// This method works concurrently with the main thread, so it does not share a buffer with it:
-                    /// `WriteBufferFromFileDescriptor` writes directly to the file descriptor.
+                    /// We should not use std::cerr here, because this method works concurrently with the main thread.
+                    /// WriteBufferFromFileDescriptor will write directly to the file descriptor, avoiding data race on std::cerr.
                     ///
                     /// USER_SESSION_LIMIT_EXCEEDED is ignored here. The client will try to receive
                     /// suggestions using the main connection later.
@@ -213,32 +210,25 @@ void Suggest::load(IServerConnection & connection,
                    const ConnectionTimeouts & timeouts,
                    Int32 suggestion_limit,
                    const ClientInfo & client_info,
-                   const Settings & settings,
-                   WriteBuffer & error_stream)
+                   std::ostream & error_stream)
 {
     try
     {
         last_exchange_ended_in_sync = false;
         auto suggestion_query = getLoadSuggestionQuery(connection, suggestion_limit, true, timeouts);
-        fetch(connection, timeouts, suggestion_query, client_info, settings);
+        fetch(connection, timeouts, suggestion_query, client_info);
     }
     catch (...)
     {
-        error_stream << "Suggestions loading exception: " << getCurrentExceptionMessage(false, true) << "\n" << flush;
+        error_stream << "Suggestions loading exception: " << getCurrentExceptionMessage(false, true) << std::endl;
         last_error = getCurrentExceptionCode();
     }
 }
 
-void Suggest::fetch(IServerConnection & connection, const ConnectionTimeouts & timeouts, const std::string & query, const ClientInfo & client_info, const Settings & settings)
+void Suggest::fetch(IServerConnection & connection, const ConnectionTimeouts & timeouts, const std::string & query, const ClientInfo & client_info)
 {
-    /// Pass the compression-related settings (rather than `nullptr`) so this helper query honors
-    /// `network_compression_method` like a regular client query, instead of unconditionally using the
-    /// built-in default network codec. The rest of the session settings must not leak into this query -
-    /// it is a plain SQL query issued by the client itself, so, for example, a session-level `dialect`
-    /// would make the server fail to parse it.
-    const Settings compression_settings = networkCompressionSettings(settings);
     connection.sendQuery(
-        timeouts, query, {} /* query_parameters */, "" /* query_id */, QueryProcessingStage::Complete, &compression_settings, &client_info, false, {} /* external_roles*/, {});
+        timeouts, query, {} /* query_parameters */, "" /* query_id */, QueryProcessingStage::Complete, nullptr, &client_info, false, {} /* external_roles*/, {});
 
     while (true)
     {
