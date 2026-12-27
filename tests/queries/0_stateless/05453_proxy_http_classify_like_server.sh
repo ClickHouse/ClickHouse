@@ -191,3 +191,5 @@ status(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100000\r\nConnect
 status(b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
     b"10000\r\nINSERT INTO t_nonexistent FORMAT TSV\n")
 EOF
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t_path"
