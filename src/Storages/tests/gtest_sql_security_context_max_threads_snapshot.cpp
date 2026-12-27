@@ -40,7 +40,9 @@ TEST(SQLSecurityContext, SharesQueryMaxThreadsSnapshot)
     EXPECT_EQ(view_context->getQueryMaxThreadsSnapshot(), query_context->getQueryMaxThreadsSnapshot());
 
     /// An independent query takes its own snapshot.
-    auto other_query_context = makeQueryContext();
+    auto other_query_context = Context::createCopy(query_context);
+    ASSERT_TRUE(other_query_context->isForegroundSelect());
+    other_query_context->makeQueryContext();
     EXPECT_FALSE(other_query_context->isForegroundSelect());
     EXPECT_NE(other_query_context->getQueryMaxThreadsSnapshot(), query_context->getQueryMaxThreadsSnapshot());
 }
