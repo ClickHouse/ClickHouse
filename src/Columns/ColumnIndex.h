@@ -285,6 +285,29 @@ public:
         }
     }
 
+    /// Visits consecutive stored positions in a nonempty range of logical rows. For indexes
+    /// `[2, 3, 4, 2]`, the callback receives (start, length) pairs `(2, 3)` and `(2, 1)`.
+    template <typename Callback>
+    void forEachRange(size_t begin, size_t length, Callback && callback) const
+    {
+        chassert(length);
+        size_t start = (*this)[begin];
+        size_t range_length = 1;
+        for (size_t row = begin + 1; row < begin + length; ++row)
+        {
+            const size_t position = (*this)[row];
+            if (position == start + range_length)
+                ++range_length;
+            else
+            {
+                callback(start, range_length);
+                start = position;
+                range_length = 1;
+            }
+        }
+        callback(start, range_length);
+    }
+
 private:
     const char * data = nullptr;
     size_t width = 0;

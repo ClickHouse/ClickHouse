@@ -295,8 +295,11 @@ void MergeSorter::ColumnWriter::flushRuns()
             const auto * source = column.sources[run.source];
             if (const auto & indexes = column.indexes[run.source])
             {
-                for (size_t row = run.start; row < run.start + run.length; ++row)
-                    append(source, (*indexes)[row], 1);
+                /// Sorting an `ARRAY JOIN` can bring consecutive source rows back together.
+                indexes->forEachRange(run.start, run.length, [&](size_t start, size_t length)
+                {
+                    append(source, start, length);
+                });
             }
             else
                 append(source, run.start, run.length);
