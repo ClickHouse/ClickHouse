@@ -39,5 +39,9 @@ an omitted stored column	11	11	11
 -- a name that the expression itself binds still wins over the column, as in a SELECT
 lambda	777	777
 alias	50	50
+-- the inputs of an ALIAS are not read for a lambda parameter with its name
+499500
+499500
+1499500
 -- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS
-0	0	1
+0	0	1	1	1

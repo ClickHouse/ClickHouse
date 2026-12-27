@@ -14,6 +14,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
 #include <Interpreters/PreparedSets.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/misc.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -360,9 +361,10 @@ static bool hasStatefulDefaultOfMissingColumn(
     if (expression_info.is_stateful_function)
         return true;
 
-    IdentifierNameSet identifiers;
-    column_default->expression->collectIdentifierNames(identifiers);
-    for (const auto & identifier : identifiers)
+    /// The parameters of lambdas are not columns.
+    RequiredSourceColumnsVisitor::Data identifiers;
+    RequiredSourceColumnsVisitor(identifiers).visit(column_default->expression);
+    for (const auto & [identifier, _] : identifiers.required_names)
         if (hasStatefulDefaultOfMissingColumn(
                 identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns, /*is_default_dependency=*/ true))
             return true;

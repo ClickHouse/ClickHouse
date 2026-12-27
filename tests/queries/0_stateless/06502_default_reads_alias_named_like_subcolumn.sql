@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS t_own_alias;
 DROP TABLE IF EXISTS t_own_alias_refused;
 DROP TABLE IF EXISTS t_bound_by_lambda;
 DROP TABLE IF EXISTS t_bound_by_alias;
+DROP TABLE IF EXISTS t_lambda_reads;
 DROP TABLE IF EXISTS t_stateful;
 
 SELECT '-- a wide and a compact part without the columns';
@@ -152,17 +153,32 @@ ENGINE = MergeTree ORDER BY public;
 INSERT INTO t_bound_by_alias (public, tup) VALUES (11, tuple(777));
 SELECT 'alias', d, ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p FROM t_bound_by_alias;
 
+SELECT '-- the inputs of an ALIAS are not read for a lambda parameter with its name';
+CREATE TABLE t_lambda_reads (id UInt64, tup Tuple(p UInt64), s String, `tup.p` UInt64 ALIAS length(s), twin_p UInt64 ALIAS length(s))
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_lambda_reads SELECT number, tuple(number), repeat('s', 1000) FROM numbers(1000);
+ALTER TABLE t_lambda_reads
+    ADD COLUMN p_lambda UInt64 DEFAULT arraySum(tup -> tup.p, [tup]), ADD COLUMN twin_lambda UInt64 DEFAULT arraySum(twin_p -> twin_p, [id]),
+    ADD COLUMN p_free UInt64 DEFAULT arraySum(tup -> tup.p, [tup]) + `tup.p`;
+SELECT sum(p_lambda) FROM t_lambda_reads SETTINGS max_bytes_to_read = 100000;
+SELECT sum(twin_lambda) FROM t_lambda_reads SETTINGS max_bytes_to_read = 100000;
+SELECT sum(p_free) FROM t_lambda_reads SETTINGS max_bytes_to_read = 100000; -- { serverError TOO_MANY_BYTES }
+SELECT sum(p_free) FROM t_lambda_reads;
+
 SELECT '-- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS';
 CREATE TABLE t_stateful (id UInt64, tup Tuple(p UInt64)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_stateful SELECT number, tuple(number) FROM numbers(4);
 ALTER TABLE t_stateful ADD COLUMN `tup.p` UInt64 ALIAS rowNumberInAllBlocks(), ADD COLUMN twin_p UInt64 ALIAS rowNumberInAllBlocks(), ADD COLUMN plain_p UInt64 ALIAS id;
-ALTER TABLE t_stateful ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_twin UInt64 DEFAULT twin_p, ADD COLUMN p_plain UInt64 DEFAULT plain_p;
+ALTER TABLE t_stateful ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_twin UInt64 DEFAULT twin_p, ADD COLUMN p_plain UInt64 DEFAULT plain_p,
+    ADD COLUMN p_lambda UInt64 DEFAULT arraySum(tup -> tup.p, [tup]), ADD COLUMN twin_lambda UInt64 DEFAULT arraySum(twin_p -> twin_p, [id]);
 SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SET parallel_replicas_local_plan = 1; -- `EXPLAIN` shows the plan of the local replica
 SELECT
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_quoted FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS quoted,
     (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_twin FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS twin,
-    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_plain FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS not_stateful;
+    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_plain FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS not_stateful,
+    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, p_lambda FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS lambda,
+    (SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id, twin_lambda FROM t_stateful WHERE tupleElement(tup, 'p') > 1) WHERE explain ILIKE '%prewhere filter%') AS lambda_twin;
 
 DROP TABLE t_old;
 DROP TABLE t_keys;
@@ -175,4 +191,5 @@ DROP TABLE t_json;
 DROP TABLE t_own_alias;
 DROP TABLE t_bound_by_lambda;
 DROP TABLE t_bound_by_alias;
+DROP TABLE t_lambda_reads;
 DROP TABLE t_stateful;
