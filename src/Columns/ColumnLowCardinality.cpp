@@ -1158,7 +1158,10 @@ ColumnPtr ColumnLowCardinality::getMinimalDictionary(UInt64 offset, UInt64 limit
 void ColumnLowCardinality::filterArrayElements(IColumn::Offsets & offsets, FilterView filt)
 {
     /// Like `filter` above, writes to the indexes, which the owner of this column has to own uniquely.
+    /// A uniquely owned column can still refer to the memory of another column (see `IColumn::slice`),
+    /// and the mutable `getData` asserts that it does not, so the memory is copied before that.
     IColumn & indexes = *idx.getIndexesPtr();
+    indexes.copyBorrowedMemory();
     switch (idx.getSizeOfIndexType())
     {
         case sizeof(UInt8): filterArraysImplInPlace<UInt8>(assert_cast<ColumnUInt8 &>(indexes).getData(), offsets, filt); break;
