@@ -100,3 +100,20 @@ TEST(EffectiveMaxThreads, FreeMemoryIsTakenOncePerQuery)
     independent_query->setSetting("max_threads_min_free_memory_per_thread", Field(UInt64(one_gib)));
     EXPECT_EQ(getEffectiveMaxThreads(*independent_query), 1);
 }
+
+TEST(EffectiveMaxThreads, SmallServerReadBudget)
+{
+    QueryMaxThreadsSnapshot::Values values;
+    values.configured_memory_ceiling = one_gib + one_gib / 2;
+    EXPECT_FALSE(values.canKeepTwoReadThreads(one_gib));
+    values.free_memory = values.configured_memory_ceiling / 2;
+    EXPECT_TRUE(values.canKeepTwoReadThreads(one_gib));
+    --*values.free_memory;
+    EXPECT_FALSE(values.canKeepTwoReadThreads(one_gib));
+
+    values.free_memory = one_gib;
+    values.configured_memory_ceiling = 2 * one_gib;
+    EXPECT_FALSE(values.canKeepTwoReadThreads(one_gib));
+    values.configured_memory_ceiling = 0;
+    EXPECT_FALSE(values.canKeepTwoReadThreads(one_gib));
+}
