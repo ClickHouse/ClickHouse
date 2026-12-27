@@ -1,5 +1,6 @@
--- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-parallel
+-- Tags: zookeeper, no-replicated-database, no-shared-merge-tree, no-parallel, no-fasttest
 -- no-parallel: the failpoint holds the mutations finalizing task of every table.
+-- no-fasttest: a test that enables a failpoint must run alone, and such tests are kept out of the fast test.
 -- `Replicated` databases do not support a non-permanent `DETACH TABLE`.
 
 -- A finished mutation of a `ReplicatedMergeTree` table must be shown as done in `system.mutations`
