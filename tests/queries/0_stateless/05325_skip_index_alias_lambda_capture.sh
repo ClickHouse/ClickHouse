@@ -107,6 +107,20 @@ OPTIMIZE TABLE t_auto FINAL;
 SELECT d, m, g FROM t_auto ORDER BY k;
 "
 
+echo '--- captured, but the expansion reads the same as before the ALTER ---'
+$CLICKHOUSE_CLIENT --query "
+CREATE TABLE t_same (k UInt32, arr Array(UInt32), e UInt32 ALIAS k + 1, m UInt32 ALIAS arrayMax(arrayMap(k -> k + 1, arr)))
+ENGINE = MergeTree ORDER BY tuple() SETTINGS add_minmax_index_for_numeric_columns = 1"
+has_index() { $CLICKHOUSE_CLIENT --query "
+SELECT count() FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_same' AND name = '$1'"; }
+has_index auto_minmax_index_m
+rejected "ALTER TABLE t_same ADD INDEX i m TYPE minmax, MODIFY COLUMN m UInt32 ALIAS arrayMax(arrayMap(k -> e, arr))"
+rejected "ALTER TABLE t_same MODIFY COLUMN m UInt32 ALIAS arrayMax(arrayMap(k -> e, arr)), ADD INDEX i m TYPE minmax"
+$CLICKHOUSE_CLIENT --query "ALTER TABLE t_same MODIFY COLUMN m UInt32 ALIAS arrayMax(arrayMap(k -> e, arr))"
+has_index auto_minmax_index_m
+$CLICKHOUSE_CLIENT --query "ALTER TABLE t_same MODIFY COLUMN m UInt32 ALIAS arrayMax(arrayMap(x -> e, arr)), ADD INDEX i m TYPE minmax"
+has_index i
+
 echo '--- stored definition ---'
 WORKING_DIR="${CLICKHOUSE_TMP:?}/${CLICKHOUSE_TEST_UNIQUE_NAME:?}"
 rm -rf "${WORKING_DIR}"
@@ -149,4 +163,4 @@ rejected_local "ATTACH TABLE db.t3 UUID '05325000-0000-0000-0000-000000000003' (
 
 rm -rf "${WORKING_DIR}"
 
-$CLICKHOUSE_CLIENT --query "DROP TABLE t_ok, t_alter, t_whatif, t_auto"
+$CLICKHOUSE_CLIENT --query "DROP TABLE t_ok, t_alter, t_whatif, t_auto, t_same"

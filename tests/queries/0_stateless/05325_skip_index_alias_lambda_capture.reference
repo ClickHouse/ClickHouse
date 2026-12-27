@@ -29,6 +29,12 @@ auto_minmax_index_m	arrayMax(arrayMap(x -> (k + 1), arr))
 auto_minmax_index_m2	arrayMin(arrayMap(x -> (k + 1), arr))
 6	6	2
 7	7	3
+--- captured, but the expansion reads the same as before the ALTER ---
+1
+1
+1
+0
+1
 --- stored definition ---
 1
 arrayMax(arrayMap(k -> (k + 1), arr))
