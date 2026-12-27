@@ -295,7 +295,7 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     bool header_requested = false;
     bool stray_literal = false;
     String unknown_option;
-    /// Set after an unknown word outside of the brackets, such as `WHERE` in `CSV WHERE (a > 1)`: the rest is not a list of options.
+    /// In `CSV WHERE (a > 1)` the brackets are not a list of options.
     bool after_options = false;
     /// Nesting depth of parentheses: inside the parenthesized option list (`WITH (HEADER true, ...)`)
     /// every option is a name followed by its own optional value, while the legacy unparenthesized

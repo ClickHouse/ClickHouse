@@ -377,7 +377,7 @@ void renameIdentifiers(
             continue;
         }
 
-        /// The quotes are kept: in `a"b"` they separate two names. The Unicode quotes “ and ” have three bytes.
+        /// The Unicode quotes “ and ” have three bytes.
         const size_t quote_size = !is_quoted ? 0 : (*token.begin == '\xE2' ? 3 : 1);
         const std::string_view name(token.begin + quote_size, token.size() - 2 * quote_size);
         const std::string new_name = "id" + std::to_string(numbers.try_emplace(name, numbers.size() + 1).first->second);

@@ -21,10 +21,8 @@ UInt64 normalizedQueryHash(const String & query, bool keep_names);
 UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW normalizedQueryHashUnordered(const char * begin, const char * end);
 void normalizeQueryToPODArray(const char * begin, const char * end, PaddedPODArray<UInt8> & res_data, bool keep_names);
 
-/// Appends the text to `res_data` with the identifiers replaced by `id1`, `id2`, and so on, in order of appearance.
-/// `highlights` are the ranges collected by the parser, see `Expected`. They tell an identifier from a keyword, a function, etc.
+/// Appends the text to `res_data` with the identifiers replaced by `id1`, `id2`, and so on. `highlights` are the ranges from the parser.
 /// A word outside of these ranges is an identifier unless it is a keyword or is followed by an opening bracket.
-/// `on_token` is called for each token and may throw.
 void renameIdentifiers(
     const char * begin,
     const char * end,

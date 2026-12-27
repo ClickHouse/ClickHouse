@@ -58,7 +58,6 @@ struct Impl
     }
 };
 
-/// normalizeQuery(query[, rename_identifiers])
 class FunctionNormalizeQuery final : public IFunction
 {
 public:
@@ -117,7 +116,7 @@ private:
 
             budget.chargeParsedBytes(renamed.size());
 
-            /// The new names have to be kept: `id100` looks like a complex alias.
+            /// `id100` looks like a complex alias.
             const char * renamed_begin = reinterpret_cast<const char *>(renamed.data());
             normalizeQueryToPODArray(renamed_begin, renamed_begin + renamed.size(), res_data, /* keep_names = */ true);
             res_offsets[i] = res_data.size();
@@ -135,7 +134,7 @@ private:
             interrupted = false;
         });
 
-        /// The limits do not come from the settings, so the result depends only on the text.
+        /// The result must depend only on the text, not on the settings.
         IParser::Pos pos(tokens, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
         ParserQuery parser(end, /* allow_settings_after_format_in_insert = */ false, /* implicit_select = */ false);
 
@@ -150,7 +149,6 @@ private:
         catch (const Poco::Exception & e)
         {
             /// The parser reports a malformed text with many different codes, and a malformed IP address with an exception of Poco.
-            /// The ranges collected before the error are enough then.
             if (interrupted || e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED || e.code() == ErrorCodes::CANNOT_ALLOCATE_MEMORY
                 || e.code() == ErrorCodes::LOGICAL_ERROR)
                 throw;
