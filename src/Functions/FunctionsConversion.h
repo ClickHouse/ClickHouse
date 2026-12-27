@@ -55,6 +55,7 @@
 #include <DataTypes/Serializations/SerializationDecimal.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/hasNullable.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/FormatFactory.h>
 #include <Functions/CastOverloadResolver.h>
@@ -4319,6 +4320,20 @@ public:
         else
             return false;
     }
+    [[nodiscard]] bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override
+    {
+        /// The second call converts a type to itself. The forms with a time zone are not claimed.
+        if constexpr (to_decimal || to_datetime64)
+            return sample_columns.size() == 2 && isInteger(removeLowCardinalityAndNullable(sample_columns[1].type));
+        else if constexpr (
+            (IsDataTypeNumber<ToDataType> && !std::is_same_v<Name, NameToUnixTimestamp>) || std::is_same_v<ToDataType, DataTypeDate>
+            || std::is_same_v<ToDataType, DataTypeDate32> || std::is_same_v<ToDataType, DataTypeDateTime>
+            || std::is_same_v<ToDataType, DataTypeUUID> || std::is_same_v<ToDataType, DataTypeIPv4>
+            || std::is_same_v<ToDataType, DataTypeIPv6> || std::is_same_v<ToDataType, DataTypeString>)
+            return sample_columns.size() == 1;
+        else
+            return false;
+    }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
         return !(IsDataTypeDateOrDateTime<ToDataType> && isNumber(*arguments[0].type));
@@ -6530,6 +6545,11 @@ public:
     {
         settings.updateHash(hash);
         hash.update(nulls_from_source_only);
+    }
+
+    bool isIdempotent(const ColumnsWithTypeAndName & /*sample_columns*/) const override
+    {
+        return cast_type == CastType::nonAccurate && !hasRuntimeTypedType(argument_types[0]) && !hasRuntimeTypedType(return_type);
     }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }

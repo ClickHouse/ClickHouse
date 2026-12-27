@@ -385,9 +385,13 @@ public:
     ///        c * d       e
     ///            \      /
     ///            c * d - e
+    ///
+    /// A node found in `substitutions` is computed as the node it maps to, which has the same value and can belong to
+    /// another DAG. The substitute is folded by the same rules, so every input it depends on must be in `new_inputs`.
     static ActionsDAG foldActionsByProjection(
         const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
-        const NodeRawConstPtrs & required_outputs);
+        const NodeRawConstPtrs & required_outputs,
+        const UnorderedMapWithMemoryTracking<const Node *, const Node *> & substitutions = {});
 
     [[nodiscard]] bool hasCorrelatedColumns() const noexcept;
     [[nodiscard]] bool hasArrayJoin() const noexcept;
@@ -398,6 +402,9 @@ public:
     [[nodiscard]] bool trivial() const noexcept; /// If actions has no functions or array join.
     void assertDeterministic() const; /// Throw if not isDeterministic.
     [[nodiscard]] bool hasNonDeterministic() const;
+    /// Whether a node with a known constant result still has children. Evaluating such a node can give a full column,
+    /// while constant folding turns it into a constant.
+    [[nodiscard]] bool hasNodesToFold() const;
     /// A lambda keeps its body in an inner DAG that neither `getNodes()` nor a walk over `Node::children`
     /// reaches, while the node holding it reports the `IFunctionBase` determinism defaults whatever the body
     /// does. True when a body hidden below `node`, at any lambda depth, has a function `is_unsafe` accepts.
