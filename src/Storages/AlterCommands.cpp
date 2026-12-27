@@ -55,6 +55,7 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/SubcolumnCodecs.h>
@@ -2047,6 +2048,19 @@ void collectIdentifiers(const IAST & ast, const NameSet & lambda_parameters, boo
     if (is_ttl && ast.as<ASTSubquery>())
         return;
 
+    /// `* EXCEPT (name)` never reads `name`, also when it is not a column.
+    if (ast.as<ASTColumnsExceptTransformer>())
+        return;
+
+    /// The table name in `FROM` is not a column.
+    if (const auto * table = ast.as<ASTTableExpression>())
+    {
+        for (const auto & child : {table->subquery, table->table_function})
+            if (child)
+                collectIdentifiers(*child, lambda_parameters, is_ttl, names);
+        return;
+    }
+
     /// Not `as`: the operand of `IN` can be an `ASTTableIdentifier` and still name a column.
     if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&ast))
     {
@@ -2320,7 +2334,13 @@ const ASTIdentifier * findNameThatDependsOnTypes(
     return nullptr;
 }
 
-/// For each name: the kinds and types of the columns that it can mean. An alias in the expression keeps its type if they are the same.
+String getKindAndType(const ColumnDescription & column)
+{
+    return fmt::format("{} {}", toString(column.default_desc.kind), column.type->getName());
+}
+
+/// For each name: the kinds and types of the columns that it can mean. An alias in the expression keeps its type if they are the same,
+/// and also those of the columns that the matchers select.
 using TypesOfNames = std::vector<std::multiset<String>>;
 
 TypesOfNames getTypesOfNames(const NamesInExpression & names, const std::vector<ColumnsOfName> & columns_of_names, const ColumnsDescription & columns)
@@ -2332,9 +2352,9 @@ TypesOfNames getTypesOfNames(const NamesInExpression & names, const std::vector<
         for (const auto & column : columns)
         {
             if (columns_of_names[i].columns.contains(column.name))
-                result[i].insert(fmt::format("{} {}", toString(column.default_desc.kind), column.type->getName()));
+                result[i].insert(getKindAndType(column));
             else if (columns_of_names[i].is_nested && column.name.starts_with(nested_prefix))
-                result[i].insert(fmt::format("{} {} {}", column.name.substr(nested_prefix.size()), toString(column.default_desc.kind), column.type->getName()));
+                result[i].insert(fmt::format("{} {}", column.name.substr(nested_prefix.size()), getKindAndType(column)));
         }
     }
     return result;
@@ -2454,7 +2474,7 @@ private:
         std::vector<ColumnsOfName> columns;
         /// For each matcher: the columns that it does not select, by their current names.
         std::vector<NameSet> columns_outside_matchers;
-        /// Empty if no name depends on them.
+        /// Of the names, then of each column that a matcher selects. Empty if no name depends on them.
         TypesOfNames types;
         /// The text is a part of this `ALTER`. A later command of it can add the column that the text names.
         bool is_new = false;
@@ -2483,7 +2503,8 @@ private:
         const auto matchers = getMatchersInExpression(expression);
         for (const auto * name : names)
             result.columns.push_back(getColumnsOfName(name->name_parts, visible_columns, columns, nested_names));
-        if (findNameThatDependsOnTypes(expression, names, result.columns, matchers))
+        const bool depends_on_types = findNameThatDependsOnTypes(expression, names, result.columns, matchers) != nullptr;
+        if (depends_on_types)
             result.types = getTypesOfNames(names, result.columns, columns);
         for (const auto * matcher : matchers)
         {
@@ -2491,7 +2512,11 @@ private:
             for (const auto & column : columns)
                 outside.insert(column.name);
             for (const auto & column : getColumnsOfMatcher(id, *matcher, visible_columns, columns, context))
+            {
                 outside.erase(column);
+                if (depends_on_types)
+                    result.types.push_back({getKindAndType(columns.get(column))});
+            }
         }
         return result;
     }

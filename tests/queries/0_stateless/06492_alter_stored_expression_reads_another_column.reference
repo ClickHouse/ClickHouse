@@ -52,4 +52,6 @@ accepted: a matcher gets a new column, or the definition is written again
 1	a	this value is too long for the constraint	b
 accepted: the matcher only copies the columns, or selects the fields of a column
 1	a	m	('p','q')
+accepted: EXCEPT and FROM do not name a column to read
+1	open	other	later
 refused also in expressions that cannot read a whole Nested
