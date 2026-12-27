@@ -16,6 +16,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool opentelemetry_trace_cpu_scheduling;
+    extern const SettingsBool use_concurrency_control;
     extern const SettingsString workload;
 }
 
@@ -44,6 +45,9 @@ SlotAllocationPtr allocateCPUSlots(size_t num_threads, bool lazy_allocation, boo
     // 4) If we have no cpu-related resources:
     //    the ConcurrencyControl class is used instead of resource scheduler
     auto query_context = CurrentThread::tryGetQueryContext();
+    if (query_context && !query_context->getSettingsRef()[Setting::use_concurrency_control])
+        return std::make_shared<GrantedAllocation>(num_threads);
+
     ResourceLink master_thread_link;
     ResourceLink worker_thread_link;
     bool workload_cpu_scheduling_is_enabled = false;

@@ -260,6 +260,7 @@ public:
         auto format_settings = getFormatSettings(storage->getContext());
         format_settings.values.escape_quote_with_quote = false;
         format_settings.values.mysql_string_literals = true;
+        format_settings.write_utf8_bom = false;
         auto writer = FormatFactory::instance().getOutputFormat(
             "Values", sqlbuf, metadata_snapshot->getSampleBlock(), storage->getContext(), format_settings);
         writer->write(block);

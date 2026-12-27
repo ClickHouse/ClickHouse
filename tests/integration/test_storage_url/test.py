@@ -10,7 +10,6 @@ from helpers.test_tools import TSV, assert_eq_with_retry
 from helpers.mock_servers import start_mock_servers
 
 cluster = ClickHouseCluster(__file__)
-URL_WILDCARD_EXPERIMENTAL_SETTING = "allow_url_wildcard_from_index_pages=1"
 node1 = cluster.add_instance(
     "node1",
     main_configs=["configs/conf.xml", "configs/named_collections.xml", "configs/query_log.xml"],
@@ -60,12 +59,6 @@ def get_index_page_server_stats(port=8087):
     )
 
 
-def with_url_wildcard_setting(query):
-    if "SETTINGS" in query:
-        return f"{query}, {URL_WILDCARD_EXPERIMENTAL_SETTING}"
-    return f"{query} SETTINGS {URL_WILDCARD_EXPERIMENTAL_SETTING}"
-
-
 def server_part_of_error(error):
     # The client appends "(query: ...)" with the query text as sent, credentials included.
     return error.split("(query: ")[0]
@@ -103,10 +96,8 @@ def test_url_cluster():
 
 def test_url_cluster_rejects_url_wildcard_from_index_pages():
     error = node1.query_and_get_error(
-        with_url_wildcard_setting(
-            "SELECT count() FROM urlCluster('test_cluster_two_shards', "
-            "'http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64')"
-        )
+        "SELECT count() FROM urlCluster('test_cluster_two_shards', "
+        "'http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert "`urlCluster` does not support wildcard expansion from HTTP index pages" in error
 
@@ -146,19 +137,19 @@ def test_url_cluster_with_named_collection():
 
 def test_url_wildcard_from_index_pages():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "12"
 
 
 def test_url_wildcard_schema_inference():
     result = node1.query(
-        with_url_wildcard_setting("DESCRIBE TABLE url('http://resolver:8087/data/**/part*.tsv', 'TSV')")
+        "DESCRIBE TABLE url('http://resolver:8087/data/**/part*.tsv', 'TSV')"
     )
     assert result == TSV([["c1", "Nullable(Int64)"]])
 
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(c1) FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV')")
+        "SELECT sum(c1) FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV')"
     )
     assert result.strip() == "12"
 
@@ -167,12 +158,10 @@ def test_url_wildcard_schema_inference_checks_headers_before_reading():
     reset_index_page_server_stats()
 
     error = node1.query_and_get_error(
-        with_url_wildcard_setting(
-            "DESCRIBE TABLE url("
-            "'http://resolver:8087/data/**/part*.tsv', "
-            "'TSV', "
-            "headers('X-Forbidden-Url-Wildcard'='1'))"
-        )
+        "DESCRIBE TABLE url("
+        "'http://resolver:8087/data/**/part*.tsv', "
+        "'TSV', "
+        "headers('X-Forbidden-Url-Wildcard'='1'))"
     )
     assert "HTTP header" in error
     assert "X-Forbidden-Url-Wildcard" in error
@@ -191,8 +180,7 @@ def test_url_wildcard_engine_checks_headers_before_reading():
         "ENGINE = URL("
         "'http://resolver:8087/data/**/part*.tsv', "
         "'TSV', "
-        "headers('X-Forbidden-Url-Wildcard'='1'))",
-        settings={"allow_url_wildcard_from_index_pages": 1},
+        "headers('X-Forbidden-Url-Wildcard'='1'))"
     )
     assert "HTTP header" in error
     assert "X-Forbidden-Url-Wildcard" in error
@@ -229,71 +217,63 @@ def test_url_wildcard_time_virtual_column_is_null_without_last_modified():
     # The mock index server never sends a `Last-Modified` header, so the modification time is
     # unknown and `_time` must be reported as NULL rather than the default epoch `1970-01-01`.
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT any(_time) IS NULL "
-            "FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64')"
-        )
+        "SELECT any(_time) IS NULL "
+        "FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "1"
 
 
 def test_url_wildcard_size_virtual_column():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(size) FROM ("
+        "SELECT sum(size) FROM ("
         "SELECT _file, any(_size) AS size "
         "FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64') "
-        "GROUP BY _file)")
+        "GROUP BY _file)"
     )
     assert result.strip() == "8"
 
 
 def test_url_wildcard_body_without_content_length():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) "
-            "FROM url('http://resolver:8087/data/no_content_length_get/**/part*.tsv', 'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) "
+        "FROM url('http://resolver:8087/data/no_content_length_get/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "29"
 
 
 def test_url_wildcard_unknown_size_virtual_column():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x), any(_size) IS NULL "
-            "FROM url('http://resolver:8087/data/unknown_size/**/part*.tsv', 'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x), any(_size) IS NULL "
+        "FROM url('http://resolver:8087/data/unknown_size/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "31\t1"
 
 
 def test_url_wildcard_headers_virtual_column():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(length(mapKeys(_headers))) "
-            "FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64') "
-        )
+        "SELECT sum(length(mapKeys(_headers))) "
+        "FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64') "
     )
     assert int(result.strip()) > 0
 
 
 def test_url_wildcard_empty_listing():
     result = node1.query(
-        with_url_wildcard_setting("SELECT count() FROM url('http://resolver:8087/data/empty/**/part*.tsv', 'TSV', 'x UInt64')")
+        "SELECT count() FROM url('http://resolver:8087/data/empty/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "0"
 
 
 def test_url_wildcard_missing_listing():
     error = node1.query_and_get_error(
-        with_url_wildcard_setting("SELECT count() FROM url('http://resolver:8087/missing/**/part*.tsv', 'TSV', 'x UInt64')")
+        "SELECT count() FROM url('http://resolver:8087/missing/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert "There is no path" in error
 
 
 def test_url_wildcard_oversize_index_page():
     error = node1.query_and_get_error(
-        with_url_wildcard_setting("SELECT count() FROM url('http://user:pass@resolver:8087/data/oversize/**/part*.tsv', 'TSV', 'x UInt64')")
+        "SELECT count() FROM url('http://user:pass@resolver:8087/data/oversize/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert "exceeds max_http_index_page_size" in error
     server_error = server_part_of_error(error)
@@ -303,36 +283,32 @@ def test_url_wildcard_oversize_index_page():
 
 def test_url_wildcard_query_fragment_matching():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/query/part*.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/query/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "6"
 
 
 def test_url_wildcard_falls_back_to_plain_url_scan_when_href_links_are_invalid():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/invalid_href_fallback/part*.tsv', 'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/invalid_href_fallback/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "12"
 
 
 def test_url_wildcard_reads_files_when_head_is_not_supported():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/head_fallback/part*.tsv', 'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/head_fallback/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "7"
 
 
 def test_url_wildcard_with_headers():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url("
+        "SELECT sum(x) FROM url("
         "'http://resolver:8087/data/headers/**/part*.tsv', "
         "'TSV', "
         "'x UInt64', "
-        "headers('X-Test-Header'='1'))")
+        "headers('X-Test-Header'='1'))"
     )
     assert result.strip() == "15"
 
@@ -343,70 +319,66 @@ def test_url_wildcard_with_all_positional_args_and_headers():
     # wrongly rejected with NUMBER_OF_ARGUMENTS_DOESNT_MATCH even though the plain `url` path
     # accepts it. Here url + format + structure + compression + headers = 5 AST children.
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url("
+        "SELECT sum(x) FROM url("
         "'http://resolver:8087/data/headers/**/part*.tsv', "
         "'TSV', "
         "'x UInt64', "
         "'none', "
-        "headers('X-Test-Header'='1'))")
+        "headers('X-Test-Header'='1'))"
     )
     assert result.strip() == "15"
 
 
 def test_url_wildcard_expands_query_templates():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/**/part*.tsv?x={1,2}', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/**/part*.tsv?x={1,2}', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "24"
 
 
 def test_url_wildcard_expands_address_templates():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://{resolver,resolver}:8087/data/source_query/**/part*.tsv?token=abc', 'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('http://{resolver,resolver}:8087/data/source_query/**/part*.tsv?token=abc', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "26"
 
 
 def test_url_wildcard_combines_address_templates_failover_options_and_globs():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://{resolver,resolver}:8087/data/source_query/**/part*.tsv?token={bad|abc}', 'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('http://{resolver,resolver}:8087/data/source_query/**/part*.tsv?token={bad|abc}', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "26"
 
 
 def test_url_wildcard_expands_numeric_ranges_with_index_pages():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/range/**/part{1..2}.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/range/**/part{1..2}.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "30"
 
 
 def test_url_wildcard_glob_patterns_with_recursive_index_pages():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/recursive_glob/**/part{a,b}.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/recursive_glob/**/part{a,b}.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "3"
 
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/recursive_glob/**/part{1..2}.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/recursive_glob/**/part{1..2}.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "30"
 
 
 def test_url_wildcard_question_mark_is_not_path_glob():
     error = node1.query_and_get_error(
-        with_url_wildcard_setting("SELECT count() FROM url('http://resolver:8087/data/glob/part?.tsv', 'TSV', 'x UInt64')")
+        "SELECT count() FROM url('http://resolver:8087/data/glob/part?.tsv', 'TSV', 'x UInt64')"
     )
     assert "No such file" in error or "HTTP status code: 404" in error
 
 
 def test_url_wildcard_rejects_invalid_url_template_range():
     error = node1.query_and_get_error(
-        with_url_wildcard_setting("SELECT count() FROM url('http://resolver:8087/data/range/**/part*.tsv?x={a..2}', 'TSV', 'x UInt64')")
+        "SELECT count() FROM url('http://resolver:8087/data/range/**/part*.tsv?x={a..2}', 'TSV', 'x UInt64')"
     )
     assert "Incorrect left number" in error
 
@@ -414,24 +386,24 @@ def test_url_wildcard_rejects_invalid_url_template_range():
 def test_url_wildcard_glob_patterns():
     # '?' is reserved in URLs as a query delimiter, so use '*' to cover wildcard matching in URL paths.
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/glob/part*.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/glob/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "15"
 
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/glob/part{a,b,c}.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/glob/part{a,b,c}.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "6"
 
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/glob/part{1..2}.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/glob/part{1..2}.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "9"
 
 
 def test_url_wildcard_deduplicates_normalized_links():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/duplicates/part*.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/duplicates/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "9"
 
@@ -443,17 +415,15 @@ def test_url_wildcard_listing_order():
     # that now raises an exception when exceeded, so it can no longer be used to
     # truncate the listing to its first element).
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT groupArray(x) FROM url('http://resolver:8087/data/order/**/part*.tsv', 'TSV', 'x UInt64') "
-            "SETTINGS max_threads=1, max_download_threads=1"
-        )
+        "SELECT groupArray(x) FROM url('http://resolver:8087/data/order/**/part*.tsv', 'TSV', 'x UInt64') "
+        "SETTINGS max_threads=1, max_download_threads=1"
     )
     assert result.strip() == "[10,20]"
 
 
 def test_url_wildcard_normalizes_leading_slashes():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087///data/**/part*.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087///data/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "12"
 
@@ -462,10 +432,8 @@ def test_url_wildcard_uses_head_for_metadata_probe():
     reset_index_page_server_stats()
 
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/2025/part*.tsv', 'TSV', 'x UInt64') "
-            "SETTINGS use_hive_partitioning=0"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/2025/part*.tsv', 'TSV', 'x UInt64') "
+        "SETTINGS use_hive_partitioning=0"
     )
     assert result.strip() == "12"
 
@@ -478,12 +446,10 @@ def test_url_wildcard_uses_head_for_metadata_probe():
 
 def test_url_wildcard_resets_headers_between_files():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT _file, any(_headers['X-Source-File']), any(_headers['X-Probe-Method']) "
-            "FROM url('http://resolver:8087/data/mixed_headers/part*.tsv', 'TSV', 'x UInt64') "
-            "GROUP BY _file "
-            "ORDER BY _file"
-        )
+        "SELECT _file, any(_headers['X-Source-File']), any(_headers['X-Probe-Method']) "
+        "FROM url('http://resolver:8087/data/mixed_headers/part*.tsv', 'TSV', 'x UInt64') "
+        "GROUP BY _file "
+        "ORDER BY _file"
     )
     assert result == "part1.tsv\tpart1.tsv\tGET\npart2.tsv\tpart2.tsv\tGET\n"
 
@@ -492,22 +458,18 @@ def test_url_wildcard_headers_are_not_read_from_page_cache():
     reset_index_page_server_stats()
 
     warmup_result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x), countIf(_etag = 'mixed-part1.tsv'), countIf(_etag = 'mixed-part2.tsv') "
-            "FROM url('http://resolver:8087/data/mixed_headers/part*.tsv', 'TSV', 'x UInt64') "
-            "SETTINGS use_page_cache_for_object_storage=1"
-        )
+        "SELECT sum(x), countIf(_etag = 'mixed-part1.tsv'), countIf(_etag = 'mixed-part2.tsv') "
+        "FROM url('http://resolver:8087/data/mixed_headers/part*.tsv', 'TSV', 'x UInt64') "
+        "SETTINGS use_page_cache_for_object_storage=1"
     )
     assert warmup_result == "3\t1\t1\n"
 
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT _file, any(_headers['X-Source-File']), any(_headers['X-Probe-Method']) "
-            "FROM url('http://resolver:8087/data/mixed_headers/part*.tsv', 'TSV', 'x UInt64') "
-            "GROUP BY _file "
-            "ORDER BY _file "
-            "SETTINGS use_page_cache_for_object_storage=1"
-        )
+        "SELECT _file, any(_headers['X-Source-File']), any(_headers['X-Probe-Method']) "
+        "FROM url('http://resolver:8087/data/mixed_headers/part*.tsv', 'TSV', 'x UInt64') "
+        "GROUP BY _file "
+        "ORDER BY _file "
+        "SETTINGS use_page_cache_for_object_storage=1"
     )
     assert result == "part1.tsv\tpart1.tsv\tGET\npart2.tsv\tpart2.tsv\tGET\n"
 
@@ -522,22 +484,18 @@ def test_url_wildcard_page_cache_uses_web_source_identity():
     # key on the web source identity (the shard's base URL and query), otherwise the second shard would
     # be served the first shard's cached page (the path and ETag collide) and the sum would be wrong.
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('"
-            "http://resolver:8087/data/page_cache_identity/part*.tsv?shard={0,1}', "
-            "'TSV', 'x UInt64') "
-            "SETTINGS use_page_cache_for_object_storage=1"
-        )
+        "SELECT sum(x) FROM url('"
+        "http://resolver:8087/data/page_cache_identity/part*.tsv?shard={0,1}', "
+        "'TSV', 'x UInt64') "
+        "SETTINGS use_page_cache_for_object_storage=1"
     )
     assert result.strip() == "303"
 
 
 def test_url_wildcard_limits_directory_traversal():
     error = node1.query_and_get_error(
-        with_url_wildcard_setting(
-            "SELECT count() FROM url('http://resolver:8087/data/deep/**/part*.tsv', 'TSV', 'x UInt64') "
-            "SETTINGS url_wildcard_max_directories_to_read=3"
-        )
+        "SELECT count() FROM url('http://resolver:8087/data/deep/**/part*.tsv', 'TSV', 'x UInt64') "
+        "SETTINGS url_wildcard_max_directories_to_read=3"
     )
     assert "Too many directories while expanding URL wildcard" in error
     assert "url_wildcard_max_directories_to_read" in error
@@ -551,117 +509,97 @@ def test_url_wildcard_ignores_apache_sort_links():
     # With the fix only `apache_sort/` and `subdir/` are listed (2 directories). Without it, the three
     # ordering anchors are also followed as directories, exceeding this tight budget.
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/apache_sort/**/part*.tsv', 'TSV', 'x UInt64') "
-            "SETTINGS url_wildcard_max_directories_to_read=3"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/apache_sort/**/part*.tsv', 'TSV', 'x UInt64') "
+        "SETTINGS url_wildcard_max_directories_to_read=3"
     )
     assert result.strip() == "18"
 
 
 def test_url_wildcard_preserves_index_entry_query():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/query_override/part*.tsv?x=1', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/query_override/part*.tsv?x=1', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "6"
 
 
 def test_url_wildcard_file_filter_uses_visible_file_name():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT _file, sum(x) FROM url('http://resolver:8087/data/query_override/part*.tsv?x=1', 'TSV', 'x UInt64') "
-            "WHERE _file = 'part1.tsv' GROUP BY _file"
-        )
+        "SELECT _file, sum(x) FROM url('http://resolver:8087/data/query_override/part*.tsv?x=1', 'TSV', 'x UInt64') "
+        "WHERE _file = 'part1.tsv' GROUP BY _file"
     )
     assert result == "part1.tsv\t6\n"
 
 
 def test_url_wildcard_path_filter_uses_visible_path():
     visible_path = node1.query(
-        with_url_wildcard_setting(
-            "SELECT DISTINCT _path FROM url('http://resolver:8087/data/query_override/part*.tsv?x=1', 'TSV', 'x UInt64')"
-        )
+        "SELECT DISTINCT _path FROM url('http://resolver:8087/data/query_override/part*.tsv?x=1', 'TSV', 'x UInt64')"
     ).strip()
     assert visible_path != ""
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT _path, sum(x) FROM url('http://resolver:8087/data/query_override/part*.tsv?x=1', 'TSV', 'x UInt64') "
-            f"WHERE _path = '{visible_path}' GROUP BY _path"
-        )
+        "SELECT _path, sum(x) FROM url('http://resolver:8087/data/query_override/part*.tsv?x=1', 'TSV', 'x UInt64') "
+        f"WHERE _path = '{visible_path}' GROUP BY _path"
     )
     assert result == f"{visible_path}\t6\n"
 
 
 def test_url_wildcard_preserves_query_for_directory_listing():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/query_directory/**/part*.tsv', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/query_directory/**/part*.tsv', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "11"
 
 
 def test_url_wildcard_preserves_source_query_for_directory_listing():
     result = node1.query(
-        with_url_wildcard_setting("SELECT sum(x) FROM url('http://resolver:8087/data/source_query/**/part*.tsv?token=abc', 'TSV', 'x UInt64')")
+        "SELECT sum(x) FROM url('http://resolver:8087/data/source_query/**/part*.tsv?token=abc', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "13"
 
 
 def test_url_wildcard_deduplicates_after_source_query_inheritance():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/source_query_duplicate/**/part*.tsv?token=abc', 'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/source_query_duplicate/**/part*.tsv?token=abc', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "17"
 
 
 def test_url_wildcard_deduplicates_after_successful_failover_query_inheritance():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/source_query_duplicate/**/part*.tsv?token={fail|abc}', "
-            "'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/source_query_duplicate/**/part*.tsv?token={fail|abc}', "
+        "'TSV', 'x UInt64')"
     )
     assert result.strip() == "17"
 
 
 def test_url_wildcard_preserves_failover_options():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/source_query/**/part*.tsv?token={bad|abc}', 'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/source_query/**/part*.tsv?token={bad|abc}', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "13"
 
 
 def test_url_wildcard_failover_resets_credentials():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://{user:pass@resolver:8087|resolver:8087}/data/auth_failover/part*.tsv', "
-            "'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('http://{user:pass@resolver:8087|resolver:8087}/data/auth_failover/part*.tsv', "
+        "'TSV', 'x UInt64')"
     )
     assert result.strip() == "23"
 
 
 def test_url_wildcard_archive_metadata_uses_shard_identity():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('"
-            "http://resolver:8087/data/archive_identity/archive*.zip?shard={0,1} :: value.tsv', "
-            "'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('"
+        "http://resolver:8087/data/archive_identity/archive*.zip?shard={0,1} :: value.tsv', "
+        "'TSV', 'x UInt64')"
     )
     assert result.strip() == "303"
 
 
 def test_url_wildcard_rejects_unknown_size_archive():
     error = node1.query_and_get_error(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('"
-            "http://resolver:8087/data/unknown_size_archive/archive*.zip :: value.tsv', "
-            "'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('"
+        "http://resolver:8087/data/unknown_size_archive/archive*.zip :: value.tsv', "
+        "'TSV', 'x UInt64')"
     )
     assert "Cannot read archive" in error
     assert "size is unknown" in error
@@ -669,20 +607,16 @@ def test_url_wildcard_rejects_unknown_size_archive():
 
 def test_url_wildcard_ignores_failed_failover_option_after_success():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/source_query/**/part*.tsv?token={fail|abc}', 'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/source_query/**/part*.tsv?token={fail|abc}', 'TSV', 'x UInt64')"
     )
     assert result.strip() == "13"
 
 
 def test_url_wildcard_does_not_ignore_missing_shard():
     error = node1.query_and_get_error(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('"
-            "http://resolver:8087/data/source_query/**/part*.tsv?token={bad,abc}', "
-            "'TSV', 'x UInt64')"
-        )
+        "SELECT sum(x) FROM url('"
+        "http://resolver:8087/data/source_query/**/part*.tsv?token={bad,abc}', "
+        "'TSV', 'x UInt64')"
     )
     assert "There is no path" in error
 
@@ -693,8 +627,7 @@ def test_url_engine_wildcard_preserves_failover_options():
     try:
         node1.query(
             f"CREATE TABLE {table_name} (x UInt64) "
-            "ENGINE = URL('http://resolver:8087/data/source_query/**/part*.tsv?token={bad|abc}', 'TSV')",
-            settings={"allow_url_wildcard_from_index_pages": 1},
+            "ENGINE = URL('http://resolver:8087/data/source_query/**/part*.tsv?token={bad|abc}', 'TSV')"
         )
         result = node1.query(f"SELECT sum(x) FROM {table_name}")
         assert result.strip() == "13"
@@ -708,13 +641,12 @@ def test_url_engine_wildcard_limit_uses_query_setting():
     try:
         node1.query(
             f"CREATE TABLE {table_name} (x UInt64) "
-            "ENGINE = URL('http://resolver:8087/data/deep/**/part*.tsv', 'TSV')",
-            settings={"allow_url_wildcard_from_index_pages": 1},
+            "ENGINE = URL('http://resolver:8087/data/deep/**/part*.tsv', 'TSV')"
         )
 
         error = node1.query_and_get_error(
             f"SELECT count() FROM {table_name} "
-            "SETTINGS allow_url_wildcard_from_index_pages=1, url_wildcard_max_directories_to_read=3"
+            "SETTINGS url_wildcard_max_directories_to_read=3"
         )
         assert "Too many directories while expanding URL wildcard" in error
         assert "url_wildcard_max_directories_to_read" in error
@@ -727,14 +659,12 @@ def test_url_wildcard_rejects_cross_origin_index_redirect():
     reset_index_page_server_stats(8088)
 
     error = node1.query_and_get_error(
-        with_url_wildcard_setting(
-            "SELECT count() FROM url("
-            "'http://user:pass@resolver:8087/data/cross_origin_redirect/**/part*.tsv', "
-            "'TSV', "
-            "'x UInt64', "
-            "headers('X-Test-Header'='1')) "
-            "SETTINGS max_http_get_redirects=1"
-        )
+        "SELECT count() FROM url("
+        "'http://user:pass@resolver:8087/data/cross_origin_redirect/**/part*.tsv', "
+        "'TSV', "
+        "'x UInt64', "
+        "headers('X-Test-Header'='1')) "
+        "SETTINGS max_http_get_redirects=1"
     )
     assert "redirected to a different origin" in error
     server_error = server_part_of_error(error)
@@ -749,20 +679,16 @@ def test_url_wildcard_rejects_cross_origin_index_redirect():
 
 def test_url_wildcard_reads_index_file_redirect():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/index_redirect/part*.tsv', 'TSV', 'x UInt64') "
-            "SETTINGS max_http_get_redirects=1"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/index_redirect/part*.tsv', 'TSV', 'x UInt64') "
+        "SETTINGS max_http_get_redirects=1"
     )
     assert result.strip() == "41"
 
 
 def test_url_wildcard_preserves_redirected_recursive_match_path():
     result = node1.query(
-        with_url_wildcard_setting(
-            "SELECT sum(x) FROM url('http://resolver:8087/data/recursive_redirect/**/part*.tsv', 'TSV', 'x UInt64') "
-            "SETTINGS max_http_get_redirects=1"
-        )
+        "SELECT sum(x) FROM url('http://resolver:8087/data/recursive_redirect/**/part*.tsv', 'TSV', 'x UInt64') "
+        "SETTINGS max_http_get_redirects=1"
     )
     assert result.strip() == "43"
 
@@ -773,30 +699,33 @@ def test_url_engine_wildcard_redirect_uses_query_setting():
     try:
         node1.query(
             f"CREATE TABLE {table_name} (x UInt64) "
-            "ENGINE = URL('http://resolver:8087/data/redirect/part*.tsv', 'TSV')",
-            settings={"allow_url_wildcard_from_index_pages": 1},
+            "ENGINE = URL('http://resolver:8087/data/redirect/part*.tsv', 'TSV')"
         )
 
         error = node1.query_and_get_error(
             f"SELECT sum(x) FROM {table_name} "
-            "SETTINGS allow_url_wildcard_from_index_pages=1, max_http_get_redirects=0"
+            "SETTINGS max_http_get_redirects=0"
         )
         assert "Too many redirects while trying to access" in error
 
         result = node1.query(
             f"SELECT sum(x) FROM {table_name} "
-            "SETTINGS allow_url_wildcard_from_index_pages=1, max_http_get_redirects=1"
+            "SETTINGS max_http_get_redirects=1"
         )
         assert result.strip() == "19"
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
 
 
-def test_url_wildcard_is_experimental():
+def test_url_wildcard_can_be_disabled():
+    reset_index_page_server_stats()
     error = node1.query_and_get_error(
-        "SELECT sum(x) FROM url('http://resolver:8087/data/**/part*.tsv', 'TSV', 'x UInt64')"
+        "DESCRIBE TABLE url('http://resolver:8087/data/**/part*.tsv', 'TSV')",
+        settings={"allow_url_wildcard_from_index_pages": 0},
     )
+    assert "SUPPORT_IS_DISABLED" in error
     assert "allow_url_wildcard_from_index_pages" in error
+    assert get_index_page_server_stats() == {}
 
 
 def test_table_function_url_access_rights():
@@ -1104,17 +1033,13 @@ def assert_authorization_forbidden(error, secret="user:pass"):
             id="url_cluster",
         ),
         pytest.param(
-            with_url_wildcard_setting(
-                "SELECT sum(x) FROM url('http://user:pass@resolver:8087/data/2025/part*.tsv', 'TSV', 'x UInt64')"
-            ),
+            "SELECT sum(x) FROM url('http://user:pass@resolver:8087/data/2025/part*.tsv', 'TSV', 'x UInt64')",
             id="wildcard",
         ),
         # Requests with the `Authorization` header get 403 there, so the read moves on to the second option.
         pytest.param(
-            with_url_wildcard_setting(
-                "SELECT sum(x) FROM url('http://{user:pass@resolver:8087|resolver:8087}/data/auth_failover/part*.tsv', "
-                "'TSV', 'x UInt64')"
-            ),
+            "SELECT sum(x) FROM url('http://{user:pass@resolver:8087|resolver:8087}/data/auth_failover/part*.tsv', "
+            "'TSV', 'x UInt64')",
             id="wildcard_failover_first",
         ),
     ],
@@ -1166,8 +1091,7 @@ def test_stored_url_wildcard_table_with_forbidden_authorization():
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
     node1.query(
         f"CREATE TABLE {table_name} (x UInt64) "
-        "ENGINE = URL('http://user:pass@resolver:8087/data/2025/part*.tsv', 'TSV')",
-        settings={"allow_url_wildcard_from_index_pages": 1},
+        "ENGINE = URL('http://user:pass@resolver:8087/data/2025/part*.tsv', 'TSV')"
     )
     try:
         reset_index_page_server_stats()
@@ -1736,6 +1660,8 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
         "s3_restart_glob": f"AS s3('{minio_url}/glob/*', {minio}, 'auto', 'x UInt64', {probe})",
         # The hive partitioning of a glob is discovered on first use.
         "s3_restart_hive": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', {auth})",
+        # A table function lists its glob at load, and on first use when that listing fails.
+        "s3_restart_hive_function": f"AS s3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', 'x UInt64', {auth})",
         "s3_restart_truncate": f"(x UInt64) ENGINE = S3('{minio_url}/truncate.tsv', {minio}, 'TSV', {probe})",
     }
     if node1.with_remote_database_disk:
@@ -1779,7 +1705,8 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
         node1.query("RENAME TABLE s3_restart_function TO s3_restart_renamed")
         tables["s3_restart_renamed"] = tables.pop("s3_restart_function")
         error = node1.query_and_get_error("SELECT * FROM s3_restart_renamed")
-        assert "Run DETACH TABLE default.s3_restart_renamed and ATTACH TABLE default.s3_restart_renamed" in error, error
+        assert "run DETACH TABLE default.s3_restart_renamed and ATTACH TABLE default.s3_restart_renamed" in error, error
+        assert node1.query("SELECT x, date FROM s3_restart_hive_function ORDER BY ALL") == "1\t2025-01-01\n2\t2025-01-02\n"
 
         # After the ban is lifted, the formats are detected at the next attach, and the first read lists the hive glob.
         for name in tables:
@@ -1790,6 +1717,67 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
     finally:
         for name in tables:
             node1.query(f"DROP TABLE IF EXISTS {name}")
+
+
+SYNC_LOAD_CONFIG_PATH = "/etc/clickhouse-server/config.d/sync_load_databases.xml"
+NO_RETRIES_CONFIG_PATH = "/etc/clickhouse-server/users.d/no_retries.xml"
+
+
+@pytest.mark.parametrize(
+    "engine, collection_arguments, path, expected, is_writable",
+    [
+        pytest.param("S3", "no_sign_request = 1", "data/no_extension/part1", "3\n", True, id="s3"),
+        pytest.param("URL", "compression_method = 'none'", "data/2025/part*", "12\n", False, id="url_wildcard"),
+    ],
+)
+def test_stored_object_storage_table_without_format_endpoint_down_on_restart(
+    engine, collection_arguments, path, expected, is_writable
+):
+    # A stored table whose format cannot be detected because its endpoint is down loads, also when the server waits for it.
+    def write_config(path, config):
+        node1.exec_in_container(["bash", "-c", f"echo '<clickhouse>{config}</clickhouse>' > {path}"])
+
+    collection = f"endpoint_down_{engine}"
+    table = f"endpoint_down_without_format_{engine}"
+    data_url = f"http://resolver:8087/{path}"
+    node1.query(f"DROP TABLE IF EXISTS {table}")
+    node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
+    node1.query(f"CREATE NAMED COLLECTION {collection} AS url = '{data_url}', {collection_arguments}, format = 'TSV'")
+    try:
+        node1.query(
+            f"CREATE TABLE {table} (x UInt64) ENGINE = {engine}({collection})",
+            settings={"allow_url_wildcard_from_index_pages": 1},
+        )
+        assert node1.query(f"SELECT sum(x) FROM {table}") == expected
+        # Like the definition of a table created before 24.12, which has no format.
+        node1.query(f"ALTER NAMED COLLECTION {collection} SET format = 'auto', url = 'http://127.0.0.1:1/{path}'")
+        # Else the client retries the refused connection for minutes.
+        write_config(
+            NO_RETRIES_CONFIG_PATH,
+            "<profiles><default><s3_retry_attempts>0</s3_retry_attempts><http_max_tries>1</http_max_tries></default></profiles>",
+        )
+        write_config(SYNC_LOAD_CONFIG_PATH, "<async_load_databases>false</async_load_databases>")
+        node1.restart_clickhouse()
+
+        assert node1.query(f"SELECT name FROM system.tables WHERE name = '{table}'") == f"{table}\n"
+        queries = [f"SELECT * FROM {table}"]
+        if is_writable:
+            queries.append(f"INSERT INTO {table} VALUES (3)")
+        for query in queries:
+            error = node1.query_and_get_error(query)
+            assert "Connection refused" in error, error
+
+        node1.query(f"ALTER NAMED COLLECTION {collection} SET url = '{data_url}'")
+        node1.query(f"DETACH TABLE {table}")
+        node1.query(f"ATTACH TABLE {table}")
+        assert node1.query(f"SELECT sum(x) FROM {table}") == expected
+    finally:
+        node1.exec_in_container(["rm", "-f", SYNC_LOAD_CONFIG_PATH])
+        node1.restart_clickhouse()
+        node1.query(f"DROP TABLE IF EXISTS {table}")
+        node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
+        node1.exec_in_container(["rm", "-f", NO_RETRIES_CONFIG_PATH])
+        node1.query("SYSTEM RELOAD CONFIG")
 
 
 S3_ENDPOINT_CONFIG_PATH = "/etc/clickhouse-server/config.d/s3_endpoint_header.xml"
@@ -1893,3 +1881,165 @@ def test_stored_delta_lake_table_request_payer_forbidden_on_restart():
         node1.query("DROP TABLE IF EXISTS delta_request_payer")
         node1.exec_in_container(["rm", "-f", DELTA_REGION_CONFIG_PATH, SERVER_CREDENTIALS_CONFIG_PATH])
         node1.query("SYSTEM RELOAD CONFIG")
+
+
+URL_WILDCARD_AUTH = "headers('Authorization'='Bearer probe')"
+
+
+def test_stored_url_wildcard_table_with_forbidden_header_after_reload():
+    # A stored wildcard `URL` table keeps its headers in its object storage, and its reads check them against the current configuration.
+    table_name = "url_wildcard_reload"
+    definition = f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*.tsv', 'TSV', {URL_WILDCARD_AUTH})"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(f"CREATE TABLE {table_name} {definition}")
+    try:
+        reset_index_page_server_stats()
+        assert node1.query(f"SELECT sum(x) FROM {table_name}") == "12\n"
+        assert authorization_requests() > 0
+
+        with forbidden_header("Authorization"):
+            reset_index_page_server_stats()
+            assert_header_forbidden(node1.query_and_get_error(f"SELECT sum(x) FROM {table_name}"), definition)
+            assert authorization_requests() == 0
+            # A header that is not forbidden is still sent.
+            assert node1.query(
+                "SELECT sum(x) FROM url('http://resolver:8087/data/2025/part*.tsv', 'TSV', 'x UInt64', headers('X-Allowed'='1'))"
+            ) == "12\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
+def test_stored_url_wildcard_tables_with_forbidden_header_on_restart():
+    # Stored wildcard `URL` tables load after a restart with their header forbidden, and their reads are refused.
+    userinfo_tables = ["url_wildcard_restart_userinfo", "url_wildcard_restart_userinfo_first_option"]
+    tables = {
+        "url_wildcard_restart_format": f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*.tsv', 'TSV', {URL_WILDCARD_AUTH})",
+        # Without an extension in the path, a load without a format detects it from the data.
+        "url_wildcard_restart_auto": f"(x UInt64) ENGINE = URL('http://resolver:8087/data/2025/part*', {URL_WILDCARD_AUTH})",
+        # The userinfo of the URL is sent as `Authorization`.
+        userinfo_tables[0]: "(x UInt64) ENGINE = URL('http://user:pass@resolver:8087/data/2025/part*')",
+        # Every request starts with the first failover option, which sends the userinfo.
+        userinfo_tables[1]: "(x UInt64) ENGINE = URL('http://{user:pass@resolver|resolver}:8087/data/2025/part*')",
+    }
+    without_format = ["url_wildcard_restart_auto", *userinfo_tables]
+
+    def assert_refused(name, error):
+        if name in userinfo_tables:
+            assert_authorization_forbidden(error, secret="user:pass")
+        else:
+            assert_header_forbidden(error, tables[name])
+
+    try:
+        for name, definition in tables.items():
+            node1.query(f"DROP TABLE IF EXISTS {name}")
+            node1.query(f"CREATE TABLE {name} {definition}")
+        # Relative to the database disk, which is remote in the `db disk` configuration.
+        metadata_paths = {
+            name: node1.query(
+                f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{name}'"
+            ).strip()
+            for name in without_format
+        }
+
+        with forbidden_header("Authorization"):
+            reset_index_page_server_stats()
+            node1.stop_clickhouse()
+            try:
+                # The detected format is stored since 24.12: remove it, as older versions wrote the definition.
+                for name, metadata_path in metadata_paths.items():
+                    replace_text_in_metadata(node1, metadata_path, ", 'TSV'", "")
+                    assert "'TSV'" not in read_metadata(node1, metadata_path)
+            finally:
+                node1.start_clickhouse()
+            for attach_again in [False, True]:
+                for name in tables:
+                    if attach_again:
+                        node1.query(f"DETACH TABLE {name}")
+                        node1.query(f"ATTACH TABLE {name}")
+                    assert node1.query(f"SELECT count() FROM system.tables WHERE database = 'default' AND name = '{name}'") == "1\n"
+                    assert_refused(name, node1.query_and_get_error(f"SELECT sum(x) FROM {name}"))
+            assert authorization_requests() == 0
+
+        for name in without_format:
+            error = node1.query_and_get_error(f"SELECT sum(x) FROM {name}")
+            assert f"run DETACH TABLE default.{name} and ATTACH TABLE default.{name}" in error, error
+
+        for name in tables:
+            node1.query(f"DETACH TABLE {name}")
+            node1.query(f"ATTACH TABLE {name}")
+            assert node1.query(f"SELECT sum(x) FROM {name}") == "12\n"
+    finally:
+        for name in tables:
+            node1.query(f"DROP TABLE IF EXISTS {name}")
+
+
+def test_stored_url_wildcard_table_restart_with_userinfo_in_later_failover_option():
+    # The first option sends no userinfo, so a stored definition without a format still detects it and reads.
+    table_name = "url_wildcard_userinfo_later_option"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(
+        f"CREATE TABLE {table_name} (x UInt64) "
+        "ENGINE = URL('http://{resolver|user:pass@resolver}:8087/data/2025/part*')"
+    )
+    try:
+        metadata_path = node1.query(
+            f"SELECT metadata_path FROM system.tables WHERE database = currentDatabase() AND name = '{table_name}'"
+        ).strip()
+
+        with forbidden_authorization():
+            reset_index_page_server_stats()
+            node1.stop_clickhouse()
+            try:
+                replace_text_in_metadata(node1, metadata_path, ", 'TSV'", "")
+                assert "'TSV'" not in read_metadata(node1, metadata_path)
+            finally:
+                node1.start_clickhouse()
+
+            assert node1.query(f"SELECT sum(x) FROM {table_name}") == "12\n"
+            assert authorization_requests() == 0
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
+@pytest.mark.parametrize(
+    "held_request, path",
+    [
+        pytest.param("GET /data/web_hold/listing/", "/data/web_hold/listing/part*.tsv", id="listing"),
+        pytest.param("HEAD /data/web_hold/probe/held.tsv", "/data/web_hold/probe/held*.tsv", id="probe"),
+        pytest.param("GET /data/web_hold/data/held.tsv", "/data/web_hold/data/held*.tsv", id="data"),
+    ],
+)
+def test_stored_url_wildcard_request_after_forbidden_header(held_request, path):
+    # The header is forbidden while a request of the read waits for a redirect, so the redirect is not followed.
+    table_name = "url_wildcard_held_request"
+    resolver_id = cluster.get_container_id("resolver")
+    markers = ["/tmp/redirect_hold.arrived", "/tmp/redirect_hold.release"]
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    # Without hive partitioning the first read does not list the storage for a sample path before its own requests.
+    node1.query(
+        f"CREATE TABLE {table_name} (x UInt64) ENGINE = URL('http://resolver:8087{path}', 'TSV', {URL_WILDCARD_AUTH})",
+        settings={"allow_url_wildcard_from_index_pages": 1, "use_hive_partitioning": 0},
+    )
+    try:
+        cluster.exec_in_container(resolver_id, ["rm", "-f"] + markers)
+        reset_index_page_server_stats()
+        request = node1.get_query_request(
+            f"SELECT sum(x) FROM {table_name} SETTINGS max_http_get_redirects = 1, http_max_tries = 1, use_hive_partitioning = 0"
+        )
+        # The mock serves nothing else, its stats included, until it is released.
+        cluster.exec_in_container(
+            resolver_id,
+            ["bash", "-c", f"for i in $(seq 600); do [ -f {markers[0]} ] && exit 0; sleep 0.1; done; exit 1"],
+        )
+
+        with forbidden_authorization():
+            cluster.exec_in_container(resolver_id, ["touch", markers[1]])
+            assert_authorization_forbidden(request.get_error(), "Bearer probe")
+        stats = get_index_page_server_stats()
+        requests = {key: count for key, count in stats.items() if key != "Authorization"}
+        assert requests[held_request] == 1, stats
+        assert all(key.split(" ")[1].startswith("/data/web_hold/") for key in requests), stats
+        assert stats["Authorization"] == sum(requests.values()), stats
+    finally:
+        cluster.exec_in_container(resolver_id, ["touch", markers[1]])
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")

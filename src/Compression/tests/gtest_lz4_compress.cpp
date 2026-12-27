@@ -43,7 +43,8 @@ std::string checkBlock(const UInt8 * block, size_t block_size, size_t data_size)
     {
         if (pos >= end)
             return "no token";
-        const unsigned token = *pos++;
+        const unsigned token = *pos;
+        ++pos;
         size_t literals = token >> 4;
         if (literals == 15)
         {
@@ -52,7 +53,8 @@ std::string checkBlock(const UInt8 * block, size_t block_size, size_t data_size)
             {
                 if (pos >= end)
                     return "truncated literal length";
-                byte = *pos++;
+                byte = *pos;
+                ++pos;
                 literals += byte;
             } while (byte == 255);
         }
@@ -82,7 +84,8 @@ std::string checkBlock(const UInt8 * block, size_t block_size, size_t data_size)
             {
                 if (pos >= end)
                     return "truncated match length";
-                byte = *pos++;
+                byte = *pos;
+                ++pos;
                 match += byte;
             } while (byte == 255);
         }
@@ -206,7 +209,10 @@ void fill(UInt8 * data, size_t size, int kind, pcg64 & rng)
                 memset(data + i, static_cast<int>(rng() % 4), run);
                 i += run;
                 if (i < size)
-                    data[i++] = static_cast<UInt8>(rng());
+                {
+                    data[i] = static_cast<UInt8>(rng());
+                    ++i;
+                }
             }
             break;
         }
@@ -539,8 +545,13 @@ TEST(LZ4Compress, NumbersOfFixedWidthAreNotLargerThanWithTheLibrary)
                     {
                         /// A counter: mostly one byte changes, sometimes two.
                         size_t j = 0;
-                        while (j < width && ++value[j] == 0)
+                        while (j < width)
+                        {
+                            ++value[j];
+                            if (value[j] != 0)
+                                break;
                             ++j;
+                        }
                     }
                     else
                     {
