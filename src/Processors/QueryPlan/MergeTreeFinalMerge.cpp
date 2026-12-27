@@ -1,5 +1,7 @@
 #include <Processors/QueryPlan/MergeTreeFinalMerge.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
@@ -28,7 +30,6 @@
 #include <Storages/StorageInMemoryMetadata.h>
 
 #include <ctime>
-#include <numeric>
 
 namespace DB
 {
@@ -63,13 +64,14 @@ namespace
 /// The positions of the columns of `header` with the columns of each `...Map` structure that the merge of `SummingMergeTree`
 /// sums put in the order of the table, in the places that the structure takes: the merge takes the first column of a
 /// structure as its key. Empty if they are in that order already.
-std::vector<size_t> getSummingMapColumnsPermutation(const Block & header, const StorageMetadataPtr & metadata_snapshot, bool allow_tuple_element_aggregation)
+VectorWithMemoryTracking<size_t> getSummingMapColumnsPermutation(
+    const Block & header, const StorageMetadataPtr & metadata_snapshot, bool allow_tuple_element_aggregation)
 {
-    std::unordered_map<String, size_t> table_positions;
+    UnorderedMapWithMemoryTracking<String, size_t> table_positions;
     for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
         table_positions.emplace(column.name, table_positions.size());
 
-    std::unordered_map<String, std::vector<size_t>> map_positions;
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<size_t>> map_positions;
     for (size_t i = 0; i < header.columns(); ++i)
     {
         const auto & column = header.getByPosition(i);
@@ -77,8 +79,8 @@ std::vector<size_t> getSummingMapColumnsPermutation(const Block & header, const 
             map_positions[map_name].push_back(i);
     }
 
-    std::vector<size_t> permutation(header.columns());
-    std::iota(permutation.begin(), permutation.end(), 0);
+    VectorWithMemoryTracking<size_t> permutation(header.columns());
+    iota(permutation.data(), permutation.size(), size_t(0));
     for (const auto & [_, positions] : map_positions)
     {
         auto in_table_order = positions;
@@ -97,7 +99,7 @@ std::vector<size_t> getSummingMapColumnsPermutation(const Block & header, const 
 }
 
 /// Puts the columns of `header` at `permutation`, or back where they were with `inverse`.
-ExpressionActionsPtr makePermutationActions(const Block & header, const std::vector<size_t> & permutation, bool inverse)
+ExpressionActionsPtr makePermutationActions(const Block & header, const VectorWithMemoryTracking<size_t> & permutation, bool inverse)
 {
     ActionsDAG dag(header.getColumnsWithTypeAndName());
     ActionsDAG::NodeRawConstPtrs outputs(permutation.size());
@@ -125,7 +127,7 @@ void addMergingFinal(
 {
     /// A `PREWHERE` before the merge may have put the columns of a `...Map` structure in another order than a merge in the
     /// background reads them in, so the merge would take another column as the key. Restore the order for the merge only.
-    std::vector<size_t> summing_map_permutation;
+    VectorWithMemoryTracking<size_t> summing_map_permutation;
     if (merging_params.mode == MergeTreeData::MergingParams::Summing)
         summing_map_permutation = getSummingMapColumnsPermutation(
             pipe.getHeader(), metadata_snapshot, merging_params.allow_tuple_element_aggregation);

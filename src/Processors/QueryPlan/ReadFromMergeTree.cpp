@@ -5802,7 +5802,7 @@ Pipe ReadFromMergeTree::spreadMarkRanges(
             const auto & columns = storage_snapshot->metadata->getColumns();
             const bool allow_tuple_element_aggregation = data.merging_params.allow_tuple_element_aggregation;
 
-            std::unordered_map<String, Names> map_columns;
+            UnorderedMapWithMemoryTracking<String, Names> map_columns;
             for (const auto & column : columns.getAllPhysical())
                 if (auto map_name = getSummingMapName(column, allow_tuple_element_aggregation); !map_name.empty())
                     map_columns[map_name].push_back(column.name);
