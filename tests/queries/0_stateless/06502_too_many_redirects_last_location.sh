@@ -19,11 +19,15 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 class Handler(BaseHTTPRequestHandler):
     def redirect(self):
         host = b'127.0.0.1:%d' % self.server.server_address[1]
+        token = self.headers.get('Authorization', '').removeprefix('Bearer ')
+        signature = self.path.partition('sig=')[2]
         locations = {
             'plain': b'http://' + host + b'/third/plain',
             'relative': b"data.csv?x='1'",
             # ESC, a byte that is not UTF-8, a right-to-left override, and a newline as an encoded word of RFC 2047.
             'unusual': b'http://user:NotShownPassword@' + host + b"/third?a='b\\c\x1b[31m\xff\xe2\x80\xae=?UTF-8?B?Cg==?=&sig=NotShownSignature",
+            # A server can repeat the credentials that it received.
+            'echo': b'http://' + host + f'/third/{token}/{signature}'.encode(),
         }
         path = self.path.split('?')[0].split('/')
         location = locations[path[2]] if path[1] == 'second' else b'http://' + host + b'/second/' + path[1].encode()
@@ -63,6 +67,8 @@ echo "--- url"
 for case in plain relative unusual; do
     show_error "SELECT * FROM url('http://127.0.0.1:${PORT}/${case}', 'LineAsString', 's String') SETTINGS max_http_get_redirects = 1"
 done
+
+show_error "SELECT * FROM url('http://127.0.0.1:${PORT}/second/echo?sig=NotShownSignature', 'LineAsString', 's String', headers('Authorization' = 'Bearer NotShownToken')) SETTINGS max_http_get_redirects = 0"
 
 echo "--- s3"
 show_error "SELECT * FROM s3('http://127.0.0.1:${PORT}/unusual/key.csv', NOSIGN, 'LineAsString', 's String') SETTINGS s3_max_redirects = 1"

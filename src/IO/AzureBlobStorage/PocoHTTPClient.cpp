@@ -577,7 +577,11 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
                 ErrorCodes::TOO_MANY_REDIRECTS,
                 "Too many redirects while trying to access {}{}",
                 quoteURIForMessage(request.GetUrl().GetAbsoluteUrl()),
-                last_location.empty() ? "" : ". The last redirect, which was not followed, is to " + quoteURIForMessage(last_location));
+                last_location.empty()
+                    ? ""
+                    : ". The last redirect, which was not followed, is to "
+                        + quoteURIForMessage(scrubRequestCredentials(
+                            last_location, request.GetUrl().GetAbsoluteUrl(), requestCredentialSecrets(poco_request))));
         }
 
         if (status == Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS || status == Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE)

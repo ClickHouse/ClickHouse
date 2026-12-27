@@ -441,7 +441,10 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callWithRedirects(
                 " Example: `SET max_http_get_redirects = 10`."
                 " Redirects are restricted to prevent possible attack when a malicious server redirects to an internal resource, bypassing the authentication or firewall.",
                 quoteURIForMessage(initial_uri.toString()),
-                quoteURIForMessage(getRedirectLocationForMessage(current_uri, response, enable_url_encoding)),
+                quoteURIForMessage(scrubRequestCredentials(
+                    getRedirectLocationForMessage(current_uri, response, enable_url_encoding),
+                    current_uri.toString(),
+                    headerCredentialSecrets(http_header_entries))),
                 max_redirects ? "increase the allowed maximum number of" : "allow");
 
         Poco::URI uri_redirect = getUriAfterRedirect(current_uri, response, enable_url_encoding);
