@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/MergeTree/MergeTreeDataPartBuilder.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/MergeTreeDataPartWide.h>
@@ -6,7 +7,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 
 #include <Common/Jemalloc.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/JemallocMergeTreeArena.h>
 
 namespace DB
@@ -55,7 +56,7 @@ std::shared_ptr<IMergeTreeDataPart> MergeTreeDataPartBuilder::build()
     using PartType = MergeTreeDataPartType;
 
     /// Route every allocation produced while constructing the part (the `IMergeTreeDataPart`
-    /// object itself, its initializer-list members `Poco::LRUCache<String, ColumnSize>`,
+    /// object itself, its initializer-list members the subcolumn sizes cache,
     /// `ColumnSize`/`IndexSize` maps, `MinMaxIndex`, `VersionMetadataOnDisk`,
     /// `index_granularity_info`, and also `MergeTreePartInfo::fromPartName` and
     /// `data.getSettings()` clones below) into the dedicated MergeTree arena. These all share
@@ -65,7 +66,7 @@ std::shared_ptr<IMergeTreeDataPart> MergeTreeDataPartBuilder::build()
     /// For the same reason they are not charged to the query building the part: it is freed much later
     /// by a background thread, so the charge drifts onto the per-user tracker permanently. See
     /// `IMergeTreeDataPart::setColumns`.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
 
     if (!part_type)
@@ -93,9 +94,11 @@ std::shared_ptr<IMergeTreeDataPart> MergeTreeDataPartBuilder::build()
     switch (part_type->getValue())
     {
         case PartType::Wide:
-            return std::make_shared<MergeTreeDataPartWide>(data, *data_settings, name, *part_info, part_storage, parent_part, intent);
+            return std::make_shared<MergeTreeDataPartWide>(
+                data, *data_settings, name, *part_info, part_storage, parent_part, intent, persist_version_metadata);
         case PartType::Compact:
-            return std::make_shared<MergeTreeDataPartCompact>(data, *data_settings, name, *part_info, part_storage, parent_part, intent);
+            return std::make_shared<MergeTreeDataPartCompact>(
+                data, *data_settings, name, *part_info, part_storage, parent_part, intent, persist_version_metadata);
         default:
             throw Exception(ErrorCodes::UNKNOWN_PART_TYPE,
                 "Unknown type of part {}", part_storage->getRelativePath());
@@ -117,7 +120,7 @@ MutableDataPartStoragePtr MergeTreeDataPartBuilder::getPartStorageByType(
     /// Create them in the dedicated arena here: on the write paths this runs while configuring the
     /// builder, before `build()` enters its own scope, so the scope there would otherwise miss them.
     /// Not charged to the query for the same reason, see `IMergeTreeDataPart::setColumns`.
-    MemoryTrackerBlockerInThread not_charged_to_the_query;
+    ServerOwnedMemoryScope not_charged_to_the_query;
     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
 
     using Type = MergeTreeDataPartStorageType;
@@ -129,7 +132,7 @@ MutableDataPartStoragePtr MergeTreeDataPartBuilder::getPartStorageByType(
             return std::make_shared<DataPartStorageOnDiskPacked>(volume_, root_path_, part_dir_, read_settings, initialize);
         default:
             throw Exception(ErrorCodes::UNKNOWN_PART_TYPE,
-                "Unknown type of storage for part {}", fs::path(root_path_) / part_dir_);
+                "Unknown type of storage for part {}", pathFromString(root_path_) / pathFromString(part_dir_));
     }
 }
 
@@ -180,9 +183,9 @@ MergeTreeDataPartBuilder::getPartStorageAndMarkType(
     const ReadSettings & read_settings_)
 {
     auto disk = volume_->getDisk();
-    auto part_relative_path = fs::path(root_path_) / part_dir_;
+    auto part_relative_path = pathFromString(root_path_) / pathFromString(part_dir_);
 
-    for (auto it = disk->iterateDirectory(part_relative_path); it->isValid(); it->next())
+    for (auto it = disk->iterateDirectory(pathToGenericString(part_relative_path)); it->isValid(); it->next())
     {
         auto it_path = fs::path(it->name());
         auto ext = it_path.extension().string();
@@ -211,7 +214,7 @@ MutableDataPartStoragePtr MergeTreeDataPartBuilder::getPartStorageForRemoval(
     const ReadSettings & read_settings)
 {
     using Type = MergeTreeDataPartStorageType;
-    for (auto it = volume_->getDisk()->iterateDirectory(fs::path(root_path_) / part_dir_); it->isValid(); it->next())
+    for (auto it = volume_->getDisk()->iterateDirectory(pathToGenericString(fs::path(root_path_) / part_dir_)); it->isValid(); it->next())
     {
         if (it->name() == DataPartStorageOnDiskPacked::DATA_FILE_NAME)
             return getPartStorageByType(Type::Packed, volume_, root_path_, part_dir_, /*initialize=*/false, read_settings);
@@ -263,6 +266,12 @@ MergeTreeDataPartBuilder & MergeTreeDataPartBuilder::withPartFormatFromStorage()
 MergeTreeDataPartBuilder & MergeTreeDataPartBuilder::withBytesAndRows(size_t bytes_uncompressed, size_t rows_count, UInt32 part_level)
 {
     return withPartFormat(data.choosePartFormat(bytes_uncompressed, rows_count, part_level, projection));
+}
+
+MergeTreeDataPartBuilder & MergeTreeDataPartBuilder::withoutPersistedVersionMetadata()
+{
+    persist_version_metadata = false;
+    return *this;
 }
 
 }

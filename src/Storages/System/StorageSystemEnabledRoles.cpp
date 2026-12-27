@@ -17,10 +17,10 @@ ColumnsDescription StorageSystemEnabledRoles::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"role_name", std::make_shared<DataTypeString>(), "Role name."},
-        {"with_admin_option", std::make_shared<DataTypeUInt8>(), "1 if the role has ADMIN OPTION privilege."},
-        {"is_current", std::make_shared<DataTypeUInt8>(), "Flag that shows whether `enabled_role` is a current role of a current user."},
-        {"is_default", std::make_shared<DataTypeUInt8>(), "Flag that shows whether `enabled_role` is a default role."},
+        {"role_name", make_intrusive<DataTypeString>(), "Role name."},
+        {"with_admin_option", make_intrusive<DataTypeUInt8>(), "1 if the role has ADMIN OPTION privilege."},
+        {"is_current", make_intrusive<DataTypeUInt8>(), "Flag that shows whether `enabled_role` is a current role of a current user."},
+        {"is_default", make_intrusive<DataTypeUInt8>(), "Flag that shows whether `enabled_role` is a default role."},
     };
 }
 
@@ -33,10 +33,14 @@ void StorageSystemEnabledRoles::fillData(MutableColumns & res_columns, ContextPt
     auto user = access->tryGetUser();
 
     size_t column_index = 0;
-    auto & column_role_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_admin_option = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
-    auto & column_is_current = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
-    auto & column_is_default = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_role_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_admin_option = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_is_current = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_is_default = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
 
     auto add_row = [&](const String & role_name, bool admin_option, bool is_current, bool is_default)
     {
