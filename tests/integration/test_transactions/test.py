@@ -647,6 +647,72 @@ def test_recover_removal_tid_before_covering_parts_are_mutated(start_cluster):
     node.query("DROP TABLE IF EXISTS mt6 SYNC")
 
 
+def test_recover_removal_tid_after_log_truncation(start_cluster):
+    """
+    The server is killed after a merge is committed and before the removal CSN is stored in the source
+    parts.  After the restart the merge leaves the transaction log before the source parts are loaded,
+    so their removal looks rolled back.  It must be taken from the merged part.
+    Red if the server terminates while it loads the source parts.
+    """
+    node.query("DROP TABLE IF EXISTS mt7 SYNC")
+    node.query(
+        "CREATE TABLE mt7 (n int) ENGINE=MergeTree ORDER BY n"
+        " SETTINGS merge_selector_algorithm = 'Manual'"
+    )
+
+    def insert(n):
+        tx(n, "BEGIN TRANSACTION")
+        tx(n, f"INSERT INTO mt7 VALUES({n})")
+        tx(n, "COMMIT")
+
+    insert(1)
+    insert(2)
+
+    log_entries = "FROM system.zookeeper WHERE path = '/clickhouse/txn/log' AND name"
+    last_entry = node.query(f"SELECT max(name) {log_entries} LIKE 'csn-%'").strip()
+    pause = "merge_tree_load_outdated_parts_pause"
+    config = "/etc/clickhouse-server/config.d/pause_outdated_parts.xml"
+    node.replace_config(
+        config,
+        f"<clickhouse><fail_points_active><{pause}>1</{pause}></fail_points_active></clickhouse>",
+    )
+    try:
+        # The commit lands in Keeper, and nothing stores its CSN in the parts.
+        node.query("SYSTEM ENABLE FAILPOINT transaction_hold_unknown_state")
+        node.query("SYSTEM ENABLE FAILPOINT transaction_force_unknown_state_after_commit")
+        node.query("SYSTEM SCHEDULE MERGE mt7 PARTS 'all_1_1_0', 'all_2_2_0'")
+        assert_eq_with_retry(node, f"SELECT count() {log_entries} > '{last_entry}'", "1")
+    finally:
+        # The kill also clears the two failpoints.
+        node.restart_clickhouse(kill=True)
+        node.exec_in_container(["rm", config])
+
+    parts = "FROM system.parts WHERE database = 'default' AND table = 'mt7'"
+    # The source parts are not loaded yet.
+    merged_part, merge_csn = node.query(f"SELECT name, creation_csn {parts}").split()
+    assert merged_part == "all_1_2_1"
+
+    # A later commit lets the log be truncated past the merge.
+    insert(3)
+    assert_eq_with_retry(
+        node, f"SELECT count() {log_entries} = 'csn-{int(merge_csn):010}'", "0", retry_count=120, sleep_time=1
+    )
+    node.query(f"SYSTEM DISABLE FAILPOINT {pause}")
+
+    for restart in (False, True):
+        if restart:
+            node.restart_clickhouse(kill=True)
+        node.query("SYSTEM WAIT LOADING PARTS mt7")
+        merge_tid = f"(SELECT creation_tid {parts} AND name = 'all_1_2_1')"
+        assert (
+            node.query(f"SELECT name, removal_tid = {merge_tid}, removal_csn {parts} AND NOT active ORDER BY name")
+            == f"all_1_1_0\t1\t{merge_csn}\nall_2_2_0\t1\t{merge_csn}\n"
+        )
+        assert node.query("SELECT n FROM mt7 ORDER BY n") == "1\n2\n3\n"
+
+    node.query("DROP TABLE mt7 SYNC")
+
+
 def test_mutate_transaction_involved_parts(start_cluster):
     node.query("DROP TABLE IF EXISTS mt3 SYNC")
     node.query("CREATE TABLE mt3 (n int, m int) ENGINE=MergeTree ORDER BY n")

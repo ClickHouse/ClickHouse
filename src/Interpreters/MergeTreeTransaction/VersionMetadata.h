@@ -118,6 +118,10 @@ public:
     /// Sets `removal_csn` when a transaction commits.
     void setAndStoreRemovalCSN(CSN csn);
 
+    /// Sets `removal_tid` and `removal_csn` in one write, for a removal known to be committed under `csn`.
+    /// `removal_tid` alone would be reset as rolled back once its entry has left the transaction log.
+    void setAndStoreCommittedRemoval(const TransactionID & tid, CSN csn);
+
     /// Sets `creation_tid` when a data part is created by a transaction (setting `creation_csn` to
     /// `NonTransactionalCSN` if non-transactional). Optionally logs the event to system log if context is provided.
     void setAndStoreCreationTID(const TransactionID & tid, TransactionInfoContext * context);
