@@ -24,7 +24,6 @@
 #include <Poco/JSON/Stringifier.h>
 
 
-
 namespace DB
 {
 
