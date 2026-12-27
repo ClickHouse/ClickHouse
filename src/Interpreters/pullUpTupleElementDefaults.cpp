@@ -658,6 +658,15 @@ bool pullUpTupleElementDefaults(
     return true;
 }
 
+void collectTupleElementDefaults(const IAST & type, ASTs & defaults)
+{
+    if (const auto * pair = type.as<ASTNameTypePair>(); pair && pair->default_expression)
+        defaults.push_back(pair->default_expression);
+
+    for (const auto & child : type.children)
+        collectTupleElementDefaults(*child, defaults);
+}
+
 bool definesAliasOfGeneratedFunction(const IAST & expression)
 {
     NameSet aliases;

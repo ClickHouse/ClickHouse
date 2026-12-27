@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Names.h>
+#include <Parsers/IAST_fwd.h>
 #include <base/types.h>
 
 #include <functional>
@@ -47,6 +48,11 @@ enum class TupleElementDefaultStateVersion
 using IsTableColumn = std::function<bool(const String & name)>;
 bool pullUpTupleElementDefaults(
     ASTColumnDeclaration & col_decl, TupleElementDefaultStateVersion state_version, const IsTableColumn & is_table_column = {});
+
+/// Appends to `defaults` the DEFAULT expressions written on the tuple elements of a data type AST, at any depth,
+/// before `pullUpTupleElementDefaults` moves them to the column level. The access check of a query needs the columns
+/// they read before the normalization consults the schema of the table.
+void collectTupleElementDefaults(const IAST & type, ASTs & defaults);
 
 /// A default expression of a column, for `checkGeneratedFunctionsAreNotCaptured`.
 struct ColumnDefaultForCaptureCheck

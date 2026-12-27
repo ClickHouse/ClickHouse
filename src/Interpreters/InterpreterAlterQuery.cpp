@@ -1190,6 +1190,28 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     /// from the declaration and would reject a type that still carries element defaults.
     /// The schema of the table is consulted only for the privileges this query requires anyway (as checked
     /// below, or by `executeDDLQueryOnCluster`), so that the outcome does not reveal it to an unauthorized user.
+    /// The normalization strips the defaults from the types before it consults the schema, so the access they require
+    /// is computed from the query as written: otherwise `MODIFY COLUMN(c)` alone would let a default inside the type of
+    /// `c` that reads a column tell from the error whether the table has a column `c.a`.
+    std::optional<AccessRightsElements> access_before_normalization;
+    if (!skip_access_check)
+    {
+        for (const auto & child : alter.command_list->children)
+        {
+            const auto & command = child->as<const ASTAlterCommand &>();
+            if ((command.type != ASTAlterCommand::ADD_COLUMN && command.type != ASTAlterCommand::MODIFY_COLUMN) || !command.col_decl)
+                continue;
+            ASTs element_defaults;
+            if (const auto & type = command.col_decl->as<const ASTColumnDeclaration &>().getType())
+                collectTupleElementDefaults(*type, element_defaults);
+            if (!element_defaults.empty())
+            {
+                access_before_normalization = getRequiredAccess(table);
+                break;
+            }
+        }
+    }
+
     const auto deferred_declarations = pullUpTupleElementDefaultsInAlterQuery(
         query_ptr->as<ASTAlterQuery &>(),
         table,
@@ -1197,7 +1219,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         [&]
         {
             if (!skip_access_check)
-                getContext()->checkAccess(getRequiredAccess(table));
+                getContext()->checkAccess(access_before_normalization ? *access_before_normalization : getRequiredAccess(table));
         });
 
     if (settings[Setting::data_type_default_nullable] && !getContext()->isDDLOrOnClusterInternal()
@@ -1594,7 +1616,12 @@ ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterComma
             if (!command.col_decl)
                 return {};
             const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
-            return {declaration.getDefaultExpression(), declaration.getTTL()};
+            ASTs expressions{declaration.getDefaultExpression(), declaration.getTTL()};
+            /// The defaults inside the type are checked as well: they are moved to the column level only after
+            /// the first access check, by a normalization that consults the schema of the table.
+            if (const auto & type = declaration.getType())
+                collectTupleElementDefaults(*type, expressions);
+            return expressions;
         }
         case ASTAlterCommand::UPDATE:
         {
