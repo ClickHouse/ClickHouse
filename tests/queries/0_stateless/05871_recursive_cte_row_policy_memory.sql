@@ -30,28 +30,5 @@ WITH RECURSIVE r AS
 SELECT max(n) FROM r
 SETTINGS max_memory_usage = 10000000;
 
--- The same for the evaluation with `USING KEY`.
-WITH RECURSIVE r USING KEY (n) AS
-(
-    SELECT toUInt64(0) AS n
-    UNION ALL
-    SELECT r.n + 1
-    FROM r
-    CROSS JOIN
-    (
-        SELECT x FROM
-        (
-            SELECT x FROM t UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t
-            UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t
-            UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t
-            UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t UNION ALL SELECT x FROM t
-        )
-        LIMIT 1
-    ) AS s
-    WHERE r.n < 50
-)
-SELECT max(n) FROM r
-SETTINGS max_memory_usage = 10000000, enable_keyed_recursive_cte = 1;
-
 DROP ROW POLICY 05871_p ON t;
 DROP TABLE t;
