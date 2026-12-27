@@ -39,9 +39,10 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 ///
 /// When a useful table stops getting hits and combining misses leaves too many records, a thread
 /// can keep the table for the merge and start learning in a new one on the next block.
-/// After bypassing lookups, the thread gets one more chance to start a table if one partition
-/// dominates or the same keys keep repeating across partitions. If the thread stopped combining
-/// misses, it tries combining again before deciding whether to relearn.
+/// While bypassing lookups, the thread watches for a partition receiving at least a quarter of
+/// the records or for keys repeating across partitions. It checks the next window and retries
+/// combining misses when possible before starting a new table. When that table freezes, the
+/// thread probes it as usual.
 ///
 /// If the thread keeps its table and the staged stream repeats the same keys over and over, it
 /// can thaw the table and return to the baseline path. A key's first staged record is the price

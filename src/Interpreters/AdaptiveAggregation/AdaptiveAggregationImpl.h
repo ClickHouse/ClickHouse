@@ -605,9 +605,6 @@ struct AdaptiveAggregationProducer
     VectorWithMemoryTracking<std::shared_ptr<AggregatedDataVariants>> completed_tables;
     size_t completed_table_bytes = 0;
 
-    /// After bypass, try a new table only once per producer because the repeats may stop at any time.
-    bool relearned_after_bypass = false;
-
     [[nodiscard]] bool completedTablesWorthSpilling(size_t min_bytes) const
     {
         return !completed_tables.empty() && completed_table_bytes >= min_bytes;

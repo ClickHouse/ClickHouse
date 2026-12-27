@@ -36,13 +36,14 @@ FROM numbers(352256)
 GROUP BY k ORDER BY c DESC LIMIT 1
 SETTINGS query_plan_aggregation_bucket_top_k = 1, log_comment = '06426_top';
 
--- After bypass, half the rows have key zero. Its partition stays hot across spills of the
--- buffered rows. The new table freezes in its first block, so only the previous table spills.
+-- In each cycle, nine blocks of distinct keys make the thread bypass its frozen table. In the
+-- next eleven blocks, half the rows have key zero. Its partition stays hot across buffer spills,
+-- so the thread starts a new table in both cycles. Each new table freezes in its first block.
 SELECT count(), sum(s), max(s)
 FROM
 (
-    SELECT toUInt32(if(number >= 73728 AND number % 2 = 0, 0, number + 1)) AS k, sum(number) AS s
-    FROM numbers(163840) GROUP BY k
+    SELECT toUInt32(if(intDiv(number, 8192) % 20 >= 9 AND number % 2 = 0, 0, number + 1)) AS k, sum(number) AS s
+    FROM numbers(2 * 20 * 8192) GROUP BY k
 )
 SETTINGS max_bytes_before_external_group_by = 65536, min_bytes_before_external_group_by = 0,
     max_untracked_memory = 65536, use_aggregation_memory_tracker = 1, log_comment = '06426_skew';
@@ -99,7 +100,7 @@ SYSTEM FLUSH LOGS query_log;
 -- verdict lets the thread start thawed, so it never freezes on a repeated run.
 SELECT DISTINCT log_comment, multiIf(
     ProfileEvents['AdaptiveAggregationSpills'] > 0 AND ProfileEvents['AdaptiveAggregationTableSpills'] > 0
-        AND ProfileEvents['AdaptiveAggregationLocalFreezes'] > 1, 'relearned and spilled',
+        AND ProfileEvents['AdaptiveAggregationLocalFreezes'] = 3, 'relearned twice and spilled',
     ProfileEvents['AggregationIndexedTables'] > 1, 'relearned',
     ProfileEvents['AdaptiveAggregationThaws'] > 0 OR ProfileEvents['AdaptiveAggregationLocalFreezes'] = 0, 'thawed',
     ProfileEvents['AdaptiveAggregationProbeBypasses'] > 0 AND ProfileEvents['AdaptiveAggregationCombinedRows'] > 0, 'combined',

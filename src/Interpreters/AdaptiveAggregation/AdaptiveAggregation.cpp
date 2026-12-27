@@ -302,7 +302,7 @@ void AdaptiveAggregationProducer::finishFrozenBlock(const AggregatedDataVariants
     if (frozen.action == Action::Probe)
     {
         frozen.action = frozen.finishProbeWindow(table, can_relearn);
-        if (frozen.action == Action::Bypass && can_relearn && !relearned_after_bypass)
+        if (frozen.action == Action::Bypass && can_relearn)
         {
             frozen.bypass_window = std::make_unique<FrozenState::BypassWindow>(*partitions, session->layout.numPartitions());
             frozen.startWindow();
@@ -319,10 +319,7 @@ void AdaptiveAggregationProducer::finishFrozenBlock(const AggregatedDataVariants
         return;
 
     if (frozen.bypass_window->finish(*partitions, window_records, frozen.stagingIsExpensive(), tails.get()))
-    {
-        relearned_after_bypass = true;
         frozen.action = Action::Relearn;
-    }
     else
         frozen.startWindow();
 }
