@@ -86,7 +86,7 @@ The dimension depends only on the type, so an empty geometry has the dimension o
         withCollections(structure, GeometryCollectionPolicy::Max));
     registerPostGISAliases(factory, "geometryDimension", {"ST_Dimension"});
 
-    registerGeometryFunction<&Geo::coordDim>(
+    registerGeometryFunction<&Geo::coordDimOfCollection>(
         factory,
         "coordDim",
         geometryFunctionDocumentation(
@@ -97,7 +97,7 @@ Returns the number of coordinates of the points of a geometry, the same as `ST_C
             {{"geometry", "A geometry.", {"Geometry", "String"}}},
             {"The number of coordinates: 2.", {"Int64", "Nullable(Int64)"}},
             {{"A point", "SELECT coordDim('POINT(1 2)')", "2"}}),
-        withCollections(structure, GeometryCollectionPolicy::Max));
+        structure);
     registerPostGISAliases(factory, "coordDim", {"ST_CoordDim", "ST_NDims"});
 
     registerGeometryFunction<&Geo::nPoints>(

@@ -14,6 +14,9 @@ SELECT ST_AsText(ST_StartPoint('GEOMETRYCOLLECTION(LINESTRING(0 0,3 5),POINT(10 
 SELECT ST_XMin(c), ST_YMin(c), ST_XMax(c), ST_YMax(c), ST_AsText(ST_Envelope(c)), ST_AsText(ST_ConvexHull(c)), ST_AsText(ST_Centroid(c)), ST_AsText(ST_PointOnSurface(c))
 FROM (SELECT 'GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5),POLYGON((0 0,4 0,4 4,0 4,0 0)))' AS c);
 
+-- The points of a collection without members have two coordinates as well.
+SELECT ST_CoordDim('GEOMETRYCOLLECTION EMPTY'), ST_NDims(readWKTGeometryCollection('GEOMETRYCOLLECTION EMPTY')), ST_CoordDim(readWKT('GEOMETRYCOLLECTION EMPTY')), ST_CoordDim('GEOMETRYCOLLECTION(POINT EMPTY)'), ST_CoordDim(CAST(NULL AS Nullable(String)));
+
 SELECT '-- Making and taking apart';
 SELECT ST_AsText(ST_Collect('POINT(1 2)', 'LINESTRING(0 0,3 4)')), ST_AsText(ST_Collect('POINT(1 2)', 'POINT(3 4)')), ST_AsText(ST_Collect('GEOMETRYCOLLECTION(POINT(1 2))', 'POLYGON((0 0,4 0,4 4,0 0))'));
 SELECT ST_AsText(ST_Collect(['POINT(1 2)', 'LINESTRING(0 0,3 4)', 'POLYGON((0 0,4 0,4 4,0 0))'])), ST_AsText(ST_Collect(['LINESTRING(0 0,3 4)', 'LINESTRING(5 5,6 6)']));
@@ -23,6 +26,10 @@ SELECT ST_AsText(ST_CollectionExtract('GEOMETRYCOLLECTION EMPTY')), ST_AsText(ST
 SELECT ST_AsText(ST_CollectionHomogenize(c))
 FROM (SELECT arrayJoin(['GEOMETRYCOLLECTION(POINT(1 2))', 'GEOMETRYCOLLECTION(POINT(1 2),POINT(3 4))', 'GEOMETRYCOLLECTION(POLYGON((0 0,4 0,4 4,0 0)),POINT(1 2),LINESTRING(0 0,1 1),POINT(3 4))', 'GEOMETRYCOLLECTION EMPTY']) AS c);
 SELECT ST_AsText(ST_Multi('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))')), ST_AsText(ST_Normalize('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(3 3,0 0),POLYGON((0 0,4 0,4 4,0 0)),POINT(0 5))'));
+-- The members that are equal keep their order, also in a collection of tens of thousands of members.
+SELECT ST_AsText(ST_Normalize('GEOMETRYCOLLECTION(MULTIPOINT((1 0)),POINT(5 5),MULTIPOINT((1 0),(0 0)),MULTIPOINT((2 0)),LINESTRING(0 0,1 1),MULTIPOINT((1 0)))'));
+SELECT ST_NumGeometries(n), ST_AsText(ST_GeometryN(n, 1)), ST_AsText(ST_GeometryN(n, 2)), ST_AsText(ST_GeometryN(n, 49999)), ST_AsText(ST_GeometryN(n, 50000)), cityHash64(ST_AsText(n))
+FROM (SELECT ST_Normalize(concat('GEOMETRYCOLLECTION(', arrayStringConcat(arrayMap(i -> concat('MULTIPOINT((', toString(intHash64(i) % 1009), ' 0))'), range(50000)), ','), ')')) AS n);
 SELECT ST_OrderingEquals('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))', 'GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))'), ST_OrderingEquals('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))', 'GEOMETRYCOLLECTION(LINESTRING(0 0,1 1),POINT(1 2))'), ST_OrderingEquals('GEOMETRYCOLLECTION(POINT(1 2))', 'POINT(1 2)');
 
 SELECT '-- Every member';

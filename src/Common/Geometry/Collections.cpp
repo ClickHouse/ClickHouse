@@ -5,6 +5,7 @@
 #include <Common/Geometry/Constructors.h>
 #include <Common/Geometry/Editors.h>
 #include <Common/Geometry/Interrupt.h>
+#include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/TopologyOverlay.h>
 
 #include <fmt/format.h>
@@ -637,6 +638,11 @@ void collectionHomogenizeOfCollection(const CollectionView & geometry, GeometryO
     }
 }
 
+Int64 coordDimOfCollection(const CollectionView &)
+{
+    return 2;
+}
+
 void normalizeOfCollection(const CollectionView & geometry, GeometryOrCollection & result)
 {
     if (!geometry.is_collection)
@@ -654,7 +660,43 @@ void normalizeOfCollection(const CollectionView & geometry, GeometryOrCollection
 
     /// The descending order; the members that compare equal keep their order.
     const std::span<Geometry> members = result.collection();
-    std::stable_sort(members.begin(), members.end(), [](const Geometry & a, const Geometry & b) { return compareMembers(a, b) > 0; });
+    const size_t count = members.size();
+
+    /// A sort of so many members is milliseconds.
+    static constexpr size_t max_count_for_plain_sort = 1 << 14;
+    if (count <= max_count_for_plain_sort)
+    {
+        std::stable_sort(members.begin(), members.end(), [](const Geometry & a, const Geometry & b) { return compareMembers(a, b) > 0; });
+        return;
+    }
+
+    /// A collection can have millions of members. Then it is the numbers of the members that are sorted, with the sort
+    /// that looks at the query (a comparison of two short members counts no step of its own), and the members
+    /// are put in that order afterwards.
+    Vector<size_t> order(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        checkInterruptAtStep(i);
+        order[i] = i;
+    }
+    interruptibleSort(order.begin(), order.end(), [&](size_t a, size_t b)
+    {
+        const int compared = compareMembers(members[a], members[b]);
+        return compared > 0 || (compared == 0 && a < b);
+    });
+
+    Vector<Geometry> sorted(count);
+    checkInterruptAfterPass(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        checkInterrupt();
+        std::swap(sorted[i], members[order[i]]);
+    }
+    for (size_t i = 0; i < count; ++i)
+    {
+        checkInterrupt();
+        std::swap(members[i], sorted[i]);
+    }
 }
 
 }

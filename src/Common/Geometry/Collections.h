@@ -65,6 +65,9 @@ void pointsOfMembers(std::span<const GeometryView> members, Geometry & result);
 namespace DB::Geo
 {
 
+/// `ST_CoordDim(geometry)`: the points have two coordinates, also the ones of a collection without members.
+Int64 coordDimOfCollection(const CollectionView & geometry);
+
 /// `ST_Dimension(geometry)`: the largest dimension of the types of the members of a collection, the empty ones too;
 /// zero for a collection without members.
 Int64 topologicalDimensionOfCollection(const CollectionView & geometry);
