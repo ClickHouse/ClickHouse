@@ -8,6 +8,13 @@
    "bytes": 690382
   },
   {
+   "file": "viz3_fail_n1000.json.gz",
+   "title": "1000 replicas, three copies of every part, 100 replicas are killed",
+   "default": false,
+   "note": "150.6 billion rows are inserted by 1000 replicas in 81 seconds (1.86 billion rows per second) as 136 thousand parts, every part on three replicas; the merges take ten more minutes. Then 100 replicas are killed while big merges are still running: one freshly merged part was only on the replica that had made it, and one small part had all three copies on killed replicas, so the queries fail (red crosses on the timeline) until the replicas are started again.",
+   "bytes": 8030669
+  },
+  {
    "file": "viz2_roles_n0100.json.gz",
    "title": "100 replicas, two copies, three zones, 25 replicas without parts",
    "default": false,
