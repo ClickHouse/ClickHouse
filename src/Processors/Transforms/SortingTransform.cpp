@@ -801,7 +801,9 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
                 if (!other_columns.empty())
                 {
                     const size_t cursor_index = static_cast<size_t>(current.impl - cursors.data());
-                    other_columns_runs[num_other_columns_runs++] = {.cursor = cursor_index, .start = row, .length = rows_to_insert};
+                    other_columns_runs[num_other_columns_runs] = {
+                        .cursor = cursor_index, .start = row, .length = rows_to_insert};
+                    ++num_other_columns_runs;
                     if (num_other_columns_runs == max_other_columns_runs)
                         insert_other_columns_runs();
                 }

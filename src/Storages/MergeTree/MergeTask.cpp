@@ -2155,9 +2155,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::calculateProjectionForBlock(
     if (squashed_chunk)
     {
         auto result = projection_squash_plan.getHeader()->cloneWithColumns(squashed_chunk.detachColumns());
+        ++ctx->projection_block_num;
         auto tmp_part = MergeTreeDataWriter::writeTempProjectionPart(
             *global_ctx->data, result, projection, global_ctx->new_data_part.get(),
-            global_ctx->compression_codec, ++ctx->projection_block_num,
+            global_ctx->compression_codec, ctx->projection_block_num,
             /*use_selected_codec=*/ false, global_ctx->is_explicit_recompression, global_ctx->context);
 
         tmp_part->finalize();
@@ -2203,9 +2204,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::finalizeProjections() const
         if (squashed_chunk)
         {
             auto result = projection_squash_plan.getHeader()->cloneWithColumns(squashed_chunk.detachColumns());
+            ++ctx->projection_block_num;
             auto temp_part = MergeTreeDataWriter::writeTempProjectionPart(
                 *global_ctx->data, result, projection, global_ctx->new_data_part.get(),
-                global_ctx->compression_codec, ++ctx->projection_block_num,
+                global_ctx->compression_codec, ctx->projection_block_num,
                 /*use_selected_codec=*/ false, global_ctx->is_explicit_recompression, global_ctx->context);
 
             temp_part->finalize();
@@ -4361,10 +4363,6 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         auto pipeline_settings = BuildQueryPipelineSettings(global_ctx->context);
         pipeline_settings.temporary_file_lookup = ctx->merged_rows_sources ? ctx->merged_rows_sources : ctx->rows_sources_temporary_file;
         auto builder = merge_parts_query_plan.buildQueryPipeline(optimization_settings, pipeline_settings);
-
-        // Merges are not using concurrency control now. Queries and merges running together could lead to CPU overcommit.
-        // TODO(serxa): Enable concurrency control for merges. This should be done after CPU scheduler introduction.
-        builder->setConcurrencyControl(false);
 
         global_ctx->merged_pipeline = QueryPipelineBuilder::getPipeline(std::move(*builder));
     }

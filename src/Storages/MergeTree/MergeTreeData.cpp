@@ -1435,6 +1435,21 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
     return estimator_builder.getEstimator();
 }
 
+ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimatorWithoutColumnStatistics(
+    const RangesInDataParts & parts, ContextPtr local_context) const
+{
+    if (!local_context->getSettingsRef()[Setting::use_statistics] || parts.empty())
+        return nullptr;
+
+    if (std::ranges::none_of(parts, [](const RangesInDataPart & part) { return part.data_part->hasAnyStatistics(); }))
+        return nullptr;
+
+    ConditionSelectivityEstimatorBuilder estimator_builder(local_context);
+    for (const auto & part : parts)
+        estimator_builder.incrementRowCount(part.data_part->rows_count);
+    return estimator_builder.getEstimatorWithoutColumnStatistics();
+}
+
 void MergeTreeData::loadStatisticsOfPartsInParallel(
     size_t num_parts,
     size_t max_threads,
@@ -14089,11 +14104,20 @@ MergeTreeData::DataPartsVector MergeTreeData::getDataPartsVectorForInternalUsage
                     }
 
                     if (it == range.end())
-                        res.push_back(*buf_it++);
+                    {
+                        res.push_back(*buf_it);
+                        ++buf_it;
+                    }
                     else if (buf_it == buf.end() || !LessDataPart()(*buf_it, *it))
-                        res.push_back(*it++);
+                    {
+                        res.push_back(*it);
+                        ++it;
+                    }
                     else
-                        res.push_back(*buf_it++);
+                    {
+                        res.push_back(*buf_it);
+                        ++buf_it;
+                    }
                 }
             }
             else
@@ -18198,8 +18222,12 @@ void MergeTreeData::removeQueryIdNoLock(const String & query_id) const
     auto it = query_id_set.find(query_id);
     if (it == query_id_set.end())
         LOG_WARNING(log, "We have query_id removed but it's not recorded. This is a bug");
-    else if (--it->second == 0)
-        query_id_set.erase(it);
+    else
+    {
+        --it->second;
+        if (it->second == 0)
+            query_id_set.erase(it);
+    }
 }
 
 std::shared_ptr<QueryIdHolder> MergeTreeData::getQueryIdHolder(const String & query_id, UInt64 max_concurrent_queries) const
