@@ -569,14 +569,16 @@ private:
         return Kind::Large;
     }
 
-    void tinyToMedium()
+    /// The conversions are not inlined: they run once per state, and with their allocations inlined into the loop
+    /// that adds rows, the register allocation of that loop depends on the code that allocates and frees memory.
+    NO_INLINE void tinyToMedium()
     {
         detail::QuantileTimingTiny tiny_copy = tiny;
         new (&medium) detail::QuantileTimingMedium(tiny_copy.elems, tiny_copy.elems + tiny_copy.count);
         tiny.count = TINY_MAX_ELEMS + 1;
     }
 
-    void mediumToLarge()
+    NO_INLINE void mediumToLarge()
     {
         /// While the data is copied from medium, it is not possible to set `large` value (otherwise it will overwrite some data).
         detail::QuantileTimingLarge * tmp_large = new detail::QuantileTimingLarge;
@@ -589,7 +591,7 @@ private:
         tiny.count = TINY_MAX_ELEMS + 2;    /// large will be deleted in destructor.
     }
 
-    void tinyToLarge()
+    NO_INLINE void tinyToLarge()
     {
         /// While the data is copied from `medium` it is not possible to set `large` value (otherwise it will overwrite some data).
         detail::QuantileTimingLarge * tmp_large = new detail::QuantileTimingLarge;
