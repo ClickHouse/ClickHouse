@@ -671,7 +671,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
     bool skip_context_check,
     std::shared_ptr<QueryResultCache::InsertToken> insert_token)
 {
-    if (!checkCanWriteQueryResultCache(ast, query_context, query_result_cache_on_disk, skip_context_check))
+    if (!checkCanWriteQueryResultCache(ast, query_context, query_result_cache_on_disk, skip_context_check, /* is_subquery = */ true))
         return;
 
     auto created_at = std::chrono::system_clock::now();

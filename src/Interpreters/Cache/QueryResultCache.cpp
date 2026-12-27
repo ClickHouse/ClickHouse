@@ -26,6 +26,7 @@
 #include <Parsers/IParser.h>
 #include <Parsers/TokenIterator.h>
 #include <Parsers/parseDatabaseAndTableName.h>
+#include <Storages/StorageView.h>
 #include <Columns/IColumn.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
@@ -293,7 +294,53 @@ static ContextPtr applyQueryLevelSettings(const ASTPtr & settings_ast, const Con
 /// These settings can be overridden by the SETTINGS clause of any enclosing (sub)query - with any spelling
 /// of the value, or indirectly through `profile` - and that override is what the (sub)query effectively
 /// runs with, so track the effective values while descending into the AST.
-static bool hasSettingsDependentNonDeterminism(const ASTPtr & node, ContextPtr context)
+static bool hasSettingsDependentNonDeterminism(const ASTPtr & node, ContextPtr context, size_t view_depth = 0);
+
+/// With `bernoulli_sample_seed = 0` in effect, checks whether a table expression without its own `SAMPLE` can still hide one:
+/// the body of a stored view is resolved only when the plan is built, so the `SAMPLE` in it is not in the scanned AST. The body
+/// is scanned with the settings the table expression runs with (a `SETTINGS` clause in the body applies on top of them).
+/// The subquery cache is checked while the plan of the subquery is being built, before its reads drew the seed, so there is no
+/// runtime evidence to rely on yet. `Merge` and `Alias` storages and the `merge` and `loop` table functions read other tables
+/// which can be such views, so they are conservatively treated as sampling. A view on a remote server, read through `remote` or
+/// `Distributed`, is not seen from here.
+static bool tableExpressionMayHideBernoulliSample(const ASTTableExpression & table_expression, const ContextPtr & context, size_t view_depth)
+{
+    if (table_expression.table_function)
+    {
+        const auto * function = table_expression.table_function->as<ASTFunction>();
+        return function && (function->name == "merge" || function->name == "loop");
+    }
+
+    if (!table_expression.database_and_table_name)
+        return false;
+
+    const auto * identifier = table_expression.database_and_table_name->as<ASTTableIdentifier>();
+    if (!identifier)
+        return false;
+
+    /// A name that does not resolve to a table is e.g. a CTE, whose body is in the scanned AST.
+    StorageID table_id = context->tryResolveStorageID(identifier->getTableId());
+    if (!table_id)
+        return false;
+    StoragePtr storage = DatabaseCatalog::instance().tryGetTable(table_id, context);
+    if (!storage)
+        return false;
+
+    if (typeid_cast<const StorageView *>(storage.get()))
+    {
+        /// Views cannot reference each other in a cycle, but stay safe against unexpected depth.
+        static constexpr size_t max_view_depth = 64;
+        if (view_depth >= max_view_depth)
+            return true;
+        const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
+        return hasSettingsDependentNonDeterminism(metadata->getSelectQuery().inner_query, context, view_depth + 1);
+    }
+
+    const String storage_name = storage->getName();
+    return storage_name == "Merge" || storage_name == "Alias";
+}
+
+static bool hasSettingsDependentNonDeterminism(const ASTPtr & node, ContextPtr context, size_t view_depth)
 {
     if (!node)
         return false;
@@ -334,32 +381,34 @@ static bool hasSettingsDependentNonDeterminism(const ASTPtr & node, ContextPtr c
         if (function->name == "obfuscate" && context->getSettingsRef()[Setting::obfuscate_seed].value.empty())
             return true;
 
-    if (const auto * table_expression = node->as<ASTTableExpression>(); table_expression && table_expression->sample_size)
+    if (const auto * table_expression = node->as<ASTTableExpression>())
     {
         const Settings & settings = context->getSettingsRef();
-        if (settings[Setting::allow_experimental_bernoulli_sample] && settings[Setting::bernoulli_sample_seed] == 0)
+        if (settings[Setting::allow_experimental_bernoulli_sample] && settings[Setting::bernoulli_sample_seed] == 0
+            && (table_expression->sample_size || tableExpressionMayHideBernoulliSample(*table_expression, context, view_depth)))
             return true;
     }
 
     for (const auto & child : node->children)
-        if (hasSettingsDependentNonDeterminism(child, context))
+        if (hasSettingsDependentNonDeterminism(child, context, view_depth))
             return true;
 
     return false;
 }
 
 /// Does AST contain non-deterministic functions like rand() and now()?
-static bool astContainsNonDeterministicFunctions(ASTPtr ast, ContextPtr context)
+static bool astContainsNonDeterministicFunctions(ASTPtr ast, ContextPtr context, bool is_subquery)
 {
     HasNonDeterministicFunctionsMatcher::Data finder_data{context};
     HasNonDeterministicFunctionsVisitor(finder_data).visit(ast);
     if (finder_data.has_non_deterministic_functions || hasSettingsDependentNonDeterminism(ast, context))
         return true;
 
-    /// The AST sees only a `SAMPLE` written in the query itself, not one in the body of a stored view, which is resolved only
-    /// when the plan is built. A read that sampled with a fresh random seed (Bernoulli sampling with `bernoulli_sample_seed = 0`)
-    /// leaves the seed in the query context, and the top-level check runs after the plan and pipeline were built, so ask it too.
-    return context->hasQueryContext() && context->getQueryContext()->hasBernoulliSampleSeed();
+    /// A read that sampled with a fresh random seed (Bernoulli sampling with `bernoulli_sample_seed = 0`) leaves the seed in the
+    /// query context. The top-level check runs after the plan and pipeline were built, so ask it too, as a safety net for a
+    /// `SAMPLE` that the AST scan does not see. The marker belongs to the whole query, so it is not evidence against one subquery:
+    /// a sibling subquery may have drawn it, and the subquery's own reads have not run yet when its cache is checked.
+    return !is_subquery && context->hasQueryContext() && context->getQueryContext()->hasBernoulliSampleSeed();
 }
 
 /// Does AST contain system tables like "system.processes"?
@@ -395,13 +444,13 @@ bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskP
     return canWriteToQueryResultCacheInMemory(context) || canWriteToQueryResultCacheOnDisk(context, on_disk_cache);
 }
 
-bool checkCanWriteQueryResultCache(ASTPtr ast, ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache, bool skip_context_check)
+bool checkCanWriteQueryResultCache(ASTPtr ast, ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache, bool skip_context_check, bool is_subquery)
 {
     const Settings & settings = context->getSettingsRef();
 
     if ((skip_context_check || context->getCanUseQueryResultCache()) && hasQueryResultCacheWriteBackend(context, on_disk_cache))
     {
-        const bool ast_contains_nondeterministic_functions = astContainsNonDeterministicFunctions(ast, context);
+        const bool ast_contains_nondeterministic_functions = astContainsNonDeterministicFunctions(ast, context, is_subquery);
         const bool ast_contains_system_tables = astContainsSystemTables(ast, context);
 
         const QueryResultCacheNondeterministicFunctionHandling nondeterministic_function_handling
@@ -1412,7 +1461,7 @@ bool QueryResultCache::waitForInsert(
 
     /// Skip queries known to be uncacheable. Leave errors to `checkCanWriteQueryResultCache` after planning.
     if (settings[Setting::query_cache_nondeterministic_function_handling] != QueryResultCacheNondeterministicFunctionHandling::Save
-        && astContainsNonDeterministicFunctions(ast, context))
+        && astContainsNonDeterministicFunctions(ast, context, key.is_subquery))
         return false;
     if (settings[Setting::query_cache_system_table_handling] != QueryResultCacheSystemTableHandling::Save
         && astContainsSystemTables(ast, context))
