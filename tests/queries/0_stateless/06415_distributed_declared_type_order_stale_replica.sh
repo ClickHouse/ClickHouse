@@ -9,7 +9,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 set -e
 
 table="stale_${CLICKHOUSE_DATABASE}"
-path="/clickhouse/tables/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}"
 
 function cleanup()
 {
@@ -21,8 +20,8 @@ cleanup
 
 # An empty database in `Distributed` and a stale replica both produce expected warnings.
 $CLICKHOUSE_CLIENT --send_logs_level=error --query "
-    CREATE TABLE $table (a Int8, b String) ENGINE = ReplicatedMergeTree('$path', 'local') ORDER BY a;
-    CREATE TABLE source AS $table ENGINE = ReplicatedMergeTree('$path', 'source') ORDER BY a;
+    CREATE TABLE $table (a Int8, b String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX', 'local') ORDER BY a;
+    CREATE TABLE source AS $table ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX', 'source') ORDER BY a;
     CREATE TABLE default.$table (a String, b Int8) ENGINE = MergeTree ORDER BY b;
     CREATE TABLE dist (a Int8, b Int8) ENGINE = Distributed(test_cluster_1_shard_3_replicas_1_unavailable, '', $table);
     INSERT INTO default.$table VALUES ('9', 9), ('20', 20);
@@ -35,7 +34,7 @@ $CLICKHOUSE_CLIENT --send_logs_level=error --query "
 
 # The delay is measured in whole seconds from the oldest queued insert.
 start=$EPOCHSECONDS
-while true; do
+while clickhouse_test_time_left; do
     delay=$($CLICKHOUSE_CLIENT --query "SELECT absolute_delay FROM system.replicas WHERE database = currentDatabase() AND table = '$table'")
     if ((delay > 0)); then
         break
