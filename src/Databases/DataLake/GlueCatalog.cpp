@@ -614,9 +614,8 @@ Poco::JSON::Object::Ptr GlueCatalog::getIcebergMetadataObject(const TableMetadat
 
     const String & metadata_uri = table_specific_properties->iceberg_metadata_file_location;
     auto [object_storage, bucket_name, metadata_path] = createObjectStorageForEarlyTableAccess(metadata_uri, table_metadata);
-    auto compression_method = DB::Iceberg::getCompressionMethodFromMetadataFile(metadata_uri);
     return DB::Iceberg::getMetadataJSONObject(
-        metadata_path, object_storage, nullptr, getContext(), log, compression_method, std::nullopt);
+        metadata_path, object_storage, nullptr, getContext(), log, std::nullopt);
 }
 
 GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTableAccess(const String & s3_location, const TableMetadata & table_metadata) const
@@ -983,9 +982,7 @@ bool GlueCatalog::createTable(
 
         String metadata_filename = fmt::format("{}/metadata/v1{}.metadata.json", table_path, compression_suffix);
 
-        std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::JSON::Stringifier::stringify(metadata_content, oss, 4);
-        String metadata_str = DB::removeEscapedSlashes(oss.str());
+        String metadata_str = DB::removeEscapedSlashes(Poco::JSON::Stringifier::stringify(metadata_content, 4));
 
         try
         {

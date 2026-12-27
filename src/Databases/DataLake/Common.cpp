@@ -358,6 +358,8 @@ String constructTableLocation(
     if (path.empty())
         return fmt::format("{}://{}/{}/{}", location_scheme, authority, namespace_name, table_name);
     return fmt::format("{}://{}/{}/{}/{}", location_scheme, authority, path, namespace_name, table_name);
+}
+
 void rewriteS3CredentialArguments(DB::ASTs & engine_args)
 {
     /// The S3 arguments read the named arguments, `headers` and `extra_credentials` apart, and choose the form by the

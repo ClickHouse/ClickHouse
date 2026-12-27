@@ -1202,13 +1202,13 @@ String DatabaseDataLake::getNewTableLocation(
         /// HDFS and local storage take the reopened location verbatim, see `getStorageEndpointForTable`.
         if (storage_type == DatabaseDataLakeStorageType::HDFS || storage_type == DatabaseDataLakeStorageType::Local)
         {
-            String reopened_location = getStorageEndpointForTable(table_metadata);
+            String reopened_location = getStorageEndpointForTable(*catalog, table_metadata);
             while (reopened_location.ends_with('/'))
                 reopened_location.pop_back();
             return reopened_location;
         }
 
-        const Poco::URI reopened_uri(getStorageEndpointForTable(table_metadata));
+        const Poco::URI reopened_uri(getStorageEndpointForTable(*catalog, table_metadata));
         String path = reopened_uri.getPath();
         while (path.starts_with('/'))
             path.erase(0, 1);
