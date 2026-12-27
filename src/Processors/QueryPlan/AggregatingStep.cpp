@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <Columns/IColumn.h>
 #include <unordered_set>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Columns/ColumnConst.h>
@@ -16,6 +17,10 @@
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/Cache/PartialAggregateCache.h>
+#include <Interpreters/Cache/PartialAggregateCacheQueryHash.h>
+#include <Interpreters/HashTablesStatistics.h>
+#include <Parsers/IASTHash.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/FinishAggregatingInOrderTransform.h>
@@ -39,12 +44,15 @@
 #include <Processors/Transforms/MemoryBoundMerging.h>
 #include <Processors/Transforms/MergingAggregatedMemoryEfficientTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Common/JSONBuilder.h>
 #include <Common/typeid_cast.h>
 #include <Core/QueryPlanProtocolDefines.h>
 #include <Core/SettingsEnums.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -783,7 +791,27 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         params.group_by_two_level_threshold_bytes = 0;
     }
 
-    const char * adaptive_rejection = adaptiveAggregatorRejectionReason(pipeline);
+    /// A copy of the step can become partial after the plan optimization.
+    const bool use_uniq_exact_in_order = !uniq_exact_in_order.empty() && canUseRadixUniqExact();
+    const bool use_radix_uniq_exact = settings.optimize_uniq_exact_radix_partitioning && canUseRadixUniqExact();
+
+    /// Partial aggregate cache: plan probe in `ReadFromMergeTree` when hash is available; execution `get`/`put` in `AggregatingTransform`.
+    /// Disabled for in-order aggregation and when the `GROUP BY` limits can drop groups.
+    const bool partial_cache_is_compatible_with_group_by_limits
+        = params.max_rows_to_group_by == 0 || params.group_by_overflow_mode == OverflowMode::THROW;
+    /// The ordered `uniqExact` never reaches `AggregatingTransform`, and the `resize(1)` below would merge its sorted
+    /// streams without the `MergingSortedTransform` it needs.
+    std::shared_ptr<PartialAggregateCache> partial_aggregate_cache_holder;
+    if (settings.use_partial_aggregate_cache && sort_description_for_merging.empty() && !use_uniq_exact_in_order
+        && partial_cache_is_compatible_with_group_by_limits)
+        partial_aggregate_cache_holder = Context::getGlobalContextInstance()->getPartialAggregateCache();
+
+    /// `AggregatingTransform` merges the cached states and the states of the parts it aggregates for the cache into the
+    /// variants of its stream with `Aggregator::mergeOnBlock`, past the adaptive session, which owns the spilling of
+    /// an adaptive aggregation: such a merge could write temporary files that the merge of the session does not read.
+    const char * adaptive_rejection = partial_aggregate_cache_holder && params.enable_adaptive_aggregator
+        ? "the partial aggregate cache is used"
+        : adaptiveAggregatorRejectionReason(pipeline);
     const bool use_adaptive_aggregator = adaptive_rejection == nullptr;
     if (!use_adaptive_aggregator && params.enable_adaptive_aggregator)
         LOG_TRACE(getLogger("AggregatingStep"), "Adaptive aggregation is not engaged: {}", adaptive_rejection);
@@ -799,10 +827,6 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     if (params.shared_kept_keys_for_overflow_any)
         params.shared_kept_keys_control = std::make_shared<Aggregator::Params::SharedKeptKeysControl>();
 
-    /// A copy of the step can become partial after the plan optimization.
-    const bool use_uniq_exact_in_order = !uniq_exact_in_order.empty() && canUseRadixUniqExact();
-    const bool use_radix_uniq_exact = settings.optimize_uniq_exact_radix_partitioning && canUseRadixUniqExact();
-
     /// Of the aggregations without keys, only the radix partitioned `uniqExact` uses the statistics.
     const StatsCollectingParams radix_uniq_exact_stats_params = params.stats_collecting_params;
     if (params.keys.empty())
@@ -813,7 +837,40 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     /// counts of the final conversion, so a partial aggregation with it would drop groups.
     chassert(final || !params.bucket_top_k);
     chassert(final || !params.result_bucket_top_k);
+
+    std::optional<IASTHash> partial_aggregate_query_hash;
+    if (partial_aggregate_cache_holder)
+    {
+        if (settings.partial_aggregate_cache_query_hash.has_value())
+        {
+            partial_aggregate_query_hash = settings.partial_aggregate_cache_query_hash;
+        }
+        else
+        {
+            partial_aggregate_query_hash = computePartialAggregateCacheQueryHash(
+                partial_aggregate_cache_holder,
+                params,
+                group_by_use_nulls,
+                !sort_description_for_merging.empty(),
+                nullptr,
+                std::nullopt);
+            if (!partial_aggregate_query_hash.has_value())
+                partial_aggregate_cache_holder.reset();
+        }
+    }
+
     auto transform_params = std::make_shared<AggregatingTransformParams>(src_header, std::move(params), final);
+    transform_params->partial_aggregate_cache = std::move(partial_aggregate_cache_holder);
+    transform_params->partial_aggregate_query_hash = std::move(partial_aggregate_query_hash);
+
+    /// Per-part execution cache needs one stream per part; otherwise `resize(1)` or drop cache (`partial_aggregate_cache_allow_parallel_aggregation_streams`).
+    if (transform_params->partial_aggregate_cache && pipeline.getNumStreams() > 1)
+    {
+        if (!settings.partial_aggregate_cache_allow_parallel_aggregation_streams)
+            pipeline.resize(1, false, settings.min_outstreams_per_resize_after_split);
+        else
+            transform_params->partial_aggregate_cache.reset();
+    }
 
     if (use_uniq_exact_in_order)
     {
@@ -910,6 +967,21 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
             {
                 Aggregator::Params params_for_set = transform_params->params.cloneWithKeys(grouping_sets_params[i].used_keys, false);
                 auto transform_params_for_set = std::make_shared<AggregatingTransformParams>(src_header, std::move(params_for_set), final);
+
+                /// Partial aggregate cache key includes missing_keys and grouping set index.
+                transform_params_for_set->partial_aggregate_cache = transform_params->partial_aggregate_cache;
+                if (transform_params_for_set->partial_aggregate_cache)
+                {
+                    transform_params_for_set->partial_aggregate_query_hash = computePartialAggregateCacheQueryHash(
+                        transform_params->partial_aggregate_cache,
+                        transform_params_for_set->params,
+                        group_by_use_nulls,
+                        !sort_description_for_merging.empty(),
+                        &grouping_sets_params[i].missing_keys,
+                        i);
+                    if (!transform_params_for_set->partial_aggregate_query_hash.has_value())
+                        transform_params_for_set->partial_aggregate_cache.reset();
+                }
 
                 if (streams > 1)
                 {
@@ -1653,6 +1725,10 @@ void AggregatingStep::serialize(Serialization & ctx) const
 
     if (ctx.step_version >= 2)
         serializeAggregationMethods(aggregationMethodsOf(params), ctx.out);
+
+    /// Step version 3 appends the partial aggregate cache semantic key (0 when the cache is not used).
+    if (ctx.step_version >= 3)
+        writeIntBinary(params.query_semantic_hash_for_partial_cache, ctx.out);
 }
 
 QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
@@ -1816,6 +1892,10 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
     const AggregationMethods methods
         = has_hash_version ? deserializeAggregationMethods(ctx.in) : aggregationMethodsFromSettings(ctx.settings);
 
+    UInt64 query_semantic_hash_for_partial_cache = 0;
+    if (ctx.step_version >= 3)
+        readIntBinary(query_semantic_hash_for_partial_cache, ctx.in);
+
     StatsCollectingParams stats_collecting_params(
         stats_key,
         ctx.settings[QueryPlanSerializationSetting::collect_hash_table_stats_during_aggregation],
@@ -1871,7 +1951,8 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
-        ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker]};
+        ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker],
+        query_semantic_hash_for_partial_cache};
 
     params.top_k = std::move(top_k);
     params.hash_version = methods.hash_version;
@@ -1983,10 +2064,13 @@ void registerAggregatingStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 carries the `GROUP BY` top-K parameters. Every supported plan version writes it.
     /// Version 2 carries the aggregation hash version and the choice of the methods (`serializeAggregationMethods`).
+    /// Version 3 adds the partial aggregate cache semantic key after them.
     registry.registerStep(
         "Aggregating",
         AggregatingStep::deserialize,
-        {{1, 0}, {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION}});
+        {{1, 0},
+         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION},
+         {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTIAL_AGGREGATE_CACHE_KEY}});
 }
 
 
