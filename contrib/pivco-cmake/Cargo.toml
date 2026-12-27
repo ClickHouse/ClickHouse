@@ -1,0 +1,8 @@
+[package]
+workspace = ".."
+edition = "2021"
+name = "_ch_rust_pivco"
+version = "0.1.0"
+
+[dependencies]
+pivco = { path = "../pivco" }
