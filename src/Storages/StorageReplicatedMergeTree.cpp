@@ -8209,6 +8209,13 @@ void StorageReplicatedMergeTree::checkTableCanBeRenamed(const StorageID & new_na
     if (zookeeper_info.renaming_restrictions == RenamingRestrictions::DO_NOT_ALLOW)
     {
         auto old_name = getStorageID();
+
+        /// `CREATE` publishes the populated table under the name that its path was made for.
+        if (!zookeeper_info.published_table_name.empty()
+            && new_name.table_name == zookeeper_info.published_table_name
+            && new_name.database_name == old_name.database_name)
+            return;
+
         bool is_server_startup = Context::getGlobalContextInstance()->getApplicationType() == Context::ApplicationType::SERVER
             && !Context::getGlobalContextInstance()->isServerCompletelyStarted();
         bool move_to_atomic = old_name.uuid == UUIDHelpers::Nil && new_name.uuid != UUIDHelpers::Nil;

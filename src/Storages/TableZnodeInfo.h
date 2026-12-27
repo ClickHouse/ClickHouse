@@ -45,6 +45,10 @@ struct TableZnodeInfo
     /// Do not allow RENAME TABLE if zookeeper_path contains {database} or {table} macro.
     RenamingRestrictions renaming_restrictions = RenamingRestrictions::ALLOW_ANY;
 
+    /// The table is created under a temporary name, but {table} is already expanded to this name, so renaming the
+    /// table to it is allowed in spite of `renaming_restrictions` (see `ASTCreateQuery::published_table_name`).
+    String published_table_name;
+
     /// Information to save in table metadata and send to replicas (if ON CLUSTER or DatabaseReplicated).
     /// Has some macros expanded (e.g. {table}), others left unexpanded (e.g. {replica}).
     String full_path_for_metadata;

@@ -131,6 +131,10 @@ public:
     String as_table;
     String attach_from_path;
 
+    /// Set by `InterpreterCreateQuery` while it populates the table under an internal temporary name: the name the
+    /// table will be published under. Not a part of the query text, so it is neither formatted nor hashed.
+    String published_table_name;
+
     /// Optional bool (3 states)
     std::optional<bool> attach_as_replicated = std::nullopt;
 

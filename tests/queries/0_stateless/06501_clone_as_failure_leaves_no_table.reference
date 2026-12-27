@@ -1,0 +1,21 @@
+failed clone
+src
+retry
+1	1
+2	2
+2	3
+1	1
+2	2
+2	3
+dst
+dst_if_not_exists
+src
+existing table
+3
+detached table
+3
+the clone is independent of the source
+1	1
+2	2
+2	3
+4	5

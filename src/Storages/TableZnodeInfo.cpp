@@ -203,7 +203,14 @@ TableZnodeInfo TableZnodeInfo::resolve(
     /// and if UUID was explicitly passed in CREATE TABLE (like for ATTACH)
     bool allow_uuid_macro = is_on_cluster || is_replicated_database || query.attach || query.has_uuid; // STYLE_CHECK_ALLOW_ATTACH_FLAG
 
+    /// A table which is populated before it is published has a temporary name now. The path must not depend on it:
+    /// it is stored in the metadata forever, and the other replicas expand {table} to the final name.
+    StorageID macros_table_id = table_id;
+    if (!query.published_table_name.empty())
+        macros_table_id.table_name = query.published_table_name;
+
     TableZnodeInfo res;
+    res.published_table_name = query.published_table_name;
     res.full_path = requested_path;
     res.replica_name = requested_replica_name;
 
@@ -224,7 +231,7 @@ TableZnodeInfo TableZnodeInfo::resolve(
         Macros::MacroExpansionInfo path_info;
         /// NOTE: it's not recursive
         path_info.expand_special_macros_only = true;
-        path_info.table_id = table_id;
+        path_info.table_id = macros_table_id;
         /// Avoid unfolding {uuid} macro on this step.
         /// We did unfold it in previous versions to make moving table from Atomic to Ordinary database work correctly,
         /// but now it's not allowed (and it was the only reason to unfold {uuid} macro).
@@ -255,7 +262,7 @@ TableZnodeInfo TableZnodeInfo::resolve(
     /// Expand other macros (such as {shard} and {replica}). We do not expand them on previous step
     /// to make possible copying metadata files between replicas.
     Macros::MacroExpansionInfo info;
-    info.table_id = table_id;
+    info.table_id = macros_table_id;
     if (is_replicated_database)
     {
         auto database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
@@ -320,7 +327,7 @@ TableZnodeInfo TableZnodeInfo::resolve(
             i += 1;
         res.path_prefix_for_drop = res.path.substr(0, i);
     }
-    else if (auto recovered = recoverPrefixMintedFromDefaultReplicaPath(res.full_path, table_id, context))
+    else if (auto recovered = recoverPrefixMintedFromDefaultReplicaPath(res.full_path, macros_table_id, context))
     {
         /// A table may live under a UUID-named znode without the {uuid} macro in its metadata: converting
         /// a table of an `Ordinary` database to a replicated engine mints a UUID for the {uuid} macro and

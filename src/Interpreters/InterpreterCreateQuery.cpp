@@ -3398,7 +3398,12 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// previous create-then-populate order did. This narrow, intentional visibility change (the table becomes
     /// visible only once fully populated) is covered by
     /// `04547_create_as_select_destination_not_visible_during_populate`.
-    if (create.isCreateQueryWithImmediateInsertSelect()
+    ///
+    /// `CREATE TABLE ... CLONE AS` is executed in the same way: if attaching the partitions of the source fails, no
+    /// empty table is left behind, which would fail a retry, or make a retry with `IF NOT EXISTS` a no-op.
+    const bool is_populated_by_clone = create.is_clone_as && !as_table_saved.empty()
+        && mode == LoadingStrictnessLevel::CREATE && !is_restore_from_backup;
+    if ((create.isCreateQueryWithImmediateInsertSelect() || is_populated_by_clone)
         && !create.is_materialized_view
         && database && database->getUUID() != UUIDHelpers::Nil)
     {
@@ -4027,9 +4032,9 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
 {
     /// This function creates the table under a temporary name, populates it, and then atomically publishes it
     /// under the final name. It serves both REPLACE / CREATE OR REPLACE (publish via EXCHANGE / rename) and a
-    /// plain `CREATE TABLE ... AS SELECT` (no REPLACE; publish via a plain RENAME that fails if the target
-    /// exists). The plain-create case is routed here (only for Atomic databases) so a denied or failing
-    /// populating INSERT SELECT leaves no empty orphan table behind (issue #26746).
+    /// plain `CREATE TABLE ... AS SELECT` or `CREATE TABLE ... CLONE AS` (no REPLACE; publish via a plain RENAME
+    /// that fails if the target exists). The plain-create case is routed here (only for Atomic databases) so a
+    /// denied or failing population leaves no empty orphan table behind (issues #26746 and #146259).
     const bool is_plain_create = !create.replace_table && !create.create_or_replace && !create.replace_view;
 
     /// Replicated database requires separate contexts for each DDL query
@@ -4108,7 +4113,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
             throw Exception(ErrorCodes::INCORRECT_QUERY,
                             "{} query is supported only for Atomic databases",
                             is_plain_create
-                ? "CREATE ... AS SELECT via a temporary table"
+                ? "CREATE ... AS SELECT or CLONE AS via a temporary table"
                 : (create.create_or_replace
                     ? (create.is_materialized_view ? "CREATE OR REPLACE MATERIALIZED VIEW"
                         : (create.isView() ? "CREATE OR REPLACE VIEW" : "CREATE OR REPLACE TABLE"))
@@ -4218,6 +4223,11 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
 
         const String tmp_replace_table_name = TemporaryReplaceTableName{.name_hash = name_hash, .random_suffix = random_suffix}.toString();
         create.setTable(tmp_replace_table_name);
+
+        /// {table} in the path of a replicated table must be expanded to the final name. It is not so for `REPLACE`:
+        /// the table being replaced can own that path, so the replacement has to be created in another one.
+        if (is_plain_create)
+            create.published_table_name = table_to_replace_name;
 
         ast_drop->setTable(create.getTable());
         ast_drop->is_dictionary = create.is_dictionary;
@@ -4382,11 +4392,13 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         catch (const Exception & e)
         {
             /// A concurrent query created the target while we were populating the temporary table. For a plain
-            /// `CREATE TABLE IF NOT EXISTS ... AS SELECT` this is a no-op: drop the temporary table and return
+            /// `CREATE TABLE IF NOT EXISTS ... AS SELECT` or `CLONE AS` this is a no-op: drop the temporary table and return
             /// without error. For a plain create without IF NOT EXISTS (and for REPLACE) the error propagates.
             if (is_plain_create && create.if_not_exists && e.code() == ErrorCodes::TABLE_ALREADY_EXISTS)
             {
-                InterpreterDropQuery(ast_drop, make_internal_context(/*bypass_size_guard=*/true)).execute();
+                /// The interpreter does not own the context.
+                auto drop_context = make_internal_context(/*bypass_size_guard=*/true);
+                InterpreterDropQuery(ast_drop, drop_context).execute();
                 scrub_temp_table_from_query_log();
                 create.setTable(table_to_replace_name);
                 return {};
@@ -4430,6 +4442,14 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         /// which is what `ast_drop->no_access_check` above is for.
         if (created && !renamed)
         {
+            /// A replicated table owns its path in Keeper until it is finally dropped, which is delayed by default, and
+            /// a retry of the query would fail with `REPLICA_ALREADY_EXISTS`. The snapshots would block the drop.
+            if (is_plain_create && create.storage && isReplicated(*create.storage))
+            {
+                releaseQueryStorageSnapshots(current_context);
+                ast_drop->sync = true;
+            }
+
             auto drop_context = is_plain_create ? make_internal_context(/*bypass_size_guard=*/true) : make_drop_context(/*bypass_size_guard=*/true);
             try
             {

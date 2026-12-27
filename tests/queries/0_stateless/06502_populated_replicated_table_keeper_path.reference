@@ -1,0 +1,11 @@
+macro {table}
+cloned	/clickhouse/tables/db/cloned	r_cloned
+selected	/clickhouse/tables/db/selected	r_selected
+2
+2
+the path does not change after rename
+renamed	/clickhouse/tables/db/cloned
+retry with the same path
+2
+2
+0
