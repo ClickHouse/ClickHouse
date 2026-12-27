@@ -51,7 +51,75 @@ ALWAYS_INLINE inline void copyFixedSizeRows(char * __restrict to, const char * _
         memcpy(to, from, bytes);
 }
 
-/// Appends the rows [start, start + length) to `merged`, a full column, materializing a column that holds a sparse one.
+/// Appends to `merged` the default rows counted in `defaults`, if any.
+void insertDefaults(IColumn & merged, size_t & defaults)
+{
+    if (defaults)
+        merged.insertManyDefaults(defaults);
+    defaults = 0;
+}
+
+/// Appends the rows [start, start + length) of a column holding a sparse one to `merged`, a full column of the same
+/// structure, with no temporary: the default rows of a sparse column are counted up in `defaults` for one call, its
+/// other rows are copied in the stretches they come in; the fields of a `Tuple` the same way, the full ones with one
+/// call each.
+void insertRowsFromSparse(IColumn & merged, const IColumn & column, size_t start, size_t length, size_t & defaults)
+{
+    if (const auto * sparse = checkAndGetColumn<ColumnSparse>(&column))
+    {
+        if (sparse->hasOnlyTypeDefaults())
+        {
+            defaults += length;
+            return;
+        }
+        const IColumn & values = sparse->getValuesColumn();
+        auto it = sparse->getIterator(start);
+        const size_t end = start + length;
+        for (size_t row = start; row < end;)
+        {
+            if (it.isDefault())
+            {
+                for (; row < end && it.isDefault(); ++row, ++it)
+                    ++defaults;
+            }
+            else
+            {
+                /// Consecutive rows hold consecutive values.
+                const size_t first = it.getValueIndex();
+                size_t rows = 0;
+                for (; row < end && !it.isDefault(); ++row, ++it)
+                    ++rows;
+                insertDefaults(merged, defaults);
+                merged.insertRangeFrom(values, first, rows);
+            }
+        }
+        return;
+    }
+
+    /// The fields of a `Replicated` `Tuple` are not at hand: such a run goes through a temporary, as before.
+    if (merged.isReplicated())
+    {
+        insertDefaults(merged, defaults);
+        merged.insertRangeFrom(*recursiveRemoveSparse(column.cut(start, length)), 0, length);
+        return;
+    }
+
+    auto & tuple = assert_cast<ColumnTuple &>(merged);
+    const auto & source_fields = assert_cast<const ColumnTuple &>(column).getColumns();
+    for (size_t i = 0; i < source_fields.size(); ++i)
+    {
+        if (recursiveHasSparse(source_fields[i]->getPtr()))
+        {
+            size_t field_defaults = 0;
+            insertRowsFromSparse(tuple.getColumn(i), *source_fields[i], start, length, field_defaults);
+            insertDefaults(tuple.getColumn(i), field_defaults);
+        }
+        else
+            tuple.getColumn(i).insertRangeFrom(*source_fields[i], start, length);
+    }
+}
+
+/// Appends the rows [start, start + length) to `merged`, a full column, from a column that may hold a sparse one.
 void insertRowsMaterializing(IColumn & merged, const IColumn & column, size_t start, size_t length)
 {
     if (!recursiveHasSparse(column.getPtr()))
@@ -62,7 +130,9 @@ void insertRowsMaterializing(IColumn & merged, const IColumn & column, size_t st
             merged.insertRangeFrom(column, start, length);
         return;
     }
-    merged.insertRangeFrom(*recursiveRemoveSparse(column.cut(start, length)), 0, length);
+    size_t defaults = 0;
+    insertRowsFromSparse(merged, column, start, length, defaults);
+    insertDefaults(merged, defaults);
 }
 
 /// Whether the column is `Replicated` or holds a `Replicated` one in a `Tuple`.
@@ -142,6 +212,7 @@ MergeSorter::MergeSorter(
 
     column_count = header->columns();
     replicated_sources.assign(cursors.size() * column_count, ColumnPtr());
+    sources.assign(cursors.size() * column_count, Source());
 
     if (preferred_block_bytes && !chunks.empty())
     {
@@ -269,7 +340,7 @@ MergeSorter::GroupLimitedRows MergeSorter::insertRowsWithinGroupLimit(
             return;
         const size_t cursor_index = static_cast<size_t>(current.impl - cursors.data());
         for (size_t i = 0; i < merged_columns.size(); ++i)
-            insertRowsMaterializing(*merged_columns[i], sourceOf(cursor_index, i), range_start, range_length);
+            insertRowsMaterializing(*merged_columns[i], *sourceOf(cursor_index, i).column, range_start, range_length);
         inserted_rows += range_length;
         range_length = 0;
     };
@@ -511,17 +582,27 @@ size_t MergeSorter::byteSizeOfMergedRows(
         });
 }
 
-const IColumn & MergeSorter::sourceOf(size_t cursor, size_t position)
+const MergeSorter::Source & MergeSorter::sourceOf(size_t cursor, size_t position)
 {
-    /// The column of a cursor as the merge inserts from it: one holding a sparse column under `Replicated` is
-    /// converted once, its indexes kept, so that the merged column goes on reusing the nested rows.
-    const IColumn * column = cursors[cursor].all_columns[position];
-    if (!recursiveHasSparse(column->getPtr()) || !holdsReplicated(*column))
-        return *column;
-    ColumnPtr & converted = replicated_sources[cursor * column_count + position];
-    if (!converted)
-        converted = recursiveRemoveSparse(column->getPtr());
-    return *converted;
+    Source & source = sources[cursor * column_count + position];
+    if (!source.column)
+    {
+        const IColumn * column = cursors[cursor].all_columns[position];
+        /// One holding a sparse column under `Replicated` is converted once, its indexes kept, so that the merged
+        /// column goes on reusing the nested rows.
+        if (recursiveHasSparse(column->getPtr()) && holdsReplicated(*column))
+        {
+            ColumnPtr & converted = replicated_sources[cursor * column_count + position];
+            if (!converted)
+                converted = recursiveRemoveSparse(column->getPtr());
+            column = converted.get();
+        }
+        source.holds_sparse = recursiveHasSparse(column->getPtr());
+        const auto * sparse = checkAndGetColumn<ColumnSparse>(column);
+        source.all_default = sparse && sparse->hasOnlyTypeDefaults();
+        source.column = column;
+    }
+    return source;
 }
 
 template <MergeSorter::Mode merge_mode, typename TSortingQueue>
@@ -580,15 +661,17 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             return;
         for (size_t position : other_columns)
         {
-            /// The runs of a column without a sparse one go in one call; a column with one is materialized run by run.
+            /// The runs of a column without a sparse one go in one call, the default rows of a sparse one too.
             size_t first_full = 0;
+            size_t defaults = 0;
             auto insert_full_runs = [&](size_t last_full)
             {
+                insertDefaults(*merged_columns[position], defaults);
                 for (size_t i = first_full; i < last_full; ++i)
                 {
                     const auto & run = other_columns_runs[i];
-                    const IColumn & source = sourceOf(run.cursor, position);
-                    other_column_ranges[i - first_full] = {.column = &source, .start = run.start, .length = run.length};
+                    other_column_ranges[i - first_full] = {
+                        .column = sourceOf(run.cursor, position).column, .start = run.start, .length = run.length};
                 }
                 if (last_full > first_full)
                     merged_columns[position]->insertRangesFrom({other_column_ranges.data(), last_full - first_full});
@@ -596,13 +679,15 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
             for (size_t i = 0; i < num_other_columns_runs; ++i)
             {
                 const auto & run = other_columns_runs[i];
-                const IColumn & source = sourceOf(run.cursor, position);
-                if (recursiveHasSparse(source.getPtr()))
-                {
-                    insert_full_runs(i);
-                    first_full = i + 1;
-                    insertRowsMaterializing(*merged_columns[position], source, run.start, run.length);
-                }
+                const auto & source = sourceOf(run.cursor, position);
+                if (!source.holds_sparse)
+                    continue;
+                insert_full_runs(i);
+                first_full = i + 1;
+                if (source.all_default)
+                    defaults += run.length;
+                else
+                    insertRowsFromSparse(*merged_columns[position], *source.column, run.start, run.length, defaults);
             }
             insert_full_runs(num_other_columns_runs);
         }

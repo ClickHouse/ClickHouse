@@ -856,3 +856,76 @@ TEST(MergeSorter, ReplicatedSparsePayloadKeepsReusingItsRows)
     EXPECT_LT(converted_values, converted_rows.size() / 64);
     EXPECT_EQ(lazy_values, converted_values);
 }
+
+TEST(MergeSorter, InterleavedSparsePayloadRowsGoInOrder)
+{
+    /// Every chunk holds the same keys, so the merge takes one row of a chunk after another, as a top-N sort with
+    /// a limit almost as large as the input does. A value tells its key and its chunk; every third row of a chunk
+    /// has one.
+    constexpr size_t keys = 40;
+    constexpr size_t chunks_number = 8;
+    constexpr size_t limit = keys * chunks_number - 7;
+
+    for (const Held held : {Held::Plain, Held::Tuple})
+    for (const size_t block_size : {100, 300})
+    {
+        SCOPED_TRACE(::testing::Message()
+            << (held == Held::Plain ? "plain" : "tuple") << ", block_size=" << block_size);
+        const auto header = std::make_shared<const Block>(Block{
+            ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+            ColumnWithTypeAndName(payloadType(held), "payload")});
+        std::vector<std::pair<UInt64, std::string>> expected;
+        for (size_t key = 0; key < keys; ++key)
+            for (size_t number = 0; number < chunks_number; ++number)
+            {
+                const std::string value = (number + key) % 3 == 0
+                    ? std::string(1, static_cast<char>('a' + key % 26)) + std::to_string(number)
+                    : std::string();
+                expected.emplace_back(key, value);
+            }
+        Chunks chunks;
+        for (size_t number = 0; number < chunks_number; ++number)
+        {
+            std::vector<std::pair<UInt64, std::string>> rows;
+            for (size_t key = 0; key < keys; ++key)
+                rows.emplace_back(key, expected[number + key * chunks_number].second);
+            chunks.push_back(makePayloadChunk(rows, held, true));
+        }
+        expected.resize(limit);
+
+        MergeSorter sorter(header, std::move(chunks), ascending(), block_size, limit);
+        std::vector<std::pair<UInt64, std::string>> rows;
+        while (auto chunk = sorter.read())
+            for (size_t row = 0; row < chunk.getNumRows(); ++row)
+                rows.emplace_back(chunk.getColumns()[0]->getUInt(row), payloadAt(*chunk.getColumns()[1], row));
+        EXPECT_EQ(rows, expected);
+    }
+}
+
+TEST(MergeSorter, ReplicatedAndPlainSparsePayloadsInOneMerge)
+{
+    /// The first chunk holds its payload `Replicated` around a `Tuple` with a sparse field, the second one the same
+    /// `Tuple` as it is: the merged column, `Replicated` while it is filled, takes the rows of both.
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(payloadType(Held::Tuple), "payload")});
+    Chunks chunks;
+    chunks.push_back(makePayloadChunk({{0, "a"}, {2, ""}, {3, "b"}}, Held::Tuple, true));
+    chunks.push_back(makePayloadChunk({{1, "c"}, {2, "d"}, {4, ""}}, Held::Tuple, true));
+    auto columns = chunks[0].getColumns();
+    columns[1] = ColumnReplicated::create(columns[1]);
+    chunks[0].setColumns(std::move(columns), chunks[0].getNumRows());
+
+    MergeSorter sorter(header, std::move(chunks), ascending(), 100, 100);
+    std::vector<std::pair<UInt64, std::string>> rows;
+    while (auto chunk = sorter.read())
+    {
+        const auto payload = chunk.getColumns()[1]->convertToFullColumnIfReplicated();
+        EXPECT_FALSE(recursiveHasSparse(payload));
+        for (size_t row = 0; row < chunk.getNumRows(); ++row)
+            rows.emplace_back(chunk.getColumns()[0]->getUInt(row), payloadAt(*payload, row));
+    }
+    const std::vector<std::pair<UInt64, std::string>> expected{
+        {0, "a"}, {1, "c"}, {2, ""}, {2, "d"}, {3, "b"}, {4, ""}};
+    EXPECT_EQ(rows, expected);
+}

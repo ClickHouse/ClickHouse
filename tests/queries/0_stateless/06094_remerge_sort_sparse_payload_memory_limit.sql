@@ -94,6 +94,29 @@ SETTINGS max_threads = 1, max_block_size = 8192,
     max_bytes_ratio_before_external_sort = 0,
     max_memory_usage = '16Mi', max_untracked_memory = 1;
 
+CREATE TABLE repro_interleaved_sparse (id UInt64, p FixedString(64))
+ENGINE = MergeTree ORDER BY id
+SETTINGS ratio_of_defaults_for_sparse_serialization = 0.5, min_bytes_for_wide_part = 0, index_granularity = 8192;
+
+SYSTEM STOP MERGES repro_interleaved_sparse;
+
+INSERT INTO repro_interleaved_sparse (id)
+SELECT number FROM numbers(1000000)
+SETTINGS max_threads = 1, max_block_size = 8192, min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0;
+
+-- The chunks hold the same keys: the final merge takes one row of a chunk after another, each with a sparse payload.
+SELECT sum(k), sum(sipHash64(p))
+FROM
+(
+    SELECT id % 8192 AS k, p FROM repro_interleaved_sparse
+    ORDER BY k LIMIT 900000
+)
+SETTINGS max_threads = 1, max_block_size = 8192,
+    max_bytes_before_remerge_sort = 0, max_bytes_before_external_sort = 0,
+    max_bytes_ratio_before_external_sort = 0,
+    optimize_read_in_order = 0, query_plan_optimize_lazy_materialization = 0;
+
 DROP TABLE repro_sparse_remerge;
 DROP TABLE repro_tuple_sparse;
 DROP TABLE repro_replicated_sparse;
+DROP TABLE repro_interleaved_sparse;
