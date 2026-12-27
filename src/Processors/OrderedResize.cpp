@@ -39,7 +39,8 @@ IProcessor::Status OrderedScatterProcessor::prepare()
 
     output.push(input.pull());
 
-    if (++current_output == outputs.end())
+    ++current_output;
+    if (current_output == outputs.end())
         current_output = outputs.begin();
 
     return Status::PortFull;
@@ -84,7 +85,8 @@ IProcessor::Status OrderedGatherProcessor::prepare()
 
     output.push(input.pull());
 
-    if (++current_input == inputs.end())
+    ++current_input;
+    if (current_input == inputs.end())
         current_input = inputs.begin();
 
     return Status::PortFull;
