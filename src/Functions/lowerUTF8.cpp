@@ -16,7 +16,8 @@ struct NameLowerUTF8
     static constexpr auto name = "lowerUTF8";
 };
 
-using FunctionLowerUTF8 = FunctionStringToString<LowerUpperUTF8Impl<'A', 'Z', false>, NameLowerUTF8>;
+using FunctionLowerUTF8 =
+    FunctionStringToString<LowerUpperUTF8Impl<'A', 'Z', false>, NameLowerUTF8, /*is_injective=*/ false, IdempotentStringFunction::ForString>;
 
 }
 
