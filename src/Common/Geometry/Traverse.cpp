@@ -8,6 +8,7 @@
 #include <Common/Geometry/SphericalTraverseStrategies.h>
 #include <Common/Geometry/TraverseScratch.h>
 #include <Common/Geometry/TraverseStrategies.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <algorithm>
 #include <limits>
@@ -115,6 +116,7 @@ public:
         OverlayInputKinds kinds_,
         Vector<Point> & points_,
         Scratch & scratch_,
+        CancellationBudget * cancellation_,
         Detail::TraverseDiagnostics * diagnostics_ = nullptr)
         : is_union(type == OverlayType::Union)
         , allow_closed(type != OverlayType::Union)
@@ -128,6 +130,7 @@ public:
         , turn_count(turns_.size())
         , points(points_)
         , scratch(scratch_)
+        , cancellation(cancellation_)
         , diagnostics(diagnostics_)
     {
     }
@@ -167,6 +170,7 @@ private:
     const size_t turn_count;
     Vector<Point> & points;
     Scratch & scratch;
+    CancellationBudget * const cancellation;
     Detail::TraverseDiagnostics * diagnostics;
 
     /// For every operation.
@@ -908,7 +912,9 @@ private:
             const Int64 target_node = node_of_vertex[arc.target];
             const Int64 component = arc_components[i];
 
-            for (Int64 turn_index : turnsOfNode(source_node))
+            const NodeTurns source_turns = turnsOfNode(source_node);
+            charge(cancellation, source_turns.size);
+            for (Int64 turn_index : source_turns)
             {
                 Turn & turn = turns[turn_index];
                 for (int j = 0; j < 2; ++j)
@@ -936,6 +942,7 @@ private:
     /// The nodes that the edges of one component lead to from the turns of a node, in the ascending order.
     size_t targetNodes(const NodeTurns & node_turns, Int64 component, Int64 * targets) const
     {
+        charge(cancellation, node_turns.size);
         size_t count = 0;
         for (Int64 turn_index : node_turns)
         {
@@ -988,6 +995,7 @@ private:
                 if (!info.usable)
                     continue;
 
+                charge(cancellation, target_count);
                 if (clusters_overlap)
                 {
                     /// The next turn can be a turn of a node that it does not refer to.
@@ -1125,6 +1133,7 @@ private:
         if (from_index < 0 || from_index >= size || to_index < 0 || to_index >= size)
             throwInconsistentTurns("a turn refers to a segment that does not exist");
 
+        charge(cancellation, static_cast<size_t>(from_index <= to_index ? to_index - from_index + 1 : size - from_index + to_index + 1));
         if (from_index <= to_index)
         {
             appendNoSpikes(ring.data() + from_index, static_cast<size_t>(to_index - from_index + 1));
@@ -1357,6 +1366,7 @@ private:
         if (!cluster)
             return;
 
+        charge(cancellation, cluster->turn_indices.size());
         const TurnOperation & op = operation(code);
         for (Int64 other_index : cluster->turn_indices)
         {
@@ -1466,9 +1476,14 @@ private:
     bool registerClusterStart(Int64 cluster_node, Int64 target_node, Int64 component)
     {
         Int32 & head = cluster_start_heads[-cluster_node - 1];
-        for (Int32 i = head; i != -1; i = cluster_starts[i].next)
+        size_t passed = 0;
+        Int32 i = head;
+        for (; i != -1; i = cluster_starts[i].next, ++passed)
             if (cluster_starts[i].target_node == target_node && cluster_starts[i].component == component)
-                return false;
+                break;
+        charge(cancellation, passed);
+        if (i != -1)
+            return false;
 
         checkRoom(cluster_start_count, 2 * listed_turn_count);
         cluster_starts[cluster_start_count] = Start{target_node, component, head};
@@ -1661,7 +1676,7 @@ private:
 template <typename CS>
 void traverseAndAssemble(OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2,
     bool reverse1, bool reverse2, Turns & turns, const TurnClusters & clusters, FlatMultiPolygon & output,
-    OverlayInputKinds kinds)
+    OverlayInputKinds kinds, CancellationBudget * cancellation)
 {
     Scratch scratch;
     OutputGuard guard(output);
@@ -1674,7 +1689,7 @@ void traverseAndAssemble(OverlayType type, const ArealGeometry & geometry1, cons
 
     if (!turns.empty())
     {
-        Traverser<CS> traverser(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, kinds, output.points, scratch);
+        Traverser<CS> traverser(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, kinds, output.points, scratch, cancellation);
         traverser.run();
         traversed_ring_ends = traverser.ringEnds();
 
@@ -1683,7 +1698,7 @@ void traverseAndAssemble(OverlayType type, const ArealGeometry & geometry1, cons
         markTraversedAndSetRingFlags(type, geometry1, geometry2, turns, traverser.finishedOperations(), ring_flags1, ring_flags2);
     }
 
-    Detail::assembleRings<CS>(type, geometry1, geometry2, ring_flags1, ring_flags2, traversed_ring_ends, staging_begin, scratch, output);
+    Detail::assembleRings<CS>(type, geometry1, geometry2, ring_flags1, ring_flags2, traversed_ring_ends, staging_begin, scratch, output, cancellation);
     guard.commit();
 }
 
@@ -1699,7 +1714,7 @@ void Detail::traverseRings(OverlayType type, const ArealGeometry & geometry1, co
     const size_t old_size = rings.points.size();
     try
     {
-        Traverser<CS> traverser(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, kinds, rings.points, scratch, diagnostics);
+        Traverser<CS> traverser(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, kinds, rings.points, scratch, nullptr, diagnostics);
         traverser.run();
         markTraversed(turns, traverser.finishedOperations());
         for (size_t ring_end : traverser.ringEnds())
@@ -1714,7 +1729,7 @@ void Detail::traverseRings(OverlayType type, const ArealGeometry & geometry1, co
 
 template <typename CS>
 bool overlayWithEmptyInput(OverlayType type, const ArealGeometry & geometry1, const ArealGeometry & geometry2,
-    bool /*reverse1*/, bool /*reverse2*/, FlatMultiPolygon & output)
+    bool /*reverse1*/, bool /*reverse2*/, FlatMultiPolygon & output, CancellationBudget * cancellation)
 {
     const bool is_empty1 = geometry1.empty();
     const bool is_empty2 = geometry2.empty();
@@ -1727,21 +1742,21 @@ bool overlayWithEmptyInput(OverlayType type, const ArealGeometry & geometry1, co
 
     Scratch scratch;
     OutputGuard guard(output);
-    Detail::assembleRings<CS>(type, geometry1, geometry2, nullptr, nullptr, {}, output.points.size(), scratch, output);
+    Detail::assembleRings<CS>(type, geometry1, geometry2, nullptr, nullptr, {}, output.points.size(), scratch, output, cancellation);
     guard.commit();
     return true;
 }
 
 template void traverseAndAssemble<Cartesian>(
-    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiPolygon &, OverlayInputKinds);
-template bool overlayWithEmptyInput<Cartesian>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, FlatMultiPolygon &);
+    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiPolygon &, OverlayInputKinds, CancellationBudget *);
+template bool overlayWithEmptyInput<Cartesian>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, FlatMultiPolygon &, CancellationBudget *);
 template void Detail::traverseRings<Cartesian>(
     OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiLineString &, OverlayInputKinds,
     Detail::TraverseDiagnostics *);
 
 template void traverseAndAssemble<Spherical>(
-    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiPolygon &, OverlayInputKinds);
-template bool overlayWithEmptyInput<Spherical>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, FlatMultiPolygon &);
+    OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiPolygon &, OverlayInputKinds, CancellationBudget *);
+template bool overlayWithEmptyInput<Spherical>(OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, FlatMultiPolygon &, CancellationBudget *);
 template void Detail::traverseRings<Spherical>(
     OverlayType, const ArealGeometry &, const ArealGeometry &, bool, bool, Turns &, const TurnClusters &, FlatMultiLineString &, OverlayInputKinds,
     Detail::TraverseDiagnostics *);
