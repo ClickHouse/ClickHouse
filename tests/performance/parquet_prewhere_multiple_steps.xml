@@ -7,8 +7,9 @@
 
     <fill_query><![CDATA[
         INSERT INTO FUNCTION file('test_parquet_prewhere_multiple_steps.parquet', Parquet)
-        SELECT toUInt32(rand(1) % 100) AS a, toUInt32(rand(2) % 100) AS b, toUInt32(rand(3) % 100) AS c
-        FROM numbers_mt(50000000)
+        SELECT toUInt32(sipHash64(number, 1) % 100) AS a, toUInt32(sipHash64(number, 2) % 100) AS b, toUInt32(sipHash64(number, 3) % 100) AS c
+        FROM numbers(50000000)
+        SETTINGS engine_file_truncate_on_insert = 1
     ]]></fill_query>
 
     <query>SELECT count() FROM file('test_parquet_prewhere_multiple_steps.parquet', Parquet) PREWHERE a &lt; 50 AND b &lt; 50 AND c &lt; 50</query>

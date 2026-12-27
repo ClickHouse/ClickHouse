@@ -11,7 +11,7 @@
 #include <optional>
 #include <Columns/ColumnsCommon.h>
 
-#if defined(__SSSE3__)
+#if USE_X86_64_MULTITARGET_CODE
 #include <immintrin.h>
 #endif
 
@@ -129,7 +129,7 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
  * The shuffle is `SIMD::shuffleBytes` (`pshufb` or `tbl`). Other targets keep the scalar loop: a per-lane
  * `source[control[i]]` loop in place of the shuffle is ~2x slower (the table layout also assumes little-endian).
  *
- * Both filters are `PaddedPODArray`, so loading 16 bytes at `second_begin` is safe near the end.
+ * Both filters have the padding of `PaddedPODArray`, so loading 16 bytes at `second_begin` is safe near the end.
  */
 #if defined(__SSSE3__) || CH_SIMD_ARM
 static constexpr auto combine_filters_expand_table = []
