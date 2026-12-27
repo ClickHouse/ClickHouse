@@ -6,10 +6,6 @@ after ALTER	2
 groups by id:	0
 {'a':'1'}	0.5
 {'a':'1'}	0.5
-after ATTACH
-groups by id:	0
-{'a':'1'}	0.5
-{'a':'1'}	0.5
 -- the DEFAULT was not altered
 before DETACH	generated DEFAULT
 groups by id:	1

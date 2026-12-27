@@ -332,7 +332,7 @@ UInt64 StorageTimeSeries::getVersion() const
 
 bool StorageTimeSeries::hasDeterministicIDs(const ContextPtr & local_context) const
 {
-    /// The setting `id_generator` of an earlier version can be altered.
+    /// The setting `id_generator` of a table of an earlier version could have been altered.
     if (getVersion() < TimeSeriesVersion::MIN_WITHOUT_ID_SETTINGS)
         return false;
 
@@ -342,7 +342,7 @@ bool StorageTimeSeries::hasDeterministicIDs(const ContextPtr & local_context) co
 
     auto tags_metadata = tags_table->getInMemoryMetadataPtr(local_context, false);
 
-    /// The inner table can be altered by its own name, and its old rows keep their identifiers.
+    /// The inner table could have been altered by its own name, and its old rows keep their identifiers.
     auto id_default = tags_metadata->columns.getDefault(TimeSeriesColumnNames::ID);
     if (!id_default_expression || !id_default || !id_default->expression
         || (id_default->expression->formatWithSecretsOneLine() != id_default_expression->formatWithSecretsOneLine()))
@@ -1748,7 +1748,13 @@ The `id` column can be of any comparable non-Nullable type. The `id` types decla
 If no `DEFAULT` expression is given for the `id` column, ClickHouse will choose the `DEFAULT` expression automatically based on the `id` type, but only if the `id` type is one of `UUID`, `UInt64`, `UInt128`, `FixedString(16)`, the same types wrapped in `LowCardinality`, or a tuple of two of those types. For such a tuple the automatically chosen expression calculates a hash of the metric name in the first component and a hash of all the tags in the second component.
 
 All the samples of a time series should have the same identifier: since version 27.1, PromQL queries can group the samples by `id`.
-If the `DEFAULT` expression is not deterministic, or was altered in the inner tags table later, these queries group the samples by the tags instead, which is slower.
+If the `DEFAULT` expression is not deterministic, or differs from the one in the table definition, these queries group the samples by the tags instead, which is slower.
+
+Queries can't detect every time series with several identifiers. They can return wrong results if:
+
+- rows with other identifiers were written directly into the inner tables;
+- the `DEFAULT` expression was altered and then altered back, or the table was restored from a backup made after it was altered;
+- the tags in the inner tags table were updated.
 
 A `LowCardinality` identifier type, e.g. `Tuple(UInt64, LowCardinality(UUID))`, keeps the identifiers dictionary-encoded: the samples table stores small per-block dictionaries with dictionary indexes instead of repeating the full identifier in every row. It is the default type of tables of [version](#schema-versioning) )DOCS_MD" + last_low_cardinality_default_id_version + R"DOCS_MD( or earlier.
 

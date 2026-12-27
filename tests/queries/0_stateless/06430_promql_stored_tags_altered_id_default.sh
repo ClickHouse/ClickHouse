@@ -51,16 +51,14 @@ $CLICKHOUSE_CLIENT -q "
     $flag
     SELECT tags, value FROM prometheusQuery($db.ts, 'sum by (a) (last_over_time(m[20s]))', 110);
 
+    -- \`ts\` is detached, so that the test doesn't depend on whether the ALTER is allowed for a loaded table.
+    DETACH TABLE $db.ts SYNC;
     ALTER TABLE $db.\`$inner_tags\` MODIFY COLUMN id Tuple(UInt64, UUID)
         DEFAULT tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags, 'changed')));
+    ATTACH TABLE $db.ts;
     $insert_second
 
     SELECT 'after ALTER', uniqExact(id) FROM $db.\`$inner_tags\`;
-    $check
-
-    DETACH TABLE $db.ts SYNC;
-    ATTACH TABLE $db.ts;
-    SELECT 'after ATTACH';
     $check
 "
 
