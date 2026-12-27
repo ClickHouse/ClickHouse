@@ -190,17 +190,33 @@ protected:
                     size_t res_index = 0;
 
                     // 'database' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(database_name);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(database_name);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'table' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(table_name);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(table_name);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'name' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(projection.name);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(projection.name);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'type' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(projection.type);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(projection.type);
+                        ++res_index;
+                    }
+                    ++src_index;
 
                     size_t total_rows = 0;
                     size_t data_compressed = 0;
@@ -226,17 +242,29 @@ protected:
                     }
 
                     // 'total_rows' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(total_rows);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(total_rows);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'data_compressed_bytes' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(data_compressed);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(data_compressed);
+                        ++res_index;
+                    }
+                    ++src_index;
                     // 'data_uncompressed_bytes' column
-                    if (column_mask[src_index++])
-                        res_columns[res_index++]->insert(data_uncompressed);
+                    if (column_mask[src_index])
+                    {
+                        res_columns[res_index]->insert(data_uncompressed);
+                        ++res_index;
+                    }
+                    ++src_index;
 
                     // 'sorting_key' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
                         if (can_show_columns)
                         {
@@ -248,21 +276,33 @@ protected:
                             {
                                 sorting_key.push_back(column);
                             }
-                            res_columns[res_index++]->insert(sorting_key);
+                            res_columns[res_index]->insert(sorting_key);
+                            ++res_index;
                         }
                         else
-                            res_columns[res_index++]->insertDefault();
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
                     }
+                    ++src_index;
                     // 'query' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
                         if (can_show_columns)
-                            res_columns[res_index++]->insert(projection.definition_ast->children.at(0)->formatForLogging());
+                        {
+                            res_columns[res_index]->insert(projection.definition_ast->children.at(0)->formatForLogging());
+                            ++res_index;
+                        }
                         else
-                            res_columns[res_index++]->insertDefault();
+                        {
+                            res_columns[res_index]->insertDefault();
+                            ++res_index;
+                        }
                     }
+                    ++src_index;
                     // 'settings' column
-                    if (column_mask[src_index++])
+                    if (column_mask[src_index])
                     {
                         Map settings_map;
                         const auto & projection_definition = projection.definition_ast->as<ASTProjectionDeclaration &>();
@@ -276,8 +316,10 @@ protected:
                                 settings_map.push_back(std::move(pair));
                             }
                         }
-                        res_columns[res_index++]->insert(settings_map);
+                        res_columns[res_index]->insert(settings_map);
+                        ++res_index;
                     }
+                    ++src_index;
                 }
             }
         }
