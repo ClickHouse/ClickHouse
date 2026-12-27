@@ -7,9 +7,8 @@ t_compact_index	projection	['a','b','d']
 t_compact_projection	projection	['a','b','d']
 t_wide_index	projection	['a','b','d']
 t_wide_json	projection	['a','b','j','d']
-t_wide_partial	projection	['a','b']
 5	500
 5	500
 5	500
 5	500
-5	500	600
+5	500	700
