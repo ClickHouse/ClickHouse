@@ -7751,10 +7751,17 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
             NameSet cleared_columns;
             if (new_columns.has(command.column_name))
+            {
                 cleared_columns.insert(command.column_name);
+            }
             else
-                for (const auto & nested_column : new_columns.getNested(command.column_name))
-                    cleared_columns.insert(nested_column.name);
+            {
+                /// The members of a Nested group are not always adjacent: `ADD COLUMN n.c` appends `n.c`.
+                const String prefix = command.column_name + ".";
+                for (const auto & column : new_columns.getAllPhysical())
+                    if (column.name.starts_with(prefix))
+                        cleared_columns.insert(column.name);
+            }
 
             for (const auto & key_column : key_columns)
             {

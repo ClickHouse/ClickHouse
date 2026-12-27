@@ -55,6 +55,17 @@ SELECT 'absent', groupArray((a, x, y, k)) FROM (SELECT a, x, y, k FROM t_absent 
 OPTIMIZE TABLE t_absent FINAL;
 SELECT 'absent after optimize', groupArray((a, x, y, k)) FROM (SELECT a, x, y, k FROM t_absent ORDER BY a, k);
 
+-- The same for a Nested group, when the key column depends on a member that is not adjacent to the first one.
+DROP TABLE IF EXISTS t_nested_src;
+DROP TABLE IF EXISTS t_nested;
+CREATE TABLE t_nested_src (`n.a` Array(UInt32), a UInt32, `n.b` Array(UInt32), y UInt32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_nested_src VALUES ([1], 1, [10], 2), ([1], 1, [20], 1);
+ALTER TABLE t_nested_src ADD COLUMN k UInt32, MODIFY ORDER BY (a, k);
+CREATE TABLE t_nested (`n.a` Array(UInt32), a UInt32, `n.b` Array(UInt32), y UInt32, k UInt32 MATERIALIZED arraySum(n.b) + y) ENGINE = MergeTree PRIMARY KEY a ORDER BY (a, k);
+ALTER TABLE t_nested ATTACH PARTITION tuple() FROM t_nested_src;
+ALTER TABLE t_nested CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT 'nested', groupArray((a, n.b, y, k)) FROM (SELECT a, n.b, y, k FROM t_nested ORDER BY a, k);
+
 -- A CLEAR queued before the key column depended on the cleared column keeps the key column's stored value.
 DROP TABLE IF EXISTS t_late;
 CREATE TABLE t_late (x Int32, y Int32, z Int32, mx Int32 MATERIALIZED -y, w Int32 MATERIALIZED x + 1) ENGINE = MergeTree ORDER BY mx;
@@ -85,5 +96,7 @@ DROP TABLE t_chain;
 DROP TABLE t_version;
 DROP TABLE t_absent;
 DROP TABLE t_absent_src;
+DROP TABLE t_nested;
+DROP TABLE t_nested_src;
 DROP TABLE t_late;
 DROP TABLE t_nonkey;
