@@ -69,6 +69,12 @@ AlwaysTrueConditionsAnalyzer::AlwaysTrueConditionsAnalyzer(
         if (!column)
             continue;
 
+        /// `getExtremes` leaves out the values with a NULL or a NaN nested in an array, a map or a tuple, and
+        /// such a value can fail a comparison that both bounds satisfy. So only columns of simple types are used.
+        const auto type = removeLowCardinalityAndNullable(column->type);
+        if (type->haveSubtypes() || isDynamic(type))
+            continue;
+
         KeyColumn key_column;
         key_column.name = name;
         key_column.type = column->type;

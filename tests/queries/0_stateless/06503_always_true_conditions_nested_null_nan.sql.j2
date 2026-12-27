@@ -1,0 +1,61 @@
+-- `optimize_skip_always_true_conditions`: the partition min-max index of an array, a map or a tuple does not show
+-- the values with a nested NULL or NaN, so it does not prove a condition true for all rows of a part.
+
+SET enable_analyzer = 1;
+SET enable_parallel_replicas = 0;
+SET use_query_condition_cache = 0, use_query_cache = 0;
+
+DROP TABLE IF EXISTS atc_nested;
+
+CREATE TABLE atc_nested
+(
+    id UInt64,
+    array_nan Array(Float64),
+    array_array_nan Array(Array(Float64)),
+    map_nan Map(String, Float64),
+    tuple_nan Tuple(Float64, UInt8),
+    tuple_array_nan Tuple(Array(Float64)),
+    array_null Array(Nullable(Int64)),
+    array_lc_null Array(LowCardinality(Nullable(String))),
+    array_tuple_null Array(Tuple(Nullable(Int64))),
+    map_null Map(String, Nullable(Int64)),
+    tuple_null Tuple(Nullable(Int64), UInt8),
+    tuple_array_null Tuple(Array(Nullable(Int64)))
+)
+ENGINE = MergeTree
+PARTITION BY (
+    length(array_nan), length(array_array_nan), length(map_nan), tuple_nan.2, length(tuple_array_nan.1),
+    length(array_null), length(array_lc_null), length(array_tuple_null), length(map_null), tuple_null.2, length(tuple_array_null.1))
+ORDER BY id
+SETTINGS auto_statistics_types = '', add_minmax_index_for_numeric_columns = 0;
+
+-- One part. The second row has the NULLs and the NaNs, the other two are the bounds of every column.
+INSERT INTO atc_nested VALUES
+    (1, [0], [[0]], map('k', 0), (0, 1), tuple([0]), [0], ['a'], [tuple(0)], map('k', 0), (0, 1), tuple([0])),
+    (2, [nan], [[nan]], map('k', nan), (nan, 1), tuple([nan]), [NULL], [NULL], [tuple(NULL)], map('k', NULL), (NULL, 1), tuple([NULL])),
+    (3, [10], [[10]], map('k', 10), (10, 1), tuple([10]), [10], ['z'], [tuple(10)], map('k', 10), (10, 1), tuple([10]));
+
+SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'atc_nested' AND active;
+
+-- The second row satisfies only `NOT` over `tuple_nan`: tuples are compared by element, and NaN is not greater than 10.
+{% for setting in [0, 1] -%}
+SET optimize_skip_always_true_conditions = {{ setting }};
+SELECT 'optimize_skip_always_true_conditions = {{ setting }}';
+{% for column, bound in [
+    ('array_nan', '[10.]'),
+    ('array_array_nan', '[[10.]]'),
+    ('map_nan', "map('k', 10.)"),
+    ('tuple_nan', '(10., 1)'),
+    ('tuple_array_nan', 'tuple([10.])'),
+    ('array_null', '[10]'),
+    ('array_lc_null', "['z']"),
+    ('array_tuple_null', '[tuple(10)]'),
+    ('map_null', "map('k', 10)"),
+    ('tuple_null', '(10, 1)'),
+    ('tuple_array_null', 'tuple([10])')] -%}
+SELECT '{{ column }}', groupArray(id) FROM (SELECT id FROM atc_nested PREWHERE {{ column }} <= {{ bound }} ORDER BY id);
+SELECT '{{ column }}', groupArray(id) FROM (SELECT id FROM atc_nested WHERE NOT ({{ column }} > {{ bound }}) ORDER BY id);
+{% endfor -%}
+{% endfor -%}
+
+DROP TABLE atc_nested;
