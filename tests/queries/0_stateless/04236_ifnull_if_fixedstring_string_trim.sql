@@ -67,3 +67,13 @@ SELECT dynamicType(if(1, toLowCardinality(toFixedString('a', 5)), materialize('b
 SELECT dynamicType(if(materialize(1), toLowCardinality(toFixedString('a', 5)), materialize('b'::Dynamic)));
 SELECT toTypeName(x), hex(variantElement(x, 'Array(FixedString(5))')[1]) FROM (SELECT if(1, [toLowCardinality(toFixedString('a', 5))], materialize('b')) AS x) SETTINGS use_variant_as_common_type = 1;
 SELECT toTypeName(x), hex(variantElement(x, 'Array(FixedString(5))')[1]) FROM (SELECT if(materialize(1), [toLowCardinality(toFixedString('a', 5))], materialize('b')) AS x) SETTINGS use_variant_as_common_type = 1;
+
+-- An `Enum` in the other branch: the result is `String`, and the generic implementation runs.
+SELECT hex(if(0, CAST('a', 'Enum8(\'a\' = 1)'), toFixedString('b', 5))), hex(if(materialize(0), CAST('a', 'Enum8(\'a\' = 1)'), toFixedString('b', 5)));
+SELECT hex(if(1, toFixedString('b', 5), CAST('a', 'Enum16(\'a\' = 1000)'))), hex(if(materialize(1), toFixedString('b', 5), CAST('a', 'Enum16(\'a\' = 1000)')));
+SELECT number, hex(if(number % 2, materialize(toFixedString('b', 5)), CAST(materialize('a'), 'Enum8(\'a\' = 1)'))) FROM numbers(2) ORDER BY number;
+SELECT hex(if(1, CAST(toFixedString('b', 5) AS Nullable(FixedString(5))), CAST('a', 'Enum8(\'a\' = 1)'))), hex(if(materialize(1), CAST(toFixedString('b', 5) AS Nullable(FixedString(5))), CAST('a', 'Enum8(\'a\' = 1)')));
+SELECT hex(if(1, toLowCardinality(toFixedString('b', 5)), CAST('a', 'Enum8(\'a\' = 1)'))), hex(if(materialize(1), toLowCardinality(toFixedString('b', 5)), CAST('a', 'Enum8(\'a\' = 1)')));
+SELECT hex(ifNull(materialize(CAST(toFixedString('b', 5) AS Nullable(FixedString(5)))), CAST('a', 'Enum8(\'a\' = 1)')));
+SELECT hex(coalesce(materialize(CAST(toFixedString('b', 5) AS Nullable(FixedString(5)))), CAST('a', 'Enum8(\'a\' = 1)')));
+SELECT hex(if(0, CAST('a', 'Nullable(Enum8(\'a\' = 1))'), toFixedString('b', 5))), hex(if(materialize(0), CAST('a', 'Nullable(Enum8(\'a\' = 1))'), toFixedString('b', 5)));

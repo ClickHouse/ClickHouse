@@ -993,8 +993,8 @@ private:
         const ColumnWithTypeAndName & arg1 = arguments[1];
         const ColumnWithTypeAndName & arg2 = arguments[2];
 
-        ColumnPtr col_then = castColumn(arg1, result_type);
-        ColumnPtr col_else = castColumn(arg2, result_type);
+        ColumnPtr col_then = castForIf(arg1, result_type);
+        ColumnPtr col_else = castForIf(arg2, result_type);
 
         MutableColumnPtr result_column = result_type->createColumn();
         result_column->reserve(input_rows_count);
@@ -1004,10 +1004,10 @@ private:
     }
 
     /// Cast `arg` to `result_type`. Differs from `castColumn` only for `FixedString` -> `String`:
-    /// `castColumn` trims the `FixedString`'s trailing NUL padding, but the non-const dispatch
-    /// in `executeString` (which uses `FixedStringSource` -> `StringSink`) copies all `N` bytes
-    /// verbatim and keeps the padding. The const-cond fast path uses this helper so it matches
-    /// the non-const path and the constness of the condition cannot flip the result. Other
+    /// `castColumn` trims the `FixedString`'s trailing NUL padding, but `executeString` (which uses
+    /// `FixedStringSource` -> `StringSink`) copies all `N` bytes verbatim and keeps the padding.
+    /// The paths that cast a whole branch to a possible `String` result use this helper, so neither
+    /// the constness of the condition nor the type of the other branch changes the bytes. Other
     /// conversions go through `castColumn` unchanged.
     static ColumnPtr castForIf(const ColumnWithTypeAndName & arg, const DataTypePtr & result_type)
     {
