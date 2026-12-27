@@ -7,7 +7,7 @@
 -->
 <test>
     <fill_query><![CDATA[
-        INSERT INTO FUNCTION file('test_file_glob_many_small_files_{_partition_id}.parquet', Parquet, 'p UInt64, x UInt64')
+        INSERT INTO FUNCTION file('test_file_glob_many_small_files_{{_partition_id}}.parquet', Parquet, 'p UInt64, x UInt64')
         PARTITION BY p
         SELECT number % 100 AS p, number AS x
         FROM numbers(100000)
@@ -16,4 +16,5 @@
 
     <query>SELECT sum(x) FROM file('test_file_glob_many_small_files_*.parquet', Parquet, 'p UInt64, x UInt64') FORMAT Null</query>
     <query>SELECT sum(x) FROM file('test_file_glob_many_small_files_*.parquet', Parquet, 'p UInt64, x UInt64') SETTINGS max_threads = 1 FORMAT Null</query>
+    <query>SELECT sum(x) FROM file('test_file_glob_many_small_files_*.parquet', Parquet, 'p UInt64, x UInt64') SETTINGS max_threads = 4 FORMAT Null</query>
 </test>
