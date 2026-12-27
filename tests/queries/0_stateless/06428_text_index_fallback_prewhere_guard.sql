@@ -10,8 +10,12 @@ SET text_index_like_max_postings_to_read = 0;
 SET use_text_index_pattern_bypass_cache = 0;
 SET use_query_condition_cache = 0;
 SET enable_multiple_prewhere_read_steps = 1;
+SET optimize_move_to_prewhere = 1;
+SET optimize_move_to_prewhere_respect_short_circuit = 1;
+SET short_circuit_function_evaluation = 'enable';
 
 DROP TABLE IF EXISTS tab;
+DROP TABLE IF EXISTS tab_preprocessor;
 
 CREATE TABLE tab (id UInt64, k UInt8, d UInt8, s String)
 ENGINE = MergeTree ORDER BY id
@@ -40,4 +44,32 @@ SELECT count() FROM tab PREWHERE s LIKE '%ab%' AND k != 7 AND intDiv(10, d) > 0 
 SELECT count() FROM tab PREWHERE s LIKE '%ab%' AND k != 7 AND intDiv(10, d) > 0 SETTINGS use_skip_indexes_on_data_read = 1, text_index_like_min_pattern_length = 1;
 SELECT count() FROM tab PREWHERE s LIKE '%ab%' AND k != 7 AND intDiv(10, d) > 0 SETTINGS query_plan_direct_read_from_text_index = 0;
 
+-- The preprocessor of `idx_num` throws for the rows that `hasToken(s, 'keep')` rejects. `num` is much smaller than `s`.
+CREATE TABLE tab_preprocessor (id UInt64, s String, num String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 64, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+
+SYSTEM STOP MERGES tab_preprocessor;
+
+INSERT INTO tab_preprocessor SELECT number, concat(if(number % 2 = 0, 'keep ', 'drop '), hex(sipHash128(number))), if(number % 2 = 0, '1', 'bad') FROM numbers(1000);
+ALTER TABLE tab_preprocessor ADD INDEX idx_s(s) TYPE text(tokenizer = splitByNonAlpha);
+INSERT INTO tab_preprocessor SELECT number + 1000, concat('keep ', hex(sipHash128(number))), '1' FROM numbers(1000);
+ALTER TABLE tab_preprocessor ADD INDEX idx_num(num) TYPE text(tokenizer = splitByNonAlpha, preprocessor = toString(toUInt64(num)));
+
+SELECT 'preprocessor of an index that no part has';
+SELECT count() FROM tab_preprocessor WHERE hasToken(s, 'keep') AND hasToken(num, '1') SETTINGS use_skip_indexes_on_data_read = 0;
+SELECT count() FROM tab_preprocessor WHERE hasToken(s, 'keep') AND hasToken(num, '1') SETTINGS use_skip_indexes_on_data_read = 1;
+SELECT count() FROM tab_preprocessor WHERE hasToken(s, 'keep') AND hasToken(num, '1') SETTINGS query_plan_direct_read_from_text_index = 0;
+
+INSERT INTO tab_preprocessor SELECT number + 2000, concat('keep ', hex(sipHash128(number))), '1' FROM numbers(1000);
+
+SELECT 'preprocessor of an index that one part has';
+SELECT count() FROM tab_preprocessor WHERE hasToken(s, 'keep') AND hasToken(num, '1') SETTINGS use_skip_indexes_on_data_read = 0;
+SELECT count() FROM tab_preprocessor WHERE hasToken(s, 'keep') AND hasToken(num, '1') SETTINGS use_skip_indexes_on_data_read = 1;
+SELECT count() FROM tab_preprocessor WHERE hasToken(s, 'keep') AND hasToken(num, '1') SETTINGS query_plan_direct_read_from_text_index = 0;
+SELECT count() FROM tab_preprocessor WHERE s LIKE 'keep%' AND hasToken(num, '1') SETTINGS use_skip_indexes_on_data_read = 0;
+SELECT count() FROM tab_preprocessor WHERE s LIKE 'keep%' AND hasToken(num, '1') SETTINGS use_skip_indexes_on_data_read = 1;
+SELECT count() FROM tab_preprocessor WHERE s LIKE 'keep%' AND hasToken(num, '1') SETTINGS query_plan_direct_read_from_text_index = 0;
+
 DROP TABLE tab;
+DROP TABLE tab_preprocessor;

@@ -1130,9 +1130,15 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
     bool direct_read_from_text_index,
     bool can_reorder_conditions)
 {
-    std::optional<ActionsDAG> original_filter_dag;
+    /// The filter that would run without the direct read. The preprocessors of the indexes can throw, so they are in it: such a
+    /// condition must stay behind the conditions written before it. The conditions keep the names of the original filter.
+    std::optional<ActionsDAG> filter_dag_without_direct_read;
     if (direct_read_from_text_index && can_reorder_conditions)
-        original_filter_dag = filter_dag.clone();
+    {
+        filter_dag_without_direct_read = filter_dag.clone();
+        TextIndexDAGReplacer(*filter_dag_without_direct_read, text_index_read_infos, /*direct_read_from_text_index=*/ false)
+            .replace(read_from_merge_tree_step.getContext(), filter_column_name);
+    }
 
     TextIndexDAGReplacer replacer(filter_dag, text_index_read_infos, direct_read_from_text_index);
     auto result = replacer.replace(read_from_merge_tree_step.getContext(), filter_column_name);
@@ -1148,10 +1154,10 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
         return result->filter_node;
 
     /// Here the step still reads the columns of the original filter.
-    if (original_filter_dag && !getTextIndexPredicates(result->index_read_tasks).empty())
+    if (filter_dag_without_direct_read && !getTextIndexPredicates(result->index_read_tasks).empty())
     {
         const auto conditions_order = getNamesOfRewrittenConditions(
-            filter_dag, getOrderOfPrewhereConditions(read_from_merge_tree_step, *original_filter_dag, filter_column_name));
+            filter_dag, getOrderOfPrewhereConditions(read_from_merge_tree_step, *filter_dag_without_direct_read, filter_column_name));
         for (auto & [_, index_read_task] : result->index_read_tasks)
             index_read_task.conditions_order = conditions_order;
     }
