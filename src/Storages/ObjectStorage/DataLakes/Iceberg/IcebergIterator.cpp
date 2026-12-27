@@ -898,8 +898,7 @@ ObjectInfoPtr IcebergIterator::next(size_t)
                 }
                 apply_position_delete(position_delete, scope);
             }
-            /// Includes the delete files of other data files, which the lookup never visits. A delete file found by path may be
-            /// outside of the partition, so the applied ones are not always among the suitable ones.
+            /// Includes the delete files of other data files, which the lookup never visits. Applied ones can be outside of the partition.
             ProfileEvents::increment(
                 ProfileEvents::IcebergMinMaxPrunedDeleteFiles,
                 suitable_position_deletes - std::min(suitable_position_deletes, applied_position_deletes));
