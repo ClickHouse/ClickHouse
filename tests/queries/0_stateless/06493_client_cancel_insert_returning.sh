@@ -38,12 +38,11 @@ function wait_for_output()
     echo "no output: $file"
 }
 
-# Sends one SIGINT. A second one would terminate the client in any case.
-function interrupt_and_wait_for_exit()
+# The callers send one SIGINT. A second one would terminate the client in any case.
+function wait_for_exit()
 {
     local name=$1 pid=$2
     local start=$SECONDS
-    kill -INT "$pid"
     while (( SECONDS - start < 60 )); do
         if ! kill -0 "$pid" 2>/dev/null; then
             wait "$pid"
@@ -72,15 +71,19 @@ function wait_until_gone()
     $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE query_id = '$query_id' SYNC FORMAT Null"
 }
 
-# The client gets the end of its data after the server has started to send the result, so it receives the result between
-# reading the data and sending it. The client is slower than the server here, so there is always a next packet.
+# One server thread sleeps or sends the result, so another one must read the data.
+several_threads="--max_threads 4 --max_threads_min_free_memory_per_thread 0 --use_concurrency_control 0"
+
+# The input is still open when the signal is sent, so the client has not sent all the data: it receives the result between
+# reading a block of the data and sending it. The client is slower than the server here, so there is always a next packet.
 function case_sending_data()
 {
     local query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_sending_data"
     local fifo="${prefix}.fifo" started="${prefix}.started"
     mkfifo "$fifo"
     # shellcheck disable=SC2086
-    $CLICKHOUSE_CLIENT $no_limits --query_id "$query_id" --output_format_parallel_formatting 0 -q "
+    $CLICKHOUSE_CLIENT $no_limits $several_threads --query_id "$query_id" --output_format_parallel_formatting 0 \
+        --input_format_parallel_parsing 0 --max_insert_block_size 1 -q "
         INSERT INTO FUNCTION null('x UInt64')
         RETURNING (SELECT number, repeat('\t', 1000) FROM numbers(1000000000000)) FORMAT TSV" < "$fifo" > >(head -c 1 > "$started"; cat > /dev/null) &
     local client_pid=$!
@@ -89,27 +92,42 @@ function case_sending_data()
     exec {fifo_fd}>"$fifo"
     echo 1 1>&"${fifo_fd}"
     wait_for_query "query_id = '$query_id' AND elapsed > 1"
-    exec {fifo_fd}>&-
+    echo 2 1>&"${fifo_fd}"
     wait_for_output "$started"
-    interrupt_and_wait_for_exit "sending data" "$client_pid"
+    kill -INT "$client_pid"
+    # The client waits for its thread that reads the input.
+    exec {fifo_fd}>&-
+    wait_for_exit "sending data" "$client_pid"
     wait_until_gone "sending data" "$query_id"
     rm -f "$fifo" "$started"
 }
 
-# All data is sent, and there is no result yet. One server thread sleeps, so another one must read the data.
-function case_waiting_for_result()
+# All data is sent, and there is no result yet.
+function interrupt_before_result()
 {
-    local query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_waiting_for_result"
+    local name=$1 query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_$2"
+    shift 2
     # shellcheck disable=SC2086
-    $CLICKHOUSE_CLIENT $no_limits --query_id "$query_id" \
-        --max_threads 4 --max_threads_min_free_memory_per_thread 0 --use_concurrency_control 0 \
+    $CLICKHOUSE_CLIENT $no_limits $several_threads --query_id "$query_id" "$@" \
         --max_block_size 100 --function_sleep_max_microseconds_per_block 600000000 -q "
         INSERT INTO FUNCTION null('x UInt64')
         RETURNING (SELECT sleepEachRow(3) FROM numbers(100)) FROM INFILE '${prefix}.tsv' FORMAT TSV" > /dev/null &
     local client_pid=$!
     wait_for_query "query_id = '$query_id' AND elapsed > 1"
-    interrupt_and_wait_for_exit "waiting for result" "$client_pid"
-    wait_until_gone "waiting for result" "$query_id"
+    kill -INT "$client_pid"
+    wait_for_exit "$name" "$client_pid"
+    wait_until_gone "$name" "$query_id"
+}
+
+function case_waiting_for_result()
+{
+    interrupt_before_result "waiting for result" waiting_for_result
+}
+
+# The client sends one `Cancel`, so the server must not take it as a request for a partial result.
+function case_partial_result()
+{
+    interrupt_before_result "waiting for result, partial_result_on_first_cancel" partial_result --partial_result_on_first_cancel 1
 }
 
 function case_local()
@@ -121,7 +139,8 @@ function case_local()
         RETURNING (SELECT number, sleepEachRow(1) FROM numbers(300)) FROM INFILE '${prefix}.tsv' FORMAT TSV" > "$result" &
     local client_pid=$!
     wait_for_output "$result"
-    interrupt_and_wait_for_exit "clickhouse-local" "$client_pid"
+    kill -INT "$client_pid"
+    wait_for_exit "clickhouse-local" "$client_pid"
     rm -f "$result"
 }
 
@@ -135,7 +154,7 @@ function case_early_end()
     echo "early end: client exited with $?"
 }
 
-cases="sending_data waiting_for_result local early_end"
+cases="sending_data waiting_for_result partial_result local early_end"
 for name in $cases; do
     "case_$name" > "${prefix}_${name}.out" &
 done

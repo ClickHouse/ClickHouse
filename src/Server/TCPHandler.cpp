@@ -3370,7 +3370,8 @@ void TCPHandler::checkIfQueryCanceled(QueryState & state)
 void TCPHandler::processCancel(QueryState & state)
 {
     /// The context has the `SETTINGS` clause of the query once it is parsed, which is before the planning that can be canceled.
-    if (state.allow_partial_result_on_first_cancel && !state.stop_read_return_partial_result
+    /// The client of a query that reads its data (`input`, `INSERT ... RETURNING`) sends one `Cancel`, which must stop the query.
+    if (state.allow_partial_result_on_first_cancel && !state.need_receive_data_for_input && !state.stop_read_return_partial_result
         && state.query_context && state.query_context->getSettingsRef()[Setting::partial_result_on_first_cancel])
     {
         state.stop_read_return_partial_result = true;
