@@ -423,7 +423,7 @@ String getInsertDataSchemaMismatchDescriptionImpl(
         format_allows_missing_named_columns = schema_reader->allowsMissingNamedColumns();
         format_read_rows_ahead_to_detect_header = schema_reader->readRowsAheadToDetectHeaderAndFoundNone();
         format_validates_schema_as_metadata_by_exact_name = schema_reader->validatesSchemaAsMetadataByExactName();
-        format_has_row_based_schema_reader = dynamic_cast<const IIRowSchemaReader *>(schema_reader.get()) != nullptr;
+        format_has_row_based_schema_reader = dynamic_cast<const IIRowSchemaReader *>(&schema_reader->getUnderlyingSchemaReader()) != nullptr;
         try
         {
             format_header_detection_agrees_with_parser = schema_reader->headerDetectionAgreesWithParser(expected_header.getNames());

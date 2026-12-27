@@ -72,7 +72,14 @@ public:
         cells.clear();
         has_current_row = false;
         is_finished = false;
+        num_rows_read = 0;
+        rows_reached = 0;
     }
+
+    /// The number of data rows (the header excluded) the parser has reached, including the row that
+    /// is being read. `ExcelSchemaReader` counts the rows the same way, so the parse-error diagnostics
+    /// can limit schema inference to them and never use a later, unread row as evidence.
+    [[nodiscard]] std::optional<size_t> getRowsReachedOnParseError() const override { return std::max<size_t>(rows_reached, 1); }
 
 private:
     Chunk read() override
@@ -88,6 +95,7 @@ private:
         size_t num_rows = 0;
         while (num_rows < max_block_size && !isCancelled())
         {
+            rows_reached = num_rows_read + num_rows + 1;
             if (!has_current_row && !range_reader->next(cells))
             {
                 is_finished = true;
@@ -106,7 +114,7 @@ private:
                 catch (Exception & e)
                 {
                     e.addMessage("while reading the column '{}' (column {} of the range) of row {} of the range",
-                        getPort().getHeader().getByPosition(i).name, i + 1, num_rows_read + num_rows + 1);
+                        getPort().getHeader().getByPosition(i).name, i + 1, rows_reached);
                     throw;
                 }
             }
@@ -148,6 +156,8 @@ private:
     bool has_current_row = false;
     bool is_finished = false;
     size_t num_rows_read = 0;
+    /// See getRowsReachedOnParseError.
+    size_t rows_reached = 0;
 };
 
 
