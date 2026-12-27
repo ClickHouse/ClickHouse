@@ -112,6 +112,9 @@ for v in 0 1; do
     out=$(${CLICKHOUSE_CLIENT} --query_id="${q}c15b_$v" --normalize_queries_in_logs=$v \
         --query "SELECT throwIf(1, getSetting('log_comment')) SETTINGS log_comment = 'setting_secret_value'" 2>&1)
     echo "c15b_$v $(grep '^Code:' <<< "$out" | grep -c 'setting_secret_value') $(grep '^Code:' <<< "$out" | grep -c 'HIDDEN')"
+    # A member of a `JSON` value, which the message shows on its own.
+    out=$(${CLICKHOUSE_CLIENT} --query_id="${q}c15c_$v" --normalize_queries_in_logs=$v --param_j='{"k":"json_secret_value"}' --query "SELECT {j:JSON}.k::UInt64" 2>&1)
+    echo "c15c_$v $(grep '^Code:' <<< "$out" | grep -c 'json_secret_value') $(grep '^Code:' <<< "$out" | grep -c 'HIDDEN')"
 done
 
 # 16: values that the parser keeps outside of literals
@@ -122,6 +125,9 @@ for v in 0 1; do
         --query "SELECT COLUMNS('colpattern_secret_value[') FROM system.one" 2>&1)
     echo "c16c_$v $(grep '^Code:' <<< "$out" | grep -c 'colpattern_secret_value') $(grep '^Code:' <<< "$out" | grep -c 'HIDDEN')"
 done
+# The names in a setting value that is not a literal are kept.
+${CLICKHOUSE_CLIENT} --normalize_queries_in_logs=1 --query "CREATE TABLE ${db}.disk_name (x UInt8) ENGINE = MergeTree ORDER BY x
+    SETTINGS disk = disk(type = unknown_disk_type_name, path = '/disk_path/')" 2>&1 | grep '^Code:' | grep -c 'unknown_disk_type_name'
 
 # 17: a secret that the formatter hides in a part of a literal
 for v in 0 1; do
@@ -286,7 +292,7 @@ done
 check "SELECT query FROM system.query_log WHERE event_date >= yesterday() AND initial_query_id = '${q}c9a' AND is_initial_query = 0 AND type = 'QueryFinish'"
 
 check "SELECT '-- 15'"
-for c in c15 c15b c18 c16c; do
+for c in c15 c15b c15c c18 c16c; do
     for v in 0 1; do
         check "SELECT '${c}_$v', position(exception, '_secret_value') > 0, position(exception, '[HIDDEN]') > 0 FROM $(exception_row ${c}_$v)"
         check "SELECT '${c}_$v', count() > 0, countIf(position(message, '_secret_value') > 0) > 0, countIf(position(message, '[HIDDEN]') > 0) > 0

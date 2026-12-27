@@ -349,6 +349,8 @@ void HiddenSecretsCollector::addLiterals(const IAST & ast)
             for (const auto & [_, value] : set_query->query_parameters)
                 add(Field(value));
         }
+        else if (const auto * function = node->as<ASTFunction>(); function && (function->name == "_CAST" || function->name == "CAST"))
+            addJSONMembersOfCast(*function);
         for (const auto & child : node->children)
             nodes.push_back(child.get());
     }
