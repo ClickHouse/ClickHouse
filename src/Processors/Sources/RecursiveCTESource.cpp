@@ -411,6 +411,7 @@ private:
             }
 
             executor.reset();
+            pipeline.reset();
 
             /// Apply the candidates to the accumulated state. A key whose last produced row is identical
             /// to the accumulated row does not change the state and is not propagated; the other
