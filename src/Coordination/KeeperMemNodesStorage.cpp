@@ -527,7 +527,6 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
                 node.data = std::unique_ptr<char[]>(new char[node.stats.data_size]);
             stream.readNodeDataAndStats(path, node.data.get(), data_size, node.stats);
 
-            /// The counter can be wrong.
             if (node.stats.getNumChildren() > 0)
             {
                 const size_t num_reserved = std::min<size_t>(node.stats.getNumChildren(), children_to_reserve);

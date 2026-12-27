@@ -3373,7 +3373,6 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
         }
     }
 
-    /// Many wrong counters together do not reserve more than one of them.
     if (!num_children_is_checked && !use_lsmt_storage)
     {
         static constexpr size_t num_nodes = 100;
