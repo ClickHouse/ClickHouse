@@ -947,8 +947,8 @@ def test_streaming_query_id_propagation(started_cluster, mode):
 
     node.query("SYSTEM FLUSH LOGS")
 
-    # The streaming task runs in the BackgroundSchedulePool, which assigns a
-    # query_id of the form `BgSchPool::<uuid>` to the task thread. This id is
+    # The streaming task runs in the MessageBrokerSchedulePool, which assigns a
+    # query_id of the form `BgMBSchPool::<uuid>` to the task thread. This id is
     # propagated to the insert into dependent tables, so the parts written for
     # the destination table must carry it in system.part_log. Before the
     # propagation the query_id of these parts was empty.
@@ -966,7 +966,7 @@ def test_streaming_query_id_propagation(started_cluster, mode):
 
     assert len(query_ids) > 0
     for query_id in query_ids:
-        assert query_id.startswith("BgSchPool::"), query_id
+        assert query_id.startswith("BgMBSchPool::"), query_id
 
 
 @pytest.mark.parametrize("mode", AVAILABLE_MODES)
