@@ -508,28 +508,30 @@ ColumnPtr ColumnDecimal<T>::filter(IColumn::FilterView filt, ssize_t result_size
 #if defined(__SSSE3__) || CH_SIMD_ARM
     if constexpr (sizeof(T) <= 8)
         doFilterAlignedShuffle<T, Container, SIMD_BYTES>(filt_pos, filt_end_aligned, data_pos, res_data);
+    else
 #endif
-
-    while (filt_pos < filt_end_aligned)
     {
-        UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
+        while (filt_pos < filt_end_aligned)
+        {
+            UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
 
-        if (0xffffffffffffffff == mask)
-        {
-            res_data.insert(data_pos, data_pos + SIMD_BYTES);
-        }
-        else
-        {
-            while (mask)
+            if (0xffffffffffffffff == mask)
             {
-                size_t index = std::countr_zero(mask);
-                res_data.push_back(data_pos[index]);
-                mask = mask & (mask - 1);
+                res_data.insert(data_pos, data_pos + SIMD_BYTES);
             }
-        }
+            else
+            {
+                while (mask)
+                {
+                    size_t index = std::countr_zero(mask);
+                    res_data.push_back(data_pos[index]);
+                    mask = mask & (mask - 1);
+                }
+            }
 
-        filt_pos += SIMD_BYTES;
-        data_pos += SIMD_BYTES;
+            filt_pos += SIMD_BYTES;
+            data_pos += SIMD_BYTES;
+        }
     }
 
     while (filt_pos < filt_end)
@@ -568,30 +570,32 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
 #if defined(__SSSE3__) || CH_SIMD_ARM
     if constexpr (sizeof(T) <= 8)
         res_size = doFilterAlignedShuffleInPlace<T, SIMD_BYTES>(filt_pos, filt_end_aligned, data_pos, res_data);
+    else
 #endif
-
-    while (filt_pos < filt_end_aligned)
     {
-        UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
+        while (filt_pos < filt_end_aligned)
+        {
+            UInt64 mask = bytes64MaskToBits64Mask(filt_pos);
 
-        if (0xffffffffffffffff == mask)
-        {
-            memmove(res_data + res_size, data_pos, SIMD_BYTES * sizeof(T));
-            res_size += SIMD_BYTES;
-        }
-        else
-        {
-            while (mask)
+            if (0xffffffffffffffff == mask)
             {
-                size_t index = std::countr_zero(mask);
-                res_data[res_size] = data_pos[index];
-                ++res_size;
-                mask = mask & (mask - 1);
+                memmove(res_data + res_size, data_pos, SIMD_BYTES * sizeof(T));
+                res_size += SIMD_BYTES;
             }
-        }
+            else
+            {
+                while (mask)
+                {
+                    size_t index = std::countr_zero(mask);
+                    res_data[res_size] = data_pos[index];
+                    ++res_size;
+                    mask = mask & (mask - 1);
+                }
+            }
 
-        filt_pos += SIMD_BYTES;
-        data_pos += SIMD_BYTES;
+            filt_pos += SIMD_BYTES;
+            data_pos += SIMD_BYTES;
+        }
     }
 
     while (filt_pos < filt_end)

@@ -806,7 +806,7 @@ inline void doFilterAligned(const UInt8 *& filt_pos, const UInt8 *& filt_end_ali
                 {
                     size_t index = std::countr_zero(mask);
                     inserter.insertSingle(data_pos[index]);
-                    mask = blsr(mask);
+                    mask &= mask - 1;
                 }
             }
         }

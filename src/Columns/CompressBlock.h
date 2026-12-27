@@ -14,12 +14,6 @@
 namespace DB
 {
 
-/// Clears the lowest set bit. Clang turns this into `blsr` where the target has BMI.
-inline UInt64 blsr(UInt64 mask)
-{
-    return mask & (mask - 1);
-}
-
 #if defined(__SSSE3__) || CH_SIMD_ARM
 
 /// One shuffle stores a whole vector of `COMPRESS_ROWS` elements from the current count, which can be past all selected rows.
@@ -52,7 +46,7 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
         {
             res[count] = data_pos[std::countr_zero(mask)];
             ++count;
-            mask = blsr(mask);
+            mask &= mask - 1;
         }
         return count;
     }
