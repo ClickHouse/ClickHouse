@@ -1,0 +1,11 @@
+plan	1
+plan, exact rows before limit	0
+one key	100	0
+two keys	14	999	0
+nullable key	14286	0
+nullable key, nulls last	17142	0
+all rows tie	100000
+offset	50	2	2
+large limit	1993	(19,'8')
+remerge	46	(0,'2')
+external sort	46	(0,'2')

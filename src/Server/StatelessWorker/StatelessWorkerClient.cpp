@@ -79,6 +79,7 @@ String sendQueryOperation(const String & endpoint_uri, const String & operation,
 
     auto in = BuilderRWBufferFromHTTP(uri)
         .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withBypassProxy(true)
         .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
         .withTimeouts(timeouts)
         .withSettings(read_settings)
@@ -157,6 +158,7 @@ void sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, 
 
         auto in = BuilderRWBufferFromHTTP(request_uri)
             .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+            .withBypassProxy(true)
             .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
             .withTimeouts(timeouts)
             .withSettings(read_settings)
@@ -177,7 +179,7 @@ void sendTaskBatch(const String & endpoint_uri, const String & unique_query_id, 
 }
 
 DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const String & unique_query_id, const String & token,
-    UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, const ContextPtr & context)
+    UInt64 wait_for_ms, UInt64 receive_timeout_ms, const Strings & acknowledged, UInt64 formats_version, const ContextPtr & context)
 {
     Poco::Net::HTTPBasicCredentials creds{};
     fillInterserverCredentials(creds, context);
@@ -198,6 +200,7 @@ DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const 
 
     auto in = BuilderRWBufferFromHTTP(uri)
         .withConnectionGroup(HTTPConnectionGroupType::HTTP)
+        .withBypassProxy(true)
         .withMethod(Poco::Net::HTTPRequest::HTTP_POST)
         .withTimeouts(timeouts)
         .withSettings(read_settings)
@@ -207,22 +210,24 @@ DistributedQueryTaskStatuses getTaskStatuses(const String & endpoint_uri, const 
         .create(creds);
 
     DistributedQueryTaskStatuses result;
-    result.read(*in);
+    result.read(*in, formats_version);
     if (!in->eof())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected trailing data in a stateless worker statuses reply");
     return result;
 }
 
-String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const ContextPtr & context)
+String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, UInt64 formats_version, const ContextPtr & context)
 {
-    const String default_endpoint = context->getConfigRef().getString("stateless_worker_server.endpoint", "localhost");
-    const String endpoint = context->getConfigRef().getString("stateless_worker_client.endpoint", "stateless_worker/" + default_endpoint);
+    const String default_endpoint = context->getConfigRefSlow().getString("stateless_worker_server.endpoint", "localhost");
+    const String endpoint = context->getConfigRefSlow().getString("stateless_worker_client.endpoint", "stateless_worker/" + default_endpoint);
     Poco::URI uri;
     /// Match the interserver scheme so a server with interserver_https_port is not sent plaintext.
     uri.setScheme(context->getInterserverScheme());
     uri.setHost(host);
     uri.setPort(port);
     uri.addQueryParameter("endpoint", endpoint);
+    /// Every request about the query carries it, so the worker answers in what this initiator reads.
+    uri.addQueryParameter("formats_version", std::to_string(formats_version));
     return uri.toString();
 }
 

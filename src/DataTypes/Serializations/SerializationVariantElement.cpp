@@ -2,6 +2,7 @@
 #include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationVariant.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
@@ -15,8 +16,8 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
-    extern const int LOGICAL_ERROR;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CORRUPTED_DATA;
 }
 
 namespace
@@ -272,7 +273,7 @@ void SerializationVariantElement::deserializeBinaryBulkWithMultipleStreams(
     }
 
     if (variant_element_state->variant_absent_in_storage && *variant_limit)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Variant {} has no streams in storage, but {} rows reference it",
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Variant {} has no streams in storage, but {} rows reference it",
             variant_element_name, *variant_limit);
 
     /// Now we know the limit for our variant and can deserialize it.
@@ -333,7 +334,7 @@ void SerializationVariantElement::deserializeBinaryBulkWithMultipleStreams(
     }
 
     if (variant->size() < *variant_limit)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Size of deserialized variant column less than the limit: {} < {}", variant->size(), *variant_limit);
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Size of deserialized variant column less than the limit: {} < {}", variant->size(), *variant_limit);
 
     size_t variant_offset = variant->size() - *variant_limit;
 
@@ -468,7 +469,7 @@ SerializationVariantElement::VariantSubcolumnCreator::specializeForSelectedSubco
 
 DataTypePtr SerializationVariantElement::VariantSubcolumnCreator::create(const DataTypePtr & prev) const
 {
-    return make_nullable ? makeNullableOrLowCardinalityNullableSafe(prev) : prev;
+    return make_nullable ? makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(prev)) : prev;
 }
 
 SerializationPtr SerializationVariantElement::VariantSubcolumnCreator::create(const SerializationPtr & prev, const DataTypePtr & prev_type) const

@@ -227,7 +227,7 @@ std::vector<CovCounter> getCurrentCoveredNameRefs()
             reinterpret_cast<const char *>(data) + reinterpret_cast<intptr_t>(data->CounterPtr));
 
         /// Validate the entire counter array fits within the counters section.
-        if (entry_counter < cnts_begin || entry_counter + data->NumCounters > cnts_end)
+        if (entry_counter < cnts_begin || entry_counter > cnts_end || data->NumCounters > static_cast<size_t>(cnts_end - entry_counter))
             continue;
 
         /// Skip functions that were never entered — branch counters inside them

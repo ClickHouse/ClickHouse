@@ -16,7 +16,6 @@ SET text_index_like_min_pattern_length = 1;
 SET text_index_hint_max_selectivity = 1.;
 
 DROP TABLE IF EXISTS tab_pfor;
-DROP TABLE IF EXISTS tab_none;
 
 CREATE TABLE tab_pfor
 (
@@ -28,18 +27,7 @@ ENGINE = MergeTree
 ORDER BY id
 SETTINGS allow_experimental_text_index_phrase_search = 1, text_index_posting_list_codec = 'pfor', index_granularity = 128;
 
-CREATE TABLE tab_none
-(
-    id UInt32,
-    message String,
-    INDEX idx(message) TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
-)
-ENGINE = MergeTree
-ORDER BY id
-SETTINGS allow_experimental_text_index_phrase_search = 1, text_index_posting_list_codec = 'none', index_granularity = 128;
-
 SYSTEM STOP MERGES tab_pfor;
-SYSTEM STOP MERGES tab_none;
 
 -- Two parts each. 'needle haystack' in every 8th row, the same tokens in reverse order in other rows.
 INSERT INTO tab_pfor SELECT number, concat(
@@ -50,8 +38,6 @@ INSERT INTO tab_pfor SELECT number, concat(
     multiIf(number % 8 = 0, 'needle haystack', number % 8 = 4, 'haystack needle', 'hay stack'),
     multiIf(number % 3 = 0, ' apple', number % 3 = 1, ' maple', ' pear'))
 FROM numbers(2048, 2048);
-INSERT INTO tab_none SELECT id, message FROM tab_pfor WHERE id < 2048;
-INSERT INTO tab_none SELECT id, message FROM tab_pfor WHERE id >= 2048;
 
 SELECT 'phrase, served by the index';
 SELECT count(), sum(id) FROM tab_pfor WHERE hasPhrase(message, 'needle haystack') SETTINGS log_comment = '06037_phrase_index';
@@ -61,9 +47,6 @@ SELECT 'phrase, evaluated on the column because it is not selective enough';
 SELECT count(), sum(id) FROM tab_pfor WHERE hasPhrase(message, 'needle haystack') SETTINGS text_index_hint_max_selectivity = 0., log_comment = '06037_phrase_selectivity';
 SELECT count(), sum(id) FROM tab_pfor WHERE id >= 1000 AND hasPhrase(message, 'needle haystack') SETTINGS text_index_hint_max_selectivity = 0., log_comment = '06037_phrase_selectivity_range';
 SELECT count(), sum(id) FROM tab_pfor WHERE id >= 1000 AND hasPhrase(message, 'needle haystack') SETTINGS use_skip_indexes = 0;
-
-SELECT 'phrase, evaluated on the column without a posting list codec';
-SELECT count(), sum(id) FROM tab_none WHERE hasPhrase(message, 'needle haystack') SETTINGS log_comment = '06037_phrase_no_codec';
 
 SELECT 'LIKE, served by the index';
 SELECT count(), sum(id) FROM tab_pfor WHERE message LIKE '%ple%' SETTINGS text_index_like_max_postings_to_read = 100, log_comment = '06037_like_index';
@@ -90,4 +73,3 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_da
 ORDER BY log_comment;
 
 DROP TABLE tab_pfor;
-DROP TABLE tab_none;

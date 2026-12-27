@@ -22,6 +22,7 @@ class X509Certificate;
 class HTTPServerResponse;
 class ReadBufferFromPocoSocket;
 struct HTTPConnectionRegistration;
+struct TLSConnectionParameters;
 
 class HTTPServerRequest : public HTTPRequest
 {
@@ -59,6 +60,10 @@ public:
     /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
     /// handshake of this connection. Empty if the connection is not secure or the client sent no SNI.
     std::string getTLSServerNameIndication() const;
+
+    /// The TLS protocol version, cipher suite and key exchange group negotiated on this connection.
+    /// Empty if the connection is not secure.
+    TLSConnectionParameters getTLSConnectionParameters() const;
 
     bool canKeepAlive() const
     {

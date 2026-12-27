@@ -16,6 +16,7 @@ CA="/etc/clickhouse-server/server.crt"
 KEY="/etc/clickhouse-server/server.key"
 SQL_COLLECTION="rmq_sql_${CLICKHOUSE_DATABASE}"
 MUT_COLLECTION="rmq_mut_${CLICKHOUSE_DATABASE}"
+MUT_DATABASE="${CLICKHOUSE_DATABASE}_rmq_mut"
 DESTINATION="rabbitmq_host_port = '127.0.0.1:1', rabbitmq_username = 'u', rabbitmq_password = 'p', rabbitmq_exchange_name = 'e', rabbitmq_format = 'JSONEachRow'"
 
 # Prints the name of the error of the statement, or OK. A table loaded from a full definition logs its connection error
@@ -42,7 +43,7 @@ uuid()
 cleanup()
 {
     ${CLICKHOUSE_CLIENT} -m -q "
-        DROP TABLE IF EXISTS t11;
+        DROP DATABASE IF EXISTS ${MUT_DATABASE};
         DROP NAMED COLLECTION IF EXISTS ${SQL_COLLECTION};
         DROP NAMED COLLECTION IF EXISTS ${MUT_COLLECTION};"
 }
@@ -74,14 +75,17 @@ echo "10 host overridden in a full ATTACH"
 run "ATTACH TABLE t10 $(uuid) (key UInt64) ENGINE = RabbitMQ(rabbitmq_config_certificates, rabbitmq_host_port = 'attacker:5671')"
 
 echo "11 collection created by SQL changed under an existing table"
+# In a `Memory` database, so that a restart loads neither t11 nor the copies of it by the server-side AST fuzzer when
+# the test stops before the path is deleted again: the changed collection would make them fail to load.
+${CLICKHOUSE_CLIENT} -q "CREATE DATABASE ${MUT_DATABASE} ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${MUT_COLLECTION} AS ${DESTINATION}"
-run "ATTACH TABLE t11 $(uuid) (key UInt64) ENGINE = RabbitMQ(${MUT_COLLECTION})"
-run "DETACH TABLE t11"
+run "ATTACH TABLE ${MUT_DATABASE}.t11 (key UInt64) ENGINE = RabbitMQ(${MUT_COLLECTION})"
+run "DETACH TABLE ${MUT_DATABASE}.t11"
 ${CLICKHOUSE_CLIENT} -q "ALTER NAMED COLLECTION ${MUT_COLLECTION} SET rabbitmq_secure = '1', rabbitmq_ca_file = '${CA}'"
-run "ATTACH TABLE t11"
+run "ATTACH TABLE ${MUT_DATABASE}.t11"
 ${CLICKHOUSE_CLIENT} -q "ALTER NAMED COLLECTION ${MUT_COLLECTION} DELETE rabbitmq_ca_file"
-run "ATTACH TABLE t11"
-run "DROP TABLE t11"
+run "ATTACH TABLE ${MUT_DATABASE}.t11"
+run "DROP TABLE ${MUT_DATABASE}.t11"
 
 echo "12 certificates without TLS"
 run "CREATE TABLE t12 (key UInt64) ENGINE = RabbitMQ(rabbitmq_config_certificates, rabbitmq_secure = 0)"
