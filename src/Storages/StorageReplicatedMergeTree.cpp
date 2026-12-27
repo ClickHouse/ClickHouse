@@ -4725,6 +4725,10 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
         NeedRetry,
         Limited,
         CannotSelect,
+        /// Nothing was selected in the current batch of partitions, but the round-robin pass over
+        /// partitions is not complete yet (`replicated_merge_selecting_partitions_batch_size`).
+        /// The next batch is examined right away, and the idle backoff applies only once a whole pass found nothing.
+        ContinuePartitionsPass,
     };
 
     queue.clearPartsPostponeReasons();
@@ -4790,6 +4794,7 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             future_merged_part->uuid = UUIDHelpers::generateV4();
 
         bool can_assign_merge = max_source_parts_bytes_for_merge > 0;
+        bool partitions_pass_incomplete = false;
         PartitionIdsHint partitions_to_merge_in;
         if (can_assign_merge)
         {
@@ -4802,7 +4807,10 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
 
             std::optional<PartitionIdsHint> partitions_batch;
             if (use_partitions_batch)
+            {
                 partitions_batch = pickMergeSelectingPartitionsBatch(partitions_batch_size);
+                partitions_pass_incomplete = merge_selecting_partitions_pos < merge_selecting_partitions_ring.size();
+            }
 
             auto local_merge_pred = std::make_shared<ReplicatedMergeTreeLocalMergePredicate>(queue);
             partitions_to_merge_in = merger_mutator.getPartitionsThatMayBeMerged(
@@ -4969,6 +4977,9 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
             }
         }
 
+        if (partitions_pass_incomplete)
+            return AttemptStatus::ContinuePartitionsPass;
+
         return AttemptStatus::CannotSelect;
     };
 
@@ -4993,7 +5004,7 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
         (*storage_settings_ptr)[MergeTreeSetting::merge_selecting_sleep_ms],
         (*storage_settings_ptr)[MergeTreeSetting::max_merge_selecting_sleep_ms]);
 
-    if (result == AttemptStatus::EntryCreated)
+    if (result == AttemptStatus::EntryCreated || result == AttemptStatus::ContinuePartitionsPass)
         merge_selecting_task->schedule();
     else
     {
