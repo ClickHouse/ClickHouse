@@ -1,0 +1,31 @@
+-- SHOW VIEWS
+mv_inner
+mv_to
+v_param
+v_plain
+-- SHOW FULL VIEWS
+mv_inner	MaterializedView
+mv_to	MaterializedView
+v_param	View
+v_plain	View
+-- SHOW MATERIALIZED VIEWS
+mv_inner
+mv_to
+-- SHOW FULL MATERIALIZED VIEWS
+mv_inner	MaterializedView
+mv_to	MaterializedView
+-- LIKE, NOT ILIKE, WHERE, LIMIT
+v_param
+v_plain
+mv_inner
+mv_to
+v_plain	View
+mv_inner
+-- FROM another database
+v
+-- errors
+-- printed back from the parsed AST
+SHOW FULL MATERIALIZED VIEWS FROM db LIKE \'%a%\' LIMIT 2
+SHOW VIEWS FROM db WHERE engine = \'View\'
+1
+1

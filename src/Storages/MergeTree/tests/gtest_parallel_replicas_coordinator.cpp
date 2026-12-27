@@ -1,3 +1,4 @@
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
 #include <Storages/MergeTree/RequestResponse.h>
@@ -974,7 +975,7 @@ TEST(ParallelReplicasCoordinator, InOrderAuthoritativeIdentityAppliesToItsOwnTab
 /// compiles this file against the merge-base sources, where the newer constants do not exist yet.
 TEST(ParallelReplicasCoordinator, PartDescriptionRoundTripsPerProtocolVersion)
 {
-    for (const UInt64 protocol_version : {8ull, 9ull, 10ull, 11ull})
+    for (const UInt64 protocol_version : {8ull, 9ull, 10ull, 11ull, 12ull})
     {
         auto original = makePartWithFingerprint(
             "all", 3, 7, 2, /*marks=*/42,
@@ -1006,14 +1007,14 @@ TEST(ParallelReplicasCoordinator, PartDescriptionRoundTripsPerProtocolVersion)
 
         /// The newer fields only travel once their gate is open; below it they must come back as the
         /// default rather than as garbage read out of the following field.
-        const size_t expected_total_marks = protocol_version >= 10 ? getTotalMarksInPart(original) : 0;
+        const size_t expected_total_marks = protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_TOTAL_MARKS_IN_PART ? getTotalMarksInPart(original) : 0;
         EXPECT_EQ(getTotalMarksInPart(got), expected_total_marks) << "at protocol version " << protocol_version;
 
         const std::pair<UInt64, UInt64> expected_fingerprint
-            = protocol_version >= 11 ? getPartFingerprint(original) : std::pair<UInt64, UInt64>{0, 0};
+            = protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_PART_FINGERPRINT ? getPartFingerprint(original) : std::pair<UInt64, UInt64>{0, 0};
         EXPECT_EQ(getPartFingerprint(got), expected_fingerprint) << "at protocol version " << protocol_version;
 
-        const UInt8 expected_identity = protocol_version >= 11 ? getPartNameIdentityValue(original) : 0;
+        const UInt8 expected_identity = protocol_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_PART_FINGERPRINT ? getPartNameIdentityValue(original) : 0;
         EXPECT_EQ(getPartNameIdentityValue(got), expected_identity) << "at protocol version " << protocol_version;
     }
 }
