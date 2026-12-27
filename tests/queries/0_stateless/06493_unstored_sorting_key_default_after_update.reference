@@ -1,0 +1,39 @@
+attached	0	[1]	0	0	0
+ALTER UPDATE, wide	0	[1]	10	0	1
+OPTIMIZE FINAL	0	[1]	10	0	1
+ALTER UPDATE, compact	0	[1]	10	0	1
+UPDATE v1	0	[1]	10	0	0
+UPDATE v1, PREWHERE	10	10
+UPDATE v1, ALTER UPDATE of another column	0	[1]	10	0	1
+UPDATE v1, ALTER DELETE	0	[1]	10	0	1
+UPDATE v1, UPDATE v2	0	[1]	10	20	0
+UPDATE v2, APPLY PATCHES	0	[1]	10	0	1
+UPDATE v2 next to a pending ALTER UPDATE	0	[1]	10	20	1
+chain of defaults	0	[1]	[1,3]
+subcolumn	0	[1]
+whole column	[(1)]
+pending MODIFY COLUMN	1090	[1]
+finished MODIFY COLUMN	1090	[1]	0
+throwing DEFAULT, UPDATE v1 of another column	10
+throwing DEFAULT, UPDATE v1 of its input	100
+throwing DEFAULT, ALTER UPDATE of another column, wide	10	0
+throwing DEFAULT, ALTER UPDATE of another column, compact	10	0
+throwing DEFAULT, CLEAR COLUMN of its input, compact	100	0
+throwing DEFAULT, recalculation of TTL, wide	100	0
+throwing DEFAULT, recalculation of TTL, compact	100	0
+throwing DEFAULT, UPDATE v2 with an older key	10
+pending MODIFY COLUMN, UPDATE v1 of another column	[1]	10
+column computed from the sorting key	[2]
+column TTL	0	[1]	10	1
+MATERIALIZE COLUMN	0	[1]	10	1
+CLEAR COLUMN of the input of a stored MATERIALIZED column	0	[5]	[1,3]	1
+stored columns	['a','id']
+throwing DEFAULT, ALTER UPDATE next to a missing column marker	100	1	0
+throwing DEFAULT, CLEAR COLUMN and a MATERIALIZED column that is not stored, wide	100	0
+throwing DEFAULT, CLEAR COLUMN and a MATERIALIZED column that is not stored, compact	100	0
+missing column marker, String with a dot in the name	['a','id']	100	1	0
+missing column marker, Array, share_nested_offsets = 0	['a','id']	100	1	0
+missing column marker, Array, share_nested_offsets = 1	['a','id']	0	[1,2]	1
+ALTER UPDATE next to a pending CLEAR COLUMN	0	[1]	1
+throwing DEFAULT, ALTER UPDATE of a column with the name of a lambda parameter	1	0
+ALTER UPDATE of a column with the name of an alias in a lambda	0	[4]	1

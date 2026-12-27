@@ -518,7 +518,8 @@ ExpressionActionsPtr IMergeTreeReader::getMissingDefaultsActions(const Block & i
     return actions;
 }
 
-void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, size_t num_rows) const
+void IMergeTreeReader::evaluateMissingDefaults(
+    Block additional_columns, Columns & res_columns, size_t num_rows, const NameSet * key_columns_before_conversions) const
 {
     try
     {
@@ -531,6 +532,14 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         NameSet full_requested_columns_set;
         NamesAndTypesList full_requested_columns;
 
+        auto is_skipped = [&](size_t pos, const NameAndTypePair & column)
+        {
+            return key_columns_before_conversions
+                && (res_columns[pos] || !key_columns_before_conversions->contains(column.getNameInStorage()));
+        };
+
+        bool has_columns_to_evaluate = false;
+
         /// Convert columns list to block. And convert subcolumns to full columns.
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
@@ -540,20 +549,28 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         {
             if (res_columns[pos])
             {
+                const bool has_type_in_part = key_columns_before_conversions && !isColumnDroppedByPendingMutation(pos);
+                const auto & type = has_type_in_part ? columns_to_read[pos].type : it->type;
+
                 /// If column is already read, request it as is.
                 if (full_requested_columns_set.emplace(it->name).second)
-                    full_requested_columns.emplace_back(it->name, it->type);
+                    full_requested_columns.emplace_back(it->name, type);
 
-                additional_columns.insert({res_columns[pos], it->type, it->name});
+                additional_columns.insert({res_columns[pos], type, it->name});
             }
-            else
+            else if (!is_skipped(pos, *it))
             {
+                has_columns_to_evaluate = true;
+
                 /// If column or subcolumn is missed, request full column for correct evaluation of defaults of subcolumns.
                 auto name_in_storage = it->getNameInStorage();
                 if (full_requested_columns_set.emplace(name_in_storage).second)
                     full_requested_columns.emplace_back(name_in_storage, it->getTypeInStorage());
             }
         }
+
+        if (!has_columns_to_evaluate)
+            return;
 
         /// The block may have no columns to take the number of rows from, so it is passed separately.
         if (auto actions = getMissingDefaultsActions(additional_columns, full_requested_columns))
@@ -563,6 +580,9 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
+            if (is_skipped(pos, *it))
+                continue;
+
             if (additional_columns.has(it->name))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;

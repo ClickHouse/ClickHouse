@@ -18,6 +18,8 @@
 #include <Interpreters/misc.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
+#include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
@@ -2050,6 +2052,41 @@ void MutationsInterpreter::prepare(bool dry_run)
                 ErrorCodes::UNKNOWN_MUTATION_COMMAND,
                 "Unknown mutation command: {}",
                 description);
+        }
+    }
+
+    /// The rows of the part are sorted by the values that its missing sorting key columns have before the mutation.
+    if (const auto & part = source.getMergeTreeDataPart();
+        part && !settings.apply_on_fly_for_read && mutation_kind.mutation_kind != MutationKind::MUTATE_INDEX_STATISTICS_PROJECTION)
+    {
+        const LoadedMergeTreeDataPartInfoForReader part_info(part, source.getAlterConversions());
+
+        NameSet changed_columns = updated_columns;
+        changed_columns.insert(patch_updated_columns.begin(), patch_updated_columns.end());
+
+        /// A column that the part has no values for is already read as the result of its expression or default.
+        auto add_column_computed_again = [&](const String & name)
+        {
+            if (hasColumnValuesInPart(part_info, metadata_snapshot->getColumns(), name))
+                changed_columns.insert(name);
+        };
+
+        for (const auto & name : all_affected_materialized)
+            add_column_computed_again(name);
+
+        for (const auto & command : commands)
+            if (command.type == MutationCommand::MATERIALIZE_COLUMN)
+                add_column_computed_again(command.column_name);
+
+        for (const auto & dependency : dependencies)
+            if (dependency.kind == ColumnDependency::TTL_TARGET)
+                add_column_computed_again(dependency.column_name);
+
+        for (const auto & name : getSortingKeyColumnsFromDefaults(*metadata_snapshot, part_info, changed_columns))
+        {
+            if (stages.empty())
+                stages.emplace_back(context);
+            stages.front().column_to_updated.emplace(name, make_intrusive<ASTIdentifier>(name));
         }
     }
 

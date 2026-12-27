@@ -20,6 +20,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -498,6 +499,93 @@ PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column)
     return std::make_shared<PrewhereExprStep>(std::move(step));
 }
 
+bool hasColumnValuesInPart(const IMergeTreeDataPartInfoForReader & part, const ColumnsDescription & columns, const String & name_in_storage)
+{
+    const bool share_nested = (*part.getStorageSettings())[MergeTreeSetting::share_nested_offsets];
+    const auto alter_conversions = part.getAlterConversions();
+    auto is_dropped = [&](const String & name) { return alter_conversions && alter_conversions->isColumnDropped(name, share_nested); };
+
+    auto name_in_part = name_in_storage;
+    if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+        name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+    if (part.getColumnsDescription().has(name_in_part))
+        return !is_dropped(name_in_part);
+
+    const auto * missing = part.getSerializationInfos().getMissingColumnInfo(name_in_part);
+    if (!missing || missing->type_name.empty() || is_dropped(name_in_part) || is_dropped(name_in_storage))
+        return false;
+
+    /// Readers of a wide part read an array `n.x` as a member of the `Nested` column `n` with shared offsets, and ignore its marker.
+    if (part.isWidePart() && share_nested && !Nested::splitName(name_in_part).second.empty())
+    {
+        const auto column = columns.tryGetPhysical(name_in_storage);
+        return !column || !isArray(column->type);
+    }
+
+    return true;
+}
+
+/// The columns `names` and, recursively, the inputs of the defaults of those that the part has no values for.
+static NameSet collectColumnsReadByDefaults(const ColumnsDescription & columns, const IMergeTreeDataPartInfoForReader & part, Names names)
+{
+    NameSet result;
+
+    while (!names.empty())
+    {
+        auto name = std::move(names.back());
+        names.pop_back();
+
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        auto name_in_storage = column ? column->getNameInStorage() : name;
+
+        if (!result.insert(name_in_storage).second || hasColumnValuesInPart(part, columns, name_in_storage))
+            continue;
+
+        if (auto column_default = columns.getDefault(name_in_storage))
+        {
+            RequiredSourceColumnsVisitor::Data required_columns;
+            RequiredSourceColumnsVisitor(required_columns).visit(column_default->expression);
+            /// Not `requiredColumns()`: it drops the column `y` if the body of a lambda defines an alias `y`.
+            for (const auto & required : required_columns.required_names)
+                names.push_back(required.first);
+        }
+        else if (!columns.has(name_in_storage))
+        {
+            /// An expression may read all columns `n.*` of a flattened `Nested` as `n`.
+            for (const auto & nested_column : columns.getNested(name_in_storage))
+                names.push_back(nested_column.name);
+        }
+    }
+
+    return result;
+}
+
+NameSet getSortingKeyColumnsFromDefaults(
+    const StorageInMemoryMetadata & metadata, const IMergeTreeDataPartInfoForReader & part, const NameSet & changed_columns)
+{
+    if (changed_columns.empty())
+        return {};
+
+    const auto & columns = metadata.getColumns();
+    NameSet result;
+
+    for (const auto & name : metadata.getColumnsRequiredForSortingKey())
+    {
+        auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        auto name_in_storage = column ? column->getNameInStorage() : name;
+
+        if (!columns.hasDefault(name_in_storage) || hasColumnValuesInPart(part, columns, name_in_storage))
+            continue;
+
+        auto read_columns = collectColumnsReadByDefaults(columns, part, {name_in_storage});
+        if (std::ranges::any_of(read_columns, [&](const auto & read_column) { return changed_columns.contains(read_column); }))
+            result.insert(name_in_storage);
+    }
+
+    return result;
+}
+
 void addPatchPartsColumns(
     MergeTreeReadTaskColumns & result,
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
@@ -512,6 +600,21 @@ void addPatchPartsColumns(
         return;
 
     NameSet required_key_columns;
+
+    /// These columns are computed before patches are applied, so the first step has to read them and their inputs.
+    if (const auto part_alter_conversions = data_part_info_for_reader.getAlterConversions())
+    {
+        const auto & metadata = *storage_snapshot->metadata;
+        required_key_columns = getSortingKeyColumnsFromDefaults(
+            metadata, data_part_info_for_reader, part_alter_conversions->getColumnsUpdatedInPatches());
+
+        if (!required_key_columns.empty())
+        {
+            const auto needed_columns = collectColumnsReadByDefaults(metadata.getColumns(), data_part_info_for_reader, all_columns_to_read);
+            std::erase_if(required_key_columns, [&](const auto & name) { return !needed_columns.contains(name); });
+        }
+    }
+
     result.patch_columns.resize(patch_parts.size());
 
     for (size_t i = 0; i < patch_parts.size(); ++i)
