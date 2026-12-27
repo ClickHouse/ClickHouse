@@ -24,7 +24,7 @@
 #ifndef POCO_UTIL_NO_XMLCONFIGURATION
 
 
-#    include <string>
+#    include <istream>
 #    include "Poco/DOM/AutoPtr.h"
 #    include "Poco/DOM/DOMWriter.h"
 #    include "Poco/DOM/Document.h"
@@ -44,15 +44,7 @@ namespace Util
     /// names is supported to allow full access to the XML document.
     /// XML namespaces are not supported. The name of the root element
     /// of the XML document is not significant and ignored.
-    ///
-    /// The delimiter (a period by default), the opening square bracket and
-    /// the backslash have a special meaning in a property name, so
-    /// if a tag name contains any of them, it must be escaped with a backslash
-    /// to be used in a property name (see escapeKey()). For example,
-    /// the element <a.b> inside <prop> is addressed as "prop.a\.b".
-    /// The names returned by keys() are already escaped, so they can be
-    /// appended to a property name as they are, and unescapeKey()
-    /// gives the tag name back.
+    /// Periods in tag names are not supported.
     ///
     /// Given the following XML document as an example:
     ///
@@ -106,6 +98,15 @@ namespace Util
         /// the given InputSource. Uses the given delimiter char instead
         /// of the default '.'.
 
+        XMLConfiguration(std::istream & istr);
+        /// Creates an XMLConfiguration and loads the XML document from
+        /// the given stream.
+
+        XMLConfiguration(std::istream & istr, char delim);
+        /// Creates an XMLConfiguration and loads the XML document from
+        /// the given stream. Uses the given delimiter char instead
+        /// of the default '.'.
+
         XMLConfiguration(const std::string & path);
         /// Creates an XMLConfiguration and loads the XML document from
         /// the given path.
@@ -139,6 +140,10 @@ namespace Util
         /// should be a suitable prime like 251, 509, 1021, 4093) for the
         /// internal DOM Document's name pool.
 
+        void load(std::istream & istr);
+        /// Loads the XML document containing the configuration data
+        /// from the given stream.
+
         void load(const std::string & path);
         /// Loads the XML document containing the configuration data
         /// from the given file.
@@ -159,9 +164,9 @@ namespace Util
         /// Writes the XML document containing the configuration data
         /// to the file given by path.
 
-        void saveToString(std::string & str) const;
-        /// Appends the XML document containing the configuration data
-        /// to the given string.
+        void save(std::ostream & str) const;
+        /// Writes the XML document containing the configuration data
+        /// to the given stream.
 
         void save(Poco::XML::DOMWriter & writer, const std::string & path) const;
         /// Writes the XML document containing the configuration data
@@ -169,28 +174,11 @@ namespace Util
         ///
         /// This can be used to use a DOMWriter with custom options.
 
-        void saveToString(Poco::XML::DOMWriter & writer, std::string & str) const;
-        /// Appends the XML document containing the configuration data
-        /// to the given string, using the given DOMWriter.
+        void save(Poco::XML::DOMWriter & writer, std::ostream & str) const;
+        /// Writes the XML document containing the configuration data
+        /// to the given stream.
         ///
         /// This can be used to use a DOMWriter with custom options.
-
-        static std::string escapeKey(const std::string & name, char delim = '.');
-        /// Escapes a tag name, so that it can be used as a component
-        /// of a property name: puts a backslash before every backslash,
-        /// delimiter and opening square bracket.
-        ///
-        /// The backslash is escaped as well, so the escaping is unambiguous
-        /// for any name: unescapeKey(escapeKey(name)) == name.
-
-        static std::string unescapeKey(const std::string & key);
-        /// The inverse of escapeKey(): removes every escaping backslash,
-        /// keeping the character after it. This is how a property name
-        /// is read when a node is looked up.
-        ///
-        /// A key returned by keys() can end with the index of
-        /// a repeated element ("name[1]"). The index is not a part
-        /// of the tag name, and it is kept as it is.
 
     protected:
         bool getRaw(const std::string & key, std::string & value) const;
