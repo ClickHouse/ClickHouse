@@ -28,6 +28,6 @@ CREATE TABLE t_dynamic_lc (id UInt64, d Dynamic, n UInt64 DEFAULT 0)
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 INSERT INTO t_dynamic_lc (id, d) SELECT number, toLowCardinality(toString(number % 10)) FROM numbers(10000);
-ALTER TABLE t_dynamic_lc UPDATE n = length(d.`LowCardinality(String)`) + length(toString(d)) WHERE 1 SETTINGS mutations_sync = 2;
+ALTER TABLE t_dynamic_lc UPDATE n = assumeNotNull(length(d.`LowCardinality(String)`) + length(toString(d))) WHERE 1 SETTINGS mutations_sync = 2;
 SELECT sum(n), countIf(d.`LowCardinality(String)` != toString(d)) FROM t_dynamic_lc;
 DROP TABLE t_dynamic_lc;

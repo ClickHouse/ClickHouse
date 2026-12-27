@@ -73,7 +73,7 @@ ALTER TABLE t_nullable_cast UPDATE v = (SELECT max(n) FROM t_nullable_cast) WHER
 SELECT id, v FROM t_nullable_cast ORDER BY id;
 
 -- A constant NULL is still rejected while the mutation is validated.
-ALTER TABLE t_nullable_cast UPDATE v = NULL WHERE 1 SETTINGS mutations_sync = 2; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+ALTER TABLE t_nullable_cast UPDATE v = NULL WHERE 1 SETTINGS mutations_sync = 2; -- { serverError CANNOT_CONVERT_TYPE }
 
 -- No mutation was left behind by the rejected queries.
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND NOT is_done;
