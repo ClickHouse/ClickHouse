@@ -24,9 +24,13 @@ SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_w
     enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1,
     min_compress_block_size = 64, max_compress_block_size = 64, prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
 
+-- A compact part may be written in stripes of many granules, column by column (`compact_parts_max_granules_to_buffer`),
+-- and then a reader looks at the marks of a whole stripe to find where the data of a column ends in it, which is most
+-- of the marks of a part as small as this one. With a stripe of one granule the marks that a read looks at are next
+-- to its rows.
 CREATE TABLE t_marks_compact (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 0,
-    compress_marks = 1, marks_compress_block_size = 2048, write_marks_blocks_offsets = 1,
+    compress_marks = 1, marks_compress_block_size = 2048, write_marks_blocks_offsets = 1, compact_parts_max_granules_to_buffer = 1,
     min_compress_block_size = 64, max_compress_block_size = 64, prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
 
 CREATE TABLE t_marks_without_blocks (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
