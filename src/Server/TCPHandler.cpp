@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -11,6 +12,7 @@
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
+#include <Compression/CompressionInfo.h>
 #include <Compression/chooseNetworkCompressionCodec.h>
 #include <Core/Block.h>
 #include <Core/InterserverSecretHash.h>
@@ -49,6 +51,7 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <base/defines.h>
 #include <base/scope_guard.h>
+#include <base/unaligned.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Common/CurrentMemoryTracker.h>
@@ -62,6 +65,10 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
+#include <Common/AsyncCallback.h>
+#include <Common/Epoll.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadBufferFromString.h>
 #include <Common/NetException.h>
 #include <Common/checkSSLReturnCode.h>
 #include <Common/OpenSSLHelpers.h>
@@ -725,6 +732,10 @@ void TCPHandler::runImpl()
 
                     checkIfQueryCanceled(*query_state);
 
+                    query_state->execution_started = true;
+                    if (query_state->received_all_external_tables)
+                        return;
+
                     try
                     {
                         /// Get blocks of temporary tables
@@ -972,6 +983,12 @@ void TCPHandler::runImpl()
                         try
                         {
                             std::lock_guard lock(*callback_mutex);
+
+                            if (!query_state->execution_started)
+                            {
+                                receivePacketsBeforeExecution(*query_state);
+                                return false;
+                            }
 
                             if (!query_state->need_receive_data_for_input && !query_state->need_receive_data_for_insert)
                                 receivePacketsExpectCancel(*query_state);
@@ -1450,7 +1467,10 @@ bool TCPHandler::receivePacketsExpectData(QueryState & state, PushingPipelineExe
         UInt64 packet_type = 0;
         /// The type is a varuint, so a client can leave the input mid-packet by truncating it.
         state.at_packet_boundary = false;
-        readVarUInt(packet_type, *in);
+        if (state.pending_packet_type)
+            packet_type = std::exchange(state.pending_packet_type, 0);
+        else
+            readVarUInt(packet_type, *in);
 
         switch (packet_type)
         {
@@ -1523,6 +1543,200 @@ void TCPHandler::readTemporaryTables(QueryState & state)
         sendLogs(state);
         sendInsertProfileEvents(state);
         out->sync();
+    }
+}
+
+
+namespace
+{
+
+/// Reads an empty block. Not with `NativeReader`: it allocates memory for what the block declares.
+void readEmptyBlock(ReadBuffer & in, UInt64 client_revision)
+{
+    auto check = [](bool is_expected)
+    {
+        if (!is_expected)
+            throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Expected an empty block that ends the external tables");
+    };
+
+    if (client_revision > 0)
+    {
+        /// See `BlockInfo`. Every field is written once at most.
+        UInt64 previous_field = 0;
+        UInt64 field = 0;
+        for (readVarUInt(field, in); field != 0; readVarUInt(field, in))
+        {
+            check(field > previous_field);
+            previous_field = field;
+
+            UInt8 is_overflows = 0;
+            Int32 bucket_num = 0;
+            UInt64 out_of_order_buckets = 0;
+            if (field == 1)
+                readBinary(is_overflows, in);
+            else if (field == 2)
+                readBinary(bucket_num, in);
+            else if (field == 3)
+                readVarUInt(out_of_order_buckets, in);
+            else
+                check(false);
+            check(out_of_order_buckets == 0);
+        }
+    }
+
+    UInt64 columns = 0;
+    UInt64 rows = 0;
+    readVarUInt(columns, in);
+    readVarUInt(rows, in);
+    check(columns == 0 && rows == 0);
+}
+
+/// Decompresses data of a small size with a bounded amount of memory: checks both sizes of every compressed block before it
+/// is read, and accepts only the codecs of `network_compression_method`. Others can allocate memory for the sizes that are
+/// written inside of the compressed data.
+class SmallCompressedReadBuffer : public ReadBuffer
+{
+public:
+    SmallCompressedReadBuffer(ReadBuffer & in_, bool external_data_) : ReadBuffer(nullptr, 0), in(in_), external_data(external_data_) {}
+
+private:
+    static constexpr size_t max_block_size = 1024;
+    static constexpr size_t checksum_size = sizeof(CityHash_v1_0_2::uint128);
+
+    bool nextImpl() override
+    {
+        constexpr size_t header_size = checksum_size + COMPRESSED_BLOCK_HEADER_SIZE;
+        in.readStrict(compressed.data(), header_size);
+
+        const auto method = static_cast<CompressionMethodByte>(compressed[checksum_size]);
+        /// Includes the header, but not the checksum.
+        const UInt32 compressed_size = unalignedLoadLittleEndian<UInt32>(compressed.data() + checksum_size + 1);
+        const UInt32 decompressed_size = unalignedLoadLittleEndian<UInt32>(compressed.data() + checksum_size + 1 + sizeof(UInt32));
+        if ((method != CompressionMethodByte::NONE && method != CompressionMethodByte::LZ4 && method != CompressionMethodByte::ZSTD)
+            || compressed_size < COMPRESSED_BLOCK_HEADER_SIZE || compressed_size > max_block_size
+            || decompressed_size == 0 || decompressed_size > max_block_size)
+            throw NetException(ErrorCodes::UNEXPECTED_PACKET_FROM_CLIENT, "Expected an empty block that ends the external tables");
+
+        in.readStrict(compressed.data() + header_size, compressed_size - COMPRESSED_BLOCK_HEADER_SIZE);
+
+        ReadBufferFromMemory block(compressed.data(), checksum_size + compressed_size);
+        CompressedReadBuffer(block, /* allow_different_codecs */ true, external_data).readStrict(decompressed.data(), decompressed_size);
+        BufferBase::set(decompressed.data(), decompressed_size, 0);
+        return true;
+    }
+
+    ReadBuffer & in;
+    const bool external_data;
+    std::array<char, checksum_size + max_block_size> compressed{};
+    std::array<char, max_block_size> decompressed{};
+};
+
+/// Whether the client has closed the connection, even if it has sent data that is not read yet.
+bool isClosedByPeer([[maybe_unused]] const Poco::Net::Socket & socket)
+{
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    Epoll epoll(EpollNesting::Leaf);
+    epoll.add(socket.impl()->sockfd(), nullptr, EPOLLIN | EPOLLRDHUP);
+    epoll_event event{};
+    return epoll.getManyReady(1, &event, /* timeout */ 0) > 0 && (event.events & (EPOLLRDHUP | EPOLLHUP | EPOLLERR));
+#else
+    return false;
+#endif
+}
+
+}
+
+
+void TCPHandler::readEndOfExternalTables(QueryState & state)
+{
+    if (state.compression == Protocol::Compression::Enable)
+    {
+        SmallCompressedReadBuffer decompressed_in(*in, /* external_data */ !is_interserver_authenticated);
+        readEmptyBlock(decompressed_in, client_tcp_protocol_version);
+    }
+    else
+        readEmptyBlock(*in, client_tcp_protocol_version);
+}
+
+
+/// Detects a cancelled query or a closed connection while the query waits for workload admission.
+/// The client may have already sent external tables, scalars, a query plan or the data of an `INSERT`. They stay unread until
+/// the query is admitted, because a waiting query must not hold its input in memory. Only the empty block that ends the
+/// external tables is read, to see a `Cancel` packet after it. A `Cancel` sent after other input is seen once the query is
+/// admitted, but a closed connection is detected anyway: this is how the initiator of a distributed query cancels it.
+/// Nothing is sent to the client: it may not expect progress before the execution.
+void TCPHandler::receivePacketsBeforeExecution(QueryState & state)
+{
+    /// The query has nothing to return partially.
+    auto off_setting_guard = TurnOffBoolSettingTemporary(state.allow_partial_result_on_first_cancel);
+
+    /// A packet can arrive in parts. Waiting for the rest of it must not outlive the wait for admission.
+    auto query_status = state.query_context->getProcessListElementSafe();
+    in->setAsyncCallback(
+        [&](int, Poco::Timespan timeout, AsyncEventTimeoutType, const std::string &, uint32_t events)
+        {
+            const int mode = (events & AsyncEvent::WRITE) ? Poco::Net::Socket::SELECT_WRITE : Poco::Net::Socket::SELECT_READ;
+            Stopwatch watch;
+            do
+            {
+                if (query_status && query_status->isAdmissionStopped())
+                    throw NetException(ErrorCodes::ABORTED, "The query stopped waiting for admission before a packet from the client was received completely");
+                if (watch.elapsedMicroseconds() > static_cast<UInt64>(timeout.totalMicroseconds()))
+                    throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while receiving a packet from the client");
+            } while (!socket().impl()->poll(Poco::Timespan(0, 10000), mode | Poco::Net::Socket::SELECT_ERROR));
+        });
+    SCOPE_EXIT(in->setAsyncCallback({}));
+
+    try
+    {
+        while (in->poll(0))
+        {
+            if (in->isCanceled() || in->eof())
+                throw NetException(ErrorCodes::ABORTED, "Client has dropped the connection, cancel the query.");
+
+            const bool is_type_read = state.pending_packet_type != 0;
+            const UInt64 packet_type = is_type_read ? state.pending_packet_type : static_cast<UInt8>(*in->position());
+
+            if (packet_type == Protocol::Client::Cancel)
+            {
+                receivePacketsExpectData(state); /// Throws
+                return;
+            }
+
+            if (packet_type == Protocol::Client::Data && !state.received_all_external_tables)
+            {
+                if (!is_type_read && in->available() == 1)
+                {
+                    /// The name of the table is not received yet, and the buffer gets more data only when it is read to the end.
+                    state.at_packet_boundary = false;
+                    state.pending_packet_type = packet_type;
+                    in->ignore(1);
+                    continue;
+                }
+
+                /// The name starts with its length. Only the block that ends the external tables has no name.
+                if (in->position()[is_type_read ? 0 : 1] == 0)
+                {
+                    state.at_packet_boundary = false;
+                    in->ignore(is_type_read ? 1 : 2);
+                    state.pending_packet_type = 0;
+                    readEndOfExternalTables(state);
+                    state.at_packet_boundary = true;
+                    state.received_all_external_tables = true;
+                    state.read_all_data = true;
+                    continue;
+                }
+            }
+
+            if (isClosedByPeer(socket()))
+                throw NetException(ErrorCodes::ABORTED, "Client has dropped the connection, cancel the query.");
+            return;
+        }
+    }
+    catch (...)
+    {
+        state.stop_query = true;
+        throw;
     }
 }
 

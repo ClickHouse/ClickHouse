@@ -2,6 +2,7 @@
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <Interpreters/ProcessList.h>
@@ -87,6 +88,16 @@ ColumnsDescription StorageSystemProcesses::getColumnsDescription()
         {"current_database", make_intrusive<DataTypeString>(), "The name of the current database."},
 
         {"is_internal", make_intrusive<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
+
+        {"workload", make_intrusive<DataTypeString>(), "The workload of the query: the value of the `workload` setting."},
+        {"admission_state", make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
+                {"Admitted", static_cast<Int8>(AdmissionState::Admitted)},
+                {"WaitingForQuerySlot", static_cast<Int8>(AdmissionState::WaitingForQuerySlot)},
+                {"WaitingForMemoryReservation", static_cast<Int8>(AdmissionState::WaitingForMemoryReservation)}}),
+            "Whether the query waits for workload admission before it starts: `WaitingForQuerySlot` for a slot of a `QUERY` resource, "
+            "`WaitingForMemoryReservation` for memory of a `MEMORY RESERVATION` resource, otherwise `Admitted`. A waiting query can be "
+            "cancelled with `KILL QUERY`."},
+        {"admission_wait_microseconds", make_intrusive<DataTypeUInt64>(), "How long the query has waited for workload admission, in microseconds: so far while it waits, in total once it is admitted."},
     };
 
     description.setAliases({
@@ -194,6 +205,9 @@ void StorageSystemProcesses::fillData(MutableColumns & res_columns, ContextPtr c
 
         res_columns[i++]->insert(process.current_database);
         res_columns[i++]->insert(process.is_internal);
+        res_columns[i++]->insert(process.workload);
+        res_columns[i++]->insert(static_cast<Int8>(process.admission_state));
+        res_columns[i++]->insert(process.admission_wait_microseconds);
     }
 }
 
