@@ -6183,6 +6183,8 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
 
     /// The table read by every result column with a name of this first part, nullptr if several or one is not a column under its name.
     UnorderedMapWithMemoryTracking<std::string_view, const IQueryTreeNode *> first_part_sources;
+    /// The current name of the result columns that have or would get this name, empty if they differ: a rename must not add a duplicate name.
+    UnorderedMapWithMemoryTracking<std::string_view, std::string_view> current_names;
     VectorWithMemoryTracking<const IQueryTreeNode *> sources(projection_nodes.size());
     VectorWithMemoryTracking<String> read_column_names(projection_nodes.size());
     for (size_t i = 0; i < projection_nodes.size(); ++i)
@@ -6206,6 +6208,13 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
             if (!inserted && it->second != sources[i])
                 it->second = nullptr;
         }
+
+        for (std::string_view result_name : {name, std::string_view(bare_column_names[i])})
+        {
+            auto [it, inserted] = current_names.emplace(result_name, name);
+            if (!inserted && it->second != name)
+                it->second = {};
+        }
     }
 
     auto is_own_first_part = [&](std::string_view name, const IQueryTreeNode * source)
@@ -6218,7 +6227,7 @@ VectorWithMemoryTracking<size_t> QueryAnalyzer::findUniqueBareProjectionNames(
     for (size_t i = 0; i < projection_nodes.size(); ++i)
     {
         if (!bare_column_names[i].empty() && sources[i] && is_own_first_part(projection_columns[i].name, sources[i])
-            && is_own_first_part(bare_column_names[i], sources[i]))
+            && is_own_first_part(bare_column_names[i], sources[i]) && current_names.at(bare_column_names[i]) == projection_columns[i].name)
             result.push_back(i);
     }
 

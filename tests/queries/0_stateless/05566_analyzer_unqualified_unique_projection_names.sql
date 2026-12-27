@@ -1,5 +1,5 @@
 -- A column reference in the SELECT list is named by its bare column name unless a result column of another table, or an expression,
--- has a name with the same first part as the qualified or the bare name.
+-- has a name with the same first part as the qualified or the bare name, or the bare name would duplicate another result name.
 -- https://github.com/ClickHouse/ClickHouse/issues/129643
 
 SELECT '-- case 1: the issue, two and three tables';
@@ -141,5 +141,21 @@ SELECT tuple(*) FROM (SELECT a.*, b.`7_1` FROM (SELECT 7, * FROM (SELECT 2 AS x,
 SELECT s.`7_1` FROM (SELECT a.*, b.`7_1` FROM (SELECT 7, * FROM (SELECT 2 AS x, 0 AS `7`)) AS a CROSS JOIN (SELECT 5 AS `7`, 50 AS `7_1`) AS b CROSS JOIN (SELECT 6 AS `7`, 60 AS `7_1`) AS c) AS s;
 SELECT * FROM (SELECT b.`7`, b.`7`, a.x FROM (SELECT 7, * FROM (SELECT 2 AS x, 0 AS `7`)) AS a CROSS JOIN (SELECT 5 AS `7`, 50 AS `7_1`) AS b CROSS JOIN (SELECT 6 AS `7`, 60 AS `7_1`) AS c) FORMAT TSVWithNames;
 
+SELECT '-- case 20: a bare name that another result column has is not used';
+SELECT b.`tup.x`, getSubcolumn(b.tup, 'x') AS `tup.x` FROM (SELECT 0 AS `tup.x`) AS a CROSS JOIN (SELECT CAST(tuple(5), 'Tuple(x UInt8)') AS tup, 6 AS `tup.x`) AS b FORMAT TSVWithNames;
+SELECT s.`tup.x` FROM (SELECT b.`tup.x`, getSubcolumn(b.tup, 'x') AS `tup.x` FROM (SELECT 0 AS `tup.x`) AS a CROSS JOIN (SELECT CAST(tuple(5), 'Tuple(x UInt8)') AS tup, 6 AS `tup.x`) AS b) AS s;
+SELECT s.`tup.x` FROM (WITH getSubcolumn(b.tup, 'x') AS `tup.x` SELECT b.`tup.x`, `tup.x` FROM (SELECT 0 AS `tup.x`) AS a CROSS JOIN (SELECT CAST(tuple(5), 'Tuple(x UInt8)') AS tup, 6 AS `tup.x`) AS b) AS s;
+SELECT s.n FROM (SELECT b.n, nested(['x'], b.`n.x`) AS n FROM (SELECT 0 AS n) AS a CROSS JOIN (SELECT 6 AS n, [5] AS `n.x`) AS b) AS s;
+SELECT s.n FROM (SELECT b.n, nested(['x'], b.`n.x`) AS n FROM (SELECT 0 AS n) AS a CROSS JOIN (SELECT [5] AS `n.x`, [6] AS `n.y`) AS b) AS s;
+CREATE TABLE t_as_alias ENGINE = Memory AS SELECT a.id, a.id AS id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id;
+SELECT * FROM t_as_alias FORMAT TSVWithNames;
+CREATE TABLE t_as_using ENGINE = Memory AS SELECT a.id, id FROM values('id Int32', 1) a JOIN values('id Int32', 1) b USING (id) JOIN values('id Int32', 1) c USING (id);
+SELECT * FROM t_as_using FORMAT TSVWithNames;
+CREATE TABLE t_as_qualifiers ENGINE = Memory AS SELECT a.id, t_b.id FROM t_b AS a JOIN values('id Int32', 1) b ON a.id = b.id JOIN values('id Int32', 1) c ON a.id = c.id;
+SELECT * FROM t_as_qualifiers FORMAT TSVWithNames;
+
+DROP TABLE t_as_qualifiers;
+DROP TABLE t_as_using;
+DROP TABLE t_as_alias;
 DROP TABLE rmv;
 DROP TABLE mv;

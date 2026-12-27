@@ -11423,11 +11423,16 @@ SELECT ll.Date FROM (SELECT * FROM t AS ll LEFT JOIN t1 ON ll.k = t1.k LEFT JOIN
     DECLARE(Bool, analyzer_compatibility_qualify_ambiguous_column_names, false, R"(
 When enabled, a column selected by a qualified reference (`SELECT a.id`) or by a matcher (`a.*`, `*`, `COLUMNS(...)`) keeps its table qualifier in the result column name whenever another table of the `FROM` clause has a column with the same name (except for the left table of a single `JOIN`), as in versions before 27.1. For example, `SELECT a.id FROM a JOIN b ON a.id = b.id JOIN c ON a.id = c.id` returns a column named `a.id`.
 
-By default this query returns a column named `id`. The qualifier is kept only if another result column of the same `SELECT` has a name with the same first part (`id`, or `tup` for `tup.x`) as the qualified or the bare name and is not a column of the same table under its own name. A `SELECT` with `INTERPOLATE` keeps the qualifiers, because `INTERPOLATE` refers to its result columns by name.
+By default this query returns a column named `id`. The qualifier is kept only if one of these is true for another result column of the same `SELECT`:
+
+- It already has the bare name, as in `SELECT a.id, a.id AS id`, or is the same column with a different qualifier.
+- It has a name with the same first part (`id`, or `tup` for `tup.x`) as the qualified or the bare name, and is not a column of the same table under its own name.
+
+A `SELECT` with `INTERPOLATE` keeps the qualifiers, because `INTERPOLATE` refers to its result columns by name.
 
 Possible values:
 
-- 0 - A column reference is named by its bare column name if every other result column with a name of the same first part is a column of the same table under its own name.
+- 0 - A column reference is named by its bare column name, except in the cases above.
 - 1 - A column reference keeps its table qualifier when another table of the `FROM` clause has a column with the same name.
 )", 0, \
         {"27.1", true, false, "Columns selected by a qualified reference or a matcher are named by their bare column name when it is unique in the SELECT list. previous_value=true so `compatibility` with versions before 27.1 restores the old names."}) \
