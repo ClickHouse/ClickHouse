@@ -2206,9 +2206,9 @@ void KeeperSnapshotReader::Stream::readNodeDataAndStats(std::string_view path, c
     }
     int32_t num_children = 0;
     readBinary(num_children, *in);
-    /// A wrong number of children is loaded, but it must leave room for the children that are added later.
-    if (num_children > INT32_MAX / 2)
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node {} of the snapshot has too many children: {}", path, num_children);
+    /// A wrong number of children, also a negative one, is loaded, but it must leave room for later changes.
+    if (num_children > INT32_MAX / 2 || num_children < INT32_MIN / 2)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Node {} of the snapshot has an impossible number of children: {}", path, num_children);
 
     if (ephemeral_owner == KeeperNodeStats::CONTAINER_EPHEMERAL_OWNER)
         out_stats.makeContainer();

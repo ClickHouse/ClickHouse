@@ -3402,12 +3402,16 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
             nodes.updateCommittedNode("/", &stats, /*new_data=*/std::nullopt, /*out_digest=*/nullptr);
         });
     };
-    ASSERT_TRUE(load_snapshot(snapshot_with_root_children(max_num_children))
-                    ->nodes_storage->getCommittedNodeSimple("/", &root_stats, /*out_data=*/nullptr));
-    EXPECT_EQ(root_stats.getNumChildren(), max_num_children + 1);
-    for (int32_t num_children : {max_num_children + 1, std::numeric_limits<int32_t>::max()})
+    static constexpr int32_t min_num_children = std::numeric_limits<int32_t>::min() / 2;
+    for (int32_t num_children : {min_num_children, max_num_children})
+    {
+        ASSERT_TRUE(load_snapshot(snapshot_with_root_children(num_children))
+                        ->nodes_storage->getCommittedNodeSimple("/", &root_stats, /*out_data=*/nullptr));
+        EXPECT_EQ(root_stats.getNumChildren(), num_children + 1);
+    }
+    for (int32_t num_children : {std::numeric_limits<int32_t>::min(), min_num_children - 1, max_num_children + 1, std::numeric_limits<int32_t>::max()})
         expect_corrupted(
-            snapshot_with_root_children(num_children), fmt::format("Node / of the snapshot has too many children: {}", num_children));
+            snapshot_with_root_children(num_children), fmt::format("Node / of the snapshot has an impossible number of children: {}", num_children));
 
     static constexpr int64_t max_session_timeout_ms = std::numeric_limits<int64_t>::max() / 1000;
     const auto storage_with_session = DB::KeeperStorage::create(500, "", ::makeKeeperContext(/*use_lsmt_storage=*/false));
