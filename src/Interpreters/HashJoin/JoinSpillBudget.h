@@ -1,0 +1,82 @@
+#pragma once
+
+#include <base/arithmeticOverflow.h>
+#include <base/defines.h>
+
+#include <atomic>
+#include <limits>
+#include <memory>
+
+namespace DB
+{
+
+/// Byte budget of the spill threshold (`max_bytes_before_external_join` or `max_bytes_ratio_before_external_join`) shared by
+/// `SpillingHashJoin`, `HashJoin`, and `GraceHashJoin`.
+class JoinSpillBudget
+{
+public:
+    /// The limit of a join that cannot spill. It is zero, as in the settings, so that a threshold of `UINT64_MAX` still checks
+    /// the workload limits.
+    static constexpr size_t unlimited = 0;
+
+    explicit JoinSpillBudget(size_t limit_)
+        : limit(limit_)
+    {
+    }
+
+    bool isUnlimited() const { return limit == unlimited; }
+    size_t getLimit() const { return isUnlimited() ? std::numeric_limits<size_t>::max() : limit; }
+    size_t getUsed() const { return used.load(std::memory_order_acquire); }
+
+    /// Acquires `bytes` if `used + bytes + bytes_to_keep_free < getLimit()`. `bytes_to_keep_free` is checked but not acquired, so
+    /// that concurrent blocks do not each count the tables of the next round. A refused request never shows in `used`, so a concurrent
+    /// `exhausted` does not see it.
+    bool tryAcquire(size_t bytes, size_t bytes_to_keep_free = 0)
+    {
+        const size_t needed = add(bytes, bytes_to_keep_free);
+        size_t current = used.load(std::memory_order_acquire);
+        while (add(current, needed) < getLimit())
+        {
+            /// No overflow: `current + bytes` is below `getLimit()`.
+            if (used.compare_exchange_weak(current, current + bytes, std::memory_order_acq_rel))
+                return true;
+        }
+        return false;
+    }
+
+    void acquireUnchecked(size_t bytes)
+    {
+        if (bytes == 0)
+            return;
+        used.fetch_add(bytes, std::memory_order_acq_rel);
+    }
+
+    void release(size_t bytes)
+    {
+        if (bytes == 0)
+            return;
+        [[maybe_unused]] const size_t prev = used.fetch_sub(bytes, std::memory_order_release);
+        chassert(prev >= bytes);
+    }
+
+    bool exhausted() const { return getUsed() >= getLimit(); }
+
+    static size_t add(size_t a, size_t b)
+    {
+        size_t res = 0;
+        return common::addOverflow(a, b, res) ? std::numeric_limits<size_t>::max() : res;
+    }
+
+    static size_t mul(size_t a, size_t b)
+    {
+        size_t res = 0;
+        return common::mulOverflow(a, b, res) ? std::numeric_limits<size_t>::max() : res;
+    }
+
+private:
+    const size_t limit;
+    std::atomic<size_t> used{0};
+};
+
+using JoinSpillBudgetPtr = std::shared_ptr<JoinSpillBudget>;
+}

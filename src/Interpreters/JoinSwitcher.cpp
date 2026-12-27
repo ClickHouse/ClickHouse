@@ -1,6 +1,7 @@
 #include <Common/typeid_cast.h>
 #include <Interpreters/JoinSwitcher.h>
 #include <Interpreters/HashJoin/HashJoin.h>
+#include <Interpreters/HashJoin/JoinSpillBudget.h>
 #include <Interpreters/MergeJoin.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/QueryExecutionCounters.h>
@@ -22,6 +23,8 @@ JoinSwitcher::JoinSwitcher(
         table_join, right_sample_block_, HashJoinBuildLayout::oneBucket(1), any_take_last_row_, stats_collecting_params_);
     /// Until the build phase ends this join may have to hand its right blocks to `MergeJoin`.
     assert_cast<HashJoin *>(join.get())->keepRightBlocksForAnotherAlgorithm();
+    /// `addBlockToJoin` checks the limits against `getNextRoundBytes`.
+    assert_cast<HashJoin *>(join.get())->keepPlannedTableSize();
 
     if (!limits.hasLimits())
         limits.max_bytes = table_join->defaultMaxBytes();
@@ -38,8 +41,10 @@ bool JoinSwitcher::addBlockToJoin(const Block & block, size_t num_rows, JoinBuil
     /// HashJoin with external limits check
 
     join->addBlockToJoin(block, num_rows, context.callerChecksLimits());
-    size_t rows = join->getTotalRowCount();
-    size_t bytes = join->getTotalByteCount();
+    /// The keys of the blocks that wait for a round are not in the tables yet.
+    const auto * hash_join = assert_cast<const HashJoin *>(join.get());
+    size_t rows = hash_join->getKeyCountEstimate();
+    size_t bytes = JoinSpillBudget::add(join->getTotalByteCount(), hash_join->getNextRoundBytes());
 
     if (!limits.softCheck(rows, bytes))
         return switchJoin(context);
@@ -51,12 +56,15 @@ void JoinSwitcher::onBuildPhaseFinish()
 {
     join->onBuildPhaseFinish();
 
-    /// The switch to `MergeJoin` only happens while blocks are being added, and that is over: if it
-    /// did not happen, nothing will take the right blocks now, so a join that stores only the keys
-    /// can drop them.
     std::lock_guard lock(switch_mutex);
     if (!switched)
-        assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
+    {
+        /// The last round can build larger tables than `addBlockToJoin` estimated.
+        if (!limits.softCheck(join->getTotalRowCount(), join->getTotalByteCount()))
+            switchJoin(JoinBuildContext::serial());
+        else /// No switch comes after this check, so nothing takes the right blocks any more.
+            assert_cast<HashJoin *>(join.get())->dropRightBlocksKeptForAnotherAlgorithm();
+    }
 }
 
 bool JoinSwitcher::canPreserveLeftBlockOrder() const
@@ -77,7 +85,7 @@ void JoinSwitcher::keepLeftPipelineInOrder()
 bool JoinSwitcher::switchJoin(JoinBuildContext context)
 {
     HashJoin * hash_join = assert_cast<HashJoin *>(join.get());
-    BlocksList right_blocks = hash_join->releaseJoinedBlocks(true);
+    BlocksList right_blocks = hash_join->releaseJoinedBlocks();
 
     /// Destroy old join & create new one.
     auto merge_join = std::make_shared<MergeJoin>(table_join, std::make_shared<const Block>(right_sample_block));

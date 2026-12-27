@@ -23,6 +23,14 @@ JoinOnKeyColumns::JoinOnKeyColumns(
     null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
 }
 
+JoinOnKeyColumns::JoinOnKeyColumns(
+    const ColumnRawPtrs & key_columns_, std::optional<NullMapView> null_map_, JoinCommon::JoinMask join_mask_column_)
+    : key_columns(key_columns_)
+    , null_map(null_map_)
+    , join_mask_column(std::move(join_mask_column_))
+{
+}
+
 namespace
 {
 

@@ -9,6 +9,8 @@
 #include <Interpreters/IJoin.h>
 #include <base/FnTraits.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -202,7 +204,20 @@ IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharde
     return selector;
 }
 
+/// The hash by which `scatterBlockByHash` shards the rows of `block`, if all of them have the same one. `block` has rows.
+std::optional<UInt32> oneScatterHash(const Strings & key_columns_names, const Block & block);
+
+/// `oneScatterHash` of the rows that `scatterBlockByHash` puts in shard `shard`, if it has rows.
+struct ShardHash
+{
+    size_t shard = 0;
+    std::optional<UInt32> hash;
+};
+
 Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards);
+/// Releases each column of `block` once it is scattered, which frees it if `block` held the last reference.
+/// With one shard, the result is `block` itself. With `shard_hash`, also sets its `hash`.
+Blocks scatterBlockByHash(const Strings & key_columns_names, Block && block, size_t num_shards, ShardHash * shard_hash = nullptr);
 Blocks scatterBlockByHash(const Strings & key_columns_names, const Blocks & blocks, size_t num_shards);
 Blocks scatterBlockByHash(const Strings & key_columns_names, const BlocksList & blocks, size_t num_shards);
 

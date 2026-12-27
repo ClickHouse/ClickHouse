@@ -97,15 +97,14 @@ DROP TABLE jbp_r;
 
 SELECT 'the threshold is divided between the groups';
 -- Four months in both tables, a group for a month, and the keys are unique. A side of a group takes about
--- 4.5 MB in memory, a quarter of the threshold. A join spills at a half of its threshold: the group does
--- with its share, which is a quarter of the threshold, and it would not with the whole threshold.
+-- 3 MB in memory: it spills under its quarter share of a 9 MiB threshold, and would not under the whole threshold.
 CREATE TABLE jbp_l (d Date, k UInt32, v UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY v;
 CREATE TABLE jbp_r (d Date, k UInt32, w UInt64) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY w;
 
 INSERT INTO jbp_l SELECT toDate('2026-01-01') + number % 120, number, number FROM numbers(200000);
 INSERT INTO jbp_r SELECT toDate('2026-01-01') + number % 120, number, number FROM numbers(200000);
 
-SET max_bytes_before_external_join = '17Mi';
+SET max_bytes_before_external_join = '9Mi';
 
 SELECT count(), sum(cityHash64(l.d, l.k, v, r.d, r.k, w)) FROM jbp_l AS l INNER JOIN jbp_r AS r ON l.d = r.d AND l.k = r.k
 SETTINGS query_plan_join_shard_by_partitions = 0;

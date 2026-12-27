@@ -16,50 +16,12 @@ namespace ProfileEvents
 namespace DB
 {
 
-void JoinGrowthBudget::configure(
-    const std::atomic<size_t> & total_bytes_, size_t expected_rows_, size_t cell_size_, size_t buckets_, size_t num_slots_)
+void JoinGrowthBudget::configure(const std::atomic<size_t> & total_bytes_, size_t cell_size_, size_t buckets_, size_t num_slots_)
 {
     total_bytes = &total_bytes_;
-    expected_rows = expected_rows_;
     cell_size = cell_size_;
     buckets = buckets_;
     num_slots = num_slots_;
-}
-
-void JoinGrowthBudget::addStoredBlock(size_t rows, size_t bytes)
-{
-    if (!expected_rows)
-        return;
-    std::lock_guard lock(stored_mutex);
-    stored_rows += rows;
-    stored_bytes += bytes;
-}
-
-void JoinGrowthBudget::removeStoredBlock(size_t rows, size_t bytes)
-{
-    if (!expected_rows)
-        return;
-    std::lock_guard lock(stored_mutex);
-    stored_rows -= rows;
-    stored_bytes -= bytes;
-}
-
-void JoinGrowthBudget::resizeStoredBlock(size_t old_bytes, size_t new_bytes)
-{
-    if (!expected_rows)
-        return;
-    std::lock_guard lock(stored_mutex);
-    stored_bytes = stored_bytes - old_bytes + new_bytes;
-}
-
-size_t JoinGrowthBudget::futureStoredBytes() const
-{
-    if (!expected_rows)
-        return 0;
-    std::lock_guard lock(stored_mutex);
-    if (!stored_rows || stored_rows >= expected_rows)
-        return 0;
-    return stored_bytes / stored_rows * (expected_rows - stored_rows);
 }
 
 namespace
@@ -114,8 +76,8 @@ bool JoinGrowthBudget::Table::preferSmallerTable(size_t growth_cells, size_t buc
 bool JoinGrowthBudget::crossesLimits(size_t step_bytes, size_t transient_bytes)
 {
     const size_t join_bytes = total_bytes->load(std::memory_order_relaxed);
-    const bool crosses_spill_threshold = max_bytes_before_external_join
-        && reachesSpillThreshold(join_bytes + futureStoredBytes() + step_bytes, max_bytes_before_external_join);
+    /// Half, so that a hash table buffer, which holds 3X while it grows from X to 2X, still fits.
+    const bool crosses_spill_threshold = max_bytes_before_external_join && (join_bytes + step_bytes) * 2 >= max_bytes_before_external_join;
 
     const auto available_memory = getAvailableMemoryForSpilling();
     const bool crosses_memory_limit = available_memory && *available_memory <= step_bytes + transient_bytes;
