@@ -1,0 +1,17 @@
+detached parts	2
+rows	1	1
+the two detached parts keep their names
+-- ATTACH PARTITION is rejected after the first rename
+Simulated leadership loss in the middle of renaming detached part directories
+rows	1	1
+the two detached parts keep their names
+-- DROP DETACHED PARTITION is rejected after the first rename
+Simulated leadership loss in the middle of renaming detached part directories
+rows	1	1
+the two detached parts keep their names
+-- ATTACH PARTITION succeeds without the failpoint
+rows	11	91
+no detached parts
+-- the same after the table is loaded from the storage again
+rows	12	91
+no detached parts
