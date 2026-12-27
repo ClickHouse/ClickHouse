@@ -50,8 +50,7 @@ public:
     /// unique-key table read through an alias would look unconstrained to the planner.
     bool hasUniqueKey() const override;
 
-    /// Get the target storage this alias points to. Without `access_check` it is the same table in the whole query, also after
-    /// `EXCHANGE TABLES` or `DROP TABLE`. With `access_check` the target is always looked up by its name.
+    /// Get the target storage this alias points to: by its name with `access_check`, otherwise the one the query already uses.
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
     StoragePtr tryGetTargetTable() const { return getTargetTableOfCurrentQuery(/*throw_if_not_found=*/ false); }
 
@@ -84,7 +83,7 @@ public:
     /// chain when the target is itself an Alias. The chain stops at a cycle or at a target that does not exist.
     std::vector<std::pair<String, String>> getTargetChain() const;
 
-    /// Read from the target table that `storage_snapshot` was taken from
+    /// Read from target table
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -171,10 +170,9 @@ public:
     void updateExternalDynamicMetadataIfExists(ContextPtr local_context) override;
     void checkTableCanBeDropped(ContextPtr /*query_context*/) const override {}
 
-    /// The metadata of the target. It keeps the target alive.
     StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const override;
 
-    /// The snapshot of the target. It keeps the target alive, and with data also locked for share. `read` must be given one with data.
+    /// Both keep the target alive. Only the one with data also locks it for share, so `read` must be given that one.
     StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
     StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
 
@@ -367,7 +365,6 @@ public:
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
 private:
-    /// The target that the current query already uses, or the one that has the name now if the query uses none yet.
     StoragePtr getTargetTableOfCurrentQuery(bool throw_if_not_found) const;
 
     StorageSnapshotPtr getTargetSnapshot(const StorageMetadataPtr & metadata_snapshot, const ContextPtr & query_context, bool with_data) const;

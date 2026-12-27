@@ -13,11 +13,11 @@
 #include <base/scope_guard.h>
 
 /// StorageSnapshot refers to its storage without owning it, which is sound only while the caller that
-/// took the snapshot keeps a StoragePtr. StorageAlias breaks that: it hands out a snapshot and metadata
-/// of the table it points at, which its own caller neither owns nor locks, so the target could be dropped
-/// and destroyed under a running query (heap-use-after-free in IStorage::getStorageID, STID 2350-8243).
-/// So both have to own the target. These tests assert it through weak_ptr expiry, which is deterministic
-/// and needs no sanitizer.
+/// took the snapshot keeps a StoragePtr. StorageAlias breaks that: it hands out a snapshot of the table
+/// it points at, which its own caller neither owns nor locks, so the target could be dropped and
+/// destroyed under a running query (heap-use-after-free in IStorage::getStorageID, STID 2350-8243).
+/// So its snapshot and its metadata own the target. These tests assert that through weak_ptr expiry,
+/// which is deterministic and needs no sanitizer.
 
 namespace
 {

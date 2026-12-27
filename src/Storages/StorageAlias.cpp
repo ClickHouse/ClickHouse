@@ -70,7 +70,6 @@ StoragePtr resolveLazyStandIn(const StoragePtr & storage)
     return storage;
 }
 
-/// What `StorageAlias` puts into its snapshots. The rest of such a snapshot is the one of `target_snapshot`.
 struct AliasSnapshotData : public StorageSnapshot::Data
 {
     StoragePtr target;
@@ -139,7 +138,6 @@ StoragePtr StorageAlias::getTargetTableOfCurrentQuery(bool throw_if_not_found) c
     std::lock_guard lock(targets_of_queries_mutex);
     std::erase_if(targets_of_queries, [](const auto & entry) { return entry.first.expired() || entry.second.expired(); });
     auto & target_of_query = targets_of_queries[query_context];
-    /// Another thread of the query can be the first.
     if (auto first_target = target_of_query.lock())
         return first_target;
     target_of_query = target;
