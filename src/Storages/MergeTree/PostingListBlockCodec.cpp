@@ -5,6 +5,8 @@
 #include <Common/Exception.h>
 #include <Common/PODArray.h>
 
+#include <numeric>
+
 namespace DB
 {
 
@@ -31,6 +33,18 @@ namespace
         auto v = static_cast<uint8_t>(in[0]);
         in = in.subspan(1);
         return v;
+    }
+
+    /// Throws unless the row ids restored from `base` strictly increase from it, or from it inclusive in the first block.
+    /// Comparing them one by one also catches deltas that wrap around UInt32.
+    void checkRowIdsOrder(std::span<const uint32_t> row_ids, uint32_t base, bool is_first_block)
+    {
+        bool increasing = is_first_block ? row_ids[0] >= base : row_ids[0] > base;
+        for (size_t i = 1; i < row_ids.size(); ++i)
+            increasing &= row_ids[i] > row_ids[i - 1];
+
+        if (!increasing)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data: row ids of a posting list block do not strictly increase from {}", base);
     }
 
     /// [1 byte bits][bitpacked payload]. The bits byte selects the per-block bit width; the payload is the
@@ -65,7 +79,7 @@ namespace
             return needed_bytes_with_header;
         }
 
-        size_t decodeBlock(std::span<const std::byte> & in, size_t count, std::span<uint32_t> out) override
+        size_t decodeBlock(std::span<const std::byte> & in, size_t count, std::span<uint32_t> out, uint32_t base, bool is_first_block) override
         {
             if (in.empty())
                 throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data: expected at least {} bytes, but got {}", 1, in.size());
@@ -87,18 +101,23 @@ namespace
                 bits,
                 consumed_size);
 
+            std::inclusive_scan(out.begin(), out.begin() + count, out.begin(), std::plus<uint32_t>{}, base);
+            checkRowIdsOrder(out.first(count), base, is_first_block);
+
             /// Total bytes consumed from `in`: the bits byte plus the bit-packed payload.
             return 1 + consumed_size;
         }
 
         /// `1` (bits header) + `4 * BLOCK_SIZE` (bit-pure max at `bits = 32`) + 16 (SIMD alignment slack).
-        size_t maxBlockBytes() const override { return 1 + sizeof(uint32_t) * BLOCK_SIZE + 16; }
+        [[nodiscard]] size_t maxBlockBytes() const override { return 1 + sizeof(uint32_t) * BLOCK_SIZE + 16; }
 
-        IPostingListCodec::Type type() const override { return IPostingListCodec::Type::Bitpacking; }
+        [[nodiscard]] IPostingListCodec::Type type() const override { return IPostingListCodec::Type::Bitpacking; }
     };
 
-    /// One PFor block over gaps `SegmentedPostingListCodec` already computed, hence `Delta::none`.
-    /// TODO(ahmadov): move delta into PFor once `deltaApply` stops spilling, today `d0` is slower on exception blocks.
+    /// One PFor block. It encodes the deltas `SegmentedPostingListCodec` already computed with `Delta::none`, and decodes
+    /// them with `DecodeMode::d0_strict` from `base`, as the gaps of `d0` give the same bytes, which restores the row ids
+    /// inside PFor's decode. The decode also checks the order of the row ids, at the cost of a few vector instructions
+    /// per block.
     class PForPostingListBlockCodec : public IPostingListBlockCodec
     {
     public:
@@ -118,24 +137,28 @@ namespace
             return written;
         }
 
-        size_t decodeBlock(std::span<const std::byte> & in, size_t count, std::span<uint32_t> out) override
+        size_t decodeBlock(std::span<const std::byte> & in, size_t count, std::span<uint32_t> out, uint32_t base, bool is_first_block) override
         {
             chassert(count > 0 && count <= out.size());
             const auto * data = reinterpret_cast<const uint8_t *>(in.data());
 
-            /// `count` is never zero here, so a zero return means malformed input, not an empty block.
-            const size_t consumed = PFor::decodeBlocks<uint32_t>(data, count, PFor::Delta::none, out.data(), data + in.size());
-            if (consumed == 0)
+            /// `count` is never zero here, so a zero return means malformed input or row ids out of order, not an empty block.
+            const size_t consumed = PFor::decodeBlocks<uint32_t>(data, count, PFor::DecodeMode::d0_strict, out.data(), data + in.size(), base);
+
+            /// The decode lets the first row id equal `base`, which only the first block of a segment does: a later block
+            /// continues the strictly increasing row ids of the block before it.
+            if (consumed == 0 || (!is_first_block && out[0] == base))
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
-                    "Corrupted data: malformed PFor block of {} values in {} available bytes", count, in.size());
+                    "Corrupted data: malformed PFor block of {} values in {} available bytes, "
+                    "or its row ids do not strictly increase from {}", count, in.size(), base);
 
             in = in.subspan(consumed);
             return consumed;
         }
 
-        size_t maxBlockBytes() const override { return MAX_BLOCK_BYTES; }
+        [[nodiscard]] size_t maxBlockBytes() const override { return MAX_BLOCK_BYTES; }
 
-        IPostingListCodec::Type type() const override { return IPostingListCodec::Type::PFor; }
+        [[nodiscard]] IPostingListCodec::Type type() const override { return IPostingListCodec::Type::PFor; }
 
     private:
         static constexpr size_t MAX_BLOCK_BYTES = PFor::maxCompressedBytes<uint32_t>(BLOCK_SIZE);

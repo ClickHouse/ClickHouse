@@ -30,6 +30,7 @@
 #include <Storages/MergeTree/RequestResponse.h>
 
 #include <Client/IServerConnection.h>
+#include <Core/QueryPlanSerializationCapabilities.h>
 #include <Server/IServer.h>
 #include <Server/ConnectionRegistry.h>
 
@@ -54,6 +55,7 @@ struct ProfileInfo;
 class TCPServer;
 class NativeWriter;
 class NativeReader;
+class PushingPipelineExecutor;
 struct ClusterFunctionReadTaskResponse;
 using ClusterFunctionReadTaskResponsePtr = std::shared_ptr<ClusterFunctionReadTaskResponse>;
 
@@ -118,6 +120,12 @@ struct QueryState
 
     /// Data was sent.
     bool sent_all_data = false;
+    /// The result of a `SELECT` is being streamed to the client, so the client accepts `ProfileEvents`
+    /// packets at any moment, including right before an `Exception`.
+    bool streaming_select_result = false;
+    /// A completed pipeline is being executed with the cancel callback, which sends `ProfileEvents` packets
+    /// periodically, so the client accepts them at any moment, including right before an `Exception`.
+    bool sending_interactive_updates = false;
     /// Request requires data from the client (INSERT, but not INSERT SELECT).
     bool need_receive_data_for_insert = false;
     /// Data was read.
@@ -228,6 +236,9 @@ private:
     UInt64 client_version_patch = 0;
     UInt32 client_tcp_protocol_version = 0;
     UInt32 client_parallel_replicas_protocol_version = 0;
+    /// What the client sent in the addendum. A client below `DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE` sends
+    /// nothing, and its maximum version is not known.
+    QueryPlanSerializationCapabilities client_query_plan_serialization_capabilities = QueryPlanSerializationCapabilities::legacyPeer(0);
     String proto_send_chunked_cl = "notchunked";
     String proto_recv_chunked_cl = "notchunked";
     String quota_key;
@@ -303,10 +314,12 @@ private:
     bool receiveProxyHeader();
     void receiveHello();
     bool receiveQueryPlan(QueryState & state);
+    void receiveDataflowStatistics(QueryState & state);
     void receiveAddendum();
     bool receivePacketsExpectQuery(std::shared_ptr<QueryState> & state);
-    bool receivePacketsExpectData(QueryState & state) TSA_REQUIRES(callback_mutex);
-    bool receivePacketsExpectDataConcurrentWithExecutor(QueryState & state);
+    /// `executor`, if any, gives its CPU slot back while the next packet is waited for.
+    bool receivePacketsExpectData(QueryState & state, PushingPipelineExecutor * executor = nullptr) TSA_REQUIRES(callback_mutex);
+    bool receivePacketsExpectDataConcurrentWithExecutor(QueryState & state, PushingPipelineExecutor * executor = nullptr);
     /// `force` skips the interactive-delay rate limit, for callers that must know right now.
     void receivePacketsExpectCancel(QueryState & state, bool force = false) TSA_REQUIRES(callback_mutex);
 
@@ -358,9 +371,11 @@ private:
     void sendProfileInfo(QueryState & state, const ProfileInfo & info);
     void sendTotals(QueryState & state, const Block & totals);
     void sendExtremes(QueryState & state, const Block & extremes);
+    [[nodiscard]] bool shouldSendProfileEvents(const QueryState & state) const;
     void sendProfileEvents(QueryState & state) TSA_REQUIRES(callback_mutex) TSA_REQUIRES(callback_mutex);
     void sendSelectProfileEvents(QueryState & state) TSA_REQUIRES(callback_mutex);
-    void sendInsertProfileEvents(QueryState & state) TSA_REQUIRES(callback_mutex);
+    /// `final_report` is the report after all the data of the `INSERT` has been received.
+    void sendInsertProfileEvents(QueryState & state, bool final_report = false) TSA_REQUIRES(callback_mutex);
     void sendTimezone(QueryState & state);
 
     /// Creates state.block_in/block_out for blocks read/write, depending on whether compression is enabled.

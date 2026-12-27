@@ -6,7 +6,7 @@
 #endif
 #include <Common/Exception.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -95,12 +95,12 @@ public:
         parts.emplace(new_max_block, PartInfo{std::move(new_part_info), replica_name});
     }
 
-    bool isCoveredByAnotherPart(const String & part_name) const
+    [[nodiscard]] bool isCoveredByAnotherPart(const String & part_name) const
     {
         return isCoveredByAnotherPart(MergeTreePartInfo::fromPartName(part_name, MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING));
     }
 
-    bool isCoveredByAnotherPart(const MergeTreePartInfo & part_info) const
+    [[nodiscard]] bool isCoveredByAnotherPart(const MergeTreePartInfo & part_info) const
     {
         auto partition_it = partitions.find(part_info.getPartitionId());
         if (partition_it == partitions.end())
@@ -285,7 +285,7 @@ void BackupCoordinationReplicatedTables::prepare() const
         return;
 
     size_t counter = 0;
-    for (const auto & table_info : table_infos | boost::adaptors::map_values)
+    for (const auto & table_info : table_infos | std::views::values)
     {
         try
         {
@@ -302,7 +302,8 @@ void BackupCoordinationReplicatedTables::prepare() const
             {
                 if (table_info.covered_parts_finder->isCoveredByAnotherPart(part_name))
                     continue;
-                size_t chosen_index = (counter++) % part_replicas.replica_names.size();
+                size_t chosen_index = counter % part_replicas.replica_names.size();
+                ++counter;
                 const auto & chosen_replica_name = *part_replicas.replica_names[chosen_index];
                 table_info.part_names_by_replica_name[chosen_replica_name].push_back(part_name);
             }

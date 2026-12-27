@@ -18,7 +18,9 @@ UInt64 PositionProvider::next()
 {
     if (index >= positions.size())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Not enough positions in a row index entry of ORC file");
-    return positions[index++];
+    const UInt64 position = positions[index];
+    ++index;
+    return position;
 }
 
 
@@ -89,9 +91,11 @@ bool InputByteStream::nextChunk()
         }
         else
         {
-            if (decompressed.size() < block_size)
-                decompressed.resize(block_size);
-            size_t size = decompressChunk(compression, chunk, chunk_length, decompressed.data(), block_size);
+            /// The chunk length is at most 8 MiB, so the bound does not overflow.
+            size_t capacity = std::min(block_size, maxDecompressedSize(compression, chunk, chunk_length));
+            if (decompressed.size() < capacity)
+                decompressed.resize(capacity);
+            size_t size = decompressChunk(compression, chunk, chunk_length, decompressed.data(), capacity);
             pos = decompressed.data();
             end = decompressed.data() + size;
         }
@@ -189,7 +193,7 @@ void OutputByteStream::write(const char * data, size_t size)
     }
 }
 
-void OutputByteStream::recordPosition(std::vector<UInt64> & positions) const
+void OutputByteStream::recordPosition(VectorWithMemoryTracking<UInt64> & positions) const
 {
     if (compressor)
     {

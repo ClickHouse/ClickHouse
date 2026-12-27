@@ -7,7 +7,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy"
+# Plan-based parallel replicas does not use the memory-bound merging of aggregation results yet: https://github.com/ClickHouse/ClickHouse/issues/136065
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --explain_query_plan_default=legacy --parallel_replicas_plan_based 0"
 check_replicas_read_in_order() {
     # NOTE: lack of "current_database = '$CLICKHOUSE_DATABASE'" filter is made on purpose
     # Secondary parallel-replica queries push their query_log/text_log rows asynchronously
@@ -20,7 +21,7 @@ check_replicas_read_in_order() {
             SELECT COUNT() > 0
             FROM system.text_log
             WHERE query_id IN (SELECT query_id FROM system.query_log WHERE query_id != '$1' AND initial_query_id = '$1' AND event_date >= yesterday() AND event_time >= now() - 600)
-                AND event_date >= yesterday() AND message ILIKE '%Reading%ranges in order%'
+                AND event_date >= yesterday() AND event_time >= now() - 600 AND message ILIKE '%Reading%ranges in order%'
             SETTINGS max_rows_to_read=0")
         [ "$result" = "1" ] && break
         sleep 0.5

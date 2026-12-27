@@ -5,6 +5,7 @@
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/SettingConstraintWritability.h>
 #include <Common/SettingSource.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/SettingsTierType.h>
 
 #include <boost/container/flat_set.hpp>
@@ -84,11 +85,11 @@ public:
     ~SettingsConstraints();
 
     void clear();
-    bool empty() const { return constraints.empty(); }
+    [[nodiscard]] bool empty() const { return constraints.empty(); }
 
-    void set(const String & full_name, const Field & min_value, const Field & max_value, const std::vector<Field> & disallowed_values, SettingConstraintWritability writability);
-    void get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, std::vector<Field> & disallowed_values, SettingConstraintWritability & writability) const;
-    void get(const MergeTreeSettings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, std::vector<Field> & disallowed_values, SettingConstraintWritability & writability) const;
+    void set(const String & full_name, const Field & min_value, const Field & max_value, const VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability writability);
+    void get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const;
+    void get(const MergeTreeSettings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const;
 
     void merge(const SettingsConstraints & other);
 
@@ -103,9 +104,9 @@ public:
     /// from one that was escalated via SQL before constraints were enforced, so we tolerate both
     /// rather than break the former. It is NOT a trust guarantee. Defaults to false (full enforcement).
     ///
-    /// `actor_is_config_defined` is set when the identity managing settings/profiles (DDL, `SET profile`)
-    /// is defined in the server config and is therefore a trusted admin: its own min/max/const/disallowed/
-    /// writability constraints are not enforced against the change (it may create looser configurations).
+    /// `actor_is_config_defined` is set when the identity managing settings/profiles (access entity DDL) is defined
+    /// in the server config, or when there is no user (an internal context): such an actor is trusted, so its own
+    /// min/max/const/disallowed/writability constraints are not enforced against the change (looser configs allowed).
     /// Structural rules still apply to everyone: the readonly mode, source restrictions (e.g.
     /// `max_sessions_for_user` is profile-only) and the server-wide `allow_feature_tier` policy.
     ///
@@ -134,10 +135,12 @@ public:
     /// `SETTINGS name = DEFAULT`), where a violation must not throw. `names` is reduced to the resets that
     /// may be performed as written; a reset clamped by a `MIN` / `MAX` constraint is moved to
     /// `clamped_changes` as an assignment of the clamped value; a forbidden one is dropped altogether.
+    /// `unchanged_names` gets the resets dropped from `names` because they keep the current value, not because they are forbidden.
     void clampResetToDefault(
         const Settings & current_settings,
         std::vector<String> & names,
         SettingsChanges & clamped_changes,
+        std::vector<String> & unchanged_names,
         SettingSource source) const;
 
     /// Checks whether `change` violates these constraints and throws an exception if so. (setting short name is expected inside `changes`)
@@ -154,8 +157,8 @@ public:
 
     /// `compatibility` gives a setting only a value that these constraints and `allow_feature_tier` accept,
     /// and leaves any other setting as it is. `restrictsCompatibility` tells whether any value can be refused.
-    bool restrictsCompatibility() const;
-    bool allowsValueFromCompatibility(std::string_view setting_name, const Field & value) const;
+    [[nodiscard]] bool restrictsCompatibility() const;
+    [[nodiscard]] bool allowsValueFromCompatibility(std::string_view setting_name, const Field & value) const;
 
     friend bool operator ==(const SettingsConstraints & left, const SettingsConstraints & right);
     friend bool operator !=(const SettingsConstraints & left, const SettingsConstraints & right) { return !(left == right); }
@@ -176,7 +179,7 @@ private:
         SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         Field min_value{};
         Field max_value{};
-        std::vector<Field> disallowed_values{};
+        VectorWithMemoryTracking<Field> disallowed_values{};
 
         bool operator ==(const Constraint & other) const;
         bool operator !=(const Constraint & other) const { return !(*this == other); }
@@ -261,15 +264,15 @@ private:
                                         const std::unordered_map<String, SettingConstraintWritability> & writability_map) const;
 
     /// True if the settings profile is defined in the server config (`users.xml`) rather than via SQL.
-    bool isProfileConfigDefined(const UUID & profile_id) const;
+    [[nodiscard]] bool isProfileConfigDefined(const UUID & profile_id) const;
 
     bool checkImpl(const MergeTreeSettings & current_settings, SettingChange & change, ReactionOnViolation reaction) const;
 
-    Checker getChecker(const Settings & current_settings, std::string_view setting_name) const;
+    [[nodiscard]] Checker getChecker(const Settings & current_settings, std::string_view setting_name) const;
 
-    Checker getMergeTreeChecker(std::string_view short_name) const;
+    [[nodiscard]] Checker getMergeTreeChecker(std::string_view short_name) const;
 
-    std::string_view resolveSettingNameWithCache(std::string_view name) const;
+    [[nodiscard]] std::string_view resolveSettingNameWithCache(std::string_view name) const;
 
     // Special container for heterogeneous lookups: to avoid `String` construction during `find(std::string_view)`
     using Constraints = std::unordered_map<String, Constraint, StringHash, std::equal_to<>>;
