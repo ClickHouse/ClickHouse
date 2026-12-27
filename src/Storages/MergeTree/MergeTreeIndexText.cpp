@@ -281,6 +281,17 @@ const IPostingListCodec & PostingsSerialization::resolveCodec(UInt64 header)
     return *posting_list_codec;
 }
 
+/// Row ids are offsets of rows in the part, and the last row range of a token ends at its largest row id.
+static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_rows)
+{
+    if (!info.ranges.empty() && info.ranges.back().end >= part_rows)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list ends at row id {} while the part has {} rows",
+            info.ranges.back().end, part_rows);
+    }
+}
+
 /// Raw posting lists are never compressed, so the flags are mutually exclusive.
 static void checkPostingListFlags(UInt64 header)
 {
@@ -346,6 +357,28 @@ std::optional<RowsRange> RowsRange::intersectWith(const RowsRange & other) const
 RowsRange RowsRange::unionWith(const RowsRange & other) const
 {
     return RowsRange(std::min(begin, other.begin), std::max(end, other.end));
+}
+
+UInt64 TokenPostingsInfo::getMaxSegmentCardinality(size_t segment_idx) const
+{
+    const auto & range = ranges[segment_idx];
+    if (range.begin > range.end)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data in text index: inverted segment range [{}, {}]", range.begin, range.end);
+    return std::min<UInt64>(cardinality, range.end - range.begin + 1);
+}
+
+/// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
+/// This is the only check of the decoded row ids: their order inside the segment is not verified.
+void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
+{
+    const auto & range = ranges[segment_idx];
+
+    if (segment_cardinality == 0 || first_row_id != range.begin || last_row_id != range.end || segment_cardinality > getMaxSegmentCardinality(segment_idx))
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list segment {} has {} row ids from {} to {} while its row range is [{}, {}]",
+            segment_idx, segment_cardinality, first_row_id, last_row_id, range.begin, range.end);
+    }
 }
 
 std::vector<size_t> TokenPostingsInfo::getBlocksToRead(const RowsRange & range) const
@@ -619,6 +652,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            /// Checked before caching, so the token infos from the cache need no check.
+            checkTokenRowsInPart(*infos[i], state.part.rows_count);
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
             tokens_cache->set(token_hash, infos[i]);
@@ -679,6 +715,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            checkTokenRowsInPart(*infos[i], state.part.rows_count);
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
             analyzer->addTokenInfo(token, infos[i]);
@@ -814,7 +852,10 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
 
     auto hash = TextIndexPostingsCache::hash(index_id_for_caches, token_info.offsets[block_idx], static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
     auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
-    return std::get<PostingListPtr>(cell->value);
+    auto postings = std::get<PostingListPtr>(cell->value);
+    /// A cached segment can have been built for another token at this offset.
+    token_info.checkSegmentRowRange(block_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    return postings;
 }
 
 void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexReaderStream & stream, MergeTreeIndexDeserializationState & state)
