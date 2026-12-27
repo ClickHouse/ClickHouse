@@ -7,6 +7,8 @@
 -- The cache is shared between test runs, so only the entries with this test's tag and database are counted.
 
 SET allow_experimental_bernoulli_sample = 1, bernoulli_sample_seed = 0;
+-- With parallel replicas the subquery is read by the replicas and its result is not put in the subquery cache at all.
+SET enable_parallel_replicas = 0;
 SET use_query_cache = 0, query_cache_for_subqueries = 0;
 SET enable_reads_from_query_cache = 0, enable_writes_to_query_cache = 1;
 SET query_cache_min_query_runs = 0, query_cache_min_query_duration = 0;
