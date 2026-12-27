@@ -29,6 +29,7 @@ private:
     /// The call names the target table of the `TimeSeries` table it is given, so it denotes the same
     /// table on every replica even though the target itself is a hidden table named after a UUID.
     std::optional<String> getParallelReplicasReadID() const override;
+    StoragePtr tryGetParallelReplicasReadStorage(const ContextPtr & context) const override;
 
     /// The returned storage is the target table itself, so a persisted table would rename a live table in memory.
     bool canBeUsedToCreateTable() const override { return false; }

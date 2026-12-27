@@ -11,6 +11,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Planner/PlannerJoinTree.h>
 #include <Planner/PlannerUncorrelatedSubqueries.h>
@@ -30,6 +31,7 @@
 #include <Storages/StorageView.h>
 #include <Storages/buildQueryTreeForShard.h>
 #include <Storages/removeGroupingFunctionSpecializations.h>
+#include <TableFunctions/ITableFunction.h>
 
 namespace DB
 {
@@ -71,6 +73,55 @@ static bool isStorageEligibleForParallelReplicas(const StoragePtr & storage, boo
     if (has_final)
         return false;
 
+    return true;
+}
+
+static bool isTableExpressionNameStillBound(const IQueryTreeNode & table_expression, const ContextPtr & context)
+{
+    StorageID storage_id = StorageID::createEmpty();
+    StoragePtr storage;
+    if (const auto * table_node = table_expression.as<TableNode>())
+    {
+        storage_id = table_node->getStorageID();
+        storage = table_node->getStorage();
+    }
+    else if (const auto * table_function_node = table_expression.as<TableFunctionNode>();
+             table_function_node && table_function_node->isResolved() && table_function_node->getParallelReplicasReadID())
+    {
+        /// The name of the storage that the call resolved to is captured from the storage after the lookup, so it can already
+        /// be the name of a rebound table. Look the call up again instead, as a replica does, and compare the storages.
+        const auto & resolved_storage = table_function_node->getStorage();
+        if (!resolved_storage || typeid_cast<const StorageDummy *>(resolved_storage.get()))
+            return true;
+        const auto & table_function = table_function_node->getTableFunction();
+        return table_function && table_function->tryGetParallelReplicasReadStorage(context) == resolved_storage;
+    }
+
+    /// A `StorageDummy` stands for a table of the original query tree, which is the one checked.
+    if (!storage || typeid_cast<const StorageDummy *>(storage.get()) || storage_id.database_name.empty()
+        || storage_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return true;
+
+    return ClusterProxy::isTableNameBoundToStorage(storage_id, *storage, context);
+}
+
+bool areTableNamesStillBound(const IQueryTreeNode & node, const ContextPtr & context)
+{
+    std::vector<const IQueryTreeNode *> nodes{&node};
+    while (!nodes.empty())
+    {
+        const auto * current = nodes.back();
+        nodes.pop_back();
+
+        if (!isTableExpressionNameStillBound(*current, context))
+            return false;
+
+        for (const auto & child : current->getChildren())
+        {
+            if (child)
+                nodes.push_back(child.get());
+        }
+    }
     return true;
 }
 
@@ -650,6 +701,10 @@ const QueryNode * findQueryForParallelReplicas(const QueryTreeNodePtr & query_tr
             new_stack.pop_back();
         }
     }
+
+    if (res && !areTableNamesStillBound(*res, context))
+        return nullptr;
+
     return res;
 }
 

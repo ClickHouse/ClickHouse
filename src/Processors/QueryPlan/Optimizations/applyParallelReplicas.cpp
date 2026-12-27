@@ -50,6 +50,7 @@
 #include <Storages/MergeTree/StorageFromMergeTreeProjection.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageMerge.h>
+#include <Storages/StorageSet.h>
 #include <Common/logger_useful.h>
 
 
@@ -125,6 +126,10 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     /// and is safe to distribute.
     const auto & mergetree_data = read.getMergeTreeData();
     if (read.getContext()->getRefreshSet().tryGetTaskForInnerTable(mergetree_data.getStorageID()))
+        return false;
+
+    /// The fragment names the table by its current name, which each replica looks up on its own.
+    if (!ClusterProxy::isTableNameBoundToStorage(mergetree_data.getStorageID(), mergetree_data, read.getContext()))
         return false;
 
     /// A temporary table exists only in the session of the initiator: a replica refuses a read of the temporary
@@ -247,6 +252,15 @@ static String formatSetForLogging(const FutureSetFromSubquery & future_set, cons
     return ast ? ast->formatForLogging(/*max_length=*/ 1000) : node.result_name;
 }
 
+/// Whether `table_id`, an `ENGINE = Set` table or an `Alias` to one, still leads to the table that `set` was taken from.
+static bool isTableNameBoundToSet(const StorageID & table_id, const SetPtr & set, const ContextPtr & context)
+{
+    const auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+    const auto storage_set = getSetStorageFromTable(database ? database->tryGetTable(table_id.table_name, context) : nullptr);
+    /// `TRUNCATE` gives the same table another set.
+    return storage_set && (storage_set->getSet() == set || (table_id.hasUUID() && storage_set->getStorageID().uuid == table_id.uuid));
+}
+
 /// True if the DAG references an `IN`/`NOT IN` subquery set which cannot be shipped. A set that is already built with
 /// its values is shipped as them, see `setCanBeShippedAsValues`. Any other set is shipped as its subquery plan, and every
 /// replica rebuilds the set from it, so it is unshippable in three cases:
@@ -261,10 +275,14 @@ static String formatSetForLogging(const FutureSetFromSubquery & future_set, cons
 ///   different set, and an `IN` is supposed to compare against a single set - wrong rows, no exception.
 ///   `rand()` is the example: unlike `now()`, it is not constant-folded (folding needs a `ColumnConst`
 ///   result), so it reaches the replicas as a live function and each evaluates it itself.
+/// The set of an `ENGINE = Set` table is shipped as the name the query resolved, which each replica looks up on its own.
 /// `visited` holds the sets already checked: a set can be referenced from several places, and the sets nested in
 /// a set's plan are checked recursively.
 static bool dagReferencesUnshippableSubquerySet(
-    const ActionsDAG & dag, const SizeLimits & transfer_limits, UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
+    const ActionsDAG & dag,
+    const SizeLimits & transfer_limits,
+    const ContextPtr & context,
+    UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
 {
     for (const auto & node : dag.getNodes())
     {
@@ -274,6 +292,17 @@ static bool dagReferencesUnshippableSubquerySet(
         if (!column_set)
             continue;
         const auto future_set = column_set->getData();
+
+        if (const auto * from_storage = typeid_cast<const FutureSetFromStorage *>(future_set.get());
+            from_storage && from_storage->getStorageID() && !isTableNameBoundToSet(*from_storage->getStorageID(), from_storage->get(), context))
+        {
+            LOG_DEBUG(
+                getLogger("ApplyParallelReplicas"),
+                "Not distributing the read: {} is no longer the name of the Set table of an IN",
+                from_storage->getStorageID()->getFullTableName());
+            return true;
+        }
+
         auto * from_subquery = typeid_cast<FutureSetFromSubquery *>(future_set.get());
         if (!from_subquery || !visited.insert(from_subquery).second)
             continue;
@@ -329,7 +358,7 @@ static bool dagReferencesUnshippableSubquerySet(
         /// The sets the plan of this set uses are shipped with it, so they have to pass the same checks.
         if (checkQueryPlanActionDAGs(
                 subquery_plan->getRootNode(),
-                [&](const ActionsDAG & nested_dag) { return dagReferencesUnshippableSubquerySet(nested_dag, transfer_limits, visited); }))
+                [&](const ActionsDAG & nested_dag) { return dagReferencesUnshippableSubquerySet(nested_dag, transfer_limits, context, visited); }))
             return true;
 
         /// The fragment is serialized when its read starts, and by then the plan was consumed to build the set here.
@@ -426,11 +455,11 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
 /// True if any step in the fragment references a subquery set which cannot be shipped: the fragment is not shipped then,
 /// and the read is not distributed. Marks the sets that the fragment ships as their values, and keeps a copy of the plans
 /// of those it ships as their plans.
-static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, const SizeLimits & transfer_limits)
+static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, const SizeLimits & transfer_limits, const ContextPtr & context)
 {
     UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
     return checkQueryPlanActionDAGs(
-        node, [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, transfer_limits, visited); });
+        node, [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, transfer_limits, context, visited); });
 }
 
 class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplicasVisitor>
@@ -840,6 +869,10 @@ public:
 
         // build plan fragment
         auto [plan_fragment, context] = buildPlanFragment(current_node);
+        /// `mergeTreeReadCanBeShipped` accepted every read here when the marker was placed, but a table dropped since then fails it
+        /// now: its read is left unmarked, or no read is marked at all. Keep the fragment local then, as below.
+        if (!context || subtreeHasUnshippableRead(plan_fragment->getRootNode()))
+            return;
 
         /// The fragment is serialized and shipped to the replicas. An `IN` set is shipped as its values if it is already
         /// built with them, and otherwise as its subquery plan, so a referenced set with neither makes the whole
@@ -848,7 +881,7 @@ public:
         const auto & settings = context->getSettingsRef();
         const SizeLimits transfer_limits(
             settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
-        if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits))
+        if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits, context))
             return;
 
         /// The local replica executes the original subtree, which holds the steps that build the sets of the subqueries in it.

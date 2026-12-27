@@ -94,6 +94,19 @@ std::optional<String> TableFunctionTimeSeriesTarget<target_kind>::getParallelRep
 }
 
 template <ViewTarget::Kind target_kind>
+StoragePtr TableFunctionTimeSeriesTarget<target_kind>::tryGetParallelReplicasReadStorage(const ContextPtr & context) const
+{
+    /// The global context has no query context, so neither lookup goes through the per-query storage cache, which keeps
+    /// a name bound to the table this query resolved first.
+    auto global_context = context->getGlobalContext();
+    auto time_series_storage = DatabaseCatalog::instance().tryGetTable(time_series_storage_id, global_context);
+    const auto * time_series = dynamic_cast<const StorageTimeSeries *>(time_series_storage.get());
+    if (!time_series)
+        return nullptr;
+    return time_series->tryGetTargetTable(target_kind, global_context);
+}
+
+template <ViewTarget::Kind target_kind>
 StoragePtr TableFunctionTimeSeriesTarget<target_kind>::executeImpl(
         const ASTPtr & /* ast_function */,
         ContextPtr context,

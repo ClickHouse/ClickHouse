@@ -24,6 +24,7 @@ struct DistributedSettings;
 class Cluster;
 using ClusterPtr = std::shared_ptr<Cluster>;
 struct SelectQueryInfo;
+class IStorage;
 
 class ColumnsDescription;
 struct StorageSnapshot;
@@ -191,6 +192,10 @@ struct LocalPlanParallelReplicasInfo
 bool canUseLocalPlanForParallelReplicas(const ContextPtr & context);
 /// Returns nothing and leaves the plan intact unless the plan has both a local part and a remote reading step.
 std::optional<LocalPlanParallelReplicasInfo> dropReadFromRemoteInPlan(QueryPlan & query_plan);
+
+/// Whether `table_id` names `storage` in its database now. A replica looks the table up by name, so after a rename,
+/// an `EXCHANGE TABLES` or a `DROP` it would read another table or none.
+bool isTableNameBoundToStorage(const StorageID & table_id, const IStorage & storage, const ContextPtr & context);
 
 /// Execute a distributed query, creating a query plan, from which the query pipeline can be built.
 /// `stream_factory` object encapsulates the logic of creating plans for a different type of query
