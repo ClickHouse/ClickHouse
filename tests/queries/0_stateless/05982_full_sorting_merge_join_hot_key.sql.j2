@@ -29,13 +29,16 @@ SETTINGS index_granularity = 8192, index_granularity_bytes = '10Mi', min_bytes_f
 INSERT INTO fsm_hot SELECT if(number < 1000000, 1, number), number, repeat('x', 128) FROM numbers(1000100);
 INSERT INTO fsm_keys SELECT number, number FROM numbers(1000);
 
+-- The queries with a memory limit run without parallel replicas: query-based parallel replicas do not read the input of a
+-- merge join in order, they sort it in memory.
+
 -- The large side is the left input, then the right one.
-SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_hot AS h ALL INNER JOIN fsm_keys AS k ON h.k = k.k SETTINGS max_memory_usage = 50000000;
-SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_hot AS h ALL LEFT JOIN fsm_keys AS k ON h.k = k.k SETTINGS max_memory_usage = 50000000;
-SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_keys AS k ALL RIGHT JOIN fsm_hot AS h ON k.k = h.k SETTINGS max_memory_usage = 50000000;
+SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_hot AS h ALL INNER JOIN fsm_keys AS k ON h.k = k.k SETTINGS max_memory_usage = 50000000, enable_parallel_replicas = 0;
+SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_hot AS h ALL LEFT JOIN fsm_keys AS k ON h.k = k.k SETTINGS max_memory_usage = 50000000, enable_parallel_replicas = 0;
+SELECT count(), sum(length(h.payload)), sum(k.v) FROM fsm_keys AS k ALL RIGHT JOIN fsm_hot AS h ON k.k = h.k SETTINGS max_memory_usage = 50000000, enable_parallel_replicas = 0;
 
 -- The other side has few rows of the key, but one per block: it is read to its end before the large side.
-SELECT length(h.payload), s.i % 8192 FROM fsm_hot AS h ALL INNER JOIN (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ON h.k = s.k LIMIT 1 SETTINGS max_memory_usage = 50000000;
+SELECT length(h.payload), s.i % 8192 FROM fsm_hot AS h ALL INNER JOIN (SELECT k, i FROM fsm_hot WHERE i % 8192 = 0) AS s ON h.k = s.k LIMIT 1 SETTINGS max_memory_usage = 50000000, enable_parallel_replicas = 0;
 
 -- One row of the key on one side and one row per block on the other: the joined rows are still returned in one block.
 -- Parallel replicas would split the rows of the key between the replicas.
@@ -57,7 +60,7 @@ INSERT INTO fsm_narrow SELECT 1, number FROM numbers(1024);
 INSERT INTO fsm_wide SELECT 1, number, repeat('x', if(number = 512, 262144, 1)) FROM numbers(513);
 SELECT count(), sum(length(w.payload)) FROM (SELECT k, i FROM fsm_narrow WHERE i % 256 < 16) AS n
 ALL INNER JOIN fsm_wide AS w ON n.k = w.k
-SETTINGS max_block_size = 256, max_memory_usage = 25000000;
+SETTINGS max_block_size = 256, max_memory_usage = 25000000, enable_parallel_replicas = 0;
 DROP TABLE fsm_narrow;
 DROP TABLE fsm_wide;
 
