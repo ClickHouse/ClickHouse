@@ -97,68 +97,53 @@ bool GroupingAggregatedTransform::everyLiveInputIsPastBucket(Int32 bucket)
     return true;
 }
 
+GroupingAggregatedTransform::ChunksMap::iterator GroupingAggregatedTransform::findCompleteBucket()
+{
+    /// Chunks are sorted by bucket.
+    if (all_inputs_finished)
+        return chunks_map.begin();
+
+    for (const auto & [bucket, inputs_delayed_that_bucket] : out_of_order_buckets)
+    {
+        /// The bucket is no longer delayed by any of the inputs.
+        /// Either we received it from all sources (where it was not empty),
+        /// or we received buckets with higher id-s and no delayed bucket information.
+        ///
+        /// Every input which can still send something has to be strictly past the bucket, not at it:
+        /// an input whose last chunk is of this bucket can send more chunks of the same bucket, they
+        /// would be merged and pushed a second time, and the keys of the bucket would be returned
+        /// twice. The in order search below relies on the same: it takes the buckets before
+        /// `current_bucket`, and `current_bucket` only moves on when every input has read a bucket
+        /// after it.
+        if (inputs_delayed_that_bucket == 0 && everyLiveInputIsPastBucket(bucket))
+            if (auto it = chunks_map.find(bucket); it != chunks_map.end())
+                return it;
+    }
+
+    for (; next_bucket_to_push < current_bucket; ++next_bucket_to_push)
+    {
+        /// If bucket is delayed by any of the inputs, we cannot push it. The loop above will take care of it at some point.
+        if (out_of_order_buckets.contains(next_bucket_to_push))
+            continue;
+
+        if (auto it = chunks_map.find(next_bucket_to_push); it != chunks_map.end())
+            return it;
+    }
+
+    return chunks_map.end();
+}
+
 bool GroupingAggregatedTransform::tryPushTwoLevelData()
 {
-    auto try_push_by_iter = [&](auto batch_it)
-    {
-        if (batch_it == chunks_map.end())
-            return false;
+    auto it = findCompleteBucket();
+    if (it == chunks_map.end())
+        return false;
 
-        InputChunks & cur_chunks = batch_it->second;
-        if (cur_chunks.empty())
-        {
-            chunks_map.erase(batch_it);
-            return false;
-        }
-
-        pushData(takeInInputOrder(cur_chunks), batch_it->first, false);
-        chunks_map.erase(batch_it);
-        return true;
-    };
-
-    if (all_inputs_finished)
-    {
-        /// Chunks are sorted by bucket.
-        while (!chunks_map.empty())
-            if (try_push_by_iter(chunks_map.begin()))
-                return true;
-    }
-    else
-    {
-        for (const auto & [bucket, inputs_delayed_that_bucket] : out_of_order_buckets)
-        {
-            /// The bucket is no longer delayed by any of the inputs.
-            /// Either we received it from all sources (where it was not empty),
-            /// or we received buckets with higher id-s and no delayed bucket information.
-            ///
-            /// Every input which can still send something has to be strictly past the bucket, not at it:
-            /// an input whose last chunk is of this bucket can send more chunks of the same bucket, they
-            /// would be merged and pushed a second time, and the keys of the bucket would be returned
-            /// twice. The in order push below relies on the same: it pushes the buckets before
-            /// `current_bucket`, and `current_bucket` only moves on when every input has read a bucket
-            /// after it.
-            if (inputs_delayed_that_bucket == 0 && everyLiveInputIsPastBucket(bucket))
-            {
-                if (try_push_by_iter(chunks_map.find(bucket)))
-                {
-                    out_of_order_buckets.erase(bucket);
-                    return true;
-                }
-            }
-        }
-
-        for (; next_bucket_to_push < current_bucket; ++next_bucket_to_push)
-        {
-            /// If bucket is delayed by any of the inputs, we cannot push it. The loop above will take care of it at some point.
-            if (out_of_order_buckets.contains(next_bucket_to_push))
-                continue;
-
-            if (try_push_by_iter(chunks_map.find(next_bucket_to_push)))
-                return true;
-        }
-    }
-
-    return false;
+    const Int32 bucket = it->first;
+    pushData(takeInInputOrder(it->second), bucket, false);
+    chunks_map.erase(it);
+    out_of_order_buckets.erase(bucket);
+    return true;
 }
 
 bool GroupingAggregatedTransform::tryPushSingleLevelData()
@@ -251,13 +236,22 @@ IProcessor::Status GroupingAggregatedTransform::prepare(const UpdatedInputPorts 
 
     bool pushed_to_output = false;
 
-    /// Output if has data.
-    if (has_two_level)
-        pushed_to_output = tryPushTwoLevelData();
-
     /// Read next bucket if can.
     for (; ; ++current_bucket)
     {
+        if (has_two_level)
+        {
+            /// Output if has data.
+            if (!pushed_to_output)
+                pushed_to_output = tryPushTwoLevelData();
+
+            /// Do not read while a complete bucket is waiting for the output. We push at most one bucket per call,
+            /// but one call can complete several of them, if the inputs already have data and some of them skip buckets.
+            /// So otherwise the complete buckets would accumulate in `chunks_map` without any limit.
+            if (pushed_to_output && findCompleteBucket() != chunks_map.end())
+                return Status::PortFull;
+        }
+
         bool finished = true;
         bool need_data = false;
 
