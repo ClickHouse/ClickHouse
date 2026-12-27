@@ -311,7 +311,11 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     {
         if (pos->type == TokenType::BareWord)
         {
-            expected.highlight({pos->begin, pos->end, Highlight::keyword});
+            /// Only an option that is not supported has names of columns: `FORCE_QUOTE (a, b)` or, in the legacy grammar, `FORCE NOT NULL a, b`.
+            if (paren_depth > 1)
+                expected.highlight({pos->begin, pos->end, Highlight::identifier});
+            else if (paren_depth == 1 || unknown_option.empty())
+                expected.highlight({pos->begin, pos->end, Highlight::keyword});
             String word(pos->begin, pos->end);
             String lower = toLowerCopy(word);
             /// `DELIMITER`, `NULL` and `QUOTE` accept only string-literal values. In particular, do not let a

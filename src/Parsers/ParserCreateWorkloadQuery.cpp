@@ -21,7 +21,7 @@ namespace
 bool parseWorkloadSetting(
     ASTCreateWorkloadQuery::SettingChange & change, IParser::Pos & pos, Expected & expected)
 {
-    ParserIdentifier name_p;
+    ParserIdentifier name_p(false, Highlight::builtin_name);
     ParserLiteral value_p;
     ParserToken s_eq(TokenType::Equals);
     ParserIdentifier resource_name_p;
