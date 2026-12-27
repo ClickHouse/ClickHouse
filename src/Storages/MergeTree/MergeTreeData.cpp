@@ -19384,6 +19384,19 @@ void MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(const Sto
             backQuoteIfNeed(part_offset_column_name));
 }
 
+void MergeTreeData::checkPartToSortHasNoColumnThatHidesPartOffset(const IMergeTreeDataPart & part)
+{
+    /// The reader takes the column of the part instead of the virtual column with the same name
+    /// (see `MergeTreeRangeReader::fillVirtualColumns`), so its values would be sorted by instead of the offsets of the rows.
+    static constexpr auto part_offset_column_name = "_part_offset";
+    if (part.getColumnsDescription().has(part_offset_column_name))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The data part {} has to be sorted by the sorting key of the table, which was changed by ALTER, but it has "
+            "a column named {} (it was probably dropped from the table while the part was detached). The column hides "
+            "the virtual column with this name, which is needed to sort the part. Detach the part to read the table",
+            part.name, backQuoteIfNeed(part_offset_column_name));
+}
+
 /// Adds the columns in storage that the key is calculated from.
 static void addStorageColumnsRequiredForKey(NameSet & res, const KeyDescription & key, const ColumnsDescription & columns)
 {

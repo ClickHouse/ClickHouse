@@ -1052,7 +1052,14 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     /// which of the rows with equal keys the merge keeps. A definition with such a column is refused when the table
     /// is created, attached with the whole definition or altered, so it is not expected here: it is the last line of defense.
     if (global_ctx->some_source_parts_need_sorting)
+    {
         MergeTreeData::checkNoColumnHidesPartOffsetForPreviousSortingKeys(*global_ctx->metadata_snapshot);
+
+        /// A part can also have such a column itself after it was dropped from the table, for example while the part was detached.
+        for (size_t i = 0; i < global_ctx->future_part->parts.size(); ++i)
+            if (global_ctx->source_parts_need_sorting[i])
+                MergeTreeData::checkPartToSortHasNoColumnThatHidesPartOffset(*global_ctx->future_part->parts[i]);
+    }
 
     /// If every source part of a TTLDrop merge has a calculated rows TTL that has expired, all rows are dropped.
     /// Skip creating the read pipeline to avoid opening source parts

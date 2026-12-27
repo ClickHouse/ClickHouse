@@ -1493,6 +1493,10 @@ public:
     /// Throws if the table has previous sorting keys and a column named `_part_offset`.
     static void checkNoColumnHidesPartOffsetForPreviousSortingKeys(const StorageInMemoryMetadata & metadata);
 
+    /// Throws if the data part, which has to be sorted by the sorting key of the table, has a column named `_part_offset`.
+    /// The part can keep such a column after it is dropped from the table, for example while the part is detached.
+    static void checkPartToSortHasNoColumnThatHidesPartOffset(const IMergeTreeDataPart & part);
+
     /// Checks that the expressions added to the sorting key by ALTER depend only on the columns added by the same ALTER:
     /// then the existing data parts are sorted by the new sorting key as well.
     void checkAddedSortingKeyExpressionsUseOnlyNewColumns(
