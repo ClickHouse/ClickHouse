@@ -908,6 +908,10 @@
 05775_ssd_cache_dictionary_without_attributes
 06168_ssd_cache_dictionary_drop_removes_file
 
+    `trace_log` is not symbolized in these jobs (see `ci/jobs/fast_test_qemu.py`).
+03150_trace_log_add_build_id
+03150_trace_log_source_lines
+
     The tools of the run are the native ones from the packages: no debug info, no `lexer_test`.
 02420_stracktrace_debug_symbols
 03533_lexer_c_library
