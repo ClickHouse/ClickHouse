@@ -1,0 +1,11 @@
+--- a table filtered by a row policy
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+ACCESS_DENIED
+--- a table without a row policy
+free
+free

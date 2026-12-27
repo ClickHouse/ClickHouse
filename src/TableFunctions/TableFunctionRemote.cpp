@@ -10,8 +10,11 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Access/Common/AccessFlags.h>
@@ -57,6 +60,54 @@ void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr
     DistributedSettings{}.applyChanges(settings_changes);
 }
 
+namespace
+{
+
+/// Calls `visit(argument, is_table_function_position)` for each argument of the table function `function`. An argument of
+/// a table function may be another table function, also as the value of a named argument (`database = f(...)`).
+template <typename Visit>
+void forEachArgumentOfTableFunction(const ASTFunction & function, Visit && visit)
+{
+    if (!function.arguments)
+        return;
+
+    for (const auto & argument : function.arguments->children)
+    {
+        const auto * named_argument = argument->as<ASTFunction>();
+        if (named_argument && named_argument->name == "equals" && named_argument->arguments
+            && named_argument->arguments->children.size() == 2)
+        {
+            visit(named_argument->arguments->children[0], /* is_table_function_position = */ false);
+            visit(named_argument->arguments->children[1], /* is_table_function_position = */ true);
+            continue;
+        }
+        visit(argument, /* is_table_function_position = */ true);
+    }
+}
+
+/// Calls `visit(child, is_table_function_position)` for each child of `ast`, which is not a table function. Only a function
+/// at a position of a table function is one: in a `FROM` clause or as an argument of a table function. Elsewhere, e.g. in
+/// the projection of the query of `view`, a function of the same name is an ordinary function, such as a SQL UDF.
+template <typename Visit>
+void forEachChild(const IAST & ast, Visit && visit)
+{
+    const auto * table_expression = ast.as<ASTTableExpression>();
+    for (const auto & child : ast.children)
+        visit(child, /* is_table_function_position = */ table_expression && child.get() == table_expression->table_function.get());
+}
+
+/// The name of a database or of a table that an argument of a table function may be: an identifier or a string literal.
+std::optional<String> tryGetNameArgument(const ASTPtr & argument)
+{
+    if (const auto * identifier = argument->as<ASTIdentifier>(); identifier && identifier->isShort())
+        return identifier->name();
+    if (const auto * literal = argument->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+        return literal->value.safeGet<String>();
+    return {};
+}
+
+}
+
 void TableFunctionRemote::evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const
 {
     /// Parsing the arguments replaces the expressions among them with their values. `checkCanBeUsedToCreateTable` checks
@@ -74,7 +125,7 @@ void TableFunctionRemote::evaluateArgumentsOfTableDefinition(ASTFunction & ast_f
     /// in it: in an argument of another function (`loop`) or in a subquery (`view`). The target is analyzed as the user
     /// by `checkAccessToTargetFunction`, and a nested `remote` evaluates its arguments again each time it is analyzed.
     if (parsed.remote_table_function_ptr)
-        evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context);
+        evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context, /* is_table_function_position = */ true);
 }
 
 void TableFunctionRemote::evaluateArgumentsOfRemoteEngine(ASTFunction & engine, bool secure, const ContextPtr & context)
@@ -91,25 +142,28 @@ void TableFunctionRemote::evaluateArgumentsOfRemoteEngine(ASTFunction & engine, 
         getRemoteEngineHelpMessage(secure), /* dependent_table_id = */ nullptr, getRemoteEngineDescriptionCaller(secure));
 
     if (parsed.remote_table_function_ptr)
-        evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context);
+        evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context, /* is_table_function_position = */ true);
 }
 
-void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context)
+void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context, bool is_table_function_position)
 {
-    if (auto * function = ast->as<ASTFunction>())
+    if (auto * function = ast->as<ASTFunction>(); function && is_table_function_position)
     {
         if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, context))
         {
             /// The target itself, if it is a function that overrides it, and a nested function of the `remote` family,
             /// which evaluates the functions nested in its own target in its turn.
             table_function->evaluateArgumentsOfTableDefinition(*function, context);
-            if (typeid_cast<const TableFunctionRemote *>(table_function.get()))
-                return;
+            if (!typeid_cast<const TableFunctionRemote *>(table_function.get()))
+                forEachArgumentOfTableFunction(*function, [&](const ASTPtr & argument, bool is_position)
+                {
+                    evaluateArgumentsOfNestedFunctions(argument, context, is_position);
+                });
+            return;
         }
     }
 
-    for (const auto & child : ast->children)
-        evaluateArgumentsOfNestedFunctions(child, context);
+    forEachChild(*ast, [&](const ASTPtr & child, bool is_position) { evaluateArgumentsOfNestedFunctions(child, context, is_position); });
 }
 
 void TableFunctionRemote::checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const
@@ -166,14 +220,20 @@ void TableFunctionRemote::throwIfRowPolicyFiltersLocalTarget(const ContextPtr & 
     if (remote_table_function_ptr || !hasLocalShard())
         return;
 
-    const String & database = remote_table_id.database_name.empty() ? context->getCurrentDatabase() : remote_table_id.database_name;
-    auto row_policy_filter = context->getRowPolicyFilter(database, remote_table_id.table_name, RowPolicyFilterType::SELECT_FILTER);
+    throwIfRowPolicyFiltersTable(remote_table_id.database_name, remote_table_id.table_name, name, context);
+}
+
+void TableFunctionRemote::throwIfRowPolicyFiltersTable(
+    const String & database_name, const String & table_name, const String & function_name, const ContextPtr & context)
+{
+    const String & database = database_name.empty() ? context->getCurrentDatabase() : database_name;
+    auto row_policy_filter = context->getRowPolicyFilter(database, table_name, RowPolicyFilterType::SELECT_FILTER);
     if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
             "Cannot create a table over {}.{} with the table function `{}` because a row policy applies to it. "
             "A query to the table can read with the credentials of the function the rows that the policy hides",
-            backQuoteIfNeed(database), backQuoteIfNeed(remote_table_id.table_name), name);
+            backQuoteIfNeed(database), backQuoteIfNeed(table_name), function_name);
 }
 
 bool TableFunctionRemote::hasLocalShard() const
@@ -207,28 +267,70 @@ void TableFunctionRemote::checkAccessToTargetFunction(const ASTPtr & target_func
 
     InterpreterSelectQueryAnalyzer::getSampleBlock(select_with_union_query, context, SelectQueryOptions().analyze());
 
-    /// The analysis checks the grants, but not the row policies of the user on the table that a nested `remote` reads
-    /// on a local shard: a query to it can come back to this server with the credentials of that `remote`, which no
-    /// row policy of the user filters. So such a table is checked as the direct target of the function is.
-    throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(target_function, context);
+    /// The analysis checks the grants, but not the row policies of the user on the tables that the target reads: a query
+    /// to the table can come back to this server with the credentials of the function, which no row policy of the user
+    /// filters, and execute the target unfiltered, e.g. `view(SELECT * FROM t)`, `loop(t)`, or a nested `remote` with a
+    /// local shard. So such tables are checked as the direct target of the function is.
+    throwIfRowPolicyFiltersLocalTablesOf(target_function, "remote", context, /* is_table_function_position = */ true);
 }
 
-void TableFunctionRemote::throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context)
+void TableFunctionRemote::throwIfRowPolicyFiltersLocalTablesOf(
+    const ASTPtr & ast, const String & function_name, const ContextPtr & context, bool is_table_function_position)
 {
-    /// The functions of the `remote` family are found anywhere in the definition: as the target of another `remote`,
-    /// as an argument of another function (`loop`), and in a subquery (`view`).
-    if (const auto * function = ast->as<ASTFunction>())
+    /// The tables are found anywhere in the target: in a `FROM` clause of a subquery (`view`), as the target of another
+    /// `remote`, and as an argument of another table function (`loop`).
+    if (const auto * function = ast->as<ASTFunction>(); function && is_table_function_position)
     {
-        if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, context);
-            table_function && typeid_cast<const TableFunctionRemote *>(table_function.get()))
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function->name, context))
         {
-            auto parsed = TableFunctionFactory::instance().get(ast->clone(), context);
-            typeid_cast<const TableFunctionRemote &>(*parsed).throwIfRowPolicyFiltersLocalTarget(context);
+            if (typeid_cast<const TableFunctionRemote *>(table_function.get()))
+            {
+                /// What a nested `remote` reads is local only if it has a local shard.
+                auto parsed = TableFunctionFactory::instance().get(ast->clone(), context);
+                const auto & nested_remote = typeid_cast<const TableFunctionRemote &>(*parsed);
+                nested_remote.throwIfRowPolicyFiltersLocalTarget(context);
+                if (nested_remote.remote_table_function_ptr && nested_remote.hasLocalShard())
+                    throwIfRowPolicyFiltersLocalTablesOf(
+                        nested_remote.remote_table_function_ptr, nested_remote.name, context, /* is_table_function_position = */ true);
+                return;
+            }
+
+            /// Another function may read a table that its arguments name, e.g. `loop(db.table)` or `loop(db, table)`. Each
+            /// argument that can be such a name is taken for one: a row policy on a table of this name is refused anyway.
+            std::optional<String> previous_name;
+            forEachArgumentOfTableFunction(*function, [&](const ASTPtr & argument, bool is_position)
+            {
+                if (!is_position)
+                    return;
+
+                if (const auto * identifier = argument->as<ASTIdentifier>(); identifier && identifier->name_parts.size() == 2)
+                    throwIfRowPolicyFiltersTable(identifier->name_parts[0], identifier->name_parts[1], function_name, context);
+
+                auto current_name = tryGetNameArgument(argument);
+                if (current_name)
+                {
+                    throwIfRowPolicyFiltersTable(/* database_name = */ "", *current_name, function_name, context);
+                    if (previous_name)
+                        throwIfRowPolicyFiltersTable(*previous_name, *current_name, function_name, context);
+                }
+                previous_name = std::move(current_name);
+
+                throwIfRowPolicyFiltersLocalTablesOf(argument, function_name, context, is_position);
+            });
+            return;
         }
     }
 
-    for (const auto & child : ast->children)
-        throwIfRowPolicyFiltersLocalTargetOfNestedFunctions(child, context);
+    if (const auto * table_expression = ast->as<ASTTableExpression>(); table_expression && table_expression->database_and_table_name)
+    {
+        auto table_id = table_expression->database_and_table_name->as<ASTTableIdentifier &>().getTableId();
+        throwIfRowPolicyFiltersTable(table_id.database_name, table_id.table_name, function_name, context);
+    }
+
+    forEachChild(*ast, [&](const ASTPtr & child, bool is_position)
+    {
+        throwIfRowPolicyFiltersLocalTablesOf(child, function_name, context, is_position);
+    });
 }
 
 StoragePtr TableFunctionRemote::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
