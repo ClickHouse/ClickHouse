@@ -5230,9 +5230,14 @@ size_t ReadFromMergeTree::findParallelReplicasReadSuffix(std::string_view table_
     return pos;
 }
 
-void ReadFromMergeTree::setParallelReplicasReadSuffix(UInt64 fragment_id, size_t read_number)
+String ReadFromMergeTree::getParallelReplicasReadSuffixPrefix(const Context & query_context)
 {
-    query_info.parallel_replicas_read_suffix = fmt::format("{}{:016x}_{}", parallel_replicas_read_suffix_marker, fragment_id, read_number);
+    return fmt::format("{}{:016x}_", parallel_replicas_read_suffix_marker, sipHash64(query_context.getInitialQueryId()));
+}
+
+void ReadFromMergeTree::setParallelReplicasReadSuffix(size_t read_number)
+{
+    query_info.parallel_replicas_read_suffix = fmt::format("{}{}", getParallelReplicasReadSuffixPrefix(*getContext()), read_number);
 }
 
 size_t ReadFromMergeTree::getReplicasCountForParallelReading()
@@ -9032,9 +9037,10 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     String parallel_replicas_read_suffix;
     if (enable_parallel_reading)
     {
-        /// An initiator without the suffix ships the name of a table which only looks suffixed as is.
+        /// Only a suffix with the id of this query: an initiator without the suffix ships the name of a table which only
+        /// looks suffixed as is.
         if (const size_t pos = findParallelReplicasReadSuffix(table_name);
-            pos != std::string_view::npos && !DatabaseCatalog::instance().isTableExist(StorageID(database_name, table_name), ctx.context))
+            pos != std::string_view::npos && table_name.substr(pos).starts_with(getParallelReplicasReadSuffixPrefix(*ctx.context)))
         {
             parallel_replicas_read_suffix = table_name.substr(pos);
             table_name.resize(pos);

@@ -2,7 +2,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/thread_local_rng.h>
 #include <memory>
 #include <optional>
 #include <Columns/ColumnConst.h>
@@ -844,11 +843,8 @@ public:
         if (!split_step)
             return;
 
-        /// The suffixes of the reads must be the same in the shipped fragment and in the local one, see `prepareFragment`.
-        const UInt64 fragment_id = thread_local_rng();
-
         // build plan fragment
-        auto [plan_fragment, context] = buildPlanFragment(current_node, fragment_id);
+        auto [plan_fragment, context] = buildPlanFragment(current_node);
 
         /// The fragment is serialized and shipped to the replicas. An `IN` set is shipped as its values if it is already
         /// built with them, and otherwise as its subquery plan, so a referenced set with neither makes the whole
@@ -866,7 +862,7 @@ public:
             auto local_plan_fragment
                 = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(current_node->children.front(), nodes, query_plan));
             moveCreatingSetsAboveFragment(*local_plan_fragment);
-            prepareFragment(*local_plan_fragment, fragment_id);
+            prepareFragment(*local_plan_fragment);
             return local_plan_fragment;
         };
 
@@ -913,7 +909,7 @@ private:
             fragment.addStep(std::make_unique<DelayedCreatingSetsStep>(fragment.getCurrentHeader(), std::move(sets), limits, cache));
     }
 
-    std::pair<QueryPlanPtr, ContextPtr> buildPlanFragment(QueryPlan::Node * split_node, UInt64 fragment_id)
+    std::pair<QueryPlanPtr, ContextPtr> buildPlanFragment(QueryPlan::Node * split_node)
     {
         /// The split marker is a unary pass-through; the fragment to distribute is the subtree below
         /// it. Clone it structurally: `QueryPlan::addStep` can only replay a linear chain and would
@@ -921,12 +917,12 @@ private:
         /// copy leaves out the steps that build the sets of subqueries: every replica builds them from the plans that the
         /// fragment carries, see `QueryPlan::serializeSets`.
         auto plan_fragment = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(split_node->children.front(), query_plan));
-        auto context = prepareFragment(*plan_fragment, fragment_id);
+        auto context = prepareFragment(*plan_fragment);
         return {std::move(plan_fragment), context};
     }
 
     /// Returns the context of the coordinated reads.
-    static ContextPtr prepareFragment(QueryPlan & plan_fragment, UInt64 fragment_id)
+    static ContextPtr prepareFragment(QueryPlan & plan_fragment)
     {
         /// A fragment's result travels back from the replicas as a Block, whose row count is the size of
         /// its first column, so a fragment with no output columns cannot report how many rows it produced.
@@ -951,14 +947,14 @@ private:
 
         /// The coordinator keeps a stream per table, so the reads of a table which the fragment reads more than once,
         /// e.g. in two branches of a `UNION ALL`, get distinct suffixes. The shipped table name ends with the suffix, so
-        /// it starts with the random `fragment_id`: an older replica must fail to find a table of that name, not read one.
+        /// it holds the hash of the initial query id: an older replica must fail to find a table of that name, not read one.
         size_t read_number = 0;
         for (const auto & read : reads)
         {
             auto * read_step = typeid_cast<ReadFromMergeTree *>(read.node->step.get());
             read_step->enableParallelReadingFromReplicasForSerialization();
             if (reads_of_table.at(read.storage_id) > 1)
-                read_step->setParallelReplicasReadSuffix(fragment_id, read_number++);
+                read_step->setParallelReplicasReadSuffix(read_number++);
             context = read_step->getContext();
         }
 
