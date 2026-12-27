@@ -33,7 +33,6 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool allow_url_wildcard_from_index_pages;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsParallelReplicasMode parallel_replicas_mode;
@@ -44,22 +43,10 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
 {
-    void checkExperimentalURLWildcardFromIndexPages(const ContextPtr & context)
-    {
-        if (context->getSettingsRef()[Setting::allow_url_wildcard_from_index_pages])
-            return;
-
-        throw Exception(
-            ErrorCodes::SUPPORT_IS_DISABLED,
-            "Wildcard expansion for `url` from HTTP index pages is experimental. "
-            "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
-    }
-
     /// The web object storage behind the index pages follows redirects without the per-hop check of `StorageURL`,
     /// so a filtered `READ ON URL` cannot bound them: the path needs the grant on the whole source.
     void checkWholeSourceAccessForURLWildcard(const ContextPtr & context)
@@ -395,7 +382,7 @@ StoragePtr TableFunctionURL::getStorage(
 
     if (use_web_wildcard)
     {
-        checkExperimentalURLWildcardFromIndexPages(context);
+        checkURLWildcardFromIndexPagesAllowed(context);
         checkWholeSourceAccessForURLWildcard(context);
         auto object_storage_configuration = std::make_shared<StorageWebConfiguration>();
 
@@ -457,7 +444,7 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
 
         if (configuration.http_method.empty() && urlPathHasListableGlobs(filename))
         {
-            checkExperimentalURLWildcardFromIndexPages(context);
+            checkURLWildcardFromIndexPagesAllowed(context);
             checkWholeSourceAccessForURLWildcard(context);
 
             auto object_storage_configuration = std::make_shared<StorageWebConfiguration>();
@@ -620,9 +607,9 @@ The example above pins the query to a single stream. A query reading in parallel
 
 A `_path` or `_file` predicate is applied to each address as it is generated, so the addresses it rejects are generated and counted against the limit as well; only the reading of the matching ones is skipped.
 
-### Patterns generate addresses, they do not filter a listing {#patterns-generate-addresses}
+### Generating addresses with braces {#patterns-generate-addresses}
 
-Plain HTTP offers no way to enumerate the files a server has, so a pattern in `url` is a *generator* of addresses rather than a *filter* over the files that exist. Every address the query reads has to be generated and requested, and their number is limited by [glob_expansion_max_elements](/reference/settings/session-settings/other#glob_expansion_max_elements). Addresses that turn out not to exist are skipped while reading, as long as [http_skip_not_found_url_for_globs](/reference/settings/session-settings/http#http_skip_not_found_url_for_globs) is enabled.
+If the URL path contains no `*`, `url` expands brace patterns such as `{1..10}` directly into addresses without reading a directory listing. Every address the query reads has to be generated and requested, and their number is limited by [glob_expansion_max_elements](/reference/settings/session-settings/other#glob_expansion_max_elements). Addresses that turn out not to exist are skipped while reading, as long as [http_skip_not_found_url_for_globs](/reference/settings/session-settings/http#http_skip_not_found_url_for_globs) is enabled.
 
 Object storage table functions such as [s3](/reference/functions/table-functions/s3) work the other way round: the pattern is compiled into a regular expression and matched against the listing of the bucket, so a pattern that describes an enormous key space costs nothing extra. The same pattern is therefore read in full by `s3` and rejected by `url`:
 
@@ -640,7 +627,9 @@ Use `s3` (or another object storage table function) when the pattern is meant to
 
 ## Wildcards with HTTP index pages {#wildcards-with-http-index-pages}
 
-For `url` and the `URL` table engine, ClickHouse can expand wildcards by fetching HTTP index pages (HTML or plaintext) and extracting URLs from the response body. This enables patterns like `/**/` when the server exposes directory listings.
+By default, the `url` table function and the `URL` table engine expand `*` and `**` in URL paths by extracting links from HTTP index pages (HTML or plain text). The server must expose directory listings. For example, `/data/**/part*.tsv` matches files in `/data/` and its subdirectories.
+
+Set [allow_url_wildcard_from_index_pages](/reference/settings/session-settings/allow#allow_url_wildcard_from_index_pages) to `0` to disable this feature.
 
 Notes:
 - Relative URLs are resolved against the index page URL.
@@ -657,7 +646,7 @@ Example:
 ```sql
 SELECT count()
 FROM url('https://ftp.gnu.org/gnu/wget/wget-1.21*.tar.gz', 'RawBLOB')
-SETTINGS max_threads = 1, allow_url_wildcard_from_index_pages = 1;
+SETTINGS max_threads = 1;
 ```
 
 ## Virtual Columns {#virtual-columns}

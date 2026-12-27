@@ -412,6 +412,9 @@ void Reader::init(const ReadOptions & options_, const Block & sample_block_, For
 
 const parq::FileMetaData Reader::empty_file_metadata{};
 
+/// The largest adaptive footer read, and the most bytes before the footer that `readFileFooter` keeps for the prefetcher.
+static constexpr size_t max_kept_bytes_before_footer = 2ul << 20;
+
 std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher, size_t footer_read_size)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParquetFooterReadMicroseconds);
@@ -428,7 +431,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read usually covers the footer.
     if (footer_read_size == 0)
     {
-        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20));
+        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, max_kept_bytes_before_footer));
         const bool second_read_is_cheap = prefetcher.isLocalFile()
             || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
         footer_read_size = second_read_is_cheap ? 64ul << 10 : adaptive_read_size;
@@ -436,7 +439,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     /// The read must cover at least the 8-byte trailer (metadata size + magic) so the offsets below
     /// don't underflow; an explicit `footer_read_size` smaller than that is bumped up to 8.
     size_t initial_read_size = std::min(file_size, std::max<size_t>(footer_read_size, 8));
-    PODArray<char> buf(initial_read_size);
+    PaddedPODArray<char> buf(initial_read_size);
     prefetcher.readSync(buf.data(), initial_read_size, file_size - initial_read_size);
 
     if (memcmp(buf.data() + initial_read_size - 4, "PAR1", 4) != 0)
@@ -465,6 +468,25 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
         footer->metadata, footer->serialized.data(), footer->serialized.size(), footer->column_chunk_offsets);
     checkSchemaElementEnums(footer->metadata);
     checkSchemaTree(footer->metadata);
+
+    /// The bytes before the footer are usually the page index and the last bloom filters.
+    if (metadata_size + 8 < initial_read_size)
+    {
+        size_t bytes_before_footer = initial_read_size - metadata_size - 8;
+        size_t tail_offset = file_size - initial_read_size;
+        if (initial_read_size <= max_kept_bytes_before_footer)
+        {
+            buf.resize(bytes_before_footer);
+            prefetcher.keepTail(tail_offset, std::move(buf));
+        }
+        else
+        {
+            size_t kept_bytes = std::min(bytes_before_footer, max_kept_bytes_before_footer);
+            PaddedPODArray<char> kept(kept_bytes);
+            memcpy(kept.data(), buf.data() + bytes_before_footer - kept_bytes, kept_bytes);
+            prefetcher.keepTail(tail_offset + bytes_before_footer - kept_bytes, std::move(kept));
+        }
+    }
     return footer;
 }
 
@@ -1927,7 +1949,10 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             "Requested to read row {} of a parquet file that has only {} rows", rows_to_read->back(), total_rows);
 
     if (row_groups.empty())
+    {
+        approx_total_rows_to_read = 0;
         return; // all row groups were skipped
+    }
 
     /// prepareBloomFilterCondition computes the query-constant hashes used by both the bloom filter
     /// and the dictionary filter, so run it if either is enabled.
@@ -1998,6 +2023,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         add_column_index_conditions(join_runtime_filter_column_conditions, /*from_join_runtime_filter=*/ true);
     }
 
+    initApproxTotalRowsToRead();
+
     /// A reader that only looks at the statistics does not read the file, see `serveFromColumnsCacheOnly`.
     if (only_by_statistics)
         return;
@@ -2006,6 +2033,25 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     initializePrefetches();
     cached_column_chunks.clear();
     shared_column_chunks.reset();
+}
+
+void Reader::initApproxTotalRowsToRead()
+{
+    /// TopN, bloom filters, dictionaries and the column index skip row groups or pages later, while the file is read.
+    if (format_filter_info->top_k_filter || bloom_filter_condition || join_runtime_filter_key_condition || columnIndexCanPruneRows())
+        return;
+
+    size_t rows = 0;
+    for (const RowGroup & row_group : row_groups)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        if (format_filter_info->rows_to_read)
+            rows += row_group.requested_rows_slice.second - row_group.requested_rows_slice.first;
+        else
+            rows += size_t(row_group.meta->num_rows);
+    }
+    approx_total_rows_to_read = rows;
 }
 
 bool Reader::columnIndexCanPruneRows() const
@@ -2474,16 +2520,17 @@ bool Reader::addSteps(FileSteps & file_steps)
     ///     Single-column steps could instead run in parallel, as soon as their column is decoded.
 
     /// Convert ActionsDAG to ExpressionActions.
-    std::optional<ExpressionActionsSettings> actions_settings;
+    /// Query settings, so that the steps honor e.g. short_circuit_function_evaluation.
+    ExpressionActionsSettings actions_settings;
+    if (auto context = format_filter_info->context.lock())
+        actions_settings = ExpressionActionsSettings(context);
 
     /// Slots of the intermediates the steps of the current `add_step` call pass to each other.
     UnorderedMapWithMemoryTracking<String, size_t> intermediate_slots;
 
     auto to_actions = [&] (const ActionsDAG & dag)
     {
-        if (!actions_settings.has_value())
-            actions_settings.emplace();
-        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings.value());
+        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings);
     };
 
     auto add_single_step = [&] (ExpressionActionsPtr actions, const String & filter_column_name, bool needs_filter, size_t step_idx)
@@ -2546,9 +2593,6 @@ bool Reader::addSteps(FileSteps & file_steps)
     auto add_step
         = [&](const ActionsDAG & dag, const String & filter_column_name, bool needs_filter, const AdaptivePrewhereStepOrder::Plan * plan)
     {
-        if (!actions_settings.has_value())
-            actions_settings.emplace();
-
         PrewhereExprInfo prewhere_expr_info;
         bool success = false;
         VectorWithMemoryTracking<NameAndTypePair> new_intermediates;
@@ -2569,7 +2613,7 @@ bool Reader::addSteps(FileSteps & file_steps)
 
                 success = tryBuildPrewhereSteps(
                     prewhere_info_patched,
-                    *actions_settings,
+                    actions_settings,
                     prewhere_expr_info,
                     /*force_short_circuit_execution*/ false);
             }
@@ -4067,8 +4111,12 @@ void Reader::locatePagesFromHeaders(ColumnChunk & column, const RowGroup & row_g
         if (rows_in_page > num_rows - row_idx)
             return;
         /// With small pages the walk would read about the whole chunk, and then the pages again.
-        if (page_size < 16384 && pos + page_size < chunk_end && ++small_pages == 2)
-            return;
+        if (page_size < 16384 && pos + page_size < chunk_end)
+        {
+            ++small_pages;
+            if (small_pages == 2)
+                return;
+        }
         auto & location = locations.emplace_back();
         location.offset = Int64(pos);
         location.compressed_page_size = Int32(page_size);
@@ -4521,8 +4569,12 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
         /// null_map uses standard ClickHouse convention: 1 = NULL, 0 = NOT NULL.
         /// Check if any values are null — those can't be inserted into a non-Nullable column.
         if (memchr(null_map.data(), 1, null_map.size()) != nullptr)
-            throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
-        subchunk.null_map = nullptr;
+        {
+            if (!column_info.output_holds_null)
+                throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
+        }
+        else
+            subchunk.null_map = nullptr;
     }
 
     if (subchunk.null_map && !coalesced_runs)
@@ -5291,6 +5343,7 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
 
     /// Populate null map and find how many encoded values to read.
     size_t encoded_values_to_read = 0;
+    const size_t prev_null_map_size = subchunk.null_map ? subchunk.null_map->size() : 0;
     if (single_array_level)
     {
         auto & offsets = assert_cast<ColumnArray::ColumnOffsets &>(*subchunk.arrays_offsets.at(0)).getData();
@@ -5335,6 +5388,18 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
             else
                 X(false, false, nullptr);
         }
+    }
+
+    /// Inside a requested tuple, the leaf keeps its own NULL (one definition level below the maximum), but a NULL of an
+    /// enclosing struct is still rejected. The null map has an entry per element, `encoded_values_to_read` counts the non-NULL ones.
+    if (column_info.output_holds_null && !column_info.is_requested_column && !options.format.null_as_default && !page.def.empty()
+        && (!subchunk.null_map || encoded_values_to_read != subchunk.null_map->size() - prev_null_map_size))
+    {
+        const UInt8 leaf_null_def = column_info.levels.back().def - 1;
+        if (leaf_null_def > column_info.max_array_def)
+            for (size_t i = prev_value_idx; i < page.value_idx; ++i)
+                if (page.def[i] >= column_info.max_array_def && page.def[i] < leaf_null_def)
+                    throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
     }
 
     /// Decode values.
@@ -5480,7 +5545,7 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
 
         if (output_info.idx_in_output_block.has_value() &&
             *output_info.idx_in_output_block < row_subgroup.block_missing_values.getNumColumns() &&
-            subchunk.null_map)
+            subchunk.null_map && !primitive_columns[primitive_idx].output_holds_null)
         {
             const auto & null_map = assert_cast<const ColumnUInt8 &>(*subchunk.null_map.get()).getData();
             row_subgroup.block_missing_values.setBitsFromNullMap(*output_info.idx_in_output_block, null_map);
