@@ -63,6 +63,7 @@
 #include <Storages/IStreamingStorage.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageAlias.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -1227,13 +1228,16 @@ InterpreterAlterQuery::RowExistsColumnKind InterpreterAlterQuery::getRowExistsCo
     /// alone, without the virtual columns of the engine, so it would hide the marker and turn `_row_exists = 0`
     /// into a regular update. Every caller is about to mutate the table, so ask the loaded storage.
     /// An `Alias` answers with the metadata of its target, and does not load it either, so the target is resolved
-    /// here, through the whole chain of an `Alias` to an `Alias`.
+    /// here, through the whole chain of an `Alias` to an `Alias`. A `MaterializedView` forwards the mutation to its
+    /// target table (`getStorageForMutations`) and takes the virtual columns from it, so it is followed as well.
     /// But this runs before the access check, and loading starts the engine, which a user who is not allowed to
     /// mutate the table must not cause: that takes `ALTER DELETE` or `ALTER UPDATE` on the table of the query, and
     /// `ALTER` on every target of an `Alias` (as its `mutate` and `updateLightweight` require). A user without them
     /// cannot pass the checks with any classification, so the fail-closed `Unknown` is enough for them.
+    /// The target of a `MaterializedView` is mutated with the grants on the view, so it needs no other grant.
     const auto access = context_->getAccess();
     bool may_load = true;
+    bool reached_through_alias = false;
     StoragePtr current = storage;
     for (size_t depth = 0; depth < max_storage_proxy_depth; ++depth)
     {
@@ -1241,7 +1245,7 @@ InterpreterAlterQuery::RowExistsColumnKind InterpreterAlterQuery::getRowExistsCo
         if (depth == 0)
             may_load = access->isGranted(AccessType::ALTER_DELETE, storage_id.database_name, storage_id.table_name)
                 || access->isGranted(AccessType::ALTER_UPDATE, storage_id.database_name, storage_id.table_name);
-        else
+        else if (reached_through_alias)
             may_load = may_load && access->isGranted(AccessType::ALTER, storage_id.database_name, storage_id.table_name);
 
         if (const auto * proxy = dynamic_cast<const StorageProxy *>(current.get());
@@ -1250,8 +1254,17 @@ InterpreterAlterQuery::RowExistsColumnKind InterpreterAlterQuery::getRowExistsCo
 
         current = resolveStorageProxyLoading(current);
 
-        const auto * alias = dynamic_cast<const StorageAlias *>(current.get());
-        if (!alias)
+        if (const auto * alias = dynamic_cast<const StorageAlias *>(current.get()))
+        {
+            current = alias->tryGetTargetTable();
+            reached_through_alias = true;
+        }
+        else if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(current.get()))
+        {
+            current = materialized_view->tryGetTargetTable();
+            reached_through_alias = false;
+        }
+        else
         {
             const auto metadata_snapshot = current->getInMemoryMetadataPtr(context_, false);
             return metadata_snapshot->isVirtualColumn(RowExistsColumn::name)
@@ -1259,13 +1272,12 @@ InterpreterAlterQuery::RowExistsColumnKind InterpreterAlterQuery::getRowExistsCo
                 : RowExistsColumnKind::Regular;
         }
 
-        current = alias->tryGetTargetTable();
-        /// The target of the `Alias` does not exist: the mutation is going to fail with `UNKNOWN_TABLE`.
+        /// The target of the `Alias` or `MaterializedView` does not exist: the mutation is going to fail with `UNKNOWN_TABLE`.
         if (!current)
             return RowExistsColumnKind::Unknown;
     }
 
-    /// The chain of `Alias` tables is a cycle.
+    /// The chain of `Alias` and `MaterializedView` tables is a cycle.
     return RowExistsColumnKind::Unknown;
 }
 

@@ -109,6 +109,10 @@ protected:
         DatabasePtr database;
         StoragePtr storage;
         TableLockHolder table_lock;
+        /// The storage in the catalog when it differs from `storage`: the proxy of a lazily loaded table.
+        /// `DROP` locks the storage in the catalog, which has its own lock, so it is locked as well.
+        StoragePtr catalog_storage;
+        TableLockHolder catalog_table_lock;
         String metadata_path_in_backup;
     };
 

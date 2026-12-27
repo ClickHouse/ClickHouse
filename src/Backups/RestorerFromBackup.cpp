@@ -1484,13 +1484,26 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         /// We must be able to find the database now (either because it has been just created or because it existed before this RESTORE).
         StoragePtr storage = database->getTable(resolved_id.table_name, context);
 
-        /// `MergeTreeData` looks itself up in `tables_with_same_definition` by address when restoring parts.
-        /// Leave the table unloaded if we only restore its definition.
-        if (restore_settings.shouldRestoreTableData())
-            storage = resolveStorageProxyLoading(storage);
-
         /// We will keep the table lock until this RESTORE finishes.
         auto table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
+
+        /// `MergeTreeData` looks itself up in `tables_with_same_definition` by address when restoring parts.
+        /// Leave the table unloaded if we only restore its definition.
+        /// The proxy of a lazily loaded table stays in the catalog while another query holds it, and `DROP` locks
+        /// the proxy, not the loaded storage, so the lock of the proxy is kept too.
+        StoragePtr catalog_storage;
+        TableLockHolder catalog_table_lock;
+        if (restore_settings.shouldRestoreTableData())
+        {
+            StoragePtr resolved = resolveStorageProxyLoading(storage);
+            if (resolved != storage)
+            {
+                catalog_storage = std::move(storage);
+                catalog_table_lock = std::move(table_lock);
+                storage = std::move(resolved);
+                table_lock = storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
+            }
+        }
 
         ASTPtr table_def_from_backup;
         bool is_predefined_table = false;
@@ -1502,6 +1515,8 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
                 table_info.database = database;
             table_info.storage = storage;
             table_info.table_lock = table_lock;
+            table_info.catalog_storage = catalog_storage;
+            table_info.catalog_table_lock = catalog_table_lock;
             table_def_from_backup = table_info.create_table_query;
             is_predefined_table = table_info.is_predefined_table;
         }
