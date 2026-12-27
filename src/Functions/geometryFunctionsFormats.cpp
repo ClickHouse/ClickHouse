@@ -14,71 +14,71 @@ namespace
 /// The values of the geometry data types do not keep a spatial reference identifier: only a string with EWKT
 /// or EWKB has one. The functions that write it get it with `GeometrySRID`.
 
-void asEWKT(const Geo::GeometryView & geometry, GeometrySRID srid, String & result)
+void asEWKT(const Geo::CollectionView & geometry, GeometrySRID srid, String & result)
 {
     Geo::asEWKT(geometry, srid.value, result);
 }
 
-void asEWKTWithDigits(const Geo::GeometryView & geometry, GeometrySRID srid, Int64 max_decimal_digits, String & result)
+void asEWKTWithDigits(const Geo::CollectionView & geometry, GeometrySRID srid, Int64 max_decimal_digits, String & result)
 {
     Geo::asEWKTWithDigits(geometry, srid.value, max_decimal_digits, result);
 }
 
-void asEWKB(const Geo::GeometryView & geometry, GeometrySRID srid, String & result)
+void asEWKB(const Geo::CollectionView & geometry, GeometrySRID srid, String & result)
 {
     Geo::asEWKB(geometry, srid.value, result);
 }
 
-void asEWKBWithByteOrder(const Geo::GeometryView & geometry, GeometrySRID srid, std::string_view byte_order, String & result)
+void asEWKBWithByteOrder(const Geo::CollectionView & geometry, GeometrySRID srid, std::string_view byte_order, String & result)
 {
     Geo::asEWKBWithByteOrder(geometry, srid.value, byte_order, result);
 }
 
-void asHexEWKB(const Geo::GeometryView & geometry, GeometrySRID srid, String & result)
+void asHexEWKB(const Geo::CollectionView & geometry, GeometrySRID srid, String & result)
 {
     Geo::asHexEWKB(geometry, srid.value, result);
 }
 
-void asHexEWKBWithByteOrder(const Geo::GeometryView & geometry, GeometrySRID srid, std::string_view byte_order, String & result)
+void asHexEWKBWithByteOrder(const Geo::CollectionView & geometry, GeometrySRID srid, std::string_view byte_order, String & result)
 {
     Geo::asHexEWKBWithByteOrder(geometry, srid.value, byte_order, result);
 }
 
-bool asGML(const Geo::GeometryView & geometry, GeometrySRID srid, String & result)
+bool asGML(const Geo::CollectionView & geometry, GeometrySRID srid, String & result)
 {
     return Geo::asGML(geometry, srid.value, result);
 }
 
-bool asGMLWithDigits(const Geo::GeometryView & geometry, GeometrySRID srid, Int64 max_decimal_digits, String & result)
+bool asGMLWithDigits(const Geo::CollectionView & geometry, GeometrySRID srid, Int64 max_decimal_digits, String & result)
 {
     return Geo::asGMLWithDigits(geometry, srid.value, max_decimal_digits, result);
 }
 
-bool asGMLOfVersion(Int64 version, const Geo::GeometryView & geometry, GeometrySRID srid, String & result)
+bool asGMLOfVersion(Int64 version, const Geo::CollectionView & geometry, GeometrySRID srid, String & result)
 {
     return Geo::asGMLOfVersion(version, geometry, srid.value, result);
 }
 
 bool asGMLOfVersionWithDigits(
-    Int64 version, const Geo::GeometryView & geometry, GeometrySRID srid, Int64 max_decimal_digits, String & result)
+    Int64 version, const Geo::CollectionView & geometry, GeometrySRID srid, Int64 max_decimal_digits, String & result)
 {
     return Geo::asGMLOfVersionWithDigits(version, geometry, srid.value, max_decimal_digits, result);
 }
 
 /// `ST_AsTWKB` of PostGIS has default values for all arguments after the geometry.
 
-void asTWKBWithPrecisionZ(const Geo::GeometryView & geometry, Int64 precision, Int64 precision_z, String & result)
+void asTWKBWithPrecisionZ(const Geo::CollectionView & geometry, Int64 precision, Int64 precision_z, String & result)
 {
     Geo::asTWKBWithOptions(geometry, precision, precision_z, 0, false, false, result);
 }
 
-void asTWKBWithPrecisionM(const Geo::GeometryView & geometry, Int64 precision, Int64 precision_z, Int64 precision_m, String & result)
+void asTWKBWithPrecisionM(const Geo::CollectionView & geometry, Int64 precision, Int64 precision_z, Int64 precision_m, String & result)
 {
     Geo::asTWKBWithOptions(geometry, precision, precision_z, precision_m, false, false, result);
 }
 
 void asTWKBWithSizes(
-    const Geo::GeometryView & geometry, Int64 precision, Int64 precision_z, Int64 precision_m, bool with_sizes, String & result)
+    const Geo::CollectionView & geometry, Int64 precision, Int64 precision_z, Int64 precision_m, bool with_sizes, String & result)
 {
     Geo::asTWKBWithOptions(geometry, precision, precision_z, precision_m, with_sizes, false, result);
 }
@@ -86,12 +86,12 @@ void asTWKBWithSizes(
 /// The result of a reader is a value of a geometry data type, which does not keep a spatial reference identifier:
 /// the argument with it is taken, as PostGIS has it, and not used.
 
-void geometryFromTextWithSRID(std::string_view text, Int64 /*srid*/, Geo::Geometry & result)
+void geometryFromTextWithSRID(std::string_view text, Int64 /*srid*/, Geo::GeometryOrCollection & result)
 {
     Geo::geomFromText(text, result);
 }
 
-void geometryFromWKB(std::string_view data, Geo::Geometry & result)
+void geometryFromWKB(std::string_view data, Geo::GeometryOrCollection & result)
 {
     /// WKB starts with the byte of the byte order, 0 or 1, which no hexadecimal digit is.
     if (!data.empty() && (data[0] == '\0' || data[0] == '\1'))
@@ -100,7 +100,7 @@ void geometryFromWKB(std::string_view data, Geo::Geometry & result)
         Geo::geomFromHexWKB(data, result);
 }
 
-void geometryFromWKBWithSRID(std::string_view data, Int64 /*srid*/, Geo::Geometry & result)
+void geometryFromWKBWithSRID(std::string_view data, Int64 /*srid*/, Geo::GeometryOrCollection & result)
 {
     geometryFromWKB(data, result);
 }
@@ -244,6 +244,8 @@ Returns a geometry in the TWKB ("Tiny Well-Known Binary") format, the same as `S
 
 A point of a line or of a ring that is equal to the previous one after the rounding is not written, as long as the line keeps two points and the ring four. A `Ring` is written as a polygon of one ring.
 
+A geometry collection is written as the number of its members and the members one after another, each as a geometry of its own, with its size and its bounding box if they are asked for; the bounding box of the collection is the one of all its points. A collection whose members are all empty is written as an empty collection, without the members.
+
 An exception is thrown if `precision` is out of range, and if a coordinate is too large to be written with the precision.
 )",
             "asTWKB(geometry[, precision[, precision_z[, precision_m[, with_sizes[, with_boxes]]]]])",
@@ -258,7 +260,10 @@ An exception is thrown if `precision` is out of range, and if a coordinate is to
              {"Two decimal digits", "SELECT hex(asTWKB('LINESTRING(1.25 1.5,5.75 5.5)', 2))", "420002FA01AC028407A006"},
              {"With the size and the bounding box",
               "SELECT hex(asTWKB('LINESTRING(1 1,5 5)', 0, 0, 0, true, true))",
-              "020309020802080202020808"}}),
+              "020309020802080202020808"},
+             {"A geometry collection",
+              "SELECT hex(asTWKB('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(5 5,7 8))'))",
+              "070002010002040200020A0A0406"}}),
         writer);
     registerPostGISAliases(factory, "asTWKB", {"ST_AsTWKB"});
 
@@ -273,7 +278,9 @@ The result is a value of the `Geometry` data type. Such a value does not keep a 
 
 Every function that takes a geometry also takes a `String` with WKT, so this function is only needed to get a value of the `Geometry` data type, for example to store it in a table.
 
-An exception is thrown if the text is not a geometry, and if it is a geometry collection or a curve, which the geometry data types cannot hold. Unlike PostGIS, a line of one point and a ring that is not closed or has fewer than four points are read as they are written.
+A geometry collection (`GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))`) is read as the `GeometryCollection` alternative of `Geometry`; the members of a collection inside a collection are added in its place, in their order.
+
+An exception is thrown if the text is not a geometry, and if it is a curve, which the geometry data types cannot hold. Unlike PostGIS, a line of one point and a ring that is not closed or has fewer than four points are read as they are written.
 )",
             "geometryFromText(text[, srid])",
             {{"text", "A geometry in the WKT or the EWKT format.", {"String"}},
@@ -292,7 +299,9 @@ Reads a geometry from the Well-Known Binary (WKB) or the Extended Well-Known Bin
 
 The result is a value of the `Geometry` data type. Such a value does not keep a spatial reference identifier (SRID), so the SRID of the data and the argument `srid` are not used: use `setSRID` for a geometry with an SRID. The Z and M coordinates of the data are skipped, and the bytes after the geometry are ignored.
 
-An exception is thrown if the data is not a geometry, and if it is a geometry collection or a curve, which the geometry data types cannot hold.
+A geometry collection is read as the `GeometryCollection` alternative of `Geometry`; the members of a collection inside a collection are added in its place, in their order.
+
+An exception is thrown if the data is not a geometry, and if it is a curve, which the geometry data types cannot hold.
 )",
             "geometryFromWKB(data[, srid])",
             {{"data", "A geometry in the WKB or the EWKB format: the bytes or their hexadecimal digits.", {"String"}},
@@ -315,7 +324,9 @@ Reads a geometry from the TWKB ("Tiny Well-Known Binary") format, the same as `S
 
 The result is a value of the `Geometry` data type. The size, the bounding box and the identifiers of the data are skipped, as well as the Z and M coordinates, and the bytes after the geometry are ignored. A ring that is not closed is closed.
 
-An exception is thrown if the data is not a geometry, and if it is a geometry collection, which the geometry data types cannot hold.
+A geometry collection is read as the `GeometryCollection` alternative of `Geometry`; the members of a collection inside a collection are added in its place, in their order. As in PostGIS, every member has its own precision, and it must have the same coordinates (Z, M) as the collection.
+
+An exception is thrown if the data is not a geometry.
 )",
             "geometryFromTWKB(data)",
             {{"data", "The bytes of a geometry in the TWKB format.", {"String"}}},
@@ -323,7 +334,10 @@ An exception is thrown if the data is not a geometry, and if it is a geometry co
             {{"A line", "SELECT asText(geometryFromTWKB(unhex('02000202020808')))", "LINESTRING(1 1,5 5)"},
              {"What asTWKB writes",
               "SELECT asText(geometryFromTWKB(asTWKB('LINESTRING(1.25 1.5,5.75 5.5)', 2)))",
-              "LINESTRING(1.25 1.5,5.75 5.5)"}}));
+              "LINESTRING(1.25 1.5,5.75 5.5)"},
+             {"A geometry collection",
+              "SELECT asText(geometryFromTWKB(unhex('070002010002040200020A0A0406')))",
+              "GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(5 5,7 8))"}}));
     registerPostGISAliases(factory, "geometryFromTWKB", {"ST_GeomFromTWKB"});
 }
 
@@ -338,7 +352,7 @@ REGISTER_FUNCTION(GeometryFunctionsFormatsGeoHash)
         "geoHash",
         geometryFunctionDocumentation(
             R"(
-Returns the GeoHash of a geometry, the same as `ST_GeoHash` of PostGIS: of a point, or of the centre of the bounding box of a geometry of another type. `x` is the longitude, from -180 to 180, and `y` is the latitude, from -90 to 90: an exception is thrown for a geometry outside of this range.
+Returns the GeoHash of a geometry, the same as `ST_GeoHash` of PostGIS: of a point, or of the centre of the bounding box of a geometry of another type, which for a geometry collection is the bounding box of all its members. `x` is the longitude, from -180 to 180, and `y` is the latitude, from -90 to 90: an exception is thrown for a geometry outside of this range.
 
 With `max_chars` the hash has that many characters (at most 1000: an exception is thrown for more). Without it, or if it is zero or negative, the hash of a point has 20 characters, and the hash of another geometry has as many characters as the cell that contains the whole bounding box: the larger the geometry, the shorter the hash, down to an empty string, and at most 20 characters.
 
@@ -352,8 +366,9 @@ Unlike `geohashEncode`, which takes a longitude and a latitude, this function ta
             {"The GeoHash.", {"String"}},
             {{"A point", "SELECT geoHash('POINT(-126 48)')", "c0w3hf1s70w3hf1s70w3"},
              {"Five characters", "SELECT geoHash('POINT(-126 48)', 5)", "c0w3h"},
-             {"The cell that contains a line", "SELECT geoHash('LINESTRING(-126 48,-125.9 48.1)')", "c0w3"}}),
-        writer);
+             {"The cell that contains a line", "SELECT geoHash('LINESTRING(-126 48,-125.9 48.1)')", "c0w3"},
+             {"A geometry collection", "SELECT geoHash('GEOMETRYCOLLECTION(POINT(-126 48),POINT(-125.9 48.1))', 10)", "c0w3mgnp83"}}),
+        withCollections(writer, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "geoHash", {"ST_GeoHash"});
 
     registerGeometryFunction<&Geo::geomFromGeoHashFull, &Geo::geomFromGeoHashWithPrecision>(
@@ -440,7 +455,7 @@ Returns a `LineString` or a `MultiPoint` in the Encoded Polyline Algorithm Forma
 
 `precision` is the number of decimal digits of the coordinates that are kept: 5 by default, and also if it is negative. Some services use 6.
 
-The result for an empty geometry is an empty string. An exception is thrown for a geometry of another type, if a coordinate is too large to be written with the precision, and if the precision is greater than 308 (ten to that power is not a number of `Float64`).
+The result for an empty geometry is an empty string. An exception is thrown for a geometry of another type, also for a geometry collection, as in PostGIS, if a coordinate is too large to be written with the precision, and if the precision is greater than 308 (ten to that power is not a number of `Float64`).
 
 Unlike PostGIS, which only takes a geometry with the SRID 4326, this function does not check the spatial reference identifier.
 )",
@@ -501,6 +516,8 @@ Returns a geometry as an element of KML (Keyhole Markup Language), the same as `
 Unlike PostGIS, which only takes a geometry with a spatial reference identifier and converts its coordinates to WGS 84, this function writes the coordinates as they are: convert them with `geometryTransform` first if they are not longitudes and latitudes.
 
 Returns NULL for an empty geometry (an empty string if the argument has a geometry data type, such as `Polygon`, whose result is not `Nullable`).
+
+KML has no element for a collection of geometries of different types: an exception is thrown for a geometry collection, as `ST_AsKML` of PostGIS raises an error for it, unless the collection is empty, for which the result is NULL.
 )",
             "asKML(geometry[, max_decimal_digits])",
             {{"geometry", "A geometry.", {"Geometry", "String"}},
@@ -527,7 +544,9 @@ The coordinates are written with at most `max_decimal_digits` digits after the d
 
 If the geometry has a spatial reference identifier (SRID), which only a geometry that is given as a `String` with EWKT or EWKB has, the outermost element gets the attribute `srsName="EPSG:<srid>"`. PostGIS writes the authority of the SRID from its table of spatial reference systems there; it is EPSG for most of them, and this function always writes EPSG.
 
-Returns NULL for an empty geometry (an empty string if the argument has a geometry data type, such as `Polygon`, whose result is not `Nullable`).
+A geometry collection is written as `<gml:MultiGeometry>` with every member in a `<gml:geometryMember>`, in both versions; a member that is empty is an element without content, such as `<gml:Point/>`.
+
+Returns NULL for an empty geometry (an empty string if the argument has a geometry data type, such as `Polygon`, whose result is not `Nullable`), and for a geometry collection whose members are all empty.
 )",
             "asGML([version, ]geometry[, max_decimal_digits])",
             {{"version", "The version of GML: 2 or 3. Optional, 2 by default.", {"(U)Int*"}},
@@ -544,7 +563,12 @@ Returns NULL for an empty geometry (an empty string if the argument has a geomet
               "</gml:LineStringSegment></gml:segments></gml:Curve>"},
              {"A point with an SRID, three digits after the decimal point",
               "SELECT asGML(3, 'SRID=4326;POINT(1.23456789 2.5)', 3)",
-              R"(<gml:Point srsName="EPSG:4326"><gml:pos srsDimension="2">1.235 2.5</gml:pos></gml:Point>)"}}),
+              R"(<gml:Point srsName="EPSG:4326"><gml:pos srsDimension="2">1.235 2.5</gml:pos></gml:Point>)"},
+             {"A geometry collection",
+              "SELECT asGML('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))')",
+              "<gml:MultiGeometry><gml:geometryMember><gml:Point><gml:coordinates>1,2</gml:coordinates></gml:Point>"
+              "</gml:geometryMember><gml:geometryMember><gml:LineString><gml:coordinates>0,0 1,1</gml:coordinates>"
+              "</gml:LineString></gml:geometryMember></gml:MultiGeometry>"}}),
         writer);
     registerPostGISAliases(factory, "asGML", {"ST_AsGML"});
 
@@ -559,6 +583,8 @@ A line or a polygon is the value of the attribute `d` of the element `<path>`: `
 
 A point is `cx="1" cy="-2"`, the attributes of the element `<circle>`, or `x="1" y="-2"` if `relative` is not zero. The points of a multi-point are separated by commas.
 
+The members of a geometry collection are written one after another and separated by semicolons; a member that is empty is not written.
+
 The coordinates are written with at most `max_decimal_digits` digits after the decimal point (15 by default). The result for an empty geometry is an empty string.
 
 A path of a geometry with finite coordinates has only numbers: a relative move that is larger than the largest number of `Float64` (between points at the two ends of its range) is written as two moves, a half of it each, which draw the same line.
@@ -572,7 +598,10 @@ A path of a geometry with finite coordinates has only numbers: a relative move t
              {"Relative moves", "SELECT asSVG('POLYGON((0 0,0 1,1 1,1 0,0 0))', 1)", "M 0 0 l 0 -1 1 0 0 1 z"},
              {"A point, three digits after the decimal point",
               "SELECT asSVG('POINT(1.23456789 2.5)', 0, 3)",
-              R"(cx="1.235" cy="-2.5")"}}),
+              R"(cx="1.235" cy="-2.5")"},
+             {"A geometry collection",
+              "SELECT asSVG('GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))')",
+              R"(cx="1" cy="-2";M 0 0 L 1 -1)"}}),
         writer);
     registerPostGISAliases(factory, "asSVG", {"ST_AsSVG"});
 

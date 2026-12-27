@@ -81,7 +81,6 @@ SELECT asText('POINT(1 2)', 'x'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT asText('not a geometry'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT asText(''); -- { serverError CANNOT_PARSE_TEXT }
 SELECT asText(unhex('0102')); -- { serverError INCORRECT_DATA }
-SELECT asText('GEOMETRYCOLLECTION(POINT(1 2))'); -- { serverError BAD_ARGUMENTS }
 SELECT areaCartesian('not a geometry'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT pointN('not a geometry', 1); -- { serverError CANNOT_PARSE_TEXT }
 SELECT pointN(1, 1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

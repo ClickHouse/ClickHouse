@@ -439,10 +439,6 @@ SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"MultiPoint","coordinates":[[1,2],[
 -- An integer that does not fit in 64 bits is read as it is written
 SELECT ST_AsText(ST_GeomFromGeoJSON('{"type":"Point","coordinates":[36893488147419103232,-36893488147419103232]}'));
 
--- A geometry collection cannot be held
-SELECT ST_GeomFromGeoJSON('{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT ST_GeomFromGeoJSON('{"type":"GeometryCollection","geometries":[]}'); -- { serverError BAD_ARGUMENTS }
-
 -- The text must be JSON by its grammar
 SELECT ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2]} x'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2]}{"type":"Point","coordinates":[1,2]}'); -- { serverError CANNOT_PARSE_TEXT }
@@ -465,7 +461,6 @@ SELECT ST_AsGeoJSON('POINT(1 2)', 'x'); -- { serverError ILLEGAL_TYPE_OF_ARGUMEN
 SELECT ST_AsGeoJSON('POINT(1 2)', 1, 'x'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT ST_AsGeoJSON(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT ST_AsGeoJSON('{"type":"Point","coordinates":[1,2]}'); -- { serverError CANNOT_PARSE_TEXT }
-SELECT ST_AsGeoJSON('GEOMETRYCOLLECTION(POINT(1 2))'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_GeomFromGeoJSON(); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT ST_GeomFromGeoJSON('{"type":"Point","coordinates":[1,2]}', 4326); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT ST_GeomFromGeoJSON(CAST((1, 2) AS Point)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
@@ -499,11 +494,8 @@ SELECT ST_AsText(ST_GeomFromGML('<a:Point xmlns:a="http://example.com/"><a:pos>1
 -- An empty point in a MultiPoint is skipped, and what is between the elements of pointMembers is skipped
 SELECT ST_AsText(ST_GeomFromGML('<gml:MultiPoint><gml:pointMember><gml:Point/></gml:pointMember><gml:pointMember><gml:Point><gml:pos>1 2</gml:pos></gml:Point></gml:pointMember></gml:MultiPoint>')), ST_AsText(ST_GeomFromGML('<gml:MultiPoint><gml:pointMembers> <gml:Point><gml:pos>1 2</gml:pos></gml:Point> <!-- a comment --> </gml:pointMembers></gml:MultiPoint>'));
 
--- A geometry collection and a triangle cannot be held
-SELECT ST_GeomFromGML('<gml:MultiGeometry><gml:geometryMember><gml:Point><gml:pos>1 2</gml:pos></gml:Point></gml:geometryMember></gml:MultiGeometry>'); -- { serverError BAD_ARGUMENTS }
+-- A triangle cannot be held
 SELECT ST_GeomFromGML('<gml:Triangle><gml:exterior><gml:LinearRing><gml:posList>0 0 1 0 1 1 0 0</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>'); -- { serverError BAD_ARGUMENTS }
-SELECT ST_GeomFromKML('<MultiGeometry><Point><coordinates>1,2</coordinates></Point><LineString><coordinates>1,2 3,4.5</coordinates></LineString></MultiGeometry>'); -- { serverError BAD_ARGUMENTS }
-SELECT ST_GeomFromKML('<MultiGeometry></MultiGeometry>'); -- { serverError BAD_ARGUMENTS }
 
 -- A reference to another element, a document type declaration, and an encoding that changes the bytes of ASCII are not supported
 SELECT ST_GeomFromGML('<gml:MultiPoint xmlns:xlink="http://www.w3.org/1999/xlink"><gml:pointMember><gml:Point gml:id="p"><gml:pos>1 2</gml:pos></gml:Point></gml:pointMember><gml:pointMember><gml:Point xlink:type="simple" xlink:href="#p"/></gml:pointMember></gml:MultiPoint>'); -- { serverError BAD_ARGUMENTS }

@@ -1,0 +1,33 @@
+-- The relations and the distances with the names of PostGIS for collections of geometries of different types,
+-- and the functions of the lines and of the vertices of a geometry.
+
+SELECT '-- A collection is the union of its members';
+WITH 'GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5,7 2),POLYGON((1 2,9 1,12 6,7 11,2 8,1 2),(4 4,6 4,6.5 6,4 6.5,4 4)))' AS c
+SELECT ST_Intersects(c, 'POINT(3 3)'), ST_Intersects('POINT(5 5)', c), ST_Intersects(c, 'LINESTRING(20 0,20 9)'), ST_Disjoint(c, 'POINT(5 5)'), ST_Disjoint(c, 'GEOMETRYCOLLECTION(POINT(5 5),POINT(10 1))');
+WITH 'GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5,7 2),POLYGON((1 2,9 1,12 6,7 11,2 8,1 2),(4 4,6 4,6.5 6,4 6.5,4 4)))' AS c
+SELECT ST_Covers('POLYGON((-1 -1,13 -1,13 12,-1 12,-1 -1))', c), ST_Covers('POLYGON((0 0,13 0,13 12,0 12,0 0))', c), ST_Covers('POLYGON((1 0,13 0,13 12,1 12,1 0))', c), ST_CoveredBy(c, 'POLYGON((-1 -1,13 -1,13 12,-1 12,-1 -1))');
+-- The members of one dimension are one geometry: the polygons are united, so they can overlap and share sides.
+SELECT ST_Contains(c, 'LINESTRING(1 1,7 1)'), ST_Within('POLYGON((1 1,7 1,7 3,1 3,1 1))', c), ST_Covers(c, 'POINT(4 2)'), ST_Touches(c, 'POINT(8 2)'), ST_Overlaps(c, 'POLYGON((6 1,10 1,10 3,6 3,6 1))'), ST_Relate(c, 'LINESTRING(1 1,7 1)')
+FROM (SELECT 'GEOMETRYCOLLECTION(POLYGON((0 0,4 0,4 4,0 4,0 0)),POLYGON((4 0,8 0,8 4,4 4,4 0)),POLYGON((3 1,5 1,5 3,3 3,3 1)))' AS c);
+SELECT ST_Equals('GEOMETRYCOLLECTION(LINESTRING(0 0,5 0),LINESTRING(5 0,9 0))', 'LINESTRING(0 0,9 0)'), ST_Crosses('GEOMETRYCOLLECTION(LINESTRING(0 0,5 0),LINESTRING(5 0,9 0))', 'LINESTRING(5 -1,5 1)'), ST_Relate('GEOMETRYCOLLECTION(POINT(1 1),POINT(2 2))', 'POINT(1 1)'), ST_Relate('GEOMETRYCOLLECTION(POINT(1 1),POINT(2 2))', 'POINT(1 1)', 'T*F**FFF*');
+SELECT ST_Intersects(c, 'POINT(1 1)'), ST_Disjoint(c, 'POINT(1 1)'), ST_Covers('POINT(1 1)', c), ST_Contains(c, 'POINT(1 1)'), ST_Relate(c, 'POINT(1 1)') FROM (SELECT 'GEOMETRYCOLLECTION EMPTY' AS c);
+-- A relation that does not follow from the relations of the members is not computed for members of different dimensions.
+SELECT ST_Contains('GEOMETRYCOLLECTION(POINT(10 1),POLYGON((0 0,4 0,4 4,0 4,0 0)))', 'POINT(1 1)'); -- { serverError NOT_IMPLEMENTED }
+SELECT ST_Relate('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(1 1)'); -- { serverError NOT_IMPLEMENTED }
+SELECT ST_Covers('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(10 1)'); -- { serverError NOT_IMPLEMENTED }
+
+SELECT '-- The distance and the nearest points are the ones of the nearest members';
+WITH 'GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5,7 2),POLYGON((1 2,9 1,12 6,7 11,2 8,1 2),(4 4,6 4,6.5 6,4 6.5,4 4)))' AS c
+SELECT ST_Distance(c, 'POINT(20 1)'), ST_Distance('POINT(5 5)', c), ST_DWithin(c, 'POINT(20 1)', 9.5), ST_DWithin(c, 'POINT(20 1)', 9.4), ST_AsText(ST_ClosestPoint(c, 'POINT(20 1)')), ST_AsText(ST_ShortestLine('POINT(5 5)', c)), ST_AsText(ST_ShortestLine(c, 'POINT(-3 0)'));
+SELECT ST_Distance(c, 'POINT(1 1)'), ST_AsText(ST_ClosestPoint(c, 'POINT(1 1)')), ST_AsText(ST_ShortestLine(c, 'POINT(1 1)')), ST_DWithin(c, 'POINT(1 1)', 100), ST_MaxDistance(c, 'POINT(1 1)') FROM (SELECT arrayJoin(['GEOMETRYCOLLECTION EMPTY', 'GEOMETRYCOLLECTION(POINT EMPTY,POINT(4 5))']) AS c);
+SELECT round(ST_DistanceSphere('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(10 2)'), 3), ST_AsText(closestPointSpherical('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(10 2)')), ST_AsText(shortestLineSpheroid('POINT(10 2)', 'GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))'));
+SELECT ST_MaxDistance('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(0 0)'), ST_AsText(ST_LongestLine('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(0 0)'));
+-- Every point of the second argument is within the distance of the first one.
+SELECT ST_DFullyWithin('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(1 1,6 1))', 2), ST_DFullyWithin('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(1 1,6.5 1))', 2), ST_DFullyWithin('GEOMETRYCOLLECTION(POINT(0 0),POINT(10 0))', 'LINESTRING(1 0,9 0)', 4), ST_DFullyWithin('GEOMETRYCOLLECTION(POINT(0 0),POINT(10 0))', 'LINESTRING(1 0,9 0)', 5);
+
+SELECT '-- The lines, the rings and the points of the members';
+WITH 'GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5,7 2),POLYGON((1 2,9 1,12 6,7 11,2 8,1 2),(4 4,6 4,6.5 6,4 6.5,4 4)))' AS c
+SELECT ST_HausdorffDistance(c, 'POINT(3 3)'), ST_HausdorffDistance('LINESTRING(0 7,5 3,9 8,14 5)', c), ST_FrechetDistance(c, 'LINESTRING(0 7,5 3,9 8,14 5)'), ST_MinimumClearance(c), ST_AsText(ST_MinimumClearanceLine(c), 6);
+SELECT ST_HausdorffDistance(c, 'POINT(3 3)'), ST_FrechetDistance(c, 'POINT(3 3)'), ST_MinimumClearance(c), ST_AsText(ST_MinimumClearanceLine(c)) FROM (SELECT 'GEOMETRYCOLLECTION EMPTY' AS c);
+SELECT ST_AsText(ST_Boundary(c)) FROM (SELECT arrayJoin(['GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5,7 2),POLYGON((1 2,9 1,12 6,1 2),(4 3,6 3,6 4,4 3)))', 'GEOMETRYCOLLECTION(LINESTRING(0 0,3 5),LINESTRING(3 5,7 2,11 9))', 'GEOMETRYCOLLECTION(POLYGON((0 0,6 1,5 7,0 0)))', 'GEOMETRYCOLLECTION(POINT(1 1))', 'GEOMETRYCOLLECTION EMPTY']) AS c);
+SELECT ST_AsText(ST_LineMerge(c)), ST_AsText(ST_BuildArea(c)) FROM (SELECT arrayJoin(['GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5),LINESTRING(3 5,7 2),POLYGON((1 2,9 1,12 6,1 2)))', 'GEOMETRYCOLLECTION(LINESTRING(0 0,4 0),LINESTRING(4 0,4 4),LINESTRING(4 4,0 0))', 'GEOMETRYCOLLECTION(POINT(1 1))', 'GEOMETRYCOLLECTION EMPTY']) AS c);

@@ -424,7 +424,6 @@ SELECT ST_IsValid('abc'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT ST_IsValidReason('POLYGON((0 0,1 1'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT ST_IsValidDetail(''); -- { serverError CANNOT_PARSE_TEXT }
 SELECT ST_IsValid(unhex('0101')); -- { serverError INCORRECT_DATA }
-SELECT ST_IsValid('GEOMETRYCOLLECTION(POINT(1 2))'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_IsValidReason('CIRCULARSTRING(0 0,1 1,2 0)'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_IsValid(); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT ST_IsValid('POINT(1 2)', 1, 2); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

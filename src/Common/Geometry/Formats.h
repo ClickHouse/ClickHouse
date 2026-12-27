@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Collection.h>
 #include <Common/Geometry/Geometry.h>
 
 #include <string_view>
@@ -9,8 +10,10 @@
   * The readers accept what PostGIS accepts and the writers produce what PostGIS produces (`ST_AsText`, `ST_AsBinary`
   * and so on) character for character, which differs in details from the reader of `WKT.h` that follows Boost.Geometry.
   *
-  * There are no Z and M coordinates, no spatial reference identifiers and no geometry collections in the geometry types:
-  * the readers skip Z, M and the identifier, and throw an exception for a collection and for the curved types.
+  * There are no Z and M coordinates and no spatial reference identifiers in the geometry types: the readers skip Z, M
+  * and the identifier, and throw an exception for the curved types. A collection of geometries of different types
+  * (`GEOMETRYCOLLECTION`) is read by the functions that take `GeometryOrCollection` and written by the ones
+  * that take `CollectionView`, see `Collection.h`; a reader of one geometry throws an exception for a collection.
   *
   * What a reader takes and PostGIS does not: a line of one point, a ring of fewer than four points and a ring that
   * is not closed. They are geometries that the data types can hold, so they are read as they are written.
@@ -66,12 +69,22 @@ Int32 normalizeSRID(Int32 srid);
 /// and `BAD_ARGUMENTS` if it is a geometry of a type that is not supported (`GEOMETRYCOLLECTION`, `CIRCULARSTRING`, ...).
 void readGeometryWKT(std::string_view text, Geometry & geometry, Int32 * srid = nullptr);
 
+/// The same for a text that can be a collection of geometries of different types (`GEOMETRYCOLLECTION(...)`):
+/// the members of a collection inside a collection are added in its place, in their order. All the members have
+/// the same number of coordinates, as in PostGIS. The function above throws an exception for a collection.
+void readGeometryWKT(std::string_view text, GeometryOrCollection & result, Int32 * srid = nullptr);
+
 /// WKT as `ST_AsText` writes it: `POINT(1 2)`, `MULTIPOINT((1 2),(3 4))`, `POLYGON((0 0,1 0,1 1,0 0))`, `POINT EMPTY`.
 void writeGeometryWKT(const GeometryView & geometry, String & out, int max_decimal_digits = 15);
 
 /// EWKT as `ST_AsEWKT` writes it: with `SRID=n;` in front if `srid` is positive, and with the points of a multi-point
 /// without parentheses: `SRID=4326;MULTIPOINT(1 2,3 4)`.
 void writeGeometryEWKT(const GeometryView & geometry, String & out, int max_decimal_digits = 15, Int32 srid = 0);
+
+/// The same for a geometry that can be a collection: `GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))`,
+/// `GEOMETRYCOLLECTION EMPTY`.
+void writeCollectionWKT(const CollectionView & collection, String & out, int max_decimal_digits = 15);
+void writeCollectionEWKT(const CollectionView & collection, String & out, int max_decimal_digits = 15, Int32 srid = 0);
 
 
 /// WKB, EWKB and HEXEWKB.
@@ -86,6 +99,12 @@ void readGeometryWKB(std::string_view data, Geometry & geometry, Int32 * srid = 
 /// The same for WKB or EWKB in hexadecimal digits of either letter case, as PostGIS shows geometries.
 void readGeometryHexWKB(std::string_view text, Geometry & geometry, Int32 * srid = nullptr);
 
+/// The same for data that can be a collection of geometries of different types (the type 7): the members
+/// of a collection inside a collection are added in its place, in their order. A member has the same coordinates
+/// (Z, M) as the collection. The functions above throw an exception for a collection.
+void readGeometryWKB(std::string_view data, GeometryOrCollection & result, Int32 * srid = nullptr);
+void readGeometryHexWKB(std::string_view text, GeometryOrCollection & result, Int32 * srid = nullptr);
+
 /// WKB of the standard as `ST_AsBinary` writes it. An empty point is a point with NaN coordinates;
 /// a geometry without points is written without members (`MULTIPOLYGON(EMPTY)` is the same as `MULTIPOLYGON EMPTY`).
 void writeGeometryWKB(const GeometryView & geometry, String & out, bool little_endian = true);
@@ -97,6 +116,12 @@ void writeGeometryEWKB(const GeometryView & geometry, String & out, bool little_
 /// EWKB in hexadecimal digits (upper case) as `ST_AsHEXEWKB` writes it.
 void writeGeometryHexEWKB(const GeometryView & geometry, String & out, bool little_endian = true, Int32 srid = 0);
 
+/// The same for a geometry that can be a collection: the members are written one after another, each with a header
+/// of its own and without a spatial reference identifier.
+void writeCollectionWKB(const CollectionView & collection, String & out, bool little_endian = true);
+void writeCollectionEWKB(const CollectionView & collection, String & out, bool little_endian = true, Int32 srid = 0);
+void writeCollectionHexEWKB(const CollectionView & collection, String & out, bool little_endian = true, Int32 srid = 0);
+
 
 /// TWKB ("tiny WKB", https://github.com/TWKB/Specification).
 
@@ -106,6 +131,14 @@ void writeGeometryHexEWKB(const GeometryView & geometry, String & out, bool litt
 /// in 64 bits), and `BAD_ARGUMENTS` for a collection.
 void readGeometryTWKB(std::string_view data, Geometry & geometry);
 
+/// The same for data that can be a collection of geometries of different types (the type 7): the members
+/// of a collection inside a collection are added in its place, in their order. A member is a geometry with a header
+/// of its own: it has its own precision, and its points do not continue the ones of the member before it.
+/// As in PostGIS, a member has the same coordinates (Z, M) as the collection (`INCORRECT_DATA` otherwise).
+/// The collections can be nested up to `MAX_GEOMETRY_COLLECTION_NESTING_DEPTH` levels (`TOO_DEEP_RECURSION` otherwise).
+/// The function above throws an exception for a collection.
+void readGeometryTWKB(std::string_view data, GeometryOrCollection & result);
+
 /// TWKB as `ST_AsTWKB(geometry, precision, 0, 0, with_sizes, with_boxes)` writes it. `precision` is the number of
 /// decimal digits that are kept, from -7 to 7 (`BAD_ARGUMENTS` otherwise). As in PostGIS, a point of a line or of
 /// a ring that is equal to the previous one after the rounding is not written while the line keeps two points and
@@ -113,6 +146,13 @@ void readGeometryTWKB(std::string_view data, Geometry & geometry);
 /// (PostGIS writes a wrong number then).
 void writeGeometryTWKB(
     const GeometryView & geometry, String & out, Int64 precision = 0, bool with_sizes = false, bool with_boxes = false);
+
+/// The same for a geometry that can be a collection: the number of the members and the members one after another,
+/// each as a geometry of its own, with its size and its bounding box if they are asked for. The bounding box
+/// of the collection is the one of all its points. As in PostGIS, a collection of empty members only is written
+/// as an empty collection, without the members.
+void writeCollectionTWKB(
+    const CollectionView & collection, String & out, Int64 precision = 0, bool with_sizes = false, bool with_boxes = false);
 
 
 /// GeoHash.
@@ -163,9 +203,18 @@ void readEncodedPolyline(std::string_view text, Int64 precision, Geometry & geom
 /// An empty geometry is an empty string.
 void writeSVGPath(const GeometryView & geometry, bool relative, int max_decimal_digits, String & out);
 
+/// The same for a geometry that can be a collection: the members that are not empty, separated by a semicolon,
+/// `cx="1" cy="-2";M 0 0 L 1 -1`. A relative path of a member starts with its own absolute point.
+void writeCollectionSVGPath(const CollectionView & collection, bool relative, int max_decimal_digits, String & out);
+
 /// KML as `ST_AsKML(geometry, max_decimal_digits)` writes it: `<Point><coordinates>1,2</coordinates></Point>`;
 /// a multi-geometry is a `MultiGeometry`.
 bool writeKML(const GeometryView & geometry, int max_decimal_digits, String & out);
+
+/// The same for a geometry that can be a collection. KML has no element for a collection of geometries
+/// of different types, and `ST_AsKML` raises an error for it: `BAD_ARGUMENTS` is thrown, unless the collection
+/// is empty, for which `false` is returned, as PostGIS returns NULL.
+bool writeCollectionKML(const CollectionView & collection, int max_decimal_digits, String & out);
 
 /// GML as `ST_AsGML(version, geometry, max_decimal_digits)` writes it with the default options:
 /// `<gml:Point><gml:coordinates>1,2</gml:coordinates></gml:Point>` of the version 2,
@@ -174,6 +223,13 @@ bool writeKML(const GeometryView & geometry, int max_decimal_digits, String & ou
 /// writes for an identifier of the EPSG registry (it writes another authority, or no attribute, for the other ones).
 /// Throws `BAD_ARGUMENTS` if `version` is not 2 or 3.
 bool writeGML(const GeometryView & geometry, int version, int max_decimal_digits, String & out, Int32 srid = 0);
+
+/// The same for a geometry that can be a collection, in both versions:
+/// `<gml:MultiGeometry><gml:geometryMember><gml:Point>...</gml:Point></gml:geometryMember>...</gml:MultiGeometry>`.
+/// The attribute `srsName` is written for the `MultiGeometry` only. A member that is empty is an element without
+/// content, `<gml:Point/>` (`<gml:Curve/>`, `<gml:MultiCurve/>` and `<gml:MultiSurface/>` for a line, a multi-line and
+/// a multi-polygon of the version 3), as PostGIS writes it; `false` is returned if all the members are empty.
+bool writeCollectionGML(const CollectionView & collection, int version, int max_decimal_digits, String & out, Int32 srid = 0);
 
 /// The degrees, minutes and seconds of a point as `ST_AsLatLonText(point, format)` writes them: the latitude (`y`),
 /// a space, the longitude (`x`), both in the same format; `2°19'29.928"S 3°14'3.243"W` in the default format,
@@ -199,40 +255,40 @@ void writeLatLonText(const GeometryView & point, std::string_view format, String
   */
 
 /// `ST_AsText(geometry)`, `ST_AsText(geometry, max_decimal_digits)`
-void asText(const GeometryView & geometry, String & out);
-void asTextWithDigits(const GeometryView & geometry, Int64 max_decimal_digits, String & out);
+void asText(const CollectionView & geometry, String & out);
+void asTextWithDigits(const CollectionView & geometry, Int64 max_decimal_digits, String & out);
 
 /// `ST_AsEWKT(geometry)`, `ST_AsEWKT(geometry, max_decimal_digits)`
-void asEWKT(const GeometryView & geometry, Int32 srid, String & out);
-void asEWKTWithDigits(const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, String & out);
+void asEWKT(const CollectionView & geometry, Int32 srid, String & out);
+void asEWKTWithDigits(const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, String & out);
 
 /// `ST_AsBinary(geometry)`, `ST_AsBinary(geometry, byte_order)`: the big-endian byte order if `byte_order` starts with
 /// `XDR` in any letter case, and the little-endian one otherwise, as in PostGIS.
-void asBinary(const GeometryView & geometry, String & out);
-void asBinaryWithByteOrder(const GeometryView & geometry, std::string_view byte_order, String & out);
+void asBinary(const CollectionView & geometry, String & out);
+void asBinaryWithByteOrder(const CollectionView & geometry, std::string_view byte_order, String & out);
 
 /// `ST_AsEWKB(geometry)`, `ST_AsEWKB(geometry, byte_order)`
-void asEWKB(const GeometryView & geometry, Int32 srid, String & out);
-void asEWKBWithByteOrder(const GeometryView & geometry, Int32 srid, std::string_view byte_order, String & out);
+void asEWKB(const CollectionView & geometry, Int32 srid, String & out);
+void asEWKBWithByteOrder(const CollectionView & geometry, Int32 srid, std::string_view byte_order, String & out);
 
 /// `ST_AsHEXEWKB(geometry)`, `ST_AsHEXEWKB(geometry, byte_order)`
-void asHexEWKB(const GeometryView & geometry, Int32 srid, String & out);
-void asHexEWKBWithByteOrder(const GeometryView & geometry, Int32 srid, std::string_view byte_order, String & out);
+void asHexEWKB(const CollectionView & geometry, Int32 srid, String & out);
+void asHexEWKBWithByteOrder(const CollectionView & geometry, Int32 srid, std::string_view byte_order, String & out);
 
 /// `ST_AsTWKB(geometry)`, `ST_AsTWKB(geometry, precision)`,
 /// `ST_AsTWKB(geometry, precision, precision_z, precision_m, with_sizes, with_boxes)`: the precisions of Z and M
 /// are not used and not checked, as PostGIS does for a geometry without Z and M.
-void asTWKB(const GeometryView & geometry, String & out);
-void asTWKBWithPrecision(const GeometryView & geometry, Int64 precision, String & out);
+void asTWKB(const CollectionView & geometry, String & out);
+void asTWKBWithPrecision(const CollectionView & geometry, Int64 precision, String & out);
 void asTWKBWithOptions(
-    const GeometryView & geometry, Int64 precision, Int64 precision_z, Int64 precision_m, bool with_sizes, bool with_boxes, String & out);
+    const CollectionView & geometry, Int64 precision, Int64 precision_z, Int64 precision_m, bool with_sizes, bool with_boxes, String & out);
 
 /// `ST_GeomFromText(text)` and `ST_GeomFromEWKT(text)`; `ST_GeomFromWKB(data)` and `ST_GeomFromEWKB(data)`;
 /// a geometry from hexadecimal digits; `ST_GeomFromTWKB(data)`
-void geomFromText(std::string_view text, Geometry & result);
-void geomFromWKB(std::string_view data, Geometry & result);
-void geomFromHexWKB(std::string_view text, Geometry & result);
-void geomFromTWKB(std::string_view data, Geometry & result);
+void geomFromText(std::string_view text, GeometryOrCollection & result);
+void geomFromWKB(std::string_view data, GeometryOrCollection & result);
+void geomFromHexWKB(std::string_view text, GeometryOrCollection & result);
+void geomFromTWKB(std::string_view data, GeometryOrCollection & result);
 
 /// `ST_GeoHash(geometry)`, `ST_GeoHash(geometry, max_chars)`
 bool geoHashFull(const GeometryView & geometry, String & out);
@@ -262,20 +318,20 @@ void lineFromEncodedPolylineWithPrecision(std::string_view text, Int64 precision
 
 /// `ST_AsSVG(geometry)`, `ST_AsSVG(geometry, relative)`, `ST_AsSVG(geometry, relative, max_decimal_digits)`:
 /// the path is relative if `relative` is not zero.
-void asSVG(const GeometryView & geometry, String & out);
-void asSVGRelative(const GeometryView & geometry, Int64 relative, String & out);
-void asSVGWithDigits(const GeometryView & geometry, Int64 relative, Int64 max_decimal_digits, String & out);
+void asSVG(const CollectionView & geometry, String & out);
+void asSVGRelative(const CollectionView & geometry, Int64 relative, String & out);
+void asSVGWithDigits(const CollectionView & geometry, Int64 relative, Int64 max_decimal_digits, String & out);
 
 /// `ST_AsKML(geometry)`, `ST_AsKML(geometry, max_decimal_digits)`
-bool asKML(const GeometryView & geometry, String & out);
-bool asKMLWithDigits(const GeometryView & geometry, Int64 max_decimal_digits, String & out);
+bool asKML(const CollectionView & geometry, String & out);
+bool asKMLWithDigits(const CollectionView & geometry, Int64 max_decimal_digits, String & out);
 
 /// `ST_AsGML(geometry)`, `ST_AsGML(geometry, max_decimal_digits)`: GML 2;
 /// `ST_AsGML(version, geometry)`, `ST_AsGML(version, geometry, max_decimal_digits)`
-bool asGML(const GeometryView & geometry, Int32 srid, String & out);
-bool asGMLWithDigits(const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, String & out);
-bool asGMLOfVersion(Int64 version, const GeometryView & geometry, Int32 srid, String & out);
-bool asGMLOfVersionWithDigits(Int64 version, const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, String & out);
+bool asGML(const CollectionView & geometry, Int32 srid, String & out);
+bool asGMLWithDigits(const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, String & out);
+bool asGMLOfVersion(Int64 version, const CollectionView & geometry, Int32 srid, String & out);
+bool asGMLOfVersionWithDigits(Int64 version, const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, String & out);
 
 /// `ST_AsLatLonText(point)`, `ST_AsLatLonText(point, format)`
 void asLatLonText(const GeometryView & point, String & out);

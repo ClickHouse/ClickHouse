@@ -160,6 +160,19 @@ void registerPredicate(
     FunctionDocumentation::ReturnedValue returned_value,
     FunctionDocumentation::Examples examples)
 {
+    /// A collection of geometries of different types is the union of its members. Two geometries intersect if two
+    /// of their members do, and a geometry covers a collection if it covers every member of it that has points
+    /// (and there is one: nothing covers an empty geometry): these follow from the members. The other relations are the ones of the multi-geometry of the members, if they are of one dimension.
+    GeometryFunctionOptions options = withCollections(withScalingOfLinesAndAreas({}), GeometryCollectionPolicy::Merged);
+    if (predicate == Geo::RelationPredicate::Intersects)
+        options.collections = GeometryCollectionPolicy::Any;
+    else if (predicate == Geo::RelationPredicate::Disjoint)
+        options.collections = GeometryCollectionPolicy::All;
+    else if (predicate == Geo::RelationPredicate::Covers)
+        options.collections_of_argument[1] = GeometryCollectionPolicy::AllOfSome;
+    else if (predicate == Geo::RelationPredicate::CoveredBy)
+        options.collections_of_argument[0] = GeometryCollectionPolicy::AllOfSome;
+
     registerGeometryFunction<&testRelation<predicate>>(
         factory,
         name,
@@ -169,7 +182,7 @@ void registerPredicate(
             {{"a", "The first geometry.", {"Geometry", "String"}}, {"b", "The second geometry.", {"Geometry", "String"}}},
             std::move(returned_value),
             std::move(examples)),
-        withScalingOfLinesAndAreas({}));
+        options);
     registerPostGISAliases(factory, name, {alias});
 }
 
@@ -221,7 +234,7 @@ If one of the geometries is a constant, it is prepared once for the query: after
               "SELECT relateCartesian('LINESTRING(0 0,2 0,2 2,0 0)', 'POINT(0 0)') AS by_default, "
               "relateCartesian('LINESTRING(0 0,2 0,2 2,0 0)', 'POINT(0 0)', 2) AS every_end",
               "0F1FFFFF2\tFF10FFFF2"}}),
-        withScalingOfLinesAndAreas({}));
+        withCollections(withScalingOfLinesAndAreas({}), GeometryCollectionPolicy::Merged));
     registerPostGISAliases(factory, "relateCartesian", {"ST_Relate"});
 
     registerGeometryFunction<&Geo::Relation::relateMatch>(
@@ -466,7 +479,7 @@ The intersections are found exactly; PostGIS can differ where the result depends
              {"Points",
               "SELECT geometryIsSimple('MULTIPOINT((1 1),(2 2))') AS simple, geometryIsSimple('MULTIPOINT((1 1),(2 2),(1 1))') AS repeated",
               "1\t0"}}),
-        withScalingOfLinesAndAreas({}));
+        withCollections(withScalingOfLinesAndAreas({}), GeometryCollectionPolicy::All));
     registerPostGISAliases(factory, "geometryIsSimple", {"ST_IsSimple"});
 
     registerGeometryFunction<&isRing>(

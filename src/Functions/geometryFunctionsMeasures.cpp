@@ -61,14 +61,26 @@ std::optional<Float64> distance(const GeometryView & a, const GeometryView & b, 
     return state.getSearch().distanceBetween(a, b);
 }
 
-bool closestPoint(const GeometryView & a, const GeometryView & b, DistanceState & state, Geo::Point & result)
+/// The nearest points of two collections are the ones of their members that are the nearest to each other.
+
+bool closestPoint(const Geo::CollectionView & a, const Geo::CollectionView & b, DistanceState & state, Geo::Point & result)
 {
-    return state.getSearch().closestPoint(a, b, result);
+    GeometryView nearest_a;
+    GeometryView nearest_b;
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceBetween(x, y); };
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, nearest_a, nearest_b))
+        return false;
+    return state.getSearch().closestPoint(nearest_a, nearest_b, result);
 }
 
-bool shortestLine(const GeometryView & a, const GeometryView & b, DistanceState & state, Geo::Geometry & result)
+bool shortestLine(const Geo::CollectionView & a, const Geo::CollectionView & b, DistanceState & state, Geo::Geometry & result)
 {
-    return state.getSearch().shortestLine(a, b, result);
+    GeometryView nearest_a;
+    GeometryView nearest_b;
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceBetween(x, y); };
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, nearest_a, nearest_b))
+        return false;
+    return state.getSearch().shortestLine(nearest_a, nearest_b, result);
 }
 
 bool isWithinDistance(const GeometryView & a, const GeometryView & b, Float64 distance, DistanceState & state)
@@ -210,7 +222,7 @@ The centroid of a geometry that is not convex can be outside of it: see `pointOn
              {"Points",
               "SELECT asText(centroidCartesian('MULTIPOINT((0 0),(10 0),(5 6))'))",
               "POINT(5 2)"}}),
-        withScaling({}));
+        withCollections(withScaling({}), GeometryCollectionPolicy::Highest));
     registerPostGISAliases(factory, "centroidCartesian", {"ST_Centroid"});
 
     registerGeometryFunction<&pointOnSurface>(
@@ -236,7 +248,7 @@ The result for an empty geometry is an empty point.
              {"A line",
               "SELECT asText(pointOnSurface('LINESTRING(0 0,5 1,10 0)'))",
               "POINT(5 1)"}}),
-        withScaling({}));
+        withCollections(withScaling({}), GeometryCollectionPolicy::Highest));
     registerPostGISAliases(factory, "pointOnSurface", {"ST_PointOnSurface"});
 
     /// The nearest points.
@@ -263,7 +275,7 @@ The function is fast when one of the arguments is a constant and the other one i
               "SELECT distanceCartesian('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'POINT(2 2)') AS inside, "
               "distanceCartesian('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'POINT(7 8)') AS outside",
               "0\t5"}}),
-        withScaling({}, {}, GeometryQuantity::Length));
+        withCollections(withScaling({}, {}, GeometryQuantity::Length), GeometryCollectionPolicy::Min));
     registerPostGISAliases(factory, "distanceCartesian", {"ST_Distance"});
 
     registerGeometryFunction<&closestPoint>(
@@ -333,7 +345,7 @@ The result is false if one of the geometries is empty. A negative `distance` is 
               "SELECT dWithinCartesian('POINT(1 1)', 'LINESTRING(1 5,2 7,1 9,14 12)', 4) AS within_4, "
               "dWithinCartesian('POINT(1 1)', 'LINESTRING(1 5,2 7,1 9,14 12)', 3.9) AS within_3_9",
               "1\t0"}}),
-        withScaling({}, {2}));
+        withCollections(withScaling({}, {2}), GeometryCollectionPolicy::Any));
     registerPostGISAliases(factory, "dWithinCartesian", {"ST_DWithin"});
 
     registerGeometryFunction<&isFullyWithinDistance>(
@@ -356,7 +368,7 @@ The result is false if one of the geometries is empty. A negative `distance` is 
               "SELECT dFullyWithinCartesian('POINT(1 1)', 'LINESTRING(1 5,2 7,1 9,14 12)', 20) AS within_20, "
               "dFullyWithinCartesian('POINT(1 1)', 'LINESTRING(1 5,2 7,1 9,14 12)', 10) AS within_10",
               "1\t0"}}),
-        withScaling({}, {2}));
+        withCollectionsOf(withCollections(withScaling({}, {2}), GeometryCollectionPolicy::Merged), 1, GeometryCollectionPolicy::AllOfSome));
     registerPostGISAliases(factory, "dFullyWithinCartesian", {"ST_DFullyWithin"});
 
     GeometryFunctionOptions point_only;
@@ -380,7 +392,7 @@ A point at exactly the radius from the centre is not inside. The result is `NULL
             {{"A point at the distance 0.5 from the centre",
               "SELECT pointInsideCircle('POINT(1 2)', 0.5, 2, 3) AS radius_3, pointInsideCircle('POINT(1 2)', 0.5, 2, 0.5) AS radius_0_5",
               "1\t0"}}),
-        point_only);
+        withCollections(point_only, GeometryCollectionPolicy::Null));
     registerPostGISAliases(factory, "pointInsideCircle", {"ST_PointInsideCircle"});
 
     /// The farthest points.
@@ -406,7 +418,7 @@ Of a polygon only the exterior ring is taken. The result is `NULL` if one of the
              {"The diagonal of a rectangle",
               "SELECT maxDistanceCartesian('POLYGON((0 0,4 0,4 3,0 3,0 0))')",
               "5"}}),
-        withScaling({}, {}, GeometryQuantity::Length));
+        withCollections(withScaling({}, {}, GeometryQuantity::Length), GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "maxDistanceCartesian", {"ST_MaxDistance"});
 
     registerGeometryFunction<&longestLine, &longestLineOfOne>(
@@ -430,7 +442,7 @@ The length of the line is `maxDistanceCartesian` of the geometries. Of a polygon
              {"The two vertices of a polygon that are the farthest apart",
               "SELECT asText(longestLineCartesian('POLYGON((0 0,5 0,4 3,0 3,0 0))'))",
               "LINESTRING(0 3,5 0)"}}),
-        withScaling(returns_line));
+        withCollections(withScaling(returns_line), GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "longestLineCartesian", {"ST_LongestLine"});
 
     /// Measures of similarity.
@@ -458,7 +470,7 @@ The result is `NULL` if one of the geometries is empty.
               "SELECT hausdorffDistanceCartesian('LINESTRING(130 0,0 0,0 150)', 'LINESTRING(10 10,10 150,130 10)') AS vertices, "
               "hausdorffDistanceCartesian('LINESTRING(130 0,0 0,0 150)', 'LINESTRING(10 10,10 150,130 10)', 0.5) AS densified",
               "14.142135623730951\t70"}}),
-        withScaling({}, {}, GeometryQuantity::Length));
+        withCollections(withScaling({}, {}, GeometryQuantity::Length), GeometryCollectionPolicy::LinesAndPoints));
     registerPostGISAliases(factory, "hausdorffDistanceCartesian", {"ST_HausdorffDistance"});
 
     registerGeometryFunction<static_cast<NumberOfTwo>(&Geo::frechetDistance), static_cast<NumberOfTwoAndNumber>(&Geo::frechetDistance)>(
@@ -486,7 +498,7 @@ The result is `NULL` if one of the geometries is empty.
               "SELECT frechetDistanceCartesian('LINESTRING(0 0,100 0)', 'LINESTRING(0 0,50 50,100 0)') AS vertices, "
               "frechetDistanceCartesian('LINESTRING(0 0,100 0)', 'LINESTRING(0 0,50 50,100 0)', 0.5) AS densified",
               "70.71067811865476\t50"}}),
-        withScaling({}, {}, GeometryQuantity::Length));
+        withCollections(withScaling({}, {}, GeometryQuantity::Length), GeometryCollectionPolicy::LinesAndPoints));
     registerPostGISAliases(factory, "frechetDistanceCartesian", {"ST_FrechetDistance"});
 
     registerGeometryFunction<&Geo::minimumClearance>(
@@ -504,7 +516,7 @@ It is the smallest of the distances between two different vertices of the geomet
             {{"A polygon with a vertex near its opposite side",
               "SELECT minimumClearance('POLYGON((0 0,1 0,1 1,0.5 3.2e-4,0 0))')",
               "0.00032"}}),
-        withScaling({}, {}, GeometryQuantity::Length));
+        withCollections(withScaling({}, {}, GeometryQuantity::Length), GeometryCollectionPolicy::LinesAndPoints));
     registerPostGISAliases(factory, "minimumClearance", {"ST_MinimumClearance"});
 
     registerGeometryFunction<&Geo::minimumClearanceLine>(
@@ -522,7 +534,7 @@ If the geometry has no minimum clearance (it is a point or is empty), the result
             {{"A polygon with a vertex near its opposite side",
               "SELECT asText(minimumClearanceLine('POLYGON((0 0,1 0,1 1,0.5 3.2e-4,0 0))'))",
               "LINESTRING(0.5 0.00032,0.5 0)"}}),
-        withScaling(returns_line));
+        withCollections(withScaling(returns_line), GeometryCollectionPolicy::LinesAndPoints));
     registerPostGISAliases(factory, "minimumClearanceLine", {"ST_MinimumClearanceLine"});
 
     /// Positions along a line.
@@ -672,7 +684,7 @@ The result is `NULL` if a direction is not defined (its two points are equal). W
               "angleCartesian('LINESTRING(0 0,0 1)', 'LINESTRING(0 0,1 0)') AS two_lines, "
               "angleCartesian('POINT(0 0)', 'POINT(0 1)', 'POINT(5 5)', 'POINT(6 5)') AS four_points",
               "1.5707963267948966\t1.5707963267948966\t1.5707963267948966"}}),
-        withScaling({}));
+        withCollections(withScaling({}), GeometryCollectionPolicy::Null));
     registerPostGISAliases(factory, "angleCartesian", {"ST_Angle"});
 
     registerGeometryFunction<
@@ -731,7 +743,7 @@ The function `minimumBoundingCircle` returns the circle as a polygon.
               "SELECT asText(tupleElement(minimumBoundingRadius('MULTIPOINT((0 0),(4 0),(2 1))') AS circle, 'center')) AS center, "
               "tupleElement(circle, 'radius') AS radius",
               "POINT(2 0)\t2"}}),
-        withScaling(returns_center_and_radius));
+        withCollections(withScaling(returns_center_and_radius), GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "minimumBoundingRadius", {"ST_MinimumBoundingRadius"});
 
     registerGeometryFunction<
@@ -760,7 +772,7 @@ If the geometry is one point (the radius is zero), the result is that point. The
              {"A point",
               "SELECT asText(minimumBoundingCircle('POINT(1 2)'))",
               "POINT(1 2)"}}),
-        withScaling({}));
+        withCollections(withScaling({}), GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "minimumBoundingCircle", {"ST_MinimumBoundingCircle"});
 
     registerGeometryFunction<&geometricMedian, &geometricMedianWithTolerance, &geometricMedianWithIterations, &geometricMedianWithAll>(

@@ -18,15 +18,15 @@ namespace
 
 /// The values of the geometry data types do not keep a spatial reference identifier, so a geometry with one
 /// is a string with EWKB: every function takes it as a geometry, and the ones that need the identifier get it.
-void setSRID(const Geo::GeometryView & geometry, Int64 srid, String & result)
+void setSRID(const Geo::CollectionView & geometry, Int64 srid, String & result)
 {
     if (srid < std::numeric_limits<Int32>::min() || srid > std::numeric_limits<Int32>::max())
         throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "The spatial reference identifier {} is out of range", srid);
 
-    Geo::writeGeometryHexEWKB(geometry, result, true, Geo::normalizeSRID(static_cast<Int32>(srid)));
+    Geo::writeCollectionHexEWKB(geometry, result, true, Geo::normalizeSRID(static_cast<Int32>(srid)));
 }
 
-Int64 getSRID(const Geo::GeometryView &, GeometrySRID srid)
+Int64 getSRID(const Geo::CollectionView &, GeometrySRID srid)
 {
     return srid.value;
 }

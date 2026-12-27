@@ -128,7 +128,7 @@ If `geometry` is of a geometry data type, such as `MultiPoint`, no argument is `
              {"The edges",
               "SELECT asText(delaunayTriangles('MULTIPOINT((0 0),(4 0),(1 3),(6 5))', 0, 1))",
               "MULTILINESTRING((1 3,6 5),(0 0,1 3),(0 0,4 0),(4 0,6 5),(1 3,4 0))"}}),
-        delaunay_options);
+        withCollections(delaunay_options, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "delaunayTriangles", {"ST_DelaunayTriangles"});
 
     GeometryFunctionOptions voronoi_polygons_options;
@@ -167,7 +167,7 @@ If the geometry arguments are of geometry data types, such as `MultiPoint`, and 
              {"A larger rectangle",
               "SELECT asText(voronoiPolygons('MULTIPOINT((0 0),(4 0),(1 3))', 0, 'POLYGON((-10 -10,10 -10,10 10,-10 10,-10 -10))'))",
               "MULTIPOLYGON(((2 -10,-10 -10,-10 5,2 1,2 -10)),((-10 5,-10 10,10 10,10 9,2 1,-10 5)),((10 9,10 -10,2 -10,2 1,10 9)))"}}),
-        voronoi_polygons_options);
+        withCollections(voronoi_polygons_options, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "voronoiPolygons", {"ST_VoronoiPolygons"});
 
     GeometryFunctionOptions voronoi_lines_options;
@@ -198,7 +198,7 @@ If the geometry arguments are of geometry data types, such as `MultiPoint`, and 
               "SELECT asText(voronoiLines('MULTIPOINT((0 0),(4 0),(1 3))'))",
               "MULTILINESTRING((8 7,2 1),(2 1,-4 3),(2 1,2 -4))"},
              {"Two points", "SELECT asText(voronoiLines('MULTIPOINT((0 0),(2 0))'))", "MULTILINESTRING((1 2,1 -2))"}}),
-        voronoi_lines_options);
+        withCollections(voronoi_lines_options, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "voronoiLines", {"ST_VoronoiLines"});
 
     GeometryFunctionOptions triangles_options;
@@ -231,7 +231,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, the result is of th
               "SELECT asText(triangulatePolygon('POLYGON((0 0,0 10,10 10,11 0,0 0),(2 2,5 2,3 6,2 2))'))",
               "MULTIPOLYGON(((0 0,0 10,2 2,0 0)),((3 6,2 2,0 10,3 6)),((5 2,10 10,11 0,5 2)),((5 2,0 0,2 2,5 2)),"
               "((10 10,3 6,0 10,10 10)),((0 0,5 2,11 0,0 0)),((10 10,5 2,3 6,10 10)))"}}),
-        triangles_options);
+        withCollections(triangles_options, GeometryCollectionPolicy::Highest));
     registerPostGISAliases(factory, "triangulatePolygon", {"ST_TriangulatePolygon"});
 
     registerGeometryFunction<
@@ -265,7 +265,7 @@ Where several triangles have equal edges, as the points of a regular grid do, th
              {"Polygons",
               "SELECT asText(concaveHull('MULTIPOLYGON(((0 0,0 2,2 2,2 0,0 0)),((5 0,5 2,7 2,7 0,5 0)))', 0.5))",
               "POLYGON((5 0,2 0,0 0,0 2,2 2,5 2,7 2,7 0,5 0))"}}),
-        withScaling({}));
+        withCollections(withScaling({}), GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "concaveHull", {"ST_ConcaveHull"});
 
     GeometryFunctionOptions circle_options;
@@ -401,7 +401,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(simplifyPreserveTopology('POLYGON((0 0,0 10,5 10.2,10 10,10 0,5 0.3,0 0))', 100)) AS preserved, "
               "asText(simplify('POLYGON((0 0,0 10,5 10.2,10 10,10 0,5 0.3,0 0))', 100)) AS simplified",
               "POLYGON((10 0,0 10,10 10,10 0))\t\\N"}}),
-        withScalingOfLinesAndAreas(same_type, {1}));
+        withCollections(withScalingOfLinesAndAreas(same_type, {1}), GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "simplifyPreserveTopology", {"ST_SimplifyPreserveTopology"});
 }
 

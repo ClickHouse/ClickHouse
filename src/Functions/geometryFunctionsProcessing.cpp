@@ -60,7 +60,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(simplify('POLYGON((0 0,1 0,1 1,0 1,0 0))', 10)) AS removed, "
               "asText(simplify('POLYGON((0 0,1 0,1 1,0 1,0 0))', 10, true)) AS preserved",
               "\\N\tPOLYGON((0 0,1 0,1 1,0 0))"}}),
-        same_type);
+        withCollections(same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "simplify", {"ST_Simplify"});
 
     GeometryFunctionOptions of_area_tolerance = withScalingOfLinesAndAreas(same_type);
@@ -91,7 +91,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
             {{"A line",
               "SELECT asText(simplifyVW('LINESTRING(5 2,3 8,6 20,7 25,10 10)', 30))",
               "LINESTRING(5 2,7 25,10 10)"}}),
-        of_area_tolerance);
+        withCollections(of_area_tolerance, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "simplifyVW", {"ST_SimplifyVW"});
 
     registerGeometryFunction<&Geo::chaikinSmoothing, &Geo::chaikinSmoothingIterations, &Geo::chaikinSmoothingPreserveEndPoints>(
@@ -123,7 +123,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(chaikinSmoothing('POLYGON((0 0,8 0,8 8,0 8,0 0))')) AS smoothed, "
               "asText(chaikinSmoothing('POLYGON((0 0,8 0,8 8,0 8,0 0))', 1, true)) AS with_the_first_vertex",
               "POLYGON((2 0,6 0,8 2,8 6,6 8,2 8,0 6,0 2,2 0))\tPOLYGON((0 0,6 0,8 2,8 6,6 8,2 8,0 6,0 0))"}}),
-        same_type);
+        withCollections(same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "chaikinSmoothing", {"ST_ChaikinSmoothing"});
 
     registerGeometryFunction<&Geo::convexHullGeometry>(
@@ -152,7 +152,7 @@ The function `polygonConvexHullCartesian` calculates the same hull and returns i
              {"Points on one line",
               "SELECT asText(convexHullCartesian('LINESTRING(0 0,2 2,4 4)'))",
               "LINESTRING(0 0,4 4)"}}),
-        withScaling({}));
+        withCollectionAsPoints(withScaling({})));
     registerPostGISAliases(factory, "convexHullCartesian", {"ST_ConvexHull"});
 
     registerGeometryFunction<&Geo::orientedEnvelope>(
@@ -181,7 +181,7 @@ The function `polygonMinimumRotatedRectangleCartesian` calculates the same recta
              {"A rotated rectangle",
               "SELECT asText(orientedEnvelope('LINESTRING(0 0,5 5,2 3)'))",
               "POLYGON((5 5,0 0,-0.5 0.5,4.5 5.5,5 5))"}}),
-        withScaling({}));
+        withCollections(withScaling({}), GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "orientedEnvelope", {"ST_OrientedEnvelope"});
 
     registerGeometryFunction<&Geo::lineMerge, &Geo::lineMergeDirected>(
@@ -207,7 +207,8 @@ The result is a `LineString` if there is one line after the joining, and a `Mult
              {"Lines of opposite directions",
               "SELECT asText(lineMerge('MULTILINESTRING((0 0,1 1),(2 2,1 1))')) AS merged, "
               "asText(lineMerge('MULTILINESTRING((0 0,1 1),(2 2,1 1))', true)) AS directed",
-              "LINESTRING(0 0,1 1,2 2)\tMULTILINESTRING((0 0,1 1),(2 2,1 1))"}}));
+              "LINESTRING(0 0,1 1,2 2)\tMULTILINESTRING((0 0,1 1),(2 2,1 1))"}}),
+        withEmptyCollectionAsItIs(withCollections({}, GeometryCollectionPolicy::Lines)));
     registerPostGISAliases(factory, "lineMerge", {"ST_LineMerge"});
 
     registerGeometryFunction<&Geo::snap>(
@@ -237,7 +238,7 @@ If both geometries are of geometry data types, such as `LineString`, and no argu
              {"A vertex and a segment of a polygon are snapped to a line",
               "SELECT asText(geometrySnap('POLYGON((0 0,10 0,10 10,0 10,0 0))', 'LINESTRING(10.3 10.2,5 -0.5)', 1))",
               "POLYGON((0 0,5 -0.5,10 0,10.3 10.2,0 10,0 0))"}}),
-        withScaling(same_type, {2}));
+        withCollectionsOf(withCollections(withScaling(same_type, {2}), GeometryCollectionPolicy::Each), 1, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "geometrySnap", {"ST_Snap"});
 
     /// Without a seed every row gets its own points, so the function is not a constant even for constant arguments.

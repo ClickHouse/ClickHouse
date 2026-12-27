@@ -4,6 +4,7 @@
 #include <Functions/geometryConverters.h>
 
 #include <Columns/IColumn.h>
+#include <Common/Geometry/Collection.h>
 #include <Common/Geometry/Geometry.h>
 
 #include <array>
@@ -148,6 +149,9 @@ struct GeometryFunctionRow
     const Int32 * srids = nullptr;
     /// By the position of the argument; only the positions of arrays of geometries are filled.
     const std::span<const Geo::GeometryView> * geometry_arrays = nullptr;
+    /// By the position of the argument; only the positions of geometries are filled: the geometry as a collection,
+    /// for a function that takes one (`Geo::CollectionView`). A geometry that is not a collection is its only member.
+    const Geo::CollectionView * collections = nullptr;
     /// By the position of the argument: the columns of the other arguments, to be asked for the value of `row`.
     const IColumn * const * columns = nullptr;
     size_t row = 0;
@@ -155,6 +159,8 @@ struct GeometryFunctionRow
     GeometryFunctionState * state = nullptr;
 
     Geo::Geometry * result_geometry = nullptr;
+    /// The result of a function that can return a collection (`Geo::GeometryOrCollection`).
+    Geo::GeometryOrCollection * result_collection = nullptr;
     Geo::Vector<Geo::Geometry> * result_geometries = nullptr;
     Geo::Point result_point;
     String * result_string = nullptr;
@@ -173,6 +179,64 @@ struct GeometryFunctionOverload
     bool (*invoke)(GeometryFunctionRow &) = nullptr;
     /// Creates the state of the function, if it has one.
     std::unique_ptr<GeometryFunctionState> (*create_state)() = nullptr;
+    /// The positions of the arguments that the function takes as `Geo::CollectionView`, a bit for every position:
+    /// it works with a collection of geometries of different types there.
+    UInt8 collection_positions = 0;
+    /// The result is `Geo::GeometryOrCollection`: it can be a collection.
+    bool returns_collection = false;
+};
+
+/// What a function does with an argument that is a collection of geometries of different types (`GEOMETRYCOLLECTION`),
+/// if the function itself takes one geometry there (`Geo::GeometryView`). PostGIS has an answer for a collection
+/// in nearly every function, and for many of them it follows from the answers for the members.
+enum class GeometryCollectionPolicy : UInt8
+{
+    /// The function does not work with collections: an exception.
+    Reject,
+    /// The function has no result for a collection (NULL), as for a geometry of a type that it does not work with.
+    Null,
+    /// The function returns a collection as it is: for a function that changes only geometries of some types,
+    /// and a collection is not one of them.
+    Same,
+    /// The function is called for every member, and the results are the members of the result, which is a collection:
+    /// for a function of one geometry argument that returns a geometry (the functions that move the points).
+    /// A member without a result is left out.
+    Each,
+    /// The function is called for every member, and the arrays that it returns are put together into one:
+    /// for a function that returns the parts of a geometry as an array.
+    Concat,
+    /// The function is called for every member, and the result is the union of the results: for a function
+    /// whose result for a union of geometries is the union of its results for them (the buffer).
+    UnionOfEach,
+    /// The function is given all the points of the members as one `MultiPoint`: for a function of the set of the points
+    /// of a geometry (a hull, a bounding box, a triangulation of the vertices).
+    Points,
+    /// The function is given the members of the highest dimension that the collection has, as one `MultiPolygon`,
+    /// `MultiLineString` or `MultiPoint`: for a function that looks only at them, as the centroid does.
+    Highest,
+    /// The function is given the lines and the rings of the members as one `MultiLineString`: for a function
+    /// that looks only at the lines of a geometry (the merging of lines).
+    Lines,
+    /// The same with the points of the members, each as a line of one point: for a function that looks only
+    /// at the vertices and the segments of a geometry (the Hausdorff distance, the minimum clearance).
+    LinesAndPoints,
+    /// The function is given all the members as one `MultiPolygon`, `MultiLineString` or `MultiPoint`
+    /// if they are of one dimension, and it is not implemented for a collection of points, lines and areas together:
+    /// for a function whose answer for such a collection does not follow from the answers for the members
+    /// (the relation of two geometries).
+    Merged,
+    /// The function is called for every member (for every pair of members if two arguments are collections),
+    /// and the result is the sum, the least, the largest of the results, or whether all or any of them are true.
+    /// The members without a result do not count. The sum of nothing is zero, all of nothing is true, any of nothing
+    /// is false, and the least and the largest of nothing is no result.
+    Sum,
+    Min,
+    Max,
+    All,
+    Any,
+    /// As `All`, but the members without points are not looked at, and the result is false if there is no other member:
+    /// for a relation that nothing has with an empty geometry (a geometry covers no empty geometry).
+    AllOfSome,
 };
 
 /// What a number of a function is, by how it changes when the unit of the coordinates does.
@@ -263,6 +327,10 @@ struct GeometryFunctionOptions
     /// for every element of the array: for the functions that return a value for each of them, in their order.
     bool null_elements_as_empty = false;
 
+    /// An element of an array of geometries that is a collection is its members, one after another: for the functions
+    /// of all the geometries of an array together (their union, the collection of them).
+    bool collections_in_arrays_as_members = false;
+
     /// An empty string is NULL and not a text that cannot be parsed. It is for the functions that leave `Nullable`
     /// to the default implementation: when the result cannot be inside `Nullable` (it is `Geometry`), that gives
     /// the function the default value, an empty string, in place of NULL.
@@ -273,6 +341,21 @@ struct GeometryFunctionOptions
 
     /// The function multiplies coordinates by each other: see `GeometryFunctionScaling`.
     std::optional<GeometryFunctionScaling> scaling;
+
+    /// See `GeometryCollectionPolicy`: for every geometry argument, and for the ones that have another policy
+    /// (by the number of the geometry argument, counting only them, from zero). The arguments that are called for
+    /// every member have one policy; `Points` and `Highest` can be the policy of another argument next to them.
+    GeometryCollectionPolicy collections = GeometryCollectionPolicy::Reject;
+    std::array<std::optional<GeometryCollectionPolicy>, 4> collections_of_argument;
+
+    /// For a function whose result can be a collection (`Geo::GeometryOrCollection`): it is one only if an argument is.
+    /// Then the result has a geometry data type if the arguments have (see `result_kind`), and it is `Geometry`
+    /// otherwise; without it the result is always `Geometry`.
+    bool returns_collection_only_for_collections = false;
+
+    /// With the policy `Points` or `Highest`: if the collection has no points and the result is an empty geometry,
+    /// the result is the collection without members, as PostGIS returns its argument in this case.
+    bool returns_empty_collection_as_it_is = false;
 
     /// What an array without the name of a geometry data type is. `MultiPoint`, `LineString` and `Ring` are names
     /// of one type, `Array(Point)`, and so are `MultiLineString` and `Polygon`, and a function of arrays
@@ -322,6 +405,51 @@ inline GeometryFunctionOptions withScalingOfAreas(GeometryFunctionOptions option
     return options;
 }
 
+/// The options of a function that has a way with collections of geometries of different types: see `GeometryCollectionPolicy`.
+inline GeometryFunctionOptions withCollections(GeometryFunctionOptions options, GeometryCollectionPolicy policy)
+{
+    options.collections = policy;
+    return options;
+}
+
+/// The options of a function of the points of a geometry that returns a collection without points as it is.
+inline GeometryFunctionOptions withCollectionAsPoints(GeometryFunctionOptions options)
+{
+    options.collections = GeometryCollectionPolicy::Points;
+    options.returns_empty_collection_as_it_is = true;
+    return options;
+}
+
+/// The options of a function whose result for a collection without points, if it is nothing, is the collection
+/// without members, as PostGIS returns it.
+inline GeometryFunctionOptions withEmptyCollectionAsItIs(GeometryFunctionOptions options)
+{
+    options.returns_empty_collection_as_it_is = true;
+    return options;
+}
+
+/// The options of a function of the geometries of an array that takes the members of the collections among them.
+inline GeometryFunctionOptions withCollectionsInArraysAsMembers(GeometryFunctionOptions options)
+{
+    options.collections_in_arrays_as_members = true;
+    return options;
+}
+
+/// The options of a function that returns `Geo::GeometryOrCollection`, which is a collection only for a collection.
+inline GeometryFunctionOptions withCollectionOnlyForCollections(GeometryFunctionOptions options)
+{
+    options.returns_collection_only_for_collections = true;
+    return options;
+}
+
+/// The same with another policy for a geometry argument: `argument` is its number, counting only the geometry
+/// arguments, from zero.
+inline GeometryFunctionOptions withCollectionsOf(GeometryFunctionOptions options, size_t argument, GeometryCollectionPolicy policy)
+{
+    options.collections_of_argument.at(argument) = policy;
+    return options;
+}
+
 struct GeometryFunctionDefinition
 {
     String name;
@@ -352,6 +480,17 @@ struct Parameter<const Geo::GeometryView &>
     static constexpr bool is_result = false;
     static constexpr auto argument = GeometryFunctionArgument::Geometry;
     static const Geo::GeometryView & get(GeometryFunctionRow & row, size_t position) { return row.geometries[position]; }
+};
+
+/// A geometry that can be a collection of geometries of different types.
+template <>
+struct Parameter<const Geo::CollectionView &>
+{
+    static constexpr bool is_argument = true;
+    static constexpr bool is_result = false;
+    static constexpr bool takes_collection = true;
+    static constexpr auto argument = GeometryFunctionArgument::Geometry;
+    static const Geo::CollectionView & get(GeometryFunctionRow & row, size_t position) { return row.collections[position]; }
 };
 
 template <>
@@ -441,6 +580,54 @@ struct Parameter<Geo::Geometry &>
     static constexpr bool is_result = true;
     static constexpr auto result = GeometryFunctionResult::Geometry;
     static Geo::Geometry & get(GeometryFunctionRow & row, size_t) { return *row.result_geometry; }
+};
+
+/// The members of two geometries that can be collections that are the nearest to each other, by a function of the distance
+/// between two geometries (it returns nothing if one of them is empty): the functions of the nearest points
+/// of two geometries are computed for them. False if there are no such members.
+template <typename Distance>
+bool findNearestMembers(
+    const Geo::CollectionView & a,
+    const Geo::CollectionView & b,
+    Distance && distance,
+    Geo::GeometryView & nearest_a,
+    Geo::GeometryView & nearest_b)
+{
+    /// Two geometries that are not collections.
+    if (a.members.size() == 1 && b.members.size() == 1)
+    {
+        nearest_a = a.members[0];
+        nearest_b = b.members[0];
+        return true;
+    }
+
+    std::optional<Float64> nearest;
+    for (const Geo::GeometryView & member_a : a.members)
+    {
+        for (const Geo::GeometryView & member_b : b.members)
+        {
+            Geo::checkInterrupt();
+            const std::optional<Float64> current = distance(member_a, member_b);
+            if (current && (!nearest || *current < *nearest))
+            {
+                nearest = current;
+                nearest_a = member_a;
+                nearest_b = member_b;
+            }
+        }
+    }
+    return nearest.has_value();
+}
+
+/// A geometry that can be a collection of geometries of different types.
+template <>
+struct Parameter<Geo::GeometryOrCollection &>
+{
+    static constexpr bool is_argument = false;
+    static constexpr bool is_result = true;
+    static constexpr bool returns_collection = true;
+    static constexpr auto result = GeometryFunctionResult::Geometry;
+    static Geo::GeometryOrCollection & get(GeometryFunctionRow & row, size_t) { return *row.result_collection; }
 };
 
 template <>
@@ -572,11 +759,21 @@ struct Thunk<function, Return (*)(Parameters...)>
         auto add_parameter = [&]<typename T>(std::type_identity<T>)
         {
             if constexpr (Parameter<T>::is_argument)
+            {
+                if constexpr (requires { Parameter<T>::takes_collection; })
+                    overload.collection_positions |= static_cast<UInt8>(1U << overload.arguments.size());
                 overload.arguments.push_back(Parameter<T>::argument);
+            }
             else if constexpr (Parameter<T>::is_result)
+            {
                 overload.result = Parameter<T>::result;
+                if constexpr (requires { Parameter<T>::returns_collection; })
+                    overload.returns_collection = true;
+            }
             else if constexpr (requires { Parameter<T>::create; })
+            {
                 overload.create_state = &Parameter<T>::create;
+            }
         };
         (add_parameter(std::type_identity<Parameters>{}), ...);
 
@@ -635,6 +832,8 @@ public:
     {
         /// The kind of every geometry, if it is known from the type.
         std::optional<GeometryKind> kind;
+        /// The type is `GeometryCollection`: every row is a collection of geometries of different types.
+        bool is_collection = false;
         /// A row can be NULL (the type is a `Variant` or `Nullable`).
         bool can_be_null = false;
         /// The geometries are parsed from strings.
@@ -656,7 +855,12 @@ public:
     GeometryArgument & operator=(const GeometryArgument &) = delete;
 
     /// The geometry of the row: false if the row is NULL. The view is valid until the next call.
+    /// Throws if the row is a collection of geometries of different types.
     bool get(size_t row, Geo::GeometryView & view);
+
+    /// The same for a row that can be a collection: its members. A geometry that is not a collection is the only member.
+    /// The views are valid until the next call.
+    bool getMembers(size_t row, Geo::CollectionView & collection);
 
     /// The spatial reference identifier of the geometry that the last call returned: zero if it has none.
     [[nodiscard]] Int32 getSRID() const;
@@ -675,6 +879,9 @@ private:
 /// Z and M coordinates are skipped. The spatial reference identifier is written to `srid` if it is not null
 /// (zero if the string has none).
 void readGeometryFromString(std::string_view data, Geo::Geometry & geometry, Int32 * srid = nullptr);
+
+/// The same for a string that can be a collection of geometries of different types.
+void readGeometryFromString(std::string_view data, Geo::GeometryOrCollection & result, Int32 * srid = nullptr);
 
 
 /** The column of the results of a function that returns geometries: a column of `Geometry`,
@@ -710,6 +917,10 @@ public:
     void add(const Geo::Geometry & geometry);
 
     void addPoint(const Geo::Point & point);
+
+    /// A collection of geometries of different types, into a column of `Geometry`: the members in their order.
+    /// A `Ring` is added as the polygon of this ring.
+    void addCollection(std::span<const Geo::Geometry> members);
 
     ColumnPtr finalize();
 

@@ -17,6 +17,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_PARSE_TEXT;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace Geo
@@ -53,8 +54,8 @@ namespace
 class WKTReader
 {
 public:
-    WKTReader(std::string_view text, Geometry & geometry_)
-        : begin(text.data()), pos(text.data()), end(text.data() + text.size()), geometry(geometry_)
+    WKTReader(std::string_view text, GeometryOrCollection & result_)
+        : begin(text.data()), pos(text.data()), end(text.data() + text.size()), result(result_)
     {
     }
 
@@ -73,7 +74,16 @@ public:
         if (srid)
             *srid = parsed_srid;
 
-        readGeometry();
+        if (tryKeyword("GEOMETRYCOLLECTION"))
+        {
+            result.startCollection();
+            readCollection(1);
+        }
+        else
+        {
+            geometry = &result.startGeometry();
+            readGeometry();
+        }
 
         skipWhitespace();
         if (pos != end)
@@ -84,12 +94,25 @@ private:
     const char * begin;
     const char * pos;
     const char * end;
-    Geometry & geometry;
+    GeometryOrCollection & result;
+    /// The geometry that is read now: the result, or a member of the collection.
+    Geometry * geometry = nullptr;
 
     /// The number of coordinates of every point; zero until it is known.
     int coordinate_count = 0;
     /// It is known from `Z`, `M` or `ZM`.
     bool has_qualifier = false;
+    /// The qualifier is `M`.
+    bool is_measured = false;
+
+    /// What the points of a geometry have besides `x` and `y`: all the members of a collection have the same.
+    struct Dimensions
+    {
+        int coordinate_count = 2;
+        bool is_measured = false;
+
+        bool operator==(const Dimensions &) const = default;
+    };
 
     [[noreturn]] void fail(const char * description) const
     {
@@ -299,7 +322,7 @@ private:
         while (true)
         {
             skipWhitespace();
-            geometry.add(readPoint());
+            geometry->add(readPoint());
             if (tryChar(')'))
                 return;
             expect(',');
@@ -314,7 +337,7 @@ private:
             skipWhitespace();
             expect('(');
             readPoints();
-            geometry.endPart();
+            geometry->endPart();
             skipWhitespace();
             if (tryChar(')'))
                 return;
@@ -335,12 +358,12 @@ private:
             else if (tryChar('('))
             {
                 skipWhitespace();
-                geometry.add(readPoint());
+                geometry->add(readPoint());
                 expect(')');
             }
             else
             {
-                geometry.add(readPoint());
+                geometry->add(readPoint());
             }
             skipWhitespace();
             if (tryChar(')'))
@@ -363,7 +386,7 @@ private:
                 expect('(');
                 readPoints();
             }
-            geometry.endPart();
+            geometry->endPart();
             skipWhitespace();
             if (tryChar(')'))
                 return;
@@ -385,7 +408,7 @@ private:
                 expect('(');
                 readRings();
             }
-            geometry.endPolygon();
+            geometry->endPolygon();
             skipWhitespace();
             if (tryChar(')'))
                 return;
@@ -406,7 +429,7 @@ private:
         };
 
         static constexpr std::string_view unsupported_types[] = {
-            "GEOMETRYCOLLECTION", "CIRCULARSTRING", "COMPOUNDCURVE", "CURVEPOLYGON", "MULTICURVE", "MULTISURFACE",
+            "CIRCULARSTRING", "COMPOUNDCURVE", "CURVEPOLYGON", "MULTICURVE", "MULTISURFACE",
             "POLYHEDRALSURFACE", "TRIANGLE", "TIN",
         };
 
@@ -415,7 +438,7 @@ private:
         {
             if (tryKeyword(name))
             {
-                geometry.clear(type);
+                geometry->clear(type);
                 found = true;
                 break;
             }
@@ -431,9 +454,18 @@ private:
 
         skipWhitespace();
         if (tryKeyword("ZM"))
+        {
             coordinate_count = 4;
-        else if (tryKeyword("Z") || tryKeyword("M"))
+        }
+        else if (tryKeyword("Z"))
+        {
             coordinate_count = 3;
+        }
+        else if (tryKeyword("M"))
+        {
+            coordinate_count = 3;
+            is_measured = true;
+        }
         has_qualifier = coordinate_count != 0;
 
         skipWhitespace();
@@ -441,11 +473,11 @@ private:
             return;
 
         expect('(');
-        switch (geometry.type)
+        switch (geometry->type)
         {
             case GeometryType::Point:
                 skipWhitespace();
-                geometry.add(readPoint());
+                geometry->add(readPoint());
                 expect(')');
                 break;
             case GeometryType::LineString:
@@ -466,6 +498,65 @@ private:
             case GeometryType::Ring:
             case GeometryType::Box:
                 break;
+        }
+    }
+
+    /// The members of a collection, after its name: `[ "Z" | "M" | "ZM" ] ( "EMPTY" | "(" geometry { "," geometry } ")" )`.
+    /// The members of a collection inside it are added in its place. All the members have the same dimensions,
+    /// which are the ones of the qualifier of the collection if it has one; a member that is empty and has
+    /// no qualifier is of two dimensions. Returns the dimensions.
+    Dimensions readCollection(size_t depth)
+    {
+        if (depth > MAX_GEOMETRY_COLLECTION_NESTING_DEPTH)
+            throw Exception(
+                ErrorCodes::TOO_DEEP_RECURSION,
+                "Cannot parse a geometry from WKT: geometry collections are nested deeper than {} levels",
+                MAX_GEOMETRY_COLLECTION_NESTING_DEPTH);
+
+        std::optional<Dimensions> dimensions;
+        skipWhitespace();
+        if (tryKeyword("ZM"))
+            dimensions = Dimensions{4, false};
+        else if (tryKeyword("Z"))
+            dimensions = Dimensions{3, false};
+        else if (tryKeyword("M"))
+            dimensions = Dimensions{3, true};
+
+        skipWhitespace();
+        if (tryKeyword("EMPTY"))
+            return dimensions.value_or(Dimensions{});
+
+        expect('(');
+        while (true)
+        {
+            /// A member can be `POINT EMPTY`, which reads no number: the members are counted here.
+            checkInterrupt();
+            skipWhitespace();
+
+            Dimensions member;
+            if (tryKeyword("GEOMETRYCOLLECTION"))
+            {
+                member = readCollection(depth + 1);
+            }
+            else
+            {
+                coordinate_count = 0;
+                has_qualifier = false;
+                is_measured = false;
+                geometry = &result.addMember(GeometryType::Point);
+                readGeometry();
+                member = Dimensions{coordinate_count == 0 ? 2 : coordinate_count, is_measured};
+            }
+
+            if (!dimensions)
+                dimensions = member;
+            else if (!(member == *dimensions))
+                fail("the members of a geometry collection have different dimensions");
+
+            skipWhitespace();
+            if (tryChar(')'))
+                return *dimensions;
+            expect(',');
         }
     }
 };
@@ -630,6 +721,33 @@ void appendWKT(const GeometryView & geometry, int max_decimal_digits, bool is_ex
     }
 }
 
+/// `GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,1 1))`, `GEOMETRYCOLLECTION EMPTY`; a geometry that is not
+/// a collection as it is.
+void appendCollectionWKT(const CollectionView & collection, int max_decimal_digits, bool is_extended, String & out)
+{
+    if (!collection.is_collection)
+    {
+        appendWKT(collection.members.front(), max_decimal_digits, is_extended, out);
+        return;
+    }
+
+    out += "GEOMETRYCOLLECTION";
+    if (collection.members.empty())
+    {
+        out += " EMPTY";
+        return;
+    }
+    out += '(';
+    for (size_t i = 0; i < collection.members.size(); ++i)
+    {
+        checkInterrupt();
+        if (i != 0)
+            out += ',';
+        appendWKT(collection.members[i], max_decimal_digits, is_extended, out);
+    }
+    out += ')';
+}
+
 int clampDigits(Int64 max_decimal_digits)
 {
     return static_cast<int>(std::clamp<Int64>(max_decimal_digits, 0, 1000));
@@ -637,10 +755,38 @@ int clampDigits(Int64 max_decimal_digits)
 
 }
 
+void readGeometryWKT(std::string_view text, GeometryOrCollection & result, Int32 * srid)
+{
+    result.startGeometry().clear(GeometryType::Point);
+    WKTReader(text, result).read(srid);
+}
+
 void readGeometryWKT(std::string_view text, Geometry & geometry, Int32 * srid)
 {
-    geometry.clear(GeometryType::Point);
-    WKTReader(text, geometry).read(srid);
+    GeometryOrCollection result;
+    std::swap(result.geometry, geometry);
+    readGeometryWKT(text, result, srid);
+    if (result.is_collection)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type GEOMETRYCOLLECTION are not supported");
+    std::swap(result.geometry, geometry);
+}
+
+void writeCollectionWKT(const CollectionView & collection, String & out, int max_decimal_digits)
+{
+    out.clear();
+    appendCollectionWKT(collection, max_decimal_digits, false, out);
+}
+
+void writeCollectionEWKT(const CollectionView & collection, String & out, int max_decimal_digits, Int32 srid)
+{
+    out.clear();
+    if (srid > 0)
+    {
+        out += "SRID=";
+        out += std::to_string(srid);
+        out += ';';
+    }
+    appendCollectionWKT(collection, max_decimal_digits, true, out);
 }
 
 void writeGeometryWKT(const GeometryView & geometry, String & out, int max_decimal_digits)
@@ -661,27 +807,27 @@ void writeGeometryEWKT(const GeometryView & geometry, String & out, int max_deci
     appendWKT(geometry, max_decimal_digits, true, out);
 }
 
-void asText(const GeometryView & geometry, String & out)
+void asText(const CollectionView & geometry, String & out)
 {
-    writeGeometryWKT(geometry, out);
+    writeCollectionWKT(geometry, out);
 }
 
-void asTextWithDigits(const GeometryView & geometry, Int64 max_decimal_digits, String & out)
+void asTextWithDigits(const CollectionView & geometry, Int64 max_decimal_digits, String & out)
 {
-    writeGeometryWKT(geometry, out, clampDigits(max_decimal_digits));
+    writeCollectionWKT(geometry, out, clampDigits(max_decimal_digits));
 }
 
-void asEWKT(const GeometryView & geometry, Int32 srid, String & out)
+void asEWKT(const CollectionView & geometry, Int32 srid, String & out)
 {
-    writeGeometryEWKT(geometry, out, 15, srid);
+    writeCollectionEWKT(geometry, out, 15, srid);
 }
 
-void asEWKTWithDigits(const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, String & out)
+void asEWKTWithDigits(const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, String & out)
 {
-    writeGeometryEWKT(geometry, out, clampDigits(max_decimal_digits), srid);
+    writeCollectionEWKT(geometry, out, clampDigits(max_decimal_digits), srid);
 }
 
-void geomFromText(std::string_view text, Geometry & result)
+void geomFromText(std::string_view text, GeometryOrCollection & result)
 {
     readGeometryWKT(text, result);
 }

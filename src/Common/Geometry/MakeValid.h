@@ -43,7 +43,7 @@
   *
   * What a geometry collapses to. PostGIS returns a `GEOMETRYCOLLECTION` if the result has parts of different
   * dimensions: polygons together with the lines of the rings that bound nothing (a spike, a ring of two points)
-  * and the points of the rings of one point. There is no such type here, so the result is the parts of the highest
+  * and the points of the rings of one point. The result is not a collection here: it is the parts of the highest
   * dimension: the polygons if there are any (it is `ST_CollectionExtract(ST_MakeValid(geometry), 3)` of PostGIS),
   * otherwise the lines, otherwise the points. With `Structure` the parts without an area are dropped unless
   * `keep_collapsed` is set, as in PostGIS: a polygon without an area is an empty polygon, a line of one point

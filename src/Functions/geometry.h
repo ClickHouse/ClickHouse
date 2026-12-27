@@ -220,14 +220,30 @@ public:
         options.unnamed_arrays_are_areas = true;
 
         GeometryArgument geometries(arguments.front(), options, input_rows_count, getName());
-        Geo::GeometryView geometry;
+        Geo::CollectionView geometry;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             /// NULL of `Geometry` has no area, perimeter or length.
-            if (geometries.get(i, geometry))
-                res_data[i] = FunctionToCalculate()(geometry, geometry.type);
-            else
+            if (!geometries.getMembers(i, geometry))
+            {
                 res_data[i] = 0;
+            }
+            else if (!geometry.is_collection)
+            {
+                const Geo::GeometryView & single = geometry.members.front();
+                res_data[i] = FunctionToCalculate()(single, single.type);
+            }
+            else
+            {
+                /// A collection of geometries of different types has the sum of the ones of its members, as in PostGIS.
+                Float64 sum = 0;
+                for (const Geo::GeometryView & member : geometry.members)
+                {
+                    Geo::checkInterrupt();
+                    sum += FunctionToCalculate()(member, member.type);
+                }
+                res_data[i] = sum;
+            }
         }
 
         return res_column;

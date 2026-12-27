@@ -103,7 +103,7 @@ The other differences from PostGIS:
               "SELECT ST_AsText(makeValid('POLYGON((0 0,1 1,2 2,0 0))', 'method=structure')), "
               "ST_AsText(makeValid('POLYGON((0 0,1 1,2 2,0 0))', 'method=structure keepcollapsed=true'))",
               "POLYGON EMPTY\tLINESTRING(0 0,1 1,2 2,0 0)"}}),
-        as_stored);
+        withCollections(as_stored, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "makeValid", {"ST_MakeValid"});
 }
 

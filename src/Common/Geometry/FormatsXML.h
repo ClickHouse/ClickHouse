@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Collection.h>
 #include <Common/Geometry/Geometry.h>
 
 #include <string_view>
@@ -8,9 +9,10 @@
   * Language), as `ST_GeomFromGML` and `ST_GeomFromKML` of PostGIS do it. The readers read what `asGML` and `asKML`
   * of `Formats.h` write, and the other forms of the two-dimensional geometries that PostGIS reads.
   *
-  * There are no Z and M coordinates, no spatial reference identifiers and no geometry collections in the geometry
-  * types, as in `Formats.h`: the third coordinate is checked and dropped, the attribute `srsName` is not used, and
-  * an exception is thrown for a geometry collection.
+  * There are no Z and M coordinates and no spatial reference identifiers in the geometry types, as in `Formats.h`:
+  * the third coordinate is checked and dropped, and the attribute `srsName` is not used. A collection of geometries
+  * of different types is read by the readers that take `GeometryOrCollection`, see `Collection.h`; the readers
+  * of one geometry throw an exception for it.
   *
   * The document is read by a small reader of XML of this file: elements, attributes, character data, the predefined
   * entities and the references to characters, `CDATA` sections, comments, processing instructions and the XML
@@ -71,6 +73,28 @@ namespace DB::Geo
   */
 void readGML(std::string_view text, Geometry & geometry);
 
+/** The same for a document that can be a collection of geometries of different types, `MultiGeometry`:
+  * `<gml:MultiGeometry><gml:geometryMember><gml:Point>...</gml:Point></gml:geometryMember>...</gml:MultiGeometry>`.
+  * The members of a `MultiGeometry` inside of it are added in its place, in their order, and the collections can be
+  * nested up to `MAX_GEOMETRY_COLLECTION_NESTING_DEPTH` levels (`TOO_DEEP_RECURSION` otherwise). The function above
+  * throws an exception for a collection.
+  *
+  * As PostGIS reads it:
+  * - a member is the first element inside of `geometryMember`, and also of `pointMember`, `lineStringMember` and
+  *   `polygonMember`, whatever its type is: any geometry that is read alone; the other elements are skipped;
+  * - the members are read up to an element of a member without content (`<gml:geometryMember/>`): the ones
+  *   after it are not read; an element of a member with content and without an element in it is an error;
+  * - an element `Point`, `LineString` or `Polygon` without content is an empty member, but it is an error
+  *   if no position of the document is without the third coordinate (also for such an element inside
+  *   of a multi-geometry that is a member);
+  * - with such a position, a `MultiGeometry` whose members are all empty has no members (see `EmptyCollections`
+  *   of `FormatsJSON.h`): the empty members of a `MultiGeometry` inside of another one are not added then.
+  *
+  * What differs from PostGIS, besides the above: a `MultiGeometry` with a reference (`xlink:href`) is an error,
+  * while PostGIS reads it as a collection without members.
+  */
+void readGML(std::string_view text, GeometryOrCollection & result);
+
 /** Reads a geometry from an element of KML: `Point`, `LineString`, `Polygon` with `outerBoundaryIs` and
   * `innerBoundaryIs` of `LinearRing`, and `MultiGeometry` of them (also nested). The positions are in `coordinates`:
   * `1,2 3,4`, or `1,2,100 3,4,200` with the altitude, which is dropped.
@@ -87,14 +111,25 @@ void readGML(std::string_view text, Geometry & geometry);
   */
 void readKML(std::string_view text, Geometry & geometry);
 
+/** The same for a document that can be a collection of geometries of different types: a `MultiGeometry`
+  * with geometries of different types, or without geometries, which is a collection without members.
+  * The function above throws an exception for them.
+  *
+  * As in PostGIS, the geometries of a `MultiGeometry`, with the ones of the `MultiGeometry` elements inside of it,
+  * are put together by their types: the result is a collection of the points, the lines and the polygons, in this
+  * order whatever their order in the document is, and each of the three is a geometry if there is one of the type,
+  * and a multi-geometry if there are several: `GEOMETRYCOLLECTION(MULTIPOINT((1 2),(3 4)),LINESTRING(0 0,1 1))`.
+  */
+void readKML(std::string_view text, GeometryOrCollection & result);
+
 
 /// The same as functions of SQL, see `Formats.h`.
 
 /// `ST_GeomFromGML(text)`, `ST_GeomFromGML(text, srid)`: the identifier is not used.
-void geomFromGML(std::string_view text, Geometry & result);
-void geomFromGMLWithSRID(std::string_view text, Int64 srid, Geometry & result);
+void geomFromGML(std::string_view text, GeometryOrCollection & result);
+void geomFromGMLWithSRID(std::string_view text, Int64 srid, GeometryOrCollection & result);
 
 /// `ST_GeomFromKML(text)`
-void geomFromKML(std::string_view text, Geometry & result);
+void geomFromKML(std::string_view text, GeometryOrCollection & result);
 
 }

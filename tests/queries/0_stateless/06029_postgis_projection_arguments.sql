@@ -202,7 +202,6 @@ SELECT geometryTransform(arrayJoin(['POINT(2.3522 48.8566)', 'POINT(2.3522 95)']
 -- The arguments that the functions of geometries do not take.
 SELECT geometryTransform(CAST((inf, 48.8566) AS Point), 4326, 3857); -- { serverError BAD_ARGUMENTS }
 SELECT geometryTransform(CAST([(2.3522, 48.8566), (nan, 0)] AS LineString), 4326, 3857); -- { serverError BAD_ARGUMENTS }
-SELECT geometryTransform('GEOMETRYCOLLECTION(POINT(2.3522 48.8566))', 4326, 3857); -- { serverError BAD_ARGUMENTS }
 SELECT geometryTransform('SRID=4326;CIRCULARSTRING(0 0,1 1,2 0)', 3857); -- { serverError BAD_ARGUMENTS }
 SELECT geometryTransform('not a geometry', 4326, 3857); -- { serverError CANNOT_PARSE_TEXT }
 SELECT geometryTransform('SRID=4326;POINT(2.3522)', 3857); -- { serverError CANNOT_PARSE_TEXT }

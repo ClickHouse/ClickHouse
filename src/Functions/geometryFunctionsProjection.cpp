@@ -41,20 +41,50 @@ class TransformState : public GeometryFunctionState
 public:
     Geo::Geometry transformed;
     Geo::Vector<Geo::Part> parts;
+    /// The members of a collection.
+    Geo::GeometryOrCollection members;
+    Geo::Vector<Geo::Vector<Geo::Part>> member_parts;
+    Geo::Vector<Geo::GeometryView> member_views;
 };
 
 /// The result has the SRID of the target system, so it is a string with EWKB, like the result of `setSRID`:
 /// it can be given to `srid`, to `asEWKT`, and to this function again.
-void transformToSRID(const Geo::GeometryView & geometry, GeometrySRID srid, Int64 to_srid, TransformState & state, String & result)
+void transformToSRID(const Geo::CollectionView & geometry, GeometrySRID srid, Int64 to_srid, TransformState & state, String & result)
 {
     if (srid.value <= 0)
         throwNoSRID();
 
     const Int64 from_srid = srid.value;
-    Geo::transform(geometry, from_srid, to_srid, state.transformed);
+    if (!geometry.is_collection)
+    {
+        Geo::transform(geometry.members[0], from_srid, to_srid, state.transformed);
 
-    /// The transformation is built only for a system that is known, and their codes are positive numbers of 32 bits.
-    Geo::writeGeometryHexEWKB(state.transformed.view(state.parts), result, true, static_cast<Int32>(to_srid));
+        /// The transformation is built only for a system that is known, and their codes are positive numbers of 32 bits.
+        Geo::writeGeometryHexEWKB(state.transformed.view(state.parts), result, true, static_cast<Int32>(to_srid));
+        return;
+    }
+
+    /// The members of a collection are transformed one by one.
+    const size_t count = geometry.members.size();
+    state.members.startCollection();
+    for (const Geo::GeometryView & member : geometry.members)
+    {
+        Geo::checkInterrupt();
+        Geo::transform(member, from_srid, to_srid, state.members.addMember(member.type));
+    }
+    if (state.member_parts.size() < count)
+    {
+        state.member_parts.resize(count);
+        Geo::checkInterruptAfterPass(count);
+    }
+    state.member_views.clear();
+    for (size_t i = 0; i < count; ++i)
+    {
+        Geo::checkInterrupt();
+        Geo::pushBackWithInterrupt(state.member_views, state.members.members[i].view(state.member_parts[i]));
+    }
+    const Geo::CollectionView transformed{std::span<const Geo::GeometryView>(state.member_views.data(), count), true};
+    Geo::writeCollectionHexEWKB(transformed, result, true, static_cast<Int32>(to_srid));
 }
 
 /// A definition has no identifier, so the result is a geometry without an SRID, as in PostGIS.
@@ -170,7 +200,7 @@ The differences from `ST_Transform` of PostGIS:
              {"Between two datums: from WGS 84 to the British National Grid",
               "SELECT asText(geometryTransform('POINT(-0.1276 51.5072)', 4326, 27700), 3)",
               "POINT(530043.195 180358.209)"}}),
-        same_type);
+        withCollections(same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "geometryTransform", {"ST_Transform"});
 }
 

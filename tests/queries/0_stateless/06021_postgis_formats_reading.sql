@@ -330,7 +330,6 @@ SELECT ST_GeoHash('POINT(1 2)', 1001); -- { serverError BAD_ARGUMENTS }
 SELECT ST_AsTWKB('POINT(1 2)', 8); -- { serverError BAD_ARGUMENTS }
 SELECT ST_AsTWKB('POINT(1e30 2)', 7); -- { serverError BAD_ARGUMENTS }
 SELECT ST_AsEncodedPolyline('LINESTRING(1e10 0,1 1)'); -- { serverError BAD_ARGUMENTS }
-SELECT ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 2))'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_GeomFromText('CIRCULARSTRING(0 0,1 1,2 0)'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_GeomFromWKB('zz'); -- { serverError INCORRECT_DATA }
 SELECT ST_AsLatLonText(CAST([(0, 0), (1, 1)] AS LineString)); -- { serverError BAD_ARGUMENTS }

@@ -1,15 +1,19 @@
 #pragma once
 
+#include <Common/Geometry/Collection.h>
 #include <Common/Geometry/Geometry.h>
 
 #include <string_view>
+#include <utility>
 
 /** Writing and reading of geometries in GeoJSON (RFC 7946), as `ST_AsGeoJSON` and `ST_GeomFromGeoJSON` of PostGIS do it.
   *
   * A geometry is one object: `{"type":"Point","coordinates":[1,2]}`,
-  * `{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}`. There are no Z and M coordinates, no spatial
-  * reference identifiers and no geometry collections in the geometry types, as in `Formats.h`: the reader drops
-  * the coordinates after the second one and the member `crs`, and throws an exception for a `GeometryCollection`.
+  * `{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}`. There are no Z and M coordinates and no spatial
+  * reference identifiers in the geometry types, as in `Formats.h`: the reader drops the coordinates after the second
+  * one and the member `crs`. A collection of geometries of different types is the object
+  * `{"type":"GeometryCollection","geometries":[...]}`: it is read by the reader that takes `GeometryOrCollection`
+  * and written by the writer that takes `CollectionView`, see `Collection.h`.
   *
   * A geometry of the type `Ring` is written as a polygon of one ring. Rings are written and read as they are:
   * they are neither closed nor reversed.
@@ -60,6 +64,20 @@ void writeGeoJSON(
     Int64 options = GEOJSON_DEFAULT_OPTIONS,
     Int32 srid = 0);
 
+/// The same for a geometry that can be a collection:
+/// `{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},...]}`.
+/// The members `crs` and `bbox` are written for the collection only and not for its members. As in PostGIS:
+/// - the box is the one of the members that are not empty, four zeros if all the members are empty, and it is
+///   not written for a collection without members;
+/// - a member that is empty is written with the coordinates `[]`, but a collection of empty members only
+///   is written without them: `{"type":"GeometryCollection","geometries":[]}`.
+void writeCollectionGeoJSON(
+    const CollectionView & collection,
+    String & out,
+    int max_decimal_digits = GEOJSON_DEFAULT_DIGITS,
+    Int64 options = GEOJSON_DEFAULT_OPTIONS,
+    Int32 srid = 0);
+
 /** Reads a geometry from a GeoJSON geometry object as `ST_GeomFromGeoJSON` does it.
   *
   * The text must be one value of JSON by its grammar (RFC 8259) with nothing but whitespace around it, nested not
@@ -92,6 +110,48 @@ void writeGeoJSON(
   */
 void readGeoJSON(std::string_view text, Geometry & geometry);
 
+/** The same for a text that can be a `GeometryCollection`: an object with the member `geometries`, an array
+  * of geometry objects. The members of a collection inside a collection are added in its place, in their order;
+  * a collection inside a collection is two levels of the nesting of the text, which `GEOJSON_MAX_DEPTH` limits.
+  * The function above throws an exception for a collection.
+  *
+  * As in PostGIS:
+  * - `geometries` is found as the other members are, and the member `coordinates` of a collection is skipped;
+  * - a collection without `geometries` (or with `null` in its place) is an error;
+  * - a member is an object that is a geometry by the rules above: anything else in its place, also `null`,
+  *   is an error;
+  * - a member with empty `coordinates` is kept as an empty geometry, unless all the members of its collection
+  *   are empty: then the collection, also one inside a collection, has no members (see `EmptyCollections`).
+  *   It is so if no position of the text has a third element; with one, the empty members are kept;
+  * - `crs` of a member is not looked at at all.
+  *
+  * Unlike PostGIS, `geometries` that is not an array is an error (PostGIS reads a collection without members).
+  */
+void readGeoJSON(std::string_view text, GeometryOrCollection & result);
+
+/** The collections whose members are all empty, for the readers of GeoJSON and of GML.
+  *
+  * PostGIS reads the geometries of these formats as the ones with three coordinates, and makes the result
+  * two-dimensional then if the positions tell so. A collection of empty members only, also one inside a collection,
+  * loses its members by that: it becomes a collection without members. The readers do the same: they tell here
+  * which members of the result were the members of such a collection, and remove them at the end if PostGIS
+  * makes the geometry two-dimensional.
+  */
+class EmptyCollections
+{
+public:
+    /// The members `[begin, end)` of the result are all the members of one collection, and all of them are empty.
+    /// The collections inside of a collection are told before it.
+    void add(size_t begin, size_t end);
+
+    /// Removes the members that were told from the result, which is a collection.
+    void removeFrom(GeometryOrCollection & result) const;
+
+private:
+    /// In the order of the members. The range of a collection has the ranges of the collections inside of it.
+    Vector<std::pair<size_t, size_t>> ranges;
+};
+
 /// A number as the function `strtod` of C reads it, if the whole text is such a number: a decimal number (`1.5e3`,
 /// `.5`, `5.`), a hexadecimal one (`0x1.8p3`), the infinity (`inf`, `infinity`) or `nan` (`nan(...)`), in any letter
 /// case, after an optional sign. Returns false if the text is something else. A number that is too large is the
@@ -105,11 +165,11 @@ bool parseNumberOfC(std::string_view text, Float64 & value, bool & is_overflow);
 
 /// `ST_AsGeoJSON(geometry)`, `ST_AsGeoJSON(geometry, max_decimal_digits)`,
 /// `ST_AsGeoJSON(geometry, max_decimal_digits, options)`
-void asGeoJSON(const GeometryView & geometry, Int32 srid, String & out);
-void asGeoJSONWithDigits(const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, String & out);
-void asGeoJSONWithOptions(const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, Int64 options, String & out);
+void asGeoJSON(const CollectionView & geometry, Int32 srid, String & out);
+void asGeoJSONWithDigits(const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, String & out);
+void asGeoJSONWithOptions(const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, Int64 options, String & out);
 
 /// `ST_GeomFromGeoJSON(text)`
-void geomFromGeoJSON(std::string_view text, Geometry & result);
+void geomFromGeoJSON(std::string_view text, GeometryOrCollection & result);
 
 }

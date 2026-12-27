@@ -305,7 +305,7 @@ Differences from PostGIS:
              {"A polygon that the rectangle divides",
               "SELECT asText(clipByBox2D('POLYGON((0 0,0 10,3 10,3 3,7 3,7 10,10 10,10 0,0 0))', -1, 5, 11, 11))",
               "MULTIPOLYGON(((0 5,0 10,3 10,3 5,0 5)),((7 5,7 10,10 10,10 5,7 5)))"}}),
-        clipped_by_box);
+        withCollections(clipped_by_box, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "clipByBox2D", {"ST_ClipByBox2D"});
 
     registerGeometryFunction<&Geo::subdivide, &subdivideByDefault>(
@@ -346,7 +346,7 @@ Differences from PostGIS:
              {"A geometry that is small enough",
               "SELECT arrayMap(piece -> asText(piece), subdivide('POLYGON((0 0,0 4,2 4,2 2,4 2,4 0,0 0))'))",
               "['POLYGON((0 0,0 4,2 4,2 2,4 2,4 0,0 0))']"}}),
-        withScalingOfLinesAndAreas({}));
+        withCollections(withScalingOfLinesAndAreas({}), GeometryCollectionPolicy::Concat));
     registerPostGISAliases(factory, "subdivide", {"ST_Subdivide"});
 }
 

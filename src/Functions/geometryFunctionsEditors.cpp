@@ -1,5 +1,6 @@
 #include <Functions/geometryFunctions.h>
 
+#include <Common/Geometry/Collections.h>
 #include <Common/Geometry/Editors.h>
 
 /// The functions that change the points or the structure of a geometry, with the names and the behaviour
@@ -140,7 +141,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
              {"A polygon with a hole",
               "SELECT asText(geometryReverse('POLYGON((0 0,10 0,10 10,0 0),(1 1,2 1,2 2,1 1))'))",
               "POLYGON((0 0,10 10,10 0,0 0),(1 1,2 2,2 1,1 1))"}}),
-        structure_same_type);
+        withCollections(structure_same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "geometryReverse", {"ST_Reverse"});
 
     registerGeometryFunction<&Geo::forcePolygonCW>(
@@ -161,7 +162,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, and no argument is 
             {{"A polygon whose rings are both counterclockwise",
               "SELECT asText(forcePolygonCW('POLYGON((0 0,10 0,10 10,0 0),(2 1,8 1,8 7,2 1))'))",
               "POLYGON((0 0,10 10,10 0,0 0),(2 1,8 1,8 7,2 1))"}}),
-        withScalingOfAreas(values_same_type));
+        withCollections(withScalingOfAreas(values_same_type), GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "forcePolygonCW", {"ST_ForcePolygonCW"});
 
     registerGeometryFunction<&Geo::forcePolygonCCW>(
@@ -182,7 +183,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, and no argument is 
             {{"A polygon whose rings are both counterclockwise",
               "SELECT asText(forcePolygonCCW('POLYGON((0 0,10 0,10 10,0 0),(2 1,8 1,8 7,2 1))'))",
               "POLYGON((0 0,10 0,10 10,0 0),(2 1,8 7,8 1,2 1))"}}),
-        withScalingOfAreas(values_same_type));
+        withCollections(withScalingOfAreas(values_same_type), GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "forcePolygonCCW", {"ST_ForcePolygonCCW"});
 
     registerGeometryFunction<&Geo::forceRHR>(
@@ -203,7 +204,7 @@ If `geometry` is of a geometry data type, such as `Polygon`, and no argument is 
             {{"A polygon whose rings are both counterclockwise",
               "SELECT asText(forceRHR('POLYGON((0 0,10 0,10 10,0 0),(2 1,8 1,8 7,2 1))'))",
               "POLYGON((0 0,10 10,10 0,0 0),(2 1,8 1,8 7,2 1))"}}),
-        withScalingOfAreas(values_same_type));
+        withCollections(withScalingOfAreas(values_same_type), GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "forceRHR", {"ST_ForceRHR"});
 
     registerGeometryFunction<&Geo::multi>(
@@ -220,15 +221,17 @@ A multi-geometry is returned as it is. An empty geometry becomes an empty multi-
             {"The multi-geometry.", {"Geometry"}},
             {{"A point", "SELECT asText(geometryMulti('POINT(1 2)'))", "MULTIPOINT((1 2))"},
              {"A polygon", "SELECT asText(geometryMulti('POLYGON((0 0,10 0,10 10,0 0))'))", "MULTIPOLYGON(((0 0,10 0,10 10,0 0)))"}}),
-        structure);
+        withCollections(structure, GeometryCollectionPolicy::Same));
     registerPostGISAliases(factory, "geometryMulti", {"ST_Multi"});
 
-    registerGeometryFunction<&Geo::collectionExtract, &Geo::collectionExtractType>(
+    registerGeometryFunction<&Geo::collectionExtractOfCollection, &Geo::collectionExtractTypeOfCollection>(
         factory,
         "collectionExtract",
         geometryFunctionDocumentation(
             R"(
-Returns the elements of a geometry that are of one type, the same as `ST_CollectionExtract` of PostGIS for the geometries that are not collections of several types.
+Returns the elements of a geometry that are of one type, the same as `ST_CollectionExtract` of PostGIS.
+
+Of a collection of geometries of different types, the members of one kind are returned as one multi-geometry: with `type`, the points, the lines or the polygons; without it, the members of the highest dimension that the collection has. A collection without members is returned as it is.
 
 Without `type`, a multi-geometry is returned without its empty elements, and a geometry of another type is returned as it is.
 
@@ -249,15 +252,15 @@ If `geometry` is of a geometry data type, such as `MultiLineString`, and no argu
              {"The points and the lines of a multi-point",
               "SELECT asText(collectionExtract('MULTIPOINT(1 2,3 4)', 1)), asText(collectionExtract('MULTIPOINT(1 2,3 4)', 2))",
               "MULTIPOINT((1 2),(3 4))\tMULTILINESTRING EMPTY"}}),
-        structure_same_type);
+        withCollectionOnlyForCollections(structure_same_type));
     registerPostGISAliases(factory, "collectionExtract", {"ST_CollectionExtract"});
 
-    registerGeometryFunction<&Geo::collectionHomogenize>(
+    registerGeometryFunction<&Geo::collectionHomogenizeOfCollection>(
         factory,
         "collectionHomogenize",
         geometryFunctionDocumentation(
             R"(
-Returns the simplest form of a geometry, the same as `ST_CollectionHomogenize` of PostGIS: a multi-geometry of one element is returned as this element, for example, a `MultiPoint` of one point as a `Point`.
+Returns the simplest form of a geometry, the same as `ST_CollectionHomogenize` of PostGIS: a multi-geometry of one element is returned as this element, for example, a `MultiPoint` of one point as a `Point`. A collection of geometries of different types becomes the geometry of its points, the one of its lines and the one of its polygons: a collection of them, or the only one of them.
 
 A multi-geometry of several elements and a geometry that is not a multi-geometry are returned as they are. A geometry without points is returned as the empty geometry of its type.
 )",
@@ -270,7 +273,7 @@ A multi-geometry of several elements and a geometry that is not a multi-geometry
         structure);
     registerPostGISAliases(factory, "collectionHomogenize", {"ST_CollectionHomogenize"});
 
-    registerGeometryFunction<&Geo::normalize>(
+    registerGeometryFunction<&Geo::normalizeOfCollection>(
         factory,
         "geometryNormalize",
         geometryFunctionDocumentation(
@@ -297,7 +300,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(geometryNormalize('POLYGON((10 10,0 0,10 0,10 10),(2 1,8 7,8 1,2 1))'))",
               "POLYGON((0 0,10 10,10 0,0 0),(2 1,8 1,8 7,2 1))"},
              {"A multi-point", "SELECT asText(geometryNormalize('MULTIPOINT(1 2,3 4,0 5)'))", "MULTIPOINT((3 4),(1 2),(0 5))"}}),
-        withScalingOfLinesAndAreas(closed_same_type));
+        withCollectionOnlyForCollections(withScalingOfLinesAndAreas(closed_same_type)));
     registerPostGISAliases(factory, "geometryNormalize", {"ST_Normalize"});
 
     /// Without a positive tolerance the points are only compared with each other.
@@ -331,7 +334,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(removeRepeatedPoints('LINESTRING(0 0,0.5 0,1 0,5 0,5.5 0,10 0)', 1))",
               "LINESTRING(0 0,5 0,10 0)"},
              {"A multi-point", "SELECT asText(removeRepeatedPoints('MULTIPOINT(3 3,1 1,3 3,2 2)'))", "MULTIPOINT((1 1),(2 2),(3 3))"}}),
-        without_repeated_points);
+        withCollections(without_repeated_points, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "removeRepeatedPoints", {"ST_RemoveRepeatedPoints"});
 
     registerGeometryFunction<&Geo::segmentize>(
@@ -356,7 +359,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
              {"A polygon",
               "SELECT asText(segmentizeCartesian('POLYGON((0 0,8 0,8 6,0 0))', 5))",
               "POLYGON((0 0,4 0,8 0,8 3,8 6,4 3,0 0))"}}),
-        withScalingOfLinesAndAreas(closed_same_type, {1}));
+        withCollections(withScalingOfLinesAndAreas(closed_same_type, {1}), GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "segmentizeCartesian", {"ST_Segmentize"});
 
     registerGeometryFunction<&Geo::snapToGrid, &Geo::snapToGridXY, &Geo::snapToGridWithOrigin, &Geo::snapToGridWithOriginPoint>(
@@ -394,7 +397,7 @@ If `geometry` is of a geometry data type, such as `LineString`, `origin` is not 
               "SELECT asText(snapToGrid('LINESTRING(1.1 2.6,3.4 4.5,5.5 6.49)', 0.5, 0.5, 2, 2))",
               "LINESTRING(0.5 2.5,2.5 4.5,4.5 6.5)"},
              {"A line that collapses", "SELECT asText(snapToGrid('LINESTRING(1.1 2.2,1.3 2.4)', 1))", "LINESTRING EMPTY"}}),
-        closed_same_type);
+        withCollections(closed_same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "snapToGrid", {"ST_SnapToGrid"});
 
     registerGeometryFunction<&Geo::swapOrdinates>(
@@ -414,7 +417,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
             {"The geometry with the coordinates swapped.",
              {"Geometry", "Point", "MultiPoint", "LineString", "MultiLineString", "Ring", "Polygon", "MultiPolygon"}},
             {{"A line", "SELECT asText(swapOrdinates('LINESTRING(1 2,3 4)', 'xy'))", "LINESTRING(2 1,4 3)"}}),
-        structure_same_type);
+        withCollections(structure_same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "swapOrdinates", {"ST_SwapOrdinates"});
 
     registerGeometryFunction<&Geo::scroll>(
@@ -463,7 +466,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
              {"Different precisions",
               "SELECT asText(quantizeCoordinates('POINT(100.123456 0.123456)', 0, 4))",
               "POINT(100 0.123443603515625)"}}),
-        values_same_type);
+        withCollections(values_same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "quantizeCoordinates", {"ST_QuantizeCoordinates"});
 
     registerGeometryFunction<&Geo::shiftLongitude>(
@@ -483,7 +486,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
              {"Geometry", "Point", "MultiPoint", "LineString", "MultiLineString", "Ring", "Polygon", "MultiPolygon"}},
             {{"A line across the 180th meridian", "SELECT asText(shiftLongitude('LINESTRING(-170 10,170 20)'))", "LINESTRING(190 10,170 20)"},
              {"Back to the range from -180 to 180", "SELECT asText(shiftLongitude('POINT(270 0)'))", "POINT(-90 0)"}}),
-        values_same_type);
+        withCollections(values_same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "shiftLongitude", {"ST_ShiftLongitude"});
 
     registerGeometryFunction<&Geo::lineExtend, &Geo::lineExtendBoth>(
@@ -530,7 +533,7 @@ If `geometry` is of a geometry data type, such as `MultiLineString`, and no argu
              {"A small hole",
               "SELECT asText(removeSmallParts('POLYGON((0 0,10 0,10 10,0 0),(1 1,2 1,2 2,1 1))', 5, 5))",
               "POLYGON((0 0,10 0,10 10,0 0))"}}),
-        values_same_type);
+        withCollections(values_same_type, GeometryCollectionPolicy::Same));
     registerPostGISAliases(factory, "removeSmallParts", {"ST_RemoveSmallParts"});
 }
 

@@ -11,6 +11,8 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <span>
+#include <utility>
 
 namespace DB
 {
@@ -19,6 +21,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_PARSE_TEXT;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace Geo
@@ -857,136 +860,81 @@ private:
 class MarkupGeometryReader
 {
 public:
-    MarkupGeometryReader(std::string_view document, std::string_view format, Geometry & geometry_)
-        : xml(document, format), geometry(geometry_)
+    MarkupGeometryReader(std::string_view document, std::string_view format, GeometryOrCollection & result_)
+        : xml(document, format), result(result_)
     {
     }
 
     void readGML()
     {
-        geometry.clear(GeometryType::Point);
         xml.readRoot();
 
-        const std::string_view name = xml.name();
-        GeometryType type = GeometryType::Point;
-        if (name == "Point")
+        if (xml.name() == "MultiGeometry")
         {
-            readPointOfGML();
-        }
-        else if (name == "LineString")
-        {
-            type = GeometryType::LineString;
-            readLineStringOfGML();
-        }
-        else if (name == "Curve")
-        {
-            type = GeometryType::LineString;
-            readCurveOfGML();
-        }
-        else if (name == "Polygon")
-        {
-            type = GeometryType::Polygon;
-            readPolygonOfGML(true);
-        }
-        else if (name == "LinearRing")
-        {
-            type = GeometryType::Polygon;
-            readLoneRingOfGML();
-        }
-        else if (name == "Surface")
-        {
-            type = GeometryType::Polygon;
-            readSurfaceOfGML();
-        }
-        else if (name == "MultiPoint")
-        {
-            type = GeometryType::MultiPoint;
-            readMultiOfGML("pointMember", "pointMembers", Kind::Point);
-        }
-        else if (name == "MultiLineString")
-        {
-            type = GeometryType::MultiLineString;
-            readMultiOfGML("lineStringMember", {}, Kind::Line);
-        }
-        else if (name == "MultiCurve")
-        {
-            type = GeometryType::MultiLineString;
-            readMultiOfGML("curveMember", "curveMembers", Kind::Line);
-        }
-        else if (name == "MultiPolygon")
-        {
-            type = GeometryType::MultiPolygon;
-            readMultiOfGML("polygonMember", {}, Kind::Polygon);
-        }
-        else if (name == "MultiSurface")
-        {
-            type = GeometryType::MultiPolygon;
-            readMultiOfGML("surfaceMember", "surfaceMembers", Kind::Polygon);
-        }
-        else if (isOtherGeometryOfGML(name))
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type {} are not supported", name);
+            is_in_collection = true;
+            result.startCollection();
+            readCollectionOfGML(1);
+
+            /// See `readMultiOfGML`: PostGIS fails for an empty geometry among the members of a collection, and of
+            /// the multi-geometries inside of it, if no position of the document is without the third coordinate.
+            if (has_empty_member_of_collection && !has_position_without_z)
+                xml.fail("an empty geometry is in a geometry collection without positions of two coordinates");
+
+            /// With such a position PostGIS makes the geometry two-dimensional: see `EmptyCollections`.
+            if (has_position_without_z)
+                empty_collections.removeFrom(result);
         }
         else
         {
-            xml.fail("the root element is not a geometry of GML");
+            geometry = &result.startGeometry();
+            if (!readGeometryOfGML())
+                xml.fail("the root element is not a geometry of GML");
         }
 
         xml.finish();
-        geometry.type = type;
     }
 
     void readKML()
     {
-        geometry.clear(GeometryType::Point);
         xml.readRoot();
 
         const std::string_view name = xml.name();
-        GeometryType type = GeometryType::Point;
-        if (name == "Point")
+        if (name == "MultiGeometry")
         {
-            readPointOfKML();
-        }
-        else if (name == "LineString")
-        {
-            type = GeometryType::LineString;
-            readLineStringOfKML();
-        }
-        else if (name == "Polygon")
-        {
-            type = GeometryType::Polygon;
-            readPolygonOfKML();
-        }
-        else if (name == "MultiGeometry")
-        {
-            Collection collection;
-            readMultiGeometryOfKML(collection);
-
-            /// One geometry is itself, several geometries of one type are a multi-geometry.
-            if (collection.count == 0)
-                throwCollection();
-            type = collection.type;
-            if (collection.count == 1)
-            {
-                if (type == GeometryType::LineString)
-                    geometry.part_ends.clear();
-                else if (type == GeometryType::Polygon)
-                    geometry.polygon_ends.clear();
-            }
-            else if (type == GeometryType::Point)
-                type = GeometryType::MultiPoint;
-            else if (type == GeometryType::LineString)
-                type = GeometryType::MultiLineString;
-            else
-                type = GeometryType::MultiPolygon;
+            /// The geometries of every type are read into a member of the result of their own, as the parts
+            /// of a multi-geometry, and the result is made of these members then.
+            result.startCollection();
+            for (const GeometryType type : SINGLE_TYPES_OF_KML)
+                result.addMember(type);
+            readMultiGeometryOfKML();
+            takeMultiGeometryOfKML();
         }
         else
         {
-            xml.fail("the root element is not a geometry of KML");
+            geometry = &result.startGeometry();
+            GeometryType type = GeometryType::Point;
+            if (name == "Point")
+            {
+                readPointOfKML();
+            }
+            else if (name == "LineString")
+            {
+                type = GeometryType::LineString;
+                readLineStringOfKML();
+            }
+            else if (name == "Polygon")
+            {
+                type = GeometryType::Polygon;
+                readPolygonOfKML();
+            }
+            else
+            {
+                xml.fail("the root element is not a geometry of KML");
+            }
+            geometry->type = type;
         }
 
         xml.finish();
-        geometry.type = type;
     }
 
 private:
@@ -1008,15 +956,27 @@ private:
         Float64 last_z = 0;
     };
 
-    /// The geometries of a `MultiGeometry` of KML, with the ones of the `MultiGeometry` elements inside of it.
-    struct Collection
-    {
-        size_t count = 0;
-        GeometryType type = GeometryType::Point;
-    };
-
     XMLReader xml;
-    Geometry & geometry;
+    GeometryOrCollection & result;
+    /// The geometry that is read now: the result, or a member of the collection.
+    Geometry * geometry = nullptr;
+
+    /// The root element of GML is a `MultiGeometry`, and whether an empty geometry is among its members or among
+    /// the members of the multi-geometries inside of it.
+    bool is_in_collection = false;
+    bool has_empty_member_of_collection = false;
+    /// The collections of GML whose members are all empty.
+    EmptyCollections empty_collections;
+
+    /// The types of the geometries of a `MultiGeometry` of KML, the types of several geometries of one type,
+    /// and the numbers of the geometries of every type that were read, with the ones of the `MultiGeometry`
+    /// elements inside of it.
+    static constexpr size_t TYPE_COUNT_OF_KML = 3;
+    static constexpr GeometryType SINGLE_TYPES_OF_KML[TYPE_COUNT_OF_KML]
+        = {GeometryType::Point, GeometryType::LineString, GeometryType::Polygon};
+    static constexpr GeometryType MULTI_TYPES_OF_KML[TYPE_COUNT_OF_KML]
+        = {GeometryType::MultiPoint, GeometryType::MultiLineString, GeometryType::MultiPolygon};
+    size_t counts_of_kml[TYPE_COUNT_OF_KML] = {};
 
     /// The character data of an element, and the part of it without the whitespace around.
     String text;
@@ -1040,11 +1000,6 @@ private:
     Vector<Point> scratch_points;
     Vector<UInt64> scratch_ends;
 
-    [[noreturn]] static void throwCollection()
-    {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type GeometryCollection are not supported");
-    }
-
     static bool isOtherGeometryOfGML(std::string_view name)
     {
         return name == "MultiGeometry" || name == "Triangle" || name == "Tin" || name == "TriangulatedSurface"
@@ -1060,7 +1015,7 @@ private:
 
     void addPosition(Positions & positions, Float64 x, Float64 y, const Float64 * z)
     {
-        geometry.add(x, y);
+        geometry->add(x, y);
         has_position = true;
         has_position_without_z = has_position_without_z || !z;
         const Float64 z_or_zero = z ? *z : 0;
@@ -1074,8 +1029,8 @@ private:
     /// Whether a sequence that ends at the end of `geometry` is closed.
     [[nodiscard]] bool isClosed(const Positions & positions) const
     {
-        const size_t count = geometry.points.size();
-        return samePoint(geometry.points[count - positions.size], geometry.points[count - 1])
+        const size_t count = geometry->points.size();
+        return samePoint(geometry->points[count - positions.size], geometry->points[count - 1])
             && (!positions.has_z || sameBits(positions.first_z, positions.last_z));
     }
 
@@ -1120,18 +1075,18 @@ private:
         /// what can be millions of points, so the copy is made in blocks, with a look at the query between them
         /// (`addPart` does the same).
         scratch_points.clear();
-        scratch_points.reserve(geometry.points.size() - points_begin);
-        appendWithInterrupt(scratch_points, geometry.points.data() + points_begin, geometry.points.data() + geometry.points.size());
-        scratch_ends.assign(geometry.part_ends.begin() + static_cast<std::ptrdiff_t>(parts_begin), geometry.part_ends.end());
+        scratch_points.reserve(geometry->points.size() - points_begin);
+        appendWithInterrupt(scratch_points, geometry->points.data() + points_begin, geometry->points.data() + geometry->points.size());
+        scratch_ends.assign(geometry->part_ends.begin() + static_cast<std::ptrdiff_t>(parts_begin), geometry->part_ends.end());
         checkInterruptAfterPass(scratch_ends.size());
-        geometry.points.resize(points_begin);
-        geometry.part_ends.resize(parts_begin);
+        geometry->points.resize(points_begin);
+        geometry->part_ends.resize(parts_begin);
 
         auto add_ring = [&](size_t ring)
         {
             const size_t ring_begin = ring == 0 ? 0 : scratch_ends[ring - 1] - points_begin;
             const size_t ring_end = scratch_ends[ring] - points_begin;
-            geometry.addPart(PointsView(scratch_points.data() + ring_begin, ring_end - ring_begin));
+            geometry->addPart(PointsView(scratch_points.data() + ring_begin, ring_end - ring_begin));
             /// The points of a ring that is shorter than the period of the looks.
             checkInterruptAfterPass(ring_end - ring_begin);
         };
@@ -1455,7 +1410,7 @@ private:
                 if (xml.attribute("interpolation", attribute_value) && attribute_value != "linear")
                     xml.fail("the interpolation of a segment is not linear");
 
-                const size_t segment_begin = geometry.points.size();
+                const size_t segment_begin = geometry->points.size();
                 Positions segment;
                 readPositionsOfGML(segment);
                 if (segment.size < 2)
@@ -1464,10 +1419,10 @@ private:
                 if (segment_count != 0)
                 {
                     /// A segment starts where the segment before it ends: this point is kept once.
-                    if (!samePoint(geometry.points[segment_begin - 1], geometry.points[segment_begin]))
+                    if (!samePoint(geometry->points[segment_begin - 1], geometry->points[segment_begin]))
                         xml.fail("a segment does not start at the end of the segment before it");
                     has_step_of_z = has_step_of_z || !sameBits(previous.last_z, segment.first_z);
-                    geometry.points.erase(geometry.points.begin() + static_cast<std::ptrdiff_t>(segment_begin));
+                    geometry->points.erase(geometry->points.begin() + static_cast<std::ptrdiff_t>(segment_begin));
                 }
                 previous = segment;
                 ++segment_count;
@@ -1488,8 +1443,8 @@ private:
         if (positions.size < 4)
             xml.fail("a ring has fewer than four positions");
 
-        const Point & first = geometry.points[geometry.points.size() - positions.size];
-        const Point & last = geometry.points.back();
+        const Point & first = geometry->points[geometry->points.size() - positions.size];
+        const Point & last = geometry->points.back();
         if (first.x != last.x || first.y != last.y)
             xml.fail("a ring is not closed");
 
@@ -1512,15 +1467,15 @@ private:
         checkNoReference();
         const Ring ring = readRingOfGML();
         checkRingOfGML(ring, has_position_without_z);
-        geometry.endPart();
+        geometry->endPart();
     }
 
     void readPolygonOfGML(bool can_be_empty)
     {
         checkNoReference();
         const bool has_position_without_z_before = has_position_without_z;
-        const size_t points_begin = geometry.points.size();
-        const size_t parts_begin = geometry.part_ends.size();
+        const size_t points_begin = geometry->points.size();
+        const size_t parts_begin = geometry->part_ends.size();
         rings.clear();
         while (xml.nextChild())
         {
@@ -1540,7 +1495,7 @@ private:
                 }
                 Ring ring = readRingOfGML();
                 ring.is_exterior = is_exterior;
-                geometry.endPart();
+                geometry->endPart();
                 rings.push_back(ring);
             }
         }
@@ -1597,11 +1552,160 @@ private:
             xml.fail("a surface has no patches");
     }
 
+    /// Reads the geometry of the current element, which is not a collection, into `geometry`.
+    /// Returns false, having read nothing, if the element is not a geometry of GML.
+    bool readGeometryOfGML()
+    {
+        const std::string_view name = xml.name();
+        GeometryType type = GeometryType::Point;
+        if (name == "Point")
+        {
+            readPointOfGML();
+        }
+        else if (name == "LineString")
+        {
+            type = GeometryType::LineString;
+            readLineStringOfGML();
+        }
+        else if (name == "Curve")
+        {
+            type = GeometryType::LineString;
+            readCurveOfGML();
+        }
+        else if (name == "Polygon")
+        {
+            type = GeometryType::Polygon;
+            readPolygonOfGML(true);
+        }
+        else if (name == "LinearRing")
+        {
+            type = GeometryType::Polygon;
+            readLoneRingOfGML();
+        }
+        else if (name == "Surface")
+        {
+            type = GeometryType::Polygon;
+            readSurfaceOfGML();
+        }
+        else if (name == "MultiPoint")
+        {
+            type = GeometryType::MultiPoint;
+            readMultiOfGML("pointMember", "pointMembers", Kind::Point);
+        }
+        else if (name == "MultiLineString")
+        {
+            type = GeometryType::MultiLineString;
+            readMultiOfGML("lineStringMember", {}, Kind::Line);
+        }
+        else if (name == "MultiCurve")
+        {
+            type = GeometryType::MultiLineString;
+            readMultiOfGML("curveMember", "curveMembers", Kind::Line);
+        }
+        else if (name == "MultiPolygon")
+        {
+            type = GeometryType::MultiPolygon;
+            readMultiOfGML("polygonMember", {}, Kind::Polygon);
+        }
+        else if (name == "MultiSurface")
+        {
+            type = GeometryType::MultiPolygon;
+            readMultiOfGML("surfaceMember", "surfaceMembers", Kind::Polygon);
+        }
+        else if (isOtherGeometryOfGML(name))
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type {} are not supported", name);
+        }
+        else
+        {
+            return false;
+        }
+
+        geometry->type = type;
+        return true;
+    }
+
+    /// `<gml:MultiGeometry><gml:geometryMember>...</gml:geometryMember>...</gml:MultiGeometry>`: a collection
+    /// of geometries of any types, which are added to the result as its members; the members of a `MultiGeometry`
+    /// inside of it are added in its place.
+    ///
+    /// As PostGIS reads it: a member is the first element inside of `geometryMember`, `pointMember`, `lineStringMember`
+    /// or `polygonMember`, whatever its type is; the other elements are skipped, and the members are read up to
+    /// an element of a member without content.
+    ///
+    /// Returns whether all the members are empty.
+    bool readCollectionOfGML(size_t depth)
+    {
+        if (depth > MAX_GEOMETRY_COLLECTION_NESTING_DEPTH)
+            throw Exception(
+                ErrorCodes::TOO_DEEP_RECURSION,
+                "Cannot parse a geometry from GML: geometry collections are nested deeper than {} levels",
+                MAX_GEOMETRY_COLLECTION_NESTING_DEPTH);
+
+        checkNoReference();
+        const size_t members_begin = result.size;
+        bool is_empty = true;
+        bool is_ended = false;
+        while (xml.nextChild())
+        {
+            const std::string_view name = xml.name();
+            const bool is_member = name == "geometryMember" || name == "pointMember" || name == "lineStringMember"
+                || name == "polygonMember";
+            if (is_ended || !is_member)
+            {
+                xml.skipElement();
+                continue;
+            }
+            if (xml.hasNoContent())
+            {
+                is_ended = true;
+                xml.skipElement();
+                continue;
+            }
+
+            /// The first element is the geometry.
+            bool has_geometry = false;
+            while (xml.nextChild())
+            {
+                if (has_geometry)
+                {
+                    xml.skipElement();
+                    continue;
+                }
+                has_geometry = true;
+
+                if (xml.name() == "MultiGeometry")
+                {
+                    is_empty = readCollectionOfGML(depth + 1) && is_empty;
+                    continue;
+                }
+
+                geometry = &result.addMember(GeometryType::Point);
+                if (!readGeometryOfGML())
+                    xml.fail("a member of a geometry collection is not a geometry of GML");
+                is_empty = is_empty && geometry->points.empty();
+
+                /// An element `Point`, `LineString` or `Polygon` without content. A multi-geometry without members
+                /// is not such a geometry for PostGIS.
+                const bool is_multi = geometry->type == GeometryType::MultiPoint || geometry->type == GeometryType::MultiLineString
+                    || geometry->type == GeometryType::MultiPolygon;
+                if (!is_multi && geometry->points.empty())
+                    has_empty_member_of_collection = true;
+            }
+            if (!has_geometry)
+                xml.fail("a member of a geometry collection has no geometry");
+        }
+
+        if (is_empty)
+            empty_collections.add(members_begin, result.size);
+        return is_empty;
+    }
+
     /// A geometry inside of a multi-geometry: the current element. Returns false if the geometry is empty.
     bool readMemberOfGML(Kind kind)
     {
-        const size_t point_count = geometry.points.size();
-        const size_t part_count = geometry.part_ends.size();
+        const size_t point_count = geometry->points.size();
+        const size_t part_count = geometry->part_ends.size();
         const std::string_view name = xml.name();
         Kind member_kind = Kind::Point;
         if (name == "Point")
@@ -1636,29 +1740,29 @@ private:
         else if (name == "LineString")
         {
             readLineStringOfGML();
-            geometry.endPart();
+            geometry->endPart();
         }
         else if (name == "Curve")
         {
             readCurveOfGML();
-            geometry.endPart();
+            geometry->endPart();
         }
         else if (name == "Polygon")
         {
             readPolygonOfGML(true);
-            geometry.endPolygon();
+            geometry->endPolygon();
         }
         else if (name == "LinearRing")
         {
             readLoneRingOfGML();
-            geometry.endPolygon();
+            geometry->endPolygon();
         }
         else
         {
             readSurfaceOfGML();
-            geometry.endPolygon();
+            geometry->endPolygon();
         }
-        return kind == Kind::Polygon ? geometry.part_ends.size() != part_count : geometry.points.size() != point_count;
+        return kind == Kind::Polygon ? geometry->part_ends.size() != part_count : geometry->points.size() != point_count;
     }
 
     /// The members are in the elements `member`, one in each, and in the elements `members`, if the multi-geometry
@@ -1707,7 +1811,13 @@ private:
         /// PostGIS reads the positions as the ones with three coordinates and the empty geometries as the ones with
         /// two, and then makes everything two-dimensional if a position has no third coordinate. If none is such,
         /// it fails for an empty geometry among the members; but it reads a `MultiCurve` and a `MultiSurface` of
-        /// only empty geometries.
+        /// only empty geometries. For a multi-geometry that is a member of a collection it is known at the end
+        /// of the document, where a position after the multi-geometry counts too: the collection checks it.
+        if (is_in_collection)
+        {
+            has_empty_member_of_collection = has_empty_member_of_collection || has_empty_member;
+            return;
+        }
         if (has_empty_member && !has_position_without_z && (has_position || !is_of_version_3))
             xml.fail("an empty geometry is in a multi-geometry without positions of two coordinates");
     }
@@ -1819,15 +1929,15 @@ private:
             xml.fail("a ring has fewer than four positions");
         if (!isClosed(positions))
         {
-            const Point first = geometry.points[geometry.points.size() - positions.size];
-            geometry.add(first);
+            const Point first = geometry->points[geometry->points.size() - positions.size];
+            geometry->add(first);
         }
     }
 
     void readPolygonOfKML()
     {
-        const size_t points_begin = geometry.points.size();
-        const size_t parts_begin = geometry.part_ends.size();
+        const size_t points_begin = geometry->points.size();
+        const size_t parts_begin = geometry->part_ends.size();
         rings.clear();
         size_t exterior_count = 0;
         while (xml.nextChild())
@@ -1853,7 +1963,7 @@ private:
                         xml.fail("a polygon has more than one exterior ring");
                 }
                 readRingOfKML();
-                geometry.endPart();
+                geometry->endPart();
                 Ring ring;
                 ring.is_exterior = is_exterior;
                 rings.push_back(ring);
@@ -1862,22 +1972,23 @@ private:
         arrangeRings(points_begin, parts_begin);
     }
 
-    /// The geometries of a `MultiGeometry`, with the ones of the `MultiGeometry` elements inside of it: they must be
-    /// of one type, and are added as the parts of a multi-geometry.
-    void readMultiGeometryOfKML(Collection & collection)
+    /// The geometries of a `MultiGeometry`, with the ones of the `MultiGeometry` elements inside of it: the geometries
+    /// of one type are added to the member of the result for this type, as the parts of a multi-geometry.
+    void readMultiGeometryOfKML()
     {
         while (xml.nextChild())
         {
             const std::string_view name = xml.name();
-            GeometryType type = GeometryType::Point;
+            /// The number of the type: a point, a line or a polygon.
+            size_t kind = 0;
             const bool is_collection = name == "MultiGeometry";
             if (name == "LineString")
             {
-                type = GeometryType::LineString;
+                kind = 1;
             }
             else if (name == "Polygon")
             {
-                type = GeometryType::Polygon;
+                kind = 2;
             }
             else if (name != "Point" && !is_collection)
             {
@@ -1896,56 +2007,124 @@ private:
 
             if (is_collection)
             {
-                readMultiGeometryOfKML(collection);
+                readMultiGeometryOfKML();
                 continue;
             }
 
-            if (collection.count != 0 && collection.type != type)
-                throwCollection();
-            collection.type = type;
-            ++collection.count;
+            geometry = &result.collection()[kind];
+            ++counts_of_kml[kind];
 
-            if (type == GeometryType::Point)
+            if (kind == 0)
             {
                 readPointOfKML();
             }
-            else if (type == GeometryType::LineString)
+            else if (kind == 1)
             {
                 readLineStringOfKML();
-                geometry.endPart();
+                geometry->endPart();
             }
             else
             {
                 readPolygonOfKML();
-                geometry.endPolygon();
+                geometry->endPolygon();
             }
         }
+    }
+
+    /// Makes the result of the geometries of a `MultiGeometry`, as PostGIS does it. One geometry is itself,
+    /// and several geometries of one type are a multi-geometry. Geometries of different types are a collection
+    /// of the points, the lines and the polygons, in this order whatever the order of the document is, each of them
+    /// a geometry or a multi-geometry by the same rule; no geometries are a collection without members.
+    void takeMultiGeometryOfKML()
+    {
+        const std::span<Geometry> members = result.collection();
+        size_t types = 0;
+        for (size_t i = 0; i < TYPE_COUNT_OF_KML; ++i)
+        {
+            if (counts_of_kml[i] == 0)
+                continue;
+
+            Geometry & member = members[i];
+            if (counts_of_kml[i] != 1)
+            {
+                member.type = MULTI_TYPES_OF_KML[i];
+            }
+            else
+            {
+                member.type = SINGLE_TYPES_OF_KML[i];
+                if (member.type == GeometryType::LineString)
+                    member.part_ends.clear();
+                else if (member.type == GeometryType::Polygon)
+                    member.polygon_ends.clear();
+            }
+
+            /// The members with geometries go in front of the ones without, in their order.
+            if (types != i)
+                std::swap(members[types], member);
+            ++types;
+        }
+
+        for (size_t i = types; i < TYPE_COUNT_OF_KML; ++i)
+            result.removeLastMember();
+        if (types == 1)
+            std::swap(result.startGeometry(), members[0]);
     }
 };
 
 }
 
+namespace
+{
+
+/// The result of a reader of collections for a caller that takes one geometry.
+void takeGeometry(GeometryOrCollection & result, Geometry & geometry)
+{
+    if (result.is_collection)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type GeometryCollection are not supported");
+    std::swap(result.geometry, geometry);
+}
+
+}
+
+void readGML(std::string_view text, GeometryOrCollection & result)
+{
+    result.startGeometry().clear(GeometryType::Point);
+    MarkupGeometryReader(text, "GML", result).readGML();
+}
+
 void readGML(std::string_view text, Geometry & geometry)
 {
-    MarkupGeometryReader(text, "GML", geometry).readGML();
+    GeometryOrCollection result;
+    std::swap(result.geometry, geometry);
+    readGML(text, result);
+    takeGeometry(result, geometry);
+}
+
+void readKML(std::string_view text, GeometryOrCollection & result)
+{
+    result.startGeometry().clear(GeometryType::Point);
+    MarkupGeometryReader(text, "KML", result).readKML();
 }
 
 void readKML(std::string_view text, Geometry & geometry)
 {
-    MarkupGeometryReader(text, "KML", geometry).readKML();
+    GeometryOrCollection result;
+    std::swap(result.geometry, geometry);
+    readKML(text, result);
+    takeGeometry(result, geometry);
 }
 
-void geomFromGML(std::string_view text, Geometry & result)
+void geomFromGML(std::string_view text, GeometryOrCollection & result)
 {
     readGML(text, result);
 }
 
-void geomFromGMLWithSRID(std::string_view text, Int64 /*srid*/, Geometry & result)
+void geomFromGMLWithSRID(std::string_view text, Int64 /*srid*/, GeometryOrCollection & result)
 {
     readGML(text, result);
 }
 
-void geomFromKML(std::string_view text, Geometry & result)
+void geomFromKML(std::string_view text, GeometryOrCollection & result)
 {
     readKML(text, result);
 }

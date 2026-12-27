@@ -1,6 +1,8 @@
 #include <Common/Geometry/TopologyOverlay.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Collections.h>
+#include <Common/Geometry/Editors.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/NodingIntersection.h>
@@ -196,6 +198,113 @@ void assignAsIs(const GeometryView & geometry, Geometry & result)
     result.assign(geometry);
     result.ringToPolygon();
 }
+
+/// The same for an argument that can be a collection: the collection with its members.
+void assignAsIs(const CollectionView & collection, GeometryOrCollection & result)
+{
+    if (!collection.is_collection)
+    {
+        assignAsIs(collection.members[0], result.startGeometry());
+        return;
+    }
+    result.startCollection();
+    for (const GeometryView & member : collection.members)
+    {
+        checkInterrupt();
+        Geometry & copy = result.addMember(member.type);
+        copy.assign(member);
+        copy.ringToPolygon();
+    }
+}
+
+/// The points, the lines or the polygons of a geometry as members of a collection, one by one.
+void addElements(const GeometryView & geometry, GeometryOrCollection & result)
+{
+    switch (geometry.dimension)
+    {
+        case Dimension::Pointlike:
+            for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
+                for (size_t i = 0; i < part.size; ++i)
+                {
+                    checkInterruptAtStep(i);
+                    result.addMember(GeometryType::Point).add(part.data[i]);
+                }
+            }
+            break;
+        case Dimension::Linear:
+            for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
+                if (part.size != 0)
+                    result.addMember(GeometryType::LineString).add(part.points());
+            }
+            break;
+        case Dimension::Areal:
+        {
+            /// The polygon that the rings are added to: it is in its place until the next member is added.
+            Geometry * polygon = nullptr;
+            for (const Part & part : geometry.parts)
+            {
+                checkInterrupt();
+                if (part.starts_polygon)
+                    polygon = nullptr;
+                if (part.size == 0)
+                    continue;
+                if (!polygon)
+                    polygon = &result.addMember(GeometryType::Polygon);
+                polygon->addPart(part.points());
+            }
+            break;
+        }
+    }
+}
+
+/// A collection that is not the multi-geometry of its members: it has a polygon, or members of different dimensions.
+/// The operations take it as the union of its polygons, the union of its lines and its points.
+bool isStructured(const CollectionView & collection)
+{
+    if (!collection.is_collection)
+        return false;
+    int dimension = -1;
+    for (const GeometryView & member : collection.members)
+    {
+        checkInterrupt();
+        if (isEmpty(member))
+            continue;
+        const int member_dimension = dimensionNumber(member);
+        if (member_dimension == 2 || (dimension >= 0 && member_dimension != dimension))
+            return true;
+        dimension = member_dimension;
+    }
+    return false;
+}
+
+/// Sets a flag for the time of a call.
+struct FlagScope
+{
+    bool & flag;
+    bool previous;
+
+    FlagScope(bool & flag_, bool value) : flag(flag_), previous(flag_) { flag = value; }
+    ~FlagScope() { flag = previous; }
+
+    FlagScope(const FlagScope &) = delete;
+    FlagScope & operator=(const FlagScope &) = delete;
+};
+
+/// A collection as the three geometries that the operations on collections work with, by the dimension:
+/// its distinct points, the union of its lines, the union of its polygons.
+struct Classes
+{
+    Geometry geometries[3];
+    Vector<Part> parts[3];
+    GeometryView views[3];
+    bool has[3] = {false, false, false};
+    /// The highest dimension that it has.
+    int dimension = -1;
+};
 
 /// A `MultiPoint` becomes a `Point` if it has one point and an empty `Point` if it has none.
 void finishPoints(Geometry & result)
@@ -439,6 +548,32 @@ struct OverlayEngine::Impl
     bool is_mixed = false;
     const char * failure = nullptr;
 
+    /// The operations on collections ask for all parts of a result. Then the parts of the dimensions below the one
+    /// of the result are left in `result_lines` and in `result_points`, and `is_mixed` tells that there are such.
+    bool keep_mixed = false;
+    /// The result is the arguments as they are, the first one and then the second one: the union of two geometries
+    /// of different dimensions that are apart. It happens only with `keep_mixed`.
+    bool is_in_argument_order = false;
+    /// Geometries that are apart are processed as all the other ones.
+    bool without_apart_shortcut = false;
+
+    /// For the operations on collections.
+    Classes classes[2];
+    Vector<GeometryView> class_members;
+    Vector<GeometryView> flat_views;
+    Geometry merged[2];
+    Vector<Part> merged_parts[2];
+    Geometry stage;
+    Geometry stage_next;
+    Vector<Part> stage_parts;
+    Vector<Part> other_parts;
+    Vector<Part> element_parts;
+    Geometry candidate_lines;
+    Vector<Point> candidate_points;
+    Geometry structured_areas;
+    Geometry structured_lines;
+    Geometry structured_points;
+
     Geometry snapped[2];
     Vector<Part> snapped_parts[2];
 
@@ -483,8 +618,19 @@ struct OverlayEngine::Impl
     void overlayMixedPoints(const GeometryView & a, const GeometryView & b, OperationCode operation, Float64 scale, Geometry & result);
     void overlay(const GeometryView & a, const GeometryView & b, OperationCode operation, Float64 scale, Geometry & result);
 
-    void unionAll(std::span<const GeometryView> geometries, Float64 scale, Geometry & result);
+    void unionAll(std::span<const GeometryView> geometries, Float64 scale, bool allow_mixed, Geometry & result);
     void unionAllOfAnyMagnitude(std::span<const GeometryView> geometries, Float64 grid_size, Geometry & result);
+
+    void classify(const CollectionView & collection, Float64 scale, Classes & result);
+    void takeParts(Geometry & highest);
+    void addCandidatePoints(const GeometryView & points, Float64 scale);
+    void subtractOther(const Classes & from, const Classes & other, Float64 scale);
+    void overlayStructured(
+        const CollectionView & a, const CollectionView & b, OperationCode operation, Float64 scale, GeometryOrCollection & result);
+    void overlayOfCollections(
+        const CollectionView & a, const CollectionView & b, OperationCode operation, Float64 scale, GeometryOrCollection & result);
+    void unionAllOfCollections(std::span<const GeometryView> members, Float64 scale, GeometryOrCollection & result);
+    void assemble(std::initializer_list<Geometry *> parts, int empty_dimension, GeometryOrCollection & result);
     void cascadedUnion(Float64 scale, Geometry & result);
     void unionRange(size_t begin, size_t end, Float64 scale, Geometry & result);
 
@@ -756,12 +902,14 @@ bool OverlayEngine::Impl::extractResult(OperationCode operation, const OverlayIn
         /// Only the parts of the highest dimension of an intersection are of interest. The boundaries that have
         /// collapsed into lines are in the result, as in PostGIS, only if there is no area in it; in the union
         /// of a geometry with itself they never are.
-        const bool allow_lines = !has_area || operation == OperationSymDifference || operation == OperationUnion;
-        const bool allow_collapse = !has_area && input.dimension[1] >= 0;
+        /// If all parts are asked for (`keep_mixed`), it is OverlayNG as it is: the lines and the points
+        /// of an intersection next to its area, and the lines that an area has collapsed into next to the rest.
+        const bool allow_lines = keep_mixed || !has_area || operation == OperationSymDifference || operation == OperationUnion;
+        const bool allow_collapse = (keep_mixed || !has_area) && input.dimension[1] >= 0;
         if (allow_lines)
             graph.buildLines(input, operation, has_area, allow_collapse, result_lines);
         const bool has_components = has_area || !result_lines.part_ends.empty();
-        if (operation == OperationIntersection && !has_components)
+        if (operation == OperationIntersection && (keep_mixed || !has_components))
             graph.buildIntersectionPoints(result_points);
     }
 
@@ -774,9 +922,15 @@ bool OverlayEngine::Impl::extractResult(OperationCode operation, const OverlayIn
     }
 
     if (has_area)
+    {
         is_mixed = has_lines || has_points;
+    }
     else if (has_lines)
+    {
         std::swap(result, result_lines);
+        result_lines.clear(GeometryType::MultiLineString);
+        is_mixed = has_points;
+    }
     else
         std::swap(result, result_points);
     result.unwrapSingle();
@@ -999,7 +1153,7 @@ void OverlayEngine::Impl::edgeOverlayWithPrecision(
             operationName(operation), failure);
     }
 
-    if (is_mixed)
+    if (is_mixed && !keep_mixed)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "The {} of the geometries is a collection of geometries of different dimensions, which is not supported",
             operationName(operation));
@@ -1078,6 +1232,7 @@ void OverlayEngine::Impl::overlayMixedPoints(
         edgeOverlayWithPrecision(other_input, nullptr, OperationUnion, scale, false, prepared);
         other = prepared.view(prepared_parts);
     }
+    is_mixed = false;
     setLocator(0, other);
     auto is_exterior = [&](const Point & point)
     {
@@ -1129,6 +1284,15 @@ void OverlayEngine::Impl::overlayMixedPoints(
                 set_other();
             else if (prepared.empty())
                 set_points();
+            else if (keep_mixed)
+            {
+                /// The lines or the area, and the points outside of them.
+                set_other();
+                result_lines.clear(GeometryType::MultiLineString);
+                result_points.clear(GeometryType::MultiPoint);
+                result_points.add(PointsView(points.data(), points.size()));
+                is_mixed = true;
+            }
             else
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "The {} of the geometries is a collection of geometries of different dimensions, which is not supported",
@@ -1149,6 +1313,9 @@ void OverlayEngine::Impl::overlayMixedPoints(
 void OverlayEngine::Impl::overlay(
     const GeometryView & a, const GeometryView & b, OperationCode operation, Float64 scale, Geometry & result)
 {
+    is_mixed = false;
+    is_in_argument_order = false;
+
     /// What PostGIS does with an empty argument, before the overlay.
     const bool is_empty_a = isEmpty(a);
     const bool is_empty_b = isEmpty(b);
@@ -1159,12 +1326,19 @@ void OverlayEngine::Impl::overlay(
     }
 
     /// Geometries that are apart are not processed at all, also as in PostGIS.
-    if (scale == 0 && (operation == OperationUnion || operation == OperationSymDifference) && extentOf(a).disjoint(extentOf(b)))
+    if (scale == 0 && !without_apart_shortcut && (operation == OperationUnion || operation == OperationSymDifference)
+        && extentOf(a).disjoint(extentOf(b)))
     {
         if (a.dimension != b.dimension)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "The {} of the geometries is a collection of geometries of different dimensions, which is not supported",
-                operationName(operation));
+        {
+            if (!keep_mixed)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "The {} of the geometries is a collection of geometries of different dimensions, which is not supported",
+                    operationName(operation));
+            /// The caller takes the arguments.
+            is_in_argument_order = true;
+            return;
+        }
         result.clear(a.dimension == Dimension::Areal ? GeometryType::MultiPolygon
             : (a.dimension == Dimension::Linear ? GeometryType::MultiLineString : GeometryType::MultiPoint));
         appendElements(a, result);
@@ -1243,9 +1417,12 @@ void OverlayEngine::Impl::cascadedUnion(Float64 scale, Geometry & result)
     unionRange(0, count, scale, result);
 }
 
-void OverlayEngine::Impl::unionAll(std::span<const GeometryView> geometries, Float64 scale, Geometry & result)
+void OverlayEngine::Impl::unionAll(std::span<const GeometryView> geometries, Float64 scale, bool allow_mixed, Geometry & result)
 {
     /// `UnaryUnionOp` of JTS: the points, the lines and the polygons of all geometries are united separately.
+    /// With `allow_mixed` the parts of the union that are not covered by its part of the highest dimension are left
+    /// in `result_lines` (the lines outside of the polygons) and in `result_points`, and `is_mixed` is set.
+    const FlagScope separately(keep_mixed, false);
     int max_dimension = -1;
     Vector<Point> & points = point_set[0];
     points.clear();
@@ -1310,6 +1487,7 @@ void OverlayEngine::Impl::unionAll(std::span<const GeometryView> geometries, Flo
     const bool has_polygons = !polygon_items.empty();
     if (!has_points && !has_lines && !has_polygons)
     {
+        is_mixed = false;
         setEmpty(result, max_dimension);
         return;
     }
@@ -1331,11 +1509,23 @@ void OverlayEngine::Impl::unionAll(std::span<const GeometryView> geometries, Flo
 
     /// The lines and the polygons together, if there are both.
     Geometry * united = nullptr;
+    /// The lines outside of the polygons are in `result_lines`.
+    bool has_lines_outside = false;
     if (has_lines && has_polygons)
     {
         const GeometryView lines_view = union_lines.view(union_parts[0]);
         const GeometryView polygons_view = union_polygons.view(union_parts[1]);
+        const FlagScope together(keep_mixed, allow_mixed);
         overlay(lines_view, polygons_view, OperationUnion, scale, union_both);
+        if (is_in_argument_order)
+        {
+            /// They are apart: both as they are.
+            std::swap(union_both, union_polygons);
+            std::swap(result_lines, union_lines);
+            has_lines_outside = true;
+        }
+        else
+            has_lines_outside = is_mixed && !result_lines.empty();
         united = &union_both;
     }
     else if (has_lines)
@@ -1343,6 +1533,8 @@ void OverlayEngine::Impl::unionAll(std::span<const GeometryView> geometries, Flo
     else if (has_polygons)
         united = &union_polygons;
 
+    is_mixed = false;
+    is_in_argument_order = false;
     if (!united || united->empty())
     {
         if (!has_points)
@@ -1356,22 +1548,365 @@ void OverlayEngine::Impl::unionAll(std::span<const GeometryView> geometries, Flo
         return;
     }
 
-    /// The points must be covered by the rest.
+    /// The points must be covered by the rest, or they are a part of the result on their own.
+    bool has_points_outside = false;
     if (has_points)
     {
         const GeometryView view = united->view(union_parts[0]);
         setLocator(0, view);
+        if (has_lines_outside)
+            setLocator(1, result_lines.view(union_parts[1]));
+        result_points.clear(GeometryType::MultiPoint);
         for (const Point & point : points)
         {
             checkInterrupt();
-            const bool is_exterior = view.dimension == Dimension::Areal
+            bool is_exterior = view.dimension == Dimension::Areal
                 ? locators[0].locateInArea(point) == LocationExterior
                 : !locators[0].isOnLine(point);
-            if (is_exterior)
+            if (is_exterior && has_lines_outside)
+                is_exterior = !locators[1].isOnLine(point);
+            if (!is_exterior)
+                continue;
+            if (!allow_mixed)
                 throw_mixed();
+            result_points.add(point);
+            has_points_outside = true;
         }
     }
     std::swap(result, *united);
+
+    if (has_lines_outside || has_points_outside)
+    {
+        if (!has_lines_outside)
+            result_lines.clear(GeometryType::MultiLineString);
+        if (!has_points_outside)
+            result_points.clear(GeometryType::MultiPoint);
+        is_mixed = true;
+    }
+}
+
+void OverlayEngine::Impl::assemble(std::initializer_list<Geometry *> parts, int empty_dimension, GeometryOrCollection & result)
+{
+    /// The only part as it is, or a collection of the elements of the parts in their order.
+    Geometry * single = nullptr;
+    size_t count = 0;
+    for (Geometry * part : parts)
+    {
+        if (!part->empty())
+        {
+            single = part;
+            ++count;
+        }
+    }
+    if (count == 0)
+    {
+        setEmpty(result.startGeometry(), empty_dimension);
+        return;
+    }
+    if (count == 1)
+    {
+        std::swap(result.startGeometry(), *single);
+        return;
+    }
+    result.startCollection();
+    for (Geometry * part : parts)
+        if (!part->empty())
+            addElements(part->view(element_parts), result);
+}
+
+void OverlayEngine::Impl::unionAllOfCollections(std::span<const GeometryView> members, Float64 scale, GeometryOrCollection & result)
+{
+    unionAll(members, scale, true, stage);
+    if (!is_mixed)
+    {
+        std::swap(result.startGeometry(), stage);
+        return;
+    }
+    /// The order of PostGIS: the points, the polygons, the lines.
+    assemble({&result_points, &stage, &result_lines}, 0, result);
+}
+
+void OverlayEngine::Impl::classify(const CollectionView & collection, Float64 scale, Classes & result)
+{
+    result.dimension = -1;
+    for (int dimension = 0; dimension < 3; ++dimension)
+    {
+        result.has[dimension] = false;
+        class_members.clear();
+        for (const GeometryView & member : collection.members)
+        {
+            checkInterrupt();
+            if (dimensionNumber(member) == dimension && !isEmpty(member))
+                pushBackWithInterrupt(class_members, member);
+        }
+        if (class_members.empty())
+            continue;
+
+        if (!collection.is_collection)
+        {
+            /// A geometry that is not a collection is taken as it is.
+            result.views[dimension] = class_members[0];
+        }
+        else
+        {
+            unionAll(
+                std::span<const GeometryView>(class_members.data(), class_members.size()), scale, false, result.geometries[dimension]);
+            if (result.geometries[dimension].empty())
+                continue;
+            result.views[dimension] = result.geometries[dimension].view(result.parts[dimension]);
+        }
+        result.has[dimension] = true;
+        result.dimension = dimension;
+    }
+}
+
+void OverlayEngine::Impl::takeParts(Geometry & highest)
+{
+    /// The area is the area of the result (one operation gives it); the lines and the points are put together.
+    auto take = [&](Geometry & part)
+    {
+        if (part.empty())
+            return;
+        switch (part.dimension())
+        {
+            case Dimension::Areal:
+                std::swap(structured_areas, part);
+                break;
+            case Dimension::Linear:
+                appendElements(part.view(element_parts), candidate_lines);
+                break;
+            case Dimension::Pointlike:
+                for (const Point & point : part.points)
+                {
+                    checkInterrupt();
+                    pushBackWithInterrupt(candidate_points, point);
+                }
+                break;
+        }
+    };
+
+    const bool has_other_parts = is_mixed;
+    take(highest);
+    if (has_other_parts)
+    {
+        take(result_lines);
+        take(result_points);
+    }
+}
+
+void OverlayEngine::Impl::addCandidatePoints(const GeometryView & points, Float64 scale)
+{
+    for (const Part & part : points.parts)
+    {
+        checkInterrupt();
+        for (size_t i = 0; i < part.size; ++i)
+        {
+            checkInterruptAtStep(i);
+            pushBackWithInterrupt(candidate_points, scale == 0 ? part.data[i] : NodingDetail::roundToGrid(part.data[i], scale));
+        }
+    }
+}
+
+void OverlayEngine::Impl::subtractOther(const Classes & from, const Classes & other, Float64 scale)
+{
+    /// The points and the lines of one collection that are not in the other one.
+    for (int dimension = 0; dimension < 2; ++dimension)
+    {
+        if (!from.has[dimension])
+            continue;
+
+        GeometryView current = from.views[dimension];
+        bool is_empty = false;
+        /// A line without the points of the other collection is the line.
+        for (int other_dimension = dimension; other_dimension < 3 && !is_empty; ++other_dimension)
+        {
+            if (!other.has[other_dimension])
+                continue;
+            overlay(current, other.views[other_dimension], OperationDifference, scale, stage_next);
+            std::swap(stage, stage_next);
+            current = stage.view(stage_parts);
+            is_empty = stage.empty();
+        }
+        if (is_empty)
+            continue;
+
+        if (dimension == 1)
+            appendElements(current, candidate_lines);
+        else
+            addCandidatePoints(current, scale);
+    }
+}
+
+void OverlayEngine::Impl::overlayStructured(
+    const CollectionView & a, const CollectionView & b, OperationCode operation, Float64 scale, GeometryOrCollection & result)
+{
+    classify(a, scale, classes[0]);
+    classify(b, scale, classes[1]);
+    const Classes & first = classes[0];
+    const Classes & second = classes[1];
+
+    const FlagScope all_parts(keep_mixed, true);
+    structured_areas.clear(GeometryType::Polygon);
+    candidate_lines.clear(GeometryType::MultiLineString);
+    candidate_points.clear();
+
+    /// An area that no operation was computed for has its rings in the directions that an operation gives them,
+    /// as in PostGIS.
+    auto take_area_as_it_is = [&](const GeometryView & area)
+    {
+        forcePolygonCW(area, structured_areas);
+        structured_areas.ringToPolygon();
+    };
+
+    switch (operation)
+    {
+        case OperationIntersection:
+            /// Every part of the first one with every part of the second one.
+            for (int i = 2; i >= 0; --i)
+            {
+                for (int j = 2; j >= 0; --j)
+                {
+                    if (!first.has[i] || !second.has[j])
+                        continue;
+                    overlay(first.views[i], second.views[j], OperationIntersection, scale, stage);
+                    takeParts(stage);
+                }
+            }
+            break;
+
+        case OperationUnion:
+        case OperationSymDifference:
+            if (first.has[2] && second.has[2])
+            {
+                /// PostGIS has the parts of the second argument first in a union.
+                if (operation == OperationUnion)
+                    overlay(second.views[2], first.views[2], operation, scale, stage);
+                else
+                    overlay(first.views[2], second.views[2], operation, scale, stage);
+                takeParts(stage);
+            }
+            else if (first.has[2] || second.has[2])
+                take_area_as_it_is(first.has[2] ? first.views[2] : second.views[2]);
+
+            if (operation == OperationUnion)
+            {
+                for (const Classes * side : {&second, &first})
+                {
+                    if (side->has[1])
+                        appendElements(side->views[1], candidate_lines);
+                    if (side->has[0])
+                        addCandidatePoints(side->views[0], scale);
+                }
+            }
+            else
+            {
+                subtractOther(first, second, scale);
+                subtractOther(second, first, scale);
+            }
+            break;
+
+        case OperationDifference:
+            if (first.has[2] && second.has[2])
+            {
+                overlay(first.views[2], second.views[2], OperationDifference, scale, stage);
+                takeParts(stage);
+            }
+            else if (first.has[2])
+                take_area_as_it_is(first.views[2]);
+            subtractOther(first, second, scale);
+            break;
+    }
+
+    /// The lines: their union, without what is in the area of the result.
+    structured_lines.clear(GeometryType::LineString);
+    if (!candidate_lines.empty())
+    {
+        const GeometryView lines = candidate_lines.view(stage_parts);
+        unionAll(std::span<const GeometryView>(&lines, 1), scale, false, structured_lines);
+        if (!structured_areas.empty() && !structured_lines.empty())
+        {
+            overlay(
+                structured_lines.view(stage_parts), structured_areas.view(other_parts), OperationDifference, scale, stage);
+            std::swap(structured_lines, stage);
+        }
+    }
+
+    /// The points that are neither in the area nor on the lines.
+    sortAndDeduplicate(candidate_points);
+    structured_points.clear(GeometryType::MultiPoint);
+    const bool has_areas = !structured_areas.empty();
+    const bool has_lines = !structured_lines.empty();
+    if (has_areas)
+        setLocator(0, structured_areas.view(stage_parts));
+    if (has_lines)
+        setLocator(1, structured_lines.view(other_parts));
+    for (const Point & point : candidate_points)
+    {
+        checkInterrupt();
+        if (has_areas && locators[0].locateInArea(point) != LocationExterior)
+            continue;
+        if (has_lines && locators[1].isOnLine(point))
+            continue;
+        structured_points.add(point);
+    }
+    finishPoints(structured_points);
+
+    assemble(
+        {&structured_points, &structured_lines, &structured_areas}, resultDimension(operation, first.dimension, second.dimension),
+        result);
+}
+
+void OverlayEngine::Impl::overlayOfCollections(
+    const CollectionView & a, const CollectionView & b, OperationCode operation, Float64 scale, GeometryOrCollection & result)
+{
+    /// What PostGIS does with an empty argument.
+    const bool is_empty_a = a.empty();
+    const bool is_empty_b = b.empty();
+    if (is_empty_a || is_empty_b)
+    {
+        assignAsIs(isFirstTheResultWithEmptyArgument(operation, is_empty_a, is_empty_b) ? a : b, result);
+        return;
+    }
+
+    if (isStructured(a) || isStructured(b))
+    {
+        overlayStructured(a, b, operation, scale, result);
+        return;
+    }
+
+    /// Geometries, and collections that are the multi-geometries of their members.
+    const CollectionView * arguments[2] = {&a, &b};
+    GeometryView views[2];
+    for (int index = 0; index < 2; ++index)
+    {
+        if (!arguments[index]->is_collection)
+        {
+            views[index] = arguments[index]->members[0];
+        }
+        else
+        {
+            membersOfHighestDimension(arguments[index]->members, merged[index]);
+            views[index] = merged[index].view(merged_parts[index]);
+        }
+    }
+
+    const FlagScope all_parts(keep_mixed, true);
+    const FlagScope as_all_other(without_apart_shortcut, a.is_collection || b.is_collection);
+    overlay(views[0], views[1], operation, scale, stage);
+    if (is_in_argument_order)
+    {
+        result.startCollection();
+        addElements(views[0], result);
+        addElements(views[1], result);
+        return;
+    }
+    if (!is_mixed)
+    {
+        std::swap(result.startGeometry(), stage);
+        return;
+    }
+    /// The order of PostGIS: the polygons, the lines, the points.
+    assemble({&stage, &result_lines, &result_points}, 0, result);
 }
 
 bool OverlayEngine::Impl::windingAttempt(const SegmentStrings & input, WindingRuleCode rule, const Attempt & attempt, Geometry & result)
@@ -1410,11 +1945,11 @@ void OverlayEngine::Impl::unionAllOfAnyMagnitude(std::span<const GeometryView> g
     if (const int shift = only_compares_points ? 0 : extremeShift(magnitude); shift != 0)
     {
         shifted.assign(geometries, shift);
-        unionAll(shifted.all(), scaleOfGrid(shiftGridSize(grid_size, shift)), result);
+        unionAll(shifted.all(), scaleOfGrid(shiftGridSize(grid_size, shift)), false, result);
         shiftPoints(result.points, -shift);
         return;
     }
-    unionAll(geometries, scaleOfGrid(grid_size), result);
+    unionAll(geometries, scaleOfGrid(grid_size), false, result);
 }
 
 void OverlayEngine::Impl::polygonsByWinding(const SegmentStrings & input, WindingRuleCode rule, Geometry & result)
@@ -1528,6 +2063,101 @@ void OverlayEngine::unionAll(std::span<const GeometryView> geometries, Float64 g
         return;
     }
     impl->unionAllOfAnyMagnitude(geometries, grid_size, result);
+}
+
+namespace
+{
+
+void shiftBack(GeometryOrCollection & result, int shift)
+{
+    if (!result.is_collection)
+    {
+        shiftPoints(result.geometry.points, -shift);
+        return;
+    }
+    for (Geometry & member : result.collection())
+    {
+        checkInterrupt();
+        shiftPoints(member.points, -shift);
+    }
+}
+
+}
+
+void OverlayEngine::overlay(
+    const CollectionView & a, const CollectionView & b, OverlayOperation operation, Float64 grid_size, GeometryOrCollection & result)
+{
+    Float64 magnitude = 0;
+    /// See the method for two geometries.
+    bool only_compares_points = scaleOfGrid(grid_size) == 0;
+    Vector<GeometryView> & flat = impl->flat_views;
+    flat.clear();
+    for (const CollectionView * collection : {&a, &b})
+    {
+        for (const GeometryView & member : collection->members)
+        {
+            magnitude = std::max(magnitude, checkCoordinates(member));
+            only_compares_points = only_compares_points && member.dimension == Dimension::Pointlike;
+            pushBackWithInterrupt(flat, member);
+        }
+    }
+
+    if (const int shift = only_compares_points ? 0 : extremeShift(magnitude); shift != 0)
+    {
+        /// The coordinates of extreme magnitudes are moved to the usual ones and back (`TopologyScaling.h`).
+        ShiftedGeometries & shifted = impl->shifted;
+        shifted.assign(std::span<const GeometryView>(flat.data(), flat.size()), shift);
+        const CollectionView shifted_a{std::span<const GeometryView>(shifted.views.data(), a.members.size()), a.is_collection};
+        const CollectionView shifted_b{
+            std::span<const GeometryView>(shifted.views.data() + a.members.size(), b.members.size()), b.is_collection};
+        impl->overlayOfCollections(
+            shifted_a, shifted_b, static_cast<OperationCode>(operation), scaleOfGrid(shiftGridSize(grid_size, shift)), result);
+        shiftBack(result, shift);
+        return;
+    }
+    impl->overlayOfCollections(a, b, static_cast<OperationCode>(operation), scaleOfGrid(grid_size), result);
+}
+
+void OverlayEngine::unaryUnion(const CollectionView & geometry, Float64 grid_size, GeometryOrCollection & result)
+{
+    if (geometry.empty())
+    {
+        assignAsIs(geometry, result);
+        return;
+    }
+    unionAll(std::span<const CollectionView>(&geometry, 1), grid_size, result);
+}
+
+void OverlayEngine::unionAll(std::span<const CollectionView> geometries, Float64 grid_size, GeometryOrCollection & result)
+{
+    Float64 magnitude = 0;
+    bool only_compares_points = scaleOfGrid(grid_size) == 0;
+    Vector<GeometryView> & flat = impl->flat_views;
+    flat.clear();
+    for (const CollectionView & collection : geometries)
+    {
+        for (const GeometryView & member : collection.members)
+        {
+            magnitude = std::max(magnitude, checkCoordinates(member));
+            only_compares_points = only_compares_points && member.dimension == Dimension::Pointlike;
+            pushBackWithInterrupt(flat, member);
+        }
+    }
+    if (flat.empty())
+    {
+        result.startGeometry().clear(GeometryType::Point);
+        return;
+    }
+
+    if (const int shift = only_compares_points ? 0 : extremeShift(magnitude); shift != 0)
+    {
+        ShiftedGeometries & shifted = impl->shifted;
+        shifted.assign(std::span<const GeometryView>(flat.data(), flat.size()), shift);
+        impl->unionAllOfCollections(shifted.all(), scaleOfGrid(shiftGridSize(grid_size, shift)), result);
+        shiftBack(result, shift);
+        return;
+    }
+    impl->unionAllOfCollections(std::span<const GeometryView>(flat.data(), flat.size()), scaleOfGrid(grid_size), result);
 }
 
 void OverlayEngine::polygonsByWinding(const SegmentStrings & curves, WindingRule rule, Geometry & result)

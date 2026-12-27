@@ -1,6 +1,7 @@
 #include <Functions/geometryFunctions.h>
 
 #include <Common/Geometry/Accessors.h>
+#include <Common/Geometry/Collections.h>
 
 /// The functions that read the structure and the coordinates of a geometry, with the names and the behaviour
 /// of PostGIS: `ST_GeometryType`, `ST_NPoints`, `ST_GeometryN`, `ST_Envelope`, `ST_Boundary`, `ST_Dump` and so on.
@@ -49,7 +50,7 @@ REGISTER_FUNCTION(GeometryFunctionsAccessors)
     GeometryFunctionOptions values;
     values.correction = RingCorrection::None;
 
-    registerGeometryFunction<&Geo::geometryTypeST>(
+    registerGeometryFunction<&Geo::geometryTypeSTOfCollection>(
         factory,
         "geometryType",
         geometryFunctionDocumentation(
@@ -67,7 +68,7 @@ An empty geometry has a type too. A `Ring` is a polygon of one ring: its type is
         structure);
     registerPostGISAliases(factory, "geometryType", {"ST_GeometryType"});
 
-    registerGeometryFunction<&Geo::topologicalDimension>(
+    registerGeometryFunction<&Geo::topologicalDimensionOfCollection>(
         factory,
         "geometryDimension",
         geometryFunctionDocumentation(
@@ -82,7 +83,7 @@ The dimension depends only on the type, so an empty geometry has the dimension o
             {{"A point, a line and a polygon",
               "SELECT geometryDimension('POINT(1 2)'), geometryDimension('LINESTRING(0 0,1 1)'), geometryDimension('POLYGON EMPTY')",
               "0\t1\t2"}}),
-        structure);
+        withCollections(structure, GeometryCollectionPolicy::Max));
     registerPostGISAliases(factory, "geometryDimension", {"ST_Dimension"});
 
     registerGeometryFunction<&Geo::coordDim>(
@@ -96,7 +97,7 @@ Returns the number of coordinates of the points of a geometry, the same as `ST_C
             {{"geometry", "A geometry.", {"Geometry", "String"}}},
             {"The number of coordinates: 2.", {"Int64", "Nullable(Int64)"}},
             {{"A point", "SELECT coordDim('POINT(1 2)')", "2"}}),
-        structure);
+        withCollections(structure, GeometryCollectionPolicy::Max));
     registerPostGISAliases(factory, "coordDim", {"ST_CoordDim", "ST_NDims"});
 
     registerGeometryFunction<&Geo::nPoints>(
@@ -113,7 +114,7 @@ The points are counted as they are stored: the last point of a ring, which is eq
             {"The number of points.", {"UInt64", "Nullable(UInt64)"}},
             {{"A polygon with a hole", "SELECT nPoints('POLYGON((0 0,10 0,10 10,0 10,0 0),(1 1,2 1,2 2,1 1))')", "9"},
              {"An empty geometry", "SELECT nPoints('POINT EMPTY')", "0"}}),
-        structure);
+        withCollections(structure, GeometryCollectionPolicy::Sum));
     registerPostGISAliases(factory, "nPoints", {"ST_NPoints"});
 
     GeometryFunctionOptions of_line = structure;
@@ -132,10 +133,10 @@ The result is `NULL` for a geometry of another type; use `nPoints` to count the 
             {"The number of points, or `NULL` if the geometry is not a `LineString`.", {"UInt64", "Nullable(UInt64)"}},
             {{"A line", "SELECT numPoints('LINESTRING(0 0,1 1,2 0)')", "3"},
              {"A geometry of another type", "SELECT numPoints('POLYGON((0 0,1 0,1 1,0 0))')", "\\N"}}),
-        of_line);
+        withCollections(of_line, GeometryCollectionPolicy::Null));
     registerPostGISAliases(factory, "numPoints", {"ST_NumPoints"});
 
-    registerGeometryFunction<&Geo::numGeometries>(
+    registerGeometryFunction<&Geo::numGeometriesOfCollection>(
         factory,
         "numGeometries",
         geometryFunctionDocumentation(
@@ -153,7 +154,7 @@ A geometry of another type is one element, so the result is 1. For a geometry wi
         structure);
     registerPostGISAliases(factory, "numGeometries", {"ST_NumGeometries"});
 
-    registerGeometryFunction<&Geo::geometryN>(
+    registerGeometryFunction<&Geo::geometryNOfCollection>(
         factory,
         "geometryN",
         geometryFunctionDocumentation(
@@ -189,7 +190,7 @@ The result is `NULL` for a geometry of another type, a `MultiPolygon` included; 
             {"The number of holes, or `NULL` if the geometry is not a polygon.", {"UInt64", "Nullable(UInt64)"}},
             {{"A polygon with a hole", "SELECT numInteriorRings('POLYGON((0 0,10 0,10 10,0 10,0 0),(1 1,2 1,2 2,1 1))')", "1"},
              {"A geometry of another type", "SELECT numInteriorRings('LINESTRING(0 0,1 1)')", "\\N"}}),
-        of_polygon);
+        withCollections(of_polygon, GeometryCollectionPolicy::Null));
     registerPostGISAliases(factory, "numInteriorRings", {"ST_NumInteriorRings", "ST_NumInteriorRing"});
 
     registerGeometryFunction<&Geo::nRings>(
@@ -206,10 +207,10 @@ Returns the number of rings of a polygon or of all polygons of a `MultiPolygon`,
               "SELECT nRings('MULTIPOLYGON(((0 0,10 0,10 10,0 10,0 0),(1 1,2 1,2 2,1 1)),((20 20,30 20,30 30,20 20)))')",
               "3"},
              {"A line", "SELECT nRings('LINESTRING(0 0,1 1)')", "0"}}),
-        structure);
+        withCollections(structure, GeometryCollectionPolicy::Sum));
     registerPostGISAliases(factory, "nRings", {"ST_NRings"});
 
-    registerGeometryFunction<&Geo::startPoint>(
+    registerGeometryFunction<&Geo::startPointOfCollection>(
         factory,
         "startPoint",
         geometryFunctionDocumentation(
@@ -241,7 +242,7 @@ The result is `NULL` for an empty line and for a geometry of another type. An ar
             {"The last point, or `NULL` if there is none.", {"Point", "Geometry"}},
             {{"A line", "SELECT asText(endPoint('LINESTRING(1 2,3 4,5 6)'))", "POINT(5 6)"},
              {"A geometry of another type", "SELECT asText(endPoint('POLYGON((0 0,10 0,10 10,0 0))'))", "\\N"}}),
-        of_line);
+        withCollections(of_line, GeometryCollectionPolicy::Null));
     registerPostGISAliases(factory, "endPoint", {"ST_EndPoint"});
 
     registerGeometryFunction<&geometryIsEmpty>(
@@ -257,10 +258,10 @@ A `Point` with a coordinate that is `NaN` is an empty point.
             {{"geometry", "A geometry.", {"Geometry", "String"}}},
             {"1 if the geometry has no points, 0 otherwise.", {"UInt8", "Nullable(UInt8)"}},
             {{"An empty polygon and a point", "SELECT geometryIsEmpty('POLYGON EMPTY'), geometryIsEmpty('POINT(1 2)')", "1\t0"}}),
-        structure);
+        withCollections(structure, GeometryCollectionPolicy::All));
     registerPostGISAliases(factory, "geometryIsEmpty", {"ST_IsEmpty"});
 
-    registerGeometryFunction<&Geo::isClosed>(
+    registerGeometryFunction<&Geo::isClosedOfCollection>(
         factory,
         "geometryIsClosed",
         geometryFunctionDocumentation(
@@ -278,15 +279,15 @@ Points and polygons are always closed. An empty geometry and a multi-geometry wi
              {"A multi-line with a line that is not closed",
               "SELECT geometryIsClosed('MULTILINESTRING((0 0,1 1,1 0,0 0),(0 0,1 1))')",
               "0"}}),
-        values);
+        withCollections(values, GeometryCollectionPolicy::All));
     registerPostGISAliases(factory, "geometryIsClosed", {"ST_IsClosed"});
 
-    registerGeometryFunction<&Geo::isCollection>(
+    registerGeometryFunction<&Geo::isCollectionOfCollection>(
         factory,
         "geometryIsCollection",
         geometryFunctionDocumentation(
             R"(
-Returns whether a geometry is a multi-geometry: a `MultiPoint`, a `MultiLineString` or a `MultiPolygon`, the same as `ST_IsCollection` of PostGIS. It depends only on the type: a multi-geometry of one element, or without elements, is a collection.
+Returns whether a geometry is a multi-geometry or a collection of geometries of different types: a `MultiPoint`, a `MultiLineString`, a `MultiPolygon` or a `GeometryCollection`, the same as `ST_IsCollection` of PostGIS. It depends only on the type: a multi-geometry of one element, or without elements, is a collection.
 )",
             "geometryIsCollection(geometry)",
             {{"geometry", "A geometry.", {"Geometry", "String"}}},
@@ -342,7 +343,7 @@ The result is `NULL` for a geometry without points (`NaN` if the argument is of 
             {{"geometry", "A geometry.", {"Geometry", "String"}}},
             {"The minimum X coordinate, or `NULL` for an empty geometry.", {"Float64", "Nullable(Float64)"}},
             {{"A line", "SELECT xMin('LINESTRING(1 2,5 0,3 7)')", "1"}}),
-        values);
+        withCollections(values, GeometryCollectionPolicy::Min));
     registerPostGISAliases(factory, "xMin", {"ST_XMin"});
 
     registerGeometryFunction<&Geo::xMax>(
@@ -358,7 +359,7 @@ The result is `NULL` for a geometry without points (`NaN` if the argument is of 
             {{"geometry", "A geometry.", {"Geometry", "String"}}},
             {"The maximum X coordinate, or `NULL` for an empty geometry.", {"Float64", "Nullable(Float64)"}},
             {{"A line", "SELECT xMax('LINESTRING(1 2,5 0,3 7)')", "5"}}),
-        values);
+        withCollections(values, GeometryCollectionPolicy::Max));
     registerPostGISAliases(factory, "xMax", {"ST_XMax"});
 
     registerGeometryFunction<&Geo::yMin>(
@@ -374,7 +375,7 @@ The result is `NULL` for a geometry without points (`NaN` if the argument is of 
             {{"geometry", "A geometry.", {"Geometry", "String"}}},
             {"The minimum Y coordinate, or `NULL` for an empty geometry.", {"Float64", "Nullable(Float64)"}},
             {{"A line", "SELECT yMin('LINESTRING(1 2,5 0,3 7)')", "0"}}),
-        values);
+        withCollections(values, GeometryCollectionPolicy::Min));
     registerPostGISAliases(factory, "yMin", {"ST_YMin"});
 
     registerGeometryFunction<&Geo::yMax>(
@@ -390,7 +391,7 @@ The result is `NULL` for a geometry without points (`NaN` if the argument is of 
             {{"geometry", "A geometry.", {"Geometry", "String"}}},
             {"The maximum Y coordinate, or `NULL` for an empty geometry.", {"Float64", "Nullable(Float64)"}},
             {{"A line", "SELECT yMax('LINESTRING(1 2,5 0,3 7)')", "7"}}),
-        values);
+        withCollections(values, GeometryCollectionPolicy::Max));
     registerPostGISAliases(factory, "yMax", {"ST_YMax"});
 
     registerGeometryFunction<&Geo::envelopeAsGeometry>(
@@ -410,7 +411,7 @@ Use `expandEnvelope` with the size 0 to get the box as a polygon in every case.
             {{"A line", "SELECT asText(envelope('LINESTRING(1 2,5 0,3 7)'))", "POLYGON((1 0,1 7,5 7,5 0,1 0))"},
              {"A horizontal line", "SELECT asText(envelope('LINESTRING(1 2,5 2)'))", "LINESTRING(1 2,5 2)"},
              {"A point", "SELECT asText(envelope('POINT(1 2)'))", "POINT(1 2)"}}),
-        values);
+        withCollectionAsPoints(values));
     registerPostGISAliases(factory, "envelope", {"ST_Envelope"});
 
     registerGeometryFunction<&Geo::extentAsGeometry>(
@@ -433,7 +434,7 @@ The `NULL` elements of the array and the geometries without points are skipped. 
              {"The box of the points of a table",
               "SELECT asText(geometryExtent(groupArray(p))) FROM (SELECT makePoint(number, number * 2) AS p FROM numbers(4))",
               "POLYGON((0 0,0 6,3 6,3 0,0 0))"}}),
-        values);
+        withCollectionsInArraysAsMembers(values));
     registerPostGISAliases(factory, "geometryExtent", {"ST_Extent"});
 
     GeometryFunctionOptions diagonal = values;
@@ -453,7 +454,7 @@ The box is always the exact one, so `fits` changes nothing. In PostGIS the diago
             {"The diagonal.", {"LineString", "Geometry"}},
             {{"A polygon", "SELECT asText(boundingDiagonal('POLYGON((0 0,10 0,10 5,0 0))'))", "LINESTRING(0 0,10 5)"},
              {"An empty geometry", "SELECT asText(boundingDiagonal('POINT EMPTY'))", "LINESTRING EMPTY"}}),
-        diagonal);
+        withCollections(diagonal, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "boundingDiagonal", {"ST_BoundingDiagonal"});
 
     GeometryFunctionOptions expand = values;
@@ -479,7 +480,7 @@ There are no Z and M coordinates, so `dz` and `dm` are not used.
             {"The enlarged bounding box.", {"Polygon", "Geometry"}},
             {{"The box of a line", "SELECT asText(expandEnvelope('LINESTRING(1 2,5 0,3 7)', 1))", "POLYGON((0 -1,0 8,6 8,6 -1,0 -1))"},
              {"The box around a point", "SELECT asText(expandEnvelope('POINT(1 2)', 0.5, 2))", "POLYGON((0.5 0,0.5 4,1.5 4,1.5 0,0.5 0))"}}),
-        expand);
+        withCollectionAsPoints(expand));
     registerPostGISAliases(factory, "expandEnvelope", {"ST_Expand"});
 
     GeometryFunctionOptions points = structure;
@@ -499,10 +500,10 @@ The result for an empty geometry is an empty `MultiPoint`.
             {{"A polygon with a hole",
               "SELECT asText(geometryPoints('POLYGON((0 0,10 0,10 10,0 0),(1 1,2 1,2 2,1 1))'))",
               "MULTIPOINT((0 0),(10 0),(10 10),(0 0),(1 1),(2 1),(2 2),(1 1))"}}),
-        points);
+        withCollections(points, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "geometryPoints", {"ST_Points"});
 
-    registerGeometryFunction<&Geo::boundary>(
+    registerGeometryFunction<&Geo::boundaryOfCollection>(
         factory,
         "boundary",
         geometryFunctionDocumentation(
@@ -523,7 +524,8 @@ The boundary of an empty geometry is empty. PostGIS returns the points of the bo
              {"A polygon with a hole",
               "SELECT asText(boundary('POLYGON((0 0,10 0,10 10,0 0),(1 1,2 1,2 2,1 1))'))",
               "MULTILINESTRING((0 0,10 0,10 10,0 0),(1 1,2 1,2 2,1 1))"},
-             {"A closed line", "SELECT asText(boundary('LINESTRING(0 0,1 1,1 0,0 0)'))", "MULTIPOINT EMPTY"}}));
+             {"A closed line", "SELECT asText(boundary('LINESTRING(0 0,1 1,1 0,0 0)'))", "MULTIPOINT EMPTY"}}),
+        withCollectionOnlyForCollections({}));
     registerPostGISAliases(factory, "boundary", {"ST_Boundary"});
 
     registerGeometryFunction<&Geo::isPolygonCW>(
@@ -541,7 +543,7 @@ The orientation of a ring is the sign of its area; a ring without area is not cl
             {{"A clockwise polygon and a counterclockwise one",
               "SELECT isPolygonCW('POLYGON((0 0,0 10,10 10,0 0))'), isPolygonCW('POLYGON((0 0,10 10,0 10,0 0))')",
               "1\t0"}}),
-        withScaling(values));
+        withCollections(withScaling(values), GeometryCollectionPolicy::All));
     registerPostGISAliases(factory, "isPolygonCW", {"ST_IsPolygonCW"});
 
     registerGeometryFunction<&Geo::isPolygonCCW>(
@@ -559,10 +561,10 @@ The orientation of a ring is the sign of its area; a ring without area is not cl
             {{"A counterclockwise polygon and a clockwise one",
               "SELECT isPolygonCCW('POLYGON((0 0,10 10,0 10,0 0))'), isPolygonCCW('POLYGON((0 0,0 10,10 10,0 0))')",
               "1\t0"}}),
-        withScaling(values));
+        withCollections(withScaling(values), GeometryCollectionPolicy::All));
     registerPostGISAliases(factory, "isPolygonCCW", {"ST_IsPolygonCCW"});
 
-    registerGeometryFunction<&Geo::summary>(
+    registerGeometryFunction<&Geo::summaryOfCollection>(
         factory,
         "geometrySummary",
         geometryFunctionDocumentation(
@@ -599,7 +601,7 @@ It is `ST_Dump` of PostGIS, which returns a set of rows with the path of the ele
              {"A geometry that is not a multi-geometry",
               "SELECT arrayMap(element -> asText(element), geometryDump('POINT(1 2)'))",
               "['POINT(1 2)']"}}),
-        structure);
+        withCollections(structure, GeometryCollectionPolicy::Concat));
     registerPostGISAliases(factory, "geometryDump", {"ST_Dump"});
 
     GeometryFunctionOptions dump_points = structure;
@@ -620,7 +622,7 @@ It is `ST_DumpPoints` of PostGIS, which returns a set of rows with the path of t
              {"As text",
               "SELECT arrayMap(point -> asText(point), dumpPoints('POLYGON((0 0,10 0,10 10,0 0))'))",
               "['POINT(0 0)','POINT(10 0)','POINT(10 10)','POINT(0 0)']"}}),
-        dump_points);
+        withCollections(dump_points, GeometryCollectionPolicy::Concat));
     registerPostGISAliases(factory, "dumpPoints", {"ST_DumpPoints"});
 
     GeometryFunctionOptions dump_rings = structure;
@@ -665,10 +667,10 @@ It is `ST_DumpSegments` of PostGIS, which returns a set of rows with the path of
              {"A polygon",
               "SELECT arrayMap(segment -> asText(segment), dumpSegments('POLYGON((0 0,10 0,10 10,0 0))'))",
               "['LINESTRING(0 0,10 0)','LINESTRING(10 0,10 10)','LINESTRING(10 10,0 0)']"}}),
-        dump_segments);
+        withCollections(dump_segments, GeometryCollectionPolicy::Concat));
     registerPostGISAliases(factory, "dumpSegments", {"ST_DumpSegments"});
 
-    registerGeometryFunction<&Geo::orderingEquals>(
+    registerGeometryFunction<&Geo::orderingEqualsOfCollections>(
         factory,
         "orderingEquals",
         geometryFunctionDocumentation(
@@ -707,7 +709,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
             {{"geometry", "A geometry.", {"Geometry", "String"}}},
             {"The same geometry.", {"Geometry", "Point", "MultiPoint", "LineString", "MultiLineString", "Ring", "Polygon", "MultiPolygon"}},
             {{"A point with a Z coordinate", "SELECT asText(force2D('POINT Z (1 2 3)'))", "POINT(1 2)"}}),
-        same_type);
+        withCollections(same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "force2D", {"ST_Force2D"});
 }
 

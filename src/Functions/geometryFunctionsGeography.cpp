@@ -66,14 +66,27 @@ bool isWithinDistanceOnSphere(const GeometryView & a, const GeometryView & b, Fl
 }
 
 /// The nearest points are found on the sphere, so the functions for the spheroid and for the sphere are the same ones.
-bool closestPointOnSphere(const GeometryView & a, const GeometryView & b, GeographyDistanceState & state, Geo::Point & result)
+/// The nearest points of two collections are the ones of their members that are the nearest to each other.
+bool closestPointOnSphere(
+    const Geo::CollectionView & a, const Geo::CollectionView & b, GeographyDistanceState & state, Geo::Point & result)
 {
-    return state.getSearch().closestPoint(a, b, result);
+    GeometryView nearest_a;
+    GeometryView nearest_b;
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceSphere(x, y); };
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, nearest_a, nearest_b))
+        return false;
+    return state.getSearch().closestPoint(nearest_a, nearest_b, result);
 }
 
-bool shortestLineOnSphere(const GeometryView & a, const GeometryView & b, GeographyDistanceState & state, Geo::Geometry & result)
+bool shortestLineOnSphere(
+    const Geo::CollectionView & a, const Geo::CollectionView & b, GeographyDistanceState & state, Geo::Geometry & result)
 {
-    return state.getSearch().shortestLine(a, b, result);
+    GeometryView nearest_a;
+    GeometryView nearest_b;
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceSphere(x, y); };
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, nearest_a, nearest_b))
+        return false;
+    return state.getSearch().shortestLine(nearest_a, nearest_b, result);
 }
 
 bool intersectsOnSphere(const GeometryView & a, const GeometryView & b, GeographyDistanceState & state)
@@ -186,7 +199,8 @@ The alias `ST_DistanceSpheroid` is this function of two geometries: the spheroid
              {"A polygon and points outside and inside of it",
               "SELECT round(distanceSpheroid('POLYGON((0 0,10 0,10 10,0 10,0 0))', 'POINT(15 5)'), 3) AS outside, "
               "round(distanceSpheroid('POLYGON((0 0,10 0,10 10,0 10,0 0))', 'POINT(5 5)'), 3) AS inside",
-              "554488.169\t0"}}));
+              "554488.169\t0"}}),
+        withCollections({}, GeometryCollectionPolicy::Min));
     registerPostGISAliases(factory, "distanceSpheroid", {"ST_DistanceSpheroid"});
 
     registerGeometryFunction<&distanceOnSphere, &distanceOnSphereOfRadius>(
@@ -212,7 +226,8 @@ The geometries can be of any types. The distance is zero if they intersect: a po
               "343530.338"},
              {"On the unit sphere: the angle in radians",
               "SELECT round(distanceSpherical('POINT(0 0)', 'POINT(90 0)', 1), 6)",
-              "1.570796"}}));
+              "1.570796"}}),
+        withCollections({}, GeometryCollectionPolicy::Min));
     registerPostGISAliases(factory, "distanceSpherical", {"ST_DistanceSphere"});
 
     registerGeometryFunction<&isWithinDistanceOnSpheroid>(
@@ -232,7 +247,8 @@ The result is false if one of the geometries is empty, and if `distance` is nega
             {{"Paris and London are 343.9 km apart",
               "SELECT dWithinSpheroid('POINT(2.3522 48.8566)', 'POINT(-0.1276 51.5072)', 350000) AS within_350_km, "
               "dWithinSpheroid('POINT(2.3522 48.8566)', 'POINT(-0.1276 51.5072)', 340000) AS within_340_km",
-              "1\t0"}}));
+              "1\t0"}}),
+        withCollections({}, GeometryCollectionPolicy::Any));
 
     registerGeometryFunction<&isWithinDistanceOnSphere>(
         factory,
@@ -251,7 +267,8 @@ The result is false if one of the geometries is empty, and if `distance` is nega
             {{"Paris and London are 343.6 km apart on the sphere",
               "SELECT dWithinSpherical('POINT(2.3522 48.8566)', 'POINT(-0.1276 51.5072)', 350000) AS within_350_km, "
               "dWithinSpherical('POINT(2.3522 48.8566)', 'POINT(-0.1276 51.5072)', 340000) AS within_340_km",
-              "1\t0"}}));
+              "1\t0"}}),
+        withCollections({}, GeometryCollectionPolicy::Any));
 
     registerGeometryFunction<&closestPointOnSphere>(
         factory,
@@ -358,7 +375,8 @@ The result is false if one of the geometries is empty.
               "1\t0"},
              {"A polygon around the North Pole contains the pole",
               "SELECT intersectsSpherical('POLYGON((0 80,90 80,180 80,-90 80,0 80))', 'POINT(0 90)')",
-              "1"}}));
+              "1"}}),
+        withCollections({}, GeometryCollectionPolicy::Any));
 
     /// Measures.
 
@@ -381,7 +399,8 @@ It is an error if the area of the holes is greater than the area of the polygons
               "12308778361.5"},
              {"A polygon with a hole",
               "SELECT round(areaSpheroid('POLYGON((35 10,45 45,15 40,10 20,35 10),(20 30,35 35,30 20,20 30))'), 1)",
-              "7158307051117.9"}}));
+              "7158307051117.9"}}),
+        withCollections({}, GeometryCollectionPolicy::Sum));
 
     registerGeometryFunction<&Geo::perimeterSpheroid>(
         factory,
@@ -397,7 +416,8 @@ It is the length of the boundaries of the polygons: of their exterior rings and 
             {"The perimeter in meters.", {"Float64", "Nullable(Float64)"}},
             {{"A square of one degree at the equator",
               "SELECT round(perimeterSpheroid('POLYGON((0 0,1 0,1 1,0 1,0 0))'), 3)",
-              "443770.917"}}));
+              "443770.917"}}),
+        withCollections({}, GeometryCollectionPolicy::Sum));
 
     /// Directions.
 
@@ -471,7 +491,7 @@ It is an error if `max_segment_length` is zero or negative, and if an edge that 
              {"The new points are on the great circle",
               "SELECT asText(segmentizeSpherical('LINESTRING(0 50,40 50)', 1500000), 6)",
               "LINESTRING(0 50,20 51.744372,40 50)"}}),
-        returns_type_of_argument);
+        withCollections(returns_type_of_argument, GeometryCollectionPolicy::Each));
 
     /// Positions along a line.
 

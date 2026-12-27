@@ -13,6 +13,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -145,6 +146,21 @@ BoundingBox boundingBox(const GeometryView & geometry)
             }
             break;
         }
+    }
+    return box;
+}
+
+/// The box of a collection is the box of its members that are not empty.
+BoundingBox boundingBox(const CollectionView & collection)
+{
+    BoundingBox box;
+    for (const GeometryView & member : collection.members)
+    {
+        /// A collection can be millions of empty members: a member is a step.
+        checkInterrupt();
+        const BoundingBox member_box = boundingBox(member);
+        if (!member_box.is_empty)
+            extendBox(box, member_box);
     }
     return box;
 }
@@ -297,6 +313,37 @@ std::string_view nameOfType(GeometryType type)
         case GeometryType::MultiPolygon: return "MultiPolygon";
     }
     return "Polygon";
+}
+
+/// The member `crs`, if the geometry has a spatial reference identifier and the options ask for it.
+void appendCRS(Int32 srid, Int64 options, String & out)
+{
+    if (srid <= 0)
+        return;
+
+    const bool is_long = (options & GEOJSON_LONG_CRS) != 0;
+    const bool is_short = (options & GEOJSON_SHORT_CRS) != 0 || ((options & GEOJSON_SHORT_CRS_UNLESS_4326) != 0 && srid != 4326);
+    if (is_long || is_short)
+        fmt::format_to(
+            std::back_inserter(out),
+            R"(,"crs":{{"type":"name","properties":{{"name":"{}{}"}}}})",
+            is_long ? "urn:ogc:def:crs:EPSG::" : "EPSG:", srid);
+}
+
+/// The member `bbox`.
+void appendBox(const BoundingBox & box, int max_decimal_digits, String & out)
+{
+    const size_t digits
+        = static_cast<size_t>(max_decimal_digits < 0 ? DEFAULT_DIGITS_OF_PRINTF : std::min(max_decimal_digits, MAX_DIGITS));
+    out += R"(,"bbox":[)";
+    writeFixedNotation(box.min_x, digits, out);
+    out += ',';
+    writeFixedNotation(box.min_y, digits, out);
+    out += ',';
+    writeFixedNotation(box.max_x, digits, out);
+    out += ',';
+    writeFixedNotation(box.max_y, digits, out);
+    out += ']';
 }
 
 /// The argument of SQL as the number of digits: a negative one stays negative, which `writeGeoJSON` tells from zero.
@@ -629,8 +676,8 @@ struct ShortString
 class GeoJSONReader
 {
 public:
-    GeoJSONReader(std::string_view text, Geometry & geometry_)
-        : begin(text.data()), pos(text.data()), end(text.data() + text.size()), geometry(geometry_)
+    GeoJSONReader(std::string_view text, GeometryOrCollection & result_)
+        : begin(text.data()), pos(text.data()), end(text.data() + text.size()), result(result_)
     {
     }
 
@@ -644,17 +691,27 @@ public:
 
         pos = begin;
         skipWhitespace();
-        readGeometry();
+        readGeometry(0);
+
+        /// PostGIS makes the geometry two-dimensional if no position has a third element: see `EmptyCollections`.
+        if (result.is_collection && !has_third_coordinate)
+            empty_collections.removeFrom(result);
     }
 
 private:
     const char * begin;
     const char * pos;
     const char * end;
-    Geometry & geometry;
+    GeometryOrCollection & result;
+    /// The geometry that is read now: the result, or a member of the collection.
+    Geometry * geometry = nullptr;
 
     /// The memory for a coordinate that is written as a string.
     String string_buffer;
+
+    /// Whether a position with a third element was read, and the collections whose members are all empty.
+    bool has_third_coordinate = false;
+    EmptyCollections empty_collections;
 
     [[noreturn]] void fail(const char * description) const
     {
@@ -1206,6 +1263,7 @@ private:
 
         if (count == 1)
             failGeometry("a position has only one coordinate");
+        has_third_coordinate = has_third_coordinate || count > 2;
         return count != 0;
     }
 
@@ -1218,7 +1276,7 @@ private:
             has_elements = true;
             Point point;
             if (readPosition(point))
-                geometry.add(point);
+                geometry->add(point);
         }
         return has_elements;
     }
@@ -1228,8 +1286,8 @@ private:
     /// them if it is an array of empty positions.
     void readRings()
     {
-        const size_t points_before = geometry.points.size();
-        const size_t parts_before = geometry.part_ends.size();
+        const size_t points_before = geometry->points.size();
+        const size_t parts_before = geometry->part_ends.size();
 
         bool is_first = true;
         bool is_empty = false;
@@ -1238,11 +1296,11 @@ private:
             if (peek() != '[')
                 failGeometry("a ring of a polygon is not an array");
 
-            const size_t ring_begin = geometry.points.size();
+            const size_t ring_begin = geometry->points.size();
             const bool has_elements = readPositions();
-            if (geometry.points.size() != ring_begin)
+            if (geometry->points.size() != ring_begin)
             {
-                geometry.endPart();
+                geometry->endPart();
             }
             else if (is_first)
             {
@@ -1259,28 +1317,54 @@ private:
 
         if (is_empty)
         {
-            geometry.points.resize(points_before);
-            geometry.part_ends.resize(parts_before);
+            geometry->points.resize(points_before);
+            geometry->part_ends.resize(parts_before);
         }
     }
 
-    void readGeometry()
+    /// The object of a geometry: of the text if `depth` is zero, or of a member of a collection that is inside
+    /// of `depth` collections. The members of a collection inside a collection are added in its place.
+    /// The functions call each other not deeper than the limit of the nesting of the text lets them: a collection
+    /// inside a collection is two levels of it, an object in an array.
+    /// Returns whether the geometry is empty, which a collection is if all its members are.
+    bool readGeometry(size_t depth)
     {
-        if (peek() != '{')
-            failGeometry("the text is not an object");
+        static_assert(GEOJSON_MAX_DEPTH <= 2 * MAX_GEOMETRY_COLLECTION_NESTING_DEPTH);
 
-        Member members[] = {Member("type"), Member("coordinates"), Member("crs")};
+        if (peek() != '{')
+            failGeometry(depth == 0 ? "the text is not an object" : "a member of a geometry collection is not an object");
+
+        Member members[] = {Member("type"), Member("coordinates"), Member("crs"), Member("geometries")};
         const Member & type = members[0];
         const Member & coordinates = members[1];
         const Member & crs = members[2];
+        const Member & geometries = members[3];
         findMembers(members);
+        /// `findMembers` stops at the bracket that closes the object.
+        const char * const object_end = pos == end ? pos : pos + 1;
 
         if (!type.isPresent())
             failGeometry("the object has no member 'type'");
-        geometry.clear(readType(type.value));
+        const std::optional<GeometryType> geometry_type = readType(type.value);
 
-        if (crs.isPresent())
+        /// As in PostGIS, the spatial reference system of a member of a collection is not looked at.
+        if (depth == 0 && crs.isPresent())
             checkCRS(crs.value);
+
+        if (!geometry_type)
+        {
+            if (depth == 0)
+                result.startCollection();
+            const size_t members_begin = result.size;
+            const bool is_empty = readMembers(geometries, depth + 1);
+            if (is_empty)
+                empty_collections.add(members_begin, result.size);
+            pos = object_end;
+            return is_empty;
+        }
+
+        geometry = depth == 0 ? &result.startGeometry() : &result.addMember(*geometry_type);
+        geometry->clear(*geometry_type);
 
         if (!coordinates.isPresent())
             failGeometry("the object has no member 'coordinates'");
@@ -1288,13 +1372,13 @@ private:
         if (peek() != '[')
             failGeometry("the member 'coordinates' is not an array");
 
-        switch (geometry.type)
+        switch (geometry->type)
         {
             case GeometryType::Point:
             {
                 Point point;
                 if (readPosition(point))
-                    geometry.add(point);
+                    geometry->add(point);
                 break;
             }
 
@@ -1309,7 +1393,7 @@ private:
                     if (peek() != '[')
                         failGeometry("a line of a multi-line is not an array");
                     readPositions();
-                    geometry.endPart();
+                    geometry->endPart();
                 }
                 break;
 
@@ -1327,7 +1411,7 @@ private:
                         continue;
                     }
                     readRings();
-                    geometry.endPolygon();
+                    geometry->endPolygon();
                 }
                 break;
 
@@ -1337,11 +1421,33 @@ private:
         }
 
         /// A geometry of empty members only is a geometry without members.
-        if (geometry.points.empty())
-            geometry.clear();
+        const bool is_empty = geometry->points.empty();
+        if (is_empty)
+            geometry->clear();
+        pos = object_end;
+        return is_empty;
     }
 
-    GeometryType readType(const char * value)
+    /// The members of a collection: the objects of the array `geometries`, each of which is a geometry.
+    /// Returns whether all of them are empty.
+    bool readMembers(const Member & geometries, size_t depth)
+    {
+        if (!geometries.isPresent())
+            failGeometry("the object of a geometry collection has no member 'geometries'");
+        pos = geometries.value;
+        /// PostGIS takes what is not an array as an array without elements. It is an error here,
+        /// as the member `coordinates` that is not an array is.
+        if (peek() != '[')
+            failGeometry("the member 'geometries' is not an array");
+
+        bool is_empty = true;
+        for (bool has_element = enterArray(); has_element; has_element = nextElement())
+            is_empty = readGeometry(depth) && is_empty;
+        return is_empty;
+    }
+
+    /// The type of a geometry, or nothing if it is a collection.
+    std::optional<GeometryType> readType(const char * value)
     {
         static constexpr std::pair<std::string_view, GeometryType> types[] = {
             {"point", GeometryType::Point},
@@ -1363,7 +1469,7 @@ private:
                     return type;
 
             if (equalsIgnoreCase(name.view(), "geometrycollection"))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type GeometryCollection are not supported");
+                return std::nullopt;
             if (equalsIgnoreCase(name.view(), "feature") || equalsIgnoreCase(name.view(), "featurecollection"))
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
@@ -1397,6 +1503,49 @@ private:
 
 }
 
+
+void EmptyCollections::add(size_t begin, size_t end)
+{
+    if (begin == end)
+        return;
+
+    /// The collections inside of this one were told before it, and their members are among its members.
+    while (!ranges.empty() && ranges.back().first >= begin)
+    {
+        checkInterrupt();
+        ranges.pop_back();
+    }
+    growIfFullWithInterrupt(ranges);
+    ranges.emplace_back(begin, end);
+}
+
+void EmptyCollections::removeFrom(GeometryOrCollection & result) const
+{
+    if (ranges.empty())
+        return;
+
+    /// The members after a range, up to the next one, take the places of the members that are removed:
+    /// the geometries change places, so that the removed ones are the last ones, with their memory.
+    const std::span<Geometry> members = result.collection();
+    size_t kept = ranges.front().first;
+    for (size_t range = 0; range < ranges.size(); ++range)
+    {
+        checkInterrupt();
+        const size_t from = ranges[range].second;
+        const size_t to = range + 1 < ranges.size() ? ranges[range + 1].first : members.size();
+        for (size_t i = from; i < to; ++i)
+        {
+            checkInterrupt();
+            std::swap(members[kept], members[i]);
+            ++kept;
+        }
+    }
+
+    const size_t removed = members.size() - kept;
+    for (size_t i = 0; i < removed; ++i)
+        result.removeLastMember();
+    checkInterruptAfterPass(removed);
+}
 
 bool parseNumberOfC(std::string_view text, Float64 & value, bool & is_overflow)
 {
@@ -1453,60 +1602,84 @@ void writeGeoJSON(const GeometryView & geometry, String & out, int max_decimal_d
     out += nameOfType(geometry.type);
     out += '"';
 
-    if (srid > 0)
-    {
-        const bool is_long = (options & GEOJSON_LONG_CRS) != 0;
-        const bool is_short = (options & GEOJSON_SHORT_CRS) != 0 || ((options & GEOJSON_SHORT_CRS_UNLESS_4326) != 0 && srid != 4326);
-        if (is_long || is_short)
-            fmt::format_to(
-                std::back_inserter(out),
-                R"(,"crs":{{"type":"name","properties":{{"name":"{}{}"}}}})",
-                is_long ? "urn:ogc:def:crs:EPSG::" : "EPSG:", srid);
-    }
-
+    appendCRS(srid, options, out);
     if ((options & GEOJSON_BBOX) != 0)
-    {
-        const BoundingBox box = boundingBox(geometry);
-        const size_t digits
-            = static_cast<size_t>(max_decimal_digits < 0 ? DEFAULT_DIGITS_OF_PRINTF : std::min(max_decimal_digits, MAX_DIGITS));
-        out += R"(,"bbox":[)";
-        writeFixedNotation(box.min_x, digits, out);
-        out += ',';
-        writeFixedNotation(box.min_y, digits, out);
-        out += ',';
-        writeFixedNotation(box.max_x, digits, out);
-        out += ',';
-        writeFixedNotation(box.max_y, digits, out);
-        out += ']';
-    }
+        appendBox(boundingBox(geometry), max_decimal_digits, out);
 
     out += R"(,"coordinates":)";
     appendCoordinates(geometry, max_decimal_digits, out);
     out += '}';
 }
 
+void writeCollectionGeoJSON(const CollectionView & collection, String & out, int max_decimal_digits, Int64 options, Int32 srid)
+{
+    if (!collection.is_collection)
+    {
+        writeGeoJSON(collection.members.front(), out, max_decimal_digits, options, srid);
+        return;
+    }
+
+    out.clear();
+    out += R"({"type":"GeometryCollection")";
+
+    appendCRS(srid, options, out);
+    /// As in PostGIS, a collection without members has no box, and a collection of empty members has the box of zeros.
+    if ((options & GEOJSON_BBOX) != 0 && !collection.members.empty())
+        appendBox(boundingBox(collection), max_decimal_digits, out);
+
+    out += R"(,"geometries":[)";
+    /// As in PostGIS, a collection of empty members only is written without them.
+    if (!collection.empty())
+    {
+        for (size_t i = 0; i < collection.members.size(); ++i)
+        {
+            /// A member can be an empty one, which writes no coordinate: the members are counted here.
+            checkInterrupt();
+            const GeometryView & member = collection.members[i];
+            if (i != 0)
+                out += ',';
+            out += R"({"type":")";
+            out += nameOfType(member.type);
+            out += R"(","coordinates":)";
+            appendCoordinates(member, max_decimal_digits, out);
+            out += '}';
+        }
+    }
+    out += "]}";
+}
+
+void readGeoJSON(std::string_view text, GeometryOrCollection & result)
+{
+    result.startGeometry().clear(GeometryType::Point);
+    GeoJSONReader(text, result).read();
+}
+
 void readGeoJSON(std::string_view text, Geometry & geometry)
 {
-    geometry.clear(GeometryType::Point);
-    GeoJSONReader(text, geometry).read();
+    GeometryOrCollection result;
+    std::swap(result.geometry, geometry);
+    readGeoJSON(text, result);
+    if (result.is_collection)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type GeometryCollection are not supported");
+    std::swap(result.geometry, geometry);
 }
 
-void asGeoJSON(const GeometryView & geometry, Int32 srid, String & out)
+void asGeoJSON(const CollectionView & geometry, Int32 srid, String & out)
 {
-    writeGeoJSON(geometry, out, GEOJSON_DEFAULT_DIGITS, GEOJSON_DEFAULT_OPTIONS, srid);
+    writeCollectionGeoJSON(geometry, out, GEOJSON_DEFAULT_DIGITS, GEOJSON_DEFAULT_OPTIONS, srid);
 }
 
-void asGeoJSONWithDigits(const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, String & out)
+void asGeoJSONWithDigits(const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, String & out)
 {
-    writeGeoJSON(geometry, out, clampDigits(max_decimal_digits), GEOJSON_DEFAULT_OPTIONS, srid);
+    writeCollectionGeoJSON(geometry, out, clampDigits(max_decimal_digits), GEOJSON_DEFAULT_OPTIONS, srid);
 }
 
-void asGeoJSONWithOptions(const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, Int64 options, String & out)
+void asGeoJSONWithOptions(const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, Int64 options, String & out)
 {
-    writeGeoJSON(geometry, out, clampDigits(max_decimal_digits), options, srid);
+    writeCollectionGeoJSON(geometry, out, clampDigits(max_decimal_digits), options, srid);
 }
 
-void geomFromGeoJSON(std::string_view text, Geometry & result)
+void geomFromGeoJSON(std::string_view text, GeometryOrCollection & result)
 {
     readGeoJSON(text, result);
 }

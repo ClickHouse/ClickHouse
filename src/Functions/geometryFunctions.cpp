@@ -8,9 +8,11 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
+#include <Common/Geometry/Collections.h>
 #include <Common/Geometry/Formats.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/Measures.h>
+#include <Common/Geometry/TopologyOverlay.h>
 #include <Common/Geometry/TopologyScaling.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeArray.h>
@@ -39,6 +41,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
@@ -294,6 +297,52 @@ void correctRings(Geo::Geometry & geometry, Geo::Geometry & buffer, RingCorrecti
     std::swap(geometry, buffer);
 }
 
+/// The collections of the rows of a column of `GeometryCollection`: an array of a `Variant` of the geometry data types
+/// that a member can be. The members of all rows are numbered in a row.
+class CollectionColumn
+{
+public:
+    CollectionColumn(const IColumn & column, RingCorrection correction_)
+        : correction(correction_)
+    {
+        const auto & array = typeid_cast<const ColumnArray &>(column);
+        offsets = array.getOffsets();
+        members = &typeid_cast<const ColumnVariant &>(array.getData());
+        if (members->getNumVariants() != by_type.size())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR, "Unexpected number of types of members of a geometry collection: {}", members->getNumVariants());
+    }
+
+    [[nodiscard]] size_t memberBegin(size_t row) const { return row == 0 ? 0 : (*offsets)[row - 1]; }
+    [[nodiscard]] size_t memberEnd(size_t row) const { return (*offsets)[row]; }
+
+    /// The view is valid until the next call for a member of the same type.
+    Geo::GeometryView get(size_t member)
+    {
+        const auto discriminator = members->globalDiscriminatorAt(member);
+        /// The element type of the array allows NULL, but it is not a geometry.
+        if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A member of a geometry collection is NULL, which is not a geometry");
+
+        auto & geometries = by_type[discriminator];
+        if (!geometries)
+        {
+            /// The members of a type are a column of their own: it is prepared when the first of them is met.
+            const ColumnPtr & column = members->getVariantPtrByGlobalDiscriminator(discriminator);
+            geometries = std::make_unique<ColumnGeometries>(
+                column, geometry_collection_member_kinds[discriminator], correction, column->size(),
+                /* check_finite= */ false, /* skip_empty_rings_= */ true);
+        }
+        return geometries->get(members->offsetAt(member));
+    }
+
+private:
+    RingCorrection correction;
+    std::optional<IColumn::OffsetsView> offsets;
+    const ColumnVariant * members = nullptr;
+    std::array<std::unique_ptr<ColumnGeometries>, GEOMETRY_COLLECTION_NUM_MEMBER_TYPES> by_type;
+};
+
 }
 
 
@@ -320,6 +369,12 @@ std::optional<GeometryArgument::Type> GeometryArgument::classify(const DataTypeP
             if (!isString(alternative) && !isGeometryCollection(alternative) && !kindOfDataType(alternative, unnamed_arrays_are_areas))
                 return {};
         res.can_be_null = true;
+        return res;
+    }
+
+    if (isGeometryCollection(nested))
+    {
+        res.is_collection = true;
         return res;
     }
 
@@ -358,15 +413,48 @@ struct GeometryArgument::Impl
     VectorWithMemoryTracking<std::optional<GeometryKind>> alternative_kinds;
     VectorWithMemoryTracking<std::unique_ptr<ColumnGeometries>> alternatives;
     VectorWithMemoryTracking<const ColumnString *> alternative_strings;
-    /// The alternatives that are `GeometryCollection`: a row of such an alternative is not supported.
+    /// The alternatives that are `GeometryCollection`.
     VectorWithMemoryTracking<UInt8> alternative_is_collection;
     String function_name;
+
+    /// A column of `GeometryCollection`: the argument, or the alternative of a `Variant` (prepared when the first row
+    /// of the alternative is met).
+    std::unique_ptr<CollectionColumn> collections;
+    bool is_collection_column = false;
+
+    /// The members of the collection of the last row that is one. A member of a column is a view into memory that
+    /// the next member of its type reuses, so the members of a column are copied; the members of a string are
+    /// the geometries of `parsed`.
+    Geo::Vector<Geo::Geometry> member_copies;
+    Geo::Vector<Geo::Vector<Geo::Part>> member_parts;
+    Geo::Vector<Geo::GeometryView> member_views;
+    size_t member_count = 0;
+    /// The row of the argument whose collection, of a column, the members are.
+    size_t collection_row = no_row;
+
+    /// The geometry of the last row that is not a collection.
+    Geo::GeometryView current_view;
+
+    /// What a row is.
+    enum class Fetched : UInt8
+    {
+        Null,
+        /// One geometry: `current_view`.
+        Geometry,
+        /// A collection: `member_views`.
+        Collection,
+    };
+
+    Fetched fetch(size_t row);
+    Fetched parse(const ColumnString & strings_column, size_t string_row, size_t row);
+    void fetchCollection(size_t column_row, size_t row);
+    void reserveMembers(size_t count);
 
     /// Strings: the column of a `String` argument, or of the row of a `Variant` that is a `String`.
     const ColumnString * strings = nullptr;
     /// Whether the geometry that the last call returned was parsed from a string.
     bool last_is_parsed = false;
-    Geo::Geometry parsed;
+    Geo::GeometryOrCollection parsed;
     Geo::Geometry buffer;
     Geo::Vector<Geo::Part> parsed_parts;
     Geo::GeometryView parsed_view;
@@ -392,8 +480,6 @@ GeometryArgument::GeometryArgument(
     const auto type = classify(argument.type, options.unnamed_arrays_are_areas);
     if (!type)
     {
-        if (isGeometryCollection(removeNullable(argument.type)))
-            throwGeometryCollectionIsNotSupported(function_name);
         if (const String ambiguity = describeAmbiguity(argument.type); !ambiguity.empty())
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -462,6 +548,11 @@ GeometryArgument::GeometryArgument(
         }
         state.alternatives.resize(state.alternative_kinds.size());
     }
+    else if (type->is_collection)
+    {
+        state.collections = std::make_unique<CollectionColumn>(*state.column, state.correction);
+        state.is_collection_column = true;
+    }
     else
     {
         state.geometries.emplace(
@@ -471,97 +562,173 @@ GeometryArgument::GeometryArgument(
 
 GeometryArgument::~GeometryArgument() = default;
 
-bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
+void GeometryArgument::Impl::reserveMembers(size_t count)
 {
-    Impl & state = *impl;
+    if (member_views.size() >= count)
+        return;
+    member_copies.resize(count);
+    Geo::checkInterruptAfterPass(count);
+    member_parts.resize(count);
+    Geo::checkInterruptAfterPass(count);
+    member_views.resize(count);
+    Geo::checkInterruptAfterPass(count);
+}
 
-    if (state.is_const)
-        row = 0;
-    state.last_is_parsed = false;
-    if (state.null_map && (*state.null_map)[row])
-        return false;
+/// The geometry of the row `row` of the argument from the string `string_row` of `column`.
+GeometryArgument::Impl::Fetched GeometryArgument::Impl::parse(const ColumnString & strings_column, size_t string_row, size_t row)
+{
+    if (empty_string_is_null && strings_column.getDataAt(string_row).empty())
+        return Fetched::Null;
 
-    /// The geometry of the row `row` of the argument from the string `string_row` of `strings`.
-    auto parse = [&](const ColumnString & strings, size_t string_row)
+    if (row != parsed_row)
     {
-        if (state.empty_string_is_null && strings.getDataAt(string_row).empty())
-            return false;
+        parsed_row = no_row;
+        readGeometryFromString(strings_column.getDataAt(string_row), parsed, &parsed_srid);
 
-        if (row != state.parsed_row)
+        /// The geometry of a text of hundreds of megabytes is gone through a few times more. Every pass is
+        /// linear and has no look at the query in its loop, so the query is looked at between the passes.
+        if (!parsed.is_collection)
         {
-            state.parsed_row = no_row;
-            readGeometryFromString(strings.getDataAt(string_row), state.parsed, &state.parsed_srid);
-
-            /// The geometry of a text of hundreds of megabytes is gone through a few times more. Every pass is
-            /// linear and has no look at the query in its loop, so the query is looked at between the passes.
-            const size_t parsed_size
-                = state.parsed.points.size() + state.parsed.part_ends.size() + state.parsed.polygon_ends.size();
+            Geo::Geometry & geometry = parsed.geometry;
+            const size_t parsed_size = geometry.points.size() + geometry.part_ends.size() + geometry.polygon_ends.size();
             Geo::checkInterruptAfterPass(parsed_size);
-            state.magnitude = prepareParsedGeometry(state.parsed, state.buffer, state.correction, state.check_finite);
+            magnitude = prepareParsedGeometry(geometry, buffer, correction, check_finite);
             Geo::checkInterruptAfterPass(parsed_size);
-            state.parsed_view = state.parsed.view(state.parsed_parts);
+            parsed_view = geometry.view(parsed_parts);
             Geo::checkInterruptAfterPass(parsed_size);
-            state.parsed_row = row;
         }
-        view = state.parsed_view;
-        state.last_is_parsed = true;
-        return true;
-    };
+        else
+        {
+            /// The views of the members of a collection of a column are overwritten.
+            collection_row = no_row;
+            reserveMembers(parsed.size);
+            magnitude = 0;
+            for (size_t i = 0; i < parsed.size; ++i)
+            {
+                Geo::Geometry & member = parsed.members[i];
+                const size_t member_size = member.points.size() + member.part_ends.size() + member.polygon_ends.size();
+                /// A member is a step as well: a collection can be millions of empty points.
+                Geo::checkInterruptAfterPass(member_size + 1);
+                magnitude = std::max(magnitude, prepareParsedGeometry(member, buffer, correction, check_finite));
+                Geo::checkInterruptAfterPass(member_size);
+                member_views[i] = member.view(member_parts[i]);
+                Geo::checkInterruptAfterPass(member_size);
+            }
+            member_count = parsed.size;
+        }
+        parsed_row = row;
+    }
 
-    if (state.strings)
-        return parse(*state.strings, row);
+    last_is_parsed = true;
+    if (parsed.is_collection)
+        return Fetched::Collection;
+    current_view = parsed_view;
+    return Fetched::Geometry;
+}
 
-    if (state.variant)
+/// The members of the collection of the row `column_row` of `collections`, which is the row `row` of the argument.
+void GeometryArgument::Impl::fetchCollection(size_t column_row, size_t row)
+{
+    /// A constant is converted once.
+    if (row == collection_row)
+        return;
+
+    collection_row = no_row;
+    /// The views of the members of a collection of a string are overwritten.
+    parsed_row = no_row;
+
+    const size_t begin = collections->memberBegin(column_row);
+    const size_t end = collections->memberEnd(column_row);
+    reserveMembers(end - begin);
+
+    magnitude = 0;
+    for (size_t i = begin; i < end; ++i)
     {
-        const auto discriminator = state.variant->globalDiscriminatorAt(row);
+        /// A collection can have millions of members: a member is a step.
+        Geo::checkInterrupt();
+        Geo::Geometry & member = member_copies[i - begin];
+        member.assign(collections->get(i));
+        /// The rings are corrected by the column already.
+        magnitude = std::max(magnitude, prepareParsedGeometry(member, buffer, RingCorrection::None, check_finite));
+        member_views[i - begin] = member.view(member_parts[i - begin]);
+    }
+    member_count = end - begin;
+    collection_row = row;
+}
+
+GeometryArgument::Impl::Fetched GeometryArgument::Impl::fetch(size_t row)
+{
+    if (is_const)
+        row = 0;
+    last_is_parsed = false;
+    if (null_map && (*null_map)[row])
+        return Fetched::Null;
+
+    if (strings)
+        return parse(*strings, row, row);
+
+    if (variant)
+    {
+        const auto discriminator = variant->globalDiscriminatorAt(row);
         if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
-            return false;
-        if (discriminator >= state.alternatives.size())
+            return Fetched::Null;
+        if (discriminator >= alternatives.size())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown type of geometry {}", static_cast<UInt32>(discriminator));
 
-        if (const ColumnString * alternative_strings = state.alternative_strings[discriminator])
-            return parse(*alternative_strings, state.variant->offsetAt(row));
+        if (const ColumnString * strings_of_alternative = alternative_strings[discriminator])
+            return parse(*strings_of_alternative, variant->offsetAt(row), row);
 
-        if (state.alternative_is_collection[discriminator])
-            throwGeometryCollectionIsNotSupported(state.function_name);
+        if (alternative_is_collection[discriminator])
+        {
+            if (!collections)
+                collections = std::make_unique<CollectionColumn>(variant->getVariantByGlobalDiscriminator(discriminator), correction);
+            fetchCollection(variant->offsetAt(row), row);
+            return Fetched::Collection;
+        }
 
-        auto & alternative = state.alternatives[discriminator];
+        auto & alternative = alternatives[discriminator];
         if (!alternative)
         {
             /// An alternative is a column of its own with only the rows of this alternative:
             /// its geometries are prepared when the first row of the alternative is met.
-            const GeometryKind kind = *state.alternative_kinds[discriminator];
-            const ColumnPtr & column = state.variant->getVariantPtrByGlobalDiscriminator(discriminator);
+            const GeometryKind kind = *alternative_kinds[discriminator];
+            const ColumnPtr & column_of_alternative = variant->getVariantPtrByGlobalDiscriminator(discriminator);
             alternative = std::make_unique<ColumnGeometries>(
-                column, kind, state.correction, column->size(), /* check_finite= */ false, /* skip_empty_rings_= */ true);
+                column_of_alternative, kind, correction, column_of_alternative->size(),
+                /* check_finite= */ false, /* skip_empty_rings_= */ true);
         }
-        view = alternative->get(state.variant->offsetAt(row));
+        current_view = alternative->get(variant->offsetAt(row));
+    }
+    else if (is_collection_column)
+    {
+        fetchCollection(row, row);
+        return Fetched::Collection;
     }
     else
     {
-        view = state.geometries->get(row);
+        current_view = geometries->get(row);
     }
 
-    if (view.type == GeometryKind::Point)
+    if (current_view.type == GeometryKind::Point)
     {
-        const Geo::Point & point = view.parts[0].data[0];
+        const Geo::Point & point = current_view.parts[0].data[0];
         if (isNaNPoint(point))
         {
-            view.parts = std::span<const Geo::Part>(&state.empty_part, 1);
-            state.magnitude = 0;
+            current_view.parts = std::span<const Geo::Part>(&empty_part, 1);
+            magnitude = 0;
         }
-        else if (state.check_finite)
+        else if (check_finite)
         {
-            state.magnitude = std::max(magnitudeOfCoordinate(point.x), magnitudeOfCoordinate(point.y));
-            if (state.magnitude >= infinity_bits)
+            magnitude = std::max(magnitudeOfCoordinate(point.x), magnitudeOfCoordinate(point.y));
+            if (magnitude >= infinity_bits)
                 throwNotFinite();
         }
     }
-    else if (state.check_finite && row != state.checked_row)
+    else if (check_finite && row != checked_row)
     {
         UInt64 largest_x = 0;
         UInt64 largest_y = 0;
-        for (const Geo::Part & part : view.parts)
+        for (const Geo::Part & part : current_view.parts)
         {
             for (size_t i = 0; i < part.size; ++i)
             {
@@ -569,12 +736,45 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
                 largest_y = std::max(largest_y, magnitudeOfCoordinate(part.data[i].y));
             }
         }
-        state.magnitude = std::max(largest_x, largest_y);
-        if (state.magnitude >= infinity_bits)
+        magnitude = std::max(largest_x, largest_y);
+        if (magnitude >= infinity_bits)
             throwNotFinite();
-        state.checked_row = row;
+        checked_row = row;
     }
-    return true;
+    return Fetched::Geometry;
+}
+
+bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
+{
+    switch (impl->fetch(row))
+    {
+        case Impl::Fetched::Null:
+            return false;
+        case Impl::Fetched::Geometry:
+            view = impl->current_view;
+            return true;
+        case Impl::Fetched::Collection:
+            throwGeometryCollectionIsNotSupported(impl->function_name);
+    }
+    UNREACHABLE();
+}
+
+bool GeometryArgument::getMembers(size_t row, Geo::CollectionView & collection)
+{
+    switch (impl->fetch(row))
+    {
+        case Impl::Fetched::Null:
+            return false;
+        case Impl::Fetched::Geometry:
+            collection.members = std::span<const Geo::GeometryView>(&impl->current_view, 1);
+            collection.is_collection = false;
+            return true;
+        case Impl::Fetched::Collection:
+            collection.members = std::span<const Geo::GeometryView>(impl->member_views.data(), impl->member_count);
+            collection.is_collection = true;
+            return true;
+    }
+    UNREACHABLE();
 }
 
 
@@ -588,6 +788,18 @@ UInt64 GeometryArgument::getMagnitude() const
     return impl->magnitude;
 }
 
+
+void readGeometryFromString(std::string_view data, Geo::GeometryOrCollection & result, Int32 * srid)
+{
+    /// WKB starts with the byte order: 0 or 1. Neither the hexadecimal form of it nor these bytes
+    /// can start a text: it starts with the name of a type or with `SRID`.
+    if (!data.empty() && (data[0] == '\0' || data[0] == '\1'))
+        Geo::readGeometryWKB(data, result, srid);
+    else if (data.size() >= 2 && data[0] == '0' && (data[1] == '0' || data[1] == '1'))
+        Geo::readGeometryHexWKB(data, result, srid);
+    else
+        Geo::readGeometryWKT(data, result, srid);
+}
 
 void readGeometryFromString(std::string_view data, Geo::Geometry & geometry, Int32 * srid)
 {
@@ -799,6 +1011,17 @@ struct GeometryResultColumn::Impl
     ColumnVariant::ColumnDiscriminators::MutablePtr discriminators;
     std::array<UInt8, geometry_kind_count> discriminator_of_kind{};
 
+    /// The alternative of collections of a column of `Geometry`: the builders of the members by their discriminators
+    /// in the collection. It is made when the first collection is added.
+    struct Collections
+    {
+        VectorWithMemoryTracking<GeometryColumnBuilder> builders;
+        ColumnVariant::ColumnDiscriminators::MutablePtr discriminators = ColumnVariant::ColumnDiscriminators::create();
+        ColumnArray::ColumnOffsets::MutablePtr offsets = ColumnArray::ColumnOffsets::create();
+        size_t member_count = 0;
+    };
+    std::optional<Collections> collections;
+
     void addToAlternative(GeometryKind type)
     {
         const size_t index = static_cast<size_t>(type);
@@ -879,18 +1102,70 @@ void GeometryResultColumn::addPoint(const Geo::Point & point)
     }
 }
 
+void GeometryResultColumn::addCollection(std::span<const Geo::Geometry> members)
+{
+    if (impl->kind)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A geometry collection cannot be in a column of the type {}", kindName(*impl->kind));
+
+    if (!impl->collections)
+    {
+        impl->collections.emplace();
+        impl->collections->builders.reserve(geometry_collection_member_kinds.size());
+        for (const GeometryKind kind : geometry_collection_member_kinds)
+            impl->collections->builders.emplace_back(kind);
+    }
+    Impl::Collections & collections = *impl->collections;
+
+    impl->discriminators->insertValue(static_cast<ColumnVariant::Discriminator>(GeometryDiscriminator::GeometryCollection));
+    for (const Geo::Geometry & member : members)
+    {
+        /// A collection can have millions of members: a member is a step.
+        Geo::checkInterrupt();
+
+        GeometryCollectionMemberDiscriminator discriminator = GeometryCollectionMemberDiscriminator::Point;
+        switch (member.type)
+        {
+            case GeometryKind::Point: discriminator = GeometryCollectionMemberDiscriminator::Point; break;
+            case GeometryKind::MultiPoint: discriminator = GeometryCollectionMemberDiscriminator::MultiPoint; break;
+            case GeometryKind::LineString: discriminator = GeometryCollectionMemberDiscriminator::LineString; break;
+            case GeometryKind::MultiLineString: discriminator = GeometryCollectionMemberDiscriminator::MultiLineString; break;
+            /// A ring is not a member of a collection: it is the polygon of this ring there.
+            case GeometryKind::Ring:
+            case GeometryKind::Polygon: discriminator = GeometryCollectionMemberDiscriminator::Polygon; break;
+            case GeometryKind::MultiPolygon: discriminator = GeometryCollectionMemberDiscriminator::MultiPolygon; break;
+            case GeometryKind::Box: throw Exception(ErrorCodes::LOGICAL_ERROR, "A box is not a geometry data type");
+        }
+        collections.discriminators->insertValue(static_cast<ColumnVariant::Discriminator>(discriminator));
+        collections.builders[static_cast<size_t>(discriminator)].add(member);
+    }
+    collections.member_count += members.size();
+    collections.offsets->insertValue(collections.member_count);
+}
+
 ColumnPtr GeometryResultColumn::finalize()
 {
     if (impl->kind)
         return impl->builders[0].finalize();
 
-    /// The alternatives of `Geometry` by their discriminators: the geometry data types, then `GeometryCollection`,
-    /// which these functions do not return, so it has no rows.
+    /// The alternatives of `Geometry` by their discriminators: the geometry data types, then `GeometryCollection`.
     MutableColumns variants;
     variants.reserve(geometry_kind_count + 1);
     for (GeometryColumnBuilder & builder : impl->builders)
         variants.push_back(builder.finalize());
-    variants.push_back(DataTypeFactory::instance().get(DataTypeGeometryCollectionName().getName())->createColumn());
+    if (impl->collections)
+    {
+        MutableColumns members;
+        members.reserve(impl->collections->builders.size());
+        for (GeometryColumnBuilder & builder : impl->collections->builders)
+            members.push_back(builder.finalize());
+        variants.push_back(ColumnArray::create(
+            ColumnVariant::create(std::move(impl->collections->discriminators), std::move(members)),
+            std::move(impl->collections->offsets)));
+    }
+    else
+    {
+        variants.push_back(DataTypeFactory::instance().get(DataTypeGeometryCollectionName().getName())->createColumn());
+    }
     return ColumnVariant::create(std::move(impl->discriminators), std::move(variants));
 }
 
@@ -941,6 +1216,7 @@ public:
         offsets = array.getOffsets();
 
         null_elements_as_empty = options.null_elements_as_empty;
+        collections_as_members = options.collections_in_arrays_as_members;
 
         const auto & array_type = typeid_cast<const DataTypeArray &>(*argument.type);
         /// For a constant of an empty block the elements are not looked at, as for a geometry.
@@ -971,6 +1247,7 @@ private:
     ColumnPtr holder;
     bool is_const = false;
     bool null_elements_as_empty = false;
+    bool collections_as_members = false;
     std::optional<IColumn::OffsetsView> offsets;
     std::optional<GeometryArgument> elements;
 
@@ -1001,23 +1278,60 @@ private:
         size = 0;
         magnitude = 0;
         Geo::GeometryView view;
+        Geo::CollectionView collection;
         for (size_t i = begin; i < end; ++i)
         {
             /// An array can have millions of geometries: an element is a step.
             Geo::checkInterrupt();
+            if (collections_as_members)
+            {
+                if (elements->getMembers(i, collection))
+                {
+                    for (const Geo::GeometryView & member : collection.members)
+                    {
+                        Geo::checkInterrupt();
+                        addCopy().assign(member);
+                    }
+                    magnitude = std::max(magnitude, elements->getMagnitude());
+                }
+                else if (null_elements_as_empty)
+                    addCopy().clear(GeometryKind::Point);
+                continue;
+            }
+
             if (elements->get(i, view))
             {
-                copies[size].assign(view);
+                addCopy().assign(view);
                 magnitude = std::max(magnitude, elements->getMagnitude());
             }
             else if (null_elements_as_empty)
-                copies[size].clear(GeometryKind::Point);
-            else
-                continue;
-            views[size] = copies[size].view(parts[size]);
-            ++size;
+                addCopy().clear(GeometryKind::Point);
+        }
+
+        for (size_t i = 0; i < size; ++i)
+        {
+            Geo::checkInterrupt();
+            views[i] = copies[i].view(parts[i]);
         }
         converted_row = row;
+    }
+
+    /// The next geometry of the row, to be filled. With the members of collections there can be more of them
+    /// than the array has elements.
+    Geo::Geometry & addCopy()
+    {
+        if (size == copies.size())
+        {
+            Geo::growIfFullWithInterrupt(copies);
+            copies.emplace_back();
+            Geo::growIfFullWithInterrupt(parts);
+            parts.emplace_back();
+            Geo::growIfFullWithInterrupt(views);
+            views.emplace_back();
+        }
+        Geo::Geometry & copy = copies[size];
+        ++size;
+        return copy;
     }
 };
 
@@ -1101,6 +1415,7 @@ public:
         geometries.resize(arity);
         parts.resize(arity);
         views.resize(arity);
+        collections.resize(arity);
         array_copies.resize(arity);
         arrays.resize(arity);
         columns.resize(arity, nullptr);
@@ -1126,8 +1441,17 @@ public:
             switch (overload.arguments[position])
             {
                 case GeometryFunctionArgument::Geometry:
-                    copy(row.geometries[position], shift, geometries[position]);
-                    views[position] = geometries[position].view(parts[position]);
+                    if ((overload.collection_positions >> position) & 1)
+                    {
+                        copyArray(row.collections[position].members, shift, array_copies[position]);
+                        collections[position] = Geo::CollectionView{
+                            std::span<const Geo::GeometryView>(array_copies[position].views), row.collections[position].is_collection};
+                    }
+                    else
+                    {
+                        copy(row.geometries[position], shift, geometries[position]);
+                        views[position] = geometries[position].view(parts[position]);
+                    }
                     break;
                 case GeometryFunctionArgument::GeometryArray:
                     copyArray(row.geometry_arrays[position], shift, array_copies[position]);
@@ -1161,12 +1485,14 @@ public:
         }
 
         const Geo::GeometryView * const row_geometries = row.geometries;
+        const Geo::CollectionView * const row_collections = row.collections;
         const std::span<const Geo::GeometryView> * const row_arrays = row.geometry_arrays;
         const IColumn * const * const row_columns = row.columns;
         const size_t row_number = row.row;
         GeometryFunctionState * const row_state = row.state;
 
         row.geometries = views.data();
+        row.collections = collections.data();
         row.geometry_arrays = arrays.data();
         row.columns = columns.data();
         row.row = 0;
@@ -1176,6 +1502,7 @@ public:
         const bool has_result = overload.invoke(row);
 
         row.geometries = row_geometries;
+        row.collections = row_collections;
         row.geometry_arrays = row_arrays;
         row.columns = row_columns;
         row.row = row_number;
@@ -1187,7 +1514,22 @@ public:
         switch (overload.result)
         {
             case GeometryFunctionResult::Geometry:
-                shiftResultPoints(row.result_geometry->points, -shift, function_name);
+                if (!overload.returns_collection)
+                {
+                    shiftResultPoints(row.result_geometry->points, -shift, function_name);
+                }
+                else if (!row.result_collection->is_collection)
+                {
+                    shiftResultPoints(row.result_collection->geometry.points, -shift, function_name);
+                }
+                else
+                {
+                    for (Geo::Geometry & member : row.result_collection->collection())
+                    {
+                        Geo::checkInterrupt();
+                        shiftResultPoints(member.points, -shift, function_name);
+                    }
+                }
                 break;
             case GeometryFunctionResult::Point:
                 shiftResultPoints(std::span<Geo::Point>(&row.result_point, 1), -shift, function_name);
@@ -1234,6 +1576,8 @@ private:
     VectorWithMemoryTracking<Geo::Geometry> geometries;
     VectorWithMemoryTracking<Geo::Vector<Geo::Part>> parts;
     VectorWithMemoryTracking<Geo::GeometryView> views;
+    /// The members of an argument that is taken as a collection are copied as the elements of an array are.
+    VectorWithMemoryTracking<Geo::CollectionView> collections;
     VectorWithMemoryTracking<ArrayCopy> array_copies;
     VectorWithMemoryTracking<std::span<const Geo::GeometryView>> arrays;
     VectorWithMemoryTracking<const IColumn *> columns;
@@ -1278,7 +1622,7 @@ bool isComputedAsItIs(
     const GeometryFunctionOverload & overload,
     const VectorWithMemoryTracking<size_t> & geometry_positions,
     const VectorWithMemoryTracking<size_t> & array_positions,
-    const VectorWithMemoryTracking<Geo::GeometryView> & views,
+    const VectorWithMemoryTracking<Geo::CollectionView> & collections,
     const VectorWithMemoryTracking<std::span<const Geo::GeometryView>> & arrays,
     const VectorWithMemoryTracking<const IColumn *> & columns,
     size_t row)
@@ -1292,7 +1636,14 @@ bool isComputedAsItIs(
         for (size_t j = 0; is_below && j < geometry_positions.size(); ++j)
         {
             const size_t position = geometry_positions[j];
-            is_below = !is_multiplied(position) || views[position].dimension < from;
+            if (!is_multiplied(position))
+                continue;
+            /// A geometry that is not a collection is its only member.
+            for (const Geo::GeometryView & member : collections[position].members)
+            {
+                Geo::checkInterrupt();
+                is_below = is_below && member.dimension < from;
+            }
         }
         for (size_t j = 0; is_below && j < array_positions.size(); ++j)
         {
@@ -1378,6 +1729,7 @@ public:
         VectorWithMemoryTracking<std::unique_ptr<GeometryArgument>> geometry_arguments(arity);
         VectorWithMemoryTracking<std::unique_ptr<GeometryArrayArgument>> array_arguments(arity);
         VectorWithMemoryTracking<Geo::GeometryView> views(arity);
+        VectorWithMemoryTracking<Geo::CollectionView> collections(arity);
         VectorWithMemoryTracking<std::span<const Geo::GeometryView>> arrays(arity);
         VectorWithMemoryTracking<Int32> srids(arity, 0);
         VectorWithMemoryTracking<const IColumn *> columns(arity, nullptr);
@@ -1454,16 +1806,42 @@ public:
             constant_geometries.resize(arity, nullptr);
             for (const size_t position : geometry_positions)
             {
+                /// A constant that is a collection is not what a state prepares: it is told nothing about it.
+                Geo::CollectionView constant;
                 if (isColumnConst(*arguments[position].column)
-                    && geometry_arguments[position]->get(0, constant_views[position])
-                    && (masks[position] & kindMask(constant_views[position].type)))
+                    && geometry_arguments[position]->getMembers(0, constant)
+                    && !constant.is_collection
+                    && (masks[position] & kindMask(constant.members[0].type)))
+                {
+                    constant_views[position] = constant.members[0];
                     constant_geometries[position] = &constant_views[position];
+                }
             }
 
             GeometryFunctionBlock block;
             block.constant_geometries = constant_geometries;
             state->beginBlock(block);
         }
+
+        /// The geometry of a row of the argument at a position, as one geometry (`views`) and as a collection
+        /// (`collections`, where a geometry that is not a collection is the only member). Returns false if the row
+        /// has no result because of it: it is NULL or of a type that the function does not work with.
+        /// What the function does with a collection is decided when all the arguments of the row are known.
+        bool has_collections = false;
+        auto fetch_geometry = [&](size_t position, size_t row_number)
+        {
+            Geo::CollectionView & collection = collections[position];
+            if (!geometry_arguments[position]->getMembers(row_number, collection))
+                return false;
+            if (collection.is_collection)
+            {
+                has_collections = true;
+                return true;
+            }
+            views[position] = collection.members[0];
+            collection.members = std::span<const Geo::GeometryView>(&views[position], 1);
+            return (masks[position] & kindMask(views[position].type)) != 0;
+        };
 
         /// A constant geometry is the same in every row: it is taken once, and the rows ask only for the other ones.
         /// If it is NULL or of a type that the function does not work with, no row has a result.
@@ -1479,7 +1857,7 @@ public:
             }
             if (always_null)
                 continue;
-            if (!geometry_arguments[position]->get(0, views[position]) || !(masks[position] & kindMask(views[position].type)))
+            if (!fetch_geometry(position, 0))
                 always_null = true;
             srids[position] = geometry_arguments[position]->getSRID();
             constant_magnitude = std::max(constant_magnitude, geometry_arguments[position]->getMagnitude());
@@ -1564,15 +1942,18 @@ public:
         }
 
         Geo::Geometry result_geometry;
+        Geo::GeometryOrCollection result_collection;
         Geo::Vector<Geo::Geometry> result_geometries;
         String result_string;
 
         GeometryFunctionRow row;
         row.geometries = views.data();
+        row.collections = collections.data();
         row.srids = srids.data();
         row.geometry_arrays = arrays.data();
         row.columns = columns.data();
         row.result_geometry = &result_geometry;
+        row.result_collection = &result_collection;
         row.result_geometries = &result_geometries;
         row.result_string = &result_string;
         row.result_column = result_column.get();
@@ -1589,10 +1970,26 @@ public:
         const bool has_scaling = options.scaling.has_value();
         std::optional<ShiftedRow> shifted_row;
 
+        /// The geometry of a constant argument that is a collection stays one in every row.
+        const bool has_constant_collections = has_collections;
+        /// The arguments of a row that are collections where the function takes one geometry.
+        VectorWithMemoryTracking<size_t> expanded_positions;
+        VectorWithMemoryTracking<size_t> member_indices;
+        /// By the position of the argument: the members of a collection as one geometry.
+        VectorWithMemoryTracking<Geo::Geometry> merged_members;
+        VectorWithMemoryTracking<Geo::Vector<Geo::Part>> merged_parts;
+        /// The arrays that a function returns for the members of a collection, put together.
+        Geo::Vector<Geo::Geometry> concatenated_geometries;
+        Geo::Vector<Geo::Vector<Geo::Part>> union_parts;
+        Geo::Vector<Geo::GeometryView> union_views;
+
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             bool has_result = !always_null;
             UInt64 magnitude = constant_magnitude;
+            has_collections = has_constant_collections;
+            /// The result of the row is in `result_collection`.
+            bool is_result_in_collection = overload.returns_collection;
 
             for (const size_t position : nullable_positions)
                 has_result &= !(*null_maps[position])[i];
@@ -1600,11 +1997,10 @@ public:
             for (size_t j = 0; has_result && j < varying_geometry_positions.size(); ++j)
             {
                 const size_t position = varying_geometry_positions[j];
-                has_result = geometry_arguments[position]->get(i, views[position])
-                    && (masks[position] & kindMask(views[position].type));
+                has_result = fetch_geometry(position, i);
                 srids[position] = geometry_arguments[position]->getSRID();
                 magnitude = std::max(magnitude, geometry_arguments[position]->getMagnitude());
-                pending_steps += views[position].parts.size();
+                pending_steps += collections[position].is_collection ? collections[position].members.size() : views[position].parts.size();
             }
 
             ++pending_steps;
@@ -1631,29 +2027,331 @@ public:
                 int shift = 0;
                 if (has_scaling && !isOfUsualMagnitude(magnitude)) [[unlikely]]
                 {
-                    if (!isComputedAsItIs(*options.scaling, overload, geometry_positions, array_positions, views, arrays, columns, i))
+                    if (!isComputedAsItIs(*options.scaling, overload, geometry_positions, array_positions, collections, arrays, columns, i))
                         shift = Geo::TopologyDetail::extremeShiftOfTwo(std::bit_cast<Float64>(magnitude));
                 }
 
-                if (shift == 0) [[likely]]
+                /// Calls the function for the geometries that are in `views` and `collections` now.
+                auto invoke = [&]
                 {
-                    has_result = overload.invoke(row);
+                    if (shift == 0) [[likely]]
+                        return overload.invoke(row);
+                    if (!shifted_row)
+                        shifted_row.emplace(overload, options, definition->name);
+                    return shifted_row->invoke(row, shift);
+                };
+
+                /// What the function does with the arguments of the row that are collections where it takes one geometry.
+                /// The members of an argument with the policy `Points` or `Highest` become one geometry here;
+                /// the other ones are in `expanded_positions`, and they have one policy.
+                expanded_positions.clear();
+                GeometryCollectionPolicy policy = GeometryCollectionPolicy::Reject;
+                bool is_merged_empty = false;
+                if (has_collections) [[unlikely]]
+                {
+                    for (size_t j = 0; j < geometry_positions.size(); ++j)
+                    {
+                        const size_t position = geometry_positions[j];
+                        if (!collections[position].is_collection || ((overload.collection_positions >> position) & 1))
+                            continue;
+
+                        const GeometryCollectionPolicy policy_of_argument
+                            = j < options.collections_of_argument.size() && options.collections_of_argument[j]
+                                ? *options.collections_of_argument[j]
+                                : options.collections;
+
+                        if (policy_of_argument == GeometryCollectionPolicy::Points || policy_of_argument == GeometryCollectionPolicy::Highest
+                            || policy_of_argument == GeometryCollectionPolicy::Merged || policy_of_argument == GeometryCollectionPolicy::Lines
+                            || policy_of_argument == GeometryCollectionPolicy::LinesAndPoints)
+                        {
+                            if (policy_of_argument == GeometryCollectionPolicy::Merged
+                                && !Geo::haveOneDimension(collections[position].members))
+                                throw Exception(
+                                    ErrorCodes::NOT_IMPLEMENTED,
+                                    "Function {} is not implemented for a geometry collection whose members are of different "
+                                    "dimensions (points, lines and areas)",
+                                    getName());
+
+                            if (merged_members.empty())
+                            {
+                                merged_members.resize(arity);
+                                merged_parts.resize(arity);
+                            }
+                            if (policy_of_argument == GeometryCollectionPolicy::Points)
+                                Geo::pointsOfMembers(collections[position].members, merged_members[position]);
+                            else if (policy_of_argument == GeometryCollectionPolicy::Lines)
+                                Geo::linesOfMembers(collections[position].members, false, merged_members[position]);
+                            else if (policy_of_argument == GeometryCollectionPolicy::LinesAndPoints)
+                                Geo::linesOfMembers(collections[position].members, true, merged_members[position]);
+                            else if (policy_of_argument == GeometryCollectionPolicy::Merged)
+                                Geo::membersOfOneDimension(collections[position].members, merged_members[position]);
+                            else
+                                Geo::membersOfHighestDimension(collections[position].members, merged_members[position]);
+                            views[position] = merged_members[position].view(merged_parts[position]);
+                            is_merged_empty = is_merged_empty || merged_members[position].empty();
+                            has_result = has_result && (masks[position] & kindMask(views[position].type));
+                            continue;
+                        }
+
+                        if (!expanded_positions.empty() && policy_of_argument != policy)
+                            throw Exception(
+                                ErrorCodes::LOGICAL_ERROR, "Function {} has different policies for its arguments that are collections", getName());
+                        policy = policy_of_argument;
+                        expanded_positions.push_back(position);
+                    }
+                }
+
+                if (!has_result)
+                {
+                    /// A geometry that is made of the members of a collection is of a type that the function does not work with.
+                }
+                else if (expanded_positions.empty()) [[likely]]
+                {
+                    has_result = invoke();
+                    /// The result for a collection without points, if it is nothing, is the collection without members,
+                    /// as PostGIS returns it.
+                    if (has_result && is_merged_empty && options.returns_empty_collection_as_it_is
+                        && result_kind == GeometryFunctionResult::Geometry && !overload.returns_collection && result_geometry.empty())
+                    {
+                        result_collection.startCollection();
+                        is_result_in_collection = true;
+                    }
+                }
+                else if (policy == GeometryCollectionPolicy::Reject)
+                {
+                    throwGeometryCollectionIsNotSupported(getName());
+                }
+                else if (policy == GeometryCollectionPolicy::Null)
+                {
+                    has_result = false;
+                }
+                else if (policy == GeometryCollectionPolicy::Same)
+                {
+                    if (result_kind != GeometryFunctionResult::Geometry || overload.returns_collection || expanded_positions.size() != 1)
+                        throwGeometryCollectionIsNotSupported(getName());
+
+                    result_collection.startCollection();
+                    is_result_in_collection = true;
+                    for (const Geo::GeometryView & member : collections[expanded_positions[0]].members)
+                    {
+                        Geo::checkInterrupt();
+                        result_collection.addMember(member.type).assign(member);
+                    }
+                }
+                else if (policy == GeometryCollectionPolicy::Concat)
+                {
+                    /// The arrays of the members, one after another.
+                    if (result_kind != GeometryFunctionResult::GeometryArray || expanded_positions.size() != 1)
+                        throwGeometryCollectionIsNotSupported(getName());
+
+                    const size_t position = expanded_positions[0];
+                    size_t concatenated_size = 0;
+                    for (const Geo::GeometryView & member : collections[position].members)
+                    {
+                        Geo::checkInterrupt();
+                        if (!(masks[position] & kindMask(member.type)))
+                            continue;
+                        views[position] = member;
+                        result_geometries.clear();
+                        if (!invoke())
+                            continue;
+                        if (concatenated_geometries.size() < concatenated_size + result_geometries.size())
+                            concatenated_geometries.resize(concatenated_size + result_geometries.size());
+                        for (Geo::Geometry & geometry : result_geometries)
+                        {
+                            Geo::checkInterrupt();
+                            std::swap(concatenated_geometries[concatenated_size], geometry);
+                            ++concatenated_size;
+                        }
+                    }
+                    result_geometries.resize(concatenated_size);
+                    for (size_t k = 0; k < concatenated_size; ++k)
+                    {
+                        Geo::checkInterrupt();
+                        std::swap(result_geometries[k], concatenated_geometries[k]);
+                    }
+                }
+                else if (policy == GeometryCollectionPolicy::Each)
+                {
+                    /// The members of the result are the results for the members.
+                    if (result_kind != GeometryFunctionResult::Geometry || overload.returns_collection || expanded_positions.size() != 1)
+                        throwGeometryCollectionIsNotSupported(getName());
+
+                    const size_t position = expanded_positions[0];
+                    result_collection.startCollection();
+                    is_result_in_collection = true;
+                    for (const Geo::GeometryView & member : collections[position].members)
+                    {
+                        Geo::checkInterrupt();
+                        if (!(masks[position] & kindMask(member.type)))
+                            continue;
+                        views[position] = member;
+                        /// A member that has become nothing is left out, and an empty member stays, as in PostGIS.
+                        if (invoke() && (!result_geometry.empty() || Geo::isEmpty(member)))
+                            std::swap(result_collection.addMember(result_geometry.type), result_geometry);
+                    }
+                }
+                else if (policy == GeometryCollectionPolicy::UnionOfEach)
+                {
+                    /// The union of the results for the members.
+                    if (result_kind != GeometryFunctionResult::Geometry || overload.returns_collection || expanded_positions.size() != 1)
+                        throwGeometryCollectionIsNotSupported(getName());
+
+                    const size_t position = expanded_positions[0];
+                    size_t count = 0;
+                    for (const Geo::GeometryView & member : collections[position].members)
+                    {
+                        Geo::checkInterrupt();
+                        if (!(masks[position] & kindMask(member.type)))
+                            continue;
+                        views[position] = member;
+                        if (!invoke() || result_geometry.empty())
+                            continue;
+                        if (count == concatenated_geometries.size())
+                        {
+                            Geo::growIfFullWithInterrupt(concatenated_geometries);
+                            concatenated_geometries.emplace_back();
+                        }
+                        std::swap(concatenated_geometries[count], result_geometry);
+                        ++count;
+                    }
+
+                    if (count == 0)
+                    {
+                        result_geometry.clear(GeometryKind::Polygon);
+                    }
+                    else
+                    {
+                        if (union_parts.size() < count)
+                        {
+                            union_parts.resize(count);
+                            Geo::checkInterruptAfterPass(count);
+                        }
+                        union_views.clear();
+                        for (size_t k = 0; k < count; ++k)
+                        {
+                            Geo::checkInterrupt();
+                            Geo::pushBackWithInterrupt(union_views, concatenated_geometries[k].view(union_parts[k]));
+                        }
+                        Geo::unionAll(std::span<const Geo::GeometryView>(union_views.data(), union_views.size()), result_geometry);
+                    }
                 }
                 else
                 {
-                    if (!shifted_row)
-                        shifted_row.emplace(overload, options, definition->name);
-                    has_result = shifted_row->invoke(row, shift);
+                    /// The function is called for every combination of the members of the collections.
+                    const bool is_number = result_kind == GeometryFunctionResult::Float64
+                        || result_kind == GeometryFunctionResult::Int64 || result_kind == GeometryFunctionResult::UInt64;
+                    const bool is_of_all = policy == GeometryCollectionPolicy::All || policy == GeometryCollectionPolicy::AllOfSome;
+                    const bool fits = result_kind == GeometryFunctionResult::Bool
+                        ? (is_of_all || policy == GeometryCollectionPolicy::Any)
+                        : (is_number && !is_of_all && policy != GeometryCollectionPolicy::Any);
+                    if (!fits)
+                        throw Exception(
+                            ErrorCodes::LOGICAL_ERROR, "Function {} cannot combine its results for the members of a collection", getName());
+
+                    bool has_members = true;
+                    for (const size_t position : expanded_positions)
+                        has_members = has_members && !collections[position].members.empty();
+
+                    Float64 total_float64 = 0;
+                    Int64 total_int64 = 0;
+                    UInt64 total_uint64 = 0;
+                    bool total_bool = is_of_all;
+                    bool has_any = false;
+
+                    member_indices.assign(expanded_positions.size(), 0);
+                    bool is_done = !has_members;
+                    while (!is_done)
+                    {
+                        Geo::checkInterrupt();
+                        bool is_taken = true;
+                        for (size_t k = 0; k < expanded_positions.size(); ++k)
+                        {
+                            const size_t position = expanded_positions[k];
+                            const Geo::GeometryView & member = collections[position].members[member_indices[k]];
+                            is_taken = is_taken && (masks[position] & kindMask(member.type));
+                            if (policy == GeometryCollectionPolicy::AllOfSome)
+                                is_taken = is_taken && !Geo::isEmpty(member);
+                            views[position] = member;
+                        }
+
+                        if (is_taken && invoke())
+                        {
+                            const bool is_first = !has_any;
+                            has_any = true;
+                            switch (policy)
+                            {
+                                case GeometryCollectionPolicy::Sum:
+                                    total_float64 += row.result_float64;
+                                    total_int64 += row.result_int64;
+                                    total_uint64 += row.result_uint64;
+                                    break;
+                                case GeometryCollectionPolicy::Min:
+                                    total_float64 = is_first ? row.result_float64 : std::min(total_float64, row.result_float64);
+                                    total_int64 = is_first ? row.result_int64 : std::min(total_int64, row.result_int64);
+                                    total_uint64 = is_first ? row.result_uint64 : std::min(total_uint64, row.result_uint64);
+                                    break;
+                                case GeometryCollectionPolicy::Max:
+                                    total_float64 = is_first ? row.result_float64 : std::max(total_float64, row.result_float64);
+                                    total_int64 = is_first ? row.result_int64 : std::max(total_int64, row.result_int64);
+                                    total_uint64 = is_first ? row.result_uint64 : std::max(total_uint64, row.result_uint64);
+                                    break;
+                                case GeometryCollectionPolicy::All:
+                                case GeometryCollectionPolicy::AllOfSome:
+                                    total_bool = total_bool && row.result_bool;
+                                    is_done = !total_bool;
+                                    break;
+                                case GeometryCollectionPolicy::Any:
+                                    total_bool = total_bool || row.result_bool;
+                                    is_done = total_bool;
+                                    break;
+                                case GeometryCollectionPolicy::Reject:
+                                case GeometryCollectionPolicy::Null:
+                                case GeometryCollectionPolicy::Same:
+                                case GeometryCollectionPolicy::Each:
+                                case GeometryCollectionPolicy::Concat:
+                                case GeometryCollectionPolicy::UnionOfEach:
+                                case GeometryCollectionPolicy::Points:
+                                case GeometryCollectionPolicy::Highest:
+                                case GeometryCollectionPolicy::Lines:
+                                case GeometryCollectionPolicy::LinesAndPoints:
+                                case GeometryCollectionPolicy::Merged:
+                                    break;
+                            }
+                        }
+
+                        /// The next combination.
+                        size_t k = 0;
+                        for (; k < expanded_positions.size(); ++k)
+                        {
+                            ++member_indices[k];
+                            if (member_indices[k] < collections[expanded_positions[k]].members.size())
+                                break;
+                            member_indices[k] = 0;
+                        }
+                        if (k == expanded_positions.size())
+                            is_done = true;
+                    }
+
+                    row.result_float64 = total_float64;
+                    row.result_int64 = total_int64;
+                    row.result_uint64 = total_uint64;
+                    row.result_bool = total_bool && (policy != GeometryCollectionPolicy::AllOfSome || has_any);
+                    has_result = has_any || (policy != GeometryCollectionPolicy::Min && policy != GeometryCollectionPolicy::Max);
                 }
             }
 
             switch (result_kind)
             {
                 case GeometryFunctionResult::Geometry:
-                    if (has_result)
-                        geometry_column->add(result_geometry);
-                    else
+                    if (!has_result)
                         geometry_column->addNull();
+                    else if (!is_result_in_collection)
+                        geometry_column->add(result_geometry);
+                    else if (result_collection.is_collection)
+                        geometry_column->addCollection(result_collection.collection());
+                    else
+                        geometry_column->add(result_collection.geometry);
                     break;
                 case GeometryFunctionResult::Point:
                     if (has_result)
@@ -1770,10 +2468,6 @@ private:
     {
         const GeometryFunctionOptions & options = definition->options;
 
-        /// No function of this family takes a collection of geometries of different types.
-        for (const ColumnWithTypeAndName & argument : arguments)
-            if (isGeometryCollection(removeNullable(argument.type)))
-                throwGeometryCollectionIsNotSupported(getName());
 
         bool arity_matches = false;
         /// A geometry of a type that an overload does not take, to say it in the message.
@@ -1784,6 +2478,8 @@ private:
         size_t ambiguous_position = no_row;
         bool ambiguous_elements = false;
         String ambiguity;
+        /// An argument of the type `GeometryCollection` that an overload does not work with.
+        bool is_collection_rejected = false;
 
         for (const GeometryFunctionOverload & overload : definition->overloads)
         {
@@ -1830,6 +2526,17 @@ private:
                                 if (!ambiguity.empty())
                                     ambiguous_position = position;
                             }
+                        }
+                        else if (geometry_type->is_collection
+                            && !((overload.collection_positions >> position) & 1)
+                            && (index < options.collections_of_argument.size() && options.collections_of_argument[index]
+                                    ? *options.collections_of_argument[index]
+                                    : options.collections)
+                                == GeometryCollectionPolicy::Reject)
+                        {
+                            /// Every row is a collection, and the function does not work with them.
+                            matches = false;
+                            is_collection_rejected = true;
                         }
                         else if (!geometry_type->kind)
                         {
@@ -1885,6 +2592,9 @@ private:
                 return res;
         }
 
+        if (is_collection_rejected)
+            throwGeometryCollectionIsNotSupported(getName());
+
         if (ambiguous_position != no_row)
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -1935,7 +2645,8 @@ private:
     [[nodiscard]] std::optional<GeometryKind> getResultGeometryKind(const Resolution & resolution) const
     {
         const GeometryFunctionOptions & options = definition->options;
-        if (resolution.nullable)
+        /// A function whose result can be a collection returns `Geometry`, which holds one.
+        if (resolution.nullable || (resolution.overload->returns_collection && !options.returns_collection_only_for_collections))
             return {};
         if (!options.result_kind_of_overloads.empty())
         {
@@ -2006,18 +2717,29 @@ ColumnPtr parseGeometryColumn(const ColumnWithTypeAndName & argument, size_t row
     GeometryArgument geometries(argument, options, rows, function_name);
     GeometryResultColumn result{std::optional<GeometryKind>()};
 
-    Geo::GeometryView view;
+    Geo::CollectionView collection;
     Geo::Geometry geometry;
+    Geo::GeometryOrCollection members;
     for (size_t i = 0; i < rows; ++i)
     {
-        if (geometries.get(i, view))
+        if (!geometries.getMembers(i, collection))
         {
-            geometry.assign(view);
+            result.addNull();
+        }
+        else if (!collection.is_collection)
+        {
+            geometry.assign(collection.members[0]);
             result.add(geometry);
         }
         else
         {
-            result.addNull();
+            members.startCollection();
+            for (const Geo::GeometryView & member : collection.members)
+            {
+                Geo::checkInterrupt();
+                members.addMember(member.type).assign(member);
+            }
+            result.addCollection(members.collection());
         }
     }
     return result.finalize();

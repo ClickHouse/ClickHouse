@@ -46,7 +46,6 @@ SELECT '-- Errors';
 SELECT geometryExtent(['POINT(1 2)', 'POINT(inf 5)']); -- { serverError CANNOT_PARSE_TEXT }
 SELECT geometryExtent([(1., 2.), (inf, 5.)]); -- { serverError BAD_ARGUMENTS }
 SELECT geometryExtent(['POINT(1 2)', 'not a geometry']); -- { serverError CANNOT_PARSE_TEXT }
-SELECT geometryExtent(['GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(5 5,6 7))']); -- { serverError BAD_ARGUMENTS }
 SELECT geometryExtent('POINT(1 2)'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT geometryExtent(); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT geometryExtent(['POINT(1 2)'], ['POINT(1 2)']); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

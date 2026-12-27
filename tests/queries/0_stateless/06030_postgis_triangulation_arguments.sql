@@ -181,7 +181,6 @@ SELECT simplifyPreserveTopology(CAST([(0, 0), (1, -inf), (1, 1)] AS LineString),
 SELECT maximumInscribedCircle(CAST([[(0, 0), (0, inf), (1, 1), (0, 0)]] AS Polygon)); -- { serverError BAD_ARGUMENTS }
 SELECT delaunayTriangles('not a geometry'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT concaveHull('POINT(1 1', 0.5); -- { serverError CANNOT_PARSE_TEXT }
-SELECT triangulatePolygon('GEOMETRYCOLLECTION(POLYGON((0 0,0 3,4 3,0 0)))'); -- { serverError BAD_ARGUMENTS }
 SELECT delaunayTriangles(); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT delaunayTriangles('MULTIPOINT((0 0),(4 0),(1 3),(6 5))', 0, 1, 2); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT voronoiPolygons('MULTIPOINT((0 0),(4 0),(1 3),(6 5))', 0, 'POLYGON((-10 -10,10 -10,10 10,-10 10,-10 -10))', 1); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

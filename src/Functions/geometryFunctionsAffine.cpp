@@ -66,7 +66,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
              {"Geometry", "Point", "MultiPoint", "LineString", "MultiLineString", "Ring", "Polygon", "MultiPolygon"}},
             {{"A scaling and a translation", "SELECT asText(geometryAffine('LINESTRING(1 2,3 4)', 2, 0, 0, 3, 10, 20))", "LINESTRING(12 26,16 32)"},
              {"A rotation by 90 degrees", "SELECT asText(geometryAffine('LINESTRING(1 2,3 4)', 0, -1, 1, 0, 0, 0))", "LINESTRING(-2 1,-4 3)"}}),
-        same_type);
+        withCollections(same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "geometryAffine", {"ST_Affine"});
 
     registerGeometryFunction<&Geo::rotate, &Geo::rotateAroundPoint, &Geo::rotateAround>(
@@ -97,7 +97,7 @@ If `geometry` is of a geometry data type, such as `LineString`, `origin` is not 
              {"Around a point that is a geometry",
               "SELECT asText(geometryRotate('LINESTRING(1 1,2 3)', pi() / 2, 'POINT(1 1)'), 9)",
               "LINESTRING(1 1,-1 2)"}}),
-        same_type);
+        withCollections(same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "geometryRotate", {"ST_Rotate", "ST_RotateZ"});
 
     registerGeometryFunction<&Geo::scale, &scaleXYZ, &Geo::scaleByPoint, &Geo::scaleByPointWithOrigin>(
@@ -129,7 +129,7 @@ If all geometry arguments are of geometry data types, such as `LineString` and `
              {"Relative to the first point of the line",
               "SELECT asText(geometryScale('LINESTRING(1 2,3 4)', 'POINT(2 2)', 'POINT(1 2)'))",
               "LINESTRING(1 2,5 6)"}}),
-        same_type);
+        withCollections(same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "geometryScale", {"ST_Scale"});
 
     registerGeometryFunction<&Geo::translate, &translateXYZ>(
@@ -154,7 +154,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
              {"A polygon",
               "SELECT asText(geometryTranslate('POLYGON((0 0,1 0,1 1,0 0))', 0.5, 0.25))",
               "POLYGON((0.5 0.25,1.5 0.25,1.5 1.25,0.5 0.25))"}}),
-        same_type);
+        withCollections(same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "geometryTranslate", {"ST_Translate"});
 
     registerGeometryFunction<&Geo::transScale>(
@@ -179,7 +179,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
             {"The moved and scaled geometry.",
              {"Geometry", "Point", "MultiPoint", "LineString", "MultiLineString", "Ring", "Polygon", "MultiPolygon"}},
             {{"A line", "SELECT asText(geometryTransScale('LINESTRING(1 2,3 4)', 1, 1, 2, 3))", "LINESTRING(4 9,8 15)"}}),
-        same_type);
+        withCollections(same_type, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "geometryTransScale", {"ST_TransScale"});
 }
 

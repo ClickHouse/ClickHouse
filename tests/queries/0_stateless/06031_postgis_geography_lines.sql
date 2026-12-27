@@ -318,7 +318,6 @@ SELECT distanceSpheroid(CAST((inf, 0) AS Point), CAST((0, 0) AS Point)); -- { se
 SELECT areaSpheroid(CAST([[(0, 0), (nan, 0), (1, 1)]] AS Polygon)); -- { serverError BAD_ARGUMENTS }
 SELECT distanceSpheroid('POINT(0 0)', 'not a geometry'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT intersectsSpherical('POINT(0 0)', unhex('0102')); -- { serverError INCORRECT_DATA }
-SELECT distanceSpherical('GEOMETRYCOLLECTION(POINT(0 0))', 'POINT(0 0)'); -- { serverError BAD_ARGUMENTS }
 SELECT distanceSpheroid('POINT(0 0)'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT ST_DistanceSpheroid('POINT(0 0)', 'POINT(1 1)', 'SPHEROID["WGS 84",6378137,298.257223563]'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT distanceSpherical('POINT(0 0)', 'POINT(1 1)', 1, 2); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Collection.h>
 #include <Common/Geometry/Geometry.h>
 #include <Common/Geometry/Noding.h>
 #include <Common/Geometry/Types.h>
@@ -27,8 +28,9 @@
   * two of them meet, and are without repeated pieces. The elements, the rings and their points are in the order
   * of PostGIS, with the exceptions listed in the descriptions of the functions.
   *
-  * There is no type for a collection of geometries of different dimensions, so, where PostGIS returns
-  * a `GEOMETRYCOLLECTION`:
+  * A result with parts of different dimensions (PostGIS returns a `GEOMETRYCOLLECTION` then) is returned by the methods
+  * that take `CollectionView` and write to `GeometryOrCollection`, see below. The methods that write to `Geometry`
+  * are for the callers that have no use for such a result:
   * - the intersection is the parts of the highest dimension of it: two polygons that overlap and also touch each other
   *   along a line or in a point elsewhere give the overlap only; if they only touch, the result is the lines, and
   *   if there are no lines, the points (so it is not the "strict mode" of OverlayNG, which would drop these points);
@@ -139,6 +141,41 @@ public:
       */
     void unaryUnion(const GeometryView & geometry, Float64 grid_size, Geometry & result);
     void unionAll(std::span<const GeometryView> geometries, Float64 grid_size, Geometry & result);
+
+    /** The same operations for arguments that can be collections of geometries of different types, with all parts
+      * of the result: it is a collection if it has parts of different dimensions, as in PostGIS.
+      *
+      * Two geometries that are not collections. The result of the operation as above, and with it:
+      * - for the intersection, the lines along which the areas only touch and the points in which the lines or the areas
+      *   only touch or cross, wherever no part of a higher dimension of the result is;
+      * - for the union and the symmetric difference, the lines outside of the area and the points outside of both;
+      * - the parts of the areas that collapse into lines on a precision grid.
+      * The members of the collection are the polygons, then the lines, then the points, one by one. The union and
+      * the symmetric difference of geometries whose envelopes do not intersect are the elements of the first one and then
+      * of the second one, as they are.
+      *
+      * A collection whose members are all points or all lines is the multi-geometry of them (but the envelopes are
+      * not looked at). Any other collection (it has a polygon, or members of different dimensions) is taken as three
+      * geometries: the union of its polygons, the union of its lines and its distinct points, and so is the other
+      * argument then; a part of a collection that is covered by a part of a higher dimension is as if it were not there.
+      * The operation is computed for the pairs of these geometries, and its result is put together: the union of
+      * the lines that are not in the area of the result, and the points that are neither on these lines nor in the area
+      * (a point that was computed as an intersection of two lines is, as a rule, not exactly on a line). The members
+      * are the points, then the lines, then the polygons, one by one; a result of one dimension is not a collection.
+      * It is what PostGIS returns, up to the order of the members of one type and of the points in them, with one
+      * exception: PostGIS loses the points and the lines of the second argument in the symmetric difference
+      * of such collections, and here it is symmetric. A precision grid works with collections (PostGIS refuses it).
+      *
+      * An argument without points (a collection without members, or of empty members) is an empty argument, see above;
+      * the result that is "an argument as it is" is the collection with its members.
+      *
+      * The union of the members of one collection, or of several geometries and collections: the points that are
+      * not covered, then the polygons, then the lines outside of them.
+      */
+    void overlay(
+        const CollectionView & a, const CollectionView & b, OverlayOperation operation, Float64 grid_size, GeometryOrCollection & result);
+    void unaryUnion(const CollectionView & geometry, Float64 grid_size, GeometryOrCollection & result);
+    void unionAll(std::span<const CollectionView> geometries, Float64 grid_size, GeometryOrCollection & result);
 
     /** The area bounded by closed curves, selected by the winding numbers. It is the tool for the operations that
       * produce raw, possibly self-intersecting outlines and need a valid polygon of them: the buffer (offset curves),

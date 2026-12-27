@@ -1,5 +1,6 @@
 #include <Functions/geometryFunctions.h>
 
+#include <Common/Geometry/Collections.h>
 #include <Common/Geometry/Constructors.h>
 
 /// The functions that make a geometry of other geometries or of numbers, with the names and the behaviour of PostGIS:
@@ -183,29 +184,32 @@ It is an error if an argument is not a `Point` or is an empty point.
         values);
     registerPostGISAliases(factory, "makeBox2D", {"ST_MakeBox2D"});
 
-    registerGeometryFunction<&Geo::collect, &Geo::collectList>(
+    registerGeometryFunction<&Geo::collectOfCollections, &Geo::collectListOfCollections>(
         factory,
         "geometryCollect",
         geometryFunctionDocumentation(
             R"(
-Returns the multi-geometry of the given geometries: a `MultiPoint` of points, a `MultiLineString` of lines, or a `MultiPolygon` of polygons, the same as `ST_Collect` of PostGIS. The geometries are put together as they are: nothing is merged or dissolved.
+Returns the multi-geometry of the given geometries: a `MultiPoint` of points, a `MultiLineString` of lines, a `MultiPolygon` of polygons, or a collection of geometries of different types, the same as `ST_Collect` of PostGIS. The geometries are put together as they are: nothing is merged or dissolved.
 
-The geometries must be all points, all lines or all polygons (a `Ring` is a polygon). For geometries of different types, and for a multi-geometry as an argument, PostGIS returns a `GEOMETRYCOLLECTION`; there are no geometry collections here, so it is an error.
+Points, lines or polygons (a `Ring` is a polygon), all of one kind, give the multi-geometry of them. Geometries of different types, a multi-geometry or a collection among them give a collection of the geometries, as in PostGIS; the members of a collection take its place there, while PostGIS puts the collection itself into the result.
 
 An empty line or polygon becomes an empty element of the result, for example `MULTILINESTRING(EMPTY,(2 2,3 3))`. Empty points are not kept in a `MultiPoint`: an empty point and the point `(1 1)` give `MULTIPOINT((1 1))`; PostGIS keeps them as `EMPTY` elements. If every given geometry is empty, the result is the empty multi-geometry, such as `MULTIPOLYGON EMPTY`, and its empty elements are not kept; PostGIS returns `MULTIPOLYGON(EMPTY,EMPTY)` then.
 
 The `NULL` elements of an array are skipped. The result for an empty array is `NULL`. The result is also `NULL` if one of the two arguments is `NULL`; PostGIS returns the other argument then.
 )",
             "geometryCollect(geometry1, geometry2)\ngeometryCollect(geometries)",
-            {{"geometry1", "A point, a line or a polygon.", {"Geometry", "String"}},
-             {"geometry2", "A geometry of the same kind.", {"Geometry", "String"}},
-             {"geometries", "An array of points, of lines or of polygons.", {"Array(Geometry)", "Array(String)"}}},
-            {"The multi-geometry.", {"Geometry"}},
+            {{"geometry1", "A geometry.", {"Geometry", "String"}},
+             {"geometry2", "A geometry.", {"Geometry", "String"}},
+             {"geometries", "An array of geometries.", {"Array(Geometry)", "Array(String)"}}},
+            {"The multi-geometry or the collection.", {"Geometry"}},
             {{"Two points", "SELECT asText(geometryCollect('POINT(1 2)', 'POINT(3 4)'))", "MULTIPOINT((1 2),(3 4))"},
              {"An array of lines",
               "SELECT asText(geometryCollect(['LINESTRING(0 0,1 1)', 'LINESTRING(2 2,3 3)']))",
-              "MULTILINESTRING((0 0,1 1),(2 2,3 3))"}}),
-        copies);
+              "MULTILINESTRING((0 0,1 1),(2 2,3 3))"},
+             {"A point and a line: a collection",
+              "SELECT asText(geometryCollect('POINT(1 2)', 'LINESTRING(0 0,3 4)'))",
+              "GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,3 4))"}}),
+        withCollectionsInArraysAsMembers(copies));
     registerPostGISAliases(factory, "geometryCollect", {"ST_Collect"});
 
     GeometryFunctionOptions tile = values;
@@ -242,7 +246,7 @@ It is an error if `zoom` is not from 0 to 31, if `x` or `y` is not from 0 to `2^
              {"With a margin",
               "SELECT asText(tileEnvelope(1, 0, 0, 'POLYGON((0 0,8 0,8 8,0 8,0 0))', 0.25))",
               "POLYGON((0 3,0 8,5 8,5 3,0 3))"}}),
-        tile);
+        withCollections(tile, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "tileEnvelope", {"ST_TileEnvelope"});
 
     registerGeometryFunction<&Geo::hexagon, &Geo::hexagonWithOrigin>(

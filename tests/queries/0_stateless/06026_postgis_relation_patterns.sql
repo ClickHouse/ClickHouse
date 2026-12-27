@@ -272,7 +272,6 @@ SELECT geometryIsRing(CAST((1, 1) AS Point)); -- { serverError BAD_ARGUMENTS }
 SELECT geometryIsRing(materialize('MULTILINESTRING((0 0,4 0,4 4,0 0))')); -- { serverError BAD_ARGUMENTS }
 SELECT intersectsCartesian(CAST((inf, 1) AS Point), 'POINT(1 1)'); -- { serverError BAD_ARGUMENTS }
 SELECT containsCartesian('POLYGON((0 0,4 0,4 4,0 0))', 'LINESTRING(0 0,nan 1)'); -- { serverError BAD_ARGUMENTS }
-SELECT relateCartesian('POINT(1 1)', 'GEOMETRYCOLLECTION(POINT(1 1))'); -- { serverError BAD_ARGUMENTS }
 SELECT intersectsCartesian('POINT(1 1)', 'not a geometry'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT geometryIsSimple('not a geometry'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT intersectsCartesian('POINT(1 1)'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

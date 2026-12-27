@@ -13,7 +13,7 @@
   * of the geometry are inserted in the order of their coordinates.
   *
   * Differences from PostGIS:
-  * - There are no geometry collections: where PostGIS returns a `GEOMETRYCOLLECTION` of polygons, the result is
+  * - The result is not a collection: where PostGIS returns a `GEOMETRYCOLLECTION` of polygons, the result is
   *   a `MultiPolygon` of the same polygons in the same order (they do not overlap, but they share edges, so it is
   *   not a valid multi-polygon in the sense of OGC), and an empty `MultiPolygon` or `MultiLineString` instead of
   *   `GEOMETRYCOLLECTION EMPTY`.

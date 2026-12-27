@@ -13,7 +13,9 @@
 ///
 /// A geometry is: a byte with the type (the low four bits) and the precision (the high ones), a byte of flags,
 /// then, if the flags tell so, a byte of the extended dimensions, the size of the rest, the bounding box,
-/// and after them the counts and the points.
+/// and after them the counts and the points. A collection of geometries of different types has the count
+/// of its members there, their identifiers if the flags tell so, and the members: each of them is a geometry
+/// of its own, with all of the above.
 
 namespace DB
 {
@@ -22,6 +24,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace Geo
@@ -122,26 +125,71 @@ public:
         const size_t header_size = out.size();
 
         if (with_boxes)
-            appendBox(geometry);
+            appendBox(std::span<const GeometryView>(&geometry, 1));
         appendBody(geometry, type);
 
         if (with_sizes)
+            insertSize(header_size);
+    }
+
+    /// A collection: its header, the number of the members, and every member as a geometry of its own, with
+    /// the size and the bounding box if the collection has them. A geometry that is not a collection as it is.
+    void writeCollection(const CollectionView & collection, bool with_sizes, bool with_boxes)
+    {
+        if (!collection.is_collection)
         {
-            /// The size is known when the rest is written.
-            char buffer[10];
-            size_t size = 0;
-            for (UInt64 value = out.size() - header_size; ; value >>= 7)
-            {
-                buffer[size] = static_cast<char>((value & 0x7F) | (value >= 0x80 ? 0x80 : 0));
-                ++size;
-                if (value < 0x80)
-                    break;
-            }
-            out.insert(header_size, buffer, size);
+            write(collection.members.front(), with_sizes, with_boxes);
+            return;
         }
+
+        out += static_cast<char>(TWKB_COLLECTION | (zigZag(precision) << 4));
+
+        /// As in PostGIS, a collection of empty members only is written without them.
+        if (collection.empty())
+        {
+            out += static_cast<char>(TWKB_IS_EMPTY | (with_sizes ? TWKB_HAS_SIZE : 0));
+            if (with_sizes)
+                out += '\0';
+            return;
+        }
+
+        out += static_cast<char>((with_boxes ? TWKB_HAS_BOX : 0) | (with_sizes ? TWKB_HAS_SIZE : 0));
+        const size_t header_size = out.size();
+
+        if (with_boxes)
+            appendBox(collection.members);
+        appendVarint(collection.members.size());
+        for (const GeometryView & member : collection.members)
+        {
+            /// A member can be an empty one, which is two bytes: the members are counted here.
+            checkInterrupt();
+            /// The first point of a member is written as it is, and not as the difference from the last point
+            /// of the member before it.
+            last_x = 0;
+            last_y = 0;
+            write(member, with_sizes, with_boxes);
+        }
+
+        if (with_sizes)
+            insertSize(header_size);
     }
 
 private:
+    /// Writes the size of what is after `header_size`, in front of it: the size is known when the rest is written.
+    void insertSize(size_t header_size)
+    {
+        char buffer[10];
+        size_t size = 0;
+        for (UInt64 value = out.size() - header_size; ; value >>= 7)
+        {
+            buffer[size] = static_cast<char>((value & 0x7F) | (value >= 0x80 ? 0x80 : 0));
+            ++size;
+            if (value < 0x80)
+                break;
+        }
+        out.insert(header_size, buffer, size);
+    }
+
     void appendVarint(UInt64 value)
     {
         while (value >= 0x80)
@@ -163,24 +211,30 @@ private:
     }
 
     /// The bounding box of the rounded coordinates: the least value and the size, for `x` and then for `y`.
-    void appendBox(const GeometryView & geometry)
+    /// It is the box of one geometry, or of the members of a collection, of which one at least has points.
+    void appendBox(std::span<const GeometryView> geometries)
     {
         Int64 min_x = std::numeric_limits<Int64>::max();
         Int64 min_y = std::numeric_limits<Int64>::max();
         Int64 max_x = std::numeric_limits<Int64>::min();
         Int64 max_y = std::numeric_limits<Int64>::min();
-        for (const Part & part : geometry.parts)
+        for (const GeometryView & geometry : geometries)
         {
+            /// A member of a collection can have no parts.
             checkInterrupt();
-            for (size_t i = 0; i < part.size; ++i)
+            for (const Part & part : geometry.parts)
             {
-                checkInterruptAtStep(i);
-                const Int64 x = scaled(part.data[i].x);
-                const Int64 y = scaled(part.data[i].y);
-                min_x = std::min(min_x, x);
-                max_x = std::max(max_x, x);
-                min_y = std::min(min_y, y);
-                max_y = std::max(max_y, y);
+                checkInterrupt();
+                for (size_t i = 0; i < part.size; ++i)
+                {
+                    checkInterruptAtStep(i);
+                    const Int64 x = scaled(part.data[i].x);
+                    const Int64 y = scaled(part.data[i].y);
+                    min_x = std::min(min_x, x);
+                    max_x = std::max(max_x, x);
+                    min_y = std::min(min_y, y);
+                    max_y = std::max(max_y, y);
+                }
             }
         }
         appendVarint(zigZag(min_x));
@@ -323,13 +377,111 @@ class TWKBReader
 public:
     explicit TWKBReader(std::string_view data_) : data(data_) {}
 
-    void read(Geometry & geometry)
+    void read(GeometryOrCollection & result)
+    {
+        const Header header = readHeader();
+        if (header.type == TWKB_COLLECTION)
+        {
+            result.startCollection();
+            readCollection(header, result, 1);
+        }
+        else
+        {
+            readBody(header, result.startGeometry());
+        }
+    }
+
+private:
+    /// What is in front of the counts and the points of a geometry.
+    struct Header
+    {
+        UInt8 type = 0;
+        UInt8 flags = 0;
+        bool has_z = false;
+        bool has_m = false;
+    };
+
+    /// Reads the header of a geometry: of the data, or of a member of a collection, which is a geometry of its own
+    /// with its own precision. The points of a geometry are the differences from the origin and not from
+    /// the last point of the geometry before it.
+    Header readHeader()
     {
         const UInt8 type_and_precision = readByte();
-        const UInt8 flags = readByte();
-        const UInt8 type = type_and_precision & 0x0F;
+        Header header;
+        header.flags = readByte();
+        header.type = type_and_precision & 0x0F;
         scale = TWKB_READER_SCALES[unZigZag(type_and_precision >> 4) + 8];
 
+        if (header.type < TWKB_POINT || header.type > TWKB_COLLECTION)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA, "Cannot read TWKB: unknown type of geometry {}", static_cast<UInt32>(header.type));
+
+        dimensions = 2;
+        if (header.flags & TWKB_HAS_EXTENDED_DIMENSIONS)
+        {
+            /// Z and M are read and dropped. Their precisions, in the other bits of the byte, are not needed.
+            const UInt8 extended = readByte();
+            header.has_z = (extended & TWKB_HAS_Z) != 0;
+            header.has_m = (extended & TWKB_HAS_M) != 0;
+            dimensions += header.has_z;
+            dimensions += header.has_m;
+        }
+
+        /// The size is not needed: the data is read to the end of the geometry, and the bytes after it are ignored.
+        if (header.flags & TWKB_HAS_SIZE)
+            readVarint();
+
+        /// The bounding box is not needed either. PostGIS reads it for an empty geometry too.
+        if (header.flags & TWKB_HAS_BOX)
+            for (size_t i = 0; i < 2 * dimensions; ++i)
+                readVarint();
+
+        last_x = 0;
+        last_y = 0;
+        return header;
+    }
+
+    /// The members of a collection, after its header: a count, the identifiers of the members if the collection
+    /// has them, and the geometries, each with a header of its own. The members of a collection inside it are added
+    /// in its place. As in PostGIS, a member has the same coordinates (Z, M) as the collection.
+    void readCollection(const Header & header, GeometryOrCollection & result, size_t depth)
+    {
+        if (depth > MAX_GEOMETRY_COLLECTION_NESTING_DEPTH)
+            throw Exception(
+                ErrorCodes::TOO_DEEP_RECURSION,
+                "Cannot read TWKB: geometry collections are nested deeper than {} levels",
+                MAX_GEOMETRY_COLLECTION_NESTING_DEPTH);
+
+        if (header.flags & TWKB_IS_EMPTY)
+            return;
+
+        /// A member is two bytes at least: the type and the flags.
+        const size_t count = readCount(2);
+        skipIds((header.flags & TWKB_HAS_IDS) != 0, count);
+        for (size_t i = 0; i < count; ++i)
+        {
+            /// A member can be an empty one, which reads no number: the members are counted here.
+            checkInterrupt();
+            const Header member = readHeader();
+            if (member.has_z != header.has_z || member.has_m != header.has_m)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Cannot read TWKB: the member of a geometry collection whose header ends at position {} has other coordinates "
+                    "(Z, M) than the collection itself",
+                    pos);
+
+            if (member.type == TWKB_COLLECTION)
+                readCollection(member, result, depth + 1);
+            else
+                readBody(member, result.addMember(GeometryType::Point));
+        }
+    }
+
+    /// What follows the header of a geometry that is not a collection.
+    void readBody(const Header & header, Geometry & geometry)
+    {
+        const UInt8 type = header.type;
+        const UInt8 flags = header.flags;
         switch (type)
         {
             case TWKB_POINT: geometry.clear(GeometryType::Point); break;
@@ -337,29 +489,9 @@ public:
             case TWKB_POLYGON: geometry.clear(GeometryType::Polygon); break;
             case TWKB_MULTIPOINT: geometry.clear(GeometryType::MultiPoint); break;
             case TWKB_MULTILINESTRING: geometry.clear(GeometryType::MultiLineString); break;
-            case TWKB_MULTIPOLYGON: geometry.clear(GeometryType::MultiPolygon); break;
-            case TWKB_COLLECTION:
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type GeometryCollection are not supported");
-            default:
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read TWKB: unknown type of geometry {}", static_cast<UInt32>(type));
+            /// `readHeader` lets only these types and a collection through, and a collection is read by its caller.
+            default: geometry.clear(GeometryType::MultiPolygon); break;
         }
-
-        if (flags & TWKB_HAS_EXTENDED_DIMENSIONS)
-        {
-            /// Z and M are read and dropped. Their precisions, in the other bits of the byte, are not needed.
-            const UInt8 extended = readByte();
-            dimensions += (extended & TWKB_HAS_Z) != 0;
-            dimensions += (extended & TWKB_HAS_M) != 0;
-        }
-
-        /// The size is not needed: the data is read to the end of the geometry, and the bytes after it are ignored.
-        if (flags & TWKB_HAS_SIZE)
-            readVarint();
-
-        /// The bounding box is not needed either. PostGIS reads it for an empty geometry too.
-        if (flags & TWKB_HAS_BOX)
-            for (size_t i = 0; i < 2 * dimensions; ++i)
-                readVarint();
 
         if (flags & TWKB_IS_EMPTY)
             return;
@@ -413,7 +545,6 @@ public:
         }
     }
 
-private:
     UInt8 readByte()
     {
         if (pos == data.size())
@@ -519,33 +650,49 @@ private:
 }
 
 
+void readGeometryTWKB(std::string_view data, GeometryOrCollection & result)
+{
+    result.startGeometry().clear(GeometryType::Point);
+    TWKBReader(data).read(result);
+}
+
 void readGeometryTWKB(std::string_view data, Geometry & geometry)
 {
-    TWKBReader(data).read(geometry);
+    GeometryOrCollection result;
+    std::swap(result.geometry, geometry);
+    readGeometryTWKB(data, result);
+    if (result.is_collection)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type GeometryCollection are not supported");
+    std::swap(result.geometry, geometry);
 }
 
 void writeGeometryTWKB(const GeometryView & geometry, String & out, Int64 precision, bool with_sizes, bool with_boxes)
+{
+    writeCollectionTWKB(CollectionView{std::span<const GeometryView>(&geometry, 1), false}, out, precision, with_sizes, with_boxes);
+}
+
+void writeCollectionTWKB(const CollectionView & collection, String & out, Int64 precision, bool with_sizes, bool with_boxes)
 {
     out.clear();
     if (precision < TWKB_MIN_PRECISION || precision > TWKB_MAX_PRECISION)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "The precision of TWKB is {}, it must be from {} to {}",
             precision, TWKB_MIN_PRECISION, TWKB_MAX_PRECISION);
-    TWKBWriter(out, precision).write(geometry, with_sizes, with_boxes);
+    TWKBWriter(out, precision).writeCollection(collection, with_sizes, with_boxes);
 }
 
-void asTWKB(const GeometryView & geometry, String & out)
+void asTWKB(const CollectionView & geometry, String & out)
 {
-    writeGeometryTWKB(geometry, out);
+    writeCollectionTWKB(geometry, out);
 }
 
-void asTWKBWithPrecision(const GeometryView & geometry, Int64 precision, String & out)
+void asTWKBWithPrecision(const CollectionView & geometry, Int64 precision, String & out)
 {
-    writeGeometryTWKB(geometry, out, precision);
+    writeCollectionTWKB(geometry, out, precision);
 }
 
 void asTWKBWithOptions(
-    const GeometryView & geometry,
+    const CollectionView & geometry,
     Int64 precision,
     Int64 /*precision_z*/,
     Int64 /*precision_m*/,
@@ -553,10 +700,10 @@ void asTWKBWithOptions(
     bool with_boxes,
     String & out)
 {
-    writeGeometryTWKB(geometry, out, precision, with_sizes, with_boxes);
+    writeCollectionTWKB(geometry, out, precision, with_sizes, with_boxes);
 }
 
-void geomFromTWKB(std::string_view data, Geometry & result)
+void geomFromTWKB(std::string_view data, GeometryOrCollection & result)
 {
     readGeometryTWKB(data, result);
 }

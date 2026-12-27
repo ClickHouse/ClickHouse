@@ -28,6 +28,20 @@ Geo::ValidityResult checkValidity(const Geo::GeometryView & geometry, Int64 flag
     return Geo::checkValidity(geometry, (flags & 1) != 0, state.workspace);
 }
 
+/// A collection is valid if its members are, and what is reported is the first member that is not valid, as in PostGIS.
+Geo::ValidityResult checkValidity(const Geo::CollectionView & geometry, Int64 flags, ValidityState & state)
+{
+    Geo::ValidityResult result;
+    for (const Geo::GeometryView & member : geometry.members)
+    {
+        Geo::checkInterrupt();
+        result = checkValidity(member, flags, state);
+        if (!result.valid)
+            break;
+    }
+    return result;
+}
+
 bool geometryIsValid(const Geo::GeometryView & geometry, ValidityState & state)
 {
     return checkValidity(geometry, 0, state).valid;
@@ -38,13 +52,13 @@ bool geometryIsValidWithFlags(const Geo::GeometryView & geometry, Int64 flags, V
     return checkValidity(geometry, flags, state).valid;
 }
 
-void geometryIsValidReason(const Geo::GeometryView & geometry, ValidityState & state, String & result)
+void geometryIsValidReason(const Geo::CollectionView & geometry, ValidityState & state, String & result)
 {
     Geo::writeValidityReason(checkValidity(geometry, 0, state), result);
 }
 
 /// The variant with the flags returns the text without the location: this is what PostGIS does.
-void geometryIsValidReasonWithFlags(const Geo::GeometryView & geometry, Int64 flags, ValidityState & state, String & result)
+void geometryIsValidReasonWithFlags(const Geo::CollectionView & geometry, Int64 flags, ValidityState & state, String & result)
 {
     result = Geo::validityErrorText(checkValidity(geometry, flags, state).error);
 }
@@ -54,7 +68,7 @@ DataTypePtr geometryIsValidDetailType()
     return DataTypeFactory::instance().get("Tuple(valid Bool, reason String, location Point)");
 }
 
-void geometryIsValidDetailWithFlags(const Geo::GeometryView & geometry, Int64 flags, ValidityState & state, IColumn & result)
+void geometryIsValidDetailWithFlags(const Geo::CollectionView & geometry, Int64 flags, ValidityState & state, IColumn & result)
 {
     const Geo::ValidityResult validity = checkValidity(geometry, flags, state);
 
@@ -75,7 +89,7 @@ void geometryIsValidDetailWithFlags(const Geo::GeometryView & geometry, Int64 fl
     assert_cast<ColumnFloat64 &>(point.getColumn(1)).insertValue(location.y);
 }
 
-void geometryIsValidDetail(const Geo::GeometryView & geometry, ValidityState & state, IColumn & result)
+void geometryIsValidDetail(const Geo::CollectionView & geometry, ValidityState & state, IColumn & result)
 {
     geometryIsValidDetailWithFlags(geometry, 0, state, result);
 }
@@ -143,7 +157,7 @@ The check usually takes O(n log n) time for a geometry of n points. It is slower
              {"A ring that does not repeat its first point",
               "SELECT geometryIsValid(CAST([(0, 0), (10, 0), (10, 10), (0, 10)] AS Ring)) AS valid",
               "1"}}),
-        as_stored);
+        withCollections(as_stored, GeometryCollectionPolicy::All));
     registerPostGISAliases(factory, "geometryIsValid", {"ST_IsValid"});
 
     registerGeometryFunction<&geometryIsValidReason, &geometryIsValidReasonWithFlags>(

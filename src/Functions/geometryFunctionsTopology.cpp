@@ -15,6 +15,7 @@ namespace DB
 namespace
 {
 
+using Geo::CollectionView;
 using Geo::GeometryView;
 
 /// What the set operations keep between the rows: the memory of the overlay, so that a column of small geometries
@@ -23,6 +24,19 @@ class OverlayState : public GeometryFunctionState
 {
 public:
     Geo::OverlayEngine engine;
+    /// The geometries of an array as the arguments of the union.
+    Geo::Vector<CollectionView> array_elements;
+
+    std::span<const CollectionView> elementsOf(std::span<const GeometryView> geometries)
+    {
+        array_elements.clear();
+        for (const GeometryView & geometry : geometries)
+        {
+            Geo::checkInterrupt();
+            Geo::pushBackWithInterrupt(array_elements, CollectionView{std::span<const GeometryView>(&geometry, 1), false});
+        }
+        return std::span<const CollectionView>(array_elements.data(), array_elements.size());
+    }
 };
 
 /// The envelope of a geometry, for the intersection with a geometry that is the same in every row.
@@ -135,57 +149,62 @@ private:
     Envelope constant_envelope;
 };
 
-void intersection(const GeometryView & a, const GeometryView & b, IntersectionState & state, Geo::Geometry & result)
+/// The set operations take collections and return one where the result has parts of different dimensions.
+
+void intersection(const CollectionView & a, const CollectionView & b, IntersectionState & state, Geo::GeometryOrCollection & result)
 {
-    if (state.intersectIfApart(a, b, result))
+    if (!a.is_collection && !b.is_collection && state.intersectIfApart(a.members[0], b.members[0], result.startGeometry()))
         return;
     state.engine.overlay(a, b, Geo::OverlayOperation::Intersection, 0, result);
 }
 
 void intersectionOnGrid(
-    const GeometryView & a, const GeometryView & b, Float64 grid_size, IntersectionState & state, Geo::Geometry & result)
+    const CollectionView & a, const CollectionView & b, Float64 grid_size, IntersectionState & state, Geo::GeometryOrCollection & result)
 {
     /// Without a grid (a NaN is not a size: the overlay throws).
-    if (grid_size <= 0 && state.intersectIfApart(a, b, result))
+    if (grid_size <= 0 && !a.is_collection && !b.is_collection
+        && state.intersectIfApart(a.members[0], b.members[0], result.startGeometry()))
         return;
     state.engine.overlay(a, b, Geo::OverlayOperation::Intersection, grid_size, result);
 }
 
 template <Geo::OverlayOperation operation>
-void overlay(const GeometryView & a, const GeometryView & b, OverlayState & state, Geo::Geometry & result)
+void overlay(const CollectionView & a, const CollectionView & b, OverlayState & state, Geo::GeometryOrCollection & result)
 {
     state.engine.overlay(a, b, operation, 0, result);
 }
 
 template <Geo::OverlayOperation operation>
-void overlayOnGrid(const GeometryView & a, const GeometryView & b, Float64 grid_size, OverlayState & state, Geo::Geometry & result)
+void overlayOnGrid(
+    const CollectionView & a, const CollectionView & b, Float64 grid_size, OverlayState & state, Geo::GeometryOrCollection & result)
 {
     state.engine.overlay(a, b, operation, grid_size, result);
 }
 
 /// PostGIS returns NULL for an array without geometries: an empty one, or one of NULLs only.
-bool unionOfArray(std::span<const GeometryView> geometries, OverlayState & state, Geo::Geometry & result)
+bool unionOfArray(std::span<const GeometryView> geometries, OverlayState & state, Geo::GeometryOrCollection & result)
 {
     if (geometries.empty())
         return false;
-    state.engine.unionAll(geometries, 0, result);
+    state.engine.unionAll(state.elementsOf(geometries), 0, result);
     return true;
 }
 
-bool unionOfArrayOnGrid(std::span<const GeometryView> geometries, Float64 grid_size, OverlayState & state, Geo::Geometry & result)
+bool unionOfArrayOnGrid(
+    std::span<const GeometryView> geometries, Float64 grid_size, OverlayState & state, Geo::GeometryOrCollection & result)
 {
     if (geometries.empty())
         return false;
-    state.engine.unionAll(geometries, grid_size, result);
+    state.engine.unionAll(state.elementsOf(geometries), grid_size, result);
     return true;
 }
 
-void unaryUnion(const GeometryView & geometry, OverlayState & state, Geo::Geometry & result)
+void unaryUnion(const CollectionView & geometry, OverlayState & state, Geo::GeometryOrCollection & result)
 {
     state.engine.unaryUnion(geometry, 0, result);
 }
 
-void unaryUnionOnGrid(const GeometryView & geometry, Float64 grid_size, OverlayState & state, Geo::Geometry & result)
+void unaryUnionOnGrid(const CollectionView & geometry, Float64 grid_size, OverlayState & state, Geo::GeometryOrCollection & result)
 {
     state.engine.unaryUnion(geometry, grid_size, result);
 }
@@ -294,7 +313,8 @@ If one of the arguments is the same geometry in all rows, as in `intersectionCar
 )",
                 R"(
 The differences from PostGIS:
-- There is no type for a collection of geometries of different dimensions. Where PostGIS returns a `GEOMETRYCOLLECTION`, this function returns its parts of the highest dimension: two polygons that overlap and also touch each other along a line elsewhere give the overlap only; if they only touch, the result is the lines, and if there are no lines, the points.
+- If the intersection has parts of different dimensions, it is a collection of them, as in PostGIS: two polygons that overlap and also touch each other along a line elsewhere give the overlap and the line. The members are the polygons, then the lines, then the points, one by one.
+- An argument can be a collection of geometries of different types, which is the union of its members. A collection of points or of lines is the multi-geometry of them. For any other collection the result is put together from the intersections of the polygons, the lines and the points of both arguments: its members are the points, then the lines, then the polygons, and a part that is covered by a part of a higher dimension is left out.
 - The points where lines or boundaries only touch each other are returned from the last one to the first one along the first geometry. It is the order of PostGIS in most cases, but not in all of them.
 - On a precision grid, a negative coordinate that is rounded to zero is `0` and not `-0`.
 )"),
@@ -322,10 +342,14 @@ The differences from PostGIS:
              {"On a precision grid",
               "SELECT ST_AsText(intersectionCartesian('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'POLYGON((2.3 2.3,6 2,6 6,2 6,2.3 2.3))', 1))",
               "POLYGON((2 4,4 4,4 2,2 2,2 4))"},
-             {"An overlap and a common edge: only the overlap is returned",
+             {"An overlap and a common edge: a collection of both",
               "SELECT ST_AsText(intersectionCartesian('POLYGON((0 0,4 0,4 4,0 4,0 0))', "
               "'MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((4 0,8 0,8 1,4 1,4 0)))'))",
-              "POLYGON((2 4,4 4,4 2,2 2,2 4))"}}),
+              "GEOMETRYCOLLECTION(POLYGON((2 4,4 4,4 2,2 2,2 4)),LINESTRING(4 0,4 1))"},
+             {"A collection and a line",
+              "SELECT ST_AsText(intersectionCartesian('GEOMETRYCOLLECTION(POINT(2 0),LINESTRING(0 0,10 0),"
+              "POLYGON((0 1,4 1,4 4,0 4,0 1)))', 'LINESTRING(2 -1,2 3)'))",
+              "GEOMETRYCOLLECTION(POINT(2 0),LINESTRING(2 1,2 3))"}}),
         options);
     registerPostGISAliases(factory, "intersectionCartesian", {"ST_Intersection"});
 
@@ -346,7 +370,8 @@ If one of two geometries is empty, the other one is returned as it is. Two geome
 )",
                 R"(
 The differences from PostGIS:
-- There is no type for a collection of geometries of different dimensions. If the union has parts of different dimensions (a polygon and a line that is not inside of it), it is the exception `NOT_IMPLEMENTED`, where PostGIS returns a `GEOMETRYCOLLECTION`. If it has not (the line is inside the polygon, the point is on the line), the union is returned.
+- If the union has parts of different dimensions (a polygon and a line that is not inside of it), it is a collection of them, as in PostGIS: the polygons, then the lines outside of them, then the points outside of both. Two geometries whose envelopes do not intersect are returned as they are, the first one and then the second one.
+- An argument, and an element of the array, can be a collection of geometries of different types, which is the union of its members. The members of the union with a collection that has a polygon or members of different dimensions are the points, then the lines, then the polygons; the ones of the union of an array are the points, then the polygons, then the lines.
 - On a precision grid, a part of a polygon that collapses into a line is not in the result if the result has an area.
 - On a precision grid, a negative coordinate that is rounded to zero is `0` and not `-0`.
 - If more than 16 polygons of an array have envelopes with the same center, the polygons of the result and the first points of their rings can be in another order.
@@ -377,8 +402,11 @@ The differences from PostGIS:
               "POLYGON((4 2,4 0,0 0,0 4,2 4,2 6,6 6,6 2,4 2))"},
              {"On a precision grid",
               "SELECT ST_AsText(unionCartesian('POLYGON((0.2 0.2,4 0,4 4,0 4,0.2 0.2))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))', 1))",
-              "POLYGON((4 2,4 0,0 0,0 4,2 4,2 6,6 6,6 2,4 2))"}}),
-        options);
+              "POLYGON((4 2,4 0,0 0,0 4,2 4,2 6,6 6,6 2,4 2))"},
+             {"A polygon and a line that leaves it: a collection",
+              "SELECT ST_AsText(unionCartesian('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'LINESTRING(2 2,6 2)'))",
+              "GEOMETRYCOLLECTION(POLYGON((4 2,4 0,0 0,0 4,4 4,4 2)),LINESTRING(4 2,6 2))"}}),
+        withCollectionsInArraysAsMembers(options));
     registerPostGISAliases(factory, "unionCartesian", {"ST_Union", "ST_MemUnion"});
 
     registerGeometryFunction<&overlay<Geo::OverlayOperation::Difference>, &overlayOnGrid<Geo::OverlayOperation::Difference>>(
@@ -395,7 +423,8 @@ If nothing is left, the result is an empty geometry: `POINT EMPTY`, `LINESTRING 
 )",
                 R"(
 The differences from PostGIS:
-- On a precision grid, a part of a polygon that collapses into a line is not in the result if the result has an area. PostGIS returns the area and such lines in a `GEOMETRYCOLLECTION`.
+- On a precision grid, a part of a polygon that collapses into a line is returned as a line, in a collection with the area if the result has one, as in PostGIS.
+- An argument can be a collection of geometries of different types, which is the union of its members: the result is what is left of the polygons, the lines and the points of the first argument, in a collection (the points, the lines, the polygons) if it has parts of different dimensions.
 - On a precision grid, a negative coordinate that is rounded to zero is `0` and not `-0`.
 )"),
             "differenceCartesian(geometry1, geometry2[, grid_size])",
@@ -436,7 +465,8 @@ If nothing is left, the result is an empty geometry: `POINT EMPTY`, `LINESTRING 
 )",
                 R"(
 The differences from PostGIS:
-- There is no type for a collection of geometries of different dimensions. If the result has parts of different dimensions (a polygon and the part of a line outside of it), it is the exception `NOT_IMPLEMENTED`, where PostGIS returns a `GEOMETRYCOLLECTION`. If it has not (a line and a point on it), the result is returned.
+- If the result has parts of different dimensions (a polygon and the part of a line outside of it), it is a collection of them, as in PostGIS: the polygons, then the lines, then the points.
+- An argument can be a collection of geometries of different types, which is the union of its members. The result is symmetric: PostGIS loses the points and the lines of the second argument if an argument is a collection with a polygon or with members of different dimensions.
 - On a precision grid, a part of a polygon that collapses into a line is not in the result if the result has an area.
 - On a precision grid, a negative coordinate that is rounded to zero is `0` and not `-0`.
 )"),
@@ -559,7 +589,7 @@ The time is O(n log n) and the memory is O(n) for n points of the lines.
              {"The lines of a table, noded first",
               "SELECT arrayMap(g -> ST_AsText(g), polygonize([nodeLines('MULTILINESTRING((0 0,4 0,4 4,0 4,0 0),(0 0,4 4))')]))",
               "['POLYGON((4 4,4 0,0 0,4 4))','POLYGON((4 4,0 0,0 4,4 4))']"}}),
-        polygons_options);
+        withCollectionsInArraysAsMembers(polygons_options));
     registerPostGISAliases(factory, "polygonize", {"ST_Polygonize"});
 
     registerGeometryFunction<&buildArea>(
@@ -593,7 +623,7 @@ The time is O(n log n) for n points of the lines, plus the time of `unionCartesi
               "(5 2,5 8))'))",
               "POLYGON((0 0,0 10,10 10,10 0,0 0))"},
              {"A line that bounds nothing", "SELECT isNull(buildArea('LINESTRING(0 0,4 0,4 4)'))", "1"}}),
-        options);
+        withCollections(options, GeometryCollectionPolicy::Lines));
     registerPostGISAliases(factory, "buildArea", {"ST_BuildArea"});
 
     registerGeometryFunction<&reducePrecision>(
@@ -627,7 +657,7 @@ The time is O(n) for n points of points and lines, and O((n + k) log n) for poly
              {"A polygon that is smaller than a cell",
               "SELECT ST_AsText(reducePrecision('POLYGON((0 0,0.2 0,0.2 0.2,0 0))', 1))",
               "POLYGON EMPTY"}}),
-        options);
+        withCollections(options, GeometryCollectionPolicy::Each));
     registerPostGISAliases(factory, "reducePrecision", {"ST_ReducePrecision"});
 
     registerGeometryFunction<&split>(

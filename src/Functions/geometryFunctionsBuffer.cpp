@@ -158,7 +158,8 @@ The differences from PostGIS:
               "POLYGON((10 0,0 0,0 1,10 1,10 0))\tPOLYGON((0 0,10 0,10 -1,0 -1,0 0))"},
              {"Several polygons",
               "SELECT ST_AsText(bufferCartesian('MULTIPOINT((0 0),(10 0))', 1, 1), 3)",
-              "MULTIPOLYGON(((11 0,10 -1,9 0,10 1,11 0)),((1 0,0 -1,-1 0,0 1,1 0)))"}}));
+              "MULTIPOLYGON(((11 0,10 -1,9 0,10 1,11 0)),((1 0,0 -1,-1 0,0 1,1 0)))"}}),
+        withCollections({}, GeometryCollectionPolicy::UnionOfEach));
     registerPostGISAliases(factory, "bufferCartesian", {"ST_Buffer"});
 
     registerGeometryFunction<&offsetCurveCartesian, &offsetCurveCartesianWithParameters>(

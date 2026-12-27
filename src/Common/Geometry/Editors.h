@@ -11,7 +11,8 @@
   * Every function returns what PostGIS 3.7 returns for the same geometry, with the conventions of `Accessors.h`:
   *
   * - NULL of PostGIS is `false`; an error of PostGIS is an exception with the code `BAD_ARGUMENTS`.
-  * - There are no geometry collections. Where PostGIS returns `GEOMETRYCOLLECTION EMPTY`, the result is an empty
+  * - The geometries are not collections of geometries of different types: these are the business of `Collections.h`.
+  *   Where PostGIS returns `GEOMETRYCOLLECTION EMPTY` for a geometry that is not a collection, the result is an empty
   *   geometry of the type that is said at the function.
   * - `Ring` is a polygon without holes, and `Box` is a ring. A function that returns its argument with other points
   *   keeps the type `Ring` (a `Box` becomes a `Ring`).

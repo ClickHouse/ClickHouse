@@ -14,6 +14,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
+    extern const int TOO_DEEP_RECURSION;
 }
 
 namespace Geo
@@ -29,8 +30,9 @@ constexpr UInt32 WKB_POLYGON = 3;
 constexpr UInt32 WKB_MULTIPOINT = 4;
 constexpr UInt32 WKB_MULTILINESTRING = 5;
 constexpr UInt32 WKB_MULTIPOLYGON = 6;
-/// A geometry collection, the curved types, a polyhedral surface, a TIN and a triangle: 7 .. 17.
-constexpr UInt32 WKB_FIRST_UNSUPPORTED = 7;
+constexpr UInt32 WKB_GEOMETRYCOLLECTION = 7;
+/// The curved types, a polyhedral surface, a TIN and a triangle: 8 .. 17.
+constexpr UInt32 WKB_FIRST_UNSUPPORTED = 8;
 constexpr UInt32 WKB_LAST_UNSUPPORTED = 17;
 
 /// The flags of EWKB in the type code.
@@ -133,7 +135,7 @@ template <typename Input>
 class WKBReader
 {
 public:
-    WKBReader(Input input_, Geometry & geometry_) : input(input_), geometry(geometry_) {}
+    WKBReader(Input input_, GeometryOrCollection & result_) : input(input_), result(result_) {}
 
     void read(Int32 * srid)
     {
@@ -141,63 +143,15 @@ public:
         if (srid)
             *srid = header.srid;
 
-        switch (header.type)
+        if (header.type == WKB_GEOMETRYCOLLECTION)
         {
-            case WKB_POINT:
-            {
-                geometry.clear(GeometryType::Point);
-                Point point;
-                if (readPoint(header, point))
-                    geometry.add(point);
-                break;
-            }
-            case WKB_LINESTRING:
-                geometry.clear(GeometryType::LineString);
-                readPoints(header);
-                break;
-            case WKB_POLYGON:
-                geometry.clear(GeometryType::Polygon);
-                readRings(header);
-                break;
-            case WKB_MULTIPOINT:
-            {
-                geometry.clear(GeometryType::MultiPoint);
-                const UInt32 count = readMemberCount(header);
-                for (UInt32 i = 0; i < count; ++i)
-                {
-                    const Header member = readMemberHeader(header, WKB_POINT);
-                    Point point;
-                    /// A multi-point has no place for an empty point: it is skipped.
-                    if (readPoint(member, point))
-                        geometry.add(point);
-                }
-                break;
-            }
-            case WKB_MULTILINESTRING:
-            {
-                geometry.clear(GeometryType::MultiLineString);
-                const UInt32 count = readMemberCount(header);
-                for (UInt32 i = 0; i < count; ++i)
-                {
-                    readPoints(readMemberHeader(header, WKB_LINESTRING));
-                    geometry.endPart();
-                }
-                break;
-            }
-            case WKB_MULTIPOLYGON:
-            {
-                geometry.clear(GeometryType::MultiPolygon);
-                const UInt32 count = readMemberCount(header);
-                for (UInt32 i = 0; i < count; ++i)
-                {
-                    readRings(readMemberHeader(header, WKB_POLYGON));
-                    geometry.endPolygon();
-                }
-                break;
-            }
-            default:
-                /// `readHeader` lets only these types through.
-                break;
+            result.startCollection();
+            readCollection(header, 1);
+        }
+        else
+        {
+            geometry = &result.startGeometry();
+            readBody(header);
         }
     }
 
@@ -214,7 +168,105 @@ private:
     };
 
     Input input;
-    Geometry & geometry;
+    GeometryOrCollection & result;
+    /// The geometry that is read now: the result, or a member of the collection.
+    Geometry * geometry = nullptr;
+
+    /// The members of a collection, after its header: a count and the geometries, each with a header of its own.
+    /// The members of a collection inside it are added in its place. A member has the same coordinates (Z, M)
+    /// as the collection, as a member of a multi-geometry has; its spatial reference identifier is ignored.
+    void readCollection(const Header & header, size_t depth)
+    {
+        if (depth > MAX_GEOMETRY_COLLECTION_NESTING_DEPTH)
+            throw Exception(
+                ErrorCodes::TOO_DEEP_RECURSION,
+                "Cannot read a geometry from WKB: geometry collections are nested deeper than {} levels",
+                MAX_GEOMETRY_COLLECTION_NESTING_DEPTH);
+
+        const UInt32 count = readMemberCount(header);
+        for (UInt32 i = 0; i < count; ++i)
+        {
+            const Header member = readHeader();
+            if (member.has_z != header.has_z || member.has_m != header.has_m)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Cannot read a geometry from WKB: a member of a {} has other coordinates (Z, M) than the {} itself",
+                    typeName(header.type), typeName(header.type));
+
+            if (member.type == WKB_GEOMETRYCOLLECTION)
+            {
+                readCollection(member, depth + 1);
+            }
+            else
+            {
+                geometry = &result.addMember(GeometryType::Point);
+                readBody(member);
+            }
+        }
+    }
+
+    /// What follows the header of a geometry that is not a collection.
+    void readBody(const Header & header)
+    {
+        switch (header.type)
+        {
+            case WKB_POINT:
+            {
+                geometry->clear(GeometryType::Point);
+                Point point;
+                if (readPoint(header, point))
+                    geometry->add(point);
+                break;
+            }
+            case WKB_LINESTRING:
+                geometry->clear(GeometryType::LineString);
+                readPoints(header);
+                break;
+            case WKB_POLYGON:
+                geometry->clear(GeometryType::Polygon);
+                readRings(header);
+                break;
+            case WKB_MULTIPOINT:
+            {
+                geometry->clear(GeometryType::MultiPoint);
+                const UInt32 count = readMemberCount(header);
+                for (UInt32 i = 0; i < count; ++i)
+                {
+                    const Header member = readMemberHeader(header, WKB_POINT);
+                    Point point;
+                    /// A multi-point has no place for an empty point: it is skipped.
+                    if (readPoint(member, point))
+                        geometry->add(point);
+                }
+                break;
+            }
+            case WKB_MULTILINESTRING:
+            {
+                geometry->clear(GeometryType::MultiLineString);
+                const UInt32 count = readMemberCount(header);
+                for (UInt32 i = 0; i < count; ++i)
+                {
+                    readPoints(readMemberHeader(header, WKB_LINESTRING));
+                    geometry->endPart();
+                }
+                break;
+            }
+            case WKB_MULTIPOLYGON:
+            {
+                geometry->clear(GeometryType::MultiPolygon);
+                const UInt32 count = readMemberCount(header);
+                for (UInt32 i = 0; i < count; ++i)
+                {
+                    readRings(readMemberHeader(header, WKB_POLYGON));
+                    geometry->endPolygon();
+                }
+                break;
+            }
+            default:
+                /// `readHeader` lets only these types and a collection through, and a collection is read by its caller.
+                break;
+        }
+    }
 
     [[nodiscard]] size_t remaining() const { return input.remaining(); }
 
@@ -279,7 +331,7 @@ private:
 
         if (type >= WKB_FIRST_UNSUPPORTED && type <= WKB_LAST_UNSUPPORTED)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type {} are not supported", typeName(type));
-        if (type < WKB_POINT || type > WKB_MULTIPOLYGON)
+        if (type < WKB_POINT || type > WKB_GEOMETRYCOLLECTION)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot read a geometry from WKB: unknown type code {}", code);
         header.type = type;
 
@@ -337,9 +389,9 @@ private:
             throw Exception(
                 ErrorCodes::INCORRECT_DATA, "Cannot read a geometry from WKB: {} points do not fit in {} bytes", count, remaining());
 
-        const size_t old_size = geometry.points.size();
-        resizeWithInterrupt(geometry.points, old_size + count);
-        Point * out = geometry.points.data() + old_size;
+        const size_t old_size = geometry->points.size();
+        resizeWithInterrupt(geometry->points, old_size + count);
+        Point * out = geometry->points.data() + old_size;
 
         if (Input::is_raw && size == sizeof(Point) && header.little_endian && std::endian::native == std::endian::little)
         {
@@ -377,7 +429,7 @@ private:
 
         for (UInt32 i = 0; i < count; ++i)
             if (readPoints(header) != 0)
-                geometry.endPart();
+                geometry->endPart();
     }
 };
 
@@ -480,6 +532,37 @@ public:
                 break;
             }
         }
+    }
+
+    /// A collection: its header, the number of the members, and every member as a geometry of its own without
+    /// a spatial reference identifier. A geometry that is not a collection as it is.
+    void writeCollection(const CollectionView & collection)
+    {
+        if (!collection.is_collection)
+        {
+            write(collection.members.front());
+            return;
+        }
+
+        out.reserve(out.size() + sizeLimit(collection));
+        appendHeader(WKB_GEOMETRYCOLLECTION, srid);
+        appendCount(collection.members.size());
+        const Int32 srid_of_collection = srid;
+        srid = 0;
+        for (const GeometryView & member : collection.members)
+        {
+            checkInterrupt();
+            write(member);
+        }
+        srid = srid_of_collection;
+    }
+
+    static size_t sizeLimit(const CollectionView & collection)
+    {
+        size_t res = 32;
+        for (const GeometryView & member : collection.members)
+            res += sizeLimit(member);
+        return res;
     }
 
     /// The bytes of the geometry are not more than this: a header and a count for the geometry and for every part,
@@ -605,13 +688,42 @@ bool isLittleEndian(std::string_view byte_order)
 
 }
 
+namespace
+{
+
+/// The result of a reader of collections for a caller that takes one geometry.
+void takeGeometry(GeometryOrCollection & result, Geometry & geometry)
+{
+    if (result.is_collection)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Geometries of the type GeometryCollection are not supported");
+    std::swap(result.geometry, geometry);
+}
+
+}
+
+void readGeometryWKB(std::string_view data, GeometryOrCollection & result, Int32 * srid)
+{
+    result.startGeometry().clear(GeometryType::Point);
+    WKBReader<BinaryInput>(BinaryInput(data), result).read(srid);
+}
+
 void readGeometryWKB(std::string_view data, Geometry & geometry, Int32 * srid)
 {
-    geometry.clear(GeometryType::Point);
-    WKBReader<BinaryInput>(BinaryInput(data), geometry).read(srid);
+    GeometryOrCollection result;
+    std::swap(result.geometry, geometry);
+    readGeometryWKB(data, result, srid);
+    takeGeometry(result, geometry);
 }
 
 void readGeometryHexWKB(std::string_view text, Geometry & geometry, Int32 * srid)
+{
+    GeometryOrCollection result;
+    std::swap(result.geometry, geometry);
+    readGeometryHexWKB(text, result, srid);
+    takeGeometry(result, geometry);
+}
+
+void readGeometryHexWKB(std::string_view text, GeometryOrCollection & result, Int32 * srid)
 {
     if (text.size() % 2 != 0)
         throw Exception(
@@ -625,8 +737,8 @@ void readGeometryHexWKB(std::string_view text, Geometry & geometry, Int32 * srid
         throw Exception(
             ErrorCodes::INCORRECT_DATA, "Cannot read a geometry from hexadecimal WKB: not a hexadecimal digit at position {}", invalid);
 
-    geometry.clear(GeometryType::Point);
-    WKBReader<HexInput>(HexInput(text), geometry).read(srid);
+    result.startGeometry().clear(GeometryType::Point);
+    WKBReader<HexInput>(HexInput(text), result).read(srid);
 }
 
 void writeGeometryWKB(const GeometryView & geometry, String & out, bool little_endian)
@@ -641,14 +753,24 @@ void writeGeometryEWKB(const GeometryView & geometry, String & out, bool little_
     WKBWriter(out, little_endian, true, srid).write(geometry);
 }
 
-void writeGeometryHexEWKB(const GeometryView & geometry, String & out, bool little_endian, Int32 srid)
+void writeCollectionWKB(const CollectionView & collection, String & out, bool little_endian)
 {
-    /// The digits are twice the bytes. With the memory for them from the start, the string is not copied when
-    /// the bytes become digits, and a geometry of many points is gigabytes of them.
     out.clear();
-    out.reserve(2 * WKBWriter::sizeLimit(geometry));
-    WKBWriter(out, little_endian, true, srid).write(geometry);
+    WKBWriter(out, little_endian, false, 0).writeCollection(collection);
+}
 
+void writeCollectionEWKB(const CollectionView & collection, String & out, bool little_endian, Int32 srid)
+{
+    out.clear();
+    WKBWriter(out, little_endian, true, srid).writeCollection(collection);
+}
+
+namespace
+{
+
+/// Replaces the bytes of the string by their hexadecimal digits.
+void bytesToDigits(String & out)
+{
     /// The bytes are replaced by their digits in place, from the end, so that no byte is overwritten before it is read:
     /// block by block, with a look at the query between the blocks. The new half of the string is not filled first.
     static constexpr char digits[] = "0123456789ABCDEF";
@@ -673,42 +795,62 @@ void writeGeometryHexEWKB(const GeometryView & geometry, String & out, bool litt
     }
 }
 
-void asBinary(const GeometryView & geometry, String & out)
-{
-    writeGeometryWKB(geometry, out);
 }
 
-void asBinaryWithByteOrder(const GeometryView & geometry, std::string_view byte_order, String & out)
+void writeGeometryHexEWKB(const GeometryView & geometry, String & out, bool little_endian, Int32 srid)
 {
-    writeGeometryWKB(geometry, out, isLittleEndian(byte_order));
+    /// The digits are twice the bytes. With the memory for them from the start, the string is not copied when
+    /// the bytes become digits, and a geometry of many points is gigabytes of them.
+    out.clear();
+    out.reserve(2 * WKBWriter::sizeLimit(geometry));
+    WKBWriter(out, little_endian, true, srid).write(geometry);
+    bytesToDigits(out);
 }
 
-void asEWKB(const GeometryView & geometry, Int32 srid, String & out)
+void writeCollectionHexEWKB(const CollectionView & collection, String & out, bool little_endian, Int32 srid)
 {
-    writeGeometryEWKB(geometry, out, true, srid);
+    out.clear();
+    out.reserve(2 * WKBWriter::sizeLimit(collection));
+    WKBWriter(out, little_endian, true, srid).writeCollection(collection);
+    bytesToDigits(out);
 }
 
-void asEWKBWithByteOrder(const GeometryView & geometry, Int32 srid, std::string_view byte_order, String & out)
+void asBinary(const CollectionView & geometry, String & out)
 {
-    writeGeometryEWKB(geometry, out, isLittleEndian(byte_order), srid);
+    writeCollectionWKB(geometry, out);
 }
 
-void asHexEWKB(const GeometryView & geometry, Int32 srid, String & out)
+void asBinaryWithByteOrder(const CollectionView & geometry, std::string_view byte_order, String & out)
 {
-    writeGeometryHexEWKB(geometry, out, true, srid);
+    writeCollectionWKB(geometry, out, isLittleEndian(byte_order));
 }
 
-void asHexEWKBWithByteOrder(const GeometryView & geometry, Int32 srid, std::string_view byte_order, String & out)
+void asEWKB(const CollectionView & geometry, Int32 srid, String & out)
 {
-    writeGeometryHexEWKB(geometry, out, isLittleEndian(byte_order), srid);
+    writeCollectionEWKB(geometry, out, true, srid);
 }
 
-void geomFromWKB(std::string_view data, Geometry & result)
+void asEWKBWithByteOrder(const CollectionView & geometry, Int32 srid, std::string_view byte_order, String & out)
+{
+    writeCollectionEWKB(geometry, out, isLittleEndian(byte_order), srid);
+}
+
+void asHexEWKB(const CollectionView & geometry, Int32 srid, String & out)
+{
+    writeCollectionHexEWKB(geometry, out, true, srid);
+}
+
+void asHexEWKBWithByteOrder(const CollectionView & geometry, Int32 srid, std::string_view byte_order, String & out)
+{
+    writeCollectionHexEWKB(geometry, out, isLittleEndian(byte_order), srid);
+}
+
+void geomFromWKB(std::string_view data, GeometryOrCollection & result)
 {
     readGeometryWKB(data, result);
 }
 
-void geomFromHexWKB(std::string_view text, Geometry & result)
+void geomFromHexWKB(std::string_view text, GeometryOrCollection & result)
 {
     readGeometryHexWKB(text, result);
 }

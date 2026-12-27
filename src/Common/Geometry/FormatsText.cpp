@@ -248,6 +248,35 @@ private:
     bool has_paths = false;
 };
 
+/// Appends the path data of a geometry: see `writeSVGPath`.
+void appendSVGPath(const GeometryView & geometry, bool relative, int max_decimal_digits, String & out)
+{
+    SVGWriter writer(relative, std::clamp(max_decimal_digits, 0, 1000), out);
+    const bool is_areal = geometry.dimension == Dimension::Areal;
+    const bool is_points = geometry.dimension == Dimension::Pointlike;
+
+    bool has_points = false;
+    for (const Part & part : geometry.parts)
+    {
+        if (part.size == 0)
+            continue;
+
+        if (!is_points)
+        {
+            writer.appendPath(part, is_areal);
+            continue;
+        }
+
+        for (size_t i = 0; i < part.size; ++i)
+        {
+            if (has_points)
+                out += ',';
+            has_points = true;
+            writer.appendPoint(part.data[i]);
+        }
+    }
+}
+
 
 /// KML and GML: the same structure with different names of the elements.
 
@@ -441,6 +470,24 @@ private:
     const int max_decimal_digits;
     String & out;
 };
+
+/// The element of GML of an empty geometry, as PostGIS writes it for a member of a collection: an element without
+/// content with the name that the geometry of this type has in the version.
+std::string_view emptyElementOfGML(GeometryType type, int version)
+{
+    switch (type)
+    {
+        case GeometryType::Point: return "<gml:Point/>";
+        case GeometryType::MultiPoint: return "<gml:MultiPoint/>";
+        case GeometryType::LineString: return version == 2 ? "<gml:LineString/>" : "<gml:Curve/>";
+        case GeometryType::MultiLineString: return version == 2 ? "<gml:MultiLineString/>" : "<gml:MultiCurve/>";
+        case GeometryType::Ring:
+        case GeometryType::Box:
+        case GeometryType::Polygon: return "<gml:Polygon/>";
+        case GeometryType::MultiPolygon: return version == 2 ? "<gml:MultiPolygon/>" : "<gml:MultiSurface/>";
+    }
+    return "<gml:Polygon/>";
+}
 
 
 /// The degrees, minutes and seconds.
@@ -707,30 +754,21 @@ void readEncodedPolyline(std::string_view text, Int64 precision, Geometry & geom
 void writeSVGPath(const GeometryView & geometry, bool relative, int max_decimal_digits, String & out)
 {
     out.clear();
+    appendSVGPath(geometry, relative, max_decimal_digits, out);
+}
 
-    SVGWriter writer(relative, std::clamp(max_decimal_digits, 0, 1000), out);
-    const bool is_areal = geometry.dimension == Dimension::Areal;
-    const bool is_points = geometry.dimension == Dimension::Pointlike;
-
-    bool has_points = false;
-    for (const Part & part : geometry.parts)
+void writeCollectionSVGPath(const CollectionView & collection, bool relative, int max_decimal_digits, String & out)
+{
+    out.clear();
+    for (const GeometryView & member : collection.members)
     {
-        if (part.size == 0)
+        /// A collection can be millions of empty members, which write nothing: a member is a step.
+        checkInterrupt();
+        if (isEmpty(member))
             continue;
-
-        if (!is_points)
-        {
-            writer.appendPath(part, is_areal);
-            continue;
-        }
-
-        for (size_t i = 0; i < part.size; ++i)
-        {
-            if (has_points)
-                out += ',';
-            has_points = true;
-            writer.appendPoint(part.data[i]);
-        }
+        if (!out.empty())
+            out += ';';
+        appendSVGPath(member, relative, max_decimal_digits, out);
     }
 }
 
@@ -741,6 +779,20 @@ bool writeKML(const GeometryView & geometry, int max_decimal_digits, String & ou
         return false;
     MarkupWriter(KML, std::clamp(max_decimal_digits, 0, 1000), out).append(geometry);
     return true;
+}
+
+bool writeCollectionKML(const CollectionView & collection, int max_decimal_digits, String & out)
+{
+    if (!collection.is_collection)
+        return writeKML(collection.members.front(), max_decimal_digits, out);
+
+    out.clear();
+    if (collection.empty())
+        return false;
+    throw Exception(
+        ErrorCodes::BAD_ARGUMENTS,
+        "KML cannot be written for a geometry of the type GeometryCollection: it has no element for a collection of geometries "
+        "of different types, and `ST_AsKML` of PostGIS does not support it either");
 }
 
 bool writeGML(const GeometryView & geometry, int version, int max_decimal_digits, String & out, Int32 srid)
@@ -760,6 +812,39 @@ bool writeGML(const GeometryView & geometry, int version, int max_decimal_digits
         if (end_of_name != String::npos)
             out.insert(end_of_name, fmt::format(" srsName=\"EPSG:{}\"", srid));
     }
+    return true;
+}
+
+bool writeCollectionGML(const CollectionView & collection, int version, int max_decimal_digits, String & out, Int32 srid)
+{
+    if (!collection.is_collection)
+        return writeGML(collection.members.front(), version, max_decimal_digits, out, srid);
+
+    out.clear();
+    if (version != 2 && version != 3)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The version of GML is {}, it must be 2 or 3", version);
+    if (collection.empty())
+        return false;
+
+    /// The spatial reference system is an attribute of the outermost element only.
+    out += "<gml:MultiGeometry";
+    if (srid > 0)
+        fmt::format_to(std::back_inserter(out), " srsName=\"EPSG:{}\"", srid);
+    out += '>';
+
+    MarkupWriter writer(version == 2 ? GML2 : GML3, std::clamp(max_decimal_digits, 0, 1000), out);
+    for (const GeometryView & member : collection.members)
+    {
+        /// A collection can be millions of empty members: a member is a step.
+        checkInterrupt();
+        out += "<gml:geometryMember>";
+        if (isEmpty(member))
+            out += emptyElementOfGML(member.type, version);
+        else
+            writer.append(member);
+        out += "</gml:geometryMember>";
+    }
+    out += "</gml:MultiGeometry>";
     return true;
 }
 
@@ -837,53 +922,53 @@ void lineFromEncodedPolylineWithPrecision(std::string_view text, Int64 precision
     readEncodedPolyline(text, precision, result);
 }
 
-void asSVG(const GeometryView & geometry, String & out)
+void asSVG(const CollectionView & geometry, String & out)
 {
-    writeSVGPath(geometry, false, 15, out);
+    writeCollectionSVGPath(geometry, false, 15, out);
 }
 
-void asSVGRelative(const GeometryView & geometry, Int64 relative, String & out)
+void asSVGRelative(const CollectionView & geometry, Int64 relative, String & out)
 {
-    writeSVGPath(geometry, relative != 0, 15, out);
+    writeCollectionSVGPath(geometry, relative != 0, 15, out);
 }
 
-void asSVGWithDigits(const GeometryView & geometry, Int64 relative, Int64 max_decimal_digits, String & out)
+void asSVGWithDigits(const CollectionView & geometry, Int64 relative, Int64 max_decimal_digits, String & out)
 {
-    writeSVGPath(geometry, relative != 0, clampDigits(max_decimal_digits), out);
+    writeCollectionSVGPath(geometry, relative != 0, clampDigits(max_decimal_digits), out);
 }
 
-bool asKML(const GeometryView & geometry, String & out)
+bool asKML(const CollectionView & geometry, String & out)
 {
-    return writeKML(geometry, 15, out);
+    return writeCollectionKML(geometry, 15, out);
 }
 
-bool asKMLWithDigits(const GeometryView & geometry, Int64 max_decimal_digits, String & out)
+bool asKMLWithDigits(const CollectionView & geometry, Int64 max_decimal_digits, String & out)
 {
-    return writeKML(geometry, clampDigits(max_decimal_digits), out);
+    return writeCollectionKML(geometry, clampDigits(max_decimal_digits), out);
 }
 
-bool asGML(const GeometryView & geometry, Int32 srid, String & out)
+bool asGML(const CollectionView & geometry, Int32 srid, String & out)
 {
-    return writeGML(geometry, 2, 15, out, srid);
+    return writeCollectionGML(geometry, 2, 15, out, srid);
 }
 
-bool asGMLWithDigits(const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, String & out)
+bool asGMLWithDigits(const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, String & out)
 {
-    return writeGML(geometry, 2, clampDigits(max_decimal_digits), out, srid);
+    return writeCollectionGML(geometry, 2, clampDigits(max_decimal_digits), out, srid);
 }
 
-bool asGMLOfVersion(Int64 version, const GeometryView & geometry, Int32 srid, String & out)
+bool asGMLOfVersion(Int64 version, const CollectionView & geometry, Int32 srid, String & out)
 {
     return asGMLOfVersionWithDigits(version, geometry, srid, 15, out);
 }
 
-bool asGMLOfVersionWithDigits(Int64 version, const GeometryView & geometry, Int32 srid, Int64 max_decimal_digits, String & out)
+bool asGMLOfVersionWithDigits(Int64 version, const CollectionView & geometry, Int32 srid, Int64 max_decimal_digits, String & out)
 {
     /// A version that is not a number of `int` is not 2 or 3 either: 0 is refused in its place.
     const int checked_version = version == 2 || version == 3 ? static_cast<int>(version) : 0;
     if (checked_version == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The version of GML is {}, it must be 2 or 3", version);
-    return writeGML(geometry, checked_version, clampDigits(max_decimal_digits), out, srid);
+    return writeCollectionGML(geometry, checked_version, clampDigits(max_decimal_digits), out, srid);
 }
 
 void asLatLonText(const GeometryView & point, String & out)

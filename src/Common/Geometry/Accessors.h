@@ -14,7 +14,8 @@
   *
   * - NULL of PostGIS (a wrong geometry type, an index out of range, an empty geometry) is `false` or `std::nullopt`;
   *   an error of PostGIS is an exception with the code `BAD_ARGUMENTS`.
-  * - There are no geometry collections. Where PostGIS returns `GEOMETRYCOLLECTION EMPTY`, the result is an empty
+  * - The geometries are not collections of geometries of different types: these are the business of `Collections.h`.
+  *   Where PostGIS returns `GEOMETRYCOLLECTION EMPTY` for a geometry that is not a collection, the result is an empty
   *   geometry of the type that the function returns otherwise (it is said at the function).
   * - `Ring` is a polygon without holes, and `Box` is a ring. A function that returns its argument or a part of it
   *   keeps the type `Ring`.

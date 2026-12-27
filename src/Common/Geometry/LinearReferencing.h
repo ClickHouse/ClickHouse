@@ -49,8 +49,8 @@ std::optional<Float64> lineLocatePoint(const GeometryView & line, const Geometry
 ///
 /// For a `MultiLineString` the fractions are of the total length, and the result is a `MultiLineString` of the parts
 /// of the lines that the range covers. PostGIS also returns the points where the range only touches the end of a line,
-/// in a collection with the lines; there are no collections here, so such points are left out, unless there is nothing
-/// else: then the result is the first of them, a `Point`.
+/// in a collection with the lines; the result is not a collection here, so such points are left out, unless there is
+/// nothing else: then the result is the first of them, a `Point`.
 bool lineSubstring(const GeometryView & line, Float64 from, Float64 to, Geometry & result);
 
 }

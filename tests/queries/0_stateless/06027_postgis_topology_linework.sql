@@ -211,51 +211,51 @@ SELECT ST_AsText(ST_MemUnion(groupArray(g))), ST_AsText(ST_MemUnion(['POLYGON((0
 SELECT arrayMap(g -> ST_AsText(g), ST_Polygonize(groupArray(g))) FROM (SELECT arrayJoin(['LINESTRING(0 0,4 0)', 'LINESTRING(4 0,4 4)', 'LINESTRING(4 4,0 4)', 'LINESTRING(0 4,0 0)', 'LINESTRING(0 0,4 4)']) AS g);
 SELECT k, ST_AsText(ST_Union(groupArray(g))) FROM (SELECT number % 2 AS k, CAST([[(number, 0), (number + 2, 0), (number + 2, 2), (number, 2), (number, 0)]] AS Polygon) AS g FROM numbers(6)) GROUP BY k ORDER BY k;
 
--- Where PostGIS returns a collection of geometries of different dimensions: the intersection is its parts of the highest dimension, and the other operations are refused.
+-- A result with parts of different dimensions is a collection, as in PostGIS: the polygons, then the lines, then the points.
 SELECT ST_AsText(ST_Intersection('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((4 0,8 0,8 1,4 1,4 0)))'));
 SELECT ST_AsText(ST_Intersection('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTILINESTRING((2 2,6 2),(4 0,4 3),(-1 4,0 4))'));
 SELECT ST_AsText(ST_Intersection('LINESTRING(0 0,4 0,4 4)', 'MULTILINESTRING((1 0,3 0),(4 2,6 2))'));
 SELECT ST_AsText(ST_Intersection('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTIPOLYGON(((4 0,8 0,8 4,4 4,4 0)),((0 4,-4 4,-4 8,0 4)))'));
-SELECT ST_AsText(ST_Union('POINT(1 1)', 'POLYGON((2 2,6 2,6 6,2 6,2 2))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('POINT(1 1)', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTIPOINT((1 1),(3 3),(9 9))', 'LINESTRING(1 1,5 5)')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTIPOINT((1 1),(3 3),(9 9))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTIPOINT((1 1),(3 3),(9 9))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTIPOINT((1 1),(3 3),(9 9))', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('LINESTRING(0 2,6 2)', 'POINT(3 3)')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('LINESTRING(0 2,6 2)', 'MULTIPOINT((1 1),(3 2),(5 5))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('LINESTRING(0 2,6 2)', 'POLYGON((2 2,6 2,6 6,2 6,2 2))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('LINESTRING(0 2,6 2)', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'MULTIPOINT((1 1),(3 2),(5 5))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTIPOINT((1 1),(3 2),(5 5))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'LINESTRING(1 1,5 5)')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'MULTIPOINT((1 1),(3 2),(5 5))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'LINESTRING(1 1,5 5)')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('POINT(1 1)', 'POLYGON((2 2,6 2,6 6,2 6,2 2))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('POINT(1 1)', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTIPOINT((1 1),(3 3),(9 9))', 'LINESTRING(1 1,5 5)')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTIPOINT((1 1),(3 3),(9 9))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTIPOINT((1 1),(3 3),(9 9))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTIPOINT((1 1),(3 3),(9 9))', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('LINESTRING(0 2,6 2)', 'POINT(3 3)')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('LINESTRING(0 2,6 2)', 'MULTIPOINT((1 1),(3 2),(5 5))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('LINESTRING(0 2,6 2)', 'POLYGON((2 2,6 2,6 6,2 6,2 2))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('LINESTRING(0 2,6 2)', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'MULTIPOINT((1 1),(3 2),(5 5))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTIPOINT((1 1),(3 2),(5 5))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'LINESTRING(1 1,5 5)')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'MULTIPOINT((1 1),(3 2),(5 5))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'LINESTRING(1 1,5 5)')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))')); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_Union('POLYGON((0.1 0.1,3.9 0.2,4.2 3.8,0.2 4.1,0.1 0.1))', 'LINESTRING(-1.2 2.2,5.3 1.8)', 1)); -- { serverError NOT_IMPLEMENTED }
-SELECT ST_AsText(ST_SymDifference('POLYGON((0.1 0.1,3.9 0.2,4.2 3.8,0.2 4.1,0.1 0.1))', 'LINESTRING(-1.2 2.2,5.3 1.8)', 1)); -- { serverError NOT_IMPLEMENTED }
+SELECT ST_AsText(ST_Union('POINT(1 1)', 'POLYGON((2 2,6 2,6 6,2 6,2 2))'));
+SELECT ST_AsText(ST_Union('POINT(1 1)', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))'));
+SELECT ST_AsText(ST_Union('MULTIPOINT((1 1),(3 3),(9 9))', 'LINESTRING(1 1,5 5)'));
+SELECT ST_AsText(ST_Union('MULTIPOINT((1 1),(3 3),(9 9))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))'));
+SELECT ST_AsText(ST_Union('MULTIPOINT((1 1),(3 3),(9 9))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))'));
+SELECT ST_AsText(ST_Union('MULTIPOINT((1 1),(3 3),(9 9))', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))'));
+SELECT ST_AsText(ST_Union('LINESTRING(0 2,6 2)', 'POINT(3 3)'));
+SELECT ST_AsText(ST_Union('LINESTRING(0 2,6 2)', 'MULTIPOINT((1 1),(3 2),(5 5))'));
+SELECT ST_AsText(ST_Union('LINESTRING(0 2,6 2)', 'POLYGON((2 2,6 2,6 6,2 6,2 2))'));
+SELECT ST_AsText(ST_Union('LINESTRING(0 2,6 2)', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))'));
+SELECT ST_AsText(ST_Union('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'MULTIPOINT((1 1),(3 2),(5 5))'));
+SELECT ST_AsText(ST_Union('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))'));
+SELECT ST_AsText(ST_Union('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))'));
+SELECT ST_AsText(ST_Union('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTIPOINT((1 1),(3 2),(5 5))'));
+SELECT ST_AsText(ST_Union('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'LINESTRING(1 1,5 5)'));
+SELECT ST_AsText(ST_Union('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))'));
+SELECT ST_AsText(ST_Union('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'MULTIPOINT((1 1),(3 2),(5 5))'));
+SELECT ST_AsText(ST_Union('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'LINESTRING(1 1,5 5)'));
+SELECT ST_AsText(ST_Union('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))'));
+SELECT ST_AsText(ST_SymDifference('POINT(1 1)', 'POLYGON((2 2,6 2,6 6,2 6,2 2))'));
+SELECT ST_AsText(ST_SymDifference('POINT(1 1)', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))'));
+SELECT ST_AsText(ST_SymDifference('MULTIPOINT((1 1),(3 3),(9 9))', 'LINESTRING(1 1,5 5)'));
+SELECT ST_AsText(ST_SymDifference('MULTIPOINT((1 1),(3 3),(9 9))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))'));
+SELECT ST_AsText(ST_SymDifference('MULTIPOINT((1 1),(3 3),(9 9))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))'));
+SELECT ST_AsText(ST_SymDifference('MULTIPOINT((1 1),(3 3),(9 9))', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))'));
+SELECT ST_AsText(ST_SymDifference('LINESTRING(0 2,6 2)', 'POINT(3 3)'));
+SELECT ST_AsText(ST_SymDifference('LINESTRING(0 2,6 2)', 'MULTIPOINT((1 1),(3 2),(5 5))'));
+SELECT ST_AsText(ST_SymDifference('LINESTRING(0 2,6 2)', 'POLYGON((2 2,6 2,6 6,2 6,2 2))'));
+SELECT ST_AsText(ST_SymDifference('LINESTRING(0 2,6 2)', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))'));
+SELECT ST_AsText(ST_SymDifference('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'MULTIPOINT((1 1),(3 2),(5 5))'));
+SELECT ST_AsText(ST_SymDifference('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))'));
+SELECT ST_AsText(ST_SymDifference('MULTILINESTRING((0 1,6 1),(3 -1,3 5))', 'MULTIPOLYGON(((3 -1,5 -1,5 1,3 1,3 -1)),((1 3,3 3,3 5,1 5,1 3)))'));
+SELECT ST_AsText(ST_SymDifference('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTIPOINT((1 1),(3 2),(5 5))'));
+SELECT ST_AsText(ST_SymDifference('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'LINESTRING(1 1,5 5)'));
+SELECT ST_AsText(ST_SymDifference('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))'));
+SELECT ST_AsText(ST_SymDifference('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'MULTIPOINT((1 1),(3 2),(5 5))'));
+SELECT ST_AsText(ST_SymDifference('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'LINESTRING(1 1,5 5)'));
+SELECT ST_AsText(ST_SymDifference('MULTIPOLYGON(((2 2,6 2,6 6,2 6,2 2)),((7 7,9 7,9 9,7 9,7 7)))', 'MULTILINESTRING((1 0,1 6),(0 3,6 3))'));
+SELECT ST_AsText(ST_Union('POLYGON((0.1 0.1,3.9 0.2,4.2 3.8,0.2 4.1,0.1 0.1))', 'LINESTRING(-1.2 2.2,5.3 1.8)', 1));
+SELECT ST_AsText(ST_SymDifference('POLYGON((0.1 0.1,3.9 0.2,4.2 3.8,0.2 4.1,0.1 0.1))', 'LINESTRING(-1.2 2.2,5.3 1.8)', 1));
 
 -- Repeated points of lines are removed by the noding. PostGIS keeps them in a line that crosses nothing, and returns a line of one point for a line that ends with a repeated point.
 SELECT ST_AsText(ST_Node('LINESTRING(0 0,0 0,4 0,4 0)')), ST_AsText(ST_Node('LINESTRING(0 0,4 0,4 0,8 0)'));
@@ -292,7 +292,6 @@ SELECT ST_Polygonize([CAST([(0, 0), (1, inf), (1, 1)] AS LineString)]); -- { ser
 SELECT ST_ReducePrecision(CAST([(0, 0), (1, inf)] AS LineString), 1); -- { serverError BAD_ARGUMENTS }
 SELECT ST_Split(CAST([(0, 0), (inf, 1)] AS LineString), 'POLYGON((0 0,4 0,4 4,0 4,0 0))'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_SharedPaths('LINESTRING(-1 1,5 1)', CAST([(0, 0), (inf, 1)] AS LineString)); -- { serverError BAD_ARGUMENTS }
-SELECT ST_Intersection('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'GEOMETRYCOLLECTION(POINT(1 1))'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_Intersection('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'POLYGON((0 0,1'); -- { serverError CANNOT_PARSE_TEXT }
 SELECT ST_Intersection('POLYGON((0 0,4 0,4 4,0 4,0 0))'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT ST_Intersection('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'POLYGON((2 2,6 2,6 6,2 6,2 2))', 1, 2); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

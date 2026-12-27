@@ -96,9 +96,6 @@ SELECT ST_MakeEnvelope(0, 0, 10); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MA
 SELECT ST_MakeEnvelope(0, 0, 10, 5, 1.5); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT ST_MakeBox2D('POINT EMPTY', 'POINT(1 2)'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_MakeBox2D('POINT(1 2)', 'LINESTRING(0 0,1 1)'); -- { serverError BAD_ARGUMENTS }
-SELECT ST_Collect('POINT(1 2)', 'LINESTRING(0 0,1 1)'); -- { serverError BAD_ARGUMENTS }
-SELECT ST_Collect('MULTIPOINT((1 2))', 'POINT(1 2)'); -- { serverError BAD_ARGUMENTS }
-SELECT ST_Collect(['MULTIPOINT((1 2))']); -- { serverError BAD_ARGUMENTS }
 SELECT ST_TileEnvelope(32, 0, 0); -- { serverError BAD_ARGUMENTS }
 SELECT ST_TileEnvelope(-1, 0, 0); -- { serverError BAD_ARGUMENTS }
 SELECT ST_TileEnvelope(2, 4, 0); -- { serverError BAD_ARGUMENTS }
@@ -180,7 +177,6 @@ SELECT ST_NPoints(); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT ST_NPoints('POINT(1 2)', 1); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 SELECT ST_NPoints(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT ST_NPoints('not a geometry'); -- { serverError CANNOT_PARSE_TEXT }
-SELECT ST_Reverse('GEOMETRYCOLLECTION(POINT(1 2))'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_GeometryN('MULTIPOINT((1 2))', 1.5); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT ST_BoundingDiagonal('POINT(1 2)', 'true'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT ST_Expand('POINT(1 2)'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }

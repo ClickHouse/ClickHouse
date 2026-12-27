@@ -62,7 +62,7 @@ bool box2D(const GeometryView & geometry, Geometry & result);
 /// two polygons. An empty line or polygon becomes an empty element. An empty point is not kept: a `MultiPoint` is
 /// a list of points and cannot hold an empty member (PostGIS keeps it as an `EMPTY` member), so two empty points
 /// give an empty `MultiPoint`. For every other pair of types (different types, or a multi-geometry) PostGIS returns
-/// a `GEOMETRYCOLLECTION`: there are no collections here, and an exception is thrown.
+/// a `GEOMETRYCOLLECTION`: an exception is thrown here, and `collectOfCollections` of `Collections.h` returns it.
 void collect(const GeometryView & first, const GeometryView & second, Geometry & result);
 
 /// `ST_Collect(geom[])`: the same for a list of points, of lines or of polygons. NULL (false) for an empty list.
