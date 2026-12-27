@@ -42,3 +42,5 @@ run()
 run like "SELECT sum(ok AND s LIKE '%11%') FROM t"
 run starts_with "SELECT sum(ok AND startsWith(s, '22')) FROM t"
 run int_div "SELECT sum(ok AND intDiv(10, d) > 0) FROM t"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t"

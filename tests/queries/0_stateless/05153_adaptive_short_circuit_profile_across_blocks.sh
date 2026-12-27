@@ -93,3 +93,7 @@ ${CLICKHOUSE_CLIENT} --query "
 
 check_profile_is_preserved "parquet_prewhere" "
     SELECT count() FROM file('${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet', Parquet) WHERE if(b0, and(b1, b2), 0)"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE probe"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE probe_left"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE probe_right"

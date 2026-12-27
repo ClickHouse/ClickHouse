@@ -56,3 +56,5 @@ check "coalesce_with_nulls" "SELECT sum(coalesce(NULL, n, NULL, n, and(b1, b2)))
 check "case_transform" "SELECT sum(CASE isNull(n) WHEN 0 THEN 7 ELSE and(b1, b2) END) FROM t"
 check "case_multi_if" "SELECT sum(CASE isNull(n) WHEN 0 THEN 7 WHEN b1 + 100 THEN 8 ELSE and(b1, b2) END) FROM t"
 check "if" "SELECT sum(if(isNull(n), and(b1, b2), assumeNotNull(n))) FROM t"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t"

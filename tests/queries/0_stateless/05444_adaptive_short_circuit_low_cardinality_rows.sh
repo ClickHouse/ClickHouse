@@ -39,3 +39,5 @@ do
 done
 echo "$static_result"
 echo -e "$results_match\t$switched"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE lc"

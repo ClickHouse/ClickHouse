@@ -57,3 +57,5 @@ check_profile_is_preserved "limit_after" "
 
 check_profile_is_preserved "limit_until" "
     SELECT count() FROM (SELECT n FROM boundary ORDER BY n LIMIT 1000000 UNTIL if(b0, and(b1, b2), 0))"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE boundary"

@@ -74,3 +74,5 @@ ${CLICKHOUSE_CLIENT} --query "
         AND initial_query_id IN (
             SELECT query_id FROM system.query_log
             WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id = '$QUERY_ID')"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE lambda_probe"
