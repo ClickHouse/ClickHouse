@@ -198,6 +198,8 @@ public:
             const ColumnWithTypeAndName & right_asof_column = join.rightAsofKeyColumn();
             addColumn(right_asof_column);
             left_asof_key = left_asof_key_;
+            if (const auto & tolerance = join.getTableJoin().getAsofTolerance())
+                asof_tolerance = &*tolerance;
         }
 
         for (auto & tn : lazy_output.type_name)
@@ -259,6 +261,7 @@ public:
     }
 
     [[nodiscard]] const IColumn & leftAsofKey() const { return *left_asof_key; }
+    [[nodiscard]] const AsofToleranceLimit * asofTolerance() const { return asof_tolerance; }
 
     Block left_block;
     ExpressionActionsPtr additional_filter_expression;
@@ -343,6 +346,7 @@ private:
 
     /// for ASOF
     const IColumn * left_asof_key = nullptr;
+    const AsofToleranceLimit * asof_tolerance = nullptr;
 
     void addColumn(const ColumnWithTypeAndName & src_column)
     {

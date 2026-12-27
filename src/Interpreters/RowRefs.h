@@ -638,6 +638,8 @@ using StoredColumnsIndexPtr = std::shared_ptr<StoredColumnsIndex>;
  * After calling any of the lookup methods, it is no longer allowed to insert more data as this would invalidate the
  * references that can be returned by the lookup methods
  */
+struct AsofToleranceLimit;
+
 struct SortedLookupVectorBase
 {
     SortedLookupVectorBase() = default;
@@ -649,7 +651,7 @@ struct SortedLookupVectorBase
     virtual void insert(const IColumn &, UInt32 block_no, size_t) = 0;
 
     // This needs to be synchronized internally. Returns nullptr when there is no match.
-    virtual const RowRef * findAsof(const IColumn &, size_t) = 0;
+    virtual const RowRef * findAsof(const IColumn &, size_t, const AsofToleranceLimit * tolerance) = 0;
     /// Safe before or during the first `findAsof`: sorting never reallocates the entries buffer.
     virtual void prefetchSearch() const = 0;
 };

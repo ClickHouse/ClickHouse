@@ -71,6 +71,7 @@ ASTPtr ASTTableJoin::clone() const
 
     CLONE(using_expression_list);
     CLONE(on_expression);
+    CLONE(tolerance);
 
     return res;
 }
@@ -79,6 +80,7 @@ void ASTTableJoin::forEachPointerToChild(std::function<void(IAST **, boost::intr
 {
     f(nullptr, &using_expression_list);
     f(nullptr, &on_expression);
+    f(nullptr, &tolerance);
 }
 
 void ASTArrayJoin::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const
@@ -289,6 +291,13 @@ void ASTTableJoin::formatImplAfterTable(WriteBuffer & ostr, const FormatSettings
         frame.need_parens = !on_expression->tryGetAlias().empty();
         on_expression->format(ostr, settings, state, frame);
     }
+
+    if (tolerance)
+    {
+        ostr << " TOLERANCE ";
+        frame.need_parens = !tolerance->tryGetAlias().empty();
+        tolerance->format(ostr, settings, state, frame);
+    }
 }
 
 
@@ -384,6 +393,7 @@ void ASTTableJoin::writeJSON(WriteBuffer & out) const
         w.writeBool("lateral", true);
     w.writeChild("using_expression_list", using_expression_list);
     w.writeChild("on_expression", on_expression);
+    w.writeChild("tolerance", tolerance);
 }
 
 void ASTArrayJoin::writeJSON(WriteBuffer & out) const
@@ -602,6 +612,13 @@ void ASTTableJoin::readJSON(const Poco::JSON::Object & json)
         children.push_back(on_expression);
     }
 
+    child = r.readChild("tolerance");
+    if (child)
+    {
+        tolerance = child;
+        children.push_back(tolerance);
+    }
+
     /// A JOIN's `USING` and `ON` are mutually exclusive: the formatter emits `USING` and skips `ON` when both are present,
     /// silently dropping the `ON` predicate. The parser can never produce both, so reject such a payload.
     if (using_expression_list && on_expression)
@@ -617,6 +634,9 @@ void ASTTableJoin::readJSON(const Poco::JSON::Object & json)
     if (has_predicate && predicate_disallowed_kind)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "CROSS, comma and PASTE joins cannot have an 'on_expression'/'using_expression_list' during AST JSON deserialization");
+    if (tolerance && (strictness != JoinStrictness::Asof || !has_predicate))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Only an ASOF JOIN with 'on_expression' or 'using_expression_list' can have a 'tolerance' during AST JSON deserialization");
     /// `NATURAL JOIN` derives its columns automatically; the parser never attaches an explicit predicate.
     if (has_predicate && is_natural)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,

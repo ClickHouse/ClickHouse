@@ -115,6 +115,19 @@ public:
         return children[join_expression_child_index];
     }
 
+    /// max gap between the keys of an ASOF JOIN, null if there is no TOLERANCE
+    [[nodiscard]] QueryTreeNodePtr getAsofTolerance() const
+    {
+        return children.size() > asof_tolerance_child_index ? children[asof_tolerance_child_index] : nullptr;
+    }
+
+    /// the child exists only in a join with TOLERANCE, so other joins keep their tree hash
+    void setAsofTolerance(QueryTreeNodePtr tolerance)
+    {
+        children.resize(asof_tolerance_child_index + 1);
+        children[asof_tolerance_child_index] = std::move(tolerance);
+    }
+
     /// Returns true if join has USING join expression, false otherwise
     [[nodiscard]] bool isUsingJoinExpression() const
     {
@@ -220,6 +233,7 @@ private:
     static constexpr size_t right_table_expression_child_index = 1;
     static constexpr size_t join_expression_child_index = 2;
     static constexpr size_t children_size = join_expression_child_index + 1;
+    static constexpr size_t asof_tolerance_child_index = children_size;
 };
 
 class CrossJoinNode;
