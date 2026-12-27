@@ -60,8 +60,8 @@ LINESTRING(0 0,Infinity 1)	POINT(1 -Infinity)	LINESTRING(0 0,1 Infinity)	LINESTR
 \N	[[(0,0),(0,4),(4,4),(0,0)]]	[(0,0),(4,0),(4,4),(0,0)]
 \N	\N	\N
 -- A String alternative of a Variant is a geometry as well
-(2,1)	Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring)
-[(4,3),(6,5)]	Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring)
+(2,1)	Variant(GeometryCollection, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring)
+[(4,3),(6,5)]	Variant(GeometryCollection, LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon, Ring)
 -- The area does not depend on the direction of the rings, and a hole is subtracted
 99	99	99	100
 0.000304609685	0.000304609685
