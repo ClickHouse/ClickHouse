@@ -1,6 +1,7 @@
 #include <Storages/System/StorageSystemDistributedPartitionMoves.h>
 
 #include <Access/ContextAccess.h>
+#include <Common/MakeIntrusive.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -21,23 +22,23 @@ ColumnsDescription StorageSystemDistributedPartitionMoves::getColumnsDescription
 {
     return ColumnsDescription
     {
-        {"database", std::make_shared<DataTypeString>(), "Name of the database."},
-        {"table", std::make_shared<DataTypeString>(), "Name of the table."},
-        {"zookeeper_path", std::make_shared<DataTypeString>(), "Path of the partition moves in ZooKeeper (the `partition_moves_zookeeper_path` setting)."},
-        {"version", std::make_shared<DataTypeInt32>(), "Version of the ZooKeeper node of the loaded moves, or -1 if they have not been loaded."},
-        {"moves", std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
-            DataTypes{std::make_shared<DataTypeString>(), std::make_shared<DataTypeUInt32>(), std::make_shared<DataTypeUInt32>(), std::make_shared<DataTypeString>()},
+        {"database", make_intrusive<DataTypeString>(), "Name of the database."},
+        {"table", make_intrusive<DataTypeString>(), "Name of the table."},
+        {"zookeeper_path", make_intrusive<DataTypeString>(), "Path of the partition moves in ZooKeeper (the `partition_moves_zookeeper_path` setting)."},
+        {"version", make_intrusive<DataTypeInt32>(), "Version of the ZooKeeper node of the loaded moves, or -1 if they have not been loaded."},
+        {"moves", make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
+            DataTypes{make_intrusive<DataTypeString>(), make_intrusive<DataTypeUInt32>(), make_intrusive<DataTypeUInt32>(), make_intrusive<DataTypeString>()},
             Names{"partition_id", "source_shard_num", "destination_shard_num", "read_from"})),
             "The loaded moves: the partition ID, the source and the destination shard numbers, and the copy that queries read, `source` or `destination`."},
-        {"last_exception", std::make_shared<DataTypeString>(), "Error of the last attempt to load the moves, or an empty string if it succeeded."},
+        {"last_exception", make_intrusive<DataTypeString>(), "Error of the last attempt to load the moves, or an empty string if it succeeded."},
     };
 }
 
 Block StorageSystemDistributedPartitionMoves::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "database" },
-        { {}, std::make_shared<DataTypeString>(), "table" },
+        { {}, make_intrusive<DataTypeString>(), "database" },
+        { {}, make_intrusive<DataTypeString>(), "table" },
     };
 }
 
