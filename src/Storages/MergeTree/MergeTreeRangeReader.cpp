@@ -725,7 +725,7 @@ void MergeTreeRangeReader::ReadResult::optimize(const FilterWithCachedCount & cu
     /// A constant verdict decides the whole block below without building the dense mask.
     /// `zero_tails` is only used when neither the all-zeros nor the all-ones branch returns.
     NumRows zero_tails;
-    size_t total_zero_rows_in_tails;
+    size_t total_zero_rows_in_tails = 0;
     if (filter.alwaysFalse())
         total_zero_rows_in_tails = filter.size();
     else if (filter.alwaysTrue())
