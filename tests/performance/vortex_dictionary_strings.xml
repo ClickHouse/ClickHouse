@@ -1,0 +1,28 @@
+<!--
+    Reading the dictionary-encoded string columns of a `Vortex` file written by ClickHouse. Vortex used to expand a
+    dictionary into a view for every row, and the exporter then read these views two more times. Now the exporter
+    copies the bytes of each row from the dictionary by its code. The cost of the extra memory traffic grows with the
+    number of threads that decode at the same time, so the queries use all threads.
+
+    The fill query writes the string columns of ClickBench and two numbers of `hits_10m_single` into one file.
+-->
+<test>
+    <preconditions>
+        <table_exists>hits_10m_single</table_exists>
+    </preconditions>
+
+    <fill_query><![CDATA[
+        INSERT INTO FUNCTION file('test_vortex_dictionary_strings.vortex', Vortex)
+        SELECT UserID, CounterID, URL, Title, SearchPhrase FROM hits_10m_single
+        SETTINGS engine_file_truncate_on_insert = 1
+    ]]></fill_query>
+
+    <query>SELECT count(DISTINCT SearchPhrase) FROM file('test_vortex_dictionary_strings.vortex', Vortex) FORMAT Null</query>
+    <query>SELECT URL, count() AS c FROM file('test_vortex_dictionary_strings.vortex', Vortex) GROUP BY URL ORDER BY c DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, SearchPhrase, count() AS c FROM file('test_vortex_dictionary_strings.vortex', Vortex) GROUP BY UserID, SearchPhrase ORDER BY c DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT CounterID, avg(length(URL)) AS l, count() AS c FROM file('test_vortex_dictionary_strings.vortex', Vortex) WHERE URL != '' GROUP BY CounterID HAVING c > 1000 ORDER BY l DESC LIMIT 25 FORMAT Null</query>
+    <query>SELECT count() FROM file('test_vortex_dictionary_strings.vortex', Vortex) WHERE URL LIKE '%google%' FORMAT Null</query>
+    <query>SELECT sum(length(Title)) FROM file('test_vortex_dictionary_strings.vortex', Vortex) FORMAT Null</query>
+
+    <drop_query>INSERT INTO FUNCTION file('test_vortex_dictionary_strings.vortex', Vortex) SELECT 0 AS n FROM numbers(0) SETTINGS engine_file_truncate_on_insert = 1</drop_query>
+</test>

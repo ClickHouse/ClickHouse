@@ -11,7 +11,9 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/Net/HTTPSClientSession.h>
 #include <Poco/Net/SSLManager.h>
-#include <Poco/StreamCopier.h>
+#include <IO/HTTP/HTTPClientIO.h>
+#include <IO/Operators.h>
+#include <IO/ReadHelpers.h>
 #include <Poco/URI.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Object.h>
@@ -24,7 +26,6 @@
 #include <thread>
 #include <chrono>
 #include <cstdlib>
-#include <iostream>
 #include <jwt-cpp/jwt.h>
 
 
@@ -37,7 +38,7 @@ namespace ErrorCodes
     extern const int NETWORK_ERROR;
 }
 
-const std::map<std::string, CloudJWTProvider::AuthEndpoints> CloudJWTProvider::managed_service_endpoints = {
+[[clang::no_destroy]] const std::map<std::string, CloudJWTProvider::AuthEndpoints> CloudJWTProvider::managed_service_endpoints = {
     {
         ".clickhouse-dev.com",
         {
@@ -77,8 +78,8 @@ const CloudJWTProvider::AuthEndpoints * CloudJWTProvider::getAuthEndpoints(const
 CloudJWTProvider::CloudJWTProvider(
     JWTProviderOptions options,
     std::string host,
-    std::ostream & out,
-    std::ostream & err)
+    WriteBuffer & out,
+    WriteBuffer & err)
     : JWTProvider(std::move(options), out, err)
     , host_str(std::move(host))
 {
@@ -147,7 +148,7 @@ void CloudJWTProvider::exchangeIdPTokenForClickHouseJWT(bool show_messages)
     Poco::URI exchange_url = Poco::URI(endpoints->api_host + "/.api/auth/tokenExchange");
 
     if (show_messages)
-        output_stream << "Authenticating access to " << host_str << "." << std::endl;
+        output_stream << "Authenticating access to " << host_str << ".\n" << flush;
 
     auto session = createHTTPSession(exchange_url);
     Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_POST, exchange_url.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
@@ -162,26 +163,25 @@ void CloudJWTProvider::exchangeIdPTokenForClickHouseJWT(bool show_messages)
     request_payload_buffer.finalize();
 
     request.setContentLength(request_body.length());
-    session->sendRequest(request) << request_body;
+    auto request_out = sendHTTPRequest(*session, request);
+    writeString(request_body, *request_out);
+    request_out->finalize();
 
     Poco::Net::HTTPResponse response;
-    std::istream & rs = session->receiveResponse(response);
-    if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
-    {
-        std::string error_body;
-        Poco::StreamCopier::copyToString(rs, error_body);
-        throw Exception(ErrorCodes::NETWORK_ERROR, "Error exchanging token: {} {}\nResponse: {}", response.getStatus(), response.getReason(), error_body);
-    }
+    auto rs = receiveHTTPResponse(*session, response);
 
     std::string response_body;
-    Poco::StreamCopier::copyToString(rs, response_body);
+    readStringUntilEOF(response_body, *rs);
+
+    if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
+        throw Exception(ErrorCodes::NETWORK_ERROR, "Error exchanging token: {} {}\nResponse: {}", response.getStatus(), response.getReason(), response_body);
 
     Poco::JSON::Object::Ptr object = Poco::JSON::Parser().parse(response_body).extract<Poco::JSON::Object::Ptr>();
     clickhouse_jwt = object->getValue<std::string>("token");
     clickhouse_jwt_expires_at = Poco::Timestamp::fromEpochTime(jwt::decode(clickhouse_jwt).get_payload_claim("exp").as_integer());
 
     if (show_messages)
-        output_stream << "Authenticated with ClickHouse Cloud.\n" << std::endl;
+        output_stream << "Authenticated with ClickHouse Cloud.\n\n" << flush;
 }
 
 }

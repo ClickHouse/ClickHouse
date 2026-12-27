@@ -12,9 +12,7 @@ doc_type: 'reference'
 
 باستخدام `PREWHERE`، يقرأ ClickHouse أولًا الأعمدة اللازمة لتقييم الشرط فقط. ثم يقرأ الأعمدة الأخرى التي يتطلبها الاستعلام للكتل التي تحتوي على صف مطابق واحد على الأقل فقط. يمكن أن يقلل ذلك من كمية البيانات المقروءة عندما يستخدم الشرط أعمدة أقل من بقية الاستعلام ويستبعد عددًا كبيرًا من الكتل.
 
-<div id="controlling-prewhere-manually">
-  ## التحكّم اليدوي في `PREWHERE`
-</div>
+## التحكّم اليدوي في `PREWHERE` {#controlling-prewhere-manually}
 
 حدّد `PREWHERE` يدويًا عندما يشير الشرط إلى عدد قليل من الأعمدة ويستبعد عددًا كبيرًا من الصفوف. يمكن أن يقلل ذلك من كمية البيانات المقروءة للأعمدة المتبقية.
 
@@ -28,9 +26,7 @@ doc_type: 'reference'
   افتراضيًا، يُقيَّم `PREWHERE` قبل `FINAL`، لذا قد تُنتج استعلامات `FROM ... FINAL` نتائج غير متوقعة عندما يشير `PREWHERE` إلى أعمدة لا تدخل ضمن مفتاح `ORDER BY` للجدول.
 </Note>
 
-<div id="prewhere-with-join">
-  ## `PREWHERE` مع `JOIN`
-</div>
+## `PREWHERE` مع `JOIN` {#prewhere-with-join}
 
 يمكن لشرط `PREWHERE` في استعلام يتضمن [`JOIN`](/ar/reference/statements/select/join) أن يشير مباشرةً إلى أعمدة جدول واحد كحد أقصى. يطبّق ClickHouse الشرط على صفوف ذلك الجدول قبل وصولها إلى عملية الربط.
 
@@ -100,15 +96,13 @@ ORDER BY table_1.id;
    └────┴───────┴───────────────┘
 ```
 
-<div id="limitations">
-  ## القيود
-</div>
+## القيود {#limitations}
 
 لا تكون `PREWHERE` مدعومة إلا في الجداول التابعة لعائلة [*MergeTree](/ar/reference/engines/table-engines/mergetree-family/index).
 
-<div id="example">
-  ## مثال
-</div>
+ويمكن استخدامها أيضًا مع العروض: إذ ينفّذ الجدول الذي يقرأ منه العرضُ الشرطَ بوصفه `PREWHERE` خاصة به. ويفشل الاستعلام إذا تعذّر نقل الشرط إلى عملية قراءة ذلك الجدول بأكمله، كما في حالة العرض الذي يتضمن تجميعًا أو ربطًا أو `ORDER BY` أو `LIMIT` أو `FINAL` أو `arrayJoin`، أو العرض المبني على جدول `Distributed`.
+
+## مثال {#example}
 
 ```sql
 CREATE TABLE mydata

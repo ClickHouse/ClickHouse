@@ -1,9 +1,10 @@
 #pragma once
+#include <Common/QueueWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Merges/Algorithms/IMergingAlgorithmWithSharedChunks.h>
 #include <Processors/Merges/Algorithms/MergedData.h>
 #include <Processors/Merges/Algorithms/FixedSizeDequeWithGaps.h>
 #include <Processors/Transforms/ColumnGathererTransform.h>
-#include <queue>
 
 namespace DB
 {
@@ -12,6 +13,7 @@ namespace DB
   * For each group of consecutive identical values of the sorting key
   *   (the columns by which the data is sorted, including specially specified version column),
   *   merges any pair of consecutive rows with opposite sign.
+  * Rows whose sign is neither 1 nor -1 are kept as is.
   */
 class VersionedCollapsingAlgorithm final : public IMergingAlgorithmWithSharedChunks
 {
@@ -26,7 +28,7 @@ public:
         WriteBuffer * out_row_sources_buf_ = nullptr,
         bool use_average_block_sizes = false);
 
-    const char * getName() const override { return "VersionedCollapsingAlgorithm"; }
+    [[nodiscard]] const char * getName() const override { return "VersionedCollapsingAlgorithm"; }
     Status merge() override;
 
 private:
@@ -38,10 +40,17 @@ private:
     FixedSizeDequeWithGaps<RowRef> current_keys;
     Int8 sign_in_queue = 0;
 
-    std::queue<RowSourcePart> current_row_sources;   /// Sources of rows with the current primary key
+    QueueWithMemoryTracking<RowSourcePart> current_row_sources;   /// Sources of rows with the current primary key
+
+    /// Invalid-sign rows kept by a vertical merge, held by value until the rows read before them are emitted.
+    MutableColumns invalid_sign_columns;
+    VectorWithMemoryTracking<size_t> invalid_sign_block_sizes;
+    size_t next_invalid_sign_row = 0;
 
     void insertGap(size_t gap_size);
     void insertRow(size_t skip_rows, const RowRef & row);
+    void bufferInvalidSignRow(const RowRef & row);
+    void insertBufferedInvalidSignRow();
 };
 
 }

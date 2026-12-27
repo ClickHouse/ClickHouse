@@ -15,9 +15,6 @@
 namespace DB
 {
 
-namespace
-{
-
 /// Create a Range from statistics estimate for use in part pruning.
 /// MinMax statistics now store typed Field values, so we can directly construct Range
 /// without lossy Float64 conversions.
@@ -68,6 +65,9 @@ std::optional<Range> createRangeFromEstimate(const Estimate & estimate, bool is_
 
     return std::nullopt;
 }
+
+namespace
+{
 
 /// Returns true when a column's statistics description can produce a numeric min/max range for
 /// part pruning: an explicit `MinMax` statistic, or `Basic` on a numeric/temporal column.
@@ -324,6 +324,16 @@ StatisticsPartPruner::StatisticsPartPruner(const StorageMetadataPtr & metadata_,
         used_column_names.insert(col_name);
         useless = false;
     }
+}
+
+NameSet StatisticsPartPruner::getRequiredColumns() const
+{
+    NameSet result;
+    for (const auto & [col_name, _] : stats_column_name_to_type_map)
+        result.insert(col_name);
+    for (const auto & [col_name, _] : null_predicates)
+        result.insert(col_name);
+    return result;
 }
 
 KeyCondition * StatisticsPartPruner::getKeyConditionForEstimates(const NamesAndTypesList & columns, bool record_used_columns)

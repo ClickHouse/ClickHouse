@@ -1,7 +1,9 @@
--- Tags: no-fasttest
+-- Tags: no-fasttest, no-replicated-database
+-- Tag no-replicated-database: the replicated DDL worker evaluates the `IcebergLocal` arguments without the session, so it does not see the `TEMPORARY TABLE iceberg_path`
 -- Requires `IcebergLocal` (USE_AVRO).
 -- Regression: https://github.com/ClickHouse/ClickHouse/issues/120165
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1;
 SET allow_experimental_iceberg_compaction = 0;
 SET use_iceberg_metadata_files_cache = 0;

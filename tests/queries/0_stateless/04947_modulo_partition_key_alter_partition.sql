@@ -1,7 +1,7 @@
 -- A partition key containing `modulo` whose left operand is unsigned and whose right operand is
 -- signed. Every value rendered for such a part (in `system.parts`, `parts_columns`,
 -- `projection_parts`, the part log and the partition pruner) must be the value partition manipulation
--- accepts; `projection_parts_columns` is a control that must keep printing `tuple()`.
+-- accepts.
 
 CREATE TABLE mod_drop (c0 Int32) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (37528 % c0);
 INSERT INTO mod_drop VALUES (167682982);
@@ -31,8 +31,8 @@ ALTER TABLE mod_wide DROP PARTITION 37528;
 SELECT 'wide key', count() FROM mod_wide;
 DROP TABLE mod_wide;
 
--- A projection part has no partition value of its own; `system.projection_parts` renders its parent's,
--- so it needs the same adjusted key.
+-- A projection part has no partition value of its own; `system.projection_parts` and
+-- `system.projection_parts_columns` render its parent's, so they need the same adjusted key.
 CREATE TABLE mod_proj (c0 Int128, c1 Int32) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (CAST(37528, 'UInt64') % c0);
 ALTER TABLE mod_proj ADD PROJECTION p (SELECT c1 ORDER BY c1);
 INSERT INTO mod_proj VALUES (167682982, 1);
@@ -55,14 +55,15 @@ WHERE event_date >= yesterday() AND event_time >= now() - 600 AND database = cur
 GROUP BY ev, partition ORDER BY ev;
 DROP TABLE mod_merge;
 
--- `use_skip_indexes = 0` skips the part-level minmax analysis but not the partition pruner, so here
--- the pruner is what excludes a partition, and it renders the value of the partition it excluded.
-CREATE TABLE mod_prune (c1 Int32, c0 Int128) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (c1, CAST(37528, 'UInt64') % c0);
-INSERT INTO mod_prune VALUES (1, 167682982);
-INSERT INTO mod_prune VALUES (2, 167682982);
-SELECT 'pruned read', c1 FROM mod_prune WHERE c1 = 1 SETTINGS use_skip_indexes = 0;
+-- The part-level minmax analysis cannot exclude a part whose `c1` range covers the value searched, but
+-- the partition pruner can, so here the pruner is what excludes a partition, and it renders the value
+-- of the partition it excluded.
+CREATE TABLE mod_prune (c1 Int32, c0 Int128) ENGINE = MergeTree ORDER BY tuple() PARTITION BY (c1 % 2, CAST(37528, 'UInt64') % c0);
+INSERT INTO mod_prune VALUES (1, 167682982), (3, 167682982);
+INSERT INTO mod_prune VALUES (0, 167682982), (2, 167682982);
+SELECT 'pruned read', c1 FROM mod_prune WHERE c1 = 2;
 SELECT 'pruned plan', countIf(explain LIKE '%Parts: 2/2%') = 1 AND countIf(explain LIKE '%Parts: 1/2%') = 1
-FROM (EXPLAIN indexes = 1 SELECT c1 FROM mod_prune WHERE c1 = 1 SETTINGS use_skip_indexes = 0);
+FROM (EXPLAIN indexes = 1 SELECT c1 FROM mod_prune WHERE c1 = 2);
 DROP TABLE mod_prune;
 
 -- A value outside the range of the partition key type addresses no partition and is rejected.

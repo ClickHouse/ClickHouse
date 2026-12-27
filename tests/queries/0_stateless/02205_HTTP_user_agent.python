@@ -7,7 +7,7 @@ import threading
 import traceback
 import urllib.request
 from http.server import HTTPServer, SimpleHTTPRequestHandler
-from socketserver import ThreadingMixIn
+from socketserver import TCPServer, ThreadingMixIn
 
 
 def is_ipv6(host):
@@ -110,11 +110,18 @@ class HttpProcessor(SimpleHTTPRequestHandler):
         return
 
 
-class HTTPServerV6(HTTPServer):
+class HTTPServerWithoutLookup(HTTPServer):
+    # Without the reverse DNS lookup of HTTPServer.server_bind, which takes 35 s on the macOS CI runners.
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
+class HTTPServerV6(HTTPServerWithoutLookup):
     address_family = socket.AF_INET6
 
 
-class ThreadedHTTPServer(ThreadingMixIn, HTTPServer):
+class ThreadedHTTPServer(ThreadingMixIn, HTTPServerWithoutLookup):
     pass
 
 

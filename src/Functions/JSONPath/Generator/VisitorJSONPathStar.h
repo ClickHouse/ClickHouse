@@ -15,25 +15,25 @@ public:
         current_index = 0;
     }
 
-    const char * getName() const override { return "VisitorJSONPathStar"; }
+    [[nodiscard]] const char * getName() const { return "VisitorJSONPathStar"; }
 
-    VisitorStatus apply(typename JSONParser::Element & element) const override
+    VisitorStatus apply(typename JSONParser::Element & element) const
     {
-        typename JSONParser::Array array = element.getArray();
-        element = array[current_index];
+        if (element.isArray())
+        {
+            typename JSONParser::Array array = element.getArray();
+            element = array[current_index];
+        }
         return VisitorStatus::Ok;
     }
 
-    VisitorStatus visit(typename JSONParser::Element & element) override
+    VisitorStatus visit(typename JSONParser::Element & element)
     {
-        if (!element.isArray())
-        {
-            this->setExhausted(true);
-            return VisitorStatus::Error;
-        }
+        /// Per RFC 9535 lax semantics, a non-array element is treated as a one-element array containing the element itself.
+        const size_t array_size = element.isArray() ? element.getArray().size() : 1;
 
         VisitorStatus status = {};
-        if (current_index < element.getArray().size())
+        if (current_index < array_size)
         {
             apply(element);
             status = VisitorStatus::Ok;
@@ -47,13 +47,13 @@ public:
         return status;
     }
 
-    void reinitialize() override
+    void reinitialize()
     {
         current_index = 0;
         this->setExhausted(false);
     }
 
-    void updateState() override
+    void updateState()
     {
         current_index++;
     }

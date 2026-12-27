@@ -592,7 +592,7 @@ class Backup:
             if sep != -1:
                 subdirs.add(file[: sep + 1])
         for subdir in subdirs:
-            writer.make_dirs(os.path.join(out_path, subdir))
+            writer.make_dirs(os.path.join(out_path, subdir.lstrip("/")))
 
         extracted_files_info = ExtractionInfo()
         for file in files:
@@ -600,7 +600,7 @@ class Backup:
                 self.extract_file(
                     os.path.join(path, file),
                     out=writer,
-                    out_path=os.path.join(out_path, file),
+                    out_path=os.path.join(out_path, file.lstrip("/")),
                     make_dirs=False,
                 )
             )

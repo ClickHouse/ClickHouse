@@ -11,6 +11,7 @@
 #include <Functions/FunctionFactory.h>
 #include <IO/WriteBufferFromArena.h>
 #include <Access/Common/AccessFlags.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <mutex>
 #include <filesystem>
@@ -66,13 +67,17 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}",
                 column->getName(), getName());
 
-        const typename ColumnVector<UInt64>::Container & data = column_concrete->getData();
-        return getResultColumn(data, input_rows_count);
+        typename ColumnVector<UInt64>::ContainerView data = column_concrete->getData();
+        const std::function<void()> check_cancellation = makeCancellationCheck(getName());
+        return getResultColumn(data, input_rows_count, check_cancellation);
     }
 
 protected:
     virtual DataTypePtr getDataType() const = 0;
-    virtual ColumnPtr getResultColumn(const typename ColumnVector<UInt64>::Container & data, size_t input_rows_count) const = 0;
+    virtual ColumnPtr getResultColumn(
+        typename ColumnVector<UInt64>::ContainerView data,
+        size_t input_rows_count,
+        const std::function<void()> & check_cancellation) const = 0;
     virtual void
     setResult(ResultT & result, const Dwarf::LocationInfo & location, const VectorWithMemoryTracking<Dwarf::SymbolizedFrame> & frames) const = 0;
 
@@ -89,6 +94,10 @@ protected:
 
     ResultT impl(uintptr_t addr) const
     {
+        /// 0 is the stored form of frames outside the main executable.
+        if (!addr)
+            return {};
+
         const SymbolIndex & symbol_index = SymbolIndex::instance();
 
         if (const auto * object = symbol_index.thisObject())
@@ -97,8 +106,8 @@ protected:
             if (!object->dsym)
                 return {object->name};
             auto dwarf_it = cache.dwarfs.try_emplace(object->name, object->dsym).first;
-            /// Convert runtime address to linked (pre-ASLR) address for DWARF lookup.
-            uintptr_t dwarf_addr = addr - object->slide;
+            /// Convert the offset from the image start to the linked (pre-ASLR) address for DWARF lookup.
+            uintptr_t dwarf_addr = addr + uintptr_t(object->address_begin) - object->slide;
 #else
             auto dwarf_it = cache.dwarfs.try_emplace(object->name, object->elf).first;
             if (!std::filesystem::exists(object->name))
@@ -119,14 +128,21 @@ protected:
         return {};
     }
 
-    ResultT implCached(uintptr_t addr) const
+    ResultT implCached(uintptr_t addr, const std::function<void()> & check_cancellation) const
     {
+        std::lock_guard lock(cache.mutex);
+        if (auto * found = cache.map.find(addr))
+            return found->getMapped();
+
+        /// A miss is a DWARF lookup, and the whole block is symbolized inside one call.
+        if (check_cancellation)
+            check_cancellation();
+        ResultT result = impl(addr);
+
         typename Cache::Map::LookupResult it;
         bool inserted = false;
-        std::lock_guard lock(cache.mutex);
         cache.map.emplace(addr, it, inserted);
-        if (inserted)
-            it->getMapped() = impl(addr);
+        it->getMapped() = std::move(result);
         return it->getMapped();
     }
 };

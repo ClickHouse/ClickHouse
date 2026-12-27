@@ -1,7 +1,8 @@
 #include <Storages/System/StorageSystemKafkaConsumers.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
+#include <Databases/IDatabase.h>
 
-#if USE_RDKAFKA
+#if USE_KAFKA
 
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnNullable.h>
@@ -31,27 +32,27 @@ ColumnsDescription StorageSystemKafkaConsumers::getColumnsDescription()
 {
     // clang-format off
     return ColumnsDescription{
-        {"database", std::make_shared<DataTypeString>(), "Database of the table with Kafka Engine."},
-        {"table", std::make_shared<DataTypeString>(), "Name of the table with Kafka Engine."},
-        {"consumer_id", std::make_shared<DataTypeString>(), "Kafka consumer identifier. Note, that a table can have many consumers. Specified by `kafka_num_consumers` parameter."},
-        {"assignments.topic", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Kafka topic."},
-        {"assignments.partition_id", std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt32>()), "Kafka partition id. Note, that only one consumer can be assigned to a partition."},
-        {"assignments.current_offset", std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt64>()), "Current offset."},
-        {"assignments.intent_size", std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt64>())), "The number of pushed, but not yet committed messages in new StorageKafka."},
-        {"exceptions.time", std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime>()), "Timestamp when the 10 most recent exceptions were generated."},
-        {"exceptions.text", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Text of 10 most recent exceptions."},
-        {"last_poll_time", std::make_shared<DataTypeDateTime>(), "Timestamp of the most recent poll."},
-        {"num_messages_read", std::make_shared<DataTypeUInt64>(), "Number of messages read by the consumer."},
-        {"last_commit_time", std::make_shared<DataTypeDateTime>(), "Timestamp of the most recent poll."},
-        {"num_commits", std::make_shared<DataTypeUInt64>(), "Total number of commits for the consumer."},
-        {"last_rebalance_time", std::make_shared<DataTypeDateTime>(), "Timestamp of the most recent Kafka rebalance."},
-        {"num_rebalance_revocations", std::make_shared<DataTypeUInt64>(), "Number of times the consumer was revoked its partitions."},
-        {"num_rebalance_assignments", std::make_shared<DataTypeUInt64>(), "Number of times the consumer was assigned to Kafka cluster."},
-        {"is_currently_used", std::make_shared<DataTypeUInt8>(), "The flag which shows whether the consumer is in use."},
-        {"last_used", std::make_shared<DataTypeDateTime64>(6), "The last time this consumer was in use."},
-        {"rdkafka_stat", std::make_shared<DataTypeString>(), "Library internal statistic. Set statistics_interval_ms to 0 disable, default is 3000 (once in three seconds)."},
-        {"dependencies", std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())), "Transitive database dependencies."},
-        {"missing_dependencies", std::make_shared<DataTypeArray>(std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())), "Missing transitive database dependencies."},
+        {"database", make_intrusive<DataTypeString>(), "Database of the table with Kafka Engine."},
+        {"table", make_intrusive<DataTypeString>(), "Name of the table with Kafka Engine."},
+        {"consumer_id", make_intrusive<DataTypeString>(), "Kafka consumer identifier. Note, that a table can have many consumers. Specified by `kafka_num_consumers` parameter."},
+        {"assignments.topic", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Kafka topic."},
+        {"assignments.partition_id", make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt32>()), "Kafka partition id. Note, that only one consumer can be assigned to a partition."},
+        {"assignments.current_offset", make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt64>()), "Current offset."},
+        {"assignments.intent_size", make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>())), "The number of pushed, but not yet committed messages in new StorageKafka."},
+        {"exceptions.time", make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "Timestamp when the 10 most recent exceptions were generated."},
+        {"exceptions.text", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Text of 10 most recent exceptions."},
+        {"last_poll_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent poll."},
+        {"num_messages_read", make_intrusive<DataTypeUInt64>(), "Number of messages read by the consumer."},
+        {"last_commit_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent poll."},
+        {"num_commits", make_intrusive<DataTypeUInt64>(), "Total number of commits for the consumer."},
+        {"last_rebalance_time", make_intrusive<DataTypeDateTime>(), "Timestamp of the most recent Kafka rebalance."},
+        {"num_rebalance_revocations", make_intrusive<DataTypeUInt64>(), "Number of times the consumer was revoked its partitions."},
+        {"num_rebalance_assignments", make_intrusive<DataTypeUInt64>(), "Number of times the consumer was assigned to Kafka cluster."},
+        {"is_currently_used", make_intrusive<DataTypeUInt8>(), "The flag which shows whether the consumer is in use."},
+        {"last_used", make_intrusive<DataTypeDateTime64>(6), "The last time this consumer was in use."},
+        {"rdkafka_stat", make_intrusive<DataTypeString>(), "The statistics of the Kafka client as JSON, in the structure of the statistics of librdkafka (the subset that the client has). Set statistics_interval_ms to 0 to disable, default is 3000 (once in three seconds)."},
+        {"dependencies", make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())), "Transitive database dependencies."},
+        {"missing_dependencies", make_intrusive<DataTypeArray>(make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())), "Missing transitive database dependencies."},
     };
     // clang-format on
 }
@@ -62,38 +63,58 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
 
     size_t index = 0;
 
-    auto & database = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & table = assert_cast<ColumnString &>(*res_columns[index++]);
-    auto & consumer_id = assert_cast<ColumnString &>(*res_columns[index++]); //(number? or string? - single clickhouse table can have many consumers)
+    auto & database = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & table = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
+    auto & consumer_id = assert_cast<ColumnString &>(*res_columns[index]); //(number? or string? - single clickhouse table can have many consumers)
+    ++index;
 
     auto & assignments_topics = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_topics_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_topics_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & assignments_partition_id = assert_cast<ColumnInt32 &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_partition_id_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_partition_id_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & assignments_current_offset = assert_cast<ColumnInt64 &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_current_offset_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_current_offset_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & assignments_intent_size = assert_cast<ColumnNullable &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & assignments_intent_size_offsets = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & assignments_intent_size_offsets = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
 
     auto & exceptions_time = assert_cast<ColumnDateTime &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & exceptions_time_offset = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
+    auto & exceptions_time_offset = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
     auto & exceptions_text = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[index]).getData());
-    auto & exceptions_text_offset = assert_cast<ColumnArray &>(*res_columns[index++]).getOffsets();
-    auto & last_poll_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
-    auto & num_messages_read = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & last_commit_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
-    auto & num_commits = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & last_rebalance_time = assert_cast<ColumnDateTime &>(*res_columns[index++]);
-    auto & num_rebalance_revocations = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & num_rebalance_assignments = assert_cast<ColumnUInt64 &>(*res_columns[index++]);
-    auto & is_currently_used = assert_cast<ColumnUInt8 &>(*res_columns[index++]);
-    auto & last_used = assert_cast<ColumnDateTime64 &>(*res_columns[index++]);
-    auto & rdkafka_stat = assert_cast<ColumnString &>(*res_columns[index++]);
+    auto & exceptions_text_offset = assert_cast<ColumnArray &>(*res_columns[index]).getOffsets();
+    ++index;
+    auto & last_poll_time = assert_cast<ColumnDateTime &>(*res_columns[index]);
+    ++index;
+    auto & num_messages_read = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & last_commit_time = assert_cast<ColumnDateTime &>(*res_columns[index]);
+    ++index;
+    auto & num_commits = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & last_rebalance_time = assert_cast<ColumnDateTime &>(*res_columns[index]);
+    ++index;
+    auto & num_rebalance_revocations = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & num_rebalance_assignments = assert_cast<ColumnUInt64 &>(*res_columns[index]);
+    ++index;
+    auto & is_currently_used = assert_cast<ColumnUInt8 &>(*res_columns[index]);
+    ++index;
+    auto & last_used = assert_cast<ColumnDateTime64 &>(*res_columns[index]);
+    ++index;
+    auto & rdkafka_stat = assert_cast<ColumnString &>(*res_columns[index]);
+    ++index;
 
-    auto & dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index++]);
+    auto & dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index]);
+    ++index;
     auto & dependencies_inner_array_column = assert_cast<ColumnArray &>(dependencies_outer_array_column.getData());
     auto & dependencies_table = assert_cast<ColumnString &>(dependencies_inner_array_column.getData());
 
@@ -101,7 +122,8 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
     auto & dependencies_table_inner_offset = dependencies_inner_array_column.getOffsets(); // Inner array boundaries
 
 
-    auto & missing_dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index++]);
+    auto & missing_dependencies_outer_array_column = assert_cast<ColumnArray &>(*res_columns[index]);
+    ++index;
     auto & missing_dependencies_inner_array_column = assert_cast<ColumnArray &>(missing_dependencies_outer_array_column.getData());
     auto & missing_dependencies_table = assert_cast<ColumnString &>(missing_dependencies_inner_array_column.getData());
 
@@ -129,7 +151,7 @@ void StorageSystemKafkaConsumers::fillData(MutableColumns & res_columns, Context
 
         // traverse dependent views
         // fill dependencies and missing_dependencies
-        auto check_a_table = [&](const auto & self_, StorageID storage_, const std::vector<String> & route_) -> void
+        auto check_a_table = [&](const auto & self_, const StorageID & storage_, const std::vector<String> & route_) -> void
         {
             checkStackSize();
             const auto view_ids = DatabaseCatalog::instance().getDependentViews(storage_);

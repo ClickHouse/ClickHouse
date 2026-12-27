@@ -27,20 +27,28 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayRandomSample>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 2; }
-    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
-    bool useDefaultImplementationForConstants() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool isDeterministic() const override { return false; }
-    bool isDeterministicInScopeOfQuery() const override { return false; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    /// `samples` must be a constant `UInt*`. On the column-less types-only path the
+    /// constness cannot be decided, so it is still enforced by `getArgumentsThatAreAlwaysConstant`
+    /// and `executeImpl`.
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(Array(T), const UInt) -> Array(T)";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors args{
             {"array", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"},
-            {"samples", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt), isColumnConst, "const UInt*"},
+            {"samples", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isUInt), &isConstArgumentColumn, "const UInt*"},
         };
         validateFunctionArguments(*this, arguments, args);
 
@@ -48,10 +56,10 @@ public:
         const DataTypePtr & array_type = arguments[0].type;
         const DataTypeArray * array_data_type = checkAndGetDataType<DataTypeArray>(array_type.get());
         const DataTypePtr & nested_type = array_data_type->getNestedType();
-        return std::make_shared<DataTypeArray>(nested_type);
+        return make_intrusive<DataTypeArray>(nested_type);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         ColumnPtr col = arguments[0].column->convertToFullColumnIfConst();
         const ColumnArray * col_array = checkAndGetColumn<ColumnArray>(col.get());

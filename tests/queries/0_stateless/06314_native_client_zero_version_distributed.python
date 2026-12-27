@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+
+# A native client that reports version 0.0.0 must still be able to start a distributed read. No client in
+# the test environment reports such a version, so this script speaks the native protocol. Revision 54401 is
+# the first one with the version patch, and the server sends it neither logs nor profile events.
+
+import os
+import socket
+
+DATABASE = os.environ["CLICKHOUSE_DATABASE"]
+REVISION = 54401
+# A client of this revision cannot send settings, so the query sets its own `log_comment`.
+QUERY = f"INSERT INTO FUNCTION null('dummy UInt8') SELECT dummy FROM remote('127.0.0.2', system.one) SETTINGS log_comment = '{DATABASE}'"
+
+
+def varUInt(x):
+    ba = bytearray()
+    while x > 0x7F:
+        ba.append(x & 0x7F | 0x80)
+        x >>= 7
+    ba.append(x)
+    return ba
+
+
+def pack(*fields):
+    # An int is a VarUInt, a str is a length-prefixed string, bytes are written as they are.
+    ba = bytearray()
+    for field in fields:
+        if isinstance(field, int):
+            ba += varUInt(field)
+        elif isinstance(field, str):
+            ba += varUInt(len(field.encode())) + field.encode()
+        else:
+            ba += field
+    return ba
+
+
+def readBytes(s, size):
+    res = bytearray()
+    while len(res) < size:
+        chunk = s.recv(size - len(res))
+        if not chunk:
+            raise EOFError("Connection closed by the server")
+        res += chunk
+    return res
+
+
+def readVarUInt(s):
+    x, shift = 0, 0
+    while True:
+        byte = readBytes(s, 1)[0]
+        x |= (byte & 0x7F) << shift
+        shift += 7
+        if not byte & 0x80:
+            return x
+
+
+def read(s, kinds):
+    # 'v' is a VarUInt, 's' is a length-prefixed string.
+    return [readVarUInt(s) if kind == "v" else readBytes(s, readVarUInt(s)).decode() for kind in kinds]
+
+
+address = (os.environ.get("CLICKHOUSE_HOST", "127.0.0.1"), int(os.environ.get("CLICKHOUSE_PORT_TCP", "9000")))
+with socket.create_connection(address, timeout=30) as s:
+    # Hello: client name, version 0.0, revision, database, user, password.
+    s.sendall(pack(0, "zero version client", 0, 0, REVISION, DATABASE, "default", ""))
+    # Hello: server name, version, revision, timezone, display name, version patch.
+    assert read(s, "v") == [0]
+    read(s, "svvvssv")
+
+    s.sendall(
+        pack(1, "")  # Query, no query id
+        + pack(b"\x01", "", "", "0.0.0.0:0")  # ClientInfo: INITIAL_QUERY, initial user, query id, address
+        + pack(b"\x01", "os_user", "client_hostname", "zero version client")  # interface TCP
+        + pack(0, 0, REVISION, "", 0)  # version 0.0, revision, quota key, version patch 0
+        + pack("", 2, 0, QUERY)  # no settings, stage Complete, no compression, query
+        + pack(2, "", 1, b"\x00", 2, b"\xff\xff\xff\xff", 0, 0, 0)  # an empty Data block: no external tables
+    )
+
+    while True:
+        packet = read(s, "v")[0]
+        if packet == 5:  # EndOfStream
+            print("query accepted")
+            break
+        if packet == 2:  # Exception: code, name, message
+            readBytes(s, 4)
+            raise RuntimeError("Unexpected exception: {}".format(read(s, "ss")[1]))
+        if packet != 3:
+            raise RuntimeError("Unexpected packet: {}".format(packet))
+        read(s, "vvv")  # Progress: read rows, read bytes, total rows to read

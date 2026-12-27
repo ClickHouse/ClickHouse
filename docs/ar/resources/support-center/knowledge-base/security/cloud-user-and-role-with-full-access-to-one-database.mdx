@@ -1,0 +1,97 @@
+---
+title: 'كيفية إنشاء مستخدم ودور يتمتعان بوصول كامل إلى قاعدة بيانات واحدة في ClickHouse Cloud'
+sidebarTitle: 'مستخدم ودور بوصول كامل إلى قاعدة بيانات واحدة'
+slug: /resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database
+description: 'أنشئ دورًا يضم كل امتياز يمكنك منحه على قاعدة بيانات واحدة باستخدام GRANT CURRENT GRANTS، ثم عيّنه لمستخدم، وتحقق مما يستطيع المستخدم فعله وما لا يستطيع.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'Managing Cloud']
+keywords: ['GRANT', 'CURRENT GRANTS', 'role', 'user', 'database', 'privileges', 'RBAC']
+---
+
+لمنح مستخدم وصولًا كاملًا إلى قاعدة بيانات واحدة فقط دون غيرها، أنشئ دورًا ثم نفّذ `GRANT CURRENT GRANTS ON <database>.* TO <role>`. يحصل الدور بذلك على كل امتياز تملكه أنت مع خيار المنح (grant option) ويمكن قصره على قاعدة بيانات. لن تحتاج إلى سرد الامتيازات، ولا إلى `GRANT ALL` [غير المدعوم في ClickHouse Cloud](/ar/reference/statements/grant#all).
+
+## إنشاء الدور والمستخدم {#create-the-role-and-the-user}
+
+نفّذ العبارات بصفتك المستخدم `default` أو أي مستخدم آخر لديه `default_role`، واستبدل `<password>` بكلمة مرور قوية:
+
+```sql
+CREATE DATABASE IF NOT EXISTS app_db;
+
+CREATE ROLE app_db_admin;
+GRANT CURRENT GRANTS ON app_db.* TO app_db_admin;
+
+CREATE USER app_user IDENTIFIED WITH sha256_password BY '<password>';
+GRANT app_db_admin TO app_user;
+```
+
+تُعدّ جميع الأدوار الممنوحة لمستخدم جديد أدوارًا افتراضية له، لذا يصبح `app_db_admin` نشطًا بمجرد اتصال `app_user`:
+
+```sql
+SHOW GRANTS FOR app_user;
+```
+
+```text
+GRANT app_db_admin TO app_user
+```
+
+لعرض الامتيازات التي مُنحت للدور، نفّذ:
+
+```sql
+SHOW GRANTS FOR app_db_admin;
+```
+
+النتيجة عبارة `GRANT ... ON app_db.* TO app_db_admin` واحدة، وتتوقف قائمة الامتيازات فيها على امتيازات المستخدم الذي نفّذ `GRANT CURRENT GRANTS`. فهي تتضمن `SHOW` و`SELECT` و`INSERT` و`ALTER` و`CREATE TABLE` و`DROP TABLE` و`TRUNCATE` و`OPTIMIZE` إذا كان ذلك المستخدم يمتلكها مع خيار المنح (grant option).
+
+## التحقق من صلاحيات الوصول {#check-the-access}
+
+اتصل بصفتك `app_user`. يمكنك الآن إنشاء الجداول وتعديلها وقراءتها وحذفها في `app_db`:
+
+```sql
+CREATE TABLE app_db.events (id UInt64, message String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO app_db.events VALUES (1, 'created'), (2, 'updated');
+ALTER TABLE app_db.events ADD COLUMN level String DEFAULT 'info';
+SELECT * FROM app_db.events ORDER BY id;
+```
+
+```text
+   ┌─id─┬─message─┬─level─┐
+1. │  1 │ created │ info  │
+2. │  2 │ updated │ info  │
+   └────┴─────────┴───────┘
+```
+
+```sql
+DROP TABLE app_db.events;
+```
+
+يُرفض أي وصول إلى ما يقع خارج قاعدة البيانات:
+
+```sql
+CREATE DATABASE other_db;
+```
+
+تفشل العبارة مع error ‏`ACCESS_DENIED`: ‏`Not enough privileges. To execute this query, it's necessary to have the grant CREATE DATABASE ON other_db.*`.
+
+## إذا تعذّر على المستخدم إنشاء الجداول {#if-the-user-cannot-create-tables}
+
+على خادم يشترط منح أذونات لمحركات الجداول، يفشل تنفيذ `CREATE TABLE` لدى المستخدم الجديد ويظهر الخطأ `Not enough privileges. To execute this query, it's necessary to have the grant TABLE ENGINE ON MergeTree`. يُمنح امتياز [`TABLE ENGINE`](/ar/reference/statements/grant#table-engine) حسب اسم المحرك لا حسب قاعدة البيانات، ولذلك لا يشمله `GRANT CURRENT GRANTS ON app_db.*`. امنح هذا الامتياز للدور بشكل منفصل، إما لجميع المحركات أو للمحركات التي يحتاجها المستخدم فقط:
+
+```sql
+GRANT TABLE ENGINE ON * TO app_db_admin;
+```
+
+## ما يمكن للدور فعله وما لا يمكنه فعله {#what-the-role-can-and-cannot-do}
+
+* لا يمتلك الدور أي امتيازات لا يمكن قصرها على قاعدة بيانات بعينها، حتى لو كنت تمتلكها أنت، ومن أمثلتها: إنشاء المستخدمين والأدوار، و`KILL QUERY`، و`CREATE FUNCTION`، والقراءة من المصادر الخارجية مثل `S3` و`URL`. امنح هذه الامتيازات بشكل منفصل إذا احتاج إليها المستخدم.
+* يمكن للدور حذف `app_db` نفسها ثم إنشاؤها من جديد. لمنع ذلك، شغّل `REVOKE DROP DATABASE ON app_db.* FROM app_db_admin`.
+* تُنسخ الامتيازات لحظة تشغيل العبارة. فإذا حصلت لاحقًا على امتيازات إضافية، شغّل `GRANT CURRENT GRANTS ON app_db.* TO app_db_admin` مرة أخرى لإضافتها إلى الدور. ولا تؤدي إعادة التشغيل إلا إلى إضافة الامتيازات، أما الامتياز الذي فقدته فيبقى مُسندًا إلى الدور إلى أن يسحبه مستخدم يمتلكه مع خيار المنح، على سبيل المثال باستخدام `REVOKE DROP TABLE ON app_db.* FROM app_db_admin`.
+* تشير الأذونات إلى قاعدة البيانات باسمها، لذا تظل سارية إذا حُذفت قاعدة البيانات ثم أُنشئت من جديد.
+* للسماح للمستخدم بمنح هذه الامتيازات لمستخدمين وأدوار آخرين، أضف `WITH GRANT OPTION` إلى عبارة `GRANT CURRENT GRANTS`.
+
+## صفحات ذات صلة {#related-pages}
+
+* [عبارة `GRANT`](/ar/reference/statements/grant#grant-current-grants-syntax)
+* [إدارة مستخدمي قاعدة البيانات](/ar/products/cloud/guides/security/cloud-access-management/manage-database-users)
+* [استعلامات شائعة لإدارة الوصول](/ar/products/cloud/guides/security/cloud-access-management/common-access-management-queries)
+* [استعلامات RBAC الشائعة](/ar/resources/support-center/knowledge-base/security/common-rbac-queries)

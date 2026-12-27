@@ -1,13 +1,19 @@
+#include <Formats/FormatSettings.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSet.h>
 #include <Common/FieldVisitorToString.h>
+#include <Common/HiddenSecret.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Functions/IFunction.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Aggregator.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/PreparedSets.h>
 #include <Functions/FunctionHelpers.h>
 #include <Parsers/ExpressionOperatorPrettyLookup.h>
@@ -20,6 +26,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
+#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
@@ -33,7 +40,9 @@
 #include <fmt/ranges.h>
 #include <optional>
 #include <string_view>
+#include <unordered_set>
 #include <variant>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 namespace DB
 {
@@ -80,7 +89,7 @@ namespace QueryPlanFormat
         return result;
     }
 
-    std::vector<MetricGroup> collectJoinInputColumns(const JoinStep & step)
+    VectorWithMemoryTracking<MetricGroup> collectJoinInputColumns(const JoinStep & step)
     {
         const auto & input_headers = step.getInputHeaders();
         if (input_headers.size() != 2 || !input_headers[0] || !input_headers[1])
@@ -88,7 +97,7 @@ namespace QueryPlanFormat
 
         auto side_group = [](MetricGroupKey key, const Block & input_header) -> MetricGroup
         {
-            std::vector<String> columns;
+            VectorWithMemoryTracking<String> columns;
             columns.reserve(input_header.columns());
             for (const auto & column : input_header)
                 columns.push_back(trimColumnIdentifier(column.name));
@@ -101,7 +110,7 @@ namespace QueryPlanFormat
             return group;
         };
 
-        std::vector<MetricGroup> groups;
+        VectorWithMemoryTracking<MetricGroup> groups;
         groups.emplace_back(side_group(MetricGroupKey::InputLeft, *input_headers[0]));
         groups.emplace_back(side_group(MetricGroupKey::InputRight, *input_headers[1]));
         return groups;
@@ -119,9 +128,17 @@ namespace QueryPlanFormat
         }
     }
 
-    void formatOutputColumns(const std::unordered_map<String, PrettyColumnName> & pretty_names, WriteBuffer & out, const IQueryPlanStep & step, const String & prefix)
+    void formatOutputColumns(const UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names, WriteBuffer & out, const IQueryPlanStep & step, const String & prefix)
     {
-        if (!step.hasOutputHeader() || step.getOutputHeader()->empty())
+        /// A sink, such as the send step at the root of a query fragment, has no output header: its output is the
+        /// data it sends, which is its input.
+        SharedHeader header;
+        if (step.hasOutputHeader())
+            header = step.getOutputHeader();
+        else if (step.getInputHeaders().size() == 1)
+            header = step.getInputHeaders().front();
+
+        if (!header || header->empty())
         {
             out << prefix << "Output: Empty\n";
             return;
@@ -129,7 +146,7 @@ namespace QueryPlanFormat
 
         out << prefix << "Output: ";
         bool first = true;
-        for (const auto & elem : *step.getOutputHeader())
+        for (const auto & elem : *header)
         {
             if (!first)
                 out << ", ";
@@ -145,26 +162,28 @@ namespace QueryPlanFormat
     static PrettyColumnName formatFilterPretty(
         const ActionsDAG & dag,
         const String & column_name,
-        const std::unordered_map<String, PrettyColumnName> & pretty_names,
-        const std::unordered_map<String, RuntimeFilterInfo> & runtime_filter_names,
-        std::unordered_map<FutureSet::Hash, String, PreparedSets::Hashing> & subquery_set_names)
+        const UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names,
+        const UnorderedMapWithMemoryTracking<String, RuntimeFilterInfo> & runtime_filter_names,
+        UnorderedMapWithMemoryTracking<FutureSet::Hash, String, PreparedSets::Hashing> & subquery_set_names,
+        CancellationBudget & budget)
     {
         const auto * root = dag.tryFindInOutputs(column_name);
         if (!root)
             return PrettyColumnName(trimColumnIdentifier(column_name));
 
         auto atoms = ActionsDAG::extractConjunctionAtoms(root);
+        PrettyNodeCache cache;
 
-        std::vector<String> user_parts;
-        std::vector<String> rf_parts;
+        VectorWithMemoryTracking<String> user_parts;
+        VectorWithMemoryTracking<String> rf_parts;
         for (const auto * atom : atoms)
         {
             if (atom->type == ActionsDAG::ActionType::FUNCTION
                 && atom->function_base
                 && atom->function_base->getName() == "__applyFilter")
-                rf_parts.push_back(formatNodePretty(atom, pretty_names, runtime_filter_names, subquery_set_names, 4));
+                rf_parts.push_back(formatNodePretty(atom, pretty_names, runtime_filter_names, subquery_set_names, cache, budget, MAX_PRETTY_EXPRESSION_LENGTH, 4));
             else
-                user_parts.push_back(formatNodePretty(atom, pretty_names, runtime_filter_names, subquery_set_names, 4));
+                user_parts.push_back(formatNodePretty(atom, pretty_names, runtime_filter_names, subquery_set_names, cache, budget, MAX_PRETTY_EXPRESSION_LENGTH, 4));
         }
 
         String expression;
@@ -195,7 +214,24 @@ namespace QueryPlanFormat
             return std::nullopt;
         }
 
-        String formatConstant(const ActionsDAG::Node * node)
+        /// Whether `IColumn::get` would reach a `Nothing` value in `column`, which has no `Field`.
+        bool hasNothingValue(const IColumn & column)
+        {
+            if (column.isDummy())
+                return !column.empty();
+            if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+            {
+                /// `ColumnNullable::get` reads nothing of a NULL row.
+                auto null_map = nullable->tryGetNullMapData();
+                const bool has_non_null = null_map ? std::ranges::find(*null_map, 0) != null_map->end() : !nullable->empty();
+                return has_non_null && hasNothingValue(nullable->getNestedColumn());
+            }
+            bool found = false;
+            column.forEachSubcolumn([&](const IColumn::WrappedPtr & subcolumn) { found = found || hasNothingValue(*subcolumn); });
+            return found;
+        }
+
+        String formatConstant(const ActionsDAG::Node * node, size_t max_length)
         {
             /// A masked secret constant must render as `[HIDDEN]`, never as the value held in its
             /// column (kept only so the query can still execute). `is_masked_secret` is the reliable
@@ -203,7 +239,7 @@ namespace QueryPlanFormat
             /// placeholder but which was reached without the flag (e.g. an aliased column keeps its own
             /// name, so the flag is what catches it there).
             if (node->is_masked_secret)
-                return "[HIDDEN]";
+                return String(HIDDEN_SECRET);
             if (node->result_name.contains("[HIDDEN"))
                 return node->result_name;
 
@@ -215,13 +251,19 @@ namespace QueryPlanFormat
 
             /// node->column is a size-0 ColumnConst; read the value from its data column.
             const auto & data_col = node->column->getDataColumnPtr();
+            if (hasNothingValue(*data_col))
+                return node->result_name;
+
+            if (data_col->byteSize() > max_length)
+                return "...";
+
             WhichDataType data_type(node->result_type);
 
             if (data_type.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64())
             {
                 WriteBufferFromOwnString buf;
                 writeChar('\'', buf);
-                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, {});
+                node->result_type->getDefaultSerialization()->serializeText(*data_col, 0, buf, getDefaultFormatSettings());
                 writeChar('\'', buf);
                 return buf.str();
             }
@@ -242,7 +284,8 @@ namespace QueryPlanFormat
 
         String formatSetPretty(
             const ActionsDAG::Node * set_node,
-            std::unordered_map<FutureSet::Hash, String, PreparedSets::Hashing> & subquery_set_names)
+            UnorderedMapWithMemoryTracking<FutureSet::Hash, String, PreparedSets::Hashing> & subquery_set_names,
+            size_t max_length)
         {
             static constexpr size_t MAX_SET_ELEMENTS_TO_SHOW = 10;
 
@@ -286,6 +329,8 @@ namespace QueryPlanFormat
                 {
                     if (row > 0)
                         result += ", ";
+                    if (std::ranges::any_of(key_columns, [&](const ColumnPtr & column) { return column->byteSizeAt(row) > max_length; }))
+                        return result + "...)";
                     if (num_keys > 1)
                         result += "(";
                     for (size_t col = 0; col < num_keys; ++col)
@@ -311,9 +356,12 @@ namespace QueryPlanFormat
 
     String formatNodePretty(
         const ActionsDAG::Node * node,
-        const std::unordered_map<String, PrettyColumnName> & pretty_names,
-        const std::unordered_map<String, RuntimeFilterInfo> & runtime_filter_names,
-        std::unordered_map<FutureSet::Hash, String, PreparedSets::Hashing> & subquery_set_names,
+        const UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names,
+        const UnorderedMapWithMemoryTracking<String, RuntimeFilterInfo> & runtime_filter_names,
+        UnorderedMapWithMemoryTracking<FutureSet::Hash, String, PreparedSets::Hashing> & subquery_set_names,
+        PrettyNodeCache & cache,
+        CancellationBudget & budget,
+        size_t max_length,
         int parent_precedence)
     {
         using ActionType = ActionsDAG::ActionType;
@@ -322,147 +370,174 @@ namespace QueryPlanFormat
         /// column, not only a COLUMN node) must render as `[HIDDEN]` regardless of its node type,
         /// before we dispatch into formatting its value or its child expression.
         if (node->is_masked_secret)
-            return "[HIDDEN]";
+            return String(HIDDEN_SECRET);
 
-        switch (node->type)
+        auto key = std::make_pair(node, parent_precedence);
+        if (auto it = cache.find(key); it != cache.end())
+            return it->second;
+
+        String formatted = [&]() -> String
         {
-            case ActionType::INPUT:
+            switch (node->type)
             {
-                if (auto it = pretty_names.find(node->result_name); it != pretty_names.end())
-                    return it->second.expression;
-                return trimColumnIdentifier(node->result_name);
-            }
-
-            case ActionType::COLUMN:
-                return formatConstant(node);
-            case ActionType::ALIAS:
-                return formatNodePretty(node->children.front(), pretty_names, runtime_filter_names, subquery_set_names, parent_precedence);
-
-            case ActionType::ARRAY_JOIN:
-                return "arrayJoin(" + formatNodePretty(node->children.front(), pretty_names, runtime_filter_names, subquery_set_names) + ")";
-
-            case ActionType::FUNCTION:
-            {
-                auto func_name = node->function_base->getName();
-
-                if (func_name == "__applyFilter")
+                case ActionType::INPUT:
                 {
-                    String filter_id = getRuntimeFilterId(node);
-                    const auto * probe_node = node->children[1];
-                    String probe_column;
-                    if (auto pit = pretty_names.find(probe_node->result_name); pit != pretty_names.end())
-                        probe_column = pit->second.expression;
-                    else
-                        probe_column = trimColumnIdentifier(probe_node->result_name);
+                    if (auto it = pretty_names.find(node->result_name); it != pretty_names.end())
+                        return it->second.expression;
+                    return trimColumnIdentifier(node->result_name);
+                }
 
-                    if (auto it = runtime_filter_names.find(filter_id); it != runtime_filter_names.end())
+                case ActionType::COLUMN:
+                    return formatConstant(node, max_length);
+                case ActionType::ALIAS:
+                {
+                    String inner = formatNodePretty(node->children.front(), pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, parent_precedence);
+                    if (inner != "...")
+                        return inner;
+                    String name = trimColumnIdentifier(node->result_name);
+                    return name.size() <= max_length ? name : inner;
+                }
+
+                case ActionType::ARRAY_JOIN:
+                    return "arrayJoin(" + formatNodePretty(node->children.front(), pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length) + ")";
+
+                case ActionType::FUNCTION:
+                {
+                    auto func_name = node->function_base->getName();
+
+                    if (func_name == "__applyFilter")
                     {
-                        const auto & pretty_filter_name = it->second.pretty_name;
-                        const auto & build_column = it->second.build_column_name;
-                        const auto & build_table = it->second.build_table_name;
-                        if (build_table.empty())
-                            return fmt::format("{}({}, {})", pretty_filter_name, probe_column, build_column);
-                        return fmt::format("{}({}, {} from {})", pretty_filter_name, probe_column, build_column, build_table);
+                        String filter_id = getRuntimeFilterId(node);
+                        const auto * probe_node = node->children[1];
+                        String probe_column;
+                        if (auto pit = pretty_names.find(probe_node->result_name); pit != pretty_names.end())
+                            probe_column = pit->second.expression;
+                        else
+                            probe_column = trimColumnIdentifier(probe_node->result_name);
+
+                        if (auto it = runtime_filter_names.find(filter_id); it != runtime_filter_names.end())
+                        {
+                            const auto & pretty_filter_name = it->second.pretty_name;
+                            const auto & build_column = it->second.build_column_name;
+                            const auto & build_table = it->second.build_table_name;
+                            if (build_table.empty())
+                                return fmt::format("{}({}, {})", pretty_filter_name, probe_column, build_column);
+                            return fmt::format("{}({}, {} from {})", pretty_filter_name, probe_column, build_column, build_table);
+                        }
+                        return fmt::format("{}({})", filter_id, probe_column);
                     }
-                    return fmt::format("{}({})", filter_id, probe_column);
-                }
 
-                if ((func_name == "_CAST" || func_name == "CAST") && node->children.size() == 2)
-                {
-                    auto inner = formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names);
-                    Field type_field;
-                    node->children[1]->column->get(0, type_field);
-                    return "CAST(" + inner + " AS " + type_field.safeGet<String>() + ")";
-                }
+                    if ((func_name == "_CAST" || func_name == "CAST") && node->children.size() == 2)
+                    {
+                        auto inner = formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length);
+                        Field type_field;
+                        node->children[1]->column->get(0, type_field);
+                        return "CAST(" + inner + " AS " + type_field.safeGet<String>() + ")";
+                    }
 
-                auto op_info = getOperatorInfo(func_name);
+                    auto op_info = getOperatorInfo(func_name);
 
-                if (func_name == "not" && node->children.size() == 1)
-                {
-                    String result = "NOT " + formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence);
-                    if (op_info->precedence < parent_precedence)
-                        result = "(" + std::move(result) + ")";
-                    return result;
-                }
+                    if (func_name == "not" && node->children.size() == 1)
+                    {
+                        String result = "NOT " + formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence);
+                        if (op_info->precedence < parent_precedence)
+                            result = "(" + std::move(result) + ")";
+                        return result;
+                    }
 
-                if (func_name == "negate" && node->children.size() == 1)
-                {
-                    String result = "-" + formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence);
-                    if (op_info->precedence < parent_precedence)
-                        result = "(" + std::move(result) + ")";
-                    return result;
-                }
+                    if (func_name == "negate" && node->children.size() == 1)
+                    {
+                        String result = "-" + formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence);
+                        if (op_info->precedence < parent_precedence)
+                            result = "(" + std::move(result) + ")";
+                        return result;
+                    }
 
-                if (func_name == "isNull" && node->children.size() == 1)
-                    return formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence) + " IS NULL";
+                    if (func_name == "isNull" && node->children.size() == 1)
+                        return formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence) + " IS NULL";
 
-                if (func_name == "isNotNull" && node->children.size() == 1)
-                    return formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence) + " IS NOT NULL";
+                    if (func_name == "isNotNull" && node->children.size() == 1)
+                        return formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence) + " IS NOT NULL";
 
-                if ((func_name == "and" || func_name == "or") && node->children.size() >= 2)
-                {
-                    String separator = fmt::format(" {} ", op_info->symbol);
-                    std::vector<String> parts;
-                    parts.reserve(node->children.size());
+                    if ((func_name == "and" || func_name == "or") && node->children.size() >= 2)
+                    {
+                        String separator = fmt::format(" {} ", op_info->symbol);
+                        VectorWithMemoryTracking<String> parts;
+                        parts.reserve(node->children.size());
+                        for (const auto * child : node->children)
+                            parts.push_back(formatNodePretty(child, pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence));
+
+                        String result = fmt::format("{}", fmt::join(parts, separator));
+                        if (op_info->precedence < parent_precedence)
+                            result = "(" + std::move(result) + ")";
+                        return result;
+                    }
+
+                    if (func_name == "arrayElement" && node->children.size() == 2)
+                    {
+                        auto arr = formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence);
+                        auto idx = formatNodePretty(node->children[1], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length);
+                        return arr + "[" + idx + "]";
+                    }
+
+                    if (func_name == "tupleElement" && node->children.size() == 2)
+                    {
+                        auto tup = formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence);
+                        auto elem = formatNodePretty(node->children[1], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length);
+                        return tup + "." + elem;
+                    }
+
+                    if (op_info && (op_info->symbol == "IN" || op_info->symbol == "NOT IN")
+                        && node->children.size() == 2)
+                    {
+                        auto lhs = formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence);
+                        auto rhs = formatSetPretty(node->children[1], subquery_set_names, max_length);
+                        String result = fmt::format("{} {} {}", lhs, op_info->symbol, rhs);
+                        if (op_info->precedence < parent_precedence)
+                            result = "(" + std::move(result) + ")";
+                        return result;
+                    }
+
+                    if (op_info && !op_info->symbol.empty() && node->children.size() == 2)
+                    {
+                        String result = fmt::format("{} {} {}",
+                            formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence),
+                            op_info->symbol,
+                            formatNodePretty(node->children[1], pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length, op_info->precedence));
+                        if (op_info->precedence < parent_precedence)
+                            result = "(" + std::move(result) + ")";
+                        return result;
+                    }
+
+                    VectorWithMemoryTracking<String> args;
+                    args.reserve(node->children.size());
                     for (const auto * child : node->children)
-                        parts.push_back(formatNodePretty(child, pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence));
+                        args.push_back(formatNodePretty(child, pretty_names, runtime_filter_names, subquery_set_names, cache, budget, max_length));
 
-                    String result = fmt::format("{}", fmt::join(parts, separator));
-                    if (op_info->precedence < parent_precedence)
-                        result = "(" + std::move(result) + ")";
-                    return result;
+                    return func_name + "(" + fmt::format("{}", fmt::join(args, ", ")) + ")";
                 }
 
-                if (func_name == "arrayElement" && node->children.size() == 2)
-                {
-                    auto arr = formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence);
-                    auto idx = formatNodePretty(node->children[1], pretty_names, runtime_filter_names, subquery_set_names);
-                    return arr + "[" + idx + "]";
-                }
-
-                if (func_name == "tupleElement" && node->children.size() == 2)
-                {
-                    auto tup = formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence);
-                    auto elem = formatNodePretty(node->children[1], pretty_names, runtime_filter_names, subquery_set_names);
-                    return tup + "." + elem;
-                }
-
-                if (op_info && (op_info->symbol == "IN" || op_info->symbol == "NOT IN")
-                    && node->children.size() == 2)
-                {
-                    auto lhs = formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence);
-                    auto rhs = formatSetPretty(node->children[1], subquery_set_names);
-                    String result = fmt::format("{} {} {}", lhs, op_info->symbol, rhs);
-                    if (op_info->precedence < parent_precedence)
-                        result = "(" + std::move(result) + ")";
-                    return result;
-                }
-
-                if (op_info && !op_info->symbol.empty() && node->children.size() == 2)
-                {
-                    String result = fmt::format("{} {} {}",
-                        formatNodePretty(node->children[0], pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence),
-                        op_info->symbol,
-                        formatNodePretty(node->children[1], pretty_names, runtime_filter_names, subquery_set_names, op_info->precedence));
-                    if (op_info->precedence < parent_precedence)
-                        result = "(" + std::move(result) + ")";
-                    return result;
-                }
-
-                std::vector<String> args;
-                args.reserve(node->children.size());
-                for (const auto * child : node->children)
-                    args.push_back(formatNodePretty(child, pretty_names, runtime_filter_names, subquery_set_names));
-
-                return func_name + "(" + fmt::format("{}", fmt::join(args, ", ")) + ")";
+                default:
+                    return node->result_name;
             }
+        }();
 
-            default:
-                return node->result_name;
+        budget.chargeUnits(1 + node->children.size() + formatted.size() / CancellationBudget::bytes_per_unit);
+
+        if (formatted.size() > max_length)
+        {
+            String name = trimColumnIdentifier(node->result_name);
+            if (node->type == ActionType::INPUT && name.size() <= max_length)
+                formatted = std::move(name);
+            else
+                formatted = String("...");
         }
+
+        cache.emplace(key, formatted);
+        return formatted;
     }
 
-    String formatColumnPretty(const String & column_name, const std::unordered_map<String, PrettyColumnName> & pretty_names)
+    String formatColumnPretty(const String & column_name, const UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names)
     {
         if (auto it = pretty_names.find(column_name); it != pretty_names.end())
             return it->second.expression;
@@ -476,7 +551,7 @@ namespace QueryPlanFormat
         return {};
     }
 
-    static void addAggregatesPrettyNames(const Aggregator::Params & params, std::unordered_map<String, PrettyColumnName> & pretty_names)
+    static void addAggregatesPrettyNames(const Aggregator::Params & params, UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names)
     {
         for (const auto & agg : params.aggregates)
         {
@@ -512,7 +587,7 @@ namespace QueryPlanFormat
         }
     }
 
-    static void addWindowFunctionPrettyNames(const WindowDescription & window_description, std::unordered_map<String, PrettyColumnName> & pretty_names)
+    static void addWindowFunctionPrettyNames(const WindowDescription & window_description, UnorderedMapWithMemoryTracking<String, PrettyColumnName> & pretty_names)
     {
         String spec = "(";
 
@@ -556,10 +631,7 @@ namespace QueryPlanFormat
 
         for (const auto & func : window_description.window_functions)
         {
-            String pretty;
-
-            if (func.aggregate_function)
-                pretty += func.aggregate_function->getName();
+            String pretty = func.getFunctionName();
 
             pretty += '(';
             for (size_t i = 0; i < func.argument_names.size(); ++i)
@@ -575,7 +647,23 @@ namespace QueryPlanFormat
         }
     }
 
-    static String findSourceTableName(const QueryPlan::Node * node)
+    /// The fragments of a cut plan that are reached from a receive step while the names are built.
+    struct FragmentWalk
+    {
+        const FragmentInputs & inputs;
+        UnorderedSetWithMemoryTracking<const QueryPlan *> visited;
+    };
+
+    /// The root of the fragment that sends to `node`, if `node` is a receive step of a cut plan.
+    static const QueryPlan::Node * findSendingFragmentRoot(const QueryPlan::Node * node, const FragmentInputs * fragment_inputs)
+    {
+        if (!fragment_inputs || !node->children.empty())
+            return nullptr;
+        auto it = fragment_inputs->find(node->step.get());
+        return it == fragment_inputs->end() ? nullptr : it->second->getRootNode();
+    }
+
+    static String findSourceTableName(const QueryPlan::Node * node, const FragmentInputs * fragment_inputs)
     {
         while (node)
         {
@@ -586,31 +674,54 @@ namespace QueryPlanFormat
                 return static_cast<const ReadFromParallelRemoteReplicasStep *>(node->step.get())->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromStorage")
                 return static_cast<const ReadFromStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
+            if (step_name == "ReadFromDictionary")
+                return static_cast<const ReadFromDictionaryStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromMemoryStorage")
                 return static_cast<const ReadFromMemoryStorageStep *>(node->step.get())->getStorage()->getStorageID().getFullNameNotQuoted();
             if (step_name == "ReadFromTable")
                 return static_cast<const ReadFromTableStep *>(node->step.get())->getTable();
             if (node->children.size() == 1)
                 node = node->children[0];
+            else if (const auto * sending_root = findSendingFragmentRoot(node, fragment_inputs))
+                node = sending_root;
             else
                 break;
         }
         return {};
     }
 
-    using PerPlanColumnMaps = std::unordered_map<const QueryPlan *, PrettyColumnNameMap>;
+    using PerPlanColumnMaps = UnorderedMapWithMemoryTracking<const QueryPlan *, PrettyColumnNameMap>;
 
     static void buildPrettyNamesForNode(
         const QueryPlan::Node * node,
         PrettyColumnNameMap & pretty_names,
         PrettyRuntimeFilterNameMap & runtime_filter_names,
         PrettySetNameMap & subquery_set_names,
-        PerPlanColumnMaps & per_plan_columns)
+        PerPlanColumnMaps & per_plan_columns,
+        bool only_built_child_plans,
+        CancellationBudget & budget,
+        FragmentWalk * fragment_walk = nullptr)
     {
         for (auto it = node->children.rbegin(); it != node->children.rend(); ++it)
-            buildPrettyNamesForNode(*it, pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns);
+            buildPrettyNamesForNode(
+                *it, pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans, budget, fragment_walk);
 
-        for (auto * child_plan : node->step->getChildPlans(/*for_explain=*/ true))
+        /// Continue into the fragment that sends to a receive step, so that the fragments are walked in the order of the
+        /// plan before the cut, as plain `EXPLAIN` walks it, and in the same naming scope.
+        if (fragment_walk)
+        {
+            if (auto it = fragment_walk->inputs.find(node->step.get()); it != fragment_walk->inputs.end())
+            {
+                const auto * sending_plan = it->second;
+                if (fragment_walk->visited.insert(sending_plan).second && sending_plan->getRootNode())
+                    buildPrettyNamesForNode(
+                        sending_plan->getRootNode(), pretty_names, runtime_filter_names, subquery_set_names, per_plan_columns,
+                        only_built_child_plans, budget, fragment_walk);
+            }
+        }
+
+        for (auto * child_plan :
+            only_built_child_plans ? node->step->getBuiltChildPlans() : node->step->getChildPlans(/*for_explain=*/ true))
         {
             if (child_plan && child_plan->getRootNode())
             {
@@ -620,7 +731,9 @@ namespace QueryPlanFormat
                 /// `materialize(materialize(...))`. Runtime-filter and subquery-set names are global ids,
                 /// so they stay shared across the whole tree.
                 auto & child_columns = per_plan_columns[child_plan];
-                buildPrettyNamesForNode(child_plan->getRootNode(), child_columns, runtime_filter_names, subquery_set_names, per_plan_columns);
+                buildPrettyNamesForNode(
+                    child_plan->getRootNode(), child_columns, runtime_filter_names, subquery_set_names, per_plan_columns,
+                    only_built_child_plans, budget, fragment_walk);
             }
         }
 
@@ -630,16 +743,18 @@ namespace QueryPlanFormat
         if (step_name == "Expression")
         {
             const auto & dag = static_cast<const ExpressionStep *>(step.get())->getExpression();
+            PrettyNodeCache cache;
             for (const auto * output : dag.getOutputs())
                 if (output->type != ActionsDAG::ActionType::INPUT)
-                    pretty_names[output->result_name] = PrettyColumnName(formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names));
+                    pretty_names[output->result_name] = PrettyColumnName(formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names, cache, budget, MAX_PRETTY_EXPRESSION_LENGTH));
         }
         else if (step_name == "Filter")
         {
             const auto & dag = static_cast<const FilterStep *>(step.get())->getExpression();
+            PrettyNodeCache cache;
             for (const auto * output : dag.getOutputs())
                 if (output->type != ActionsDAG::ActionType::INPUT)
-                    pretty_names[output->result_name] = PrettyColumnName(formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names));
+                    pretty_names[output->result_name] = PrettyColumnName(formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names, cache, budget, MAX_PRETTY_EXPRESSION_LENGTH));
         }
         else if (step_name == "Aggregating")
         {
@@ -658,9 +773,10 @@ namespace QueryPlanFormat
             const auto * having_step = static_cast<const TotalsHavingStep *>(step.get());
             if (const auto * dag = having_step->getActions())
             {
+                PrettyNodeCache cache;
                 for (const auto * output : dag->getOutputs())
                     if (output->type != ActionsDAG::ActionType::INPUT)
-                        pretty_names[output->result_name] = PrettyColumnName(formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names));
+                        pretty_names[output->result_name] = PrettyColumnName(formatNodePretty(output, pretty_names, runtime_filter_names, subquery_set_names, cache, budget, MAX_PRETTY_EXPRESSION_LENGTH));
             }
         }
         else if (step_name == "Window")
@@ -680,7 +796,7 @@ namespace QueryPlanFormat
             else
                 build_column = trimColumnIdentifier(filter_col);
 
-            String build_table = findSourceTableName(node);
+            String build_table = findSourceTableName(node, fragment_walk ? &fragment_walk->inputs : nullptr);
             runtime_filter_names.try_emplace(rf_step->getFilterName(),
                 RuntimeFilterInfo{std::move(pretty_name), std::move(build_column), std::move(build_table)});
         }
@@ -694,7 +810,8 @@ namespace QueryPlanFormat
                     prewhere->prewhere_column_name,
                     pretty_names,
                     runtime_filter_names,
-                    subquery_set_names);
+                    subquery_set_names,
+                    budget);
             }
             if (auto row_level = source->getRowLevelFilter())
             {
@@ -703,7 +820,8 @@ namespace QueryPlanFormat
                     row_level->column_name,
                     pretty_names,
                     runtime_filter_names,
-                    subquery_set_names);
+                    subquery_set_names,
+                    budget);
             }
 
             if (step_name == "ReadFromMergeTree")
@@ -716,7 +834,8 @@ namespace QueryPlanFormat
                         deferred_row_level_filter->column_name,
                         pretty_names,
                         runtime_filter_names,
-                        subquery_set_names);
+                        subquery_set_names,
+                        budget);
                 }
                 if (auto deferred_prewhere = read_from_merge_tree_step->getDeferredPrewhereInfo())
                 {
@@ -725,13 +844,30 @@ namespace QueryPlanFormat
                         deferred_prewhere->prewhere_column_name,
                         pretty_names,
                         runtime_filter_names,
-                        subquery_set_names);
+                        subquery_set_names,
+                        budget);
                 }
             }
         }
     }
 
-    PrettyNamesPerPlan buildPrettyNamesPerPlan(const QueryPlan & plan)
+    static PrettyNamesPerPlan makePrettyNamesPerPlan(
+        PerPlanColumnMaps per_plan_columns,
+        const PrettyRuntimeFilterNameMap & runtime_filter_names,
+        const PrettySetNameMap & subquery_set_names)
+    {
+        PrettyNamesPerPlan result;
+        for (auto & [plan_ptr, columns] : per_plan_columns)
+        {
+            /// Subquery-set names are global; expose them in every plan's map so set references resolve.
+            for (const auto & [hash, name] : subquery_set_names)
+                columns[PreparedSets::toString(hash, {})] = PrettyColumnName(name);
+            result.names.emplace(plan_ptr, PrettyNames{std::move(columns), runtime_filter_names});
+        }
+        return result;
+    }
+
+    PrettyNamesPerPlan buildPrettyNamesPerPlan(const QueryPlan & plan, bool only_built_child_plans)
     {
         /// Runtime-filter and subquery-set names are global ids; keep them shared across the whole tree
         /// so their numbering stays consistent regardless of plan boundaries. Only column names are scoped.
@@ -742,18 +878,35 @@ namespace QueryPlanFormat
         /// Reserve the top plan's slot first so it is keyed even if it has no expression columns.
         auto & top_columns = per_plan_columns[&plan];
         auto * root = plan.getRootNode();
+        auto check = makeCancellationCheck("EXPLAIN");
+        CancellationBudget budget(check);
         if (root)
-            buildPrettyNamesForNode(root, top_columns, runtime_filter_names, subquery_set_names, per_plan_columns);
+            buildPrettyNamesForNode(root, top_columns, runtime_filter_names, subquery_set_names, per_plan_columns, only_built_child_plans, budget);
 
-        PrettyNamesPerPlan result;
-        for (auto & [plan_ptr, columns] : per_plan_columns)
-        {
-            /// Subquery-set names are global; expose them in every plan's map so set references resolve.
-            for (const auto & [hash, name] : subquery_set_names)
-                columns[PreparedSets::toString(hash, {})] = PrettyColumnName(name);
-            result.names.emplace(plan_ptr, PrettyNames{std::move(columns), runtime_filter_names});
-        }
-        return result;
+        return makePrettyNamesPerPlan(std::move(per_plan_columns), runtime_filter_names, subquery_set_names);
+    }
+
+    PrettyNamesPerPlan buildPrettyNamesForFragments(const VectorWithMemoryTracking<const QueryPlan *> & fragment_plans, const FragmentInputs & fragment_inputs)
+    {
+        PrettyRuntimeFilterNameMap runtime_filter_names;
+        PrettySetNameMap subquery_set_names;
+        PerPlanColumnMaps per_plan_columns;
+        /// The fragments were one plan before the cut, so they share one column naming scope.
+        PrettyColumnNameMap fragment_columns;
+
+        FragmentWalk fragment_walk{.inputs = fragment_inputs, .visited = {}};
+        auto check = makeCancellationCheck("EXPLAIN");
+        CancellationBudget budget(check);
+        for (const auto * plan : fragment_plans)
+            if (fragment_walk.visited.insert(plan).second && plan->getRootNode())
+                buildPrettyNamesForNode(
+                    plan->getRootNode(), fragment_columns, runtime_filter_names, subquery_set_names, per_plan_columns,
+                    /*only_built_child_plans=*/ false, budget, &fragment_walk);
+
+        for (const auto * plan : fragment_plans)
+            per_plan_columns[plan] = fragment_columns;
+
+        return makePrettyNamesPerPlan(std::move(per_plan_columns), runtime_filter_names, subquery_set_names);
     }
 
 }
