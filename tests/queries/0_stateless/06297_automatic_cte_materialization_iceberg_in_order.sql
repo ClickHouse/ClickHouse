@@ -11,6 +11,7 @@ SET enable_parallel_replicas = 0;
 SET enable_automatic_cte_materialization = 1;
 -- CI randomizes it, and any context enabling it makes a CTE inlined.
 SET optimize_aggregation_in_order = 0;
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1, allow_experimental_iceberg_compaction = 0, use_iceberg_metadata_files_cache = 0, iceberg_delete_data_on_drop = 0, async_insert = 0;
 
 CREATE TEMPORARY TABLE iceberg_path AS
