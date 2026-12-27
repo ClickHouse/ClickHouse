@@ -526,7 +526,7 @@ scope_guard MergeTreeTransaction::beforeCommit()
 /// table stamps). An exception escaping any of these means in-memory and durable state
 /// diverged — `std::terminate` lets the next restart re-derive consistency from the log.
 /// Swallowing would leave partial finalization that nothing reconciles.
-void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
+void MergeTreeTransaction::afterCommit(CSN assigned_csn, bool memory_is_ahead) noexcept
 {
     auto blocker = CannotAllocateThreadFaultInjector::blockFaultInjections();
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
@@ -562,7 +562,7 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
     /// answer after restart.
     for (const auto & part : created_parts)
     {
-        part->version->setAndStoreCreationCSN(assigned_csn);
+        part->version->setAndStoreCreationCSN(assigned_csn, memory_is_ahead);
     }
 
     for (const auto & removed : removed_parts)
@@ -597,6 +597,14 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
     [[maybe_unused]] CSN prev_value = csn.exchange(assigned_csn);
     chassert(prev_value == Tx::CommittingCSN);
     notifyStateChange();
+}
+
+void MergeTreeTransaction::setCreationCSNInMemory(CSN assigned_csn)
+{
+    /// The next writer needs nothing else: the removed parts are not active any more
+    std::lock_guard lock{mutex};
+    for (const auto & part : creating_parts)
+        part->version->setCreationCSNInMemory(assigned_csn);
 }
 
 bool MergeTreeTransaction::claimRollback() noexcept

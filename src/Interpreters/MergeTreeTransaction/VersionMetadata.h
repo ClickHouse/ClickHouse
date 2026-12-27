@@ -113,7 +113,11 @@ public:
     bool isVisibleByLatestSnapshot();
 
     /// Sets `creation_csn` when a transaction commits.
-    void setAndStoreCreationCSN(CSN csn);
+    /// `memory_is_ahead`: the csn is set in memory already, so look for it in the stored info.
+    void setAndStoreCreationCSN(CSN csn, bool memory_is_ahead = false);
+
+    /// Without storing: `setAndStoreCreationCSN` must follow.
+    void setCreationCSNInMemory(CSN csn);
 
     /// Sets `removal_csn` when a transaction commits.
     void setAndStoreRemovalCSN(CSN csn);
@@ -258,13 +262,14 @@ protected:
     virtual VersionInfo readMetadata() = 0;
 
     /// Applies `update_info_func` to metadata and stores it, retrying up to `MAX_RETRIES` times on `TOO_OLD_VERSION`.
-    /// On the first attempt uses in-memory metadata; subsequent attempts reload from storage.
+    /// On the first attempt uses in-memory metadata, unless `memory_is_ahead`; subsequent attempts reload from storage.
     /// Each iteration: loads info → applies `update_info_func` → if it returns `false`, skips storing and returns
     /// immediately; otherwise adjusts CSNs → validates → stores.
     /// Sets the updated metadata in memory after successful persistence.
     /// Used by `setAndStoreCreationCSN`, `setAndStoreRemovalCSN`, `setAndStoreCreationTID`, and `setAndStoreRemovalTID`.
     /// Returns whether the write landed.
-    bool updateInfoWithRefreshDataThenStoreAndSetMetadata(std::function<bool(VersionInfo & current_info)> update_info_func);
+    bool updateInfoWithRefreshDataThenStoreAndSetMetadata(
+        std::function<bool(VersionInfo & current_info)> update_info_func, bool memory_is_ahead = false);
 
     /// Same contract as `updateInfoWithRefreshDataThenStoreAndSetMetadata`, but persists the part
     /// znode in one Multi together with a `Check` on the removal lock identified by `lock_fingerprint`.
