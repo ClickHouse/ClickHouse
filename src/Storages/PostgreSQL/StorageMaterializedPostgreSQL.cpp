@@ -106,7 +106,9 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
             /* is_materialized_postgresql_database */false);
 
     replication_handler->addStorage(remote_table_name, this);
-    replication_handler->startup(/* delayed */is_attach);
+    /// CREATE loads the snapshot here, so that its error fails the query. ATTACH starts the replication in `startup`.
+    if (!is_attach)
+        replication_handler->startup(/* delayed */ false);
 }
 
 
@@ -253,6 +255,21 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
     auto nested_metadata = nested_storage->getInMemoryMetadataPtr(getContext(), false);
     setInMemoryMetadata(*nested_metadata);
     has_nested.store(true);
+}
+
+
+StorageMaterializedPostgreSQL::~StorageMaterializedPostgreSQL()
+{
+    /// `shutdown` may not have been called, and the handler's tasks use the members declared after `replication_handler`.
+    replication_handler.reset();
+}
+
+
+void StorageMaterializedPostgreSQL::startup()
+{
+    std::lock_guard lock(replication_handler_mutex);
+    if (replication_handler && is_attach)
+        replication_handler->startup(/* delayed */ true);
 }
 
 
@@ -430,7 +447,7 @@ std::optional<UInt64> StorageMaterializedPostgreSQL::totalBytes(ContextPtr query
 void StorageMaterializedPostgreSQL::read(
         QueryPlan & query_plan,
         const Names & column_names,
-        const StorageSnapshotPtr & /*storage_snapshot*/,
+        const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info,
         ContextPtr context_,
         QueryProcessingStage::Enum processed_stage,
@@ -439,7 +456,7 @@ void StorageMaterializedPostgreSQL::read(
 {
     auto nested_table = getNested();
 
-    readFinalFromNestedStorage(query_plan, nested_table, column_names,
+    readFinalFromNestedStorage(query_plan, nested_table, column_names, storage_snapshot,
             query_info, context_, processed_stage, max_block_size, num_streams);
 
     auto lock = lockForShare(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
