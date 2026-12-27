@@ -42,6 +42,18 @@ namespace ErrorCodes
 namespace
 {
 
+DataTypes getSetElementTypes(const ColumnsWithTypeAndName & set, const String & in_function_name, const DataTypePtr & probe_type, const Settings & settings)
+{
+    if (set.empty())
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Function '{}' second argument evaluated to Block with no columns",
+            in_function_name);
+
+    /// Match PlannerActionsVisitor even when stored keys retain a Dynamic alternative.
+    return Set::getElementTypes(getInKeyColumnTypes(probe_type), settings[Setting::transform_null_in]);
+}
+
 class CollectSetsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSetsVisitor>
 {
 public:
@@ -120,22 +132,29 @@ public:
                 : getSetElementsForConstantValue(
                       in_first_argument->getResultType(), constant_node->getColumn(), constant_node->getResultType(), params);
 
-            if (set.empty())
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "Function '{}' second argument evaluated to Block with no columns",
-                    function_node->getFunctionName());
-
-            /// Look up literal sets by the probe's types, even when their stored keys retain a
-            /// `Dynamic` alternative for comparison.
-            auto set_element_types = Set::getElementTypes(
-                getInKeyColumnTypes(in_first_argument->getResultType()), settings[Setting::transform_null_in]);
+            auto set_element_types = getSetElementTypes(set, function_node->getFunctionName(), in_first_argument->getResultType(), settings);
             auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
 
             if (sets.findTuple(set_key, set_element_types))
                 return;
 
             sets.addFromTuple(set_key, /*ast=*/ nullptr, std::move(set), settings, std::move(set_element_types), in_second_argument->clone());
+        }
+        else if (auto scalar_column = tryGetScalarConstantColumn(in_second_argument, planner_context.getQueryContext()))
+        {
+            auto set = getSetElementsForConstantValue(
+                in_first_argument->getResultType(), scalar_column, in_second_argument->getResultType(),
+                GetSetElementParams{
+                    .transform_null_in = settings[Setting::transform_null_in],
+                    .forbid_unknown_enum_values = settings[Setting::validate_enum_literals_in_operators],
+                });
+            auto set_element_types = getSetElementTypes(set, function_node->getFunctionName(), in_first_argument->getResultType(), settings);
+            auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
+
+            if (sets.findTuple(set_key, set_element_types))
+                return;
+
+            sets.addFromTuple(set_key, in_second_argument->toAST(), std::move(set), settings, std::move(set_element_types));
         }
         else if (in_second_argument_node_type == QueryTreeNodeType::QUERY ||
             in_second_argument_node_type == QueryTreeNodeType::UNION ||
