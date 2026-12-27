@@ -32,6 +32,7 @@ class ArrayJoinAction
 {
 public:
     NameSet columns;
+    NameSet only_sizes_columns;
     bool is_left = false;
     bool is_unaligned = false;
     bool array_join_use_nulls = false;

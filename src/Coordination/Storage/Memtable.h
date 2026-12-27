@@ -1,11 +1,11 @@
 #pragma once
 
+#include <Coordination/ChildNameHash.h>
 #include <Coordination/Storage/Common.h>
 #include <Common/Arena.h>
-#include <base/StringViewHash.h>
 #include <base/defines.h>
 
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashSet.h>
 
 #include <string_view>
 #include <vector>
@@ -33,8 +33,8 @@ struct ChildrenSet2
         struct StrHash
         {
             using is_transparent = void;
-            size_t operator()(std::string_view s) const { return StringViewHash()(s); }
-            size_t operator()(const Entry & e) const { return StringViewHash()(e.str()); }
+            size_t operator()(std::string_view s) const { return DB::ChildNameHash()(s); }
+            size_t operator()(const Entry & e) const { return DB::ChildNameHash()(e.str()); }
         };
         struct StrEq
         {
@@ -47,7 +47,7 @@ struct ChildrenSet2
 
     /// Logically this is a map from string_view to NodeAction.
     /// We use set to pack the key+value into 16 bytes instead of 24.
-    using Set = absl::flat_hash_set<Entry, Entry::StrHash, Entry::StrEq>;
+    using Set = DB::AbslFlatHashSet<Entry, Entry::StrHash, Entry::StrEq>;
     Set set;
 
     /// If name is not in the set, copies name into arena and adds to the set.

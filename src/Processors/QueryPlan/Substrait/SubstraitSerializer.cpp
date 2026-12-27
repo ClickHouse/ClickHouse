@@ -14,7 +14,7 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -999,6 +999,7 @@ void disableSubstraitIncompatiblePlanning(const ContextMutablePtr & context)
     context->setSetting("correlated_subqueries_use_in_memory_buffer", false); /// No Substrait form for this.
     context->setSetting("optimize_trivial_group_by_limit_query", false); /// Should be possible in future.
     context->setSetting("enable_parallel_replicas", Field(0)); /// A read split among replicas has no Substrait form.
+    context->setSetting("make_distributed_plan", false); /// The exchange steps of a distributed plan have no Substrait form.
 }
 
 QueryPlanOptimizationSettings makeSubstraitCompatibleOptimizationSettings(const ContextPtr & context)

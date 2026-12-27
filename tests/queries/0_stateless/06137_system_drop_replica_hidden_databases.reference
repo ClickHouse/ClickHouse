@@ -1,0 +1,10 @@
+-- no privileges: the databases are hidden, and the denial does not name them
+0
+Code: 497, global grant, named:
+Code: 497, global grant, named:
+-- only the Atomic database is visible: the denial does not name the hidden Replicated database
+Code: 497, global grant, named:
+Code: 497, global grant, named:
+-- all databases are visible: the denial names the databases without the privilege
+Code: 497, list of databases, named: atomic replicated
+Code: 497, list of databases, named: replicated

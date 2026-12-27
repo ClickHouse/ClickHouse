@@ -3,8 +3,8 @@
 #include <mutex>
 #include <unordered_set>
 #include <base/chrono_io.h>
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <ranges>
+#include <algorithm>
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -12,6 +12,8 @@
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/randomSeed.h>
 #include <Common/scope_guard_safe.h>
@@ -122,9 +124,10 @@ public:
         auto * ptr = repository.get();
         repositories.emplace(ptr, RepositoryInfo{std::move(repository), {}});
         need_collect_object_configs = true;
+        has_uncollected_changes = true;
     }
 
-    void removeConfigRepository(Repository * repository)
+    void removeConfigRepository(Repository * repository, bool objects_removed = false)
     {
         std::lock_guard lock{mutex};
         auto it = repositories.find(repository);
@@ -132,6 +135,8 @@ public:
             return;
         repositories.erase(it);
         need_collect_object_configs = true;
+        if (!objects_removed)
+            has_uncollected_changes = true;
     }
 
     void setConfigSettings(const ExternalLoaderConfigSettings & settings_)
@@ -144,9 +149,28 @@ public:
     {
         std::unordered_map<String /* object's name */, std::shared_ptr<const ObjectConfig>> configs_by_name;
         size_t counter = 0;
+        bool has_duplicate_names = false;
     };
 
     using ObjectConfigsPtr = std::shared_ptr<const ObjectConfigs>;
+
+    /// Names of the repository's objects, or nothing if removing it needs the whole configuration applied again.
+    std::optional<Strings> getObjectNamesToRemove(Repository * repository, const ObjectConfigsPtr & applied_configs)
+    {
+        std::lock_guard lock{mutex};
+        if (!object_configs || object_configs != applied_configs || object_configs->has_duplicate_names || has_uncollected_changes)
+            return {};
+
+        auto it = repositories.find(repository);
+        if (it == repositories.end())
+            return {};
+
+        Strings names;
+        for (const auto & [path, file_info] : it->second.files)
+            for (const auto & [object_name, key_in_config] : file_info.objects)
+                names.push_back(object_name);
+        return names;
+    }
 
     /// Reads all repositories.
     ObjectConfigsPtr read()
@@ -201,7 +225,7 @@ private:
             if (only_repository_name && (repository->getName() != *only_repository_name))
                 continue;
 
-            for (auto & file_info : repository_info.files | boost::adaptors::map_values)
+            for (auto & file_info : repository_info.files | std::views::values)
                 file_info.in_use = false;
 
             Strings existing_paths;
@@ -211,7 +235,7 @@ private:
                     existing_paths.push_back(*only_path);
             }
             else
-                boost::copy(repository->getAllLoadablesDefinitionNames(), std::back_inserter(existing_paths));
+                std::ranges::copy(repository->getAllLoadablesDefinitionNames(), std::back_inserter(existing_paths));
 
             for (const auto & path : existing_paths)
             {
@@ -220,7 +244,10 @@ private:
                 {
                     FileInfo & file_info = it->second;
                     if (readFileInfo(file_info, *repository, path))
+                    {
                         need_collect_object_configs = true;
+                        has_uncollected_changes = true;
+                    }
                 }
                 else
                 {
@@ -229,6 +256,7 @@ private:
                     {
                         repository_info.files.emplace(path, std::move(file_info));
                         need_collect_object_configs = true;
+                        has_uncollected_changes = true;
                     }
                 }
             }
@@ -250,6 +278,7 @@ private:
                 for (const String & deleted_path : deleted_paths)
                     repository_info.files.erase(deleted_path);
                 need_collect_object_configs = true;
+                has_uncollected_changes = true;
             }
         }
     }
@@ -370,6 +399,7 @@ private:
                     }
                     else
                     {
+                        new_configs->has_duplicate_names = true;
                         const auto & already_added = already_added_it->second;
                         if (!already_added->from_temp_repository && !repository->isTemporary())
                         {
@@ -387,6 +417,7 @@ private:
 
         new_configs->counter = counter++;
         object_configs = new_configs;
+        has_uncollected_changes = false;
     }
 
     const String type_name;
@@ -397,6 +428,8 @@ private:
     std::unordered_map<Repository *, RepositoryInfo> repositories;
     ObjectConfigsPtr object_configs;
     bool need_collect_object_configs = false;
+    /// Like `need_collect_object_configs`, but not set when the caller removed the objects of a removed repository itself.
+    bool has_uncollected_changes = false;
     size_t counter = 0;
 };
 
@@ -526,13 +559,7 @@ public:
         for (const auto & [name, _] : removed)
         {
             if (auto it = infos.find(name); it != infos.end())
-            {
-                auto & info = it->second;
-                if (info.loaded() || info.isLoading())
-                    LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", name);
-                cancelLoading(info);
-                infos.erase(it);
-            }
+                removeInfo(it);
         }
 
         /// Assigned only after the changes are applied, so a call that threw is not skipped when retried.
@@ -542,6 +569,33 @@ public:
         /// or maybe we have just removed object which were been loaded,
         /// so we should notify `event` to recheck conditions in load() and loadAll() now.
         event.notify_all();
+    }
+
+    bool removeObjects(
+        const std::function<std::optional<Strings>(const ObjectConfigsPtr &)> & get_names,
+        const std::function<void()> & remove_repository)
+    {
+        /// Destroyed after `mutex` and `config_mutex` are unlocked.
+        std::vector<LoadableMutablePtr> removed_objects;
+        std::lock_guard config_lock{config_mutex};
+        auto names = get_names(configs);
+        if (!names)
+            return false;
+        /// Allocated before anything is changed.
+        removed_objects.reserve(names->size());
+        remove_repository();
+
+        std::lock_guard lock{mutex};
+        for (const auto & name : *names)
+        {
+            if (auto it = infos.find(name); it != infos.end())
+            {
+                removed_objects.push_back(it->second.object);
+                removeInfo(it);
+            }
+        }
+        event.notify_all();
+        return true;
     }
 
     /// Sets whether all the objects from the configuration should be always loaded (even if they aren't used).
@@ -968,16 +1022,33 @@ private:
             event.wait_for(lock, timeout, pred);
     }
 
+    /// Returns the name of the object loaded by `loading_id` if the current loading of `name` waits for it,
+    /// directly or through the loadings it waits for.
+    std::optional<String> findLoadingWaitCycle(const String & name, size_t loading_id) const
+    {
+        UnorderedSetWithMemoryTracking<size_t> visited;
+        const String * next = &name;
+        while (next)
+        {
+            const Info * info = getInfo(*next);
+            next = nullptr;
+            if (!info || !info->isLoading() || !visited.insert(info->loading_id).second)
+                break;
+            if (info->loading_id == loading_id)
+                return info->name;
+            auto waited = object_waited_by_loading.find(info->loading_id);
+            if (waited == object_waited_by_loading.end())
+                break;
+            /// A waiter whose object already reached the `state_id` it waits for is waking up, not blocked.
+            const Info * waited_info = getInfo(waited->second.name);
+            if (waited_info && waited_info->state_id < waited->second.min_id)
+                next = &waited->second.name;
+        }
+        return {};
+    }
+
     Info * loadImpl(const String & name, Duration timeout, bool forced_to_reload, std::unique_lock<std::mutex> & lock)
     {
-        /// Detect circular dependencies: if this thread is already loading the requested object
-        /// (e.g. a dictionary depends on a Merge table that depends back on the same dictionary),
-        /// waiting would deadlock because we are the ones who are supposed to finish loading it.
-        if (objects_being_loaded_by_current_thread().contains(name))
-            throw Exception(ErrorCodes::DEADLOCK_AVOIDED,
-                "Circular dependency detected: {} '{}' is being loaded by the current thread"
-                " and loading it again would cause a deadlock", type_name, name);
-
         std::optional<size_t> min_id;
         Info * info = nullptr;
         auto pred = [&]
@@ -995,6 +1066,36 @@ private:
             /// Wait for the next event if loading wasn't completed, or stop otherwise.
             return (info->state_id >= min_id);
         };
+
+        /// A loading thread must not wait for an object whose loading waits, directly or through other loadings, for its own.
+        std::optional<size_t> registered_wait;
+        SCOPE_EXIT({
+            if (registered_wait)
+            {
+                if (!lock.owns_lock())
+                    lock.lock();
+                object_waited_by_loading.erase(*registered_wait);
+            }
+        });
+        if (timeout != NO_WAIT && !pred())
+        {
+            if (const CurrentLoading current = currentLoading(); current.dispatcher == this)
+            {
+                size_t current_loading_id = current.loading_id;
+                if (auto blocked = findLoadingWaitCycle(name, current_loading_id))
+                {
+                    if (*blocked == name)
+                        throw Exception(ErrorCodes::DEADLOCK_AVOIDED,
+                            "Circular dependency detected: {} '{}' is being loaded by the current thread"
+                            " and loading it again would cause a deadlock", type_name, name);
+                    throw Exception(ErrorCodes::DEADLOCK_AVOIDED,
+                        "Circular dependency detected: {} '{}' cannot be loaded before {} '{}', which is being loaded"
+                        " by the current thread, and waiting for it would cause a deadlock", type_name, name, type_name, *blocked);
+                }
+                if (object_waited_by_loading.emplace(current_loading_id, WaitedObject{name, *min_id}).second)
+                    registered_wait = current_loading_id;
+            }
+        }
 
         waitForLoading(lock, timeout, pred);
         return info;
@@ -1125,12 +1226,27 @@ private:
         info.loading_end_time = std::chrono::system_clock::now();
     }
 
-    /// Returns a thread-local set of object names currently being loaded by the current thread.
-    /// Used to detect circular dependencies that would cause a deadlock.
-    static std::unordered_set<String> & objects_being_loaded_by_current_thread()
+    /// Allocates nothing except logging.
+    void removeInfo(std::unordered_map<String, Info>::iterator it)
     {
-        thread_local std::unordered_set<String> names;
-        return names;
+        auto & info = it->second;
+        if (info.loaded() || info.isLoading())
+            LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", info.name);
+        cancelLoading(info);
+        infos.erase(it);
+    }
+
+    /// The loading run by the current thread. Loading IDs are per dispatcher.
+    struct CurrentLoading
+    {
+        const LoadingDispatcher * dispatcher = nullptr;
+        size_t loading_id = 0;
+    };
+
+    static CurrentLoading & currentLoading()
+    {
+        thread_local CurrentLoading current;
+        return current;
     }
 
     /// Does the loading, possibly in the separate thread.
@@ -1165,13 +1281,10 @@ private:
             if (forced_to_reload)
                 previous_version_as_base_for_loading = nullptr; /// Need complete reloading, cannot use the previous version.
 
-            /// Track that this thread is loading this object to detect circular dependencies.
-            auto & loading_set = objects_being_loaded_by_current_thread();
-            loading_set.insert(name);
-            SCOPE_EXIT({ loading_set.erase(name); });
-
             auto previous_stop_token = std::exchange(current_loading_stop_token, info->stop_source.get_token());
             SCOPE_EXIT({ current_loading_stop_token = std::move(previous_stop_token); });
+            auto previous_loading = std::exchange(currentLoading(), CurrentLoading{this, loading_id});
+            SCOPE_EXIT({ currentLoading() = previous_loading; });
 
             /// Loading.
             auto [new_object, new_exception] = loadSingleObject(name, *info->config, previous_version_as_base_for_loading);
@@ -1242,7 +1355,7 @@ private:
         size_t loading_id,
         LoadablePtr previous_version,
         LoadableMutablePtr new_object,
-        std::exception_ptr new_exception,
+        const std::exception_ptr & new_exception,
         size_t error_count,
         const LoadingGuardForAsyncLoad &)
     {
@@ -1392,7 +1505,7 @@ private:
     const LoggerPtr log;
     const ExternalLoader & external_loader;
 
-    /// Serializes setConfiguration(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
+    /// Serializes setConfiguration() and removeObjects(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
     /// Nothing run under it (`read_configs`, repository callbacks, synchronous loads, destructors) may call setConfiguration().
     std::mutex config_mutex;
     mutable std::mutex mutex;
@@ -1405,6 +1518,13 @@ private:
     std::unordered_map<size_t, ThreadFromGlobalPool> loading_threads;
     std::vector<size_t> recently_finished_loadings;
     std::unordered_map<std::thread::id, size_t> min_id_to_finish_loading_dependencies;
+    /// The object a loading thread waits for in `loadImpl` and the `state_id` that ends the wait, by the ID of its loading.
+    struct WaitedObject
+    {
+        String name;
+        size_t min_id;
+    };
+    UnorderedMapWithMemoryTracking<size_t, WaitedObject> object_waited_by_loading;
     size_t next_id_counter = 1; /// should always be > 0
     mutable pcg64 rnd_engine{randomSeed()};
 };
@@ -1532,6 +1652,14 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
 
     return [this, ptr, name]()
     {
+        auto get_names = [&](const LoadablesConfigReader::ObjectConfigsPtr & applied_configs)
+        {
+            return config_files_reader->getObjectNamesToRemove(ptr, applied_configs);
+        };
+        auto remove_repository = [&] { config_files_reader->removeConfigRepository(ptr, /* objects_removed */ true); };
+        if (loading_dispatcher->removeObjects(get_names, remove_repository))
+            return;
+
         loading_dispatcher->setConfiguration([&]
         {
             config_files_reader->removeConfigRepository(ptr);
@@ -1683,7 +1811,7 @@ template <typename ReturnType, typename>
 ReturnType ExternalLoader::reloadAllTriedToLoad() const
 {
     std::unordered_set<String> names;
-    boost::range::copy(getAllTriedToLoadNames(), std::inserter(names, names.end()));
+    std::ranges::copy(getAllTriedToLoadNames(), std::inserter(names, names.end()));
     return loadOrReload<ReturnType>([&names](const String & name) { return names.contains(name); });
 }
 

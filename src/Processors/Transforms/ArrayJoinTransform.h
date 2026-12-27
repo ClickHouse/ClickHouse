@@ -22,12 +22,13 @@ public:
 
     String getName() const override { return "ArrayJoinTransform"; }
 
-    static Block transformHeader(const Block & header, const Names & array_join_columns, bool array_join_use_nulls = false);
+    static Block transformHeader(const Block & header, const Names & array_join_columns, const NameSet & only_sizes_columns = {}, bool array_join_use_nulls = false);
 
 protected:
     void consume(Chunk chunk) override;
     bool canGenerate() override;
     Chunk generate() override;
+    bool passesMarkers() const override { return true; }
 
 private:
     ArrayJoinActionPtr array_join;
