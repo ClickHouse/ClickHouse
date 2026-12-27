@@ -58,7 +58,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, tempfile.NamedTem
     for mode in ("valid", "ignore", "offset", "size"):
         query = f"""
             SELECT sum(x) FROM url('http://127.0.0.1:{server.server_port}/{mode}/*.csv', CSV, 'x UInt64')
-            SETTINGS allow_url_wildcard_from_index_pages=1, use_page_cache_for_object_storage=1, use_reader_executor=0,
+            SETTINGS use_page_cache_for_object_storage=1, use_reader_executor=0,
                      page_cache_block_size=65536, page_cache_lookahead_blocks=1, http_max_tries=1
         """
         result = subprocess.run(shlex.split(os.environ["CLICKHOUSE_LOCAL"]) + ["--config-file", config.name, "-q", query],

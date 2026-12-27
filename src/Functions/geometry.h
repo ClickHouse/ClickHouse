@@ -27,7 +27,8 @@ namespace ErrorCodes
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 }
 
-/// Must match the global discriminators of the Geometry Variant type.
+/// Must match the global discriminators of the Geometry Variant type (`GeometryDiscriminator`),
+/// except `GeometryCollection`: it is not a nested array of points, and the code that uses this enum does not support it.
 enum class GeometryColumnType
 {
     Linestring = 0,

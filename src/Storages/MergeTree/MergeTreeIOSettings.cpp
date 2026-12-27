@@ -41,7 +41,9 @@ namespace Setting
     extern const SettingsUInt64 merge_tree_min_rows_for_seek;
     extern const SettingsBool enable_reads_from_columns_cache;
     extern const SettingsBool enable_writes_to_columns_cache;
+    extern const SettingsBool columns_cache_wait_for_concurrent_fills;
     extern const SettingsUInt64 merge_tree_coarse_index_granularity;
+    extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 merge_tree_generic_exclusion_search_max_steps;
     extern const SettingsUInt64 predicate_statistics_sample_rate;
     extern const SettingsBool use_page_cache_lookahead_for_text_index;
@@ -184,11 +186,13 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createFromContext(const Context
     result.query_condition_cache_settings_salt = queryConditionCacheSettingsSalt(settings);
     result.enable_columns_cache_reads = settings[Setting::enable_reads_from_columns_cache];
     result.enable_columns_cache_writes = settings[Setting::enable_writes_to_columns_cache];
+    result.columns_cache_wait_for_concurrent_fills = settings[Setting::columns_cache_wait_for_concurrent_fills];
     result.use_deserialization_prefixes_cache = settings[Setting::merge_tree_use_deserialization_prefixes_cache];
     result.use_prefixes_deserialization_thread_pool = settings[Setting::merge_tree_use_prefixes_deserialization_thread_pool];
     result.prefetch_json_shared_data_substreams = settings[Setting::merge_tree_prefetch_json_shared_data_substreams];
     result.object_shared_data_max_sub_object_paths_to_read_separately = settings[Setting::object_shared_data_max_sub_object_paths_to_read_separately];
     result.secondary_indices_enable_bulk_filtering = settings[Setting::secondary_indexes_enable_bulk_filtering];
+    result.bulk_filtering_chunk_size = settings[Setting::max_block_size];
     result.merge_tree_min_bytes_for_seek = settings[Setting::merge_tree_min_bytes_for_seek];
     result.merge_tree_min_rows_for_seek = settings[Setting::merge_tree_min_rows_for_seek];
     result.merge_tree_coarse_index_granularity = settings[Setting::merge_tree_coarse_index_granularity];
