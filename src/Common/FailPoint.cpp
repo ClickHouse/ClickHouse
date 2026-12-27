@@ -480,6 +480,7 @@ namespace DB
     PAUSEABLE(merge_tree_load_outdated_parts_pause) \
     ONCE(merge_tree_load_part_io_error) \
     REGULAR(restore_part_inject_no_space_error) \
+    REGULAR(merge_tree_transaction_fail_after_empty_part_rename) \
     PAUSEABLE(smt_mutate_task_pause_in_prepare) \
     PAUSEABLE(smt_merge_selecting_task_pause_when_scheduled) \
     REGULAR(smt_merge_selecting_task_reach_memory_limit) \
