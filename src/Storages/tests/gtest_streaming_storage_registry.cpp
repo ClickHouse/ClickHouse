@@ -153,12 +153,14 @@ public:
 constexpr size_t tables_num = 1024;
 }
 
-/// `shutdown` latches the singleton registry (`registerTable` throws afterwards), so this test is
-/// declared last on purpose; every registered table must still be shut down exactly once.
+/// Name-based ids keep the memory database out of the UUID-mapping path, and a
+/// local registry instance keeps this destructive shutdown test independent of
+/// the process-wide singleton, so repeat/shuffle runs stay valid.
 TEST(StreamingStorageRegistry, ShutdownShutsDownEveryRegisteredTableExactlyOnce)
 {
     const ContextMutablePtr context = getContext().context;
     DatabaseCatalog & catalog = DatabaseCatalog::instance();
+    StreamingStorageRegistry registry;
 
     const String database_name = "gtest_streaming_registry";
     auto database = std::make_shared<DatabaseMemory>(database_name, context);
@@ -168,13 +170,13 @@ TEST(StreamingStorageRegistry, ShutdownShutsDownEveryRegisteredTableExactlyOnce)
     for (size_t i = 0; i < tables_num; ++i)
     {
         const String table_name = "t" + toString(i);
-        auto storage = std::make_shared<CountingStorage>(StorageID(database_name, table_name, UUIDHelpers::generateV4()));
+        auto storage = std::make_shared<CountingStorage>(StorageID(database_name, table_name));
         database->attachTable(context, table_name, storage, table_name);
-        StreamingStorageRegistry::instance().registerTable(storage->getStorageID());
+        registry.registerTable(storage->getStorageID());
         storages.push_back(std::move(storage));
     }
 
-    StreamingStorageRegistry::instance().shutdown();
+    registry.shutdown();
 
     for (size_t i = 0; i < tables_num; ++i)
     {
