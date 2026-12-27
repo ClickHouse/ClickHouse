@@ -1,3 +1,4 @@
+#include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/Collator.h>
 #include <Core/Field.h>
 #include <Core/SortDescription.h>
@@ -6,7 +7,10 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
+#include <Processors/ISimpleTransform.h>
+#include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -286,7 +290,172 @@ static PrewhereInfoPtr buildTopKDynamicFilterPrewhereForRead(
     return prewhere_info;
 }
 
-size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes*/, const Optimization::ExtraSettings & settings)
+namespace
+{
+
+/// Publish only rows that reached the aggregate. A better value in a rejected row
+/// must never cause the reader to skip a granule.
+class PublishExtremumTransform final : public ISimpleTransform
+{
+public:
+    PublishExtremumTransform(SharedHeader header, size_t position_, TopKThresholdTrackerPtr tracker_)
+        : ISimpleTransform(header, header, true), position(position_), tracker(std::move(tracker_)) {}
+
+    String getName() const override { return "PublishExtremumTransform"; }
+
+    void transform(Chunk & chunk) override
+    {
+        if (!chunk.getNumRows() || tracker->isSharedByPlanCopies())
+            return;
+
+        const auto & column = *chunk.getColumns()[position];
+        tracker->testAndSet(column[tracker->findBestRow(column)]);
+    }
+
+private:
+    size_t position;
+    TopKThresholdTrackerPtr tracker;
+};
+
+class PublishExtremumStep final : public ITransformingStep
+{
+public:
+    PublishExtremumStep(SharedHeader header, String column_, TopKThresholdTrackerPtr tracker_)
+        : ITransformingStep(header, header, {{false, true, true}, {true}})
+        , column(std::move(column_))
+        , tracker(std::move(tracker_)) {}
+
+    String getName() const override { return "PublishExtremum"; }
+
+    QueryPlanStepPtr clone() const override
+    {
+        tracker->setSharedByPlanCopies();
+        return std::make_unique<PublishExtremumStep>(input_headers.front(), column, tracker);
+    }
+
+    void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
+    {
+        pipeline.addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream) -> ProcessorPtr
+        {
+            if (stream != QueryPipelineBuilder::StreamType::Main)
+                return {};
+            return std::make_shared<PublishExtremumTransform>(header, header->getPositionByName(column), tracker);
+        });
+    }
+
+private:
+    void updateOutputHeader() override { output_header = input_headers.front(); }
+    String column;
+    TopKThresholdTrackerPtr tracker;
+};
+
+/// Skipping rows must not change a stateful predicate or hide an exception.
+bool supportsExtremumPruning(const ActionsDAG & dag)
+{
+    if (dag.hasArrayJoin() || dependsOnItsBlock(dag))
+        return false;
+    for (const auto & action : dag.getNodes())
+    {
+        if (action.type != ActionsDAG::ActionType::FUNCTION)
+            continue;
+        const auto & name = action.function_base->getName();
+        if (name != "equals" && name != "notEquals" && name != "less" && name != "greater"
+            && name != "lessOrEquals" && name != "greaterOrEquals")
+            return false;
+        if (action.children.size() != 2 || !action.children[0]->result_type->equals(*action.children[1]->result_type))
+            return false;
+    }
+    return true;
+}
+
+void tryOptimizeFilteredExtremum(QueryPlan::Node & parent, QueryPlan::Nodes & nodes, const AggregatingStep & aggregation)
+{
+    const auto & params = aggregation.getParams();
+    if (!aggregation.isFinal() || !params.keys.empty() || aggregation.isGroupingSets() || params.aggregates.size() != 1)
+        return;
+
+    const auto & aggregate = params.aggregates.front();
+    const auto & name = aggregate.function->getName();
+    if ((name != "min" && name != "max") || aggregate.argument_names.size() != 1)
+        return;
+
+    const auto & argument = aggregate.argument_names.front();
+    const auto & header = aggregation.getInputHeaders().front();
+    if (!header->has(argument))
+        return;
+    const auto & type = header->getByName(argument).type;
+    WhichDataType which(type);
+    if (!which.isInteger() && !which.isDateOrDate32OrDateTimeOrDateTime64())
+        return;
+
+    auto column = argument;
+    auto * node = parent.children.front();
+    bool filtered = false;
+    while (node->children.size() == 1)
+    {
+        const ActionsDAG * dag;
+        if (const auto * filter = typeid_cast<const FilterStep *>(node->step.get()))
+        {
+            filtered = true;
+            dag = &filter->getExpression();
+        }
+        else if (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
+            dag = &expression->getExpression();
+        else
+            return;
+        if (!supportsExtremumPruning(*dag))
+            return;
+
+        const auto * output = dag->tryFindInOutputs(column);
+        while (output && output->type == ActionsDAG::ActionType::ALIAS)
+            output = output->children.front();
+        if (!output || output->type != ActionsDAG::ActionType::INPUT)
+            return;
+        column = output->result_name;
+        node = node->children.front();
+    }
+
+    auto * read = typeid_cast<ReadFromMergeTree *>(node->step.get());
+    if (!read || read->isQueryWithFinal() || read->isSelectedForTopKFilterOptimization()
+        || read->isParallelReadingFromReplicas() || read->getRowLevelFilter() || read->getDeferredRowLevelFilter())
+        return;
+
+    const auto & mutations = read->getMutationsSnapshot();
+    if (mutations && (mutations->hasDataMutations() || mutations->hasAlterMutations() || mutations->hasPatchParts()))
+        return;
+
+    const auto & prewhere = read->getPrewhereInfo();
+    if (!filtered && !prewhere)
+        return;
+    if (prewhere && (!supportsExtremumPruning(prewhere->prewhere_actions)
+        || (prewhere->prewhere_actions.tryFindInOutputs(column) && !isSortKeyPassThrough(prewhere->prewhere_actions, column))))
+        return;
+
+    const auto & metadata = read->getStorageMetadata();
+    const auto & primary_key = metadata->getPrimaryKey().column_names;
+    if (!metadata->getColumns().getDefaults().empty() || !metadata->getColumns().hasPhysical(column)
+        || !metadata->getColumns().getPhysical(column).type->equals(*type)
+        || (!read->isSkipIndexAvailableForTopK(column) && std::ranges::find(primary_key, column) == primary_key.end()))
+        return;
+
+    const SortColumnDescription order(column, name == "min" ? 1 : -1, 1);
+    auto tracker = createTopKThresholdTracker(order, *type);
+    if (!tracker)
+        return;
+
+    /// A skipped granule can contain matching rows. Do not cache it as empty for other reads.
+    read->disableQueryConditionCache();
+    read->setTopKColumn(TopKFilterInfo{column, type, 1, 1, order.direction, /*where_clause=*/ true, tracker});
+
+    auto & publisher = nodes.emplace_back();
+    publisher.step = std::make_unique<PublishExtremumStep>(header, argument, std::move(tracker));
+    publisher.children.push_back(parent.children.front());
+    parent.children.front() = &publisher;
+}
+
+}
+
+size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
     /// The dynamic-filtering path injects an internal `__topKFilter` function that
     /// is created on demand with a runtime threshold tracker and is not registered
@@ -294,6 +463,16 @@ size_t tryOptimizeTopK(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes
     /// `TopKThresholdTracker` shared between `SortingStep` and `ReadFromMergeTree`.
     /// Under make_distributed_plan, only select the skip index; each worker adds the rest.
     const bool plan_will_be_shipped = settings.make_distributed_plan;
+
+    if (!plan_will_be_shipped && settings.use_skip_indexes_for_top_k && settings.use_skip_indexes_on_data_read
+        && parent_node->children.size() == 1)
+    {
+        if (const auto * aggregation = typeid_cast<const AggregatingStep *>(parent_node->step.get()))
+        {
+            tryOptimizeFilteredExtremum(*parent_node, nodes, *aggregation);
+            return 0;
+        }
+    }
 
     QueryPlan::Node * node = parent_node;
 
