@@ -735,4 +735,13 @@ enum class FileLikeEngineDefaultPartitionStrategy : uint8_t
 };
 DECLARE_SETTING_ENUM(FileLikeEngineDefaultPartitionStrategy)
 
+enum class FramingOutputFormat : uint8_t
+{
+    None,
+    EventStream,
+    JSONEachPacketBase64,
+    JSONEachPacketString,
+};
+DECLARE_SETTING_ENUM(FramingOutputFormat)
+
 }
