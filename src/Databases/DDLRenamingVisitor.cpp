@@ -311,6 +311,46 @@ namespace
                 qualified_name->getFullName(), function.name, new_qualified_name.getFullName());
     }
 
+    /// Throws if the `table_to_write` of a `Merge` table with a plain database name is renamed individually, and not
+    /// only together with its database (`RESTORE TABLE db.t AS other_db.t`, or a table renamed within its database).
+    /// The database argument of `Merge` follows only the renaming of the whole database, so the restored table would
+    /// keep writing into the source table (an unqualified name), or would write into a table in another database than
+    /// the one it reads from (a qualified name).
+    void throwIfTableToWriteIsRenamedIndividually(const ASTFunction & function, const DDLRenamingVisitor::Data & data, const String & database_name)
+    {
+        if (!function.arguments || function.arguments->children.size() <= 2)
+            return;
+
+        const auto & arg = function.arguments->children[2];
+        std::optional<QualifiedTableName> qualified_name;
+        if (const auto * literal = arg->as<ASTLiteral>())
+        {
+            if (literal->value.getType() == Field::Types::String)
+                qualified_name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
+        }
+        else if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arg.get()))
+        {
+            if (identifier->full_name == "auto")
+                return;
+            if (auto table_identifier = identifier->createTable())
+                qualified_name = QualifiedTableName{table_identifier->getDatabaseName(), table_identifier->shortName()};
+        }
+
+        if (!qualified_name || qualified_name->table.empty())
+            return;
+        if (qualified_name->database.empty())
+            qualified_name->database = database_name;
+
+        auto new_qualified_name = data.renaming_map.getNewTableName(*qualified_name);
+        QualifiedTableName renamed_with_database{data.renaming_map.getNewDatabaseName(qualified_name->database), qualified_name->table};
+        if (new_qualified_name != renamed_with_database)
+            throw Exception(
+                ErrorCodes::WRONG_DDL_RENAMING_SETTINGS,
+                "Cannot rename table {} to {}: it is the table to write of the table engine {}, "
+                "whose database argument is renamed only together with the whole database",
+                qualified_name->getFullName(), new_qualified_name.getFullName(), function.name);
+    }
+
     /// Throws if the `table_to_write` of a `Merge` table is `auto`, its database argument is not a plain database name
     /// (that is, it is `REGEXP(...)`, which is not renamed), and that argument may match a database which is renamed,
     /// or from which a table is renamed into another database.
@@ -391,6 +431,8 @@ namespace
             /// so renaming 'table_to_write' would make it stop matching the regular expression,
             /// and keeping it would make the renamed table write into the source database: refuse such a renaming.
             /// For the same reason, 'auto' with a 'REGEXP(...)' matching a renamed database is refused.
+            /// A 'table_to_write' renamed individually, not together with its database, is refused as well,
+            /// because 'db_name' does not follow such a renaming.
             /// An unqualified name and 'auto' are otherwise left as is.
             const auto & engine_args = storage.engine->arguments;
             const auto * db_name_literal = engine_args && !engine_args->children.empty()
@@ -401,6 +443,11 @@ namespace
             {
                 throwIfTableNameInArgumentIsRenamed(*storage.engine, data, 2);
                 throwIfAutoTableToWriteMayMatchRenamedDatabase(*storage.engine, data);
+            }
+
+            else
+            {
+                throwIfTableToWriteIsRenamedIndividually(*storage.engine, data, db_name_literal->value.safeGet<String>());
             }
 
             replaceDatabaseNameInArguments(*storage.engine, data, 0);
