@@ -13,6 +13,7 @@
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakeSink.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakePartitionedSink.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/WriteTransaction.h>
+#include <Storages/ObjectStorage/DataLakes/DeltaLake/TableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/KernelHelper.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaLakeCatalogRegistration.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
@@ -934,6 +935,18 @@ SinkToStoragePtr DeltaLakeMetadataDeltaKernel::write(
     auto delta_transaction = std::make_shared<DeltaLake::WriteTransaction>(
         write_kernel_helper, snapshot->getTableSchema(), std::move(table_timestamp_ntz_paths));
     delta_transaction->create(partition_columns);
+
+    if (DeltaLake::shouldWriteDeltaLakeTableStatisticsNdv(context))
+    {
+        const auto statistics_snapshot = std::make_shared<DeltaLake::TableSnapshot>(
+            /* version */ std::nullopt, write_kernel_helper, write_object_storage, log);
+        delta_transaction->setStatisticsWriter(DeltaLake::TableStatisticsNdvWriter::create(
+            *statistics_snapshot,
+            *DeltaLake::makeDeltaWriteHeader(*sample_block, delta_transaction->getWriteSchema()),
+            delta_transaction->getDataPath(),
+            write_object_storage,
+            context));
+    }
 
     /// ORC and Avro read any mapper as Iceberg metadata, so only Parquet may be handed one.
     const auto & timestamp_ntz_paths = delta_transaction->getTimestampNtzPaths();

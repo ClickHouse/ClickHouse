@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Processors/Formats/Impl/Puffin/PuffinBlobBuilder.h>
-#include <Processors/Formats/Impl/Puffin/PuffinCommon.h>
+#include <Processors/Formats/Impl/Puffin/PuffinColumnSketch.h>
 #include <DataTypes/IDataType.h>
 
 #include <memory>
@@ -11,29 +11,22 @@
 namespace DB
 {
 
-class IColumn;
-
-class PuffinColumnThetaSketch
+class PuffinColumnThetaSketch final : public IPuffinColumnSketch
 {
 public:
-    struct Serialized
-    {
-        String bytes;
-        UInt64 ndv = 0;
-    };
-
     static bool isSupportedType(const DataTypePtr & type);
 
     explicit PuffinColumnThetaSketch(const DataTypePtr & type);
     PuffinColumnThetaSketch(PuffinColumnThetaSketch && other) noexcept;
     PuffinColumnThetaSketch & operator=(PuffinColumnThetaSketch && other) noexcept;
-    ~PuffinColumnThetaSketch();
+    ~PuffinColumnThetaSketch() override;
 
-    void update(const IColumn & column);
-    [[nodiscard]] Serialized serialize() const;
-    void reset();
+    [[nodiscard]] Serialized serialize() const override;
+    void reset() override;
 
 private:
+    void updateNotNull(const ColumnPtr & column, std::optional<ColumnUInt8::ContainerView> null_map) override;
+
     struct Impl;
     std::unique_ptr<Impl> impl;
 };
