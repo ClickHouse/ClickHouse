@@ -26,7 +26,8 @@ SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     map_buckets_strategy = 'constant', max_buckets_in_map = 2, map_buckets_min_avg_size = 0;
 INSERT INTO t_guard_map SELECT number, if(number % 3 = 0, map('safe', '', 'val', 'n/a'), map('safe', hex(MD5(toString(number))), 'val', toString(number % 100))) FROM numbers(10000);
 
-SELECT count() FROM t_guard_tuple WHERE t.safe != '' AND toUInt64(t.val) > 50;
+-- The first read step must apply the guard even when filter merging does not force it.
+SELECT count() FROM t_guard_tuple WHERE t.safe != '' AND toUInt64(t.val) > 50 SETTINGS query_plan_merge_filters = 0;
 SELECT count() FROM t_guard_json WHERE j.safe != '' AND toUInt64(j.val) > 50;
 SELECT count() FROM t_guard_map WHERE tags['safe'] != '' AND toUInt64(tags['val']) > 50;
 
