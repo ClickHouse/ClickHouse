@@ -13,14 +13,12 @@ TTLColumnAlgorithm::TTLColumnAlgorithm(
     time_t current_time_,
     bool force_,
     const String & column_name_,
-    const ExpressionActionsPtr & default_expression_,
-    const String & default_column_name_,
+    DefaultExpressionBuilder build_default_expression_,
     bool is_compact_part_,
     bool shares_nested_offsets_)
     : ITTLAlgorithm(ttl_expressions_, description_, old_ttl_info_, current_time_, force_)
     , column_name(column_name_)
-    , default_expression(default_expression_)
-    , default_column_name(default_column_name_)
+    , build_default_expression(std::move(build_default_expression_))
     , is_compact_part(is_compact_part_)
     , shares_nested_offsets(shares_nested_offsets_)
 {
@@ -40,6 +38,13 @@ ColumnPtr TTLColumnAlgorithm::createArraysOfDefaults(const IDataType & type, con
     const auto & nested_type = assert_cast<const DataTypeArray &>(type).getNestedType();
     auto data = nested_type->createColumnConstWithDefaultValue(column_array.getData().size());
     return ColumnArray::create(data->convertToFullColumnIfConst(), column_array.getOffsetsPtr());
+}
+
+ColumnPtr TTLColumnAlgorithm::executeDefaultExpression(const Block & block)
+{
+    if (!default_expression)
+        default_expression = build_default_expression();
+    return executeExpressionAndGetColumn(default_expression->first, block, default_expression->second);
 }
 
 void TTLColumnAlgorithm::execute(Block & block)
@@ -68,7 +73,7 @@ void TTLColumnAlgorithm::execute(Block & block)
         auto result_column = column_with_type.column->cloneEmpty();
         result_column->reserve(block.rows());
 
-        auto default_column = executeExpressionAndGetColumn(default_expression, block, default_column_name);
+        auto default_column = executeDefaultExpression(block);
         if (!default_column && shares_nested_offsets)
             default_column = createArraysOfDefaults(*column_with_type.type, *column_with_type.column);
         if (default_column)
@@ -107,7 +112,7 @@ void TTLColumnAlgorithm::execute(Block & block)
         {
             if (!default_column_initialized)
             {
-                default_column = executeExpressionAndGetColumn(default_expression, block, default_column_name);
+                default_column = executeDefaultExpression(block);
                 if (!default_column && shares_nested_offsets)
                     default_column = createArraysOfDefaults(*column_with_type.type, *values_column);
                 if (default_column)
