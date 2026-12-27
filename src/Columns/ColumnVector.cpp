@@ -63,7 +63,11 @@ template <typename T>
 void ColumnVector<T>::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings *)
 {
     T element{};
-    readBinaryLittleEndian<T>(element, in);
+    if constexpr (EndianSerialization<ColumnVector<T>>)
+        readBinaryLittleEndian<T>(element, in);
+    else
+        readBinary<T>(element, in);
+
     data.emplace_back(std::move(element));
 }
 
@@ -850,7 +854,8 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
         /// Few selected rows: copying them one by one is cheaper than one shuffle per `ROWS` rows.
         while (mask)
         {
-            res[count++] = data_pos[std::countr_zero(mask)];
+            res[count] = data_pos[std::countr_zero(mask)];
+            ++count;
             mask = blsr(mask);
         }
         return count;
@@ -1022,7 +1027,10 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
     while (filt_pos < filt_end)
     {
         if (*filt_pos)
-            result_data[result_size++] = *data_pos;
+        {
+            result_data[result_size] = *data_pos;
+            ++result_size;
+        }
 
         ++filt_pos;
         ++data_pos;
@@ -1246,9 +1254,12 @@ ColumnPtr ColumnVector<T>::compress(bool force_compression) const
     return ColumnCompressed::create(data_size, compressed_size,
         [my_compressed = std::move(compressed), column_size = data_size]
         {
-            auto res = ColumnVector<T>::create(column_size);
+            auto res = ColumnVector<T>::create();
+            auto & res_data = res->getData();
+            res_data.reserve_exact(column_size + (ColumnCompressed::decompress_padding_bytes + sizeof(T) - 1) / sizeof(T));
+            res_data.resize(column_size);
             ColumnCompressed::decompressBuffer(
-                my_compressed->data(), res->getData().data(), my_compressed->size(), column_size * sizeof(T));
+                my_compressed->data(), res_data.data(), my_compressed->size(), column_size * sizeof(T));
             return res;
         });
 }

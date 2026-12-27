@@ -122,7 +122,8 @@ void Generator::next(UInt64 timestamp_ms)
     if (timestamp_ms == last_timestamp_ms)
     {
         /// Increment the 80-bit random part. Its overflow is not handled: it is too unlikely to happen.
-        if (++low == 0)
+        ++low;
+        if (low == 0)
             high = (high & ~UInt64(0xFFFF)) | ((high + 1) & 0xFFFF);
     }
     else

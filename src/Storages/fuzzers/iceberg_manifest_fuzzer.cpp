@@ -5,6 +5,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
 #include <Interpreters/Context.h>
+#include <Parsers/SecretArguments.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/StatelessMetadataFileGetter.h>
@@ -46,6 +47,10 @@ extern const int LOGICAL_ERROR;
 }
 
 using namespace DB;
+
+/// No engine is registered, so the secrets of their arguments are shown.
+[[maybe_unused]] static const bool secret_arguments_finder_installed
+    = (DB::setSecretArgumentsFinder(&DB::NoSecretArgumentsFinder::instance()), true);
 
 namespace
 {
@@ -175,7 +180,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const auto manifest_file
             = Iceberg::ManifestFileCacheableInfo::fromBytes(std::move(manifest), key->manifest_file_path, getFormatSettings(context));
         (void)Iceberg::getManifestFileEntriesHandle(
-            manifest_file, components, context, *key, opened->schema_id, opened->format_version, opened->legacy_schema_scope);
+            manifest_file, components, context, *key, opened->schema_id, opened->format_version, opened->legacy_schema_scope,
+            Iceberg::tryGetPartitionSpecs(opened->metadata));
     }
     catch (...)
     {

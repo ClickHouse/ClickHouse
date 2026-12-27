@@ -56,7 +56,8 @@ std::ostream & dumpBuffer(const T begin,
     for (auto p = begin; p < end && p - begin < max_bytes; ++p)
     {
         *destination << bin(*p);
-        if (++col % cols_in_row == 0)
+        ++col;
+        if (col % cols_in_row == 0)
         {
             if (row_sep)
                 *destination << row_sep;
@@ -114,7 +115,7 @@ struct TestCaseParameter
 
     TestCaseParameter(std::vector<std::pair<uint8_t, UInt64>> vals, std::string binary = std::string{}) // NOLINT
         : bits_and_vals(std::move(vals)),
-          expected_buffer_binary(binary)
+          expected_buffer_binary(std::move(binary))
     {}
 };
 

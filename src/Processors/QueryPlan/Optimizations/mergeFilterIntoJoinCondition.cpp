@@ -12,8 +12,11 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/getLeastSupertype.h>
 
+#include <Functions/FunctionDynamicAdaptor.h>
+#include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
@@ -284,6 +287,21 @@ ActionsDAG::NodeRawConstPtrs getConjunctsInWrittenOrder(const ActionsDAG::Node *
     return conjuncts;
 }
 
+/// Plan optimizations see the top-level query's settings; the comparison captured the setting of its own query.
+bool comparesVariantValues(const IFunctionBase & equals)
+{
+    if (typeid_cast<const FunctionBaseVariantAdaptor *>(&equals))
+        return true;
+    if (const auto * adaptor = typeid_cast<const FunctionBaseDynamicAdaptor *>(&equals))
+    {
+        if (const auto * resolver = typeid_cast<const FunctionToOverloadResolverAdaptor *>(&adaptor->getFunctionOverloadResolver()))
+            return resolver->useDefaultImplementationForVariant();
+    }
+    if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(&equals))
+        return adaptor->getFunction()->useDefaultImplementationForVariant();
+    return true;
+}
+
 std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
     ActionsDAG & filter_dag,
     const std::string & filter_name,
@@ -333,6 +351,13 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
 
             /// Dynamic type in join keys can lead to unexpected results
             if (!allow_dynamic_type_in_join_keys && (hasDynamicType(lhs->result_type) || hasDynamicType(rhs->result_type)))
+            {
+                rejected_conjuncts.push_back(conjunct);
+                continue;
+            }
+
+            /// `equals` matches `Variant` values held by different alternatives, which a JOIN key does not.
+            if ((hasVariantType(lhs->result_type) || hasVariantType(rhs->result_type)) && comparesVariantValues(*conjunct->function_base))
             {
                 rejected_conjuncts.push_back(conjunct);
                 continue;

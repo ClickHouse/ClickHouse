@@ -310,13 +310,15 @@ void RWLockImpl::unlock(GroupsContainer::iterator group_it, const String & query
         const auto owner_query_it = owner_queries.find(query_id);
         if (owner_query_it != owner_queries.end())
         {
-            if (--owner_query_it->second == 0)          /// SM: nothrow
+            --owner_query_it->second;                   /// SM: nothrow
+            if (owner_query_it->second == 0)
                 owner_queries.erase(owner_query_it);    /// SM: nothrow
         }
     }
 
     /// If we are the last remaining referrer, remove this QNode and notify the next one
-    if (--group_it->requests == 0)               /// SM: nothrow
+    --group_it->requests;                        /// SM: nothrow
+    if (group_it->requests == 0)
         dropOwnerGroupAndPassOwnership(group_it);
 }
 

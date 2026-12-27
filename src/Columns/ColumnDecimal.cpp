@@ -573,7 +573,8 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
             while (mask)
             {
                 size_t index = std::countr_zero(mask);
-                res_data[res_size++] = data_pos[index];
+                res_data[res_size] = data_pos[index];
+                ++res_size;
                 mask = mask & (mask - 1);
             }
         }
@@ -585,7 +586,10 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
     while (filt_pos < filt_end)
     {
         if (*filt_pos)
-            res_data[res_size++] = *data_pos;
+        {
+            res_data[res_size] = *data_pos;
+            ++res_size;
+        }
 
         ++filt_pos;
         ++data_pos;
@@ -655,9 +659,12 @@ ColumnPtr ColumnDecimal<T>::compress(bool force_compression) const
     return ColumnCompressed::create(data_size, compressed_size,
         [my_compressed = std::move(compressed), column_size = data_size, my_scale = this->scale]
         {
-            auto res = ColumnDecimal<T>::create(column_size, my_scale);
+            auto res = ColumnDecimal<T>::create(0, my_scale);
+            auto & res_data = res->getData();
+            res_data.reserve_exact(column_size + (ColumnCompressed::decompress_padding_bytes + sizeof(T) - 1) / sizeof(T));
+            res_data.resize(column_size);
             ColumnCompressed::decompressBuffer(
-                my_compressed->data(), res->getData().data(), my_compressed->size(), column_size * sizeof(T));
+                my_compressed->data(), res_data.data(), my_compressed->size(), column_size * sizeof(T));
             return res;
         });
 }

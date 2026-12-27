@@ -6,3 +6,8 @@ Key-only, String and LowCardinality(String) shards	133333
 Key-only, String and LowCardinality(String) shards, no memory-efficient merge	133333
 String and LowCardinality(String) shards, adaptive aggregator enabled	133333	400000
 String and LowCardinality(String) shards, adaptive aggregator disabled	133333	400000
+nullable groups	110667
+Nullable(String) and LowCardinality(Nullable(String)) shards	110667	400000
+Nullable(String) and LowCardinality(Nullable(String)) shards, no memory-efficient merge	110667	400000
+Key-only, Nullable(String) and LowCardinality(Nullable(String)) shards	110667
+Key-only, Nullable(String) and LowCardinality(Nullable(String)) shards, no memory-efficient merge	110667

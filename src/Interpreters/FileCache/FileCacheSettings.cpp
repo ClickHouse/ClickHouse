@@ -195,22 +195,35 @@ void FileCacheSettings::dumpToSystemSettingsColumns(
 {
     MutableColumns & res_columns = params.res_columns;
     size_t i = 0;
-    res_columns[i++]->insert(cache_name);
+    res_columns[i]->insert(cache_name);
+    ++i;
 
     for (const auto & setting : impl->all())
-        res_columns[i++]->insert(setting.getValue());
+    {
+        res_columns[i]->insert(setting.getValue());
+        ++i;
+    }
 
-    res_columns[i++]->insert(cache->isInitialized());
-    res_columns[i++]->insert(cache->getUsedCacheSize());
-    res_columns[i++]->insert(cache->getFileSegmentsNum());
+    res_columns[i]->insert(cache->isInitialized());
+    ++i;
+    res_columns[i]->insert(cache->getUsedCacheSize());
+    ++i;
+    res_columns[i]->insert(cache->getFileSegmentsNum());
+    ++i;
 
     const auto efficiency = cache->getEfficiency().getSnapshot();
-    res_columns[i++]->insert(efficiency.active_bytes);
-    res_columns[i++]->insert(efficiency.passive_bytes);
-    res_columns[i++]->insert(efficiency.idle_bytes);
-    res_columns[i++]->insert(efficiency.large_active_bytes);
-    res_columns[i++]->insert(efficiency.large_passive_bytes);
-    res_columns[i++]->insert(efficiency.large_idle_bytes);
+    res_columns[i]->insert(efficiency.active_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.passive_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.idle_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.large_active_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.large_passive_bytes);
+    ++i;
+    res_columns[i]->insert(efficiency.large_idle_bytes);
+    ++i;
 
     Map segments_by_size;
     Map bytes_by_size;
@@ -221,8 +234,10 @@ void FileCacheSettings::dumpToSystemSettingsColumns(
         segments_by_size.push_back(Tuple{name, buckets[bucket].segments});
         bytes_by_size.push_back(Tuple{name, buckets[bucket].bytes});
     }
-    res_columns[i++]->insert(segments_by_size);
-    res_columns[i++]->insert(bytes_by_size);
+    res_columns[i]->insert(segments_by_size);
+    ++i;
+    res_columns[i]->insert(bytes_by_size);
+    ++i;
 }
 
 void FileCacheSettings::loadFromConfig(

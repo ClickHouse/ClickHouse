@@ -7,6 +7,7 @@
 #include <IO/VarInt.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SettingsChanges.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -861,7 +862,8 @@ void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
         if (read_name.empty() /* empty string is a marker of the end of settings */)
             break;
 
-        if (++num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
+        ++num_settings;
+        if (num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
             BaseSettingsHelpers::throwTooManySettings("settings");
 
         std::string_view name = TTraits::resolveName(read_name);
@@ -1403,7 +1405,11 @@ using AliasMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vi
         { \
             SettingsLayout layout; \
             for (size_t i = 0; i < static_cast<size_t>(SettingID::NUM_SETTINGS); ++i) \
-                layout.local_index[i] = layout.type_counts[static_cast<size_t>(setting_type_tags[i])]++; \
+            { \
+                size_t & type_count = layout.type_counts[static_cast<size_t>(setting_type_tags[i])]; \
+                layout.local_index[i] = type_count; \
+                ++type_count; \
+            } \
             return layout; \
         } \
         constexpr SettingsLayout settings_layout = computeSettingsLayout(); \
@@ -1760,6 +1766,8 @@ struct SettingFieldInfoInit
         /* Singleton pattern: initialize once, return same instance */ \
         static const Accessor the_instance = [] \
         { \
+            /* Lives as long as the process, not the query that first needs it */ \
+            ServerOwnedMemoryScope not_charged_to_the_query; \
             [[maybe_unused]] constexpr int IMPORTANT = 0x01; \
             [[maybe_unused]] constexpr int AFFECTS_CLIENT = 0x20; \
             [[maybe_unused]] constexpr int DATABASE_AND_TABLE_SETTING = 0x40; \

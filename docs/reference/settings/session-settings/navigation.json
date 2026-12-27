@@ -225,6 +225,7 @@
     "reference/settings/session-settings/send",
     "reference/settings/session-settings/send-logs",
     "reference/settings/session-settings/serialize",
+    "reference/settings/session-settings/sftp",
     "reference/settings/session-settings/shared-merge",
     "reference/settings/session-settings/short-circuit-function-evaluation",
     "reference/settings/session-settings/show",

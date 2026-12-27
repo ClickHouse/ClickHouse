@@ -17,6 +17,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -771,6 +772,8 @@ static void buildORCSearchArgumentImpl(
     /// True under an odd number of NOTs.
     bool negated)
 {
+    checkStackSize();
+
     if (rpn_stack.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Empty rpn stack in buildORCSearchArgumentImpl");
 
@@ -1056,20 +1059,30 @@ static void buildORCSearchArgumentImpl(
             break;
         }
         case KeyCondition::RPNElement::FUNCTION_AND:
-        {
-            builder.startAnd();
-            rpn_stack.pop_back();
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            builder.end();
-            break;
-        }
         case KeyCondition::RPNElement::FUNCTION_OR:
         {
-            builder.startOr();
+            const auto function = curr.function;
+            if (function == KeyCondition::RPNElement::FUNCTION_AND)
+                builder.startAnd();
+            else
+                builder.startOr();
             rpn_stack.pop_back();
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
-            buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
+
+            /// In the RPN, `and(x1, ..., xn)` is n - 1 nested binary operators, so its depth grows with n.
+            size_t operands = 2;
+            while (operands > 0)
+            {
+                if (!rpn_stack.empty() && rpn_stack.back().function == function)
+                {
+                    rpn_stack.pop_back();
+                    ++operands;
+                }
+                else
+                {
+                    buildORCSearchArgumentImpl(key_condition, header, schema, rpn_stack, builder, format_settings, negated);
+                    --operands;
+                }
+            }
             builder.end();
             break;
         }
@@ -1107,6 +1120,7 @@ struct ORCRowGroupFilterColumn
 {
     size_t key_column;
     UInt64 orc_column_id;
+    ORC::TypeKind kind;
     /// What the reader returns for NULL when it is not NULL (`input_format_null_as_default`).
     std::optional<Field> null_value;
     VectorWithMemoryTracking<UInt64> ancestors;
@@ -1138,14 +1152,64 @@ static VectorWithMemoryTracking<UInt64> getORCAncestorColumnIds(const ORC::Type 
     return ancestors;
 }
 
-static Range getRangeFromORCStatistics(const ORC::Proto::ColumnStatistics & stats, const ORCRowGroupFilterColumn & column)
+static std::optional<std::pair<Field, Field>> getORCStatisticsBounds(
+    const ORC::Proto::ColumnStatistics & stats, ORC::TypeKind kind, bool timestamps_comparable)
+{
+    switch (kind)
+    {
+        case ORC::TypeKind::BYTE:
+        case ORC::TypeKind::SHORT:
+        case ORC::TypeKind::INT:
+        case ORC::TypeKind::LONG:
+        {
+            const auto & ints = stats.int_statistics;
+            if (!ints || !ints->minimum || !ints->maximum || *ints->minimum > *ints->maximum)
+                return {};
+            return std::pair{Field(*ints->minimum), Field(*ints->maximum)};
+        }
+        case ORC::TypeKind::DATE:
+        {
+            /// A day outside the range of `Date32` is not read as it is (`date_time_overflow_behavior`).
+            const auto & dates = stats.date_statistics;
+            if (!dates || !dates->minimum || !dates->maximum || *dates->minimum > *dates->maximum
+                || *dates->minimum < DATE_LUT_MIN_EXTEND_DAY_NUM || *dates->maximum > DATE_LUT_MAX_EXTEND_DAY_NUM)
+                return {};
+            return std::pair{Field(static_cast<Int64>(*dates->minimum)), Field(static_cast<Int64>(*dates->maximum))};
+        }
+        case ORC::TypeKind::TIMESTAMP:
+        {
+            /// ORC stores the UTC milliseconds and the sub-millisecond nanoseconds plus one.
+            const auto & ts = stats.timestamp_statistics;
+            auto valid_nanos = [](const std::optional<UInt64> & nanos) { return !nanos || (*nanos >= 1 && *nanos <= 1'000'000); };
+            if (!timestamps_comparable || !ts || !ts->minimum_utc || !ts->maximum_utc || !valid_nanos(ts->minimum_nanos)
+                || !valid_nanos(ts->maximum_nanos))
+                return {};
+            /// Writers disagree on timestamps before the epoch, and `DateTime64(9)` cannot hold nanoseconds out of Int64.
+            constexpr Int64 max_millis = std::numeric_limits<Int64>::max() / 1'000'000 - 1;
+            if (*ts->minimum_utc < 0 || *ts->minimum_utc > *ts->maximum_utc || *ts->maximum_utc > max_millis)
+                return {};
+            const Int64 min_nanos = *ts->minimum_utc * 1'000'000 + (ts->minimum_nanos ? static_cast<Int64>(*ts->minimum_nanos) - 1 : 0);
+            const Int64 max_nanos = *ts->maximum_utc * 1'000'000 + (ts->maximum_nanos ? static_cast<Int64>(*ts->maximum_nanos) - 1 : 999'999);
+            if (min_nanos > max_nanos)
+                return {};
+            return std::pair{Field(DecimalField<DateTime64>(DateTime64(min_nanos), 9)), Field(DecimalField<DateTime64>(DateTime64(max_nanos), 9))};
+        }
+        default:
+            return {};
+    }
+}
+
+static Range getRangeFromORCStatistics(
+    const ORC::Proto::ColumnStatistics & stats, const ORCRowGroupFilterColumn & column, bool timestamps_comparable)
 {
     /// Some writers omit `has_null`; without bounds (no non-NULL values) nothing is known either.
     /// A NULL read as NULL has no position in a Range that every chain and set respects (`ifNull`, `transform_null_in`).
-    if (!stats.has_null || (*stats.has_null && !column.null_value) || !stats.int_statistics || !stats.int_statistics->minimum
-        || !stats.int_statistics->maximum || *stats.int_statistics->minimum > *stats.int_statistics->maximum)
+    if (!stats.has_null || (*stats.has_null && !column.null_value))
         return Range::createWholeUniverse();
-    Range range(Field(*stats.int_statistics->minimum), true, Field(*stats.int_statistics->maximum), true);
+    auto bounds = getORCStatisticsBounds(stats, column.kind, timestamps_comparable);
+    if (!bounds)
+        return Range::createWholeUniverse();
+    Range range(std::move(bounds->first), true, std::move(bounds->second), true);
     if (*stats.has_null)
     {
         if (accurateLess(*column.null_value, range.left))
@@ -1193,7 +1257,9 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
             continue;
 
         const auto kind = orc_type->getKind();
-        if (kind != ORC::TypeKind::BYTE && kind != ORC::TypeKind::SHORT && kind != ORC::TypeKind::INT && kind != ORC::TypeKind::LONG)
+        const bool is_integer = kind == ORC::TypeKind::BYTE || kind == ORC::TypeKind::SHORT || kind == ORC::TypeKind::INT
+            || kind == ORC::TypeKind::LONG;
+        if (!is_integer && kind != ORC::TypeKind::DATE && kind != ORC::TypeKind::TIMESTAMP)
             continue;
 
         if (!isSameTypeAsInORCFile(column_types->result_type, *orc_type, format_settings))
@@ -1201,18 +1267,20 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
 
         std::optional<Field> null_value;
         const auto & declared_type = column_types->declared_type;
-        if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(declared_type))
+        /// A DATE or TIMESTAMP NULL may be read as a column `DEFAULT`, unknown here, so its row group is not bounded.
+        if (is_integer && format_settings.null_as_default && !isNullableOrLowCardinalityNullable(declared_type))
         {
             auto default_column = declared_type->createColumn();
             default_column->insertDefault();
             null_value = (*default_column)[0];
         }
-        columns.push_back({key_column, orc_type->getColumnId(), std::move(null_value), getORCAncestorColumnIds(schema, *orc_type)});
+        columns.push_back({key_column, orc_type->getColumnId(), kind, std::move(null_value), getORCAncestorColumnIds(schema, *orc_type)});
     }
     if (columns.empty())
         return {};
 
-    return [key_condition, key_types, columns](const std::function<const ORC::Proto::ColumnStatistics *(UInt64)> & get_statistics)
+    return [key_condition, key_types, columns](
+               const std::function<const ORC::Proto::ColumnStatistics *(UInt64)> & get_statistics, bool timestamps_comparable)
     {
         Hyperrectangle hyperrectangle(key_types.size(), Range::createWholeUniverse());
         for (const auto & column : columns)
@@ -1228,7 +1296,7 @@ static ORC::RowGroupFilter buildORCRowGroupFilter(
                     return ancestor && ancestor->has_null == false;
                 }))
                 continue;
-            hyperrectangle[column.key_column] = getRangeFromORCStatistics(*stats, column);
+            hyperrectangle[column.key_column] = getRangeFromORCStatistics(*stats, column, timestamps_comparable);
         }
         return key_condition->checkInHyperrectangle(hyperrectangle, key_types).can_be_true;
     };
@@ -3222,7 +3290,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
     {
         DataTypePtr nested_type_hint;
         if (type_hint)
-            nested_type_hint = removeNullable(type_hint);
+            nested_type_hint = removeSimpleAggregateFunction(removeNullable(type_hint));
 
         auto nested_column = readColumnFromORCColumn(orc_column, orc_type, column_name, true, nested_type_hint, mapper_path);
 
@@ -3318,7 +3386,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default,
                     .case_insensitive = case_insensitive_matching,
-                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+                    .format_settings = &format_settings};
                 if (branch_null_maps[i])
                     castColumnToRequestedType(branch_non_nullable, branch_hints[i], *branch_null_maps[i], cast_settings);
                 else
@@ -3587,7 +3656,8 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 const RequestedTypeCastSettings cast_settings{
                     .null_as_default = null_as_default && key_type_requested,
                     .case_insensitive = case_insensitive_matching,
-                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+                    .format_settings = &format_settings};
                 castColumnToRequestedType(key_column, key_type_hint, cast_settings);
             }
 
@@ -4026,7 +4096,8 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
         const RequestedTypeCastSettings cast_settings{
             .null_as_default = null_as_default,
             .case_insensitive = case_insensitive_matching,
-            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+            .format_settings = &format_settings};
         castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
         columns_list.push_back(std::move(column.column));
     }

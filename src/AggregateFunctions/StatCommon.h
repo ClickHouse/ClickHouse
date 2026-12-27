@@ -1,6 +1,7 @@
 #pragma once
 
 #include <numeric>
+#include <IO/ArraysLittleEndian.h>
 #include <algorithm>
 #include <utility>
 
@@ -146,8 +147,8 @@ struct StatisticalSample
     {
         writeVarUInt(size_x, buf);
         writeVarUInt(size_y, buf);
-        buf.write(reinterpret_cast<const char *>(x.data()), size_x * sizeof(x[0]));
-        buf.write(reinterpret_cast<const char *>(y.data()), size_y * sizeof(y[0]));
+        writeArrayLittleEndian(x.data(), size_x, buf);
+        writeArrayLittleEndian(y.data(), size_y, buf);
     }
 
     /// Grows `sample` by what the buffer already holds; `MixedAlignedArenaAllocator` reallocates and frees for real at these sizes.
@@ -171,7 +172,7 @@ struct StatisticalSample
             const size_t done = sample.size();
             const size_t batch = std::min(count - done, std::max<size_t>(1, buf.available() / sizeof(Element)));
             sample.resize(done + batch, arena);
-            buf.readStrict(reinterpret_cast<char *>(sample.data() + done), batch * sizeof(Element));
+            readArrayLittleEndian(sample.data() + done, batch, buf);
         }
     }
 

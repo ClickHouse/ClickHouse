@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <boost/math/distributions/fisher_f.hpp>
@@ -26,6 +27,20 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
+}
+
+/// The moments are little-endian in the state of an aggregate function, on every platform:
+/// the state is stored in tables and sent to other servers.
+template <typename... Ts>
+void writeMoments(WriteBuffer & buf, const Ts &... moments)
+{
+    (writeBinaryLittleEndian(moments, buf), ...);
+}
+
+template <typename... Ts>
+void readMoments(ReadBuffer & buf, Ts &... moments)
+{
+    (readBinaryLittleEndian(moments, buf), ...);
 }
 
 /// Zeroes the value's bit pattern when the flag is not set. Unlike multiplying by the
@@ -171,12 +186,14 @@ struct VarMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        for (const T & moment : m)
+            writeMoments(buf, moment);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        for (T & moment : m)
+            readMoments(buf, moment);
     }
 
     [[nodiscard]] T get() const
@@ -385,12 +402,12 @@ struct CovarMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, m0, x1, y1, xy);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, m0, x1, y1, xy);
     }
 
     [[nodiscard]] T get() const
@@ -565,12 +582,12 @@ struct CorrMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, m0, x1, y1, xy, x2, y2);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, m0, x1, y1, xy, x2, y2);
     }
 
     [[nodiscard]] T NO_SANITIZE_UNDEFINED get() const
@@ -636,12 +653,12 @@ struct TTestMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, nx, ny, x1, y1, x2, y2);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, nx, ny, x1, y1, x2, y2);
     }
 
     [[nodiscard]] Float64 getMeanX() const
@@ -726,12 +743,12 @@ struct OneSampleTTestMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, n, x1, x2, population_mean);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, n, x1, x2, population_mean);
     }
 
     [[nodiscard]] Float64 getMean() const
@@ -822,12 +839,12 @@ struct ZTestMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, nx, ny, x1, y1);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, nx, ny, x1, y1);
     }
 
     [[nodiscard]] Float64 getMeanX() const
@@ -939,9 +956,9 @@ struct AnalysisOfVarianceMoments
 
     void write(WriteBuffer & buf) const
     {
-        writeVectorBinary(xs1, buf);
-        writeVectorBinary(xs2, buf);
-        writeVectorBinary(ns, buf);
+        writeVectorLittleEndian(xs1, buf);
+        writeVectorLittleEndian(xs2, buf);
+        writeVectorLittleEndian(ns, buf);
     }
 
     void read(ReadBuffer & buf)
@@ -949,9 +966,9 @@ struct AnalysisOfVarianceMoments
         /// add and merge cap the group count at MAX_GROUPS_NUMBER via resizeIfNeeded, but read
         /// trusts the serialized lengths. Enforce the same bound here, before the vectors are
         /// resized, so a crafted state cannot exceed the aggregate's own invariant.
-        readVectorBinary(xs1, buf, MAX_GROUPS_NUMBER);
-        readVectorBinary(xs2, buf, MAX_GROUPS_NUMBER);
-        readVectorBinary(ns, buf, MAX_GROUPS_NUMBER);
+        readVectorLittleEndian(xs1, buf, MAX_GROUPS_NUMBER);
+        readVectorLittleEndian(xs2, buf, MAX_GROUPS_NUMBER);
+        readVectorLittleEndian(ns, buf, MAX_GROUPS_NUMBER);
 
         /// The three vectors hold one entry per group and must stay equal in length.
         /// The finalize path iterates up to xs1.size() and indexes xs2 and ns with the

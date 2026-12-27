@@ -29,7 +29,13 @@ See also [exclude_materialize_skip_indexes_on_merge](/reference/settings/merge-t
 
 When enabled, merges will build and store statistics for new parts.
 Otherwise they can be created/stored by explicit [MATERIALIZE STATISTICS](/reference/statements/alter/statistics)
-or [during INSERTs](/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)
+or [during INSERTs](/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert).
+
+Mutations do not use this setting. A mutation that rewrites a column, such as `ALTER TABLE ... UPDATE`, builds statistics
+for it, and one that rewrites a whole part, such as `ALTER TABLE ... DELETE` or a mutation of a compact part, builds
+statistics for all columns.
+
+See also [exclude_materialize_statistics_on_merge](/reference/settings/merge-tree-settings/exclude#exclude_materialize_statistics_on_merge) for more fine-grained control.
 
 ## materialize_ttl_recalculate_only {#materialize_ttl_recalculate_only}
 <SettingsInfoBlock type="Bool" default_value="0" />

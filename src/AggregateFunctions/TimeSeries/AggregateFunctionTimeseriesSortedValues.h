@@ -70,7 +70,8 @@ struct AggregateFunctionTimeseriesSortedValues
                 ++leaving_index;
                 continue;
             }
-            values[kept++] = values[i];
+            values[kept] = values[i];
+            ++kept;
         }
 
         if (leaving_index != leaving.values.size())

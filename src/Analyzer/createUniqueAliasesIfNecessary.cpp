@@ -54,7 +54,8 @@ public:
                 if (alias.empty())
                 {
                     scope_to_nodes_with_aliases[scope_nodes_stack.back()].push_back(node);
-                    alias = fmt::format("__table{}", ++next_id);
+                    ++next_id;
+                    alias = fmt::format("__table{}", next_id);
                     node->setAlias(alias);
                 }
                 break;
@@ -110,21 +111,39 @@ public:
         ///
         /// So, we revisit this subquery to make aliases stable.
         /// This should be safe cause columns from IN subquery can't be used in main query anyway.
+        /// The new visitor revisits the INs inside the right argument, so this visitor does not.
         if (node->getNodeType() == QueryTreeNodeType::FUNCTION)
         {
             auto * function_node = node->as<FunctionNode>();
             if (isNameOfInFunction(function_node->getFunctionName()))
             {
-                auto arg = function_node->getArguments().getNodes().back();
+                auto & arguments = function_node->getArguments().getNodes();
+                for (size_t i = 0; i + 1 < arguments.size(); ++i)
+                    visit(arguments[i]);
+
                 /// Avoid aliasing IN `table`
-                if (arg->getNodeType() != QueryTreeNodeType::TABLE)
-                    CreateUniqueTableAliasesVisitor(getContext()).visit(function_node->getArguments().getNodes().back());
+                bool revisit = arguments.back()->getNodeType() != QueryTreeNodeType::TABLE;
+                in_subquery_depth += revisit;
+                visit(arguments.back());
+                in_subquery_depth -= revisit;
+
+                if (revisit && in_subquery_depth == 0)
+                    CreateUniqueTableAliasesVisitor(getContext()).visit(arguments.back());
             }
         }
     }
 
+    /// leaveImpl visits the arguments of IN itself.
+    bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
+    {
+        if (auto * function_node = parent->as<FunctionNode>())
+            return !(isNameOfInFunction(function_node->getFunctionName()) && child == function_node->getArgumentsNode());
+        return true;
+    }
+
 private:
     size_t next_id = 0;
+    size_t in_subquery_depth = 0;
 
     // Stack of nodes which create scopes: QUERY, UNION and LAMBDA.
     QueryTreeNodes scope_nodes_stack;
@@ -190,7 +209,8 @@ private:
                 auto * array_join_column = array_join_expression->as<ColumnNode>();
                 chassert(array_join_column != nullptr);
 
-                String unique_expression_name = fmt::format("__array_join_exp_{}", ++next_id);
+                ++next_id;
+                String unique_expression_name = fmt::format("__array_join_exp_{}", next_id);
                 result.emplace(array_join_column->getColumnName(), unique_expression_name);
 
                 auto replacement_column = array_join_column->getColumn();

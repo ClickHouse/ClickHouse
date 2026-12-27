@@ -59,38 +59,65 @@ void CrashLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(timestamp_ns);
-    columns[i++]->insert(signal);
-    columns[i++]->insert(signal_code);
-    columns[i++]->insert(thread_id);
-    columns[i++]->insertData(query_id.data(), query_id.size());
-    columns[i++]->insertData(query.data(), query.size());
-    columns[i++]->insert(trace);
-    columns[i++]->insert(trace_full);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(timestamp_ns);
+    ++i;
+    columns[i]->insert(signal);
+    ++i;
+    columns[i]->insert(signal_code);
+    ++i;
+    columns[i]->insert(thread_id);
+    ++i;
+    columns[i]->insertData(query_id.data(), query_id.size());
+    ++i;
+    columns[i]->insertData(query.data(), query.size());
+    ++i;
+    columns[i]->insert(trace);
+    ++i;
+    columns[i]->insert(trace_full);
+    ++i;
 
     if (fault_address.has_value())
-        columns[i++]->insert(*fault_address);
+    {
+        columns[i]->insert(*fault_address);
+        ++i;
+    }
     else
-        columns[i++]->insertDefault();
+    {
+        columns[i]->insertDefault();
+        ++i;
+    }
 
-    columns[i++]->insertData(fault_access_type.data(), fault_access_type.size());
-    columns[i++]->insertData(signal_description.data(), signal_description.size());
-    columns[i++]->insert(current_exception_trace_full);
-    columns[i++]->insert(VERSION_FULL);
-    columns[i++]->insert(ClickHouseRevision::getVersionRevision());
+    columns[i]->insertData(fault_access_type.data(), fault_access_type.size());
+    ++i;
+    columns[i]->insertData(signal_description.data(), signal_description.size());
+    ++i;
+    columns[i]->insert(current_exception_trace_full);
+    ++i;
+    columns[i]->insert(VERSION_FULL);
+    ++i;
+    columns[i]->insert(ClickHouseRevision::getVersionRevision());
+    ++i;
 
     String build_id_hex;
 #if defined(__ELF__) && !defined(OS_FREEBSD)
     build_id_hex = SymbolIndex::getSelfBuildIDHex();
 #endif
-    columns[i++]->insert(build_id_hex);
-    columns[i++]->insertData(git_hash.data(), git_hash.size());
-    columns[i++]->insertData(architecture.data(), architecture.size());
+    columns[i]->insert(build_id_hex);
+    ++i;
+    columns[i]->insertData(git_hash.data(), git_hash.size());
+    ++i;
+    columns[i]->insertData(architecture.data(), architecture.size());
+    ++i;
 }
 
 }

@@ -71,4 +71,9 @@ bool DropPartsRanges::hasDropPart(const MergeTreePartInfo & new_drop_range_info,
     return false;
 }
 
+void DropPartsRanges::clear()
+{
+    drop_ranges.clear();
+}
+
 }

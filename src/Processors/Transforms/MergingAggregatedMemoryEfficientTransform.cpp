@@ -358,7 +358,8 @@ void GroupingAggregatedTransform::addChunk(Chunk chunk, size_t input)
     if (chunk.getChunkInfos().empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunk info was not set for chunk in GroupingAggregatedTransform.");
 
-    const size_t arrival = next_arrival++;
+    const size_t arrival = next_arrival;
+    ++next_arrival;
 
     if (auto agg_info = chunk.getChunkInfos().get<AggregatedChunkInfo>())
     {

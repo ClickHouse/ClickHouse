@@ -168,7 +168,8 @@ public:
             {
                 if (it != start_it)
                     wb << '\n';
-                wb << std::string(tab_cnt++, '\t');
+                wb << std::string(tab_cnt, '\t');
+                ++tab_cnt;
                 wb << *it << ':';
             }
             wb << '\t' << get<String>(key) << '\n';

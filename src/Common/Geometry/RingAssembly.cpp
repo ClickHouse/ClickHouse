@@ -223,7 +223,8 @@ void selectRings(
         if (!include)
             continue;
 
-        RingEntry & entry = entries[entry_count++];
+        RingEntry & entry = entries[entry_count];
+        ++entry_count;
         initEntry<CS>(entry, ring, source, position, reversed);
         entry.containing_ring = containing_ring;
         entry.containing_ring_result = static_cast<Int8>(containing_ring_result);
@@ -600,7 +601,8 @@ void assembleRings(
         size_t ring_begin = staging_begin;
         for (size_t i = 0; i < traversed_ring_ends.size(); ++i)
         {
-            RingEntry & entry = entries[entry_count++];
+            RingEntry & entry = entries[entry_count];
+            ++entry_count;
             initEntry<CS>(entry, PointsView(output.points.data() + ring_begin, traversed_ring_ends[i] - ring_begin), 2, i, false);
             ring_begin = traversed_ring_ends[i];
         }
@@ -658,7 +660,8 @@ void assembleRings(
             continue;
 
         const size_t polygon_begin = result_ring_count;
-        result_rings[result_ring_count++] = ResultRing{static_cast<UInt32>(i), true};
+        result_rings[result_ring_count] = ResultRing{static_cast<UInt32>(i), true};
+        ++result_ring_count;
 
         size_t point_count = entry.points.size();
         Float64 interior_area = 0;
@@ -669,7 +672,8 @@ void assembleRings(
                 continue;
             point_count += entries[child].points.size();
             interior_area += final_area(entries[child]);
-            result_rings[result_ring_count++] = ResultRing{static_cast<UInt32>(child), false};
+            result_rings[result_ring_count] = ResultRing{static_cast<UInt32>(child), false};
+            ++result_ring_count;
         }
 
         /// The area of the polygon as it is written must be larger than zero and not equal to it within the tolerance.

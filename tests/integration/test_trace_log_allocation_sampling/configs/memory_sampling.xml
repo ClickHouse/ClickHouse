@@ -1,0 +1,24 @@
+<clickhouse>
+    <total_memory_tracker_sample_probability>1</total_memory_tracker_sample_probability>
+    <!-- Skip tiny allocations to limit trace pipe drops without hiding trace processing samples. -->
+    <total_memory_profiler_sample_min_allocation_size>256</total_memory_profiler_sample_min_allocation_size>
+    <logger>
+        <level>trace</level>
+    </logger>
+    <trace_log replace="replace">
+        <database>system</database>
+        <table>trace_log</table>
+        <!-- Exercise collector-side queue growth above the sampling floor even with shallow stacks. -->
+        <reserved_size_rows>1</reserved_size_rows>
+        <partition_by>toYYYYMM(event_date)</partition_by>
+        <flush_interval_milliseconds>2000</flush_interval_milliseconds>
+        <symbolize>0</symbolize>
+    </trace_log>
+    <text_log replace="replace">
+        <database>system</database>
+        <table>text_log</table>
+        <partition_by>toYYYYMM(event_date)</partition_by>
+        <flush_interval_milliseconds>2000</flush_interval_milliseconds>
+        <level>trace</level>
+    </text_log>
+</clickhouse>

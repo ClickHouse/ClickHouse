@@ -11,8 +11,6 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
 
-#include <sstream>
-
 namespace DB
 {
 
@@ -59,7 +57,8 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     Poco::JSON::Object::Ptr root = new Poco::JSON::Object;
     root->set("model", ai_request.model);
     root->set("temperature", ai_request.temperature);
-    root->set("max_tokens", static_cast<Int64>(ai_request.max_tokens)); /// Poco doesn't have UInt type
+    /// Poco doesn't have UInt type
+    root->set(ai_request.use_max_completion_tokens ? "max_completion_tokens" : "max_tokens", static_cast<Int64>(ai_request.max_tokens));
 
     Poco::JSON::Array::Ptr messages = new Poco::JSON::Array;
 
@@ -81,9 +80,7 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     if (ai_request.response_format)
         root->set("response_format", ai_request.response_format);
 
-    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    root->stringify(body_stream);
-    String body = std::move(body_stream).str();
+    String body = root->stringify();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 
@@ -191,9 +188,7 @@ void OpenAIProvider::embed(
     if (ai_embedding_request.dimensions > 0)
         root->set("dimensions", static_cast<Int64>(ai_embedding_request.dimensions));
 
-    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    root->stringify(body_stream);
-    String body = std::move(body_stream).str();
+    String body = root->stringify();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 

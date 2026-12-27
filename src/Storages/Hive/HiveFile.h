@@ -123,7 +123,10 @@ public:
         strs.reserve(index_names_and_types.size());
         size_t i = 0;
         for (const auto & name_type : index_names_and_types)
-            strs.push_back(name_type.name + ":" + name_type.type->getName() + idx->hyperrectangle[i++].toString());
+        {
+            strs.push_back(name_type.name + ":" + name_type.type->getName() + idx->hyperrectangle[i].toString());
+            ++i;
+        }
         return boost::algorithm::join(strs, "|");
     }
 

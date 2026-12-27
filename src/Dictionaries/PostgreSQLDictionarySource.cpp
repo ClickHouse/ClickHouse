@@ -97,7 +97,7 @@ PostgreSQLDictionarySource::PostgreSQLDictionarySource(
     : dict_struct(dict_struct_)
     , configuration(configuration_)
     , pool(std::move(pool_))
-    , sample_block(sample_block_)
+    , sample_block(std::move(sample_block_))
     , log(getLogger("PostgreSQLDictionarySource"))
     , query_builder(makeExternalQueryBuilder(dict_struct, configuration.schema, configuration.table, configuration.query, configuration.where))
     , load_all_query(query_builder.composeLoadAllQuery())
@@ -278,7 +278,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
                                  Block & sample_block,
                                  ContextPtr context,
                                  const std::string & /* default_database */,
-                                 [[maybe_unused]] bool created_from_ddl) -> DictionarySourcePtr
+                                 bool created_from_ddl) -> DictionarySourcePtr
     {
 #if USE_LIBPQXX
         const auto settings_config_prefix = config_prefix + ".postgresql";
@@ -415,11 +415,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
 
         return std::make_unique<PostgreSQLDictionarySource>(dict_struct, dictionary_configuration.value(), pool, std::make_shared<const Block>(sample_block));
 #else
-        (void)dict_struct;
-        (void)config;
-        (void)config_prefix;
-        (void)sample_block;
-        (void)context;
+        UNUSED(dict_struct, config, config_prefix, sample_block, context, created_from_ddl);
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary source of type `postgresql` is disabled because ClickHouse was built without postgresql support.");
 #endif

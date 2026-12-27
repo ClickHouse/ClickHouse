@@ -691,7 +691,8 @@ std::string MergeTreePrefetchedReadPool::dumpTasks(const TasksPerThread & tasks)
             for (const auto & task : thread_tasks)
             {
                 result << '\t';
-                result << ++no << ": ";
+                ++no;
+                result << no << ": ";
                 result << "reader future: " << task->isValidReadersFuture() << ", ";
                 result << "part: " << getPartNameForLogging(task->read_info->data_part_info->getDataPart()) << ", ";
                 result << "ranges: " << toString(task->ranges);

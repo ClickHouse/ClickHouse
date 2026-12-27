@@ -443,7 +443,7 @@ void DPSubJoinOrderOptimizer::initDPsubScratch()
     dpsub_data.class_members.clear();
     dpsub_data.rel_to_classes.assign(num_relations, {});
     UnorderedMapWithMemoryTracking<const EquivClass *, UInt32> class_index;
-    for (const auto & [member, class_ptr] : query_graph.column_equivalences.getMemberToClassMap())
+    for (const auto & [member, class_ptr] : query_graph.column_equivalences.getMembersInOrder())
     {
         if (!class_ptr)
             continue;
@@ -1110,7 +1110,8 @@ SelectivityEstimate DPSubJoinOrderOptimizer::computeSelectivityMask(
 
     /// Account for transitively-equivalent columns spanning both sides, visiting only the classes
     /// incident to the left relations. A generation stamp deduplicates classes without allocating
-    const UInt64 generation = ++dpsub_data.equiv_generation;
+    ++dpsub_data.equiv_generation;
+    const UInt64 generation = dpsub_data.equiv_generation;
 
     for (UInt32 remaining = left_mask; remaining;)
     {

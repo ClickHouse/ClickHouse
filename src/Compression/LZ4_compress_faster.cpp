@@ -26,6 +26,7 @@
 
 #include <base/defines.h>
 #include <base/sanitizer_defs.h>
+#include <base/simd.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 
@@ -110,7 +111,18 @@ constexpr size_t SHORT_MATCH_MIN_DISTANCE = 512;
 ALWAYS_INLINE UInt32 load32(const UInt8 * p) { return unalignedLoadLittleEndian<UInt32>(p); }
 ALWAYS_INLINE UInt64 load64(const UInt8 * p) { return unalignedLoadLittleEndian<UInt64>(p); }
 ALWAYS_INLINE void store16(UInt8 * p, size_t value) { unalignedStoreLittleEndian<UInt16>(p, static_cast<UInt16>(value)); }
+
+#if defined(ADDRESS_SANITIZER) || defined(MEMORY_SANITIZER)
+/// Through a vector register: a sanitizer replaces a `memcpy` from memory to memory with a call into its runtime.
+ALWAYS_INLINE void copy16(UInt8 * dst, const UInt8 * src)
+{
+    UInt8x16 block;
+    SIMD::load(block, src);
+    SIMD::store(dst, block);
+}
+#else
 ALWAYS_INLINE void copy16(UInt8 * dst, const UInt8 * src) { memcpy(dst, src, 16); }
+#endif
 
 /// The hash of the lowest five bytes of `value`: the highest `64 - shift` bits of the product.
 /// The multiplication wraps around on purpose.
@@ -124,10 +136,12 @@ ALWAYS_INLINE UInt8 * emitLength(UInt8 * d, size_t length)
 {
     while (length >= 255)
     {
-        *d++ = 255;
+        *d = 255;
+        ++d;
         length -= 255;
     }
-    *d++ = static_cast<UInt8>(length);
+    *d = static_cast<UInt8>(length);
+    ++d;
     return d;
 }
 
@@ -135,7 +149,8 @@ ALWAYS_INLINE UInt8 * emitLength(UInt8 * d, size_t length)
 ALWAYS_INLINE UInt8 * emitSequence(UInt8 * d, const UInt8 * literals, size_t literals_size, size_t offset, size_t match_length)
 {
     const size_t match_code = match_length - MIN_MATCH;
-    *d++ = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
+    *d = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
+    ++d;
     if (literals_size >= 15)
         d = emitLength(d, literals_size - 15);
     memcpy(d, literals, literals_size);
@@ -150,7 +165,8 @@ ALWAYS_INLINE UInt8 * emitSequence(UInt8 * d, const UInt8 * literals, size_t lit
 /// The last sequence of a block: only literals.
 ALWAYS_INLINE UInt8 * emitLastLiterals(UInt8 * d, const UInt8 * literals, size_t literals_size)
 {
-    *d++ = static_cast<UInt8>(std::min<size_t>(literals_size, 15) << 4);
+    *d = static_cast<UInt8>(std::min<size_t>(literals_size, 15) << 4);
+    ++d;
     if (literals_size >= 15)
         d = emitLength(d, literals_size - 15);
     if (literals_size)
@@ -209,7 +225,7 @@ ALWAYS_INLINE NO_SANITIZE_UNSIGNED_OVERFLOW const UInt8 * candidateOfMatch(
 /// The first position at or after `ip` where the data differs from the data at `candidate`, but at most `limit`.
 ALWAYS_INLINE const UInt8 * extendMatch(const UInt8 * ip, const UInt8 * candidate, const UInt8 * limit)
 {
-    while (ip + 8 <= limit)
+    while (limit - ip >= 8)
     {
         const UInt64 diff = load64(ip) ^ load64(candidate);
         if (diff)
@@ -432,7 +448,8 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
 
                 const size_t literals_size = static_cast<size_t>(start - anchor);
                 const size_t match_code = static_cast<size_t>(end - start) - MIN_MATCH;
-                *d++ = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
+                *d = static_cast<UInt8>((std::min<size_t>(literals_size, 15) << 4) | std::min<size_t>(match_code, 15));
+                ++d;
                 if (literals_size >= 15)
                     d = emitLength(d, literals_size - 15);
                 /// Pieces of 16 bytes: the last one ends less than 16 bytes after the literals,

@@ -54,7 +54,7 @@ namespace
 }
 
 MySQLDumpRowInputFormat::MySQLDumpRowInputFormat(ReadBuffer & in_, SharedHeader header_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(header_, in_, params_)
+    : IRowInputFormat(header_, in_, std::move(params_))
     , table_name(format_settings_.mysql_dump.table_name)
     , types(header_->getDataTypes())
     , format_settings(format_settings_)
@@ -255,7 +255,8 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
 
                     new_child->arguments = make_intrusive<ASTExpressionList>();
                     new_child->arguments->children.push_back(make_intrusive<ASTLiteral>(literal->value.safeGet<String>()));
-                    new_child->arguments->children.push_back(make_intrusive<ASTLiteral>(Int16(++i)));
+                    ++i;
+                    new_child->arguments->children.push_back(make_intrusive<ASTLiteral>(Int16(i)));
                     child = new_child;
                 }
             }
@@ -737,6 +738,7 @@ void registerInputFormatMySQLDump(FormatFactory & factory)
     {
         return std::make_shared<MySQLDumpRowInputFormat>(buf, std::make_shared<const Block>(header), params, settings);
     });
+    factory.markInputFormatIsText("MySQLDump");
 
     factory.setDocumentation("MySQLDump", Documentation{
         .description = R"DOCS_MD(

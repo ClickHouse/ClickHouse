@@ -208,14 +208,20 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         {
             result = detail::writeIntegerFloatText(Int64(x), buffer) - buffer;
             if (force_decimal_point)
-                buffer[result++] = '.';
+            {
+                buffer[result] = '.';
+                ++result;
+            }
             return result;
         }
         else if (exp > 53 && exp <= 62)
         {
             result = detail::writeFloatTextFastPathFloat64Rounded(x, exp, buffer);
             if (force_decimal_point)
-                buffer[result++] = '.';
+            {
+                buffer[result] = '.';
+                ++result;
+            }
             return result;
         }
         else
@@ -254,7 +260,10 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         {
             result = detail::writeIntegerFloatText(Int32(f32), buffer) - buffer;
             if (force_decimal_point)
-                buffer[result++] = '.';
+            {
+                buffer[result] = '.';
+                ++result;
+            }
             return result;
         }
         /// Extended fast path: exp 25..30, round to "roundest" decimal then itoa.
@@ -262,7 +271,10 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         {
             result = detail::writeFloatTextFastPathFloat32Rounded(f32, exp, buffer);
             if (force_decimal_point)
-                buffer[result++] = '.';
+            {
+                buffer[result] = '.';
+                ++result;
+            }
             return result;
         }
         /// Not an integer, or exp out of range: use zmij.
@@ -346,6 +358,7 @@ inline void writeString(std::string_view ref, WriteBuffer & buf)
  *  - all other non-ASCII characters remain as is
  */
 void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, const FormatSettings & settings);
+void writeJSONStringWithSlashEscaping(const char * begin, const char * end, WriteBuffer & buf, bool escape_forward_slashes);
 
 
 /** Will escape quote_character and a list of special characters('\b', '\f', '\n', '\r', '\t', '\0', '\\').
@@ -567,6 +580,11 @@ inline void writeJSONString(std::string_view s, WriteBuffer & buf, const FormatS
     writeJSONString(s.data(), s.data() + s.size(), buf, settings);
 }
 
+inline void writeJSONStringWithSlashEscaping(std::string_view s, WriteBuffer & buf, bool escape_forward_slashes)
+{
+    writeJSONStringWithSlashEscaping(s.data(), s.data() + s.size(), buf, escape_forward_slashes);
+}
+
 
 template <char c>
 void writeAnyEscapedString(std::string_view s, WriteBuffer & buf)
@@ -674,6 +692,29 @@ inline void writeQuotedStringSQLite(std::string_view ref, WriteBuffer & buf)
         if (c == '\'')
             writeChar('\'', buf);
         writeChar(c, buf);
+    }
+    writeChar('\'', buf);
+}
+
+/// MySQL string literals. MySQL reads the escape sequences that `writeQuotedString` writes for a quote, a
+/// backslash and the bytes 0x00 (`\0`), 0x08 (`\b`), 0x09 (`\t`), 0x0A (`\n`) and 0x0D (`\r`) back as the
+/// original byte, but it has no `\f`: it reads an escape sequence it does not know as the escaped character
+/// itself, so `\f` is the letter `f`. A form feed (0x0C) is therefore written as is, which a MySQL string
+/// literal accepts like any other byte.
+inline void writeQuotedStringMySQL(std::string_view ref, WriteBuffer & buf)
+{
+    const char * pos = ref.data();
+    const char * end = pos + ref.size();
+
+    writeChar('\'', buf);
+    while (true)
+    {
+        const char * form_feed = find_first_symbols<'\f'>(pos, end);
+        writeAnyEscapedString<'\''>(pos, form_feed, buf);
+        if (form_feed == end)
+            break;
+        writeChar('\f', buf);
+        pos = form_feed + 1;
     }
     writeChar('\'', buf);
 }
@@ -1327,6 +1368,7 @@ inline void writeBinary(const FramePointers & x, WriteBuffer & buf) { writePODBi
 /// Methods for outputting the value in text form for a tab-separated format.
 
 inline void writeText(is_integer auto x, WriteBuffer & buf, [[maybe_unused]] bool force_decimal_point = false)
+    requires (sizeof(x) <= 16)
 {
     if constexpr (std::is_same_v<decltype(x), bool>)
         writeBoolText(x, buf);
@@ -1334,6 +1376,12 @@ inline void writeText(is_integer auto x, WriteBuffer & buf, [[maybe_unused]] boo
         writeChar(x, buf);
     else
         writeIntText(x, buf);
+}
+
+inline void writeText(const is_integer auto & x, WriteBuffer & buf, [[maybe_unused]] bool force_decimal_point = false)
+    requires (sizeof(x) > 16)
+{
+    writeIntText(x, buf);
 }
 
 template <typename T>
