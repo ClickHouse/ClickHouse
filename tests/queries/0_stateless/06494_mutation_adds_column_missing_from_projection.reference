@@ -1,0 +1,15 @@
+t_compact_index	part	['a','b','d']
+t_compact_projection	part	['a','b','d']
+t_wide_index	part	['a','b','d']
+t_wide_json	part	['a','b','j','d']
+t_wide_partial	part	['a','b','d']
+t_compact_index	projection	['a','b','d']
+t_compact_projection	projection	['a','b','d']
+t_wide_index	projection	['a','b','d']
+t_wide_json	projection	['a','b','j','d']
+t_wide_partial	projection	['a','b']
+5	500
+5	500
+5	500
+5	500
+5	500	600

@@ -2076,15 +2076,39 @@ void MutationsInterpreter::prepare(bool dry_run)
             dependencies.emplace(name, ColumnDependency::TTL_EXPRESSION);
     }
 
-    /// A part rebuilds a broken projection and a missing commit-order projection in every mutation, so it has to read their columns.
+    /// Every mutation of a part rebuilds a broken projection, a missing commit-order projection and a projection that requires
+    /// a column which the mutation adds to the part, so it has to read their columns.
     if (source.isMutatingDataPart() && !settings.apply_on_fly_for_read)
     {
+        /// The new part stores the columns that the mutation reads, and a projection part without one of them is not used.
+        const NameSet read_columns_set(read_columns.begin(), read_columns.end());
+        auto requires_added_column = [&](const ProjectionDescription & projection)
+        {
+            bool requires_added = false;
+            for (const auto & name : projection.required_columns)
+            {
+                auto column = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+                if (!column || source.getMergeTreeDataPart()->tryGetColumnForTable(name, columns_desc))
+                    continue;
+
+                /// A rebuild would freeze the current `DEFAULT` of a column that the new part does not store.
+                if (!read_columns_set.contains(column->getNameInStorage()))
+                    return false;
+
+                requires_added = true;
+            }
+            return requires_added;
+        };
+
         for (const auto & projection : projections_desc)
         {
             if (source.hasBrokenProjection(projection.name))
                 LOG_DEBUG(logger, "Will rebuild broken projection {}", projection.name);
             else if (!source.hasProjection(projection.name) && (projection.with_block_number || projection.with_block_offset))
                 LOG_DEBUG(logger, "Will rebuild commit-order projection {}", projection.name);
+            else if ((source.hasProjection(projection.name) || source.hasUnloadedProjection(projection.name))
+                && requires_added_column(projection))
+                LOG_DEBUG(logger, "Will rebuild projection {} because the mutation adds a column that it requires", projection.name);
             else
                 continue;
 
