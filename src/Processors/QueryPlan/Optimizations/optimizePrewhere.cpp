@@ -116,6 +116,13 @@ static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, con
             columns.insert(column);
         columns.insert(element.null_check_columns.begin(), element.null_check_columns.end());
         columns.insert(element.not_null_check_columns.begin(), element.not_null_check_columns.end());
+        /// A factor reads only the NULL share of its column, which a column that is not `Nullable` does not have.
+        for (const auto & [column, _] : element.column_factors)
+        {
+            const auto * description = metadata ? metadata->getColumns().tryGet(column) : nullptr;
+            if (description && isNullableOrLowCardinalityNullable(description->type))
+                columns.insert(column);
+        }
     }
     return columns;
 }
