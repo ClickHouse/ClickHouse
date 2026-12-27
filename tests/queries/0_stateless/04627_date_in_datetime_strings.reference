@@ -62,3 +62,5 @@ A skipped day starts at the same time as the next day
 1
 1
 Invalid strings still throw
+The number of combinations of the values of tuple elements overflows
+1

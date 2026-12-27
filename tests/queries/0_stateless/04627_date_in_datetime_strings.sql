@@ -98,3 +98,11 @@ SELECT toDate('2026-01-01') IN ('garbage'); -- { serverError CANNOT_PARSE_DATE }
 SELECT toDate32('2026-01-01') IN ('garbage'); -- { serverError CANNOT_PARSE_DATE }
 SELECT toDate('2026-01-01') IN ('2026-01-01 12:00:00 garbage'); -- { serverError TYPE_MISMATCH }
 SELECT toDate('2026-01-01') IN ('2026-01-01 00:00:00', 'garbage'); -- { serverError CANNOT_PARSE_DATE }
+
+SELECT 'The number of combinations of the values of tuple elements overflows';
+WITH toDate('1970-01-01') AS d, (d, d, d, d, d, d, d, d) AS ds, '1970-01-02 00:00:00' AS s, (s, s, s, s, s, s, s, s) AS ss
+SELECT tupleConcat(ds, ds, ds, ds, ds, ds, ds, ds) IN (tupleConcat(ss, ss, ss, ss, ss, ss, ss, ss)) SETTINGS session_timezone = 'Asia/Tokyo'; -- { serverError INCORRECT_ELEMENT_OF_SET }
+WITH toDate('1970-01-01') AS d, (d, d, d, d, d, d, d, d) AS ds, '1970-01-02 00:00:00' AS s, (s, s, s, s, s, s, s, s) AS ss
+SELECT toNullable(tupleConcat(ds, ds, ds, ds, ds, ds, ds, ds)) IN (tupleConcat(ss, ss, ss, ss, ss, ss, ss, ss)) SETTINGS session_timezone = 'Asia/Tokyo'; -- { serverError INCORRECT_ELEMENT_OF_SET }
+WITH toDate('1970-01-01') AS d, '1970-01-02 00:00:00' AS s
+SELECT (d, d, d) IN ((s, s, s)) SETTINGS session_timezone = 'Asia/Tokyo';
