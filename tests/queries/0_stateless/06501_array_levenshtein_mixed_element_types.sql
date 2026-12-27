@@ -9,6 +9,8 @@ SELECT arrayLevenshteinDistance([1, 2], [1, NULL, 2]::Array(Nullable(Int64)));
 SELECT arrayLevenshteinDistance([[1, 2], [3]], [[1, 2]::Array(Int64), [4]]);
 SELECT arrayLevenshteinDistance([toDate('2020-01-01')], [toDateTime('2020-01-01 00:00:00', 'UTC')]);
 SELECT arrayLevenshteinDistance(materialize([1, 2, 3]), materialize([1, 2, 3]::Array(Int64)));
+SELECT arrayLevenshteinDistance([tuple(1, 'a')], [tuple(toInt64(1), 'a')]);
+SELECT arrayLevenshteinDistance([map('a', 1)], [map('a', toInt64(1))]);
 
 SELECT '--- arrayLevenshteinDistanceWeighted ---';
 SELECT arrayLevenshteinDistanceWeighted([1, 2], [1, 2]::Array(Int64), [1., 1.], [1., 1.]);

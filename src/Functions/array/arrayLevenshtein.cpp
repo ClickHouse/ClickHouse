@@ -340,12 +340,12 @@ private:
     Array to;
 };
 
-/// Returns true if the type has decimals or `DateTime64` at any level. They are not cast to the common type, because a cast to
-/// a common scale can overflow, for example for `Decimal32(2)` and `Decimal32(6)`.
+/// Returns true if the type has decimals, `DateTime64` or `Time64` at any level. They are not cast to the common type, because a cast
+/// to a common scale can overflow, for example for `Decimal32(2)` and `Decimal32(6)`.
 bool hasDecimalOrDateTime64(const DataTypePtr & type)
 {
     const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
-    if (isDecimal(nested_type) || isDateTime64(nested_type))
+    if (isDecimal(nested_type) || isDateTime64(nested_type) || isTime64(nested_type))
         return true;
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(nested_type.get()))
         return hasDecimalOrDateTime64(array_type->getNestedType());
@@ -681,8 +681,8 @@ public:
         Columns holders(num_arguments);
         ArrayColumns columns(num_arguments);
 
-        /// `Field`s of different types are never equal, so arrays with different element types, for example `Array(UInt8)` and `Array(Int64)`,
-        /// are cast to their common type.
+        /// Elements of different types can be stored as `Field`s of different types, which are never equal, so arrays with different
+        /// element types, for example `Array(UInt8)` and `Array(Int64)`, are cast to their common type.
         DataTypePtr common_type;
         if (!arguments[0].type->equals(*arguments[1].type) && !hasDecimalOrDateTime64(arguments[0].type)
             && !hasDecimalOrDateTime64(arguments[1].type))
