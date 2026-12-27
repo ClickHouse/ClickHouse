@@ -131,7 +131,7 @@ void MergeTreeDataPartWriterOnDisk::addMarksBlocks(MergeTreeWriterStream & strea
     if (!settings.write_marks_blocks_offsets || !stream.compress_marks)
         return;
 
-    /// A marks file of a few blocks is as cheap to read as a whole.
+    /// A marks file of one block is read as a whole anyway.
     const auto & block_sizes = stream.marks_compressor.getBlockSizes();
     if (block_sizes.size() < MergeTreeMarksBlocksFile::MIN_BLOCKS)
         return;

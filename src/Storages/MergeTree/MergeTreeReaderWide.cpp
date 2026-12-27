@@ -1621,7 +1621,7 @@ MergeTreeReaderStream & MergeTreeReaderWide::getOrAddStream(
         /// in this part), and all its marks point to the beginning of the file, so its marks file is not needed.
         /// Neither are the marks of a metadata stream, which the prefixes read whole from its start.
         if (data_file_size != 0 && !stream_settings.is_metadata_file)
-            marks_loader->startAsyncLoad();
+            marks_loader->startAsyncLoad(all_mark_ranges);
 
         return create_stream.operator()<MergeTreeReaderStreamSingleColumn>();
     });

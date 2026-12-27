@@ -20,8 +20,8 @@ struct ReadSettings;
   * of a few marks has to read the file from its start. With the sizes of its blocks a marks file is loaded on demand:
   * a read reads only the blocks with the marks it needs (see `MarksInCompressedFile::isLoadedOnDemand`).
   *
-  * The file has an entry for every marks file of the part with `MIN_BLOCKS` blocks at least: a smaller file is as
-  * cheap to read as a whole. An entry is found by the hash and the size of the marks file, as they are in
+  * The file has an entry for every marks file of the part with `MIN_BLOCKS` blocks at least: a file of one block
+  * is read as a whole anyway. An entry is found by the hash and the size of the marks file, as they are in
   * `checksums.txt`, not by its name. So an entry is valid for as long as the marks file is the same: also when
   * a mutation renames the marks file, or links it into a new part together with this file. An entry of a marks file
   * that the part does not have anymore is never found.
@@ -42,7 +42,7 @@ struct ReadSettings;
 namespace MergeTreeMarksBlocksFile
 {
     inline constexpr auto FILE_NAME = "marks_blocks.dat";
-    inline constexpr size_t MIN_BLOCKS = 16;
+    inline constexpr size_t MIN_BLOCKS = 2;
 
     using BlockSizes = VectorWithMemoryTracking<CompressedBlockSizes>;
     using BlockSizesPtr = std::shared_ptr<const BlockSizes>;

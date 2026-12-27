@@ -563,7 +563,7 @@ void MergeTreeDataPartWriterCompact::addToChecksums(MergeTreeDataPartChecksums &
     checksums.files[marks_file_name].file_size = marks_file_hashing->count();
     checksums.files[marks_file_name].file_hash = marks_file_hashing->getHash();
 
-    /// A marks file of a few blocks is as cheap to read as a whole.
+    /// A marks file of one block is read as a whole anyway.
     if (settings.write_marks_blocks_offsets && marks_compressor
         && marks_compressor->getBlockSizes().size() >= MergeTreeMarksBlocksFile::MIN_BLOCKS)
     {

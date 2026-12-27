@@ -11,23 +11,27 @@ DROP TABLE IF EXISTS t_marks_wide;
 DROP TABLE IF EXISTS t_marks_compact;
 DROP TABLE IF EXISTS t_marks_without_blocks;
 
--- Blocks of 96 bytes are four marks of 24 bytes. A marks file of 16 blocks at least gets the sizes of its blocks.
--- Without the sparse serialization a column is one file, with one file of marks.
+-- Blocks of 2048 bytes are 85 marks of 24 bytes: a marks file of this test is four blocks or six. A marks file of
+-- more than one block gets the sizes of its blocks, and it is loaded on demand if it takes no more than four bytes
+-- per mark, which is what is kept in memory compressed. Without the sparse serialization a column is one file,
+-- with one file of marks. The blocks of the data are 64 bytes, so the marks of every eight rows point to a block of
+-- their own, as the marks of the granules of a large part do: a reader that looks for the next mark with another
+-- position finds it nearby.
 CREATE TABLE t_marks_wide (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-    compress_marks = 1, marks_compress_block_size = 96, write_marks_blocks_offsets = 1,
+    compress_marks = 1, marks_compress_block_size = 2048, write_marks_blocks_offsets = 1,
     enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1,
-    prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
+    min_compress_block_size = 64, max_compress_block_size = 64, prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
 
 CREATE TABLE t_marks_compact (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 0,
-    compress_marks = 1, marks_compress_block_size = 96, write_marks_blocks_offsets = 1,
-    prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
+    compress_marks = 1, marks_compress_block_size = 2048, write_marks_blocks_offsets = 1,
+    min_compress_block_size = 64, max_compress_block_size = 64, prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
 
 CREATE TABLE t_marks_without_blocks (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
 SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-    compress_marks = 1, marks_compress_block_size = 96, write_marks_blocks_offsets = 0,
-    prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
+    compress_marks = 1, marks_compress_block_size = 2048, write_marks_blocks_offsets = 0,
+    min_compress_block_size = 64, max_compress_block_size = 64, prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
 
 -- The replicas of a query with parallel replicas load the marks, and the events of this query do not have them.
 SET enable_parallel_replicas = 0;
@@ -87,9 +91,10 @@ CHECK TABLE t_marks_compact SETTINGS check_query_single_value_result = 1;
 
 SYSTEM FLUSH LOGS query_log;
 
--- The marks of the two columns are 602. A read of ten rows loads the marks of a few blocks, if the part has the
--- sizes of the blocks, and if the file is larger than what a seek costs.
-SELECT log_comment, ProfileEvents['LoadedMarksCount'] > 0 AS loaded, ProfileEvents['LoadedMarksCount'] < 300 AS a_part_of_the_marks
+-- The marks of a column are 301. A read of ten rows loads the marks of a block or two of the four blocks of a file,
+-- if the part has the sizes of the blocks, and if the file is larger than what a seek costs.
+SELECT log_comment, ProfileEvents['LoadedMarksCount'] > 0 AS loaded,
+    ProfileEvents['LoadedMarksCount'] < if(log_comment = '06502_wide_mutated', 200, 400) AS a_part_of_the_marks
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
     AND log_comment IN ('06502_wide_merged', '06502_compact_merged', '06502_without_blocks', '06502_wide_default_read', '06502_wide_attached', '06502_wide_mutated')

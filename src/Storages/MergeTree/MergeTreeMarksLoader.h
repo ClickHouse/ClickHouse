@@ -111,6 +111,10 @@ public:
     ~MergeTreeMarksLoader();
 
     void startAsyncLoad();
+    /// The same for a reader of the rows of `ranges`. If the marks are loaded on demand, the job reads the marks of
+    /// these ranges from the file too, so that the reads of the marks files of the streams of a reader overlap,
+    /// as the loads of whole files do.
+    void startAsyncLoad(const MarkRanges & ranges);
     MergeTreeMarksGetterPtr loadMarks();
     size_t getNumColumns() const { return num_columns_in_mark; }
 
@@ -153,6 +157,8 @@ private:
     std::future<MarkCache::MappedPtr> loadMarksAsync();
 
     std::future<MarkCache::MappedPtr> future;
+    /// The ranges whose marks the asynchronous job loads, if the marks are loaded on demand.
+    std::shared_ptr<const MarkRanges> ranges_to_load_asynchronously;
     ThreadPool * load_marks_threadpool;
     std::atomic<bool> is_canceled{false};
 };

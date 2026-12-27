@@ -81,7 +81,7 @@ static std::unique_ptr<MergeTreeReaderStream> makeIndexReaderStream(
         /*num_columns_in_mark=*/ 1,
         settings.use_streaming_marks_compression);
 
-    marks_loader->startAsyncLoad();
+    marks_loader->startAsyncLoad(all_mark_ranges);
 
     auto stream = std::make_unique<MergeTreeReaderStreamSingleColumn>(
         data_part_info->getDataPartStorage(),

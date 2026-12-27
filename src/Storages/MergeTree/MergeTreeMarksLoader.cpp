@@ -284,6 +284,15 @@ void MergeTreeMarksLoader::startAsyncLoad()
         future = loadMarksAsync();
 }
 
+void MergeTreeMarksLoader::startAsyncLoad(const MarkRanges & ranges)
+{
+    if (load_marks_threadpool)
+    {
+        ranges_to_load_asynchronously = std::make_shared<const MarkRanges>(ranges);
+        future = loadMarksAsync();
+    }
+}
+
 MergeTreeMarksLoader::~MergeTreeMarksLoader()
 {
     if (future.valid())
@@ -376,12 +385,23 @@ MergeTreeMarksLoader::OpenedMarks MergeTreeMarksLoader::openMarksReader()
         throw Exception(
             ErrorCodes::CORRUPTED_DATA, "Bad size of marks file '{}': {}, must be: {}", full_mark_path, file_size, expected_uncompressed_size);
 
+    /// A compressed marks file can be kept in memory as it is, with its blocks decoded on demand, see `MarksInCompressedFile`.
+    /// It stays in memory until it would take more than the bit-packed marks, which take about 3 bytes per mark
+    /// for integer columns and 5 bytes per mark for string columns. A compressed file larger than that
+    /// (for example, with the `NONE` or `LZ4` codecs) would be decoded as a whole by the first read,
+    /// so decode and bit-pack all its marks while reading it, without keeping it in memory.
+    /// The same if the caller wants all the marks to be ready.
+    static constexpr size_t max_retained_compressed_bytes_per_mark = 4;
+    bool retain_compressed_file = !decode_all_marks
+        && index_granularity_info.mark_type.compressed
+        && file_size <= total_marks * max_retained_compressed_bytes_per_mark;
+
     /// A compressed file does not tell where its blocks are, so it is read as a whole, unless the part has the sizes
-    /// of its blocks (see `MergeTreeMarksBlocksFile`): then it is loaded on demand. The sizes of the blocks are a read
-    /// of their own, so it is worth it only for a file that is larger than what a seek costs
-    /// (`remote_read_min_bytes_for_seek`): a smaller file is as cheap to read as a whole.
-    if (!decode_all_marks && index_granularity_info.mark_type.compressed
-        && file_size > read_settings.remote_fs_settings.min_bytes_for_seek)
+    /// of its blocks (see `MergeTreeMarksBlocksFile`): then it is loaded on demand, and only the ranges of the file
+    /// that are read are kept in memory. The sizes of the blocks are a read of their own, so it is worth it only
+    /// for a file that is larger than what a seek costs (`remote_read_min_bytes_for_seek`): a smaller file is
+    /// as cheap to read as a whole.
+    if (retain_compressed_file && file_size > read_settings.remote_fs_settings.min_bytes_for_seek)
     {
         if (auto block_sizes = MergeTreeMarksBlocksFile::tryReadBlockSizes(
                 *data_part_storage, data_part_reader->getChecksums(), mrk_path, read_settings))
@@ -395,17 +415,6 @@ MergeTreeMarksLoader::OpenedMarks MergeTreeMarksLoader::openMarksReader()
                 .path_for_errors = std::move(full_mark_path), .retained_marks = std::move(res)};
         }
     }
-
-    /// A compressed marks file can be kept in memory as it is, with its blocks decoded on demand, see `MarksInCompressedFile`.
-    /// It stays in memory until it would take more than the bit-packed marks, which take about 3 bytes per mark
-    /// for integer columns and 5 bytes per mark for string columns. A compressed file larger than that
-    /// (for example, with the `NONE` or `LZ4` codecs) would be decoded as a whole by the first read,
-    /// so decode and bit-pack all its marks while reading it, without keeping it in memory.
-    /// The same if the caller wants all the marks to be ready.
-    static constexpr size_t max_retained_compressed_bytes_per_mark = 4;
-    bool retain_compressed_file = !decode_all_marks
-        && index_granularity_info.mark_type.compressed
-        && file_size <= total_marks * max_retained_compressed_bytes_per_mark;
 
     auto buffer = data_part_storage->readFile(mrk_path, read_settings.adjustBufferSize(file_size), file_size);
     if (retain_compressed_file)
@@ -647,7 +656,10 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
     if (mark_cache)
     {
         auto key = getCacheKey();
-        if (MarkCache::MappedPtr loaded_marks = mark_cache->getForAsyncLoading(key))
+        /// Marks that are loaded on demand can be in the cache without the marks that this reader needs:
+        /// then the job reads them.
+        MarkCache::MappedPtr loaded_marks = mark_cache->getForAsyncLoading(key);
+        if (loaded_marks && !(ranges_to_load_asynchronously && loaded_marks->isLoadedOnDemand()))
         {
             /// As in loadMarksSync, so that every part a slice is read for removes its entry.
             if (slice)
@@ -688,7 +700,11 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
             }
 
             ProfileEvents::increment(ProfileEvents::BackgroundLoadingMarksTasks);
-            return loadMarksSync();
+            auto loaded_marks = loadMarksSync();
+            if (ranges_to_load_asynchronously && loaded_marks->isLoadedOnDemand())
+                MergeTreeMarksFileReader(data_part_reader, mrk_path, read_settings)
+                    .loadMissingMarks(*loaded_marks, *ranges_to_load_asynchronously, num_columns_in_mark);
+            return loaded_marks;
         },
         *load_marks_threadpool,
         ThreadName::LOAD_MARKS);
