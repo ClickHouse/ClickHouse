@@ -30,8 +30,8 @@ namespace
 struct LemmatizeImpl
 {
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         const Lemmatizer & lemmatizer)
@@ -128,8 +128,21 @@ Set `allow_experimental_nlp_functions = 1` to enable it.
 </Warning>
 
 Performs lemmatization on a given word.
-This function needs dictionaries to operate, which can be obtained from [github](https://github.com/vpodpecan/lemmagen3/tree/master/src/lemmagen3/models).
-For more details on loading a dictionary from a local file see page ["Defining Dictionaries"](/reference/statements/create/dictionary/sources/local-file).
+The English model (`en`) is built in. It is the English LemmaGen model of [lemmagen3](https://github.com/vpodpecan/lemmagen3) by Vid Podpečan,
+induced from the English lexicon of [MULTEXT-East free lexicons 4.0](http://hdl.handle.net/11356/1041) by Tomaž Erjavec et al. (Jožef Stefan Institute).
+LemmaGen is described in: Matjaž Juršič, Igor Mozetič, Tomaž Erjavec, Nada Lavrač, "LemmaGen: Multilingual Lemmatisation with Induced Ripple-Down Rules", 2010.
+The model and the lexicons are licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+Models for other languages can be obtained from [github](https://github.com/vpodpecan/lemmagen3/tree/master/src/lemmagen3/models)
+and specified in the server configuration, which also overrides the built-in model:
+
+```xml
+<lemmatizers>
+    <lemmatizer>
+        <lang>fr</lang>
+        <path>/etc/clickhouse-server/lem-fr.bin</path>
+    </lemmatizer>
+</lemmatizers>
+```
 )";
     FunctionDocumentation::Syntax syntax = "lemmatize(lang, word)";
     FunctionDocumentation::Arguments arguments = {

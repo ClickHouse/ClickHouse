@@ -3,7 +3,6 @@
 #include <functional>
 #include <Common/QueryScope.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <IO/Progress.h>
 
@@ -16,7 +15,8 @@ class ProcessListEntry;
 struct QueryPipelineFinalizedInfo
 {
     std::optional<ResultProgress> result_progress;
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos;
+    /// See `BlockIO::result_progress_reported`.
+    bool result_progress_reported = false;
 };
 
 struct BlockIO
@@ -54,6 +54,10 @@ struct BlockIO
 
     /// When it is true, the query was handed over to a background thread and nothing here belongs to the caller
     bool dispatched = false;
+
+    /// When it is true, the caller already reported the final result counters to the progress callback,
+    /// so the query-finish logging of this response must not report them again.
+    bool result_progress_reported = false;
 
     /// Needed to optionally detach from the thread group on destruction
     QueryScope query_scope;

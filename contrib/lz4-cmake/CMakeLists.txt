@@ -17,7 +17,8 @@ if(ARCH_S390X)
     target_compile_definitions(_lz4 PRIVATE LZ4_STATIC_LINKING_ONLY_ENDIANNESS_INDEPENDENT_OUTPUT)
 endif()
 
-if (SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined")
+# Fuzzers check lz4 for undefined behavior as well, as a part of third-party code (see `contrib/CMakeLists.txt`).
+if ((SANITIZE STREQUAL "undefined" OR SANITIZE STREQUAL "address,undefined") AND NOT ENABLE_FUZZING)
     target_compile_options (_lz4 PRIVATE -fno-sanitize=undefined)
 endif ()
 # SYSTEM so that the bundled legacy xxhash.h does not shadow contrib/xxHash for consumers

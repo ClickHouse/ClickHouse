@@ -1,0 +1,169 @@
+---
+title: 'ClickHouse에서 손상된 데이터 파트와 손실된 데이터 파트를 모니터링하는 방법'
+sidebarTitle: '손상된 파트와 손실된 파트 모니터링'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/monitor-broken-and-lost-parts
+description: '서버가 손상된 것으로 판단해 따로 분리해 둔 파트는 system.detached_parts의 reason 컬럼으로, 어떤 레플리카에도 없는 파트는 system.replicas의 lost_part_count로 모니터링합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['System Tables', 'Troubleshooting', 'Server Admin']
+keywords: ['broken parts', 'detached parts', 'system.detached_parts', 'lost_part_count', 'ReplicatedDataLoss', 'CHECK TABLE']
+---
+
+ClickHouse는 `MergeTree` 테이블에서 사용할 수 없는 데이터 파트(data part)를 발견해도 이를 삭제하지 않습니다. 대신 해당 파트를 테이블의 `detached` 디렉터리로 옮기고 그 사유를 기록합니다. 다음 두 가지를 모니터링하십시오.
+
+* [`system.detached_parts`](/ko/reference/system-tables/detached_parts): `reason` 컬럼에서 각 파트가 분리된 사유를 확인할 수 있습니다.
+* [`system.replicas`](/ko/reference/system-tables/replicas)의 `lost_part_count` 컬럼: 복제된 테이블(replicated tables)의 파트 중 어떤 레플리카에서도 가져올 수 없었던 파트의 수를 나타냅니다.
+
+## 사유별 분리된 데이터 파트(detached parts) {#detached-parts-by-reason}
+
+```sql
+SELECT
+    database,
+    table,
+    reason,
+    count() AS parts,
+    formatReadableSize(sum(bytes_on_disk)) AS size
+FROM system.detached_parts
+GROUP BY
+    database,
+    table,
+    reason
+ORDER BY
+    database,
+    table,
+    reason;
+```
+
+다음 출력은 `ALTER TABLE ... DETACH PARTITION`으로 파티션 하나를 분리하고, 테이블을 로드할 때 파트 하나에 잘린 파일이 있었던 테스트 테이블의 결과입니다.
+
+```text
+   ┌─database─┬─table──┬─reason──────────┬─parts─┬─size──────┐
+1. │ default  │ events │                 │     1 │ 12.11 KiB │
+2. │ default  │ events │ broken-on-start │     1 │ 5.57 KiB  │
+   └──────────┴────────┴─────────────────┴───────┴───────────┘
+```
+
+`reason`이 비어 있으면 사용자가 파트를 분리했다는 의미이므로 문제가 되지 않습니다. `attaching`, `deleting`, `tmp-fetch` 사유 역시 문제가 아닙니다. 이 사유들은 `ATTACH PART`, `DROP DETACHED PART` 또는 `FETCH PARTITION` 쿼리가 작업 중인 디렉터리를 나타내며, 쿼리가 끝나면 해당 접두사는 사라집니다. 그 외의 값은 모두 서버가 직접 파트를 분리했다는 의미입니다. 알림에서는 이러한 값만 집계하십시오:
+
+```sql
+SELECT count() AS unexpected_detached_parts
+FROM system.detached_parts
+WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetch');
+```
+
+```text
+   ┌─unexpected_detached_parts─┐
+1. │                         1 │
+   └───────────────────────────┘
+```
+
+`detached` 디렉터리 안에 있는 디렉터리의 이름이 유효한 파트 이름이 아니면 `reason`이 `NULL`이 되므로, 쿼리에서 `coalesce`를 사용해 이러한 디렉터리도 함께 집계합니다. 파트 자체를 확인하려면 다음을 실행하십시오.
+
+```sql
+SELECT
+    database,
+    table,
+    name,
+    reason,
+    disk,
+    modification_time
+FROM system.detached_parts
+WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetch')
+ORDER BY modification_time DESC;
+```
+
+두 가지 비동기 메트릭을 사용하면 쿼리를 실행하지 않고도 대략적인 수치를 확인할 수 있습니다. [`NumberOfDetachedParts`](/ko/reference/system-tables/asynchronous_metrics#numberofdetachedparts)는 분리된 데이터 파트(detached parts)의 총 개수이고, `NumberOfDetachedByUserParts`는 사용자가 분리한 파트의 개수입니다. 두 값의 차이는 알림 쿼리의 결과와 일치하지 않습니다. 이 차이에는 진행 중인 작업의 디렉터리가 포함되고, 이름이 유효한 파트 이름이 아닌 디렉터리는 빠지기 때문입니다.
+
+## 사유의 의미 {#what-the-reasons-mean}
+
+`reason`은 `detached` 내 디렉터리 이름의 접두사입니다(예: `broken-on-start_202602_2_2_0`).
+
+| `reason`                                                | 의미                                                                                       |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| 비어 있음                                                   | 사용자가 `ALTER TABLE ... DETACH PARTITION` 또는 `DETACH PART`로 파트를 분리했습니다.                    |
+| `broken-on-start`                                       | 테이블 시작 시 파트를 로딩할 수 없었습니다. 예를 들어 파일이 누락되었거나 크기가 잘못된 경우입니다.                                |
+| `broken`                                                | 복제된 테이블(replicated table): 서버 실행 중 파트가 검사에 실패했습니다. 레플리카는 다른 레플리카에서 정상 사본을 가져옵니다.         |
+| `covered-by-broken`                                     | 복제된 테이블: 손상된 파트에 포함되는 파트로, 손상된 파트와 함께 분리되었습니다.                                           |
+| `unexpected`, `ignored`                                 | 복제된 테이블: 디스크에는 있지만 ClickHouse Keeper에 등록되지 않은 파트이거나, 따로 보관된 오래된 파트입니다.                   |
+| `noquorum`                                              | 복제된 테이블: 정족수(quorum)에 도달하지 못한 삽입으로 기록된 파트입니다.                                            |
+| `clone`                                                 | 복제된 테이블: 유실된 레플리카를 다른 레플리카에서 복원할 때 저장된 로컬 파트로, 소스 레플리카에는 없는 파트입니다.                       |
+| `merge-not-byte-identical`, `mutate-not-byte-identical` | `detach_not_byte_identical_parts` 설정이 적용된 복제된 테이블: 머지 또는 뮤테이션 결과가 다른 레플리카의 결과와 다른 경우입니다. |
+| `broken-from-backup`                                    | `restore_broken_parts_as_detached` 설정과 함께 `RESTORE`를 실행할 때 백업에서 발견된 손상된 파트입니다.           |
+
+접두사 `attaching`, `deleting`, `tmp-fetch`는 진행 중인 작업의 디렉터리를 나타내므로 알림 쿼리에서 제외됩니다.
+
+데이터에 미치는 영향은 엔진에 따라 다릅니다.
+
+* non-replicated `MergeTree` 테이블에는 다른 사본이 없습니다. 분리된 파트의 행은 쿼리 결과(query results)에서 빠지며, 이를 되찾으려면 백업(backup)에서 데이터를 복원하거나 다시 삽입하십시오. 서버는 이러한 테이블을 로딩할 때 파트를 검사합니다. 로딩 이후에 손상된 파트는 테이블에 그대로 남으며, 손상된 데이터를 읽는 쿼리는 실패하고 [`CHECK TABLE`](/ko/reference/statements/check-table)이 해당 파트를 보고합니다.
+* `ReplicatedMergeTree` 테이블은 다른 레플리카에서 파트를 다운로드합니다. 해당 파트를 가진 레플리카가 없으면 파트는 유실됩니다. 이 경우 서버는 해당 파트를 빈 파트로 대체하고, `Part ... is lost forever.`를 로그에 기록한 뒤 `lost_part_count`를 증가시킵니다.
+
+시작 시 한 테이블의 손상된 파트 수가 [`max_suspicious_broken_parts`](/ko/reference/settings/merge-tree-settings/max-suspicious-broken-parts#max_suspicious_broken_parts) 허용치를 초과하면 서버는 해당 파트를 분리하지 않습니다. 대신 먼저 원인을 조사할 수 있도록 테이블 로딩이 `TOO_MANY_UNEXPECTED_DATA_PARTS` 예외와 함께 실패합니다.
+
+## 복제된 테이블(replicated tables)의 손실된 파트 {#lost-parts-of-replicated-tables}
+
+```sql
+SELECT
+    database,
+    table,
+    lost_part_count
+FROM system.replicas
+WHERE lost_part_count > 0;
+```
+
+`lost_part_count`는 테이블이 생성된 이후 해당 테이블의 모든 레플리카에서 손실된 파트의 수입니다. 이 값은 ClickHouse Keeper에 저장되므로 재시작 후에도 유지되며, 저장된 값은 절대 감소하지 않습니다. 따라서 알림은 값이 0이 아닐 때가 아니라 값이 증가할 때 발생하도록 설정하십시오. 이 컬럼은 ClickHouse 23.4부터 사용할 수 있습니다.
+
+서버는 이 컬럼을 쿼리할 때마다 ClickHouse Keeper에서 값을 읽으며, 값을 읽을 수 없을 때, 즉 `is_session_expired`가 `1`이거나 `zookeeper_exception`이 비어 있지 않은 동안에는 `0`을 표시합니다. ClickHouse Keeper가 잠시 중단되었다가 복구되면 컬럼 값이 `0`에서 저장된 값으로 돌아오는데, 이는 새로운 손실이 아닙니다. 이러한 상태에서 수집된 샘플은 무시하고(`WHERE NOT is_session_expired AND zookeeper_exception = ''`), 각 샘플을 직전 샘플이 아니라 그 이전까지 관측된 최댓값과 비교하십시오.
+
+`system.events`의 [`ReplicatedDataLoss`](/ko/reference/system-tables/events#replicateddataloss) 카운터는 단일 서버에서 동일한 이벤트의 발생 횟수를 집계하지만, 서버가 재시작되면 초기화됩니다:
+
+```sql
+SELECT
+    event,
+    value
+FROM system.events
+WHERE event IN ('ReplicatedDataLoss', 'ReplicatedPartChecksFailed');
+```
+
+정상 상태의 서버에서는 이 쿼리가 행(rows)을 하나도 반환하지 않습니다. `system.events`에는 값이 0보다 큰 카운터만 나열되기 때문입니다.
+
+## 필요할 때 테이블 검사하기 {#check-a-table-on-demand}
+
+`CHECK TABLE`은 테이블의 모든 파트에 대한 체크섬을 검증하고, 파트마다 행을 하나씩 반환합니다.
+
+```sql
+CHECK TABLE events
+SETTINGS check_query_single_value_result = 0;
+```
+
+```text
+   ┌─part_path────┬─is_passed─┬─message─┐
+1. │ 202601_1_1_0 │         1 │         │
+   └──────────────┴───────────┴─────────┘
+```
+
+손상된 파트는 `is_passed = 0`으로 표시되며, `message`에는 `CHECKSUM_DOESNT_MATCH`와 같은 예외 메시지가 기록됩니다. 이 쿼리는 테이블의 모든 데이터를 읽으므로 주기적인 검사 용도로 사용하지 말고 필요할 때에만 실행하십시오.
+
+## 분리된 데이터 파트(detached parts) 제거 {#remove-detached-parts}
+
+서버는 분리된 파트를 사용하지 않지만, 이 파트는 디스크 공간을 계속 차지합니다. 더 이상 필요하지 않은 분리된 파트는 다음과 같이 제거하십시오.
+
+```sql
+ALTER TABLE events
+    DROP DETACHED PART 'broken-on-start_202602_2_2_0'
+SETTINGS allow_drop_detached = 1;
+```
+
+[`DROP DETACHED PART`](/ko/reference/statements/alter/partition#drop-detached-partitionpart)는 [`allow_drop_detached`](/ko/reference/settings/session-settings/allow#allow_drop_detached) 설정을 활성화하지 않으면 실행이 거부됩니다.
+
+## 클러스터의 모든 서버 모니터링 {#monitor-all-servers-of-a-cluster}
+
+`system.detached_parts`와 `system.events`는 쿼리를 실행한 서버의 정보만 제공합니다. 모든 레플리카를 대상으로 하려면 [`clusterAllReplicas`](/ko/reference/functions/table-functions/cluster)를 사용해 이 테이블들을 조회하고 결과에 호스트를 추가하십시오. 이때 `default`는 사용 중인 클러스터 이름으로 바꾸십시오.
+
+```sql
+SELECT
+    hostName() AS host,
+    count() AS unexpected_detached_parts
+FROM clusterAllReplicas('default', system.detached_parts)
+WHERE coalesce(reason, 'unknown') NOT IN ('', 'attaching', 'deleting', 'tmp-fetch')
+GROUP BY host;
+```

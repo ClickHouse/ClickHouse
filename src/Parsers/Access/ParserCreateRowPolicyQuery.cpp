@@ -1,10 +1,10 @@
-#include <Access/IAccessStorage.h>
 #include <Parsers/Access/ParserCreateRowPolicyQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTRowPolicyName.h>
 #include <Parsers/Access/ParserRolesOrUsersSet.h>
 #include <Parsers/Access/ParserRowPolicyName.h>
+#include <Parsers/Access/parseAccessStorageName.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
@@ -13,6 +13,8 @@
 #include <base/range.h>
 #include <boost/container/flat_set.hpp>
 #include <base/insertAtEnd.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -74,7 +76,7 @@ namespace
 
             /// This only checks for top-level aliases, nested aliases are always parenthesized so they
             /// do not cause a formatting inconsistency.
-            if (!x->tryGetAlias().empty())
+            if (x->hasAlias())
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in row policy filter expressions.");
 
             expr = x;
@@ -128,9 +130,9 @@ namespace
 
 
     bool parseForClauses(
-        IParserBase::Pos & pos, Expected & expected, bool alter, std::vector<std::pair<RowPolicyFilterType, ASTPtr>> & filters)
+        IParserBase::Pos & pos, Expected & expected, bool alter, VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> & filters)
     {
-        std::vector<std::pair<RowPolicyFilterType, ASTPtr>> res_filters;
+        VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> res_filters;
 
         auto parse_for_clause = [&]
         {
@@ -256,7 +258,7 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
 
     String new_short_name;
     std::optional<bool> is_restrictive;
-    std::vector<std::pair<RowPolicyFilterType, ASTPtr>> filters;
+    VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> filters;
     String storage_name;
 
     while (true)
@@ -274,7 +276,7 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
             }
         }
 
-        std::vector<std::pair<RowPolicyFilterType, ASTPtr>> new_filters;
+        VectorWithMemoryTracking<std::pair<RowPolicyFilterType, ASTPtr>> new_filters;
         if (parseForClauses(pos, expected, alter, new_filters))
         {
             insertAtEnd(filters, std::move(new_filters));
@@ -308,16 +310,17 @@ bool ParserCreateRowPolicyQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & 
     query->names = std::move(names);
     query->new_short_name = std::move(new_short_name);
     query->is_restrictive = is_restrictive;
-    query->filters = std::move(filters);
+    for (auto & [filter_type, filter] : filters)
+        query->addFilter(filter_type, std::move(filter));
     query->roles = std::move(roles);
     query->storage_name = std::move(storage_name);
 
     return true;
 }
 
-std::map<String, Documentation> ParserCreateRowPolicyQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateRowPolicyQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE ROW POLICY"] =
     {
@@ -325,7 +328,7 @@ std::map<String, Documentation> ParserCreateRowPolicyQuery::getDocumentation() c
 Creates a [row policy](/concepts/features/security/access-rights#row-policy-management), i.e. a filter used to determine which rows a user can read from a table.
 
 <Tip>
-Row policies make sense only for users with readonly access. If a user can modify a table or copy partitions between tables, it defeats the restrictions of row policies.
+Row policies should only be relied on for users with read-only access across the server. Write or DDL privileges, even on other tables, can provide ways to bypass row policies.
 </Tip>
 
 Syntax:
@@ -501,6 +504,10 @@ This works while the query is shipped as text, which is the default. With [`seri
 ## Join tables {#join-tables}
 
 A [Join](/reference/engines/table-engines/special/join) table is a prepared hash table that a `JOIN` or `joinGet` reads as is, so its rows cannot be filtered there. A policy on such a table, including a database-wide `ON db.*` policy, filters a plain `SELECT` from the table, but while it applies, `JOIN` and `joinGet` queries against the table fail with `ACCESS_DENIED`.
+
+## Altering a table that has row policies {#altering-a-table-that-has-row-policies}
+
+Since version 27.1, a column that a row policy of the table reads cannot be dropped or renamed while the policy exists: `ALTER TABLE ... DROP COLUMN` and `ALTER TABLE ... RENAME COLUMN` fail with `ALTER_OF_COLUMN_IS_FORBIDDEN`. Change or drop the policy first. To rename a column, change the filter of the policy to the new name, then rename the column. The check reads the names in the filter outside subqueries. It does not look at other alterations, such as `MODIFY COLUMN`, at the bodies of SQL user defined functions, or at the row policies of other tables that read this table, such as an [Alias](/reference/engines/table-engines/special/alias) table. The check uses the row policies of the server that runs the `ALTER`; the replicas of a [Replicated](/reference/engines/database-engines/replicated) database apply the change without it.
 
 ## ON CLUSTER Clause {#on-cluster-clause}
 

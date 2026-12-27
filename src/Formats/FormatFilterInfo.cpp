@@ -10,6 +10,8 @@
 #include <Formats/FormatSettings.h>
 #include <boost/functional/hash.hpp>
 
+#include <ranges>
+
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
@@ -22,6 +24,7 @@
 #include <Common/assert_cast.h>
 
 #include <Interpreters/Context.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 namespace DB
@@ -181,7 +184,7 @@ UInt64 ColumnMapper::getIcebergInitialDefaultsHash() const
 {
     if (iceberg_initial_defaults.empty())
         return 0;
-    std::vector<std::pair<std::string_view, const Field *>> sorted;
+    VectorWithMemoryTracking<std::pair<std::string_view, const Field *>> sorted;
     sorted.reserve(iceberg_initial_defaults.size());
     for (const auto & [path, initial_default] : iceberg_initial_defaults)
         sorted.emplace_back(path, &initial_default.value);
@@ -413,6 +416,15 @@ bool FormatFilterInfo::hasFilter() const
     return filter_actions_dag || row_level_filter || prewhere_info || top_k_filter;
 }
 
+bool FormatFilterInfo::canTakeMinMaxFromStatistics(const DataTypePtr & type)
+{
+    const DataTypePtr nested = removeNullable(type);
+    const WhichDataType which(nested);
+    return !isBool(nested)
+        && (which.isNativeInt() || which.isNativeUInt() || which.isDate() || which.isDate32() || which.isDateTime()
+            || which.isDateTime64() || which.isDecimal());
+}
+
 namespace
 {
     /// True if `base` already has a column that covers `name` - either `name` itself, or an
@@ -461,13 +473,6 @@ void FormatFilterInfo::initKeyConditionOnce(const Block & keys)
 
             try
             {
-                if (!filter_actions_dag)
-                    return;
-
-                auto ctx = context.lock();
-                if (!ctx)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Context has expired");
-
                 Block all_inputs = buildKeyConditionInputs(keys, prewhere_info, row_level_filter);
                 /// `row_level_filter`/`prewhere_info` are usually derived from `filter_actions_dag`
                 /// (the WHERE clause) and so normally reference a superset of its columns, but that's
@@ -475,12 +480,20 @@ void FormatFilterInfo::initKeyConditionOnce(const Block & keys)
                 /// `filter_actions_dag` alone still drives spatial/row-group pruning. Make sure its
                 /// required columns (e.g. the geometry column) end up in `additional_columns` too, or
                 /// pruning code that looks the column up in the sample block silently no-ops.
-                for (const auto & col : filter_actions_dag->getRequiredColumns())
-                    if (!isColumnCovered(all_inputs, col.name))
-                        all_inputs.insert({col.type->createColumn(), col.type, col.name});
+                if (filter_actions_dag)
+                    for (const auto & col : filter_actions_dag->getRequiredColumns())
+                        if (!isColumnCovered(all_inputs, col.name))
+                            all_inputs.insert({col.type->createColumn(), col.type, col.name});
                 for (const auto & col : all_inputs)
                     if (!keys.has(col.name))
                         additional_columns.insert(col);
+
+                if (!filter_actions_dag)
+                    return;
+
+                auto ctx = context.lock();
+                if (!ctx)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Context has expired");
 
                 ColumnsWithTypeAndName columns = all_inputs.getColumnsWithTypeAndName();
                 Names names;
@@ -528,10 +541,11 @@ std::optional<std::shared_ptr<const KeyCondition>> FormatFilterInfo::tryGetJoinR
 
     /// The predicate reads each key as the type of the read step's output; KeyCondition would compare the statistics of
     /// a column of another type wrongly. Renamed, the column is unknown to the predicate, which then ignores that key.
-    for (const auto & descriptor : join_runtime_filter_predicate->getDescriptors())
+    for (const auto * input : join_runtime_filter_predicate->getDescriptors()
+            | std::views::transform(&RuntimeFilterIndexAnalysisDescriptor::getKeyInputs) | std::views::join)
     {
-        auto it = std::ranges::find(columns, descriptor.key_column_name, &ColumnWithTypeAndName::name);
-        if (it != columns.end() && !it->type->equals(*descriptor.key_column_type))
+        auto it = std::ranges::find(columns, input->result_name, &ColumnWithTypeAndName::name);
+        if (it != columns.end() && !it->type->equals(*input->result_type))
             it->name = "__join_runtime_filter_key_of_another_type_" + it->name;
     }
 
@@ -544,6 +558,72 @@ std::optional<std::shared_ptr<const KeyCondition>> FormatFilterInfo::tryGetJoinR
     join_runtime_filter_key_condition = std::make_shared<const KeyCondition>(
         inverted_dag, ctx, names, std::make_shared<ExpressionActions>(ActionsDAG(columns)));
     return join_runtime_filter_key_condition;
+}
+
+std::shared_ptr<const KeyCondition> FormatFilterInfo::getPrewherePassCondition(const Block & keys)
+{
+    std::lock_guard lock(prewhere_pass_condition_mutex);
+    if (prewhere_pass_condition_built)
+        return prewhere_pass_condition;
+
+    /// Without `need_filter` PREWHERE only computes columns, and a step that computes a column
+    /// of the result has to run on every row.
+    auto ctx = context.lock();
+    const ActionsDAG::Node * filter_node = prewhere_info && prewhere_info->need_filter
+        ? prewhere_info->prewhere_actions.tryFindInOutputs(prewhere_info->prewhere_column_name)
+        : nullptr;
+
+    std::shared_ptr<const KeyCondition> condition;
+    if (ctx && filter_node)
+    {
+        ColumnsWithTypeAndName columns = keys.getColumnsWithTypeAndName();
+        for (const auto & column : additional_columns)
+            columns.push_back(column);
+
+        Names names;
+        DataTypes types;
+        names.reserve(columns.size());
+        types.reserve(columns.size());
+        for (const auto & column : columns)
+        {
+            names.push_back(column.name);
+            types.push_back(column.type);
+        }
+
+        ActionsDAGWithInversionPushDown inverted_dag(filter_node, ctx, /*boolean_context=*/ true);
+        condition = std::make_shared<const KeyCondition>(
+            inverted_dag, ctx, names, std::make_shared<ExpressionActions>(ActionsDAG(columns)),
+            /*single_point_=*/ false, /*skip_analysis_=*/ false, /*require_ready_sets_=*/ true);
+
+        /// A relaxed condition can tell that no row passes, but not that every row does,
+        /// see `KeyCondition::isRelaxed`.
+        if (condition->isRelaxed() || condition->mayClaimNestedNullOrNaN(types))
+            condition = nullptr;
+    }
+
+    prewhere_pass_condition = std::move(condition);
+    prewhere_pass_condition_built = true;
+    return prewhere_pass_condition;
+}
+
+std::shared_ptr<AdaptivePrewhereStepOrder> FormatFilterInfo::getPrewhereStepOrder()
+{
+    std::lock_guard lock(prewhere_step_order_mutex);
+    if (prewhere_step_order_built)
+        return prewhere_step_order;
+
+    if (auto ctx = context.lock())
+        prewhere_step_order = AdaptivePrewhereStepOrder::create(prewhere_info, ctx->getSettingsRef());
+    prewhere_step_order_built = true;
+    return prewhere_step_order;
+}
+
+void FormatFilterInfo::sharePrewhereStepOrder(FormatFilterInfo & other)
+{
+    auto step_order = other.getPrewhereStepOrder();
+    std::lock_guard lock(prewhere_step_order_mutex);
+    prewhere_step_order = std::move(step_order);
+    prewhere_step_order_built = true;
 }
 
 }
