@@ -179,6 +179,10 @@ SELECT '-- an aggregate state over a Nullable argument';
 SELECT o.number, EXISTS (
     SELECT sumState(toNullable(i.number)) AS c FROM numbers(2) AS i WHERE i.number = o.number + 1 HAVING finalizeAggregation(c) > 0)
 FROM numbers(2) AS o ORDER BY o.number;
+SELECT o.number, EXISTS (
+    SELECT sumState(toNullable(i.number)) AS s, count() AS c FROM numbers(2) AS i WHERE i.number = o.number AND i.number = 1
+    HAVING c = 0 AND isNull(finalizeAggregation(s)))
+FROM numbers(2) AS o ORDER BY o.number;
 
 SELECT '-- a join_algorithm that cannot execute the restoring join';
 SELECT o.number, EXISTS (SELECT sum(i.number) AS s FROM numbers(2) AS i WHERE i.number = o.number AND i.number = 1 HAVING s = 0)

@@ -101,6 +101,8 @@
 -- an aggregate state over a Nullable argument
 0	1
 1	0
+0	1
+1	0
 -- a join_algorithm that cannot execute the restoring join
 0	1
 1	0
