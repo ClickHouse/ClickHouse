@@ -1,0 +1,15 @@
+SQL
+9007199254740992	UInt64
+9007199254740993	UInt64
+A projection, a filter, a set and a scalar
+9007199254740992	UInt64
+9007199254740993	UInt64
+9007199254740993
+9007199254740993
+9007199254740993
+A view and an `ALIAS` column keep the division that they were created with
+Float64
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.big", "columns": ["x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x / 1 AS q"]}]}
+The limits for the size of a query

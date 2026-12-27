@@ -1,7 +1,9 @@
 #include <Interpreters/PlanDocumentExporter.h>
 
+#include <Access/EnabledRowPolicies.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
@@ -72,6 +74,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/System/StorageSystemOne.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <TableFunctions/ITableFunction.h>
 
 #include <fmt/ranges.h>
@@ -87,6 +90,7 @@ namespace Setting
     extern const SettingsBool empty_result_for_aggregation_by_empty_set;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
+    extern const SettingsBool sql_compatible_division_for_integers;
 }
 
 namespace ErrorCodes
@@ -676,6 +680,12 @@ private:
 
         if (name == "__groupingForRollup" || name == "__groupingForCube" || name == "__groupingForGroupingSets")
             return writeGrouping(node, arguments);
+
+        /// A view or an `ALIAS` column can have it from the time when the setting was off.
+        if (name == "divide" && context->getSettingsRef()[Setting::sql_compatible_division_for_integers])
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the plan has the function `divide`, and with the setting `sql_compatible_division_for_integers` a "
+                "plan document can only have `divideExact`. Turn the setting off to get and to run the document");
 
         auto function = makeASTFunction(name);
         function->setIsOperator(isOperator(name, arguments.size()));
@@ -1425,6 +1435,36 @@ private:
         std::optional<ASTSampleRatio::Rational> sample_offset = std::nullopt;
     };
 
+    /// The server adds the row policy of the table to each `read` node, so a document does not have it. This is right only
+    /// when the read of the plan has the same policy inside. It can have another one, or none: a storage that cannot
+    /// filter has the policy in a step above the read, a view can read as another user, and a materialized view and an
+    /// `Alias` table have policies of their own.
+    void checkRowPolicyOfRead(const SelectQueryInfo & query_info, const ContextPtr & context_of_read, const IStorage & storage) const
+    {
+        const auto expression_of = [](const RowPolicyFilterPtr & policy)
+        {
+            return policy ? policy->expression->formatWithSecretsOneLine() : String{};
+        };
+
+        const String added_by_import = expression_of(getEffectiveRowPolicyFilter(storage, context));
+        String inside_read;
+        if (query_info.row_level_filter)
+        {
+            const auto * table = query_info.table_expression ? query_info.table_expression->as<TableNode>() : nullptr;
+            if (table)
+                inside_read = expression_of(getEffectiveRowPolicyFilter(*table->getStorage(), table->getStorageID(), context_of_read));
+            if (inside_read.empty())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: the row policy in the read of the table {} has no form in a plan document",
+                    storage.getStorageID().getNameForLogs());
+        }
+
+        if (inside_read != added_by_import)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: `RUN PLAN` would not apply the row policies to the table {} in the same way as this query",
+                storage.getStorageID().getNameForLogs());
+    }
+
     /// `header` has the columns of the read that the plan above it uses.
     Relation exportRead(const ReadFromMergeTree & read, const Block & header)
     {
@@ -1436,6 +1476,7 @@ private:
                 "Plan document: a read that samples the table for `parallel_replicas_count` has no form in a plan document");
         if (&read.getStorageSnapshot()->storage != &read.getMergeTreeData())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read from a projection has no form in a plan document");
+        checkRowPolicyOfRead(query_info, read.getContext(), read.getMergeTreeData());
 
         const auto prewhere = read.getPrewhereInfo();
         if (read.isQueryWithFinal() && prewhere && !usesOnlySortingKeyColumns(*prewhere, read))
@@ -1486,6 +1527,7 @@ private:
 
         const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step);
         const auto & query_info = source ? source->getQueryInfo() : typeid_cast<const ReadFromStorageStep &>(step).getQueryInfo();
+        checkRowPolicyOfRead(query_info, source ? source->getContext() : typeid_cast<const ReadFromStorageStep &>(step).getContext(), storage);
         if (query_info.getSampleSizeRatio())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: a read with `SAMPLE` from the table {}, which is not a `MergeTree` table, has no form in a plan "

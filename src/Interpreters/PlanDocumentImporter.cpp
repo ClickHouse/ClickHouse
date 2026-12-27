@@ -31,6 +31,7 @@
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/misc.h>
+#include <Interpreters/normalizeDivision.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -97,6 +98,8 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsUInt64 max_ast_depth;
+    extern const SettingsUInt64 max_ast_elements;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
@@ -1741,7 +1744,14 @@ private:
             parser, select, fmt::format("the plan node '{}'", node.id),
             settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
-        /// The same two steps as for the text of a query: they give the set operation of the node its form in the
+        /// The same steps as for the text of a query, see `executeQuery`.
+        if (settings[Setting::max_ast_depth])
+            ast->checkDepth(settings[Setting::max_ast_depth]);
+        if (settings[Setting::max_ast_elements])
+            ast->checkSize(settings[Setting::max_ast_elements]);
+        normalizeDivision(*ast, node_context);
+
+        /// The next two steps are for the text of a query too: they give the set operation of the node its form in the
         /// query tree. The text of the node names `ALL` or `DISTINCT` each time, so no default mode is given.
         SelectIntersectExceptQueryVisitor::Data intersect_and_except_modes{SetOperationMode::Unspecified, SetOperationMode::Unspecified};
         SelectIntersectExceptQueryVisitor{intersect_and_except_modes}.visit(ast);
