@@ -248,7 +248,7 @@ Strings DictionaryStructure::getKeysNames() const
 static void checkAttributeKeys(const Poco::Util::AbstractConfiguration::Keys & keys)
 {
     static const UnorderedSetWithMemoryTracking<std::string_view> valid_keys
-        = {"name", "type", "expression", "null_value", "hierarchical", "bidirectional", "injective", "is_object_id"};
+        = {"name", "type", "expression", "null_value", "null_value_is_string", "hierarchical", "bidirectional", "injective", "is_object_id"};
 
     for (const auto & key : keys)
     {
@@ -325,7 +325,12 @@ VectorWithMemoryTracking<DictionaryAttribute> DictionaryStructure::getAttributes
 
             try
             {
-                if (null_value_string.empty())
+                /// An empty text and the text `null` mean `NULL` for a `Nullable` type, but a string literal in `DEFAULT` is always a value.
+                if (is_nullable && isString(non_nullable_type) && config.getBool(prefix + "null_value_is_string", false))
+                {
+                    null_value = null_value_string;
+                }
+                else if (null_value_string.empty())
                 {
                     null_value = initial_type->getDefault();
                 }
