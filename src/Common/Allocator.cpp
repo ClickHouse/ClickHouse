@@ -168,7 +168,7 @@ void munmapWithHugePages(void * buf, size_t size, size_t released)
     directly_mapped_bytes.fetch_sub(length - released, std::memory_order_relaxed);
 }
 
-void prefaultPages([[maybe_unused]] void * buf_, [[maybe_unused]] size_t len_)
+void prefaultPages(void * buf_, size_t len_)
 {
 #if defined(MADV_POPULATE_WRITE)
     if (len_ < POPULATE_THRESHOLD)
@@ -179,6 +179,8 @@ void prefaultPages([[maybe_unused]] void * buf_, [[maybe_unused]] size_t len_)
 
     auto [buf, len] = adjustToPageSize(buf_, len_, ::getPageSize());
     ::madvise(buf, len, MADV_POPULATE_WRITE);
+#else
+    UNUSED(buf_, len_);
 #endif
 }
 
