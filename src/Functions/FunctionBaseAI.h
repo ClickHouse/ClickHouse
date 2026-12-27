@@ -1,10 +1,12 @@
 #pragma once
 
 #include <Functions/IFunction.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/AI/IAIProvider.h>
 #include <Functions/AI/AIQuotaTracker.h>
 #include <Functions/AI/AIRequestExecutor.h>
+#include <Functions/AI/AICallResultCache.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/Context.h>
 #include <Core/Field.h>
@@ -15,10 +17,13 @@
 #include <string_view>
 #include <vector>
 
+class SipHash;
+
 namespace DB
 {
 
-static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 1024;
+/// Many older models reject values above 4096, which is why it was chosen.
+static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 4096;
 
 /// Logical type of an AI-function parameter. The parameter map is `Map(String, String)`, so every
 /// value arrives as a `String`; the kind tells the resolver how to parse each one into its real type
@@ -52,7 +57,14 @@ using AIParamValues = std::map<String, Field, std::less<>>; // STYLE_CHECK_ALLOW
 class FunctionBaseAI : public IFunction
 {
 public:
-    explicit FunctionBaseAI(ContextPtr context_) : context(context_) { throwIfNotAllowed(context); }
+    FunctionBaseAI(ContextPtr context_, AccessType access_type_) : context(context_), access_check(context_), access_type(access_type_) {}
+
+    /// The privilege first: a user without it gets `ACCESS_DENIED` also where `throwIfNotAllowed` would throw.
+    void checkAccessOnBuild() const override
+    {
+        access_check.check(access_type);
+        throwIfNotAllowed(context, getName());
+    }
 
     [[nodiscard]] bool isStateful() const override { return true; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -92,8 +104,15 @@ public:
         String collection_name;
         String provider;
         String endpoint;
-        String api_key;
+        SecretString api_key;
         String api_version;
+        HTTPHeaderEntries headers;
+        /// The `openai` provider sends the output limit as `max_completion_tokens` instead of `max_tokens`.
+        bool use_max_completion_tokens = false;
+
+        /// Adds the fields that decide where a request goes and on whose behalf: provider, endpoint, API version
+        /// API key and request headers. The collection name is left out, so collections with the same connection share responses.
+        void updateHash(SipHash & hash) const;
     };
 
     /// Resolved parameters for one AI-function call: the named-collection connection config plus the
@@ -145,7 +164,8 @@ public:
 
     /// Throws if `allow_ai_functions` is disabled, or if the context analyzes expressions that are executed in the
     /// background (mutations, expressions stored in a table definition), where `checkHasUser` throws.
-    static void throwIfNotAllowed(const ContextPtr & context);
+    /// Otherwise records the function as a `DistributedPlanLocalObject`, because a worker task of `make_distributed_plan` has no user.
+    static void throwIfNotAllowed(const ContextPtr & context, std::string_view function_name);
 
     /// Result of `embedTexts`. `embeddings` is aligned 1:1 with the `inputs` argument of `embedTexts`. An
     /// entry is empty when that input was not embedded (quota exceeded, or a failed request with
@@ -161,6 +181,8 @@ public:
     /// and quota logic. Inputs are grouped into batches of up to `max_batch_size` per HTTP call, and
     /// up to `max_concurrent_requests` of those calls are in flight at once.
     /// Accumulates into `result`, so the waves completed before a throw stay visible to the caller.
+    /// When `result_cache` is set, a text found in it, or repeated in `inputs`, is not sent again. `collection`
+    /// and `user_id` are part of the cache key.
     static void embedTexts(
         const std::shared_ptr<IAIProvider> & provider,
         const String & model,
@@ -173,7 +195,14 @@ public:
         size_t max_concurrent_requests,
         const AIRequestPolicy & policy,
         const AIQuotaTrackerPtr & quota,
-        EmbeddingResult & result);
+        EmbeddingResult & result,
+        const AICallResultCachePtr & result_cache,
+        const AINamedCollectionConfig & collection,
+        const std::optional<UUID> & user_id);
+
+    /// The server's `AICallResultCache`, or null when `use_ai_call_result_cache` is disabled or the
+    /// cache has size 0.
+    static AICallResultCachePtr getResultCache(const ContextPtr & context);
 
 protected:
     ContextPtr context;
@@ -196,7 +225,10 @@ protected:
     /// for the response format, while Anthropic does not but it can be approximated with a tool-use pattern, see AnthropicProvider.h/cpp
     [[nodiscard]] virtual Poco::JSON::Object::Ptr buildResponseFormat(const ColumnsWithTypeAndName & /*arguments*/) const { return nullptr; }
 
-    [[nodiscard]] virtual String postProcessResponse(const String & raw_response) const { return raw_response; }
+    [[nodiscard]] virtual String postProcessResponse(const ColumnsWithTypeAndName & /*arguments*/, const String & raw_response) const
+    {
+        return raw_response;
+    }
 
     /// Insert a post-processed provider response into the result column.
     /// Default appends the string as-is (`ColumnString`); subclasses may parse into other types
@@ -206,6 +238,9 @@ protected:
 private:
     /// Full parameter spec for this function: `commonParams` followed by `functionParams`.
     [[nodiscard]] AIParamSpecs allParams() const;
+
+    FunctionAccessCheck access_check;
+    AccessType access_type;
 };
 
 }

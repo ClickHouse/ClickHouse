@@ -53,14 +53,19 @@ public:
 
     StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr context, bool bypass_metadata_cache) const override
     {
-        if (drift_enabled && reads++ > 0)
+        if (drift_enabled)
         {
-            auto current = IStorage::getInMemoryMetadataPtr(context, bypass_metadata_cache);
-            StorageInMemoryMetadata widened = *current;
-            ColumnsDescription columns = widened.getColumns();
-            columns.add(ColumnDescription(fmt::format("w{}", reads), std::make_shared<DataTypeUInt32>()));
-            widened.setColumns(std::move(columns));
-            const_cast<DriftingStorage *>(this)->setInMemoryMetadata(widened);
+            const size_t old_reads = reads;
+            ++reads;
+            if (old_reads > 0)
+            {
+                auto current = IStorage::getInMemoryMetadataPtr(context, bypass_metadata_cache);
+                StorageInMemoryMetadata widened = *current;
+                ColumnsDescription columns = widened.getColumns();
+                columns.add(ColumnDescription(fmt::format("w{}", reads), DB::make_intrusive<DataTypeUInt32>()));
+                widened.setColumns(std::move(columns));
+                const_cast<DriftingStorage *>(this)->setInMemoryMetadata(widened);
+            }
         }
         auto result = IStorage::getInMemoryMetadataPtr(context, bypass_metadata_cache);
         if (drift_enabled)
@@ -111,10 +116,10 @@ private:
         DatabaseCatalog::instance().attachDatabase(DATABASE_NAME, database);
         context->setCurrentDatabase(DATABASE_NAME);
 
-        NamesAndTypesList src_columns{{"k", std::make_shared<DataTypeUInt32>()}};
+        NamesAndTypesList src_columns{{"k", DB::make_intrusive<DataTypeUInt32>()}};
         NamesAndTypesList tgt_columns{
-            {"k", std::make_shared<DataTypeUInt32>()},
-            {"v", std::make_shared<DataTypeUInt32>()},
+            {"k", DB::make_intrusive<DataTypeUInt32>()},
+            {"v", DB::make_intrusive<DataTypeUInt32>()},
         };
 
         src = std::make_shared<StorageMemory>(
@@ -187,7 +192,7 @@ TEST(InsertDependenciesSnapshot, TargetSharedByTwoViewsKeepsFirstSnapshot)
         insert_ast->table_id = srcId();
         ASTPtr insert_query = insert_ast;
         auto insert_header = std::make_shared<const Block>(ColumnsWithTypeAndName{
-            {std::make_shared<DataTypeUInt32>()->createColumn(), std::make_shared<DataTypeUInt32>(), "k"}});
+            {DB::make_intrusive<DataTypeUInt32>()->createColumn(), DB::make_intrusive<DataTypeUInt32>(), "k"}});
 
         fixture.tgt->enableDrift();
         auto builder = InsertDependenciesBuilder::create(

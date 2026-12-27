@@ -158,7 +158,8 @@ public:
         state.fair.vruntime = vstart + increment;
         request->scheduling.vruntime_increment = increment; // kept so cancel() can undo this projection
         max_vruntime = std::max(max_vruntime, state.fair.vruntime);
-        request->scheduling.key = {vstart, next_seq++};
+        request->scheduling.key = {vstart, next_seq};
+        ++next_seq;
         requests.insert(*request);
     }
 
@@ -324,7 +325,8 @@ public:
     void push(ResourceRequest * request) override
     {
         Int64 attained = request->scheduling.state->attained_cost.load(std::memory_order_relaxed);
-        request->scheduling.key = {levelOf(attained), next_seq++};
+        request->scheduling.key = {levelOf(attained), next_seq};
+        ++next_seq;
         requests.insert(*request);
     }
 
@@ -447,7 +449,8 @@ public:
         // arrival sequence.
         chassert(request->scheduling.context); // set by the classifier that issued the link
         request->scheduling.priority = request->scheduling.context->priority;
-        request->scheduling.key = {0.0, next_seq++};
+        request->scheduling.key = {0.0, next_seq};
+        ++next_seq;
         requests.insert(*request);
     }
 
@@ -563,8 +566,8 @@ public:
 
         if (max_queued >= 0 && total_requests >= static_cast<size_t>(max_queued))
         {
-            rejected_requests++;
-            rejected_cost += request->cost;
+            incrementCounter(rejected_requests);
+            incrementCounter(rejected_cost, request->cost);
             throw Exception(ErrorCodes::SERVER_OVERLOADED,
                 "Workload limit `max_waiting_queries` has been reached: {} of {}", total_requests, max_queued);
         }
@@ -596,7 +599,7 @@ public:
         total_requests--;
         if (total_requests == 0)
         {
-            busy_periods++;
+            incrementCounter(busy_periods);
             cancelActivation();
         }
         incrementDequeued(request->cost, total_requests > 0);
@@ -614,11 +617,11 @@ public:
         queue_cost -= request->cost;
         chassert(total_requests > 0);
         total_requests--;
-        canceled_requests++;
-        canceled_cost += request->cost;
+        incrementCounter(canceled_requests);
+        incrementCounter(canceled_cost, request->cost);
         if (total_requests == 0)
         {
-            busy_periods++;
+            incrementCounter(busy_periods);
             cancelActivation();
         }
         return true;
@@ -663,13 +666,13 @@ public:
                 chassert(request);
                 queue_cost -= request->cost;
                 total_requests--;
-                rejected_requests++;
-                rejected_cost += request->cost;
+                incrementCounter(rejected_requests);
+                incrementCounter(rejected_cost, request->cost);
                 requests_to_fail.push_back(*request);
             }
             if (total_requests == 0)
             {
-                busy_periods++;
+                incrementCounter(busy_periods);
                 cancelActivation();
             }
         }

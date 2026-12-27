@@ -7,7 +7,7 @@ SET max_threads = 16;
 
 -- Permuted keys, single in-order stream: LIMIT BY lists the sorting-key columns in reverse clause order
 -- (c, a) while the table is ORDER BY (a, c). The keys still fully cover the prefix, so every group is
--- contiguous and the streaming LimitBySortedStreamTransform is used (not the hash LimitByTransform).
+-- contiguous and the streaming `LimitBySortedStreamTransform` is used instead of the hash-based transform.
 DROP TABLE IF EXISTS test_permuted_single;
 CREATE TABLE test_permuted_single (a UInt32, c UInt32, v UInt32) ENGINE = MergeTree ORDER BY (a, c);
 SYSTEM STOP MERGES test_permuted_single;
@@ -53,7 +53,7 @@ DROP TABLE test_permuted_order_by;
 -- Permuted keys on a reverse (descending) sorting key: streams arrive descending and are merged that way
 -- before the permuted LIMIT BY.
 DROP TABLE IF EXISTS test_permuted_reverse;
-CREATE TABLE test_permuted_reverse (a UInt32, c UInt32, v UInt32) ENGINE = MergeTree ORDER BY (a DESC, c DESC) SETTINGS allow_experimental_reverse_key = 1;
+CREATE TABLE test_permuted_reverse (a UInt32, c UInt32, v UInt32) ENGINE = MergeTree ORDER BY (a DESC, c DESC);
 SYSTEM STOP MERGES test_permuted_reverse;
 INSERT INTO test_permuted_reverse SELECT number % 50, number % 7, number      FROM numbers(1000);
 INSERT INTO test_permuted_reverse SELECT number % 50, number % 7, number+1000 FROM numbers(1000);
@@ -72,7 +72,7 @@ SELECT count() = (SELECT uniqExact((a, c)) FROM test_permuted_monotonic) FROM (S
 DROP TABLE test_permuted_monotonic;
 
 -- Partial cover is NOT a permutation. A non-key column (b) sits between the LIMIT BY keys in
--- the sorting key (a, b, c), so the keys (a, c) are not contiguous: the hash LimitByTransform is kept.
+-- the sorting key (a, b, c), so the keys (a, c) are not contiguous: the hash-based transform is kept.
 DROP TABLE IF EXISTS test_partial_cover;
 CREATE TABLE test_partial_cover (a UInt32, b UInt32, c UInt32, v UInt32) ENGINE = MergeTree ORDER BY (a, b, c);
 SYSTEM STOP MERGES test_partial_cover;
