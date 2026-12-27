@@ -258,7 +258,7 @@ void TTLAggregationAlgorithm::execute(Block & block)
 
     if (block.empty()) /// Empty block -- no more data, but we may still have some accumulated rows
     {
-        if (!aggregation_result.empty()) /// Still have some aggregated data, let's update TTL
+        if (!aggregation_result->empty()) /// Still have some aggregated data, let's update TTL
         {
             finalizeAggregates(result_columns);
             some_rows_were_aggregated = true;
@@ -405,9 +405,9 @@ void TTLAggregationAlgorithm::calculateAggregates(const MutableColumns & aggrega
 
 void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns)
 {
-    if (!aggregation_result.empty())
+    if (!aggregation_result->empty())
     {
-        auto aggregated_res = aggregator->convertToChunks(aggregation_result, true);
+        auto aggregated_res = aggregator->convertToChunks(*aggregation_result, true);
         auto res_header = aggregator->getParams().getHeader(aggregator_header, true);
 
         for (auto & agg_chunk : aggregated_res)
@@ -461,7 +461,7 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
         }
     }
 
-    aggregation_result.invalidate();
+    aggregation_result->invalidate();
 }
 
 Columns TTLAggregationAlgorithm::calculateSortingKey(const Block & block) const

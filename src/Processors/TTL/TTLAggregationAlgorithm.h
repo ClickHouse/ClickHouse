@@ -65,7 +65,7 @@ private:
     Columns last_row_required_columns;
     std::unique_ptr<Aggregator> aggregator;
     Row current_key_value;
-    AggregatedDataVariants aggregation_result;
+    AggregatedDataVariantsPtr aggregation_result = std::make_shared<AggregatedDataVariants>();
     ColumnRawPtrs key_columns;
     Aggregator::AggregateColumns columns_for_aggregator;
     bool no_more_keys = false;

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <optional>
+#include <ranges>
 
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
@@ -248,13 +249,36 @@ bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
     return prior_run && prior_run->adaptiveStagingRepeatDominated(/*lone_producer=*/producers == 1);
 }
 
+void Aggregator::startNewAdaptiveTable(AggregatedDataVariantsPtr & table, AdaptiveAggregationProducer & adaptive) const
+{
+    /// The probe buffers and the frozen phase's sketches were allocated under the aggregator's tracker.
+    std::optional<MemoryTrackerSwitcher> scope;
+    if (auto * tracker = aggregatorTracker())
+        scope.emplace(tracker);
+
+    /// Keep the whole table, including its arenas and memory tracker. The new table learns from scratch.
+    auto next = std::make_shared<AggregatedDataVariants>();
+    const size_t bytes = table->memoryUsage();
+    adaptive.completed_tables.push_back(std::move(table));
+    table = std::move(next);
+    adaptive.completed_table_bytes += bytes;
+    adaptive.emptied_table_bytes = 0;
+    adaptive.tails.reset();
+    adaptive.learnAgain();
+}
+
 bool Aggregator::advanceAdaptiveProducer(
     AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, size_t rows, bool over_external_threshold) const
 {
     /// Over the external-aggregation threshold a producer writes its staged records to disk, whatever its phase: one
     /// back on the baseline path keeps the records it staged while frozen, which flushing its own table cannot free.
-    if (over_external_threshold && adaptiveStagingWorthSpilling(adaptive))
-        spillAdaptiveStagedRecords(adaptive);
+    if (over_external_threshold)
+    {
+        if (adaptiveStagingWorthSpilling(adaptive))
+            spillAdaptiveStagedRecords(adaptive);
+        if (adaptive.completedTablesWorthSpilling(adaptiveSpillMinBytes(params)))
+            spillCompletedTables(adaptive);
+    }
 
     /// A frozen producer whose staged stream repeats its misses thaws for good, and the baseline's checks
     /// apply, unless the top-K pruning is expected to free most of what it stages.
@@ -466,12 +490,22 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// tables that stay in memory for the merge take only a part of the external-aggregation threshold. The end
     /// of every block switched away from the table's tracker, which reported the allocations of the block to it,
     /// so the decision reads all of the table's memory.
-    if (shared.spill_streams.hasSpilled() && local_variants.hasData())
+    if (shared.spill_streams.hasSpilled())
     {
-        std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
-        MemoryTracker * aggregator_tracker = switchToOwnTracker(local_variants, memory_tracker_switcher);
-        if (adaptiveTableWorthSpilling(local_variants, adaptive))
-            spillAdaptiveTable(local_variants, adaptive, aggregator_tracker);
+        if (adaptive.completedTablesWorthSpilling(adaptiveSpillMinBytes(params)))
+        {
+            std::optional<MemoryTrackerSwitcher> scope;
+            if (auto * tracker = aggregatorTracker())
+                scope.emplace(tracker);
+            spillCompletedTables(adaptive);
+        }
+        if (local_variants.hasData())
+        {
+            std::optional<MemoryTrackerSwitcher> scope;
+            MemoryTracker * aggregator_tracker = switchToOwnTracker(local_variants, scope);
+            if (adaptiveTableWorthSpilling(local_variants, adaptive))
+                spillAdaptiveTable(local_variants, adaptive, aggregator_tracker);
+        }
     }
 
     /// A producer creates its partitions at its first freeze and keeps them through thaws and spills.
@@ -496,7 +530,22 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> max_rank_per_bucket_storage{};
     auto * const max_rank_per_bucket = !has_bins && adaptiveTopKPrunesHeavyStates() ? &max_rank_per_bucket_storage : nullptr;
 
-    accountAdaptiveTable(local_variants, adaptive, ranks_groups, max_rank_per_bucket);
+    /// Index single-level tables on the producer thread while their cells are still in cache.
+    /// Both the bucket merge and the partition merge read them in place. A table that went
+    /// two-level after thawing already has buckets.
+    size_t table_cells = 0;
+    size_t table_arena_bytes = 0;
+    const auto prepare_table = [&](AggregatedDataVariants & table)
+    {
+        accountAdaptiveTable(table, adaptive, ranks_groups, max_rank_per_bucket);
+        if (table.isConvertibleToTwoLevel())
+            table.indexCells(shared.layout.numPartitions(), [&](UInt64 hash) { return shared.layout.partitionOf(hash); });
+        table_cells += table.sizeWithoutOverflowRow();
+        table_arena_bytes += table.usedArenaBytes();
+    };
+    for (const auto & table : adaptive.completed_tables)
+        prepare_table(*table);
+    prepare_table(local_variants);
 
     std::optional<AdaptiveTopKPruning::ProducerBins> bins;
     if (has_bins)
@@ -508,16 +557,6 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     if (froze)
         adaptive.partitions->finishAppending();
 
-    /// The merges read the cells of a table through its cell index (see
-    /// `AggregatedDataVariants::indexCells`), whose partitions are those of the layout. A unit of the
-    /// adaptive merge is a run of the partitions of a bucket, and the merge of tables that never froze merges
-    /// partition by partition, so either reads its cells in place. The producer indexes its table here, in
-    /// its own thread, while the table is in its cache. Every admitted method has a two-level form, so every
-    /// single-level table is indexed, and a table that went two-level on the baseline path is read by
-    /// buckets.
-    if (local_variants.isConvertibleToTwoLevel())
-        local_variants.indexCells(shared.layout.numPartitions(), [&](UInt64 hash) { return shared.layout.partitionOf(hash); });
-
     /// The producer stages nothing more, so it frees the arrays of its misses here, in its own thread. The transform
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
@@ -527,8 +566,9 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     shared.estimated_merge_work
         += adaptive.estimated_merge_work + adaptive.total_staged_records * adaptive_parallel_merge_indices.size();
     shared.has_spilled_tables |= adaptive.spilled_groups != 0;
-    shared.table_cells += local_variants.sizeWithoutOverflowRow();
-    shared.table_arena_bytes += local_variants.usedArenaBytes();
+    shared.completed_tables.append_range(adaptive.completed_tables | std::views::as_rvalue);
+    shared.table_cells += table_cells;
+    shared.table_arena_bytes += table_arena_bytes;
     shared.records += adaptive.total_staged_records + adaptive.spilled_groups;
     shared.record_bytes += adaptive.total_staged_record_bytes + adaptive.spilled_group_bytes;
     shared.top_k_floor = std::max(shared.top_k_floor, adaptive.top_k_floor);
@@ -610,14 +650,18 @@ size_t Aggregator::spillAdaptiveProducer(
     MemoryTracker * aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
 
     size_t released = 0;
-    if (const size_t staged_bytes = adaptive.stagedBytes())
     {
-        /// The staging runs under the aggregator's tracker (see `executeOnBlock`), and so does the release of its records.
+        /// Neither the staged records nor the completed tables belong to the active table's tracker.
         std::optional<MemoryTrackerSwitcher> aggregator_scope;
         if (aggregator_tracker)
             aggregator_scope.emplace(aggregator_tracker);
-        spillAdaptiveStagedRecords(adaptive);
-        released = staged_bytes;
+        if (const size_t staged_bytes = adaptive.stagedBytes())
+        {
+            spillAdaptiveStagedRecords(adaptive);
+            released = staged_bytes;
+        }
+        if (released < at_least_bytes && !adaptive.completed_tables.empty())
+            released += spillCompletedTables(adaptive);
     }
     if (released >= at_least_bytes || !result.hasData())
         return released;

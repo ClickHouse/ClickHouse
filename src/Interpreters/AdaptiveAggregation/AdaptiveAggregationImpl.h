@@ -35,6 +35,8 @@
 namespace DB
 {
 
+struct AggregatedDataVariants;
+
 /// Tuning of the adaptive aggregation.
 /// A learning table slices its blocks so that it freezes exactly at the key-count threshold (see
 /// `Aggregator::executeImplUntilAdaptiveFreeze`), until it has taken more than this many times the threshold in rows.
@@ -85,13 +87,15 @@ constexpr size_t adaptive_group_buffer_bytes = 1 << 20;
 /// The pool takes one job per this many serialized bytes, up to one per group.
 constexpr size_t adaptive_large_states_job_bytes = 256 << 10;
 
-/// A producer over the external-aggregation threshold writes its staged records to disk only once they take this much
-/// memory, its learning or thawed table only once the table grew by this much since the last write emptied it, and its
-/// frozen table only once the table's states grew by this much since its freeze (see
-/// `Aggregator::adaptiveTableWorthSpilling`). A smaller threshold lowers the floor to half of the threshold split among
-/// the threads. Every write takes a block and a lock per partition, and a written table fills again from empty, so a
-/// producer that just wrote must not write a trickle of new bytes on every block that follows.
+/// Over the external-aggregation threshold a producer applies this minimum separately to its staged
+/// records, its completed tables together and its active table (see `Aggregator::adaptiveTableWorthSpilling`).
+/// For a learning or thawed table only growth since the last spill counts. For a frozen table only
+/// state growth since the freeze counts. A smaller threshold lowers the floor to half of the threshold
+/// split among the threads. Every write takes a block and a lock per partition, and a spilled active
+/// table fills again from empty, so a producer that just wrote must not write a trickle of new bytes
+/// on every block that follows.
 constexpr size_t adaptive_spill_min_bytes = 16 << 20;
+
 /// The merge takes a bucket's partitions in units of about this many records and source cells each, so a unit's
 /// table, grown to hold them, stays in the cache while the unit is drained and converted; a bucket smaller than a
 /// unit is merged as one, which spares a small bucket the fixed cost of every further unit.
@@ -255,6 +259,10 @@ struct AdaptiveAggregationSession
     /// the finish barrier. The merge tasks then read the buffers without locking.
     std::mutex producer_buffers_mutex;
     std::vector<std::unique_ptr<PartitionedRecordBuffer>> producer_buffers;
+
+    /// Completed, indexed tables join the other merge sources after the last producer finishes.
+    VectorWithMemoryTracking<std::shared_ptr<AggregatedDataVariants>> completed_tables;
+
     /// The memory of the records in `producer_buffers` that a spill can still free, changed under the mutex. Read
     /// without it: the scheduler reads it around every job of a producer, which must not wait for a spill.
     std::atomic<size_t> spillable_handed_over_bytes = 0;
@@ -510,6 +518,15 @@ struct AdaptiveAggregationProducer
     /// drops the counter once its table holds nearly all of them (see `Aggregator::advanceAdaptiveProducer`).
     std::unique_ptr<AdaptiveDistinctKeyCounter> distinct_key_counter;
 
+    /// Keep the keys and states in their original arenas until a spill or the bucket merge.
+    VectorWithMemoryTracking<std::shared_ptr<AggregatedDataVariants>> completed_tables;
+    size_t completed_table_bytes = 0;
+
+    [[nodiscard]] bool completedTablesWorthSpilling(size_t min_bytes) const
+    {
+        return !completed_tables.empty() && completed_table_bytes >= min_bytes;
+    }
+
     /// The records this producer staged, created by its freeze; a producer that stands down keeps them for the
     /// merge. Handed over to the session when the producer finishes.
     std::unique_ptr<PartitionedRecordBuffer> partitions;
@@ -525,10 +542,9 @@ struct AdaptiveAggregationProducer
     size_t spilled_groups = 0;
     size_t spilled_group_bytes = 0;
 
-    /// What `Aggregator::accountAdaptiveTable` found in the tables of the producer: in each that it wrote to
-    /// disk, and in the one that it hands over. These are the work of merging their states and, for a top-K, the
-    /// best of their floors (see `AdaptiveAggregationSession::top_k_floor`) and the ranks of the NULL key (see
-    /// `AdaptiveTopKNullKey`).
+    /// `Aggregator::accountAdaptiveTable` estimates the work of merging the states of every table, including
+    /// those written to disk. For a top-K it also takes the best floor (see
+    /// `AdaptiveAggregationSession::top_k_floor`) and ranks the NULL key (see `AdaptiveTopKNullKey`).
     size_t estimated_merge_work = 0;
     UInt64 top_k_floor = 0;
     AdaptiveTopKNullKey::TableRanks null_key_ranks;
@@ -546,10 +562,11 @@ struct AdaptiveAggregationProducer
     /// The compared arguments of the current block's rows under the aggregation's row selection (see
     /// `AdaptiveRowArguments`). The tails keep a pointer to them, so they come first.
     AdaptiveRowArguments row_arguments;
+
     /// The tails of the producer's partitions, into which the misses of a key-only, count or row-selection
     /// aggregation combine (see `AdaptivePartitionTails`). The first frozen block of a phase creates them
-    /// (see `getOrCreateTails`). They go at the next freeze, and with the records they point into when the
-    /// producer spills or hands over `partitions`.
+    /// (see `getOrCreateTails`). They are reset when the producer retains a completed table, freezes a table,
+    /// spills the staged records or hands over `partitions`.
     std::unique_ptr<IAdaptivePartitionTails> tails;
 
     /// The tails, typed by `RecordKey`, the record key of the aggregation, which the first call of a frozen

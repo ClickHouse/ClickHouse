@@ -1,5 +1,6 @@
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -3256,13 +3257,15 @@ void Aggregator::buildAggregateFunctionInstruction(
 
 bool Aggregator::executeOnBlock(Columns columns,
     size_t row_begin, size_t row_end,
-    AggregatedDataVariants & result,
+    AggregatedDataVariantsPtr & active_table,
     ColumnRawPtrs & key_columns,
     AggregateColumns & aggregate_columns,
     bool & no_more_keys,
     AdaptiveAggregationProducer * adaptive,
     const std::atomic<bool> * is_cancelled) const
 {
+    auto & result = *active_table;
+
     std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
     MemoryTracker * aggregator_tracker = switchToOwnTracker(result, memory_tracker_switcher);
 
@@ -7114,13 +7117,19 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
 
     LOG_TRACE(log, "Merging aggregated data");
 
-    /// `data_variants` lacks the tables that producers wrote to disk, so its sizes are not those of the run once
-    /// there are any.
-    const bool has_all_tables = !adaptive_session || !adaptive_session->has_spilled_tables;
+    /// Size hints need one complete table per producer. A spill leaves out groups, and several
+    /// tables from the same producer can count the same key more than once. The thaw verdict still applies.
+    const bool has_sizes = !adaptive_session || (!adaptive_session->has_spilled_tables && adaptive_session->completed_tables.empty());
     updateStatistics(
-        has_all_tables ? &data_variants : nullptr,
+        has_sizes ? &data_variants : nullptr,
         adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
         params.stats_collecting_params);
+
+    if (adaptive_session)
+    {
+        data_variants.append_range(adaptive_session->completed_tables | std::views::as_rvalue);
+        adaptive_session->completed_tables.clear();
+    }
 
     ManyAggregatedDataVariants non_empty_data;
     non_empty_data.reserve(data_variants.size());

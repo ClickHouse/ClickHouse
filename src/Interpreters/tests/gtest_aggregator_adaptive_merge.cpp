@@ -190,7 +190,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
                 key->insertValue(1);
                 bool no_more_keys = false;
                 ASSERT_TRUE(aggregator.executeOnBlock(
-                    {std::move(key)}, 0, 1, *source, key_columns, aggregate_columns, no_more_keys, &producer));
+                    {std::move(key)}, 0, 1, source, key_columns, aggregate_columns, no_more_keys, &producer));
                 ASSERT_TRUE(producer.isFrozen());
                 aggregator.finishAdaptiveProducer(*source, producer);
                 sources.push_back(std::move(source));
@@ -270,9 +270,9 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
         ColumnRawPtrs key_columns(2);
         Aggregator::AggregateColumns aggregate_columns(aggregates.size());
         bool no_more_keys = false;
-        ASSERT_TRUE(aggregator.executeOnBlock(block('a', 1), 0, rows, *source, key_columns, aggregate_columns, no_more_keys, &producer));
+        ASSERT_TRUE(aggregator.executeOnBlock(block('a', 1), 0, rows, source, key_columns, aggregate_columns, no_more_keys, &producer));
         ASSERT_TRUE(producer.isFrozen());
-        ASSERT_TRUE(aggregator.executeOnBlock(block('b', 2), 0, rows, *source, key_columns, aggregate_columns, no_more_keys, &producer));
+        ASSERT_TRUE(aggregator.executeOnBlock(block('b', 2), 0, rows, source, key_columns, aggregate_columns, no_more_keys, &producer));
         EXPECT_EQ(producer.total_staged_records, rows);
         /// A copy of the key per record would have grown the buffer past the bytes of all the keys.
         EXPECT_LT(producer.misses.getKeys().allocated_bytes(), rows * 100);
