@@ -786,7 +786,27 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
         params.group_by_two_level_threshold_bytes = 0;
     }
 
-    const char * adaptive_rejection = adaptiveAggregatorRejectionReason(pipeline);
+    /// A copy of the step can become partial after the plan optimization.
+    const bool use_uniq_exact_in_order = !uniq_exact_in_order.empty() && canUseRadixUniqExact();
+    const bool use_radix_uniq_exact = settings.optimize_uniq_exact_radix_partitioning && canUseRadixUniqExact();
+
+    /// Partial aggregate cache: plan probe in `ReadFromMergeTree` when hash is available; execution `get`/`put` in `AggregatingTransform`.
+    /// Disabled for in-order aggregation and when the `GROUP BY` limits can drop groups.
+    const bool partial_cache_is_compatible_with_group_by_limits
+        = params.max_rows_to_group_by == 0 || params.group_by_overflow_mode == OverflowMode::THROW;
+    /// The ordered `uniqExact` never reaches `AggregatingTransform`, and the `resize(1)` below would merge its sorted
+    /// streams without the `MergingSortedTransform` it needs.
+    std::shared_ptr<PartialAggregateCache> partial_aggregate_cache_holder;
+    if (settings.use_partial_aggregate_cache && sort_description_for_merging.empty() && !use_uniq_exact_in_order
+        && partial_cache_is_compatible_with_group_by_limits)
+        partial_aggregate_cache_holder = Context::getGlobalContextInstance()->getPartialAggregateCache();
+
+    /// `AggregatingTransform` merges the cached states and the states of the parts it aggregates for the cache into the
+    /// variants of its stream with `Aggregator::mergeOnBlock`, past the adaptive session, which owns the spilling of
+    /// an adaptive aggregation: such a merge could write temporary files that the merge of the session does not read.
+    const char * adaptive_rejection = partial_aggregate_cache_holder && params.enable_adaptive_aggregator
+        ? "the partial aggregate cache is used"
+        : adaptiveAggregatorRejectionReason(pipeline);
     const bool use_adaptive_aggregator = adaptive_rejection == nullptr;
     if (!use_adaptive_aggregator && params.enable_adaptive_aggregator)
         LOG_TRACE(getLogger("AggregatingStep"), "Adaptive aggregation is not engaged: {}", adaptive_rejection);
@@ -802,10 +822,6 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     if (params.shared_kept_keys_for_overflow_any)
         params.shared_kept_keys_control = std::make_shared<Aggregator::Params::SharedKeptKeysControl>();
 
-    /// A copy of the step can become partial after the plan optimization.
-    const bool use_uniq_exact_in_order = !uniq_exact_in_order.empty() && canUseRadixUniqExact();
-    const bool use_radix_uniq_exact = settings.optimize_uniq_exact_radix_partitioning && canUseRadixUniqExact();
-
     /// Of the aggregations without keys, only the radix partitioned `uniqExact` uses the statistics.
     const StatsCollectingParams radix_uniq_exact_stats_params = params.stats_collecting_params;
     if (params.keys.empty())
@@ -817,36 +833,24 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     chassert(final || !params.bucket_top_k);
     chassert(final || !params.result_bucket_top_k);
 
-    std::shared_ptr<PartialAggregateCache> partial_aggregate_cache_holder;
     std::optional<IASTHash> partial_aggregate_query_hash;
-    /// Partial aggregate cache: plan probe in `ReadFromMergeTree` when hash is available; execution `get`/`put` in `AggregatingTransform`.
-    /// Disabled when `sort_description_for_merging` is non-empty (in-order aggregation) or when `partial_cache_is_compatible_with_group_by_limits` is false.
-    const bool partial_cache_is_compatible_with_group_by_limits
-        = params.max_rows_to_group_by == 0 || params.group_by_overflow_mode == OverflowMode::THROW;
-    /// The ordered `uniqExact` never reaches `AggregatingTransform`, and the `resize(1)` below would merge its sorted
-    /// streams without the `MergingSortedTransform` it needs.
-    if (settings.use_partial_aggregate_cache && sort_description_for_merging.empty() && !use_uniq_exact_in_order
-        && partial_cache_is_compatible_with_group_by_limits)
+    if (partial_aggregate_cache_holder)
     {
-        partial_aggregate_cache_holder = Context::getGlobalContextInstance()->getPartialAggregateCache();
-        if (partial_aggregate_cache_holder)
+        if (settings.partial_aggregate_cache_query_hash.has_value())
         {
-            if (settings.partial_aggregate_cache_query_hash.has_value())
-            {
-                partial_aggregate_query_hash = settings.partial_aggregate_cache_query_hash;
-            }
-            else
-            {
-                partial_aggregate_query_hash = computePartialAggregateCacheQueryHash(
-                    partial_aggregate_cache_holder,
-                    params,
-                    group_by_use_nulls,
-                    !sort_description_for_merging.empty(),
-                    nullptr,
-                    std::nullopt);
-                if (!partial_aggregate_query_hash.has_value())
-                    partial_aggregate_cache_holder.reset();
-            }
+            partial_aggregate_query_hash = settings.partial_aggregate_cache_query_hash;
+        }
+        else
+        {
+            partial_aggregate_query_hash = computePartialAggregateCacheQueryHash(
+                partial_aggregate_cache_holder,
+                params,
+                group_by_use_nulls,
+                !sort_description_for_merging.empty(),
+                nullptr,
+                std::nullopt);
+            if (!partial_aggregate_query_hash.has_value())
+                partial_aggregate_cache_holder.reset();
         }
     }
 
