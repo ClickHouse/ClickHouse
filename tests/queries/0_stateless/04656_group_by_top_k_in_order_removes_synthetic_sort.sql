@@ -8,13 +8,16 @@
 SET serialize_query_plan = 0;
 
 SET max_rows_to_group_by = 0;
+-- With `max_threads = auto`, every statement is planned with the fair share of CPU slots at that moment
+-- (`use_concurrency_control_for_max_threads`). The number of streams decides whether the read in order is split
+-- into layers (`Skip merging: 1`), so the two plans that are compared below could differ. Pin it.
+SET max_threads = 4;
 -- CI randomizes query_plan_max_limit_for_top_k_optimization (can be tiny); pin it.
 SET query_plan_max_limit_for_top_k_optimization = 1000;
 SET enable_group_by_top_k_optimization = 1;
 -- The trivial `GROUP BY ... LIMIT` rewrite sets max_rows_to_group_by, which
 -- disables the top-K optimization for aggregate-free projections; keep it off.
 SET optimize_trivial_group_by_limit_query = 0;
-SET enable_analyzer = 1;
 -- This test observes single-node plan shapes; under parallel replicas the
 -- no-`ORDER BY` shape is gated off (the synthesized sort cannot sit above the
 -- initiator's merge), so the `Top-K` annotation would never appear.

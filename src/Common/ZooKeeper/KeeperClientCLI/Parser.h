@@ -10,6 +10,7 @@ namespace DB
 
 bool parseKeeperArg(IParser::Pos & pos, Expected & expected, String & result);
 bool parseKeeperPath(IParser::Pos & pos, Expected & expected, String & path);
+bool parseKeeperValue(IParser::Pos & pos, Expected & expected, String & value);
 
 
 class ASTKeeperQuery : public IAST
@@ -25,7 +26,7 @@ public:
 class KeeperParser : public IParserBase
 {
 protected:
-    const char * getName() const override { return "Keeper client query"; }
+    [[nodiscard]] const char * getName() const override { return "Keeper client query"; }
 
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 };

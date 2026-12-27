@@ -39,7 +39,7 @@ struct ArrayTopKImpl
         /// `LowCardinality` is already stripped recursively by IFunctionOverloadResolver::getReturnType()
         /// (via the default `useDefaultImplementationForLowCardinalityColumns`), so only `Nullable` is left to handle.
         chassert(!array_element->lowCardinality());
-        return std::make_shared<DataTypeArray>(removeNullable(array_element));
+        return make_intrusive<DataTypeArray>(removeNullable(array_element));
     }
 
     static void checkArguments(

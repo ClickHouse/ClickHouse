@@ -1,0 +1,11 @@
+INNER auto	200000	1999900000
+INNER forced	200000	1999900000
+RIGHT forced	200000	1999900000
+LEFT SEMI forced	200000	42140698700000
+RIGHT ANTI forced	0	0
+-- profile events: AMAC used, left to the join, built, declined
+join_bloom_amac_inner_auto	1	1	0	1
+join_bloom_amac_inner_forced	1	1	1	0
+join_bloom_amac_left_semi_forced	1	1	1	0
+join_bloom_amac_right_anti_forced	1	1	1	0
+join_bloom_amac_right_forced	1	1	1	0

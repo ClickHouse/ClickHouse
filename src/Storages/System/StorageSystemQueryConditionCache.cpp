@@ -17,15 +17,15 @@ ColumnsDescription StorageSystemQueryConditionCache::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"key_hash", std::make_shared<DataTypeUInt128>(), "Hash of (table_uuid, part_name, condition_hash)."},
+        {"key_hash", make_intrusive<DataTypeUInt128>(), "Hash of (table_uuid, part_name, condition_hash)."},
 #if defined(DEBUG_OR_SANITIZER_BUILD)
-        {"table_uuid", std::make_shared<DataTypeUUID>(), "The table UUID. (debug and sanitizer builds only)"},
-        {"part_name", std::make_shared<DataTypeString>(), "The part name. (debug and sanitizer builds only)"},
-        {"condition", std::make_shared<DataTypeString>(), "The hashed filter condition. (debug and sanitizer builds only)"},
-        {"condition_hash", std::make_shared<DataTypeUInt64>(), "The hash of the filter condition. (debug and sanitizer builds only)"},
+        {"table_uuid", make_intrusive<DataTypeUUID>(), "The table UUID. (debug and sanitizer builds only)"},
+        {"part_name", make_intrusive<DataTypeString>(), "The part name. (debug and sanitizer builds only)"},
+        {"condition", make_intrusive<DataTypeString>(), "The hashed filter condition. (debug and sanitizer builds only)"},
+        {"condition_hash", make_intrusive<DataTypeUInt64>(), "The hash of the filter condition. (debug and sanitizer builds only)"},
 #endif
-        {"entry_size", std::make_shared<DataTypeUInt64>(), "The size of the entry in bytes."},
-        {"matching_marks", std::make_shared<DataTypeString>(), "Matching marks."}
+        {"entry_size", make_intrusive<DataTypeUInt64>(), "The size of the entry in bytes."},
+        {"matching_marks", make_intrusive<DataTypeString>(), "Matching marks."}
     };
 }
 
@@ -54,17 +54,24 @@ void StorageSystemQueryConditionCache::fillData(MutableColumns & res_columns, Co
     for (const auto & [key, entry] : content)
     {
         ssize_t i = -1;
-        res_columns[++i]->insert(key);
+        ++i;
+        res_columns[i]->insert(key);
 #if defined(DEBUG_OR_SANITIZER_BUILD)
-        res_columns[++i]->insert(entry->table_id);
-        res_columns[++i]->insert(entry->part_name);
-        res_columns[++i]->insert(entry->condition);
-        res_columns[++i]->insert(entry->condition_hash);
+        ++i;
+        res_columns[i]->insert(entry->table_id);
+        ++i;
+        res_columns[i]->insert(entry->part_name);
+        ++i;
+        res_columns[i]->insert(entry->condition);
+        ++i;
+        res_columns[i]->insert(entry->condition_hash);
 #endif
-        res_columns[++i]->insert(QueryConditionCache::EntryWeight()(*entry));
+        ++i;
+        res_columns[i]->insert(QueryConditionCache::EntryWeight()(*entry));
 
         std::shared_lock lock(entry->mutex);
-        res_columns[++i]->insert(to_string(entry->matching_marks));
+        ++i;
+        res_columns[i]->insert(to_string(entry->matching_marks));
     }
 }
 

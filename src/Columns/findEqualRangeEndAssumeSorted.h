@@ -75,7 +75,7 @@ size_t findEqualRangeEndAssumeSortedImpl(size_t begin, size_t end, size_t linear
   */
 template <typename Equals>
 void checkEqualRangeEndAssumeSorted(
-    [[maybe_unused]] size_t begin, [[maybe_unused]] size_t end, [[maybe_unused]] size_t run_end, [[maybe_unused]] Equals && equals)
+    size_t begin, size_t end, size_t run_end, Equals && equals)
 {
 #ifdef DEBUG_OR_SANITIZER_BUILD
     auto check_sample = [&](size_t from, size_t to, bool expected)
@@ -88,6 +88,8 @@ void checkEqualRangeEndAssumeSorted(
     };
     check_sample(begin, run_end, true);
     check_sample(run_end, end, false);
+#else
+    UNUSED(begin, end, run_end, equals);
 #endif
 }
 
@@ -177,7 +179,7 @@ public:
     explicit SortedKeyRuns(size_t key_size) : runs(key_size) {}
 
     void reset(size_t key_size) { runs.assign(key_size, Run{}); }
-    size_t keySize() const { return runs.size(); }
+    [[nodiscard]] size_t keySize() const { return runs.size(); }
 
     template <typename Search>
     ALWAYS_INLINE size_t findRunEnd(size_t begin, size_t end, Search && search)

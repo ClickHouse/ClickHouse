@@ -28,13 +28,13 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTimeSeriesPrometheusValueToString>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 1; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /* arguments */) const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /* arguments */) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const WhichDataType which(arguments[0]);
         if (!which.isFloat32() && !which.isFloat64())
@@ -46,10 +46,10 @@ public:
                 arguments[0]->getName());
         }
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
-    ColumnPtr
+    [[nodiscard]] ColumnPtr
     executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t input_rows_count) const override
     {
         auto result = ColumnString::create();
@@ -117,12 +117,17 @@ private:
 
         size_t output_length = 0;
         if (negative)
-            output[output_length++] = '-';
+        {
+            output[output_length] = '-';
+            ++output_length;
+        }
 
         if (decimal_point <= 0)
         {
-            output[output_length++] = '0';
-            output[output_length++] = '.';
+            output[output_length] = '0';
+            ++output_length;
+            output[output_length] = '.';
+            ++output_length;
             std::fill_n(output + output_length, static_cast<size_t>(-decimal_point), '0');
             output_length += static_cast<size_t>(-decimal_point);
             std::memcpy(output + output_length, digits.data(), static_cast<size_t>(digits_length));
@@ -139,7 +144,8 @@ private:
         {
             std::memcpy(output + output_length, digits.data(), static_cast<size_t>(decimal_point));
             output_length += static_cast<size_t>(decimal_point);
-            output[output_length++] = '.';
+            output[output_length] = '.';
+            ++output_length;
             std::memcpy(output + output_length, digits.data() + decimal_point, static_cast<size_t>(digits_length - decimal_point));
             output_length += static_cast<size_t>(digits_length - decimal_point);
         }

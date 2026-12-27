@@ -3,6 +3,7 @@
 #include <Core/Names.h>
 #include <Parsers/IAST.h>
 #include <Common/SettingsChanges.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -24,8 +25,11 @@ public:
 
     SettingsChanges changes;
     /// settings that will be reset to default value
-    std::vector<String> default_settings;
+    Strings default_settings;
     NameToNameVector query_parameters;
+
+    /// `query_parameters` as a map: the last binding of a repeated name wins, as in `ReplaceQueryParameterVisitor`.
+    NameToNameMap getQueryParametersMap() const;
 
     /** Get the text that identifies this element. */
     String getID(char) const override { return "Set"; }

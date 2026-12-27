@@ -22,7 +22,7 @@
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Storages/VirtualColumnUtils.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -148,21 +148,41 @@ private:
         size_t src_index = 0;
         size_t res_index = 0;
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->database());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->database());
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->table());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->table());
+            ++res_index;
+        }
+        ++src_index;
 
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->uuid());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->uuid());
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->metadataPath());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->metadataPath());
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            result_columns[res_index++]->insert(detached_tables_it->isPermanently());
+        if (columns_mask[src_index])
+        {
+            result_columns[res_index]->insert(detached_tables_it->isPermanently());
+            ++res_index;
+        }
+        ++src_index;
     }
 };
 
@@ -171,7 +191,7 @@ private:
 class ReadFromSystemDetachedTables : public SourceStepWithFilter
 {
 public:
-    std::string getName() const override { return "ReadFromSystemDetachedTables"; }
+    [[nodiscard]] std::string getName() const override { return "ReadFromSystemDetachedTables"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromSystemDetachedTables(
@@ -198,11 +218,11 @@ StorageSystemDetachedTables::StorageSystemDetachedTables(const StorageID & table
     StorageInMemoryMetadata storage_metadata;
 
     auto description = ColumnsDescription{
-        ColumnDescription{"database", std::make_shared<DataTypeString>(), "The name of the database the table is in."},
-        ColumnDescription{"table", std::make_shared<DataTypeString>(), "Table name."},
-        ColumnDescription{"uuid", std::make_shared<DataTypeUUID>(), "Table uuid (Atomic database)."},
-        ColumnDescription{"metadata_path", std::make_shared<DataTypeString>(), "Path to the table metadata in the file system."},
-        ColumnDescription{"is_permanently", std::make_shared<DataTypeUInt8>(), "Table was detached permanently."},
+        ColumnDescription{"database", make_intrusive<DataTypeString>(), "The name of the database the table is in."},
+        ColumnDescription{"table", make_intrusive<DataTypeString>(), "Table name."},
+        ColumnDescription{"uuid", make_intrusive<DataTypeUUID>(), "Table uuid (Atomic database)."},
+        ColumnDescription{"metadata_path", make_intrusive<DataTypeString>(), "Path to the table metadata in the file system."},
+        ColumnDescription{"is_permanently", make_intrusive<DataTypeUInt8>(), "Table was detached permanently."},
     };
 
     storage_metadata.setColumns(std::move(description));
@@ -214,8 +234,8 @@ StorageSystemDetachedTables::StorageSystemDetachedTables(const StorageID & table
 VirtualColumnsDescription StorageSystemDetachedTables::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 

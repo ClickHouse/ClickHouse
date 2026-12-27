@@ -56,11 +56,10 @@ void ReplaceAliasByExpressionMatcher::visit(const ASTIdentifier & column, ASTPtr
     if (data.private_aliases.contains(column_name))
         return;
 
-    if (data.reject_lambda_parameter_prefix && column.name_parts.size() > 1
-        && data.private_aliases.contains(column.name_parts.front()) && data.columns.hasAlias(column_name))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "ALIAS column '{}' cannot be expanded inside a lambda: its name starts with the lambda parameter '{}'",
-            column_name, column.name_parts.front());
+    /// A compound identifier rooted at a lambda parameter, e.g. `z.a` in `arrayMap(z -> z.a, arr)`, is a
+    /// field of that parameter, even if an ALIAS column is literally named `z.a`.
+    if (column.name_parts.size() > 1 && data.private_aliases.contains(column.name_parts.front()))
+        return;
 
     if (data.columns.hasAlias(column_name))
     {
@@ -94,7 +93,7 @@ void ReplaceAliasByExpressionMatcher::visit(const ASTIdentifier & column, ASTPtr
             /// written at table scope, so its identifiers refer to table columns even when they match a
             /// lambda parameter name, and only the fully expanded result can be captured.
             ASTPtr expanded = col_default->expression->clone();
-            Data table_scope{data.columns, {}, data.reject_lambda_capture, data.reject_lambda_parameter_prefix};
+            Data table_scope{data.columns, {}, data.reject_lambda_capture};
             Visitor(table_scope).visit(expanded);
 
             if (data.reject_lambda_capture && !data.private_aliases.empty())

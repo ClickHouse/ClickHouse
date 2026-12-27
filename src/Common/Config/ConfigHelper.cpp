@@ -1,4 +1,6 @@
 #include <Common/Config/ConfigHelper.h>
+#include <Common/XML/InputDecoder.h>
+#include <Poco/SAX/InputSource.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/XMLConfiguration.h>
 
@@ -23,7 +25,7 @@ namespace
         }
         else if (!prefix.empty())
         {
-            dest.setString(prefix, src.getRawString(prefix));
+            dest.setString(prefix, src.getString(prefix));
         }
     }
 }
@@ -39,6 +41,13 @@ Poco::AutoPtr<Poco::Util::AbstractConfiguration> clone(const Poco::Util::Abstrac
 Poco::AutoPtr<Poco::Util::AbstractConfiguration> createEmpty()
 {
     return new Poco::Util::XMLConfiguration();
+}
+
+Poco::AutoPtr<Poco::Util::XMLConfiguration> createFromXMLString(std::string_view xml)
+{
+    XML::MemoryInput input(xml);
+    Poco::XML::InputSource source(input);
+    return new Poco::Util::XMLConfiguration(&source);
 }
 
 bool getBool(const Poco::Util::AbstractConfiguration & config, const std::string & key, bool default_, bool empty_as)
