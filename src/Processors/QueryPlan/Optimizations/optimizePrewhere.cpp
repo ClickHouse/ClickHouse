@@ -602,7 +602,9 @@ bool optimizePrewhere(
                 if (!name_and_type)
                     continue;
 
-                const auto & type = name_and_type->getTypeInStorage();
+                /// For a subcolumn (`t.flag`), size the subcolumn itself, not the whole column it belongs to,
+                /// like `MergeTreeWhereOptimizer::approximateBytesPerRowAndColumn` does.
+                const auto & type = name_and_type->type;
                 if (type->haveMaximumSizeOfValue())
                     column_compressed_sizes[name] = total_rows * type->getMaximumSizeOfValueInMemory();
             }
