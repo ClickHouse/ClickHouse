@@ -2,7 +2,6 @@
 
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ProcessList.h>
 #include <Common/MemoryWorker.h>
 #include <Common/ConcurrencyControl.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -57,12 +56,7 @@ size_t getEffectiveMaxThreads(const Context & context)
     const Settings & settings = context.getSettingsRef();
     const auto & budget = settings[Setting::max_threads_min_free_memory_per_thread];
     size_t max_threads = settings[Setting::max_threads];
-    bool keep_two = false;
-    if (max_threads > 1 && !budget.changed && values.canKeepTwoReadThreads(budget) && !context.isBackgroundContext())
-    {
-        const auto query = context.getProcessListElementSafe();
-        keep_two = query && query->getQueryKind() == IAST::QueryKind::Select;
-    }
+    const bool keep_two = max_threads > 1 && !budget.changed && values.canKeepTwoReadThreads(budget) && context.isForegroundSelect();
     max_threads = keep_two ? 2 : getMaxThreadsForFreeMemory(max_threads, budget, values.free_memory);
 
     /// An explicitly set `max_threads` is respected as is.

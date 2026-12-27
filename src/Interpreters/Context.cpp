@@ -158,6 +158,7 @@
 #include <IO/WriteSettings.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTAsterisk.h>
+#include <Parsers/ASTExplainQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Common/Scheduler/createResourceManager.h>
 #include <Common/Scheduler/Workload/createWorkloadEntityStorage.h>
@@ -4936,8 +4937,16 @@ ContextMutablePtr Context::getBufferContext() const
     return buffer_context;
 }
 
+void Context::setForegroundSelect(const IAST * ast, bool internal)
+{
+    if (const auto * explain = ast ? ast->as<ASTExplainQuery>() : nullptr)
+        ast = explain->getExplainedQuery().get();
+    is_foreground_select = !internal && ast && ast->getQueryKind() == IAST::QueryKind::Select;
+}
+
 void Context::makeQueryContext()
 {
+    is_foreground_select = false;
     query_context = shared_from_this();
     distributed_plan_local_object = std::make_shared<DistributedPlanLocalObject>();
 
