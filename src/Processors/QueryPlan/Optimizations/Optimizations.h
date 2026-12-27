@@ -406,6 +406,8 @@ bool optimizePrewhere(
 /// Returns false if the read cannot execute the whole filter as `PREWHERE`, and the plan is not usable then.
 bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
+/// Adds the sort and the limit of `ORDER BY ... LIMIT n` over a `Merge` table to the plan of each of its tables.
+void pushTopKIntoMergeTable(QueryPlan::Node & node, const QueryPlanOptimizationSettings & settings);
 void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &, bool before_projections);
 /// Splits the read of a single `uniqExact` in order (see `optimizeAggregationInOrder`) into layers by its key, or gives up
 /// the order if the read has several streams that would have to be merged into one.

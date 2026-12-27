@@ -806,6 +806,15 @@ void optimizeTreeSecondPass(
             installTopKDynamicFilter(frame_node, nodes);
         });
 
+    if (optimization_settings.top_k_through_merge_table)
+    {
+        traverseQueryPlan(stack, root,
+            [&](auto & frame_node)
+            {
+                pushTopKIntoMergeTable(frame_node, optimization_settings);
+            });
+    }
+
     /// Find ReadFromLocalParallelReplicaStep and replace with optimized local plan.
     /// Place it after projection optimization to avoid executing projection optimization twice in the local plan,
     /// Which would cause an exception when force_use_projection is enabled.

@@ -4,6 +4,7 @@
 #include <unordered_map>
 
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
@@ -289,6 +290,16 @@ public:
 
     void addFilter(FilterDAGInfo filter);
 
+    /// Makes the tables that read faster with a top-n return only their first `max_rows` rows by `description`, whose columns
+    /// `expressions` computes from the columns of this step. The caller sorts the rows of all tables again. Does nothing if all
+    /// tables together could return more than `max_rows_of_all_tables` rows (0 - no limit).
+    void pushTopK(
+        const ActionsDAG & expressions,
+        const SortDescription & description,
+        size_t max_rows,
+        const SortingStep::Settings & sort_settings,
+        size_t max_rows_of_all_tables);
+
 private:
     const size_t required_max_block_size;
     const size_t requested_num_streams;
@@ -392,6 +403,9 @@ private:
     /// Store read plan for each child table.
     /// It's needed to guarantee lifetime for child steps to be the same as for this step (mainly for EXPLAIN PIPELINE).
     std::optional<std::vector<ChildPlan>> child_plans;
+
+    /// Whether a child plan returns only its top-n, see `pushTopK`.
+    bool has_pushed_top_k = false;
 
     /// Store filters pushed down from query plan optimization. Filters are added on top of child plans.
     std::vector<FilterDAGInfo> pushed_down_filters;

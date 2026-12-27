@@ -1,3 +1,4 @@
+#include <base/unit.h>
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -72,12 +73,15 @@
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/ISimpleTransform.h>
 #include <Processors/PrefetchingConcatProcessor.h>
@@ -1281,6 +1285,10 @@ void ReadFromMerge::addFilter(FilterDAGInfo filter)
             &filter.actions,
             filter.column_name,
             filter.do_remove_column));
+
+    /// The filter must not be applied to the top-n of a table, so the plans are created again, without it.
+    if (has_pushed_top_k)
+        resetChildPlans();
 
     if (child_plans)
     {
@@ -3633,6 +3641,228 @@ const ReadFromMerge::StorageListWithLocks & ReadFromMerge::getSelectedTables()
     return selected_tables;
 }
 
+/// Whether a top-n of `max_rows` rows makes the read faster: it reads the columns other than `key_columns` lazily, only for these rows.
+static bool isTopKWorthPushing(ReadFromMergeTree & reading, const NameSet & key_columns, size_t max_rows)
+{
+    /// A selective filter saves the same reads without the top-n, and its selectivity is not known here.
+    if (reading.getPrewhereInfo() || reading.getRowLevelFilter() || reading.isQueryWithFinal()
+        || !QueryPlanOptimizations::canUseLazyMaterializationForReadingStep(&reading))
+        return false;
+
+    size_t marks = 0;
+    size_t lazy_bytes = 0;
+    for (const auto & part : reading.getParts())
+    {
+        /// A lazy read makes many small requests, which can be slower than one large request.
+        if (part.data_part->isStoredOnRemoteDisk())
+            return false;
+
+        const size_t part_marks = part.data_part->getMarksCount();
+        const size_t selected_marks = part.getMarksCount();
+        if (selected_marks == 0)
+            continue;
+
+        size_t part_bytes = 0;
+        for (const auto & column : reading.getAllColumnNames())
+            if (!key_columns.contains(column))
+                part_bytes += part.data_part->getColumnSize(column).data_uncompressed;
+
+        marks += selected_marks;
+        lazy_bytes += static_cast<size_t>(static_cast<double>(part_bytes) * static_cast<double>(selected_marks) / static_cast<double>(part_marks));
+    }
+
+
+    /// The rows can all be in different granules. Measured with 4 to 32 threads: reading a granule on its own costs up to as much
+    /// as reading 1 MiB more, and the additional steps of the plan cost up to as much as reading 64 MiB.
+    static constexpr size_t granule_overhead_bytes = 1_MiB;
+    static constexpr size_t plan_overhead_bytes = 64_MiB;
+    return lazy_bytes > plan_overhead_bytes
+        && max_rows < (lazy_bytes - plan_overhead_bytes) / (lazy_bytes / marks + granule_overhead_bytes);
+}
+
+void ReadFromMerge::pushTopK(
+    const ActionsDAG & expressions,
+    const SortDescription & description,
+    size_t max_rows,
+    const SortingStep::Settings & sort_settings,
+    size_t max_rows_of_all_tables)
+{
+    /// Above `FetchColumns` the tables process the query themselves, and their streams can be sorted already.
+    if (common_processed_stage != QueryProcessingStage::FetchColumns)
+        return;
+
+    filterTablesAndCreateChildrenPlans();
+
+    /// Every table returns up to `max_rows` rows with all their columns.
+    if (max_rows_of_all_tables != 0 && child_plans->size() > max_rows_of_all_tables / max_rows)
+        return;
+
+    static constexpr std::string_view key_name_prefix = "__top_k_key_";
+    auto get_key_name = [](size_t i) { return fmt::format("{}{}", key_name_prefix, i); };
+    auto has_key_name = [](const auto & column) { return column.name.starts_with(key_name_prefix); };
+
+    ActionsDAG::NodeRawConstPtrs key_nodes;
+    for (const auto & sort_column : description)
+    {
+        const auto * key = expressions.tryFindInOutputs(sort_column.column_name);
+        if (!key)
+            return;
+        key_nodes.push_back(key);
+    }
+
+    ActionsDAG keys_dag = ActionsDAG::cloneSubDAG(key_nodes, /*remove_aliases=*/ true);
+    for (size_t i = 0; i < description.size(); ++i)
+        keys_dag.getOutputs()[i] = &keys_dag.addAlias(*keys_dag.getOutputs()[i], get_key_name(i));
+
+    for (auto & child : *child_plans)
+    {
+        if (!child.plan.isInitialized() || child.plan.staysDistributed())
+            continue;
+
+        const auto & child_header = *child.plan.getCurrentHeader();
+        /// The names of the types are compared, because `equals` ignores e.g. the time zone, on which a sort key can depend.
+        const bool has_key_inputs = std::ranges::all_of(
+            keys_dag.getInputs(), [&](const auto * input)
+            {
+                const auto * column = child_header.findByName(input->result_name);
+                return column && column->type->getName() == input->result_type->getName();
+            });
+        if (!has_key_inputs || std::ranges::any_of(child_header, has_key_name))
+            continue;
+
+        /// The top-n goes below the expressions that convert the columns of the table to the columns of this step: above them
+        /// the read does not see that a sort key is its own column, and every column would be read to be converted.
+        auto * const root = child.plan.getRootNode();
+        auto * input_node = root;
+        auto child_expressions = QueryPlanOptimizations::mergeExpressionsAboveLimit(input_node);
+        if (!child_expressions)
+            continue;
+
+        const auto child_keys_dag = ActionsDAG::merge(std::move(*child_expressions), keys_dag.clone());
+
+        if (auto * nested_merge = typeid_cast<ReadFromMerge *>(input_node->step.get()))
+        {
+            SortDescription nested_description = description;
+            for (size_t i = 0; i < description.size(); ++i)
+                nested_description[i].column_name = get_key_name(i);
+            nested_merge->pushTopK(
+                child_keys_dag, nested_description, max_rows, sort_settings, max_rows_of_all_tables / child_plans->size());
+            has_pushed_top_k |= nested_merge->has_pushed_top_k;
+            continue;
+        }
+
+        auto * reading = typeid_cast<ReadFromMergeTree *>(input_node->step.get());
+        if (!reading)
+            continue;
+
+        const auto input_header = input_node->step->getOutputHeader();
+        NameSet input_names;
+        for (const auto & column : *input_header)
+            input_names.insert(column.name);
+
+        /// The sort finds its columns by name.
+        if (input_names.size() != input_header->columns() || std::ranges::any_of(*input_header, has_key_name))
+            continue;
+
+        SortDescription child_description;
+        ActionsDAG::NodeRawConstPtrs computed_keys;
+        Names computed_key_names;
+        for (size_t i = 0; i < description.size(); ++i)
+        {
+            const auto * key = &child_keys_dag.findInOutputs(get_key_name(i));
+            while (key->type == ActionsDAG::ActionType::ALIAS
+                || (key->type == ActionsDAG::ActionType::FUNCTION && key->function_base->getName() == "materialize"))
+                key = key->children.front();
+
+            /// The same for all rows of the table, e.g. `_table` or the default of a column that the table does not have.
+            if (key->type == ActionsDAG::ActionType::COLUMN)
+                continue;
+
+            auto & sort_column = child_description.emplace_back(description[i]);
+            if (key->type == ActionsDAG::ActionType::INPUT)
+            {
+                sort_column.column_name = key->result_name;
+                continue;
+            }
+
+            sort_column.column_name = get_key_name(i);
+            computed_keys.push_back(key);
+            computed_key_names.push_back(sort_column.column_name);
+        }
+
+        NameSet key_columns;
+        for (const auto & sort_column : child_description)
+            key_columns.insert(sort_column.column_name);
+        for (const auto & column : ActionsDAG::cloneSubDAG(computed_keys, /*remove_aliases=*/ true).getRequiredColumnsNames())
+            key_columns.insert(column);
+
+        if (!isTopKWorthPushing(*reading, key_columns, max_rows))
+            continue;
+
+        child.plan.replaceRootNode(input_node);
+
+        if (!computed_keys.empty())
+        {
+            auto add_keys_dag = ActionsDAG::cloneSubDAG(computed_keys, /*remove_aliases=*/ true);
+            const auto keys = add_keys_dag.getOutputs();
+            ActionsDAG::NodeRawConstPtrs outputs;
+            for (const auto & column : *input_header)
+            {
+                const auto & inputs = add_keys_dag.getInputs();
+                const auto it = std::ranges::find(inputs, column.name, &ActionsDAG::Node::result_name);
+                outputs.push_back(it != inputs.end() ? *it : &add_keys_dag.addInput(column));
+            }
+            for (size_t i = 0; i < keys.size(); ++i)
+                outputs.push_back(&add_keys_dag.addAlias(*keys[i], computed_key_names[i]));
+            add_keys_dag.getOutputs() = std::move(outputs);
+
+            auto add_keys_step = std::make_unique<ExpressionStep>(input_header, std::move(add_keys_dag));
+            add_keys_step->setStepDescription("Compute sort keys for the top-n of the table");
+            child.plan.addStep(std::move(add_keys_step));
+        }
+
+        /// Without a key any `max_rows` rows of the table will do.
+        if (!child_description.empty())
+        {
+            auto sorting_step = std::make_unique<SortingStep>(child.plan.getCurrentHeader(), child_description, max_rows, sort_settings);
+            sorting_step->setStepDescription("Sorting for the top-n of the table");
+            child.plan.addStep(std::move(sorting_step));
+        }
+        child.plan.addStep(std::make_unique<LimitStep>(child.plan.getCurrentHeader(), max_rows, /*offset_=*/ 0));
+
+        if (!computed_keys.empty())
+        {
+            const auto header_with_keys = child.plan.getCurrentHeader();
+            ActionsDAG remove_keys_dag(header_with_keys->getColumnsWithTypeAndName());
+            remove_keys_dag.getOutputs().resize(input_header->columns());
+            auto remove_keys_step = std::make_unique<ExpressionStep>(header_with_keys, std::move(remove_keys_dag));
+            remove_keys_step->setStepDescription("Remove sort keys of the top-n of the table");
+            child.plan.addStep(std::move(remove_keys_step));
+        }
+
+        if (input_node != root)
+        {
+            auto * last_expression = root;
+            while (last_expression->children.front() != input_node)
+                last_expression = last_expression->children.front();
+            last_expression->children.front() = child.plan.getRootNode();
+            child.plan.replaceRootNode(root);
+        }
+
+        has_pushed_top_k = true;
+
+        /// The projections were chosen when the plan was optimized before, and one may be in the plan already.
+        auto optimization_settings = getChildPlanOptimizationSettings(context, query_info, child.plan, child.distributed_plan_local_object);
+        optimization_settings.optimize_projection = false;
+        optimization_settings.force_use_projection = false;
+        optimization_settings.force_projection_name.clear();
+        child.plan.optimize(optimization_settings);
+    }
+
+    if (has_pushed_top_k)
+        expandable_reads.reset();
+}
+
 bool ReadFromMerge::canReadInOrder(const InputOrderInfo & order_info_, bool allow_shorter_read_key)
 {
     filterTablesAndCreateChildrenPlans();
@@ -3674,6 +3904,7 @@ void ReadFromMerge::resetChildPlans()
     child_plans.reset();
     selected_tables.clear();
     expandable_reads.reset();
+    has_pushed_top_k = false;
 }
 
 bool ReadFromMerge::requestReadingInOrder(InputOrderInfoPtr order_info_, size_t query_limit)

@@ -815,5 +815,21 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
     return true;
 }
 
+std::optional<ActionsDAG> mergeExpressionsAboveLimit(QueryPlan::Node *& node)
+{
+    ActionsDAG result(node->step->getOutputHeader()->getColumnsWithTypeAndName());
+    while (const auto * expression_step = typeid_cast<const ExpressionStep *>(node->step.get()))
+    {
+        /// E.g. `rowNumberInAllBlocks` gives other values above a limit, where it gets fewer rows.
+        const auto & expression = expression_step->getExpression();
+        if (expression.hasArrayJoin() || isSensitiveToEvaluationCount(expression) || dagContainsNonReadySet(expression))
+            return {};
+
+        result = ActionsDAG::merge(expression.clone(), std::move(result));
+        node = node->children.front();
+    }
+    return result;
+}
+
 }
 }
