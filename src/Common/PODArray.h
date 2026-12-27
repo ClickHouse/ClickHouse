@@ -151,21 +151,23 @@ protected:
         alloc(PODArrayDetails::minimum_memory_for_elements(num_elements, ELEMENT_SIZE, pad_left, right_reserved_size));
     }
 
-    /// For storage that is accessible as a whole.
-    void writeLeftGuard() const
-    {
-        if constexpr (left_zero_size > 0)
-            memset(c_start - left_zero_size, 0, left_zero_size);
-
-        if constexpr (left_guard_size > 0)
-            memcpy(c_start - left_zero_size - left_guard_size, &PODArrayDetails::left_guard, sizeof(PODArrayDetails::left_guard));
-    }
-
     /// The right guard follows the padding of a full array. The capacity is a whole number of elements,
     /// so a few bytes of the storage may be left after the guard.
-    [[nodiscard]] char * rightGuardPosition() const
+    [[nodiscard]] static char * rightGuardPosition(char * start, char * end_of_storage)
     {
-        return c_start + (c_end_of_storage - c_start) / ELEMENT_SIZE * ELEMENT_SIZE + pad_right;
+        return start + (end_of_storage - start) / ELEMENT_SIZE * ELEMENT_SIZE + pad_right;
+    }
+
+    [[nodiscard]] char * rightGuardPosition() const { return rightGuardPosition(c_start, c_end_of_storage); }
+
+    /// For storage that is accessible as a whole. The element -1 is zeroed separately.
+    static void writeGuardWords(char * start, char * end_of_storage)
+    {
+        if constexpr (left_guard_size > 0)
+            memcpy(start - left_zero_size - left_guard_size, &PODArrayDetails::left_guard, sizeof(PODArrayDetails::left_guard));
+
+        if constexpr (right_guard_size > 0)
+            memcpy(rightGuardPosition(start, end_of_storage), &PODArrayDetails::right_guard, sizeof(PODArrayDetails::right_guard));
     }
 
     void writeRightGuard() const
@@ -209,20 +211,55 @@ protected:
         }
     }
 
-    /// Not inlined, as is `deallocNonEmpty`: with the guards they are large enough that the functions which create
-    /// or destroy an array, such as `COWHelper::create` of a column, would not be inlined either. A size passed to
-    /// such a function by reference would then escape, and the loops bounded by it would not be vectorized.
+    /// The guards are written and checked out of line, in the calls that replace the calls of the allocator and take
+    /// the same arguments. The inlined code of `alloc` and `realloc` is then the same as without the guards, and so are
+    /// the inlining decisions and the code layout of the functions that create an array. If `alloc` grew, the functions
+    /// such as `COWHelper::create` of a column would not be inlined: a size passed to them by reference would escape,
+    /// and the loops bounded by it would not be vectorized. A change of the code layout moves the hot loops in
+    /// the cache lines, which changes the speed of some queries.
     template <typename ... TAllocatorParams>
-    NO_INLINE void alloc(size_t bytes, TAllocatorParams &&... allocator_params)
+    NO_INLINE char * allocWithGuards(size_t bytes, TAllocatorParams &&... allocator_params)
     {
         char * allocated = reinterpret_cast<char *>(TAllocator::alloc(bytes, std::forward<TAllocatorParams>(allocator_params)...));
+        writeGuardWords(allocated + pad_left, allocated + bytes - right_reserved_size);
+        return allocated;
+    }
+
+    template <typename ... TAllocatorParams>
+    NO_INLINE char * reallocWithGuards(char * buf, size_t old_size, size_t new_size, TAllocatorParams &&... allocator_params)
+    {
+        checkGuards();
+        clearRightGuard();
+
+        char * allocated = nullptr;
+        try
+        {
+            allocated = reinterpret_cast<char *>(TAllocator::realloc(buf, old_size, new_size, std::forward<TAllocatorParams>(allocator_params)...));
+        }
+        catch (...)
+        {
+            /// The array keeps its storage.
+            writeRightGuard();
+            throw;
+        }
+
+        /// The left padding with the element -1 is copied.
+        writeGuardWords(allocated + pad_left, allocated + new_size - right_reserved_size);
+        return allocated;
+    }
+
+    template <typename ... TAllocatorParams>
+    void alloc(size_t bytes, TAllocatorParams &&... allocator_params)
+    {
+        char * allocated = allocWithGuards(bytes, std::forward<TAllocatorParams>(allocator_params)...);
 
         c_start = allocated + pad_left;
         c_end = c_start;
         c_end_of_storage = allocated + bytes - right_reserved_size;
-        writeLeftGuard();
-        writeRightGuard();
         poisonStorage();
+
+        if constexpr (left_zero_size > 0)
+            memset(c_start - left_zero_size, 0, left_zero_size);
     }
 
     void dealloc()
@@ -231,6 +268,8 @@ protected:
             deallocNonEmpty();
     }
 
+    /// Not inlined, so that the functions which destroy an array, such as the destructor of a column, stay small
+    /// enough to be inlined. See `allocWithGuards`.
     NO_INLINE void deallocNonEmpty()
     {
         unprotect();
@@ -251,21 +290,17 @@ protected:
 
         unprotect();
         unpoisonStorage();
-        checkGuards();
-        clearRightGuard();
 
         ptrdiff_t end_diff = c_end - c_start;
 
         char * allocated = nullptr;
         try
         {
-            allocated = reinterpret_cast<char *>(
-                TAllocator::realloc(c_start - pad_left, allocated_bytes(), bytes, std::forward<TAllocatorParams>(allocator_params)...));
+            allocated = reallocWithGuards(c_start - pad_left, allocated_bytes(), bytes, std::forward<TAllocatorParams>(allocator_params)...);
         }
         catch (...)
         {
             /// The array keeps its storage.
-            writeRightGuard();
             poisonStorage();
             throw;
         }
@@ -273,8 +308,6 @@ protected:
         c_start = allocated + pad_left;
         c_end = c_start + end_diff;
         c_end_of_storage = allocated + bytes - right_reserved_size;
-        writeLeftGuard();
-        writeRightGuard();
         poisonStorage();
     }
 
