@@ -301,6 +301,7 @@ size_t maxRowsFittingOneArrowBatch(
         case TypeIndex::Decimal256:
         case TypeIndex::IPv4:
         case TypeIndex::IPv6:
+        case TypeIndex::MacAddress:
         case TypeIndex::UUID:
         case TypeIndex::Interval:
         {

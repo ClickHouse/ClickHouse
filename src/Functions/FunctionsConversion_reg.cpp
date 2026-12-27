@@ -1638,16 +1638,16 @@ SELECT toMacAddress('00:1a:2b:3c:4d:5e');
     {
         "Conversion from an integer",
         R"(
-SELECT toMacAddress(112589990684126);
+SELECT toMacAddress(112394521950);
         )",
         R"(
-┌─toMacAddress(112589990684126)─┐
-│ 00:66:77:88:99:5e             │
-└───────────────────────────────┘
+┌─toMacAddress(112394521950)─┐
+│ 00:1a:2b:3c:4d:5e          │
+└────────────────────────────┘
         )"
     }
     };
-    FunctionDocumentation::IntroducedIn introduced_in_toMacAddress = {25, 1};
+    FunctionDocumentation::IntroducedIn introduced_in_toMacAddress = {27, 1};
     FunctionDocumentation::Category category_toMacAddress = FunctionDocumentation::Category::IPAddress;
     FunctionDocumentation documentation_toMacAddress = {description_toMacAddress, syntax_toMacAddress, arguments_toMacAddress, {}, returned_value_toMacAddress, examples_toMacAddress, introduced_in_toMacAddress, category_toMacAddress};
 
@@ -2951,7 +2951,7 @@ SELECT
         )"
     }
     };
-    FunctionDocumentation::IntroducedIn introduced_in_toMacAddressOrZero = {25, 1};
+    FunctionDocumentation::IntroducedIn introduced_in_toMacAddressOrZero = {27, 1};
     FunctionDocumentation::Category category_toMacAddressOrZero = FunctionDocumentation::Category::IPAddress;
     FunctionDocumentation documentation_toMacAddressOrZero = {description_toMacAddressOrZero, syntax_toMacAddressOrZero, arguments_toMacAddressOrZero, {}, returned_value_toMacAddressOrZero, examples_toMacAddressOrZero, introduced_in_toMacAddressOrZero, category_toMacAddressOrZero};
 
@@ -4249,7 +4249,7 @@ SELECT
         )"
     }
     };
-    FunctionDocumentation::IntroducedIn introduced_in_toMacAddressOrNull = {25, 1};
+    FunctionDocumentation::IntroducedIn introduced_in_toMacAddressOrNull = {27, 1};
     FunctionDocumentation::Category category_toMacAddressOrNull = FunctionDocumentation::Category::IPAddress;
     FunctionDocumentation documentation_toMacAddressOrNull = {description_toMacAddressOrNull, syntax_toMacAddressOrNull, arguments_toMacAddressOrNull, {}, returned_value_toMacAddressOrNull, examples_toMacAddressOrNull, introduced_in_toMacAddressOrNull, category_toMacAddressOrNull};
 

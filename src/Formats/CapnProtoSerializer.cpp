@@ -680,30 +680,30 @@ namespace
     class CapnProtoMacAddressSerializer : public ICapnProtoSerializer
     {
     public:
-        CapnProtoMacAddressSerializer(const DataTypePtr & data_type, const String & column_name, const capnp::Type & capnp_type)
+        CapnProtoMacAddressSerializer(const DataTypePtr & data_type, const String & column_name, const CapnProto::Type & capnp_type)
         {
-            if (!capnp_type.isUInt64())
+            if (capnp_type.kind != CapnProto::TypeKind::UInt64)
                 throwCannotConvert(data_type, column_name, capnp_type);
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicStruct::Builder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::StructBuilder & parent_struct_builder, UInt32 slot_offset, size_t row_num) override
         {
-            parent_struct_builder.getBuilderImpl().setDataField<UInt64>(slot_offset, getValue(column, row_num));
+            parent_struct_builder.setDataField<UInt64>(slot_offset, getValue(column, row_num));
         }
 
-        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, capnp::DynamicList::Builder & parent_list_builder, UInt32 array_index, size_t row_num) override
+        void writeRow(const ColumnPtr & column, std::unique_ptr<FieldBuilder> &, CapnProto::ListBuilder & parent_list_builder, UInt32 array_index, size_t row_num) override
         {
-            parent_list_builder.getBuilderImpl().setDataElement<UInt64>(array_index, getValue(column, row_num));
+            parent_list_builder.setDataElement<UInt64>(array_index, getValue(column, row_num));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicStruct::Reader & parent_struct_reader, UInt32 slot_offset) override
+        void readRow(IColumn & column, const CapnProto::StructReader & parent_struct_reader, UInt32 slot_offset) override
         {
-            insertValue(column, parent_struct_reader.getReaderImpl().getDataField<UInt64>(slot_offset));
+            insertValue(column, parent_struct_reader.getDataField<UInt64>(slot_offset));
         }
 
-        void readRow(IColumn & column, const capnp::DynamicList::Reader & parent_list_reader, UInt32 array_index) override
+        void readRow(IColumn & column, const CapnProto::ListReader & parent_list_reader, UInt32 array_index) override
         {
-            insertValue(column, parent_list_reader.getReaderImpl().getDataElement<UInt64>(array_index));
+            insertValue(column, parent_list_reader.getDataElement<UInt64>(array_index));
         }
 
     private:

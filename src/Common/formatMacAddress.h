@@ -124,7 +124,8 @@ inline bool parseMacAddress(T & src, IsEOF eof, unsigned char * dst)
         else
         {
             current_byte |= nibble;
-            bytes[byte_index++] = current_byte;
+            bytes[byte_index] = current_byte;
+            ++byte_index;
             current_byte = 0;
             high_nibble = true;
         }

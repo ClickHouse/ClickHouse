@@ -12552,7 +12552,7 @@ To change extracted subcolumn behavior, update `allow_nullable_tuple_in_extracte
     DECLARE(Bool, allow_experimental_macaddress_type, false, R"(
 Allows creation of [MacAddress](/sql-reference/data-types/macaddress) columns in tables.
 )", EXPERIMENTAL | FEATURE_GATE, \
-        {"26.12", false, false, "New experimental setting to allow the use of `MacAddress` data type"}) \
+        {"27.1", false, false, "New experimental setting to allow the use of `MacAddress` data type"}) \
     DECLARE_WITH_ALIAS(Bool, enable_database_hms_catalog, false, R"(
 Allow database engine `DataLakeCatalog` with `catalog_type = 'hms'`
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_hms_catalog, \

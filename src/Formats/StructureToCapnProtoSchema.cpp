@@ -60,6 +60,7 @@ namespace
     {TypeIndex::DateTime64, "Int64"},
     {TypeIndex::IPv4, "UInt32"},
     {TypeIndex::IPv6, "Data"},
+    {TypeIndex::MacAddress, "UInt64"},
 };
 
 void writeCapnProtoHeader(WriteBuffer & buf)

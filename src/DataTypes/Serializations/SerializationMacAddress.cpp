@@ -4,6 +4,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <Common/assert_cast.h>
+#include <Common/transformEndianness.h>
 
 namespace DB
 {
@@ -130,25 +131,25 @@ bool SerializationMacAddress::tryDeserializeTextCSV(IColumn & column, ReadBuffer
 void SerializationMacAddress::serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings &) const
 {
     const auto x = field.safeGet<MacAddress>();
-    writeBinary(x.toUInt64(), ostr);
+    writeBinaryLittleEndian(x.toUInt64(), ostr);
 }
 
 void SerializationMacAddress::deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings &) const
 {
     UInt64 u = 0;
-    readBinary(u, istr);
+    readBinaryLittleEndian(u, istr);
     field = NearestFieldType<MacAddress>(MacAddress(u));
 }
 
 void SerializationMacAddress::serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const
 {
-    writeBinary(assert_cast<const ColumnVector<MacAddress> &>(column).getData()[row_num], ostr);
+    writeBinaryLittleEndian(assert_cast<const ColumnVector<MacAddress> &>(column).getData()[row_num].toUInt64(), ostr);
 }
 
 void SerializationMacAddress::deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings &) const
 {
     UInt64 u = 0;
-    readBinary(u, istr);
+    readBinaryLittleEndian(u, istr);
     assert_cast<ColumnVector<MacAddress> &>(column).getData().push_back(MacAddress(u));
 }
 
@@ -164,7 +165,14 @@ void SerializationMacAddress::serializeBinaryBulk(const IColumn & column, WriteB
     if (limit == 0)
         return;
 
-    ostr.write(reinterpret_cast<const char *>(&x[offset]), sizeof(MacAddress) * limit);
+    /// The values are little-endian on the wire, like those of `UInt64`.
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        for (size_t i = offset; i < offset + limit; ++i)
+            writeBinaryLittleEndian(x[i].toUInt64(), ostr);
+    }
+    else
+        ostr.write(reinterpret_cast<const char *>(&x[offset]), sizeof(MacAddress) * limit);
 }
 
 void SerializationMacAddress::deserializeBinaryBulk(IColumn & column, ReadBuffer & istr, size_t limit, double /*avg_value_size_hint*/) const
@@ -176,10 +184,14 @@ void SerializationMacAddress::deserializeBinaryBulk(IColumn & column, ReadBuffer
     const auto new_size = initial_size + size / sizeof(MacAddress);
     x.resize(new_size);
 
-    /// readBig writes raw 8-byte values directly into storage, bypassing the MacAddress
-    /// constructor that enforces the 48-bit mask. Re-apply the mask to maintain the invariant.
+    /// `readBig` writes raw little-endian 8-byte values directly into storage, bypassing the `MacAddress`
+    /// constructor that enforces the 48-bit mask. Convert them to the native byte order and re-apply the mask.
     for (size_t i = initial_size; i < new_size; ++i)
-        x[i] = MacAddress(x[i].toUnderType());
+    {
+        UInt64 value = x[i].toUnderType();
+        transformEndianness<std::endian::native, std::endian::little>(value);
+        x[i] = MacAddress(value);
+    }
 }
 
 }
