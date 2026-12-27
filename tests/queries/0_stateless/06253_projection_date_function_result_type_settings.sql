@@ -265,7 +265,9 @@ SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, fo
 
 SELECT 'implicit minmax_count projection, ALTER with another value';
 
-CREATE TABLE t_minmax_count_alter (dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY dateTrunc('hour', dt);
+-- Load the primary index from disk for the first time after `ALTER`.
+CREATE TABLE t_minmax_count_alter (dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY dateTrunc('hour', dt)
+SETTINGS use_primary_key_cache = 1, prewarm_primary_key_cache = 0;
 INSERT INTO t_minmax_count_alter VALUES ('2022-12-12 12:00:00'), ('2022-12-12 14:30:00');
 ALTER TABLE t_minmax_count_alter ADD COLUMN w UInt8 SETTINGS function_date_trunc_return_type_behavior = 1;
 
