@@ -293,9 +293,14 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     {
         /// This is an internal round-trip: the value is parsed back by `_CAST` from `String`.
         /// Use the default settings so that output format settings (e.g. `output_format_float_precision`
-        /// or `output_format_json_quote_64bit_integers`) cannot change the value.
+        /// or `output_format_json_quote_64bit_integers`) cannot change the value. The exception is the
+        /// boolean representations: `_CAST` parses with the settings of the query, which recognize only
+        /// the custom spellings of `Bool` inside e.g. `Variant(Bool, String)`, so write the same spellings.
+        FormatSettings round_trip_settings;
+        round_trip_settings.bool_true_representation = format_settings.bool_true_representation;
+        round_trip_settings.bool_false_representation = format_settings.bool_false_representation;
         WriteBufferFromOwnString value_buf;
-        serialization->serializeText(temp_column, 0, value_buf, FormatSettings{});
+        serialization->serializeText(temp_column, 0, value_buf, round_trip_settings);
         literal = value_buf.str();
     }
     else

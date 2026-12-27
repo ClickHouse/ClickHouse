@@ -45,3 +45,13 @@ create view pv_enum_04614 as select {e:Enum8('hello' = 1)} as e;
 set input_format_tsv_enum_as_number = 1;
 select * from pv_enum_04614(e = cast('hello', 'Enum8(\'hello\' = 1)'));
 drop view pv_enum_04614;
+
+select 'custom boolean representations inside Variant';
+set bool_true_representation = 'enabled';
+set bool_false_representation = 'disabled';
+set param_p = 'enabled';
+select variantType({p:Variant(Bool, String)});
+set param_p = 'disabled';
+select variantType({p:Variant(Bool, String)});
+set param_p = 'other';
+select variantType({p:Variant(Bool, String)});

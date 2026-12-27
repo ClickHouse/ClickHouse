@@ -12,3 +12,7 @@ input format settings do not reinterpret arguments of a parameterized view
 1
 0
 hello
+custom boolean representations inside Variant
+Bool
+Bool
+String

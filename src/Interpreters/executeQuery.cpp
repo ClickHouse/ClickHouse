@@ -1,6 +1,7 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
+#include <Common/SettingsChanges.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/Logger.h>
@@ -48,7 +49,9 @@
 #include <Parsers/ASTParallelWithQuery.h>
 #include <Interpreters/InterpreterDropQuery.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTShowProcesslistQuery.h>
 #include <Parsers/ASTTransactionControl.h>
 #include <Parsers/ASTExplainQuery.h>
@@ -2796,21 +2799,80 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
 }
 
 
+/// The query-level `SETTINGS` clauses of `ast` that `InterpreterSetQuery::applySettingsFromQuery` applies to the
+/// context of the whole query, in the order they are applied. The settings of a `CREATE ... AS SELECT` body are
+/// left out: the body of a parameterized view keeps its placeholders, so its settings cannot be resolved here.
+static void collectQuerySettingsClauses(const ASTPtr & ast, std::vector<const ASTSetQuery *> & clauses)
+{
+    if (!ast)
+        return;
+
+    auto add_clause = [&](const ASTPtr & settings_ast)
+    {
+        if (const auto * clause = settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr)
+            clauses.push_back(clause);
+    };
+
+    if (const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get()))
+        add_clause(query_with_output->settings_ast);
+
+    if (const auto * select_query = ast->as<ASTSelectQuery>())
+    {
+        add_clause(select_query->settings());
+    }
+    else if (const auto * select_with_union = ast->as<ASTSelectWithUnionQuery>())
+    {
+        if (select_with_union->list_of_selects && !select_with_union->list_of_selects->children.empty())
+            if (const auto * last_select = select_with_union->list_of_selects->children.back()->as<ASTSelectQuery>())
+                add_clause(last_select->settings());
+    }
+    else if (const auto * explain_query = ast->as<ASTExplainQuery>())
+    {
+        collectQuerySettingsClauses(explain_query->getExplainedQuery(), clauses);
+    }
+    else if (const auto * insert_query = ast->as<ASTInsertQuery>())
+    {
+        add_clause(insert_query->settings_ast);
+    }
+}
+
 /// The format settings to parse the values of query parameters with, e.g. `date_time_input_format` for
 /// a `{dt:DateTime}` parameter. The parameters are substituted before the query's own `SETTINGS` clause
 /// is applied to the context (`InterpreterSetQuery::applySettingsFromQuery`), but the clause must be
 /// respected, as it is by the native client, which applies it on its side before sending the query.
-/// So apply the clause to a copy of the context. Any error it raises would be raised by the same call
-/// on the real context right after the substitution.
+/// `applySettingsFromQuery` itself cannot be used here, because it expects the parameters of the clause
+/// to be already substituted. So take the changes of the query-level clauses, resolve the parameters
+/// in them with the same scope as `ReplaceQueryParameterVisitor` (including the `param_*` bindings of
+/// the clauses), and apply them to a copy of the settings. Constraints and the engine settings of
+/// `CREATE` are not checked here: they are checked when the clause is applied after the substitution.
 static FormatSettings getFormatSettingsForQueryParameters(const ASTPtr & ast, const ContextPtr & context)
 {
-    /// Without parameter values there is nothing to parse.
-    if (context->getQueryParameters().empty())
+    std::vector<const ASTSetQuery *> clauses;
+    collectQuerySettingsClauses(ast, clauses);
+    if (clauses.empty())
         return getFormatSettings(context);
 
-    auto context_copy = Context::createCopy(context);
-    InterpreterSetQuery::applySettingsFromQuery(ast->clone(), context_copy);
-    return getFormatSettings(context_copy);
+    NameToNameMap parameters = context->getQueryParameters();
+    for (const auto * clause : clauses)
+        for (const auto & [name, value] : clause->query_parameters)
+            parameters.insert_or_assign(name, value);
+
+    const FormatSettings context_format_settings = getFormatSettings(context);
+    Settings settings = context->getSettingsCopy();
+    for (const auto * clause : clauses)
+    {
+        SettingsChanges changes;
+        for (const auto & change : clause->changes)
+            if (Settings::hasBuiltin(change.name))
+                changes.push_back(change);
+        replaceQueryParametersInSettingsChanges(changes, parameters, context_format_settings);
+        settings.applyChanges(changes);
+
+        for (const auto & name : clause->default_settings)
+            if (Settings::hasBuiltin(name))
+                settings.setDefaultValue(name);
+    }
+    return getFormatSettings(context, settings);
 }
 
 static BlockIO executeQueryImpl(
