@@ -51,6 +51,7 @@ public:
     virtual void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) = 0;
     virtual void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) = 0;
     virtual void sendQueryCoordinationResponse(const QueryCoordinationResponse & response) = 0;
+    virtual void sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics) = 0;
 
     /// Get packet from any replica.
     virtual Packet receivePacket() = 0;

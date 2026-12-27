@@ -173,6 +173,7 @@ public:
     void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) override;
 
     void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) override;
+    void sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics) override;
 
     void sendQueryCoordinationResponse(const QueryCoordinationResponse & response) override;
 

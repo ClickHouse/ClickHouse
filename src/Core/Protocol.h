@@ -138,7 +138,10 @@ namespace Protocol
             MergeTreeAllRangesAnnouncementResponse = 14,
                                             /// Initiator's reply to a follower's announcement,
                                             /// carrying the authoritative parts list for the stream.
-            QueryCoordinationResponse = 15,
+            DataflowStatistics = 15,        /// The statistics automatic parallel replicas chose parallel replicas on,
+                                            /// sent by the initiator to each replica along with the query.
+
+            QueryCoordinationResponse = 16, /// Initiator's reply to a shard's `QueryCoordinationRequest`.
 
             MAX = QueryCoordinationResponse,
         };

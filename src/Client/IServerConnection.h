@@ -130,6 +130,9 @@ public:
 
     virtual void sendQueryCoordinationResponse(const QueryCoordinationResponse & response) = 0;
 
+    /// Sent after the query, before the external tables. Skipped if the server does not support it.
+    virtual void sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics) = 0;
+
     /// Check, if has data to read.
     virtual bool poll(size_t timeout_microseconds) = 0;
 

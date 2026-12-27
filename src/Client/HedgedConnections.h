@@ -121,6 +121,10 @@ public:
     }
 
     void sendQueryCoordinationResponse(const QueryCoordinationResponse & response) override;
+    void sendDataflowStatistics(const ParallelReplicasDataflowStatistics &) override
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "sendDataflowStatistics is not supported with HedgedConnections");
+    }
 
     Packet receivePacket() override;
 
