@@ -38,7 +38,7 @@ function wait_for_count()
 http_query "CREATE RESOURCE ${prefix}_query (QUERY)"
 http_query "CREATE WORKLOAD ${wl} SETTINGS max_concurrent_queries = 1"
 
-no_limits="max_rows_to_read = 0, max_execution_time = 0"
+no_limits="max_rows_to_read = 0, max_bytes_to_read = 0, max_execution_time = 0"
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&query_id=${prefix}_holder" \
     -d "SELECT count() FROM system.numbers SETTINGS workload = '${wl}', ${no_limits}" > /dev/null 2>&1 &
 wait_for_count "query_id = '${prefix}_holder' AND read_rows > 0" 1

@@ -66,6 +66,7 @@
 #include <Common/Exception.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/AsyncCallback.h>
+#include <Common/Epoll.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadBufferFromString.h>
 #include <Common/NetException.h>
@@ -108,10 +109,6 @@
 
 #include <Common/FailPoint.h>
 #include <base/sleep.h>
-
-#if !defined(OS_WINDOWS)
-#    include <poll.h>
-#endif
 
 using namespace std::literals;
 using namespace DB;
@@ -1620,9 +1617,11 @@ private:
 /// Whether the client has closed the connection, even if it has sent data that is not read yet.
 bool isClosedByPeer([[maybe_unused]] const Poco::Net::Socket & socket)
 {
-#if defined(POLLRDHUP)
-    pollfd fd{.fd = socket.impl()->sockfd(), .events = POLLRDHUP, .revents = 0};
-    return ::poll(&fd, 1, 0) > 0 && (fd.revents & (POLLRDHUP | POLLHUP | POLLERR));
+#if defined(OS_LINUX) || defined(OS_DARWIN)
+    Epoll epoll(EpollNesting::Leaf);
+    epoll.add(socket.impl()->sockfd(), nullptr, EPOLLIN | EPOLLRDHUP);
+    epoll_event event{};
+    return epoll.getManyReady(1, &event, /* timeout */ 0) > 0 && (event.events & (EPOLLRDHUP | EPOLLHUP | EPOLLERR));
 #else
     return false;
 #endif

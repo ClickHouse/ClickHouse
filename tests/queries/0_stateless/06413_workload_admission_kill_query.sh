@@ -81,8 +81,8 @@ function print_error()
 }
 
 # The holders run until they are killed, so they have no limits: one holds the only query slot of `wl`, the other the whole memory of `wl_memory`.
-$CLICKHOUSE_CLIENT --query_id "${prefix}_slot_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl}', priority = 2, max_rows_to_read = 0, max_execution_time = 0" > /dev/null 2>&1 &
-$CLICKHOUSE_CLIENT --query_id "${prefix}_memory_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl_memory}', reserve_memory = '10Mi', max_rows_to_read = 0, max_execution_time = 0" > /dev/null 2>&1 &
+$CLICKHOUSE_CLIENT --query_id "${prefix}_slot_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl}', priority = 2, max_rows_to_read = 0, max_bytes_to_read = 0, max_execution_time = 0" > /dev/null 2>&1 &
+$CLICKHOUSE_CLIENT --query_id "${prefix}_memory_holder" -q "SELECT count() FROM system.numbers SETTINGS workload = '${wl_memory}', reserve_memory = '10Mi', max_rows_to_read = 0, max_bytes_to_read = 0, max_execution_time = 0" > /dev/null 2>&1 &
 wait_for_state "${prefix}_slot_holder" Admitted
 wait_for_state "${prefix}_memory_holder" Admitted
 
@@ -197,7 +197,9 @@ $CLICKHOUSE_CLIENT -q "
     ORDER BY query_id"
 
 echo "--- external tables stay unread until the query is admitted"
-seq 2000000 | $CLICKHOUSE_CLIENT --query_id "${prefix}_external" --external --file - --name ext --structure 'x UInt64' --format TSV \
+# Without parallel parsing, which can make thousands of small blocks: the client reads nothing during the upload, but the
+# server sends profile events after every block, and both would wait for each other
+seq 2000000 | $CLICKHOUSE_CLIENT --query_id "${prefix}_external" --input_format_parallel_parsing 0 --external --file - --name ext --structure 'x UInt64' --format TSV \
     -q "SELECT sum(x) FROM ext SETTINGS workload = '${wl}'" > "${CLICKHOUSE_TMP}/external.out" 2>&1 &
 external_pid=$!
 wait_for_state "${prefix}_external" WaitingForQuerySlot

@@ -114,7 +114,7 @@ sql(f"CREATE WORKLOAD {DATABASE}_wl SETTINGS max_concurrent_queries = 1")
 try:
     holder = start_query(
         "holder",
-        f"SELECT count() FROM system.numbers SETTINGS workload = '{DATABASE}_wl', max_rows_to_read = 0, max_execution_time = 0",
+        f"SELECT count() FROM system.numbers SETTINGS workload = '{DATABASE}_wl', max_rows_to_read = 0, max_bytes_to_read = 0, max_execution_time = 0",
     )
     connections.append(holder)
     holder.sendall(END_OF_EXTERNAL_TABLES)
