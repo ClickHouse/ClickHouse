@@ -56,13 +56,10 @@ String prefixedBlobPath(const AzureBlobStorage::Endpoint & endpoint, const Strin
 
 /// Object keys are limited to 1024 bytes (see StorageObjectStorageSink::validateKey).
 constexpr size_t MAX_BLOB_KEY_SIZE = 1024;
-/// How many staging names to try before giving up, in case one is already taken.
 constexpr size_t MAX_STAGING_NAME_ATTEMPTS = 8;
 constexpr size_t STAGING_SUFFIX_LENGTH = 16;
 
-/// Errors after which the service state is unknown, so a mutating request must not be repeated. A
-/// transport failure may come after the request reached the service. Not isRetryableAzureException:
-/// it retries a 403, but a 403 is a definite answer.
+/// Whether the request may have taken effect. Unlike `isRetryableAzureException`, excludes 403, a definite answer.
 bool isAmbiguousAzureFailure(const Azure::Core::RequestFailedException & e)
 {
     return dynamic_cast<const Azure::Core::Http::TransportException *>(&e)
@@ -78,8 +75,7 @@ String describeAzureFailure(const Azure::Core::RequestFailedException & e)
     return fmt::format("HTTP {}: {}", static_cast<int>(e.StatusCode), e.Message);
 }
 
-/// Appended to an authorization failure. The service's own error is preserved as-is: which permission
-/// is missing is not something we can tell from a 403.
+/// A 403 does not say which permission is missing.
 const char * authorizationHint()
 {
     return ". Writing an object stages it as a sibling and renames it onto the target, so the credential"
@@ -98,16 +94,13 @@ String makeAdlsGen2StagingPath(const String & blob_path_, const String & random_
     if (blob_path_.size() + suffix.size() <= MAX_BLOB_KEY_SIZE)
         return blob_path_ + suffix;
 
-    /// Only the basename may be shortened. Cutting by byte offset alone can land before the last
-    /// separator, which would put staging in another directory, and the sibling property is what keeps
-    /// directory-scoped credentials working.
+    /// Only the basename may be shortened: cutting into the parent would name another directory.
     const size_t slash = blob_path_.rfind('/');
     const size_t parent_size = slash == String::npos ? 0 : slash + 1;
     if (parent_size + suffix.size() >= MAX_BLOB_KEY_SIZE)
         return {};
 
-    /// The suffix is what makes the name unique, so keep all of it and shorten the basename, stopping at
-    /// a UTF-8 character boundary because keys must stay valid UTF-8.
+    /// Keys must stay valid UTF-8, so cut at a character boundary.
     size_t basename_size = MAX_BLOB_KEY_SIZE - parent_size - suffix.size();
     while (basename_size > 0 && (static_cast<UInt8>(blob_path_[parent_size + basename_size]) & 0xC0) == 0x80)
         --basename_size;
@@ -183,7 +176,6 @@ Azure::Storage::Files::DataLake::DataLakeFileClient makeAdlsGen2FileClient(
 namespace
 {
 
-/// Container URL for the filesystem client, on the same write host as buildAdlsGen2FileUrl.
 String buildAdlsGen2FileSystemUrl(const AzureBlobStorage::Endpoint & endpoint)
 {
     Poco::URI uri(endpoint.getContainerEndpoint());
@@ -191,15 +183,13 @@ String buildAdlsGen2FileSystemUrl(const AzureBlobStorage::Endpoint & endpoint)
     return uri.toString();
 }
 
-/// The container's own path inside the endpoint, as DataLakeFileSystemClient sees it. RenameFile
-/// otherwise derives the destination file system from the FIRST path segment, which is only correct
-/// when the URL is exactly <host>/<container> and not <host>/<account>/<container>.
+/// `RenameFile` takes the first path segment as the destination file system by default, which is wrong for
+/// `<host>/<account>/<container>`.
 String adlsGen2FileSystemPath(
     const AzureBlobStorage::Endpoint & endpoint,
     const AzureBlobStorage::AuthMethod & auth_method)
 {
-    /// With a connection string the client appends only the container name to the service URL, and
-    /// storage_account_url holds the connection string itself, so it cannot be parsed as a URL.
+    /// `storage_account_url` holds the connection string itself here, so it cannot be parsed as a URL.
     if (endpoint.sas_auth.empty() && endpoint.additional_params.empty()
         && std::holds_alternative<AzureBlobStorage::ConnectionString>(auth_method))
         return endpoint.container_name;
@@ -221,8 +211,6 @@ Azure::Storage::Files::DataLake::DataLakeFileSystemClient makeAdlsGen2FileSystem
 {
     using namespace Azure::Storage::Files::DataLake;
     auto datalake_options = toDataLakeOptions(blob_client_options);
-    /// Neither the guarded flush nor the rename is idempotent, so for those a lost response must not
-    /// be re-sent behind our back.
     if (disable_sdk_retries)
         datalake_options.Retry.MaxRetries = 0;
 
@@ -286,9 +274,7 @@ WriteBufferFromAzureDataLakeStorage::WriteBufferFromAzureDataLakeStorage(
 
 WriteBufferFromAzureDataLakeStorage::~WriteBufferFromAzureDataLakeStorage()
 {
-    /// `WriteBuffer::finalize` cancels on failure, but a caller that throws between `next` and
-    /// `finalize`, or simply drops the buffer, never gets there. Same shape as
-    /// WriteBufferFromS3::~WriteBufferFromS3 aborting its multipart upload.
+    /// A caller that throws between `next` and `finalize`, or drops the buffer, does not reach `cancelImpl`.
     if (file_created && !published)
     {
         LOG_WARNING(log, "WriteBufferFromAzureDataLakeStorage for `{}` was neither published nor cleaned up, "
@@ -298,15 +284,12 @@ WriteBufferFromAzureDataLakeStorage::~WriteBufferFromAzureDataLakeStorage()
 
     if (publish_outcome_unknown)
     {
-        /// Reporting the file as unchanged here would contradict the exception `publish` just threw.
         LOG_INFO(log, "Outcome of publishing ADLS Gen2 file `{}` is unknown. It holds either its previous "
                  "contents or the new ones, never a partial object.", blob_path);
     }
     else if (published && (canceled || !finalized))
     {
-        /// `preFinalize` is public and publishes before `finalized` is set, so a caller may cancel or
-        /// drop the buffer after the target was already replaced. Reporting it as unchanged or unwritten
-        /// would describe the opposite of what happened. A clean `finalize` stays silent, as before.
+        /// `preFinalize` publishes before `finalized` is set.
         LOG_INFO(log, "WriteBufferFromAzureDataLakeStorage for `{}` was {} after publishing. The file "
                  "holds the new contents.",
                  blob_path, canceled ? "canceled" : "dropped without being finalized");
@@ -369,8 +352,6 @@ void WriteBufferFromAzureDataLakeStorage::runWithRetries(
             if (!retryable || attempt >= max_unexpected_write_error_retries)
             {
                 log_event(getAzureErrorCodeForLog(e), e.Message, watch.elapsedMicroseconds());
-                /// A final-path-scoped credential fails here, on the staging create, rather than at
-                /// publication, so the same guidance is useful.
                 throw Exception(
                     ErrorCodes::AZURE_BLOB_STORAGE_ERROR,
                     "ADLS Gen2 {} failed for `{}`: {}{}",
@@ -414,7 +395,6 @@ void WriteBufferFromAzureDataLakeStorage::runOnceRetryingForbidden(
                 error_message);
     };
 
-    /// As in `runWithRetries`, one row covers every attempt.
     HTTPConnectionInfoScope connection_info_scope(blob_log != nullptr);
     Stopwatch watch;
     size_t backoff_ms = 100;
@@ -428,9 +408,8 @@ void WriteBufferFromAzureDataLakeStorage::runOnceRetryingForbidden(
         }
         catch (const Azure::Core::RequestFailedException & e)
         {
-            /// A 403 is rejected without changing anything, so repeating it is safe, and
-            /// `IDisk::checkAccess` relies on that while Azure is still provisioning access.
-            /// Any other failure may have taken effect, so it must not be repeated.
+            /// A 403 changes nothing, so it is safe to repeat, and `IDisk::checkAccess` relies on that while Azure is
+            /// still provisioning access.
             const bool retryable = write_settings.is_initial_access_check
                 && e.StatusCode == Azure::Core::Http::HttpStatusCode::Forbidden;
             if (!retryable || attempt >= max_unexpected_write_error_retries)
@@ -453,8 +432,6 @@ void WriteBufferFromAzureDataLakeStorage::ensureCreated()
     if (file_created)
         return;
 
-    /// Access conditions belong to the publishing rename, which is the only request that touches the
-    /// final path; attaching them here would be vacuous, because staging is always a fresh object.
     Azure::Storage::Files::DataLake::CreateFileOptions create_options;
     /// The rename sends no `x-ms-properties`, so the service keeps this metadata on the published file.
     create_options.Metadata = metadata;
@@ -476,8 +453,7 @@ void WriteBufferFromAzureDataLakeStorage::ensureCreated()
         runWithRetries(
             [&]()
             {
-                /// Never a plain Create: the name is unreserved, so a user object could occupy it
-                /// (StorageObjectStorageSink::validateKey reserves nothing).
+                /// Nothing reserves the staging name, so a user object may already occupy it.
                 auto response = file_client->CreateIfNotExists(create_options);
                 created = response.Value.Created;
                 if (created)
@@ -493,9 +469,7 @@ void WriteBufferFromAzureDataLakeStorage::ensureCreated()
             break;
         }
 
-        /// The name is taken. It may also be an object we created whose response was lost and whose
-        /// retry the service answered with PathAlreadyExists; either way we must not touch it, and
-        /// in the latter case it is left behind because its ETag is unknown to us.
+        /// A create whose response was lost ends here too, and nothing tells its object from a foreign one.
         LOG_WARNING(log, "ADLS Gen2 staging file `{}` already exists, using a different name. "
                     "If this write created it and lost the response, that object is left behind.", staging_path);
 
@@ -512,14 +486,12 @@ void WriteBufferFromAzureDataLakeStorage::ensureCreated()
 void WriteBufferFromAzureDataLakeStorage::flushStaging()
 {
     Azure::Storage::Files::DataLake::FlushFileOptions flush_options;
-    /// Only ever flush the object this write created.
     flush_options.AccessConditions.IfMatch = staging_etag;
 
     LOG_TRACE(log, "Entering Flush for ADLS Gen2 staging file `{}`", staging_path);
     try
     {
-        /// Flush changes the ETag, so a repeat under the same condition can only fail; single-shot it
-        /// and let an ambiguous outcome surface as an error.
+        /// A flush changes the ETag, so a repeat under the same condition can only fail.
         runOnceRetryingForbidden(
             [&]()
             {
@@ -531,8 +503,6 @@ void WriteBufferFromAzureDataLakeStorage::flushStaging()
     }
     catch (const Azure::Core::RequestFailedException & e)
     {
-        /// This runs before any rename, so the target provably still holds its previous complete
-        /// object. Reporting the commit status as unknown here would be wrong, and alarming.
         if (isAmbiguousAzureFailure(e))
         {
             flush_outcome_unknown = true;
@@ -551,12 +521,11 @@ void WriteBufferFromAzureDataLakeStorage::publish()
 {
     Azure::Storage::Files::DataLake::RenameFileOptions rename_options;
     rename_options.DestinationFileSystem = publish_filesystem_path;
-    /// The caller's conditional-write semantics apply to the target, which only this request touches.
+    /// `AccessConditions` apply to the target, `SourceAccessConditions` to the staging object.
     if (!write_settings.object_storage_write_if_none_match.empty())
         rename_options.AccessConditions.IfNoneMatch = Azure::ETag(write_settings.object_storage_write_if_none_match);
     if (!write_settings.object_storage_write_if_match.empty())
         rename_options.AccessConditions.IfMatch = Azure::ETag(write_settings.object_storage_write_if_match);
-    /// Publish exactly the object that was just flushed, not whatever happens to sit at that path.
     rename_options.SourceAccessConditions.IfMatch = staging_etag;
 
     LOG_TRACE(log, "Publishing ADLS Gen2 file `{}` from staging `{}`", blob_path, staging_path);
@@ -571,9 +540,7 @@ void WriteBufferFromAzureDataLakeStorage::publish()
     {
         if (isAmbiguousAzureFailure(e))
         {
-            /// A rename is a move, so it cannot be retried: the source is gone once it succeeds. The
-            /// destination is written by this single request, so whatever happened it holds one
-            /// complete object.
+            /// A rename is a move: a repeat of one that took effect finds no source.
             publish_outcome_unknown = true;
             throw Exception(
                 ErrorCodes::AZURE_BLOB_STORAGE_ERROR,
@@ -583,8 +550,6 @@ void WriteBufferFromAzureDataLakeStorage::publish()
                 blob_path, describeAzureFailure(e));
         }
 
-        /// Definite failures, notably a precondition failure (which conditional writers must keep
-        /// seeing) and authorization, are reported as themselves.
         throw Exception(
             ErrorCodes::AZURE_BLOB_STORAGE_ERROR,
             "ADLS Gen2 Rename failed for `{}`: {}{}",
@@ -605,10 +570,8 @@ void WriteBufferFromAzureDataLakeStorage::cleanupStaging() noexcept
     {
         LOG_INFO(log, "Deleting staging ADLS Gen2 file `{}` for unpublished write to `{}`", staging_path, blob_path);
         Azure::Storage::Files::DataLake::DeleteFileOptions delete_options;
-        /// Only delete the object this write owns: after an ambiguous rename the name may already
-        /// hold someone else's object, and deleting that would be the very bug being fixed here.
-        /// An unknown flush outcome is never followed by a rename, so the name still holds the object
-        /// created here, and the flush may have moved its ETag past `staging_etag`.
+        /// After an ambiguous rename the name may be free, so a foreign object may hold it. An unknown flush outcome is never
+        /// followed by a rename, so the name was not freed, but the flush may have moved the ETag past `staging_etag`.
         if (!flush_outcome_unknown)
             delete_options.AccessConditions.IfMatch = staging_etag;
         file_client->DeleteIfExists(delete_options);
@@ -623,7 +586,7 @@ void WriteBufferFromAzureDataLakeStorage::cleanupStaging() noexcept
             file_created = false;
             return;
         }
-        /// `file_created` is left set, so the destructor gets one more attempt at removing it.
+        /// `file_created` stays set, so the destructor tries once more.
         tryLogCurrentException(log, fmt::format("Failed to delete staging ADLS Gen2 file `{}`", staging_path));
     }
     catch (...)
@@ -647,8 +610,7 @@ void WriteBufferFromAzureDataLakeStorage::appendBufferedData()
     ProfileEvents::increment(ProfileEvents::WriteBufferFromAzureBytes, to_append);
 
     LOG_TRACE(log, "Entering Append for `{}`: offset={}, len={}", staging_path, offset_for_append, to_append);
-    /// No access condition: Append does not change the ETag, and a substituted object would be caught
-    /// by the guarded flush, which is the only commit point.
+    /// `Append` accepts no ETag condition. A substituted object is refused by the flush.
     runWithRetries(
         [&]()
         {
@@ -684,12 +646,10 @@ void WriteBufferFromAzureDataLakeStorage::preFinalize()
 
     is_prefinalized = true;
     WriteBuffer::set(fake_buffer_when_prefinalized, sizeof(fake_buffer_when_prefinalized));
-    /// A write with no data still has to replace the target, so staging is created here even when
-    /// `appendBufferedData` never was.
+    /// A write with no data still has to replace the target.
     ensureCreated();
     flushStaging();
     LOG_DEBUG(log, "Flushed ADLS Gen2 staging file `{}` ({} bytes)", staging_path, bytes_appended);
-    /// Publishes before `finalized` is set, so a failure still reaches `cancelImpl`.
     publish();
 }
 
@@ -703,8 +663,6 @@ void WriteBufferFromAzureDataLakeStorage::cancelImpl() noexcept
 {
     WriteBufferFromFileBase::cancelImpl();
 
-    /// Only the staging object is removed. The target is not ours to delete: this buffer never
-    /// created it, and it may hold rows committed by an earlier write.
     cleanupStaging();
 }
 
