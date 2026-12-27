@@ -552,7 +552,7 @@ struct PartDictionary
 {
     std::once_flag once;
     PaddedPODArray<UInt64> lengths;
-    DictionaryLayout layout;
+    std::optional<DictionaryLayout> layout;
     ColumnPtr values;
 };
 
@@ -625,7 +625,11 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
     static constexpr UInt8 empty_key_flag = 2;
     PaddedPODArray<UInt8> classes;
     ColumnUInt32::MutablePtr codes = ColumnUInt32::create();
-    PaddedPODArray<UInt64> lengths;
+
+    /// The current lengths belong to either this reader or the immutable `PartDictionary`.
+    /// Direct reads reuse the private buffer without copying or modifying the shared lengths.
+    PaddedPODArray<UInt64> length_buffer;
+    std::span<const UInt64> lengths;
     DictionaryLayout dictionary_layout;
     ColumnPtr values;
 
@@ -642,7 +646,6 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         header.rows = offset = 0;
         mark = first_mark;
         seek_payload = false;
-        lengths.clear();
         values.reset();
     }
 
@@ -800,6 +803,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
 
     void loadDictionary(Input & input)
     {
+        values.reset();
         classes.clear();
         if (input.options.has_single_payload && !input.settings.string_value_filter)
         {
@@ -810,53 +814,53 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
                 input.settings.path.pop_back();
                 if (single)
                 {
-                    readDictionary(input);
-                    part_dictionary->lengths.assign(lengths.begin(), lengths.end());
+                    readDictionary(input, part_dictionary->lengths);
                     part_dictionary->layout = dictionary_layout;
                     part_dictionary->values = values;
                 }
             });
-            if (!part_dictionary->lengths.empty())
+            if (part_dictionary->layout)
             {
-                lengths.assign(part_dictionary->lengths.begin(), part_dictionary->lengths.end());
-                dictionary_layout = part_dictionary->layout;
+                lengths = part_dictionary->lengths;
+                dictionary_layout = *part_dictionary->layout;
                 values = part_dictionary->values;
                 return;
             }
         }
-        readDictionary(input);
+        readDictionary(input, length_buffer);
+        lengths = length_buffer;
     }
 
-    void readDictionary(Input & input)
+    void readDictionary(Input & input, PaddedPODArray<UInt64> & key_lengths)
     {
         ProfileEvents::increment(ProfileEvents::StringDictionariesRead);
         dictionary_layout = DictionaryLayout::readDescriptor(*input.lengths);
         const size_t count = dictionary_layout.key_count;
         size_t bytes = 0;
-        lengths.resize_exact(count);
+        key_lengths.resize_exact(count);
         if (const auto * fixed = std::get_if<FixedWidth>(&dictionary_layout.lengths))
         {
             const auto width = fixed->bytes_per_value;
             bytes = width * (count - dictionary_layout.empty_id.has_value());
-            std::fill(lengths.begin(), lengths.end(), width);
+            std::fill(key_lengths.begin(), key_lengths.end(), width);
             if (dictionary_layout.empty_id)
-                lengths[*dictionary_layout.empty_id] = 0;
+                key_lengths[*dictionary_layout.empty_id] = 0;
         }
         else
         {
-            readLengths(*input.lengths, std::get<VariableLengths>(dictionary_layout.lengths).bytes_per_length, lengths);
+            readLengths(*input.lengths, std::get<VariableLengths>(dictionary_layout.lengths).bytes_per_length, key_lengths);
 
             /// At most 10,000 lengths of at most 32 bits each fit in the accumulator.
-            bytes = std::accumulate(lengths.begin(), lengths.end(), UInt64{0});
+            bytes = std::accumulate(key_lengths.begin(), key_lengths.end(), UInt64{0});
             check(bytes <= max_bytes - count * sizeof(UInt64), "dictionary bytes");
 
             /// Only fixed-width dictionaries carry the empty ID in their descriptor. For variable
             /// lengths, find it once before sharing the dictionary with other readers.
-            auto * const it = std::find(lengths.begin(), lengths.end(), 0);
-            if (it != lengths.end())
+            auto * const it = std::find(key_lengths.begin(), key_lengths.end(), 0);
+            if (it != key_lengths.end())
             {
-                check(std::find(it + 1, lengths.end(), 0) == lengths.end(), "duplicate empty key");
-                dictionary_layout.empty_id = static_cast<UInt32>(it - lengths.begin());
+                check(std::find(it + 1, key_lengths.end(), 0) == key_lengths.end(), "duplicate empty key");
+                dictionary_layout.empty_id = static_cast<UInt32>(it - key_lengths.begin());
             }
         }
         if (input.data)
@@ -868,7 +872,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             dictionary->getChars().reserve_exact(bytes);
             auto & offsets = dictionary->getOffsets();
             offsets.resize_exact(count);
-            std::partial_sum(lengths.begin(), lengths.end(), offsets.begin());
+            std::partial_sum(key_lengths.begin(), key_lengths.end(), offsets.begin());
 
             /// A private dictionary can drop bytes rejected by `PREWHERE` before it becomes
             /// immutable. Only unfiltered dictionaries enter the shared prefix cache.
@@ -886,16 +890,17 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
 
     void loadConstant(Input & input, UInt64 length)
     {
-        lengths.clear();
+        length_buffer.clear();
         if (header.layout.sparse())
         {
             /// The presence bits are the row IDs into `["", value]`.
-            lengths.push_back(0);
+            length_buffer.push_back(0);
             auto & ids = codes->getData();
             ids.clear();
             appendByPresence(ids, UInt32{0}, UInt32{1});
         }
-        lengths.push_back(length);
+        length_buffer.push_back(length);
+        lengths = length_buffer;
         if (input.data)
         {
             auto dictionary = ColumnString::create();
@@ -997,7 +1002,6 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         readPositions(input.layout);
         header.skipIds(input.layout);
         appendByPresence(result.getData(), UInt8(predicate.classify(0)), UInt8(predicate.classify(length.value_or(1))));
-        lengths.clear();
         seek_payload = true;
         return true;
     }
@@ -1038,7 +1042,6 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         input.finishCharacters();
         header.skipCodes(input.layout);
         seek_payload = true;
-        lengths.clear();
         values.reset();
     }
 
@@ -1168,7 +1171,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         else
         {
             auto & data = sizes.getData();
-            const auto decoded = decodeLookup(input.layout, data, {lengths.data(), available});
+            const auto decoded = decodeLookup(input.layout, data, lengths.first(available));
             if (header.empty || dictionary_layout.empty_id)
                 validateEmptyCount(std::ranges::count(decoded, 0));
             if (header.layout.sparse())
@@ -1176,13 +1179,8 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         }
     }
 
-    size_t prepareDictionary(Input & input, const DictionaryIds & dictionary, bool whole, ColumnUInt64 * sizes, ColumnUInt8 * comparison)
+    size_t prepareDictionaryRows(Input & input, const DictionaryIds & dictionary, bool whole, ColumnUInt64 * sizes, ColumnUInt8 * comparison)
     {
-        if (dictionary.startsDictionary() || lengths.empty())
-        {
-            values.reset();
-            loadDictionary(input);
-        }
         if (header.layout.isConstant())
         {
             const auto id = constantId();
@@ -1215,6 +1213,9 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
     /// a whole granule here. Otherwise the caller reads ranges using the selected mode.
     [[nodiscard]] size_t beginGranule(Input & input, size_t remaining_rows, ColumnUInt64 * sizes, ColumnUInt8 * comparison)
     {
+        /// A continuation can reuse the preceding dictionary only on a sequential read.
+        /// The first header after a seek or a skipped payload can belong to any group.
+        const bool sequential = header.rows && !seek_payload;
         readHeader(input, remaining_rows);
         if (rejected(input.options))
         {
@@ -1266,10 +1267,12 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         if (indexed)
         {
             mode = ReadMode::Indexed;
-            return prepareDictionary(input, *indexed, whole, sizes, comparison);
+            if (!sequential || indexed->startsDictionary())
+                loadDictionary(input);
+            return prepareDictionaryRows(input, *indexed, whole, sizes, comparison);
         }
+        lengths = {};
         values.reset();
-        lengths.clear();
         if (repeated)
         {
             mode = ReadMode::Indexed;
@@ -1467,7 +1470,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         input.finishCharacters();
 
         /// Length-only queries widen a dense payload directly into the result.
-        auto & data = sizes ? sizes->getData() : lengths;
+        auto & data = sizes ? sizes->getData() : length_buffer;
         if (!sizes)
             data.clear();
         size_t start = data.size();
