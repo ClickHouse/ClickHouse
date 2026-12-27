@@ -1953,8 +1953,9 @@ public:
 
     /// Returns the effective sorting key for applying a v2 patch part:
     /// the longest common prefix of the patch's persisted sorting key and the table's current sorting key,
+    /// limited to what both parts can compute (see `getSortingKeyPrefixSizeForPart`),
     /// and whether rows with equal values of that key are sorted by `(_block_number, _block_offset)` in the patch.
-    std::pair<std::shared_ptr<const KeyDescription>, bool> getPatchPartSortingKey(const IMergeTreeDataPart & patch_part) const;
+    std::pair<std::shared_ptr<const KeyDescription>, bool> getPatchPartSortingKey(const IMergeTreeDataPart & source_part, const IMergeTreeDataPart & patch_part) const;
 
     static MergingParams getMergingParamsForPatchParts();
 

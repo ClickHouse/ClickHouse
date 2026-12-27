@@ -27,7 +27,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-PatchParts getPatchesForPart(const MergeTreePartInfo & source_part, const DataPartPtr & patch_part)
+PatchParts getPatchesForPart(const DataPartPtr & source_part, const DataPartPtr & patch_part)
 {
     if (!patch_part->info.isPatch())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected patch part, got: {}", patch_part->name);
@@ -39,12 +39,12 @@ PatchParts getPatchesForPart(const MergeTreePartInfo & source_part, const DataPa
 
     if (patch_part_index.getFormatVersion() == MergeTreePatchPartsVersion::V2)
     {
-        std::tie(sorting_key, sorted_by_identity_within_keys) = patch_part->storage.getPatchPartSortingKey(*patch_part);
+        std::tie(sorting_key, sorted_by_identity_within_keys) = patch_part->storage.getPatchPartSortingKey(*source_part, *patch_part);
         stored_sorting_key_columns = getSortingKeyColumnsInPatch(patch_part->getMetadataSnapshot());
     }
 
     return patch_part_index.getPatchParts(
-        source_part, patch_part, std::move(sorting_key), sorted_by_identity_within_keys, std::move(stored_sorting_key_columns));
+        source_part->info, patch_part, std::move(sorting_key), sorted_by_identity_within_keys, std::move(stored_sorting_key_columns));
 }
 
 static String getColumnsHash(Names column_names)
@@ -237,6 +237,44 @@ size_t getEffectivePatchSortingKeySize(const KeyDescription & patch_sorting_key,
         ++prefix_key_size;
 
     return prefix_key_size;
+}
+
+size_t getSortingKeyPrefixSizeForPart(const StorageMetadataPtr & storage_metadata, const IMergeTreeDataPart & part)
+{
+    const auto & key_elements = storage_metadata->getSortingKey().expression_list_ast;
+    if (!key_elements)
+        return 0;
+
+    const auto & table_columns = storage_metadata->getColumns();
+    const auto & part_columns = part.getColumnsDescription();
+
+    auto is_stored_in_another_type = [&](const String & name)
+    {
+        auto table_column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        auto part_column = part_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+
+        if (!table_column || !part_column || table_column->type->equals(*part_column->type))
+            return false;
+
+        /// Types with the same column structure (e.g. an extended Enum) are not rewritten by ALTER.
+        return !table_column->type->createColumn()->structureEquals(*part_column->type->createColumn());
+    };
+
+    const auto & elements = key_elements->children;
+    for (size_t i = 0; i < elements.size(); ++i)
+    {
+        /// Key columns are converted on read.
+        if (elements[i]->as<ASTIdentifier>())
+            continue;
+
+        IdentifierNameSet names;
+        elements[i]->collectIdentifierNames(names);
+
+        if (std::ranges::any_of(names, is_stored_in_another_type))
+            return i;
+    }
+
+    return elements.size();
 }
 
 std::shared_ptr<const KeyDescription> getEffectivePatchSortingKey(size_t effective_key_size, const StorageMetadataPtr & storage_metadata)
