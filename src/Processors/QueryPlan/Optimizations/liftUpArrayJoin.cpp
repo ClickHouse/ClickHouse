@@ -17,6 +17,14 @@ namespace DB::QueryPlanOptimizations
 
 using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
 
+static bool isArraySort(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION)
+        return false;
+    const auto name = node.function_base->getName();
+    return name == "arraySort" || name == "arrayReverseSort";
+}
+
 static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & dag, NodeSet & split_nodes, bool & filter_empty)
 {
     if (step.getElementFilter() || step.getColumns().size() != 1)
@@ -33,8 +41,7 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
         /// empty rows, and a constant empty array needs no projection at all.
         if (constant || step.isLeft() || !isArray(input.type) || dag.hasNonDeterministic())
             return false;
-        if (std::ranges::none_of(dag.getNodes(), [](const auto & node)
-            { return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "arraySort"; }))
+        if (std::ranges::none_of(dag.getNodes(), isArraySort))
             return false;
     }
 
@@ -72,7 +79,7 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
 
         independent.insert(node);
         /// Include scalar consumers like arraySort(...)[1] to avoid replicating the sorted array.
-        if ((node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "arraySort")
+        if (isArraySort(*node)
             || std::ranges::any_of(node->children, [&](const auto * child) { return split_nodes.contains(child); }))
             split_nodes.insert(node);
     }, is_short_circuit);

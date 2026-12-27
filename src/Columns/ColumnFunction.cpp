@@ -574,9 +574,9 @@ struct ColumnFunction::ReplacedColumns
 /// Match the direct gather in FunctionArrayElement::executeReplicated. Check every
 /// use of this input: a second consumer (including a nested lambda) may expand it.
 static bool onlyUsedForArrayLookup(
-    const FunctionExpression & expression, size_t position, const ColumnPtr & column, const ColumnsWithTypeAndName & arguments)
+    const FunctionExpression & expression, size_t position, const ColumnsWithTypeAndName & captures, const ColumnsWithTypeAndName & arguments)
 {
-    const auto * array = typeid_cast<const ColumnArray *>(column.get());
+    const auto * array = typeid_cast<const ColumnArray *>(captures[position].column.get());
     if (!array || array->getData().lowCardinality() || typeid_cast<const ColumnMap *>(&array->getData()))
         return false;
 
@@ -593,6 +593,39 @@ static bool onlyUsedForArrayLookup(
     if (std::ranges::any_of(dag.getOutputs(), is_capture))
         return false;
 
+    auto is_argument = [&](const ActionsDAG::Node * node)
+    {
+        return node->type == ActionsDAG::ActionType::INPUT && node->result_name == capture.lambda_arguments.front().name;
+    };
+    auto is_lookup_index = [&](const ActionsDAG::Node * index)
+    {
+        if (is_argument(index))
+            return true;
+
+        /// Integer arithmetic on the lambda argument and a literal produces a
+        /// plain index vector. Do not assume this for arbitrary function results.
+        if (index->type != ActionsDAG::ActionType::FUNCTION || index->children.size() != 2 || !isNativeInteger(index->result_type))
+            return false;
+        const auto name = index->function_base->getName();
+        if (name != "plus" && name != "minus")
+            return false;
+        const auto * lhs = index->children[0];
+        const auto * rhs = index->children[1];
+        if (is_argument(rhs))
+            std::swap(lhs, rhs);
+        if (!is_argument(lhs) || !isNativeInteger(rhs->result_type))
+            return false;
+        if (rhs->type == ActionsDAG::ActionType::COLUMN)
+            return true;
+
+        /// The analyzer can lift the literal out of the lambda as a constant capture.
+        if (rhs->type == ActionsDAG::ActionType::INPUT)
+            for (size_t i = 0; i < capture.captured_names.size() && i < captures.size(); ++i)
+                if (capture.captured_names[i] == rhs->result_name)
+                    return captures[i].column->isConst();
+        return false;
+    };
+
     bool found = false;
     for (const auto & node : dag.getNodes())
     {
@@ -603,7 +636,7 @@ static bool onlyUsedForArrayLookup(
         if (!std::ranges::any_of(node.children, is_capture))
             continue;
         if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2 || !is_capture(node.children[0])
-            || node.children[1]->type != ActionsDAG::ActionType::INPUT || node.children[1]->result_name != capture.lambda_arguments.front().name)
+            || !is_lookup_index(node.children[1]))
             return false;
         const auto name = node.function_base->getName();
         if (name != "arrayElement" && name != "arrayElementOrNull")
@@ -634,7 +667,7 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
     for (size_t i = 0; i < captured_columns.size(); ++i)
     {
         const auto & column = captured_columns[i].column;
-        if (column->isConst() || (expression && isLazyReplicationUseful(column) && onlyUsedForArrayLookup(*expression, i, column, arguments)))
+        if (column->isConst() || (expression && isLazyReplicationUseful(column) && onlyUsedForArrayLookup(*expression, i, captured_columns, arguments)))
             continue;
         charged.push_back(column.get());
     }

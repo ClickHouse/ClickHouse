@@ -1,3 +1,4 @@
+-- Tags: no-parallel-replicas
 SET enable_lazy_columns_replication = 1;
 
 CREATE TEMPORARY TABLE aj_discarded (items Array(UInt64), other Array(UInt64), tz String);
@@ -22,6 +23,17 @@ SETTINGS max_threads = 1;
 SELECT sum(arraySort(x -> -toInt64(x), items)[1] + item)
 FROM aj_sort_work ARRAY JOIN items AS item
 SETTINGS max_threads = 1;
+
+-- Repeating the reverse sort across join windows causes thousands of calls.
+SELECT sum(arrayReverseSort(items)[1] + item)
+FROM aj_sort_work ARRAY JOIN items AS item
+SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
+    log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_reverse_sort';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06429_reverse_sort';
 
 -- A joined element captured by the lambda still requires bounded windows.
 CREATE TEMPORARY TABLE aj_dependent (items Array(UInt64));
