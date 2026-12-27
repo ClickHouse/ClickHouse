@@ -25,6 +25,7 @@ namespace DB::ErrorCodes
     extern const int HTTP_RANGE_NOT_SATISFIABLE;
     extern const int UNEXPECTED_END_OF_FILE;
     extern const int LOGICAL_ERROR;
+    extern const int AZURE_OBJECT_CHANGED_DURING_READ;
 }
 
 namespace
@@ -115,7 +116,8 @@ private:
 };
 
 std::unique_ptr<DB::ReadBufferFromAzureBlobStorage> makeBuffer(
-    const std::shared_ptr<BlobEndpoint> & endpoint, size_t buffer_size = DB::DBMS_DEFAULT_BUFFER_SIZE, size_t max_read_retries = 1)
+    const std::shared_ptr<BlobEndpoint> & endpoint, size_t buffer_size = DB::DBMS_DEFAULT_BUFFER_SIZE, size_t max_read_retries = 1,
+    std::optional<size_t> known_size = {})
 {
     Azure::Storage::Blobs::BlobClientOptions client_options;
     client_options.Retry.MaxRetries = 0;
@@ -132,7 +134,14 @@ std::unique_ptr<DB::ReadBufferFromAzureBlobStorage> makeBuffer(
         "blob",
         read_settings,
         max_read_retries,
-        /* max_single_download_retries */ 1);
+        /* max_single_download_retries */ 1,
+        /* use_external_buffer */ false,
+        /* restricted_seek */ false,
+        known_size,
+        nullptr,
+        String{},
+        String{},
+        known_size);
 }
 
 void assertCountsFrom(const std::string & data, size_t first)
@@ -204,6 +213,28 @@ TEST(AzureReadRangeCheck, SequentialReadAcceptsTheRequestedRange)
     std::string data(16, '\0');
     ASSERT_EQ(buffer->read(data.data(), data.size()), static_cast<size_t>(16));
     assertCountsFrom(data, 40);
+}
+
+TEST(AzureReadRangeCheck, RejectsStaleSizeWithoutETag)
+{
+    /// The four requested bytes are valid, but the full blob is now eight bytes.
+    for (bool positioned : {false, true})
+    {
+        auto buffer = makeBuffer(std::make_shared<BlobEndpoint>(8, 8, 4), 4, 1, 4);
+        char data[4];
+        try
+        {
+            if (positioned)
+                buffer->readBigAt(data, sizeof(data), 0, {});
+            else
+                buffer->readStrict(data, sizeof(data));
+            FAIL() << "Accepted a truncated replacement";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::AZURE_OBJECT_CHANGED_DURING_READ);
+        }
+    }
 }
 
 #endif
