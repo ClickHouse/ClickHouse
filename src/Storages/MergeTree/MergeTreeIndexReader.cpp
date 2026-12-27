@@ -353,6 +353,16 @@ size_t MergeTreeIndexReader::readRange(size_t mark_begin, size_t max_granules, s
 
 void MergeTreeIndexReader::adjustRightMark(size_t right_mark)
 {
+    /// With the skipping index cache, the stream is created by the first cache miss, which can come after the tasks that
+    /// extended the reader: the stream must cover their marks too.
+    if (stream_holders.empty())
+    {
+        const size_t last_mark = getLastMark(all_mark_ranges);
+        if (right_mark > last_mark)
+            all_mark_ranges.emplace_back(last_mark, right_mark);
+        return;
+    }
+
     /// Blocks of granules are loaded into the cache as a whole, so the stream must cover whole blocks (see `initStreamIfNeeded`).
     if (skipping_index_cache && right_mark > 0)
         right_mark = SkippingIndexCache::blockRange((right_mark - 1) / SkippingIndexCache::GRANULES_PER_ENTRY, marks_count).end;
