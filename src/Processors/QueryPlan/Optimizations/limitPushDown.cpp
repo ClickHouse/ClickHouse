@@ -147,6 +147,11 @@ size_t tryPushDownLimit(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes,
     if (!transform_traits.preserves_number_of_rows)
         return 0;
 
+    /// OFFSET must not drop rows before a function that depends on the other rows, such as `rowNumberInAllBlocks`.
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(child.get());
+        expression && limit->getOffset() != 0 && expression->getExpression().hasStatefulFunctions())
+        return 0;
+
     /// Input stream for Limit have changed.
     limit->updateInputHeader(transforming->getInputHeaders().front());
 
