@@ -1160,7 +1160,7 @@ MergeTreeIndexConditionPtr MergeTreeIndexBloomFilterText::createIndexCondition(
 {
     return std::make_shared<MergeTreeConditionBloomFilterText>(
         predicate, context, index.sample_block, params, tokenizer.get(), getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression),
-        getNamesComputedByKeyExpression(*index.expression));
+        getNamesComputedByIndexExpression(index));
 }
 
 MergeTreeIndexPtr bloomFilterIndexTextCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & /*settings*/)

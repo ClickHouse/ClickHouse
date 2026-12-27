@@ -67,6 +67,9 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Storages/IndicesDescription.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <IO/WriteBufferFromString.h>
@@ -2042,6 +2045,37 @@ NameSet getNamesComputedByKeyExpression(const ExpressionActions & key_expr)
             input_names.insert(node.result_name);
         else if (node.type != ActionsDAG::ActionType::COLUMN)
             computed_names.insert(node.result_name);
+    }
+
+    for (const auto & name : input_names)
+        computed_names.erase(name);
+
+    return computed_names;
+}
+
+NameSet getNamesComputedByIndexExpression(const IndexDescription & index)
+{
+    NameSet computed_names = getNamesComputedByKeyExpression(*index.expression);
+    if (!index.expression_list_ast)
+        return computed_names;
+
+    NameSet input_names;
+    for (const auto & column : index.expression->getRequiredColumns())
+        input_names.insert(column);
+
+    std::vector<const IAST *> stack{index.expression_list_ast.get()};
+    while (!stack.empty())
+    {
+        const IAST * ast = stack.back();
+        stack.pop_back();
+
+        if (ast->as<ASTFunction>())
+            computed_names.insert(ast->getColumnName());
+        else if (const auto * identifier = ast->as<ASTIdentifier>())
+            input_names.insert(identifier->name());
+
+        for (const auto & child : ast->children)
+            stack.push_back(child.get());
     }
 
     for (const auto & name : input_names)

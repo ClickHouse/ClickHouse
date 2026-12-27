@@ -30,6 +30,7 @@ using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
 struct ActionDAGNodes;
 class MergeTreeSetIndex;
 struct KeyDescription;
+struct IndexDescription;
 
 
 /// Canonize the predicate
@@ -54,6 +55,12 @@ struct ActionsDAGWithInversionPushDown
 /// key node computing `f(x)` look the same. Returns the names of the nodes `key_expr` computes, except the names
 /// of the columns it reads. A filter input with one of these names is a column that only looks like a key node.
 NameSet getNamesComputedByKeyExpression(const ExpressionActions & key_expr);
+
+/// The same for a skip index. Besides the nodes of the optimized index DAG, it also returns the names of all
+/// function subexpressions of the index definition as written: the DAG names carry typed literal suffixes
+/// (`substring(x, 1_UInt8, 1_UInt8)`), folded subexpressions (`lower('Q')`) become constants, and lambda bodies
+/// live in separate DAGs, while a filter names all of them like a stored column would be named.
+NameSet getNamesComputedByIndexExpression(const IndexDescription & index);
 
 /// True if the subtree of `root` reads an input whose name is in `names`.
 bool readsInputNamedIn(const ActionsDAG::Node & root, const NameSet & names);

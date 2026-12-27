@@ -420,7 +420,7 @@ MergeTreeIndexConditionSet::MergeTreeIndexConditionSet(
     for (const auto & column : index_description.sample_block)
         if (!name_dependent_columns.contains(column.name))
             key_columns.emplace(column.name, column.type);
-    names_computed_by_index_expression = getNamesComputedByKeyExpression(*index_description.expression);
+    names_computed_by_index_expression = getNamesComputedByIndexExpression(index_description);
 
     if (!filter_dag.predicate)
         return;
