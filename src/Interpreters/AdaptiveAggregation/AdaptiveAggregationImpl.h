@@ -349,16 +349,15 @@ struct AdaptiveMergeTask
 template <typename Method>
 constexpr bool keeps_null_key_slot = Method::low_cardinality_optimization || Method::one_key_nullable_optimization;
 
-/// How the frozen local table took the rows of a block: the hits, and the rows of the NULL key, which go to
-/// the key's slot without a lookup (see `AdaptiveAggregationProducer::FrozenState`). The other rows are
-/// misses.
+/// The frozen table probes ordinary keys once per row and counted keys once per position.
+/// For example, a hit at a position used by three rows adds one to `hits` and three to `hit_rows`.
+/// The hit rate uses the probes. The combiner and aggregate functions need the row counts.
+/// A null key goes directly to its own slot without a lookup.
 struct AdaptiveLocalProbes
 {
     size_t hits = 0;
+    size_t hit_rows = 0;
     size_t null_rows = 0;
-
-    /// A miss at a position used by three rows contributes three rows to the combiner
-    /// and one miss towards the next trial of the partition tails.
     size_t missed_rows = 0;
     size_t misses = 0;
 
@@ -370,9 +369,18 @@ struct AdaptiveLocalProbes
     /// argument, `min` skips two updates. A lone `count` reuses the lookup but counts all three rows.
     size_t skipped_rows = 0;
 
+    /// A constant key represents a whole batch of ordinary rows in the sample.
+    static AdaptiveLocalProbes forConstantKey(bool found, size_t rows)
+    {
+        if (found)
+            return {.hits = rows, .hit_rows = rows};
+        return {.missed_rows = rows, .misses = rows};
+    }
+
     AdaptiveLocalProbes & operator+=(const AdaptiveLocalProbes & other)
     {
         hits += other.hits;
+        hit_rows += other.hit_rows;
         null_rows += other.null_rows;
         missed_rows += other.missed_rows;
         misses += other.misses;
@@ -434,11 +442,12 @@ struct AdaptiveAggregationProducer
         size_t used_arena_bytes_at_freeze;
         size_t memory_usage_at_freeze;
         size_t sampled_hits = 0;
+        size_t sampled_lookups = 0;
         size_t sampled_rows = 0;
         bool bypass_local_probe = false;
 
         /// Records skipped rows for the thaw decision and stops probing when too few lookups hit.
-        void recordLocalProbeResults(const AdaptiveLocalProbes & probes, size_t num_rows);
+        void recordLocalProbeResults(const AdaptiveLocalProbes & probes);
 
         /// The thaw evidence of this thread (see `Aggregator::adaptiveStagingRepeats`): the rows the frozen table saw,
         /// the records it staged and their cost (see `Aggregator::accountStagedBatch`), and a sparse sample of distinct

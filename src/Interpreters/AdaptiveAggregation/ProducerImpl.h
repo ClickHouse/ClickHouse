@@ -192,7 +192,7 @@ namespace adaptive_producer_detail
         }
 
         /// Probes the rows from `begin` to `end` and stages their misses through `stager`. For
-        /// `CountedKeyRows` the range selects positions. Hits, misses and NULLs count the rows they represent.
+        /// `CountedKeyRows` the range selects positions. Each probe represents all rows at its position.
         ///
         /// When the loop compares rows (`compares_previous_row`), a row with the key of the last probed row
         /// does what that row did, without being hashed or probed: a repeat of a hit is a hit of the same
@@ -317,9 +317,12 @@ namespace adaptive_producer_detail
                 {
                     if (auto it = local_method.data.find(key, hash))
                     {
-                        probes.hits += count;
+                        ++probes.hits;
                         if constexpr (counted_positions)
+                        {
+                            probes.hit_rows += count;
                             rows.hit(i, it, count);
+                        }
                         else
                             rows.hit(i, it);
                         if constexpr (compares_previous_row || compares_previous_position)
@@ -353,7 +356,8 @@ namespace adaptive_producer_detail
             }
             if constexpr (!counted_positions)
             {
-                probes.missed_rows = end - begin - probes.hits - probes.null_rows;
+                probes.hit_rows = probes.hits;
+                probes.missed_rows = end - begin - probes.hit_rows - probes.null_rows;
                 probes.misses = probes.missed_rows;
             }
             if constexpr (compares_previous_position)
@@ -768,7 +772,7 @@ AdaptiveLocalProbes ALWAYS_INLINE Aggregator::collectCombinedMisses(
             });
             ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, find_state.getRowsWithoutLookup());
             const auto probes = collect(Rows(positions, row_begin), 0, positions.size());
-            chassert(probes.hits + probes.null_rows + probes.missed_rows == row_end - row_begin);
+            chassert(probes.hit_rows + probes.null_rows + probes.missed_rows == row_end - row_begin);
             return probes;
         }
     }
@@ -961,7 +965,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
             }
             stage_misses();
         }
-        frozen.recordLocalProbeResults({.hits = found ? num_rows : 0}, num_rows);
+        frozen.recordLocalProbeResults(AdaptiveLocalProbes::forConstantKey(static_cast<bool>(found), num_rows));
         keyHolderDiscardKey(key_holder);
         return;
     }
@@ -984,7 +988,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
                     getInlineCountState(place) += probes.null_rows;
             }
         }
-        frozen.recordLocalProbeResults(probes, num_rows);
+        frozen.recordLocalProbeResults(probes);
         stage_misses();
         return;
     }
@@ -998,7 +1002,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
         const AdaptiveLocalProbes probes = collectArgumentMisses</*record_places=*/false, RecordKey>(
             local_method, local_find_state, row_begin, row_end, scratch_pool, adaptive, bypass_local_probe,
             repeated_values_add_nothing, /*places_data=*/nullptr, emplace_null_key, stage_misses);
-        frozen.recordLocalProbeResults(probes, num_rows);
+        frozen.recordLocalProbeResults(probes);
         stage_misses();
         return;
     }
@@ -1015,12 +1019,12 @@ void NO_INLINE Aggregator::executeFrozenWithState(
     const AdaptiveLocalProbes probes = collectArgumentMisses</*record_places=*/true, RecordKey>(
         local_method, local_find_state, row_begin, row_end, scratch_pool, adaptive, bypass_local_probe,
         repeated_values_add_nothing, places.get(), emplace_null_key, stage_misses);
-    frozen.recordLocalProbeResults(probes, num_rows);
+    frozen.recordLocalProbeResults(probes);
     stage_misses();
 
     /// With no local hits and no NULL rows every place is null and the batch pass would only skip rows; the
     /// staged records carry the block's whole contribution.
-    if (probes.hits + probes.null_rows != 0)
+    if (probes.hit_rows + probes.null_rows != 0)
     {
         /// Keep the scratch allocations and staged records outside the local table's estimate.
         std::optional<MemoryTrackerSwitcher> local_scope;

@@ -198,17 +198,19 @@ namespace
 
 }
 
-void AdaptiveAggregationProducer::FrozenState::recordLocalProbeResults(const AdaptiveLocalProbes & probes, size_t num_rows)
+void AdaptiveAggregationProducer::FrozenState::recordLocalProbeResults(const AdaptiveLocalProbes & probes)
 {
     /// The producer can still skip repeated rows after it stops probing the table.
     skipped_rows += probes.skipped_rows;
     if (bypass_local_probe)
         return;
 
-    /// The hit rate counts every row represented by a lookup, including repeats of a hit or miss.
+    /// Keep the same sampling window in rows. A counted position saves one staged record
+    /// on a hit, even when thousands of rows refer to it, so weigh that lookup only once.
+    sampled_rows += probes.hit_rows + probes.missed_rows;
     sampled_hits += probes.hits;
-    sampled_rows += num_rows - probes.null_rows;
-    if (sampled_rows >= adaptive_bypass_sample_rows && sampled_hits * adaptive_bypass_hit_rate_inverse < sampled_rows)
+    sampled_lookups += probes.hits + probes.misses;
+    if (sampled_rows >= adaptive_bypass_sample_rows && sampled_hits * adaptive_bypass_hit_rate_inverse < sampled_lookups)
     {
         bypass_local_probe = true;
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
@@ -437,7 +439,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
                 adaptive, keep_key_bytes, /*selection=*/nullptr, hash, key, row_begin, row_end);
             stage_misses();
         }
-        frozen.recordLocalProbeResults({.hits = found ? num_rows : 0}, num_rows);
+        frozen.recordLocalProbeResults(AdaptiveLocalProbes::forConstantKey(static_cast<bool>(found), num_rows));
         keyHolderDiscardKey(key_holder);
         return;
     }
@@ -452,7 +454,7 @@ void NO_INLINE Aggregator::executeFrozenWithState(
         if (probes.null_rows)
             local_method.data.hasNullKeyData() = true;
     }
-    frozen.recordLocalProbeResults(probes, num_rows);
+    frozen.recordLocalProbeResults(probes);
 
     stage_misses();
 }
