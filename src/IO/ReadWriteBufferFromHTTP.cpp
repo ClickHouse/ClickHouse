@@ -11,6 +11,7 @@
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/NetException.h>
 #include <Common/StringUtils.h>
+#include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
 #include <Poco/Net/NetException.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
@@ -47,15 +48,32 @@ Poco::URI getUriAfterRedirect(const Poco::URI & prev_uri, Poco::Net::HTTPRespons
     return resolved_uri;
 }
 
-std::string getRedirectLocationForMessage(const Poco::URI & prev_uri, Poco::Net::HTTPResponse & response, bool enable_url_encoding)
+/// Credentials that the location repeats are hidden before it is resolved: `Poco::URI` can change them (`$` to `%24` or `//` to
+/// `/` in a path, the case in a host), and then they are not found.
+std::string getRedirectLocationForMessage(
+    const Poco::URI & prev_uri, Poco::Net::HTTPResponse & response, bool enable_url_encoding, const DB::Strings & request_secrets)
 {
+    const std::string prev = prev_uri.toString();
+    auto scrub = [&](const std::string & text) { return DB::scrubRequestCredentials(text, prev, request_secrets); };
+
+    std::string location = scrub(response.get("Location"));
     try
     {
-        return getUriAfterRedirect(prev_uri, response, enable_url_encoding).toString();
+        if (location == response.get("Location"))
+            return scrub(getUriAfterRedirect(prev_uri, response, enable_url_encoding).toString());
+
+        /// No encoding: it would change `[HIDDEN]`.
+        const Poco::URI location_uri(location, false);
+        if (!location_uri.isRelative())
+            return location;
+
+        Poco::URI resolved_uri(prev, false);
+        resolved_uri.resolve(location_uri);
+        return scrub(resolved_uri.toString());
     }
     catch (const Poco::SyntaxException &)
     {
-        return response.get("Location");
+        return location;
     }
 }
 
@@ -432,6 +450,11 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callWithRedirects(
     {
         ++redirects;
         if (redirects > max_redirects)
+        {
+            /// Every hop gets the userinfo of the initial URL.
+            Strings request_secrets = headerCredentialSecrets(http_header_entries);
+            std::ranges::move(urlCredentials(initial_uri.toString()), std::back_inserter(request_secrets));
+
             throw Exception(
                 ErrorCodes::TOO_MANY_REDIRECTS,
                 "Too many redirects while trying to access {}."
@@ -440,11 +463,9 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callWithRedirects(
                 " Example: `SET max_http_get_redirects = 10`."
                 " Redirects are restricted to prevent possible attack when a malicious server redirects to an internal resource, bypassing the authentication or firewall.",
                 quoteURIForMessage(initial_uri.toString()),
-                quoteURIForMessage(scrubRequestCredentials(
-                    getRedirectLocationForMessage(current_uri, response, enable_url_encoding),
-                    current_uri.toString(),
-                    headerCredentialSecrets(http_header_entries))),
+                quoteURIForMessage(getRedirectLocationForMessage(current_uri, response, enable_url_encoding, request_secrets)),
                 max_redirects ? "increase the allowed maximum number of" : "allow");
+        }
 
         Poco::URI uri_redirect = getUriAfterRedirect(current_uri, response, enable_url_encoding);
         if (redirect_callback)
