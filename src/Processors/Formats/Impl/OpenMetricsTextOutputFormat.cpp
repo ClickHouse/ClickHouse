@@ -32,6 +32,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <Formats/FormatFactory.h>
 
@@ -440,6 +441,7 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
         struct HistogramPoint
         {
             double last_bucket = 0;
+            std::optional<double> last_bucket_boundary;
             std::optional<double> inf_bucket;
             std::optional<double> count;
             bool has_sum = false;
@@ -515,6 +517,16 @@ void OpenMetricsTextOutputFormat::flushCurrentFamily()
                 }
                 else if (key.suffix_rank == 0)
                 {
+                    /// The buckets are sorted by `le`, so two buckets with numerically equal thresholds spelled
+                    /// differently (`1`, `1.0`, `1e0`) are adjacent. They remain separate series because the
+                    /// series are keyed by the label strings, but OpenMetrics requires unique thresholds.
+                    if (point.last_bucket_boundary && *point.last_bucket_boundary == key.boundary)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "OpenMetrics {} '{}' has several buckets with the same 'le' = '{}' at timestamp {} "
+                            "for output format '{}'",
+                            current_family.type, current_family.name, formatSampleValue(key.boundary),
+                            millisToSecondsString(ms), FORMAT_NAME);
+                    point.last_bucket_boundary = key.boundary;
                     if (value < point.last_bucket)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "OpenMetrics {} '{}' has decreasing cumulative bucket counts: the bucket with 'le' = '{}' "
