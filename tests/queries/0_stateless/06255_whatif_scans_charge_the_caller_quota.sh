@@ -41,7 +41,7 @@ done
 
 ${CLICKHOUSE_CLIENT} -m -q "
 DROP QUOTA ${quota};
-DROP VIEW v;
+DROP VIEW v SYNC;
 DROP TABLE t;
 DROP USER ${definer}, ${caller};
 "
