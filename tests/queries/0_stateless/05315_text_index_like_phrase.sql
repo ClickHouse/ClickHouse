@@ -144,9 +144,10 @@ SELECT 'like or phrase, postings budget, no index', count() FROM tab_nullable WH
 
 SYSTEM FLUSH LOGS query_log;
 
+-- The table had 20 rows when these queries ran.
 SELECT
     log_comment,
-    read_rows < (SELECT count() FROM tab_nullable) AS granules_pruned
+    read_rows < 20 AS granules_pruned
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
   AND type = 'QueryFinish' AND log_comment IN ('05315_nullable_like', '05315_nullable_ilike')
