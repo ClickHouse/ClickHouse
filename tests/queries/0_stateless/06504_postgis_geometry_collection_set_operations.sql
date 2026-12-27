@@ -27,6 +27,12 @@ SELECT ST_AsText(ST_Intersection('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),POLYGO
 SELECT ST_AsText(ST_Intersection('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'GEOMETRYCOLLECTION(POLYGON((2 2,6 2,6 6,2 6,2 2)),POLYGON((4 0,8 0,8 1,4 1,4 0)),POLYGON((0 4,-1 5,-1 4,0 4)))'));
 SELECT ST_AsText(ST_Union('GEOMETRYCOLLECTION(POLYGON((0 0,4 0,4 4,0 4,0 0)),POLYGON((2 2,6 2,6 6,2 6,2 2)))', 'POINT(50 50)')), ST_AsText(ST_Intersection('GEOMETRYCOLLECTION(POINT(2 0),LINESTRING(0 0,10 0))', 'GEOMETRYCOLLECTION(POINT(3 0),LINESTRING(1 0,5 0))'));
 SELECT ST_AsText(ST_Difference('GEOMETRYCOLLECTION(POLYGON((0 0,4 0,4 4,0 4,0 0)),LINESTRING(-5 2,9 2))', 'GEOMETRYCOLLECTION(POLYGON((2 -1,3 -1,3 5,2 5,2 -1)),LINESTRING(6 2,7 2))'));
+-- A point of an argument is looked for on the lines as they were given: the point (5 9) is on the line from (3 12) to (11 0),
+-- which another line crosses in a point that has no exact coordinates. (PostGIS looks at the pieces of the line: it has
+-- no point in the intersection and keeps the point in the union; it also keeps a point of the first argument that is on
+-- a line of the second one in the difference.)
+WITH 'GEOMETRYCOLLECTION(POINT(5 9),POINT(3 11),POLYGON((20 20,21 20,20 21,20 20)))' AS a, 'GEOMETRYCOLLECTION(LINESTRING(3 12,11 0),LINESTRING(8 12,4 9),POLYGON((30 30,31 30,30 31,30 30)))' AS b
+SELECT ST_AsText(ST_Intersection(a, b)), ST_AsText(ST_CollectionExtract(ST_Union(a, b), 1)), ST_AsText(ST_Difference(a, b)), ST_AsText(ST_CollectionExtract(ST_SymDifference(b, a), 1));
 -- The symmetric difference is symmetric (PostGIS loses the points and the lines of the second collection).
 SELECT ST_AsText(ST_SymDifference('GEOMETRYCOLLECTION(POINT(50 50),LINESTRING(0 0,10 0),POLYGON((0 1,4 1,4 4,0 1)))', 'GEOMETRYCOLLECTION(POINT(60 60),LINESTRING(5 0,15 0))')), ST_AsText(ST_SymDifference('GEOMETRYCOLLECTION(POINT(60 60),LINESTRING(5 0,15 0))', 'GEOMETRYCOLLECTION(POINT(50 50),LINESTRING(0 0,10 0),POLYGON((0 1,4 1,4 4,0 1)))'));
 -- With a precision grid (PostGIS refuses it for a collection).

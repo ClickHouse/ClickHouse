@@ -574,6 +574,17 @@ struct OverlayEngine::Impl
     Geometry structured_lines;
     Geometry structured_points;
 
+    /// What an argument of an operation on collections covers, for its points and the points of the other one:
+    /// the lines and the rings of its members as they were given, the area of the union of its polygons, its points.
+    SegmentLocator cover_lines[2];
+    SegmentLocator cover_areas[2];
+    Vector<Point> cover_closing_points[2];
+    Vector<Point> cover_area_closing_points[2];
+    Vector<Point> cover_points[2];
+    Vector<Point> cover_line_points[2];
+    bool cover_has_area[2] = {false, false};
+    Vector<Point> final_points;
+
     Geometry snapped[2];
     Vector<Part> snapped_parts[2];
 
@@ -605,6 +616,9 @@ struct OverlayEngine::Impl
     void clipRing(PointsView ring, const Extent & box);
     void limitLine(PointsView line, const Extent & box, UInt32 tag);
     void setLocator(int index, const GeometryView & geometry);
+    static void fillLocator(SegmentLocator & locator, Vector<Point> & closing, const GeometryView & geometry);
+    void setCoverage(int index, const CollectionView & collection, const Classes & classes_of_collection);
+    bool isCovered(int index, const Point & point, bool with_points);
 
     bool edgeOverlay(
         const GeometryView & a, const GeometryView * b, OperationCode operation, const Attempt & attempt, bool area_only,
@@ -624,7 +638,7 @@ struct OverlayEngine::Impl
     void classify(const CollectionView & collection, Float64 scale, Classes & result);
     void takeParts(Geometry & highest);
     void addCandidatePoints(const GeometryView & points, Float64 scale);
-    void subtractOther(const Classes & from, const Classes & other, Float64 scale);
+    void subtractOther(const Classes & from, const Classes & other, Float64 scale, bool with_points);
     void overlayStructured(
         const CollectionView & a, const CollectionView & b, OperationCode operation, Float64 scale, GeometryOrCollection & result);
     void overlayOfCollections(
@@ -852,9 +866,12 @@ void OverlayEngine::Impl::addEdges(const GeometryView & geometry, int index, con
 
 void OverlayEngine::Impl::setLocator(int index, const GeometryView & geometry)
 {
-    SegmentLocator & locator = locators[index];
+    fillLocator(locators[index], closing_points[index], geometry);
+}
+
+void OverlayEngine::Impl::fillLocator(SegmentLocator & locator, Vector<Point> & closing, const GeometryView & geometry)
+{
     locator.clear();
-    Vector<Point> & closing = closing_points[index];
     closing.clear();
     if (geometry.dimension == Dimension::Pointlike)
         return;
@@ -1724,10 +1741,10 @@ void OverlayEngine::Impl::addCandidatePoints(const GeometryView & points, Float6
     }
 }
 
-void OverlayEngine::Impl::subtractOther(const Classes & from, const Classes & other, Float64 scale)
+void OverlayEngine::Impl::subtractOther(const Classes & from, const Classes & other, Float64 scale, bool with_points)
 {
     /// The points and the lines of one collection that are not in the other one.
-    for (int dimension = 0; dimension < 2; ++dimension)
+    for (int dimension = with_points ? 0 : 1; dimension < 2; ++dimension)
     {
         if (!from.has[dimension])
             continue;
@@ -1754,6 +1771,91 @@ void OverlayEngine::Impl::subtractOther(const Classes & from, const Classes & ot
     }
 }
 
+void OverlayEngine::Impl::setCoverage(int index, const CollectionView & collection, const Classes & classes_of_collection)
+{
+    /// The lines and the rings as they were given: the union of the lines of a collection has the points where
+    /// they cross each other, which are computed, so a point of a line is not exactly on the pieces of the union.
+    SegmentLocator & lines = cover_lines[index];
+    lines.clear();
+    Vector<Point> & closing = cover_closing_points[index];
+    closing.clear();
+    Vector<Point> & points = cover_points[index];
+    points.clear();
+    Vector<Point> & line_points = cover_line_points[index];
+    line_points.clear();
+
+    /// The closing segments of the rings that are not closed. The memory is reserved first: the locator keeps
+    /// pointers to the points.
+    auto is_open_ring = [](const GeometryView & member, const Part & part)
+    {
+        return member.dimension == Dimension::Areal && part.size > 1 && !(part.data[0] == part.data[part.size - 1]);
+    };
+    size_t open_rings = 0;
+    for (const GeometryView & member : collection.members)
+    {
+        checkInterrupt();
+        for (const Part & part : member.parts)
+            open_rings += is_open_ring(member, part);
+        checkInterruptAfterPass(member.parts.size());
+    }
+    closing.reserve(2 * open_rings);
+
+    for (const GeometryView & member : collection.members)
+    {
+        checkInterrupt();
+        for (const Part & part : member.parts)
+        {
+            checkInterrupt();
+            if (part.size == 0)
+                continue;
+            if (member.dimension == Dimension::Pointlike)
+            {
+                for (size_t i = 0; i < part.size; ++i)
+                {
+                    checkInterruptAtStep(i);
+                    pushBackWithInterrupt(points, part.data[i]);
+                }
+            }
+            else if (part.size == 1)
+            {
+                /// A line or a ring of one point has no segments.
+                pushBackWithInterrupt(line_points, part.data[0]);
+            }
+            else
+            {
+                lines.add(part.points());
+                if (is_open_ring(member, part))
+                {
+                    closing.push_back(part.data[part.size - 1]);
+                    closing.push_back(part.data[0]);
+                    lines.add(PointsView(closing.data() + closing.size() - 2, 2));
+                }
+            }
+        }
+    }
+    sortAndDeduplicate(points);
+    sortAndDeduplicate(line_points);
+
+    /// The polygons of a collection can overlap, and the position of a point is counted by the parity of the rings
+    /// around it, so the area is the one of the union of the polygons. A point on its boundary is on a ring above.
+    cover_has_area[index] = classes_of_collection.has[2];
+    if (cover_has_area[index])
+        fillLocator(cover_areas[index], cover_area_closing_points[index], classes_of_collection.views[2]);
+    else
+        cover_areas[index].clear();
+}
+
+bool OverlayEngine::Impl::isCovered(int index, const Point & point, bool with_points)
+{
+    if (with_points && std::binary_search(cover_points[index].begin(), cover_points[index].end(), point, lessPoint))
+        return true;
+    if (std::binary_search(cover_line_points[index].begin(), cover_line_points[index].end(), point, lessPoint))
+        return true;
+    if (!cover_lines[index].empty() && cover_lines[index].isOnLine(point))
+        return true;
+    return cover_has_area[index] && cover_areas[index].locateInArea(point) != LocationExterior;
+}
+
 void OverlayEngine::Impl::overlayStructured(
     const CollectionView & a, const CollectionView & b, OperationCode operation, Float64 scale, GeometryOrCollection & result)
 {
@@ -1767,6 +1869,11 @@ void OverlayEngine::Impl::overlayStructured(
     candidate_lines.clear(GeometryType::MultiLineString);
     candidate_points.clear();
 
+    /// Without a precision grid, whether a point of an argument is in the result is told from the arguments as they
+    /// were given, see `setCoverage`. On a grid everything is rounded to it, and the points go through the operations.
+    const bool exact_points = scale == 0;
+    const int lowest_class = exact_points ? 1 : 0;
+
     /// An area that no operation was computed for has its rings in the directions that an operation gives them,
     /// as in PostGIS.
     auto take_area_as_it_is = [&](const GeometryView & area)
@@ -1779,9 +1886,9 @@ void OverlayEngine::Impl::overlayStructured(
     {
         case OperationIntersection:
             /// Every part of the first one with every part of the second one.
-            for (int i = 2; i >= 0; --i)
+            for (int i = 2; i >= lowest_class; --i)
             {
-                for (int j = 2; j >= 0; --j)
+                for (int j = 2; j >= lowest_class; --j)
                 {
                     if (!first.has[i] || !second.has[j])
                         continue;
@@ -1811,14 +1918,14 @@ void OverlayEngine::Impl::overlayStructured(
                 {
                     if (side->has[1])
                         appendElements(side->views[1], candidate_lines);
-                    if (side->has[0])
+                    if (side->has[0] && !exact_points)
                         addCandidatePoints(side->views[0], scale);
                 }
             }
             else
             {
-                subtractOther(first, second, scale);
-                subtractOther(second, first, scale);
+                subtractOther(first, second, scale, !exact_points);
+                subtractOther(second, first, scale, !exact_points);
             }
             break;
 
@@ -1830,7 +1937,7 @@ void OverlayEngine::Impl::overlayStructured(
             }
             else if (first.has[2])
                 take_area_as_it_is(first.views[2]);
-            subtractOther(first, second, scale);
+            subtractOther(first, second, scale, !exact_points);
             break;
     }
 
@@ -1845,6 +1952,39 @@ void OverlayEngine::Impl::overlayStructured(
             overlay(
                 structured_lines.view(stage_parts), structured_areas.view(other_parts), OperationDifference, scale, stage);
             std::swap(structured_lines, stage);
+        }
+    }
+
+    /// The points of the arguments. A point of the first one is in the difference if the second one does not cover it,
+    /// and in the union if no line and no polygon of the arguments covers it; a point that is on a line or in a polygon
+    /// of its own argument is in the result with them, or not at all. A point of an intersection is a point of one
+    /// argument that the other one covers, unless the lines or the area of the intersection have it (below).
+    final_points.clear();
+    if (exact_points)
+    {
+        setCoverage(0, a, first);
+        setCoverage(1, b, second);
+        for (int index = 0; index < 2; ++index)
+        {
+            const int other = 1 - index;
+            if (operation == OperationDifference && index == 1)
+                break;
+            for (const Point & point : cover_points[index])
+            {
+                checkInterrupt();
+                if (operation == OperationIntersection)
+                {
+                    if (isCovered(other, point, true))
+                        pushBackWithInterrupt(candidate_points, point);
+                }
+                else if (operation == OperationUnion)
+                {
+                    if (!isCovered(0, point, false) && !isCovered(1, point, false))
+                        pushBackWithInterrupt(final_points, point);
+                }
+                else if (!isCovered(other, point, true) && !isCovered(index, point, false))
+                    pushBackWithInterrupt(final_points, point);
+            }
         }
     }
 
@@ -1864,8 +2004,10 @@ void OverlayEngine::Impl::overlayStructured(
             continue;
         if (has_lines && locators[1].isOnLine(point))
             continue;
-        structured_points.add(point);
+        pushBackWithInterrupt(final_points, point);
     }
+    sortAndDeduplicate(final_points);
+    structured_points.add(PointsView(final_points.data(), final_points.size()));
     finishPoints(structured_points);
 
     assemble(
