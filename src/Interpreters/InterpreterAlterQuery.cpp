@@ -24,6 +24,7 @@
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -214,6 +215,46 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
     commands.apply(metadata, context);
 }
 
+/// `SAMPLE ... OFFSET` filters rows by the sampling key, so the key needs `SELECT` on what it reads; an unbound name may read anything.
+void addRequiredSelectForSamplingKey(
+    AccessRightsElements & required_access,
+    const ASTAlterCommand & command,
+    const String & database,
+    const String & table,
+    const StoragePtr & storage)
+{
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(command.sample_by->ptr());
+    const NameSet names = data.requiredColumns();
+    if (names.empty())
+        return;
+
+    StorageMetadataPtr metadata;
+    if (storage)
+        metadata = storage->getInMemoryMetadataPtr();
+
+    Names columns(names.begin(), names.end());
+    const bool bound = metadata && std::ranges::all_of(columns, [&](const String & name)
+        { return metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name).has_value(); });
+    if (!bound)
+    {
+        required_access.emplace_back(AccessType::SELECT, database, table);
+        return;
+    }
+
+    std::ranges::sort(columns);
+    /// A subcolumn is checked as its column.
+    Names columns_in_storage;
+    NameSet seen;
+    for (const auto & name : columns)
+    {
+        auto name_in_storage = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)->getNameInStorage();
+        if (seen.insert(name_in_storage).second)
+            columns_in_storage.push_back(std::move(name_in_storage));
+    }
+    required_access.emplace_back(AccessType::SELECT, database, table, columns_in_storage);
+}
+
 }
 
 InterpreterAlterQuery::InterpreterAlterQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
@@ -299,8 +340,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     }
 
     /// The grants of some settings depend on the engine. A table that is not loaded yet is a stand-in without its name.
-    const String engine = table ? resolveStorageProxyLoading(table)->getName() : String{};
-    getContext()->checkAccess(getRequiredAccess(engine));
+    const StoragePtr resolved_table = table ? resolveStorageProxyLoading(table) : nullptr;
+    const String engine = resolved_table ? resolved_table->getName() : String{};
+    getContext()->checkAccess(getRequiredAccess(engine, resolved_table));
     checkNoRowPolicyForExport(alter, getContext());
 
     if (!table_id)
@@ -636,13 +678,25 @@ BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
     return res;
 }
 
-AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const String & engine) const
+AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const String & engine, const StoragePtr & storage) const
 {
     AccessRightsElements required_access;
     const auto & alter = query_ptr->as<ASTAlterQuery &>();
     for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<ASTAlterCommand &>();
         boost::range::push_back(required_access, getRequiredAccessForCommand(
-            child->as<ASTAlterCommand&>(), alter.getDatabase(), alter.getTable(), engine));
+            command, alter.getDatabase(), alter.getTable(), engine));
+
+        if (command.type == ASTAlterCommand::MODIFY_SAMPLE_BY)
+        {
+            /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
+            if (alter.cluster.empty())
+                addRequiredSelectForSamplingKey(required_access, command, alter.getDatabase(), alter.getTable(), storage);
+            else
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
+        }
+    }
     return required_access;
 }
 

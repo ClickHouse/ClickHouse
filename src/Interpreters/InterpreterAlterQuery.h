@@ -2,6 +2,7 @@
 
 #include <Interpreters/IInterpreter.h>
 #include <Parsers/IAST_fwd.h>
+#include <Storages/IStorage_fwd.h>
 
 
 namespace DB
@@ -31,8 +32,8 @@ public:
     bool supportsTransactions() const override { return true; }
 
 private:
-    /// `engine` is the engine of the table, empty if the table is not known.
-    AccessRightsElements getRequiredAccess(const String & engine = {}) const;
+    /// `engine` is the engine of the table, empty if the table is not known. `storage` is the table, null if it is not known.
+    AccessRightsElements getRequiredAccess(const String & engine = {}, const StoragePtr & storage = nullptr) const;
 
     BlockIO executeToTable(const ASTAlterQuery & alter);
 
