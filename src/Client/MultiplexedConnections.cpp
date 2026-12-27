@@ -281,10 +281,10 @@ void MultiplexedConnections::sendMergeTreeAllRangesAnnouncementResponse(const In
 }
 
 
-Packet MultiplexedConnections::receivePacket()
+Packet MultiplexedConnections::receivePacket(AsyncCallback async_callback)
 {
     std::lock_guard lock(cancel_mutex);
-    Packet packet = receivePacketUnlocked({});
+    Packet packet = receivePacketUnlocked(std::move(async_callback));
     return packet;
 }
 

@@ -54,7 +54,7 @@ public:
     void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) override;
     void sendDataflowStatistics(const ParallelReplicasDataflowStatistics & statistics) override;
 
-    Packet receivePacket() override;
+    Packet receivePacket(AsyncCallback async_callback) override;
 
     void disconnect() override;
 

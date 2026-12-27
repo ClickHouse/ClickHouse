@@ -392,10 +392,10 @@ Packet HedgedConnections::drain()
     return res;
 }
 
-Packet HedgedConnections::receivePacket()
+Packet HedgedConnections::receivePacket(AsyncCallback async_callback)
 {
     std::lock_guard lock(cancel_mutex);
-    return receivePacketUnlocked({});
+    return receivePacketUnlocked(std::move(async_callback));
 }
 
 UInt64 HedgedConnections::receivePacketTypeUnlocked(AsyncCallback)

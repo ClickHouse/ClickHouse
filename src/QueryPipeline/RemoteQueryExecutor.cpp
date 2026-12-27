@@ -12,6 +12,7 @@
 #include <Common/Logger.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/Scheduler/CurrentCPULease.h>
+#include <Common/Socket.h>
 #include <Common/logger_useful.h>
 #include <Core/Protocol.h>
 #include <Core/Settings.h>
@@ -40,6 +41,8 @@
 #include <Common/assert_cast.h>
 
 #include <base/scope_guard.h>
+
+#include <Poco/Exception.h>
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -99,6 +102,23 @@ namespace FailPoints
     extern const char remote_query_executor_cancel_before_send[];
     extern const char remote_query_executor_cancel_and_drain_in_receive_window[];
     extern const char remote_query_executor_cancel_in_finish_drain[];
+}
+
+namespace
+{
+
+/// The wait of a synchronous read, with the CPU slot parked.
+void waitForSocketWithParkedCPUSlot(int fd, Poco::Timespan timeout, AsyncEventTimeoutType, const std::string &, uint32_t events)
+{
+    CPULeaseParkGuard cpu_park;
+
+    /// Zero means no timeout: `HedgedConnections` has its timers in the same descriptor.
+    const Int64 timeout_microseconds = timeout.totalMicroseconds() > 0 ? timeout.totalMicroseconds() : -1;
+    const int wait_for = (events & AsyncEvent::WRITE) ? Socket::Write : Socket::Read;
+    if (Socket(static_cast<Socket::Handle>(fd)).poll(wait_for, timeout_microseconds) == Socket::None)
+        throw Poco::TimeoutException();
+}
+
 }
 
 ThrottlerPtr getThrottler(const ContextPtr & context)
@@ -921,10 +941,19 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::read()
         fiu_do_on(FailPoints::remote_query_executor_cancel_and_drain_in_receive_window, { finish(); });
 
         Packet packet;
+        if (connections->size() > 1 || !got_data_from_replica)
         {
-            /// Non-CPU wait for the remote side: park the CPU lease while blocked
+            /// These calls can also wait where there is no callback: in `select` for one of several replicas and,
+            /// until the first rows, in sending the query to another replica (`HedgedConnections`).
             CPULeaseParkGuard cpu_park;
-            packet = connections->receivePacket();
+            packet = connections->receivePacket({});
+        }
+        else
+        {
+            /// Park only for the wait: with small packets, a park costs more than reading the packet.
+            const auto * cpu_slot = getCurrentCPUSlot();
+            packet = connections->receivePacket(
+                cpu_slot && cpu_slot->isParkingEnabled() ? AsyncCallback(waitForSocketWithParkedCPUSlot) : AsyncCallback{});
         }
 
         LockAndBlocker lock(was_cancelled_mutex);
@@ -1411,7 +1440,7 @@ void RemoteQueryExecutor::finishUnlocked()
     /// was executed in the remote queries
     while (connections->hasActiveConnections() && !finished)
     {
-        Packet packet = connections->receivePacket();
+        Packet packet = connections->receivePacket({});
 
         switch (packet.type)
         {
