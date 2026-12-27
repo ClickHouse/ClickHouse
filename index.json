@@ -15,6 +15,13 @@
    "bytes": 8030669
   },
   {
+   "file": "viz2_roles_n1000.json.gz",
+   "title": "1000 replicas, two copies, three zones, 250 replicas without parts",
+   "default": false,
+   "note": "150.6 billion rows are inserted in 97 seconds (1.55 billion rows per second). Every fourth replica does not store parts, and every part is on two replicas of different zones. Two of the 15 queries that ran during the INSERT on a replica that was inserting have failed (red crosses on the timeline): the replica met its own part before the part was in its working set. It is fixed in the pull request after this run.",
+   "bytes": 7112347
+  },
+  {
    "file": "viz2_roles_n0100.json.gz",
    "title": "100 replicas, two copies, three zones, 25 replicas without parts",
    "default": false,
