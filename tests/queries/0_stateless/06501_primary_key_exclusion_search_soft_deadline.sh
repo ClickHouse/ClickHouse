@@ -58,3 +58,5 @@ wait "$client_pid" && echo "query completed without exception"
 
 # Each part is searched after the deadline, so each search stops at its first probe.
 grep -c 'Used generic exclusion search .* with 1 steps (execution deadline reached' "$client_log" || true
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t_pk_exclusion_soft_deadline"

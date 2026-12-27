@@ -73,3 +73,5 @@ check_cancellation "SELECT count() FROM t_pk_exclusion_cancel WHERE v = 3 OR v =
 # An absolute sample size first estimates the number of rows to read with a preliminary search.
 echo "preliminary search of SAMPLE"
 check_cancellation "SELECT count() FROM t_pk_exclusion_cancel SAMPLE 1000 WHERE v = 3 OR v = 7"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t_pk_exclusion_cancel"
