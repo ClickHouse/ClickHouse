@@ -25,7 +25,7 @@ public:
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesStoreTags>(context); }
     /// The creation context may expire before execution; without a query context only the signature is usable.
     explicit FunctionTimeSeriesStoreTags(const ContextPtr & context)
-        : tags_collector(context->hasQueryContext() ? context->getQueryContext()->getTimeSeriesTagsCollector() : nullptr)
+        : tags_collector(context->hasQueryContext() ? TimeSeriesTagsFunctionHelpers::getQueryTagsCollector(context) : nullptr)
     {
     }
 
