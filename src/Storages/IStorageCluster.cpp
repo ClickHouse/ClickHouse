@@ -55,6 +55,7 @@ namespace Setting
     extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsBool async_query_sending_for_remote;
     extern const SettingsBool async_socket_for_remote;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsString cluster_table_function_pushed_down_filter;
     extern const SettingsBool parallel_replicas_local_plan;
@@ -206,7 +207,8 @@ void IStorageCluster::read(
     /// The replicas re-analyze this query, so it must not name CTEs or `grouping` specializations of the initiator's query tree.
     auto query_tree_to_send = query_info.query_tree->clone();
     removeGroupingFunctionSpecializations(query_tree_to_send);
-    ASTPtr query_to_send = queryNodeToDistributedSelectQuery(query_tree_to_send);
+    bool used_date_time_input_format = false;
+    ASTPtr query_to_send = queryNodeToDistributedSelectQuery(query_tree_to_send, &used_date_time_input_format);
 
     /// The query is printed from the resolved query tree: read its table names as written.
     sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(
@@ -245,7 +247,8 @@ void IStorageCluster::read(
         std::move(query_to_send),
         processed_stage,
         cluster,
-        log);
+        log,
+        used_date_time_input_format);
 
     query_plan.addStep(std::move(reading));
 }
@@ -383,6 +386,8 @@ ContextPtr ReadFromCluster::updateSettings(const Settings & settings)
     new_settings[Setting::skip_unavailable_shards] = true;
     /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
     new_settings[Setting::allow_archive_path_syntax] = settings[Setting::allow_archive_path_syntax].value;
+    if (force_send_date_time_input_format)
+        new_settings[Setting::date_time_input_format].changed = true;
 
     /// Strip the initiator-only settings (the query-shaping settings, the result-serialisation
     /// settings, and `database`): they are materialized on the initiator and must not be forwarded

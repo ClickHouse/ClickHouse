@@ -89,6 +89,11 @@ struct ConvertToASTOptions
     /// When unset, `ConstantNode::toASTImpl` falls back to the active query context's setting (or `BestEffort`).
     std::optional<FormatSettings::DateTimeInputFormat> date_time_input_format = std::nullopt;
 
+    /// Set to `true` when `toAST` emits a typed `DateTime64` `JSON` leaf whose text depends on
+    /// `date_time_input_format`, so a remote receiver must apply that format even when it is an unchanged
+    /// initiator default.
+    bool * used_date_time_input_format = nullptr;
+
     bool use_source_expression_for_constants = false;
 
     /// Identifiers are fully qualified (`database.table.column`), otherwise names are just column names (`column`)

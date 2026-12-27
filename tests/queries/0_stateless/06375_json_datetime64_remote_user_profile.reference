@@ -1,0 +1,16 @@
+query-text, explicit UTC, pre-epoch, remote user basic
+-2000
+query-text, explicit UTC, pre-epoch, remote user basic READONLY
+-2000
+query-text, implicit zone, pre-epoch, remote user basic
+-2000
+query-text, implicit zone, post-2286, remote user basic
+10000000000123456
+query-text, nested scope basic inside outer default, implicit zone, remote user basic
+-2000	-2000
+serialize_query_plan, explicit UTC values, remote user basic
+-2000
+serialize_query_plan, implicit zone values, remote user basic
+-2000
+serialize_query_plan, implicit zone values with inner basic override, remote user basic
+-2000

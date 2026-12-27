@@ -66,6 +66,9 @@ public:
         /// If we connect to replicas lazily.
         /// (When there is a local replica with big delay).
         bool lazy = false;
+        /// Whether serializing this shard's query or logical plan emitted a format-dependent
+        /// `DateTime64` `JSON` leaf, so `date_time_input_format` must be forwarded even when default.
+        bool force_send_date_time_input_format = false;
         AdditionalShardFilterGenerator shard_filter_generator{};
     };
 
@@ -99,6 +102,7 @@ private:
     {
         QueryTreeNodePtr tree;
         ASTPtr ast;
+        bool used_date_time_input_format = false;
 
         /// Calculated when a remote shard needs them.
         SharedHeader header;

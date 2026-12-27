@@ -260,6 +260,26 @@ void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_desc
     aggregation_in_order_enforced = true;
 }
 
+static ContextPtr withForcedDateTimeInputFormat(ContextPtr context)
+{
+    if (context->getSettingsRef()[Setting::date_time_input_format].changed)
+        return context;
+    auto copy = Context::createCopy(context);
+    Settings new_settings = copy->getSettingsCopy();
+    new_settings[Setting::date_time_input_format].changed = true;
+    copy->setSettings(new_settings);
+    return copy;
+}
+
+static void markDateTimeInputFormatChanged(Context & context)
+{
+    if (context.getSettingsRef()[Setting::date_time_input_format].changed)
+        return;
+    Settings new_settings = context.getSettingsCopy();
+    new_settings[Setting::date_time_input_format].changed = true;
+    context.setSettings(new_settings);
+}
+
 static ASTSelectQuery & getSelectQuery(ASTPtr ast)
 {
     if (const auto * explain = ast->as<ASTExplainQuery>())
@@ -278,7 +298,8 @@ ASTPtr tryBuildAdditionalFilterAST(
     ContextMutablePtr & context,
     FormatSettings::DateTimeInputFormat date_time_input_format,
     VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts,
-    bool convert_sets_from_subqueries)
+    bool convert_sets_from_subqueries,
+    bool * used_date_time_input_format)
 {
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ASTPtr> node_to_ast;
 
@@ -384,7 +405,7 @@ ASTPtr tryBuildAdditionalFilterAST(
                 /// Serialize decimal-backed constants (`Decimal`/`DateTime64`/`Time64`, incl. nested) and the
                 /// active member of a `Variant` exactly, so the shard cannot re-parse either into another type.
                 literal = columnConstantToExactLiteralAST(
-                    node->column, 0, node->result_type, /*date_time_as_numbers=*/true, date_time_input_format);
+                    node->column, 0, node->result_type, /*date_time_as_numbers=*/true, date_time_input_format, used_date_time_input_format);
             else
                 /// Other types keep their raw Field literal. In particular a DateTime serialized as local
                 /// date-time text would be ambiguous across DST overlaps in non-UTC time zones (two instants
@@ -438,7 +459,10 @@ ASTPtr tryBuildAdditionalFilterAST(
                 if (it != execution_name_to_projection_query_tree.end())
                     /// Append full expression as an AST.
                     /// We rely on plan optimization that the result is (expected to be) valid.
-                    res = it->second->toAST({.date_time_input_format = date_time_input_format});
+                    res = it->second->toAST({
+                        .date_time_input_format = date_time_input_format,
+                        .used_date_time_input_format = used_date_time_input_format,
+                    });
             }
         }
 
@@ -570,7 +594,8 @@ static bool addFilters(
     const PlannerContextPtr & planner_context,
     const ActionsDAG & pushed_down_filters,
     bool to_parallel_replicas,
-    VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr)
+    VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr,
+    bool * used_date_time_input_format = nullptr)
 {
     if (!query_tree || !planner_context)
         return false;
@@ -600,7 +625,7 @@ static bool addFilters(
 
     ASTPtr predicate = tryBuildAdditionalFilterAST(
         pushed_down_filters, projection_names, execution_name_to_projection_query_tree, external_tables, context,
-        settings[Setting::date_time_input_format], dropped_conjuncts, convert_sets_from_subqueries);
+        settings[Setting::date_time_input_format], dropped_conjuncts, convert_sets_from_subqueries, used_date_time_input_format);
     if (!predicate)
         return false;
 
@@ -768,11 +793,15 @@ void ReadFromRemote::addLazyPipe(
     /// The temporary table of a GLOBAL IN must be attached to its set before the set is built, which happens
     /// before the lambda runs. So splice the filter now, as addPipe does; the local fallback keeps shard.query.
     ASTPtr remote_query = shard.query;
+    bool filter_used_date_time_input_format = false;
     if (filter_actions_dag)
     {
         remote_query = shard.query->clone();
-        addFilters(&external_tables, context, context, remote_query, shard.query_tree, shard.planner_context, *filter_actions_dag, false);
+        addFilters(
+            &external_tables, context, context, remote_query, shard.query_tree, shard.planner_context,
+            *filter_actions_dag, false, nullptr, &filter_used_date_time_input_format);
     }
+    const bool force_send_date_time_input_format = shard.force_send_date_time_input_format || filter_used_date_time_input_format;
 
     auto lazily_create_stream = [
             my_shard = shard, my_shard_count = shard_count, my_distributed_fanout = shards.size(),
@@ -783,7 +812,7 @@ void ReadFromRemote::addLazyPipe(
             my_scalars = scalars, my_external_tables = external_tables,
             my_stage = stage, my_storage = storage, my_shard_scope_identity = shard_scope_identity,
             add_agg_info, add_totals, add_extremes, async_read, async_query_sending,
-            parallel_marshalling_threads]() mutable
+            parallel_marshalling_threads, force_send_date_time_input_format]() mutable
         -> QueryPipelineBuilder
     {
         auto current_settings = my_context->getSettingsRef();
@@ -878,9 +907,12 @@ void ReadFromRemote::addLazyPipe(
         String query_string = formattedAST(remote_query);
         auto stage_to_use = my_shard.query_plan ? QueryProcessingStage::QueryPlan : my_stage;
 
+        const auto remote_context = force_send_date_time_input_format
+            ? withForcedDateTimeInputFormat(my_context)
+            : my_context;
         my_scalars["_shard_num"] = ClusterProxy::makeShardNumScalar(my_shard.shard_info.shard_num, my_shard_scope_identity);
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
-            std::move(connections), query_string, header, my_context, my_throttler, my_scalars, my_external_tables, stage_to_use,
+            std::move(connections), query_string, header, remote_context, my_throttler, my_scalars, my_external_tables, stage_to_use,
             my_shard.query_plan, /*extension=*/std::nullopt, my_shard.shard_info.pool);
         remote_query_executor->setLogger(my_log);
         remote_query_executor->setShardScope({.cluster = my_cluster_name, .shard_num = my_shard.shard_info.shard_num});
@@ -965,12 +997,15 @@ void ReadFromRemote::addPipe(
                 = priority_func_factory->getPriorityFunc(LoadBalancing::ROUND_ROBIN, 0, shard.shard_info.pool->getPoolSize());
 
             auto stage_to_use = shard.query_plan ? QueryProcessingStage::QueryPlan : stage;
+            const auto remote_context = shard.force_send_date_time_input_format
+                ? withForcedDateTimeInputFormat(context)
+                : context;
 
             auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
                 shard.shard_info.pool,
                 query_string,
                 shard.header,
-                context,
+                remote_context,
                 throttler,
                 scalars,
                 external_tables,
@@ -995,17 +1030,23 @@ void ReadFromRemote::addPipe(
     }
     else
     {
+        bool filter_used_date_time_input_format = false;
         if (filter_actions_dag)
-            addFilters(&external_tables, context, context, shard.query, shard.query_tree, shard.planner_context, *filter_actions_dag, false);
+            addFilters(
+                &external_tables, context, context, shard.query, shard.query_tree, shard.planner_context,
+                *filter_actions_dag, false, nullptr, &filter_used_date_time_input_format);
 
         const String query_string = formattedAST(shard.query);
         auto stage_to_use = shard.query_plan ? QueryProcessingStage::QueryPlan : stage;
+        const auto remote_context = (shard.force_send_date_time_input_format || filter_used_date_time_input_format)
+            ? withForcedDateTimeInputFormat(context)
+            : context;
 
         auto remote_query_executor = std::make_shared<RemoteQueryExecutor>(
             shard.shard_info.pool,
             query_string,
             shard.header,
-            context,
+            remote_context,
             throttler,
             scalars,
             external_tables,
@@ -1280,7 +1321,14 @@ void ReadFromParallelRemoteReplicasStep::initializePipeline(QueryPipelineBuilder
     /// same context. Not when the replicas are sent a plan: this text is then only the fallback for a
     /// replica too old to receive it, and a condition read out of it could order that replica's read.
     if (filter_actions_dag && !query_plan && filter_rewrite_context->getSettingsRef()[Setting::parallel_replicas_filter_pushdown])
-        addFilters(&external_tables, context, filter_rewrite_context, query_ast, query_tree, planner_context, *filter_actions_dag, true);
+    {
+        bool filter_used_date_time_input_format = false;
+        addFilters(
+            &external_tables, context, filter_rewrite_context, query_ast, query_tree, planner_context,
+            *filter_actions_dag, true, nullptr, &filter_used_date_time_input_format);
+        if (filter_used_date_time_input_format)
+            markDateTimeInputFormatChanged(*context);
+    }
 
     Pipes pipes = addPipes(query_ast, output_header);
 

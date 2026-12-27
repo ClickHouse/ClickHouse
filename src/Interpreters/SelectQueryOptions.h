@@ -67,6 +67,10 @@ struct SelectQueryOptions
     /// logical plan (`QueryPlan::resolveStorages`). Propagates through `subquery` so nested table
     /// functions serialize typed `DateTime64` `JSON` leaves in the format the shard parses them with.
     std::optional<FormatSettingsEnums::DateTimeInputFormat> logical_plan_date_time_input_format;
+    /// Set to `true` when serializing a step of a logical plan emitted a format-dependent `DateTime64`
+    /// `JSON` leaf, so the dispatcher must forward `date_time_input_format` even when it is an unchanged
+    /// initiator default. Shared across `subquery` copies.
+    std::shared_ptr<bool> logical_plan_used_date_time_input_format;
     bool is_local_shard_plan = false;
     bool ignore_rename_columns = false;
 

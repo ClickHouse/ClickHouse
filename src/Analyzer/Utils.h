@@ -353,7 +353,8 @@ ASTPtr columnConstantToExactLiteralAST(
     size_t row,
     const DataTypePtr & type,
     bool date_time_as_numbers,
-    FormatSettings::DateTimeInputFormat date_time_input_format);
+    FormatSettings::DateTimeInputFormat date_time_input_format,
+    bool * used_date_time_input_format = nullptr);
 
 /// Wrap `value` in `_CAST(value, type_name)`, but skip the wrapping when `value` is already a
 /// `_CAST(..., type_name)` to the same type (e.g. the exact carrier produced for a scalar

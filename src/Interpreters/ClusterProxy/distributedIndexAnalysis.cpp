@@ -194,14 +194,25 @@ IndexAnalysisPartsRanges getIndexAnalysisFromReplicaSync(const LoggerPtr & logge
 
 ASTPtr getFilterAST(const ActionsDAG & filter_actions_dag, const NameSet & indexes_column_names, ContextMutablePtr & context, Tables * external_tables)
 {
+    bool used_date_time_input_format = false;
     ASTPtr predicate = tryBuildAdditionalFilterAST(filter_actions_dag,
         /*projection_names=*/ indexes_column_names,
         /*execution_name_to_projection_query_tree=*/ {},
         /*external_tables=*/ external_tables,
         context,
-        context->getSettingsRef()[Setting::date_time_input_format]);
+        context->getSettingsRef()[Setting::date_time_input_format],
+        /*dropped_conjuncts=*/ nullptr,
+        /*convert_sets_from_subqueries=*/ true,
+        &used_date_time_input_format);
     if (!predicate)
         return nullptr;
+
+    if (used_date_time_input_format && !context->getSettingsRef()[Setting::date_time_input_format].changed)
+    {
+        Settings new_settings = context->getSettingsCopy();
+        new_settings[Setting::date_time_input_format].changed = true;
+        context->setSettings(new_settings);
+    }
 
     return predicate;
 }

@@ -478,7 +478,7 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
             date_time_input_format = query_context->getSettingsRef()[Setting::date_time_input_format];
 
         auto exact_ast = columnConstantToExactLiteralAST(
-            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers, date_time_input_format);
+            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers, date_time_input_format, options.used_date_time_input_format);
         if (!options.add_cast_for_constants)
             return exact_ast;
         /// columnConstantToExactLiteralAST already casts a scalar Decimal/DateTime64/Time64 value to its

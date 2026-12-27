@@ -195,7 +195,8 @@ ASTPtr tryBuildAdditionalFilterAST(
     FormatSettings::DateTimeInputFormat date_time_input_format,
     /// The conjuncts the conversion leaves out of a positive `AND`, when asked.
     VectorWithMemoryTracking<const ActionsDAG::Node *> * dropped_conjuncts = nullptr,
-    bool convert_sets_from_subqueries = true);
+    bool convert_sets_from_subqueries = true,
+    bool * used_date_time_input_format = nullptr);
 
 /// The conjuncts of `condition` (`ActionsDAG::extractConjunctionAtoms`) the splice would leave out of the
 /// remote query - all of them where it does not run.

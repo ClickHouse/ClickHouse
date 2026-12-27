@@ -533,8 +533,24 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
 ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     ConvertToASTOptions node_options = options;
+    bool local_used_date_time_input_format = false;
     if (const auto & query_context = getContext())
         node_options.date_time_input_format = query_context->getSettingsRef()[Setting::date_time_input_format].value;
+
+    /// If this query's own `SETTINGS` clause sets an explicit `date_time_input_format`, the serialized SQL
+    /// already pins that format for this scope and its children, so format-dependent constants inside it do
+    /// not depend on the outer context's `date_time_input_format`.
+    if (hasSettingsChanges())
+    {
+        for (const auto & change : settings_changes)
+        {
+            if (change.name == "date_time_input_format")
+            {
+                node_options.used_date_time_input_format = &local_used_date_time_input_format;
+                break;
+            }
+        }
+    }
 
     auto select_query = make_intrusive<ASTSelectQuery>();
     /// Preserve the parser invariant `recursive_with -> with() != nullptr`.

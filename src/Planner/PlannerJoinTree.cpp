@@ -3141,6 +3141,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             .value_or(effective_context->getSettingsRef()[Setting::date_time_input_format].value);
                         auto table_function_ast = table_function_node->toAST({
                             .date_time_input_format = date_time_input_format,
+                            .used_date_time_input_format = select_query_options.logical_plan_used_date_time_input_format.get(),
                         });
                         table_function_ast->setAlias({});
 
