@@ -2,7 +2,7 @@
 
 #include <Columns/IColumn.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Core/ColumnsWithTypeAndName.h>
+#include <Core/ColumnWithTypeAndName.h>
 
 #include <functional>
 #include <span>
@@ -25,8 +25,8 @@ namespace DB
 class ColumnBatch
 {
 public:
-    explicit ColumnBatch(Columns & columns_) : columns(columns_) {}
-    explicit ColumnBatch(ColumnsWithTypeAndName & columns_) : named_columns(columns_) {}
+    explicit ColumnBatch(std::span<ColumnPtr> columns_) : columns(columns_) {}
+    explicit ColumnBatch(std::span<ColumnWithTypeAndName> columns_) : named_columns(columns_) {}
 
     void cut(size_t start, size_t length);
 

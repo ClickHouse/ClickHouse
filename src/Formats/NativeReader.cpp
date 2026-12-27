@@ -550,9 +550,7 @@ Block NativeReader::read()
     /// `Native` serializes each column separately. Two columns that shared indexes
     /// can arrive with identical copies, so restore sharing before the next filter
     /// or permutation would repeat the work.
-    auto result_columns = res.getColumns();
-    ColumnBatch(result_columns).shareEqualIndexes();
-    res.setColumns(result_columns);
+    ColumnBatch(res).shareEqualIndexes();
 
     return res;
 }

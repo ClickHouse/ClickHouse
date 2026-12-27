@@ -199,18 +199,22 @@ TEST(ColumnReplicated, RestoresOnlyCompatibleIndexes)
     ColumnBatch(same_buffer).compactReplicatedColumns();
     checkColumn(*same_buffer[1], {"x", "y"}, {0, 0, 1, 1});
 
-    Columns columns{
-        ColumnReplicated::create(small, indexes()),
-        ColumnReplicated::create(small, indexes()),
-        ColumnReplicated::create(large, indexes())};
+    const auto type = DB::make_intrusive<DataTypeString>();
+    Block block{
+        {ColumnReplicated::create(small, indexes()), type, "a"},
+        {ColumnReplicated::create(small, indexes()), type, "b"},
+        {ColumnReplicated::create(large, indexes()), type, "c"}};
 
-    const auto index_of = [&](size_t i) { return assert_cast<const ColumnReplicated &>(*columns[i]).getIndexesColumn(); };
-    EXPECT_NE(index_of(0), index_of(1));
-    ColumnBatch(columns).shareEqualIndexes();
-    EXPECT_EQ(index_of(0), index_of(1));
-    EXPECT_NE(index_of(0), index_of(2));
-    ColumnBatch(columns).compactReplicatedColumns();
-    checkColumn(*columns[2], {"x", "y"}, {0, 0, 1, 1});
+    const auto index_of = [&](const String & name)
+    {
+        return assert_cast<const ColumnReplicated &>(*block.getByName(name).column).getIndexesColumn();
+    };
+    EXPECT_NE(index_of("a"), index_of("b"));
+    ColumnBatch(block).shareEqualIndexes();
+    EXPECT_EQ(index_of("a"), index_of("b"));
+    EXPECT_NE(index_of("a"), index_of("c"));
+    block.compactReplicatedColumns();
+    checkColumn(*block.getByName("c").column, {"x", "y"}, {0, 0, 1, 1});
 }
 
 TEST(ColumnReplicated, ScatterOwnsMutableValues)
