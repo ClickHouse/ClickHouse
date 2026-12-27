@@ -11,6 +11,7 @@
 -- mapKeys: the index skips granules and gives a hint
 1
 1
+1
 -- mapKeys and mapValues
 [2]
 [2]
@@ -57,3 +58,8 @@
 []
 []
 []
+-- the values postprocessor makes a missing key not match
+[1,2,3]
+[1,2,3]
+[1,2,3]
+[1,2,3]

@@ -2300,7 +2300,7 @@ static bool prepareSetsForDefaultValueEvaluation(const ActionsDAG & subdag, cons
 /// The result of the sub-DAG on the default value of its single input column, i.e. for a row with a missing map key
 /// or JSON path. Unknown (null) if it throws on the default value, e.g. `toUInt64(m['key'])` on an empty string,
 /// as in `filterResultForNotMatchedRows` for JOIN.
-static ColumnPtr evaluateSubDAGOnDefaultValue(const ActionsDAG & subdag)
+static ColumnPtr evaluateSubDAGOnDefaultValue(const ActionsDAG & subdag, const ActionsDAG::Node & node)
 {
     const auto * input = subdag.getInputs().front();
     ActionsDAG::IntermediateExecutionResult default_input;
@@ -2308,7 +2308,7 @@ static ColumnPtr evaluateSubDAGOnDefaultValue(const ActionsDAG & subdag)
 
     try
     {
-        return ActionsDAG::evaluatePartialResult(default_input, subdag.getOutputs(), /*input_rows_count=*/ 1).front().column;
+        return ActionsDAG::evaluatePartialResult(default_input, {&node}, /*input_rows_count=*/ 1).front().column;
     }
     catch (const Exception &)
     {
@@ -2317,10 +2317,21 @@ static ColumnPtr evaluateSubDAGOnDefaultValue(const ActionsDAG & subdag)
 }
 
 /// Whether the predicate of the sub-DAG may be true on the default value of its single input column.
+/// The text-search functions inside it must not be true there either: an index on the values can rewrite them to false,
+/// which makes a predicate like `NOT hasPhrase(m['key'], ...)` true.
 static bool mayBeTrueOnDefaultValue(const ActionsDAG & subdag)
 {
-    auto result = evaluateSubDAGOnDefaultValue(subdag);
-    return !result || result->getBool(0);
+    auto nodes = subdag.getOutputs();
+    for (const auto & node : subdag.getNodes())
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
+            && MergeTreeIndexConditionText::needApplyPreprocessor(node.function_base->getName()))
+            nodes.push_back(&node);
+
+    return std::ranges::any_of(nodes, [&](const auto * node)
+    {
+        auto result = evaluateSubDAGOnDefaultValue(subdag, *node);
+        return !result || result->getBool(0);
+    });
 }
 
 std::optional<Field> MergeTreeIndexConditionText::evaluateOnDefaultValue(const ActionsDAG::Node & node) const
@@ -2329,7 +2340,7 @@ std::optional<Field> MergeTreeIndexConditionText::evaluateOnDefaultValue(const A
     if (subdag.getRequiredColumns().size() != 1 || !prepareSetsForDefaultValueEvaluation(subdag, getContext()))
         return std::nullopt;
 
-    auto result = evaluateSubDAGOnDefaultValue(subdag);
+    auto result = evaluateSubDAGOnDefaultValue(subdag, *subdag.getOutputs().front());
     if (!result)
         return std::nullopt;
 
