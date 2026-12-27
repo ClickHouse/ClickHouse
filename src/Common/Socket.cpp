@@ -3,15 +3,17 @@
 #include <Common/ErrnoException.h>
 #include <Common/NetException.h>
 
+#include <Poco/Net/WaitUntilDeadline.h>
+#include <Poco/Timespan.h>
+
 #include <algorithm>
-#include <chrono>
+#include <cerrno>
 #include <limits>
 
 #if defined(OS_WINDOWS)
 #include <Poco/UnWindows.h>
 #include <winsock2.h>
 #else
-#include <cerrno>
 #include <poll.h>
 #include <sys/socket.h>
 #endif
@@ -23,23 +25,6 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int CANNOT_POLL;
-}
-
-namespace
-{
-
-/// `poll`/`WSAPoll` take a millisecond timeout. Round a non-zero wait up rather than down: a
-/// sub-millisecond timeout must not collapse into a busy zero-timeout poll, and waiting a
-/// fraction of a millisecond too long is harmless.
-int toPollTimeoutMilliseconds(Int64 timeout_microseconds)
-{
-    if (timeout_microseconds < 0)
-        return -1;
-    if (timeout_microseconds == 0)
-        return 0;
-    return static_cast<int>(std::max<Int64>(1, (timeout_microseconds + 999) / 1000));
-}
-
 }
 
 #if defined(OS_WINDOWS)
@@ -65,41 +50,30 @@ int Socket::poll(int events, Int64 timeout_microseconds) const
     if (events & Write)
         fd.events |= POLLWRNORM;
 
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(std::max<Int64>(0, timeout_microseconds));
-
-    while (true)
+    Poco::Timespan remaining(timeout_microseconds);
+    const int ready = Poco::Net::waitUntilDeadline(remaining, [&](int timeout_ms)
     {
-        Int64 remaining = timeout_microseconds;
-        if (timeout_microseconds > 0)
-        {
-            remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()).count();
-            if (remaining <= 0)
-                return None;
-        }
+        const int res = ::WSAPoll(&fd, 1, timeout_ms);
+        /// `WSAPoll` does not set `errno`, which the loop reads to retry an interrupted wait.
+        if (res == SOCKET_ERROR)
+            errno = lastError();
+        return res;
+    });
 
-        const int ready = WSAPoll(&fd, 1, toPollTimeoutMilliseconds(remaining));
+    if (ready == 0)
+        return None;
+    if (ready < 0)
+        throw NetException(ErrorCodes::CANNOT_POLL, "Cannot wait on socket (WSAPoll), error code: {}", errno);
 
-        if (ready == 0)
-            return None;
-
-        if (ready == SOCKET_ERROR)
-        {
-            const int error = lastError();
-            if (isInterrupted(error))
-                continue;
-            throw NetException(ErrorCodes::CANNOT_POLL, "Cannot wait on socket (WSAPoll), error code: {}", error);
-        }
-
-        int result = None;
-        if (fd.revents & POLLRDNORM)
-            result |= Read;
-        if (fd.revents & POLLWRNORM)
-            result |= Write;
-        /// Reported whether or not it was asked for, as on POSIX.
-        if (fd.revents & (POLLERR | POLLHUP | POLLNVAL))
-            result |= Error;
-        return result;
-    }
+    int result = None;
+    if (fd.revents & POLLRDNORM)
+        result |= Read;
+    if (fd.revents & POLLWRNORM)
+        result |= Write;
+    /// Reported whether or not it was asked for, as on POSIX.
+    if (fd.revents & (POLLERR | POLLHUP | POLLNVAL))
+        result |= Error;
+    return result;
 }
 
 Int64 Socket::peek(char * buffer, size_t size) const
@@ -169,42 +143,22 @@ int Socket::poll(int events, Int64 timeout_microseconds) const
     if (events & Write)
         fd.events |= POLLOUT;
 
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(std::max<Int64>(0, timeout_microseconds));
+    Poco::Timespan remaining(timeout_microseconds);
+    const int ready = Poco::Net::waitUntilDeadline(remaining, [&](int timeout_ms) { return ::poll(&fd, 1, timeout_ms); });
 
-    while (true)
-    {
-        Int64 remaining = timeout_microseconds;
-        if (timeout_microseconds > 0)
-        {
-            /// Recompute rather than reusing the original timeout, so that a stream of signals
-            /// cannot extend the wait indefinitely.
-            remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - std::chrono::steady_clock::now()).count();
-            if (remaining <= 0)
-                return None;
-        }
+    if (ready == 0)
+        return None;
+    if (ready < 0)
+        throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot wait on socket (poll)");
 
-        const int ready = ::poll(&fd, 1, toPollTimeoutMilliseconds(remaining));
-
-        if (ready == 0)
-            return None;
-
-        if (ready < 0)
-        {
-            const int error = lastError();
-            if (isInterrupted(error))
-                continue;
-            throw ErrnoException(ErrorCodes::CANNOT_POLL, "Cannot wait on socket (poll)");
-        }
-
-        int result = None;
-        if (fd.revents & POLLIN)
-            result |= Read;
-        if (fd.revents & POLLOUT)
-            result |= Write;
-        if (fd.revents & (POLLERR | POLLHUP | POLLNVAL))
-            result |= Error;
-        return result;
-    }
+    int result = None;
+    if (fd.revents & POLLIN)
+        result |= Read;
+    if (fd.revents & POLLOUT)
+        result |= Write;
+    if (fd.revents & (POLLERR | POLLHUP | POLLNVAL))
+        result |= Error;
+    return result;
 }
 
 Int64 Socket::peek(char * buffer, size_t size) const
