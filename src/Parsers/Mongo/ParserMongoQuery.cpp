@@ -2,8 +2,6 @@
 
 #include <memory>
 
-#include <Core/Settings.h>
-#include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
 
 #include <Parsers/ASTAsterisk.h>

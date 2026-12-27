@@ -52,6 +52,9 @@ ALLOWED = (
     "Poco/",
     "boost/",
     "fmt/",
+    # Only the Mongo dialect includes it. It is a library of its own (`clickhouse_parsers_mongo`), which links rapidjson,
+    # so `clickhouse_parsers` does not depend on it.
+    "rapidjson/",
     # The PromQL grammar, generated from `src/Parsers/Prometheus/grammar`.
     "antlr4_grammars/",
 )
