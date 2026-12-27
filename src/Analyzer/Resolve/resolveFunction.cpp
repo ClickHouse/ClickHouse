@@ -2423,6 +2423,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             return resolver && resolver->isHigherOrderFunction();
         };
 
+        CountLambdaCopy count_lambda_copy = [&](const QueryTreeNodePtr & tree, size_t created_nodes)
+        {
+            countLambdaCopy(tree, scope, created_nodes);
+        };
+
         /// Resolves an identifier operand of a composition: a lambda bound to the name in an
         /// enclosing scope (WITH (x -> x + 1) AS f SELECT arrayMap(f | f, ...)) or the name of
         /// a registered function, for which (x1, ..., xn) -> name(x1, ..., xn) is synthesized.
@@ -2434,7 +2439,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             auto function_lookup = tryResolveIdentifier({operand_identifier, IdentifierLookupContext::FUNCTION}, scope, {});
             if (function_lookup.resolved_identifier && function_lookup.resolved_identifier->getNodeType() == QueryTreeNodeType::LAMBDA)
+            {
+                countLambdaCopy(function_lookup.resolved_identifier, scope);
                 return function_lookup.resolved_identifier->clone();
+            }
 
             /// Mirroring the bare-function-name rewrite above, a column or an alias with the same
             /// name keeps priority over a registered function (and over the placeholder syntax):
@@ -2493,7 +2501,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         for (auto & argument_node : argument_nodes)
         {
             if (isFunctionComposition(*argument_node))
-                argument_node = fuseCompositionToLambda(argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function);
+                argument_node = fuseCompositionToLambda(
+                    argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
         }
 
         /// Free placeholders in the lambda position of a higher-order function lift the
