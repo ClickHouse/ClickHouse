@@ -62,8 +62,8 @@ void JSONRowInputFormat::readSuffix()
 
 void JSONRowInputFormat::setReadBuffer(DB::ReadBuffer & in_)
 {
-    peekable_buf = std::make_unique<PeekableReadBuffer>(in_);
-    JSONEachRowRowInputFormat::setReadBuffer(*peekable_buf);
+    peekable_buf = std::make_unique<PeekableReadBuffer>(wrapReadBufferForBOMIfNeeded(in_));
+    JSONEachRowRowInputFormat::setReadBufferWithoutBOMWrapping(*peekable_buf);
 }
 
 void JSONRowInputFormat::resetReadBuffer()
@@ -113,6 +113,7 @@ void registerInputFormatJSON(FormatFactory & factory)
     {
         return std::make_shared<JSONRowInputFormat>(buf, std::make_shared<const Block>(sample), std::move(params), settings);
     });
+    factory.markInputFormatIsText("JSON");
 
     factory.markFormatSupportsSubsetOfColumns("JSON");
 

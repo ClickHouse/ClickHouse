@@ -41,6 +41,8 @@ public:
     {
         String message;
         String message_id;
+        /// The encoded field table of the headers, see `AMQP::decodeFieldTable`.
+        String headers;
         UInt64 timestamp = 0;
         bool redelivered = false;
         UInt64 delivery_tag = 0;

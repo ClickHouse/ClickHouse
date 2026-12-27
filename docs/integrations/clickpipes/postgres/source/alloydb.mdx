@@ -1,7 +1,6 @@
 ---
 sidebarTitle: 'AlloyDB Postgres'
 description: 'Set up an AlloyDB Postgres instance as a source for ClickPipes'
-slug: /integrations/clickpipes/postgres/source/alloydb
 title: 'AlloyDB Postgres source setup guide'
 doc_type: 'guide'
 ---
@@ -39,14 +38,14 @@ To enable these flags:
    </div>
 
 2. Scroll down to **Advanced configuration options** and expand the section. Under **Flags**, click **Add a database flag**.
-   - Add the [`allowdb.enable_pglogical`](https://cloud.google.com/alloydb/docs/reference/alloydb-flags#alloydb.enable_pglogical) flag and set its value to `on`
+   - Add the [`alloydb.enable_pglogical`](https://cloud.google.com/alloydb/docs/reference/alloydb-flags#alloydb.enable_pglogical) flag and set its value to `on`
    - Add the [`alloydb.logical_decoding`](https://cloud.google.com/alloydb/docs/reference/alloydb-flags#alloydb.logical_decoding) flag and set its value to `on`
 
    <div className="ch-image-lg">
 
    <Frame>
 
-   ![Set allowdb.enable_pglogical and alloydb.logical_decoding flags to on](/images/integrations/data-ingestion/clickpipes/postgres/source/alloydb/2_set_flags.webp)
+   ![Set alloydb.enable_pglogical and alloydb.logical_decoding flags to on](/images/integrations/data-ingestion/clickpipes/postgres/source/alloydb/2_set_flags.webp)
 
    </Frame>
 

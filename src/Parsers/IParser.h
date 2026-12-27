@@ -6,7 +6,7 @@
 
 #include <Core/Defines.h>
 #include <Parsers/IAST_fwd.h>
-#include <Parsers/InlineVector.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Parsers/TokenIterator.h>
 #include <base/types.h>
 #include <Common/Exception.h>
@@ -22,6 +22,7 @@ struct LiteralTokenMap;
 struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
 struct FailedLiteralReadings;
+struct FailedDataTypeReadings;
 
 namespace ErrorCodes
 {
@@ -82,7 +83,7 @@ struct Expected
 {
     /// Descriptions of what the parser could accept at `max_parsed_pos`, the rightmost position it reached;
     /// a syntax error lists them as "Expected one of: ...".
-    InlineVector<const char *, 7> variants;
+    InlinedVectorWithMemoryTracking<const char *, 7> variants;
     const char * max_parsed_pos = nullptr;
 
     bool enable_highlighting = false;
@@ -103,10 +104,13 @@ struct Expected
     /// Opening brackets where reading a literal failed in this parse; copies share it.
     std::shared_ptr<FailedLiteralReadings> failed_literal_readings;
 
+    /// Positions where reading a data type for a cast failed in this parse; copies share it.
+    std::shared_ptr<FailedDataTypeReadings> failed_data_type_readings;
+
     /// The state a parser restores when it takes a reading back. Not `highlights`: the re-read tokens are highlighted again.
     struct SavedState
     {
-        InlineVector<const char *, 7> variants;
+        InlinedVectorWithMemoryTracking<const char *, 7> variants;
         const char * max_parsed_pos = nullptr;
         LiteralTokenMap * literal_token_map = nullptr;
     };

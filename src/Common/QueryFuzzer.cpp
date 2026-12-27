@@ -1754,7 +1754,10 @@ static String getFuzzedTableName(const String & original_name, size_t index)
 String QueryFuzzer::nextFuzzedTableName(const String & full_name)
 {
     const auto original_name = getOriginalTableName(full_name);
-    return getFuzzedTableName(original_name, index_of_fuzzed_table[original_name]++);
+    size_t & next_index = index_of_fuzzed_table[original_name];
+    const size_t index = next_index;
+    ++next_index;
+    return getFuzzedTableName(original_name, index);
 }
 
 /// The `Shared` database and `Shared*MergeTree` engines exist only in the private build.
@@ -6212,7 +6215,8 @@ struct ScopedIncrement
 
 void QueryFuzzer::checkIterationLimit()
 {
-    if (++iteration_count > iteration_limit)
+    ++iteration_count;
+    if (iteration_count > iteration_limit)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "AST complexity limit exceeded while fuzzing ({})", iteration_count);
 }
 
@@ -6238,7 +6242,9 @@ ASTPtr QueryFuzzer::setIdentifierAliasOrNot(ASTPtr & exp)
         if (alias.empty() && fuzz_rand() % 50 == 0)
         {
             // Add alias to the expression to be used later on
-            const String next_alias = "alias" + std::to_string(alias_counter++);
+            const uint32_t alias_index = alias_counter;
+            ++alias_counter;
+            const String next_alias = "alias" + std::to_string(alias_index);
 
             walias->setAlias(next_alias);
         }
@@ -6787,7 +6793,9 @@ ASTPtr QueryFuzzer::addJoinClause()
         std::advance(rand_table, fuzz_rand() % table_like.size());
 
         const ASTPtr & input_table = rand_table->second;
-        const String next_alias = "alias" + std::to_string(alias_counter++);
+        const uint32_t alias_index = alias_counter;
+        ++alias_counter;
+        const String next_alias = "alias" + std::to_string(alias_index);
         const String old_alias = getOldALias(input_table);
 
         if (old_alias.empty() || fuzz_rand() % 2 == 0)
@@ -7875,12 +7883,14 @@ static const std::vector<std::unordered_set<String>> & swapFuncs()
              "readWKTPolygon",
              "readWKTMultiPolygon",
              "readWKTMultiPoint",
+             "readWKTGeometryCollection",
              "readWKBPoint",
              "readWKBLineString",
              "readWKBMultiLineString",
              "readWKBPolygon",
              "readWKBMultiPolygon",
-             "readWKBMultiPoint"},
+             "readWKBMultiPoint",
+             "readWKBGeometryCollection"},
             /// Polygon set operations (polygon, polygon → polygon), Cartesian ↔ Spherical pairs
             {"polygonsIntersectionCartesian",
              "polygonsIntersectionSpherical",
@@ -9575,7 +9585,9 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             fuzzWindowDefinition(*def);
 
             auto elem = make_intrusive<ASTWindowListElement>();
-            elem->name = "w_fuzz_" + std::to_string(alias_counter++);
+            const uint32_t alias_index = alias_counter;
+            ++alias_counter;
+            elem->name = "w_fuzz_" + std::to_string(alias_index);
             elem->definition = def;
             elem->children.push_back(elem->definition);
 
@@ -11245,6 +11257,10 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (fuzz_rand() % 10 == 0)
             show_tables->dictionaries = !show_tables->dictionaries;
         if (fuzz_rand() % 10 == 0)
+            show_tables->views = !show_tables->views;
+        if (fuzz_rand() % 10 == 0)
+            show_tables->materialized = !show_tables->materialized;
+        if (fuzz_rand() % 10 == 0)
             show_tables->temporary = !show_tables->temporary;
         if (fuzz_rand() % 10 == 0)
             show_tables->caches = !show_tables->caches;
@@ -11862,7 +11878,9 @@ ASTPtr QueryFuzzer::makeQueryParameter(const String & type, const String & value
     {
         if (param_counter >= max_query_parameters)
             return nullptr;
-        param_name = "fuzz_param_" + std::to_string(param_counter++);
+        const uint32_t param_index = param_counter;
+        ++param_counter;
+        param_name = "fuzz_param_" + std::to_string(param_index);
     } while (last_query_parameters.contains(param_name));
 
     last_query_parameters[param_name] = value;
