@@ -35,7 +35,7 @@ private:
     void syncAfterError() override;
     void readPrefix() override;
 
-    bool supportsCountRows() const override { return true; }
+    bool supportsCountRows() const override;
 
     std::unique_ptr<PeekableReadBuffer> buf;
     bool ignore_spaces;
@@ -47,6 +47,8 @@ public:
     CustomSeparatedFormatReader(PeekableReadBuffer & buf_, bool ignore_spaces_, const FormatSettings & format_settings_);
 
     using EscapingRule = FormatSettings::EscapingRule;
+
+    void setDataTypes(const DataTypes & types) override;
 
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 
@@ -103,10 +105,18 @@ private:
 
     void updateFormatSettings(bool is_last_column);
 
+    template <typename Output>
+    void readEscapedBeforeEndOfRow(Output & out);
+
+    bool isInsideCSVTuple(bool is_last);
+
     PeekableReadBuffer * buf;
     bool ignore_spaces;
+    const bool needs_row_end_lookup;
+    const bool is_row_end_exact;
     size_t columns = 0;
     const char default_csv_delimiter;
+    VectorWithMemoryTracking<UInt8> null_as_default_for_field;
 };
 
 class CustomSeparatedSchemaReader final : public FormatWithNamesAndTypesSchemaReader
