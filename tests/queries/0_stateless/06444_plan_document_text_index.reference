@@ -1,0 +1,7 @@
+71500
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.text_index_export", "columns": ["id"], "filter": "hasToken(s, \'word3\')"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "aggregates": ["sum(id) AS sum_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["sum_1 AS sum_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["sum_2 AS `sum(id)`"]}]}
+71500

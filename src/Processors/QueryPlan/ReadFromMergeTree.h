@@ -1,4 +1,5 @@
 #pragma once
+#include <Interpreters/DeterminismScope.h>
 
 #include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -849,11 +850,12 @@ public:
     /// `MATERIALIZED` columns computed from the columns it changes, also the ones the read needs only to compute others. The
     /// expressions of the changes are deterministic - `AlterConversions` does not apply others on the fly - but they, their
     /// predicates and the `MATERIALIZED` columns can read a column the read fills from a non-deterministic default.
-    bool recomputesColumnsNonDeterministically() const;
+    bool recomputesColumnsNonDeterministically(DeterminismScope scope = DeterminismScope::AnyRun) const;
 
     /// Whether two runs of the read over the same parts can return different values: for a column that the read computes
     /// again as described above, or for one that it fills from a non-deterministic `DEFAULT` in some part.
-    bool computesColumnsNonDeterministically() const;
+    /// With `DeterminismScope::OneQuery`: whether the values can depend on which rows a task of one query reads.
+    bool computesColumnsNonDeterministically(DeterminismScope scope = DeterminismScope::AnyRun) const;
 
     /// Whether the read fills the column of storage from its default in some of its parts.
     bool fillsColumnFromDefaultInSomePart(const String & column_name) const;

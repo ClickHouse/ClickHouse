@@ -1,0 +1,17 @@
+0	45000
+1	45100
+2	45200
+0	45000
+1	45100
+2	45200
+Output: o_cust, sum(o_total)
+
+GatherExchange (g)
+└──Expression (Project names)
+   └──Expression (Projection)
+      └──Aggregating
+         └──Expression (Before GROUP BY)
+            └──Expression (Change column names to column identifiers)
+               └──ShuffleExchange (sh)
+                  └──Expression
+                     └──ReadFromMergeTree (default.t_doc_orders)

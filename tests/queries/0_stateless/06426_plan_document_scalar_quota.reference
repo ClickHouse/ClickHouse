@@ -1,0 +1,6 @@
+-- without the quota user the document and the query return one value
+69
+69
+-- the 12 rows of the scalar and of the result are more than the 10 rows of the quota
+RUN PLAN: Code: 201.
+SELECT: Code: 201.

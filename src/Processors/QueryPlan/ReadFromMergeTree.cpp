@@ -6025,7 +6025,7 @@ static Names getColumnsReadByMutationCommand(const MutationCommand & command)
     return Names(names.begin(), names.end());
 }
 
-bool ReadFromMergeTree::recomputesColumnsNonDeterministically() const
+bool ReadFromMergeTree::recomputesColumnsNonDeterministically(DeterminismScope scope) const
 {
     if ((!mutations_snapshot || !mutations_snapshot->hasDataMutations()) && !data.hasEnabledMaskingPolicies(context))
         return false;
@@ -6072,21 +6072,21 @@ bool ReadFromMergeTree::recomputesColumnsNonDeterministically() const
         const auto non_deterministic = getNonDeterministicDefaults(computed_from, columns, [&](const String & column)
         {
             return recomputed_set.contains(column) || isFilledFromDefaultInSomePart(column, this_part, metadata, mutations_snapshot, context);
-        }, context);
+        }, context, scope);
         if (!non_deterministic.empty())
             return true;
     }
     return false;
 }
 
-bool ReadFromMergeTree::computesColumnsNonDeterministically() const
+bool ReadFromMergeTree::computesColumnsNonDeterministically(DeterminismScope scope) const
 {
-    if (recomputesColumnsNonDeterministically())
+    if (recomputesColumnsNonDeterministically(scope))
         return true;
 
     const auto is_filled_from_default = [&](const String & column) { return fillsColumnFromDefaultInSomePart(column); };
     return !getNonDeterministicDefaults(
-        all_column_names, storage_snapshot->metadata->getColumns(), is_filled_from_default, context).empty();
+        all_column_names, storage_snapshot->metadata->getColumns(), is_filled_from_default, context, scope).empty();
 }
 
 Names ReadFromMergeTree::getLazilyReadColumns(const NameSet & required_outputs) const

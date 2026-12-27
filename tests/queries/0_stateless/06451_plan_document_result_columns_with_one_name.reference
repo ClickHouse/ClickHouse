@@ -1,0 +1,8 @@
+-- different values
+1	10
+-- one value two times
+1	1	11	11
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_one_name", "columns": ["x", "y"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x", "x + y AS s"]},
+  {"id": "project_3", "op": "project", "input": "project_2", "columns": ["x", "x", "s", "s"]}]}

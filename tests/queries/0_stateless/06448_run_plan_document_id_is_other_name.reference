@@ -1,0 +1,7 @@
+-- a scalar and an argument of a lambda
+-- a scalar and an alias of an expression
+-- a set and an argument of a lambda
+-- a set and an alias of an expression
+-- a set and a column of the input
+-- names that are not the same, and a scalar that keeps its own name
+[101,102]	[0,1]	100

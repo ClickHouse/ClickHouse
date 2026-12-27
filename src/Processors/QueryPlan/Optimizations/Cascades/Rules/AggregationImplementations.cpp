@@ -8,6 +8,7 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Properties.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Processors/QueryPlan/Optimizations/splitAggregation.h>
 #include <Core/SortDescription.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
@@ -402,53 +403,23 @@ GroupExpressions TwoStageAggregationTransformation::applyImpl(GroupExpressionPtr
             "TwoStageAggregationTransformation::applyImpl: expected 1 input, got {} for expression '{}'",
             expression->inputs.size(), expression->getDescription());
 
-    /// Phase 1: partial aggregation - takes raw rows, outputs intermediate aggregate states.
-    auto partial_step_ptr = cloneStepAs(*agg_step);
-    auto * partial_step = partial_step_ptr.get();
-    partial_step->setFinal(false);
-    /// A promise of bucket order that the original step made is for its consumer, and the merge
-    /// below keeps it. The partial step itself makes no promise.
-    partial_step->setShouldProduceResultsInBucketOrder(false);
-    partial_step->setStepDescription(fmt::format("Partial: {}", agg_step->getStepDescription()), 200);
+    const auto & context = memo.getContext();
+    auto [partial_step, merge_step] = QueryPlanOptimizations::splitAggregation(*agg_step, context.distributed_aggregation_memory_efficient);
 
     /// The memory-efficient merge expects every input stream to deliver two-level buckets in
-    /// ascending order, so it requires that from the partial step. Otherwise a parallel flush
-    /// would unite several bucket sequences into one exchange stream out of order, and the merge
-    /// would emit some groups twice.
-    /// The memory-efficient merge does not support the per-set states of grouping sets, so for
-    /// them it stays off, the same as in the rule-based planner.
-    const bool memory_efficient_merge
-        = memo.getContext().distributed_aggregation_memory_efficient && !agg_step->isGroupingSets();
+    /// ascending order, so it requires that from the partial step, and the implementation of the
+    /// partial step that promises the order sets it. The step itself makes no promise.
     ExpressionProperties merge_input_required;
-    merge_input_required.aggregation_buckets_in_order = memory_efficient_merge;
-
-    /// Phase 2: merge aggregation - takes intermediate aggregate states from Phase 1, produces
-    /// the results of the original step: final ones, or merged states when the original step was
-    /// not final. Uses MergingAggregatedStep which natively expects intermediate state types
-    /// (e.g. AggregateFunction(count)) in the input header, unlike AggregatingStep with
-    /// requestOnlyMergeForAggregateProjection which adapts them to finalized types.
-    auto merge_params = agg_step->getParams();
-    merge_params.only_merge = true;
-    auto merge_step_ptr = std::make_unique<MergingAggregatedStep>(
-        partial_step->getOutputHeader(),
-        std::move(merge_params),
-        agg_step->getGroupingSetsParamsList(),
-        agg_step->getFinal(),
-        memory_efficient_merge,
-        agg_step->getTemporaryDataMergeThreads(),
-        agg_step->shouldProduceResultsInBucketOrder(),
-        agg_step->getMaxBlockSize(),
-        agg_step->getMaxBlockSizeForAggregationInOrder(),
-        agg_step->usingMemoryBoundMerging());
-    merge_step_ptr->setStepDescription(fmt::format("Merge: {}", agg_step->getStepDescription()), 200);
+    merge_input_required.aggregation_buckets_in_order = partial_step->shouldProduceResultsInBucketOrder();
+    partial_step->setShouldProduceResultsInBucketOrder(false);
 
     /// The partial aggregation becomes its own group over the original inputs; the merge becomes
     /// a logical alternative in the original group. The merge's implementation rules will set the
     /// distribution requirements (Local or Shuffle), causing the `DistributionEnforcer` to insert
     /// the appropriate exchange before the partial step.
-    GroupExpressionPtr partial_expr = std::make_shared<GroupExpression>(std::move(partial_step_ptr));
+    GroupExpressionPtr partial_expr = std::make_shared<GroupExpression>(std::move(partial_step));
     auto merge_expr = addTwoStageSplit(
-        memo, expression, std::move(partial_expr), std::move(merge_step_ptr), std::move(merge_input_required));
+        memo, expression, std::move(partial_expr), std::move(merge_step), std::move(merge_input_required));
 
     if (!merge_expr)
         return {};

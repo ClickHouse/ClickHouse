@@ -1,0 +1,21 @@
+-- the document of a query with a large limit, and its rows
+{"version": 1, "result": "limit_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "limit_2", "op": "limit", "input": "read_1", "limit": 18446744073709551615}]}
+0
+-- sort: the sum of the limit and the offset is larger than the largest number
+7
+8
+9
+-- the rows of the query
+7
+8
+9
+-- limit with ties above a sort
+8
+9
+-- an offset without a limit: no rows
+-- limit_by, then the query
+6
+6
+-- a negative limit is refused

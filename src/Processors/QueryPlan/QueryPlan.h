@@ -204,6 +204,13 @@ public:
     /// Makes the filter at the root of the plan the `PREWHERE` of the table that the plan reads, if that table can execute it.
     bool tryMoveRootFilterToPrewhere();
 
+    /// Makes full columns of the constants that the inputs of a set operation return. The parts of a distributed plan
+    /// find the constants again on their own, so the headers of the inputs could otherwise differ.
+    void materializeConstantsOfSetOperations();
+
+    /// Adds runtime filters to the joins whose left input comes through an exchange that is in the plan already.
+    void addJoinRuntimeFiltersBelowExchanges(const QueryPlanOptimizationSettings & optimization_settings);
+
     /// Converts the original plan to distributed plan and replaces the original plan with a plan that
     /// contains a step that executes the distributed plan and a step that receives the result.
     void convertToDistributed(const QueryPlanOptimizationSettings & optimization_settings);

@@ -1,0 +1,14 @@
+-- constant keys
+-- no keys
+0
+{"version": 1, "result": "project_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_constant_keys", "columns": ["x"], "filter": "x = 0"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "aggregates": ["count() AS count_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["count_1 AS `count()`"]}]}
+-- a constant key and a column
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_constant_keys", "columns": ["x"], "filter": "x = 0"},
+  {"id": "aggregate_2", "op": "aggregate", "input": "read_1", "keys": ["x"], "aggregates": ["count() AS count_1"]},
+  {"id": "project_3", "op": "project", "input": "aggregate_2", "columns": ["count_1"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["count_1 AS `count()`"]}]}
+-- a constant key in a document

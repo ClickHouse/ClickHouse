@@ -1,0 +1,29 @@
+-- rule-based planner: inner join, left join, `PREWHERE`, row policy
+1
+1
+5
+5
+-- Cascades: inner join, left join, `PREWHERE`, row policy
+1
+1
+5
+5
+-- a row policy with a setting has one value in all tasks, so the tasks share the read
+Output: count()
+
+MergingAggregated
+│  Keys:
+│  Aggregates: count()
+│  Mode: memory-efficient
+└──GatherExchange
+   └──Aggregating
+      │  Keys:
+      │  Aggregates: count()
+      │  Skip merging: 0
+      └──ReadFromMergeTree (ParallelRead default.row_numbers_policy_setting)
+            Read type: Default
+            Parts: 1 | Granules: 100
+            Output: Empty
+            Row level filter
+            Row level filter column:  x >= 0
+1000

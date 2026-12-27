@@ -37,6 +37,7 @@
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeFilterExchangeWiring.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/checkExchangePlacement.h>
 #include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Processors/QueryPlan/ReadFromDictionaryStep.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
@@ -601,11 +602,12 @@ void checkCascadesSupported(const QueryPlan::Node & root)
     }
 }
 
-/// True if every equi-join key pair has a common supertype. Must run before preCalculateKeys()
+/// True if an exchange that hashes the keys at their common type brings the rows that match into one task: each
+/// equi-join key pair has such a type, and equal values have equal hashes. Must run before preCalculateKeys()
 /// mutates the join step. Key selection mirrors JoinStepLogical::preCalculateKeys.
-static bool shuffleJoinKeysHaveCommonType(const JoinOperator & join_info)
+static bool canShuffleByJoinKeys(const JoinStepLogical & join_step)
 {
-    for (const auto & expr : join_info.expression)
+    for (const auto & expr : join_step.getJoinOperator().expression)
     {
         auto [predicate_op, lhs, rhs] = expr.asBinaryPredicate();
         if (predicate_op != JoinConditionOperator::Equals)
@@ -615,6 +617,8 @@ static bool shuffleJoinKeysHaveCommonType(const JoinOperator & join_info)
 
         const auto & left_type = lhs.getType();
         const auto & right_type = rhs.getType();
+        if (!hashBringsMatchingRowsTogether(join_step, left_type, right_type))
+            return false;
         if (left_type->equals(*right_type))
             continue;
 
@@ -683,6 +687,10 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
     if (std::ranges::all_of(join_info.expression, [](const auto & expr) { return !expr.isFunction(JoinConditionOperator::Equals); }))
         return;
 
+    /// Each task would compute `rowNumberInAllBlocks` in the join condition over its own rows.
+    if (dependsOnRowsOfTask(*join_step))
+        return;
+
     QueryPlan::Node * source_a = node.children[0];
     QueryPlan::Node * source_b = node.children[1];
 
@@ -732,9 +740,9 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
             row_count_b.transform(toString<UInt64>).value_or("unknown"),
             bucket_count);
 
-        /// Keep type-incompatible joins single-node. Must precede preCalculateKeys(): bailing after
+        /// Keep a join that a shuffle by its keys would break on a single node. Must precede preCalculateKeys(): bailing after
         /// it would leave the step with an input no child produces (LOGICAL_ERROR on deserialize).
-        if (!shuffleJoinKeysHaveCommonType(join_info))
+        if (!canShuffleByJoinKeys(*join_step))
             return;
 
         /// Extract expressions for calculating join on keys
@@ -1180,6 +1188,10 @@ void tryMakeDistributedRead(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
 
     /// Should not have children
     if (!node.children.empty())
+        return;
+
+    /// Each task would compute `rowNumberInAllBlocks` in `PREWHERE`, in a row policy or in a `DEFAULT` over its own rows.
+    if (dependsOnRowsOfTask(*node.step))
         return;
 
     /// TODO: estimate number of buckets based on statistics and memory
@@ -1646,6 +1658,9 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     /// The cap can be raised once the planner sizes bucket counts from statistics, available nodes
     /// and memory (see the TODO at the bucket_count reads) instead of using the raw setting value.
     validateDistributedPlanBucketCounts(optimization_settings);
+
+    if (const auto problem = findWrongExchangePlacement(*root))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The distributed plan would return wrong rows. {}", *problem);
 
     if (optimization_settings.distributed_plan_join_runtime_filters)
     {

@@ -1,0 +1,87 @@
+-- Shuffle join
+1660	836390	64970
+1660	836390	64970
+-- Shuffle join with keys of different types
+1660	836390	64970
+1660	836390	64970
+-- Broadcast join
+2000	999000	64970
+2000	999000	64970
+-- Join with a replicated read
+1660	836390	64970
+1660	836390	64970
+-- Broadcast of the left input of a right join
+1660	836390	64970
+1660	836390	64970
+-- Shuffle full join
+2000	999000	64970
+2000	999000	64970
+-- Two-phase aggregation with a shuffle of the states
+14	21	11648
+13	21	11501
+19	21	11383
+14	21	11648
+13	21	11501
+19	21	11383
+-- Two-phase aggregation with a gather of the states
+14	21	11648
+13	21	11501
+19	21	11383
+14	21	11648
+13	21	11501
+19	21	11383
+-- Aggregation in one phase after a shuffle of the rows
+14	21	11648
+13	21	11501
+19	21	11383
+14	21	11648
+13	21	11501
+19	21	11383
+-- Two-phase top-N
+857	81	999
+1857	14	999
+714	35	998
+857	81	999
+1857	14	999
+714	35	998
+-- Window over partitions in tasks
+2000	10547700
+2000	10547700
+-- Distinct in tasks
+97	4656
+97	4656
+-- Union in tasks
+2080	2002160
+2080	2002160
+-- Parallel read of an empty table
+-- A filter by the primary key, before the marks are split
+2	2	707
+1	2	693
+0	2	679
+2	2	707
+1	2	693
+0	2	679
+-- Distinct by the column of a replicated input that the join makes equal to the shuffle key
+80	3160
+80	3160
+-- Top-N in two phases where the gather does not name the order
+857	81	999
+1857	14	999
+714	35	998
+1714	65	998
+571	86	997
+857	81	999
+1857	14	999
+714	35	998
+1714	65	998
+571	86	997
+-- Rollup in two phases
+0	999000	1
+14	11648	0
+13	11501	0
+0	999000	1
+14	11648	0
+13	11501	0
+-- A set whose plan has exchanges
+560	281280
+560	281280

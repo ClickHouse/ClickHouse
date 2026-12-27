@@ -1,0 +1,117 @@
+-- shuffle join: the filter goes below the shuffle
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression
+                      ShuffleExchange (xo)
+                        Filter
+                          ReadFromMergeTree (default.t_doc_orders)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.c_id)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (xc)
+                          Expression
+                            ReadFromMergeTree (default.t_doc_customers)
+560	281280
+560	281280
+-- broadcast join: the server that runs the task adds the filter
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression (Change column names to column identifiers)
+                      Expression
+                        ReadFromMergeTree (default.t_doc_orders)
+                    Expression (Change column names to column identifiers)
+                      BroadcastExchange (xc)
+                        Expression
+                          ReadFromMergeTree (default.t_doc_customers)
+560	281280
+560	281280
+-- the filters drop rows before they come to the join
+06330_broadcast	1	1
+06330_shuffle	1	1
+-- two joins: both filters go to the first read
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression
+                      ShuffleExchange (xj)
+                        Expression
+                          JoinLogical
+                            Expression
+                              ShuffleExchange (xo)
+                                Filter
+                                  Filter
+                                    ReadFromMergeTree (default.t_doc_orders)
+                            BuildRuntimeFilter (Build runtime join filter on __table2.c_id)
+                              Expression (Change column names to column identifiers)
+                                ShuffleExchange (xc)
+                                  Expression
+                                    ReadFromMergeTree (default.t_doc_customers)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.d_id)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (xd)
+                          Expression (Project names)
+                            Expression (Projection)
+                              Expression (Change column names to column identifiers)
+                                Expression
+                                  Filter
+                                    ReadFromMergeTree (default.t_doc_customers)
+10	945
+10	945
+-- a limit below the join
+28	8050
+28	8050
+-- a left join returns the rows without a match
+2000	999000
+2000	999000
+-- the key of the join is an aggregate
+30	1449
+30	1449
+-- a window function with another partition
+560	697860
+560	697860
+-- a function that counts the rows of its block
+560	558040
+560	558040
+-- a rollup
+28	1280280
+28	1280280
+-- a filter with rows that `fill` adds
+27	1575
+27	1575
+-- a cube
+28	1280280
+28	1280280
+-- grouping sets
+28	1280280
+28	1280280
+-- a limit for each value of another column
+280	139540
+280	139540
+-- the key of the join is an element of an array
+1100	554190
+1100	554190
+-- an `asof` join: without a row that the filter drops it would take another row
+22	7658
+22	7658

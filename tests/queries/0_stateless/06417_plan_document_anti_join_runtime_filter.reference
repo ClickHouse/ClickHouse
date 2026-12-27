@@ -1,0 +1,23 @@
+-- one node
+1000	5044500	143
+1000	5044500	143
+-- one node, a key that can be `NULL`
+2372	11896185	1429
+2372	11896185	1429
+-- one node, `right anti`
+2372	11896185	1429
+2372	11896185	1429
+-- a cluster
+1000	5044500	143
+1000	5044500	143
+-- a cluster, a key that can be `NULL`
+2372	11896185	1429
+2372	11896185	1429
+-- a cluster, `right anti`
+2372	11896185	1429
+2372	11896185	1429
+-- one more condition: a row with an equal key can be a row without a match
+5590	16723755	799
+5590	16723755	799
+-- the filter drops rows before they come to the join
+1	1

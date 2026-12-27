@@ -1,0 +1,19 @@
+-- an alias like a name of the planner
+1	101
+2	102
+3	103
+-- the same value with both names
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_names", "columns": ["x"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["x", "x AS `__table1.x`"]}]}
+-- `blockSize` after a filter
+2
+3
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_names", "columns": ["x"], "filter": "y > 1"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "blockSize() = 2"},
+  {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["x AS x_2"]},
+  {"id": "sort_4", "op": "sort", "input": "project_3", "by": ["x_2 ASC"]},
+  {"id": "project_5", "op": "project", "input": "sort_4", "columns": ["x_2 AS x"]}]}
+2
+3

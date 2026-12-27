@@ -1,0 +1,24 @@
+-- The strictness of a join: `all`
+5
+5
+5
+-- The strictness of a join: `any`
+2
+2
+-- `additional_result_filter`: a node below the result changes the column
+3
+4
+3
+4
+-- Only the result has the column
+7
+7
+-- After the limit
+2
+2
+-- Not in the plan of a set and not in the plan of a scalar
+2	1
+2	1
+-- In a plan with exchanges
+1	4
+1	4

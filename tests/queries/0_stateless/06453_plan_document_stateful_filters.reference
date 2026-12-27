@@ -1,0 +1,39 @@
+-- the second filter is stateful
+2
+4
+6
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "y > 1"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "(rowNumberInBlock() % 2) = 0"},
+  {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["x AS x_2"]},
+  {"id": "sort_4", "op": "sort", "input": "project_3", "by": ["x_2 ASC"]},
+  {"id": "project_5", "op": "project", "input": "sort_4", "columns": ["x_2 AS x"]}]}
+-- the first filter is stateful
+1
+5
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "(rowNumberInAllBlocks() % 2) = 0"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "(rowNumberInAllBlocks() % 2) = 0"},
+  {"id": "project_3", "op": "project", "input": "filter_2", "columns": ["x AS x_2"]},
+  {"id": "sort_4", "op": "sort", "input": "project_3", "by": ["x_2 ASC"]},
+  {"id": "project_5", "op": "project", "input": "sort_4", "columns": ["x_2 AS x"]}]}
+-- `PREWHERE` and a stateful `WHERE`
+2
+4
+6
+{"version": 1, "result": "sort_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "y > 1"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "(rowNumberInBlock() % 2) = 0"},
+  {"id": "sort_3", "op": "sort", "input": "filter_2", "by": ["x ASC"]}]}
+-- a document with the two filters
+2
+4
+6
+{"version": 1, "result": "sort_3", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "y > 1"},
+  {"id": "filter_2", "op": "filter", "input": "read_1", "condition": "(rowNumberInBlock() % 2) = 0"},
+  {"id": "sort_3", "op": "sort", "input": "filter_2", "by": ["x ASC"]}]}
+-- filters without a stateful function are one condition
+{"version": 1, "result": "sort_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_stateful", "columns": ["x"], "filter": "(y > 1) AND (x < 5)"},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["x ASC"]}]}

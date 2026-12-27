@@ -1,0 +1,76 @@
+-- the conditions in the order of the document
+Expression
+Actions: INPUT : 0 -> s String : 0
+         ALIAS s :: 0 -> __table1.s String : 1
+         ALIAS __table1.s :: 1 -> s String : 0
+Positions: 0
+  ReadFromMergeTree (default.t_local_prewhere)
+  ReadType: Default
+  Parts: 2
+  Granules: 32
+  Prewhere info
+  Need filter: 1
+    Prewhere filter
+    Prewhere filter column: and(equals(__table1.c, 3_UInt8), greater(__table1.b, 90_UInt8)) (removed)
+    Actions: INPUT : 0 -> c UInt64 : 0
+             INPUT : 1 -> b UInt64 : 1
+             COLUMN Const(UInt8) -> 3_UInt8 UInt8 : 2
+             COLUMN Const(UInt8) -> 90_UInt8 UInt8 : 3
+             FUNCTION equals(c :: 0, 3_UInt8 :: 2) -> equals(__table1.c, 3_UInt8) UInt8 : 4
+             FUNCTION greater(b :: 1, 90_UInt8 :: 3) -> greater(__table1.b, 90_UInt8) UInt8 : 2
+             FUNCTION and(equals(__table1.c, 3_UInt8) :: 4, greater(__table1.b, 90_UInt8) :: 2) -> and(equals(__table1.c, 3_UInt8), greater(__table1.b, 90_UInt8)) UInt8 : 3
+    Positions: 3
+Expression
+Actions: INPUT : 0 -> s String : 0
+         ALIAS s :: 0 -> __table1.s String : 1
+         ALIAS __table1.s :: 1 -> s String : 0
+Positions: 0
+  ReadFromMergeTree (default.t_local_prewhere)
+  ReadType: Default
+  Parts: 2
+  Granules: 32
+  Prewhere info
+  Need filter: 1
+    Prewhere filter
+    Prewhere filter column: and(greater(__table1.b, 90_UInt8), equals(__table1.c, 3_UInt8)) (removed)
+    Actions: INPUT : 0 -> b UInt64 : 0
+             INPUT : 1 -> c UInt64 : 1
+             COLUMN Const(UInt8) -> 90_UInt8 UInt8 : 2
+             COLUMN Const(UInt8) -> 3_UInt8 UInt8 : 3
+             FUNCTION greater(b :: 0, 90_UInt8 :: 2) -> greater(__table1.b, 90_UInt8) UInt8 : 4
+             FUNCTION equals(c :: 1, 3_UInt8 :: 3) -> equals(__table1.c, 3_UInt8) UInt8 : 2
+             FUNCTION and(greater(__table1.b, 90_UInt8) :: 4, equals(__table1.c, 3_UInt8) :: 2) -> and(greater(__table1.b, 90_UInt8), equals(__table1.c, 3_UInt8)) UInt8 : 3
+    Positions: 3
+-- the rows of the document, then of the query
+18047	96	33
+18047	96	33
+-- FINAL: a condition on a column out of the sorting key stays above the read
+Expression
+Actions: INPUT : 0 -> __table1.s String : 0
+         ALIAS __table1.s :: 0 -> s String : 1
+Positions: 1
+  Filter
+  Filter column: and(equals(__table1.c, 3_UInt8), greater(__table1.b, 90_UInt8)) (removed)
+  Actions: INPUT : 0 -> s String : 0
+           INPUT : 1 -> c UInt64 : 1
+           INPUT :: 2 -> b UInt64 : 2
+           COLUMN Const(UInt8) -> 3_UInt8 UInt8 : 3
+           ALIAS s :: 0 -> __table1.s String : 4
+           FUNCTION equals(c :: 1, 3_UInt8 :: 3) -> equals(__table1.c, 3_UInt8) UInt8 : 0
+           ALIAS equals(__table1.c, 3_UInt8) :: 0 -> and(equals(__table1.c, 3_UInt8), greater(__table1.b, 90_UInt8)) UInt8 : 3
+  Positions: 3 4
+    ReadFromMergeTree (default.t_local_prewhere)
+    ReadType: Default
+    FINAL: 1
+    Parts: 2
+    Granules: 32
+    Prewhere info
+    Need filter: 1
+      Prewhere filter
+      Prewhere filter column: greater(__table1.b, 90_UInt8) (removed)
+      Actions: INPUT : 0 -> b UInt64 : 0
+               COLUMN Const(UInt8) -> 90_UInt8 UInt8 : 1
+               FUNCTION greater(b : 0, 90_UInt8 :: 1) -> greater(__table1.b, 90_UInt8) UInt8 : 2
+      Positions: 2 0
+10910	58	20
+10910	58	20

@@ -6,32 +6,39 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/IColumn.h>
+#include <Core/InterpolateDescription.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BroadcastReceiveStep.h>
 #include <Processors/QueryPlan/BroadcastSendStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/GatherReceiveStep.h>
 #include <Processors/QueryPlan/GatherSendStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
+#include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
+#include <Processors/QueryPlan/Optimizations/keyTypeBreaksHashSharding.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
 #include <Processors/QueryPlan/ShuffleReceiveStep.h>
 #include <Processors/QueryPlan/ShuffleSendStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
 
@@ -217,6 +224,13 @@ bool dagContainsNonDeterministicFunction(const ActionsDAG & dag)
     return false;
 }
 
+bool hasExchange(const QueryPlan::Node & root)
+{
+    checkStackSize();
+    return dynamic_cast<const LogicalExchangeStep *>(root.step.get())
+        || std::ranges::any_of(root.children, [](const auto * child) { return hasExchange(*child); });
+}
+
 bool dagGivesSameValuesOnEachServer(const ActionsDAG & dag)
 {
     /// A folded constant is a COLUMN node, and the plan carries its value. The value of `__getScalar` goes with the plan too.
@@ -230,6 +244,41 @@ bool dagGivesSameValuesOnEachServer(const ActionsDAG & dag)
         && std::ranges::all_of(dag.getNodes(), [&](const auto & node) { return allNodeFunctions(node, has_same_values); });
 }
 
+bool anyExpressionOfStep(const IQueryPlanStep & step, const std::function<bool(const ActionsDAG &)> & predicate)
+{
+    if (const auto * filter = typeid_cast<const FilterStep *>(&step))
+        return predicate(filter->getExpression());
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+        return predicate(expression->getExpression());
+    /// The `ON` conditions, the residual filter and the actions after the join are nodes of this one DAG.
+    if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
+        return predicate(join->getActionsDAG());
+    if (const auto * totals_having = typeid_cast<const TotalsHavingStep *>(&step))
+        return totals_having->getActions() && predicate(*totals_having->getActions());
+    if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(&step))
+        return array_join->getElementFilter() && predicate(*array_join->getElementFilter());
+    if (const auto * limit_range = typeid_cast<const LimitRangeStep *>(&step))
+        return predicate(limit_range->getConditions());
+    if (const auto * filling = typeid_cast<const FillingStep *>(&step))
+        return filling->getInterpolateDescription() && predicate(filling->getInterpolateDescription()->actions);
+    if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(&step))
+    {
+        const auto row_level_filter = read->getRowLevelFilter();
+        const auto prewhere = read->getPrewhereInfo();
+        return (row_level_filter && predicate(row_level_filter->actions)) || (prewhere && predicate(prewhere->prewhere_actions));
+    }
+    return false;
+}
+
+bool dependsOnRowsOfTask(const IQueryPlanStep & step)
+{
+    if (anyExpressionOfStep(step, dagContainsNonDeterministicFunction))
+        return true;
+    /// A read computes a column from its `DEFAULT` in the parts that lack the column. This is not an expression of the step.
+    const auto * read = typeid_cast<const ReadFromMergeTree *>(&step);
+    return read && read->computesColumnsNonDeterministically(DeterminismScope::OneQuery);
+}
+
 bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
 {
     const auto * merge_tree_read = typeid_cast<const ReadFromMergeTree *>(&read);
@@ -241,6 +290,55 @@ bool givesSameRowsInEachRun(const SourceStepWithFilter & read)
         return false;
     const auto row_level_filter = read.getRowLevelFilter();
     return !row_level_filter || dagGivesSameValuesOnEachServer(row_level_filter->actions);
+}
+
+bool givesSameRowsInEachRun(const JoinStepLogical & join)
+{
+    const auto & join_operator = join.getJoinOperator();
+    switch (join_operator.strictness)
+    {
+        case JoinStrictness::Any:
+        case JoinStrictness::RightAny:
+        case JoinStrictness::Asof:
+            return false;
+        case JoinStrictness::Semi:
+        {
+            /// The columns of the other input have the values of any one of the rows that match.
+            const auto & other_input = join.getInputHeaders().at(isLeft(join_operator.kind) ? 1 : 0);
+            ActionsDAG::NodeRawConstPtrs outputs;
+            for (const auto * output : join.getActionsDAG().getOutputs())
+                if (join.getOutputHeader()->has(output->result_name))
+                    outputs.push_back(output);
+            const auto used_columns = ActionsDAG::cloneSubDAG(outputs, /*remove_aliases=*/ false).getRequiredColumnsNames();
+            if (std::ranges::any_of(used_columns, [&](const auto & name) { return other_input->has(name); }))
+                return false;
+            break;
+        }
+        default:
+            break;
+    }
+    return dagGivesSameValuesOnEachServer(join.getActionsDAG());
+}
+
+bool hashBringsMatchingRowsTogether(const JoinStepLogical & join, const DataTypePtr & left_key, const DataTypePtr & right_key)
+{
+    /// Values that the join does not compare exactly can match with different hashes, such as a `FixedString` and a
+    /// `String` (`'a\0\0'` and `'a'`).
+    if (!JoinCommon::isExactJoinKeyEquality(left_key, right_key))
+        return false;
+
+    /// A merge join compares the values, so it finds a match for two `NaN` with different bits, or for `-0.` and `0.`.
+    /// A hash join compares the bits, as the hash of the exchange does.
+    const auto is_merge = [](JoinAlgorithm algorithm)
+    {
+        return algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE
+            || algorithm == JoinAlgorithm::PARTIAL_MERGE || algorithm == JoinAlgorithm::PREFER_PARTIAL_MERGE
+            || algorithm == JoinAlgorithm::AUTO;
+    };
+    const auto planned_algorithm = join.getPlannedAlgorithm();
+    const bool can_be_merge = std::ranges::any_of(join.getJoinSettings().join_algorithms, is_merge)
+        || (planned_algorithm && is_merge(*planned_algorithm));
+    return !can_be_merge || (!keyTypeBreaksHashSharding(*left_key) && !keyTypeBreaksHashSharding(*right_key));
 }
 
 namespace
