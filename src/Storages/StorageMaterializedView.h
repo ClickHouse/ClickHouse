@@ -123,9 +123,6 @@ public:
     std::optional<bool> refreshTargetKeepsDataOnlyInMemory(DeferredTable deferred_table) const;
     StorageID getTargetTableId() const;
 
-    /// The source table of an incremental refreshable view, `nullopt` for other views.
-    std::optional<StorageID> tryGetIncrementalRefreshSourceId(const ContextPtr & local_context) const;
-
     /// Throws if `table_id` is the source of an incremental refreshable view: the view's cursor would be applied to another table.
     /// With `is_drop_database`, views from the same database are ignored, because they are dropped first.
     static void checkTableIsNotIncrementalRefreshSource(const StorageID & table_id, const ContextPtr & local_context, bool is_drop_database);

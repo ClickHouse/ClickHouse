@@ -3094,12 +3094,6 @@ void DatabaseReplicated::renameTable(ContextPtr local_context, const String & ta
             new_table_dependencies = getDependenciesFromCreateQuery(global_context, new_table, new_table_query, local_context->getCurrentDatabase()).dependencies;
         else if (settings[Setting::check_table_dependencies])
             new_table_dependencies = getLoadingDependenciesFromCreateQuery(global_context, new_table, new_table_query);
-        /// The implicit drop also refuses to drop the source of an incremental refreshable view regardless of the settings.
-        if (const auto * new_view = typeid_cast<const StorageMaterializedView *>(getTable(table_name, local_context).get()))
-        {
-            if (auto source_id = new_view->tryGetIncrementalRefreshSourceId(local_context))
-                new_table_dependencies.insert(source_id->getQualifiedName());
-        }
         addInnerTableIds(
             *getTable(to_table_name, local_context), local_context, tables_being_restarted.load() == 0, new_table_dependencies, replaced_inner_tables);
     }

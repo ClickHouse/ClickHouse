@@ -1558,26 +1558,6 @@ void StorageMaterializedView::onActionLockRemove(StorageActionBlockType action_t
         refresher->start();
 }
 
-std::optional<StorageID> StorageMaterializedView::tryGetIncrementalRefreshSourceId(const ContextPtr & local_context) const
-{
-    /// The override also looks up the target table, which may be unreachable.
-    auto metadata = IStorage::getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
-    const auto * refresh_strategy = metadata->refresh ? metadata->refresh->as<ASTRefreshStrategy>() : nullptr;
-    if (!refresh_strategy || !refresh_strategy->isIncremental())
-        return std::nullopt;
-
-    auto * source_table_expr = tryGetIncrementalSourceTableExpression(metadata->getSelectQuery().select_query, /*can_throw*/ false);
-    if (!source_table_expr)
-        return std::nullopt;
-    const auto * identifier = source_table_expr->database_and_table_name->as<ASTTableIdentifier>();
-    if (!identifier)
-        return std::nullopt;
-    auto source_id = identifier->getTableId();
-    if (source_id.database_name.empty())
-        source_id.database_name = getStorageID().database_name;
-    return source_id;
-}
-
 void StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(const StorageID & table_id, const ContextPtr & local_context, bool is_drop_database)
 {
     auto & catalog = DatabaseCatalog::instance();
@@ -1589,10 +1569,24 @@ void StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(const Stor
         auto view = std::dynamic_pointer_cast<StorageMaterializedView>(catalog.tryGetTable(dependent_id, local_context));
         if (!view)
             continue;
-        auto source_id = view->tryGetIncrementalRefreshSourceId(local_context);
+        /// The override also looks up the target table, which may be unreachable.
+        auto metadata = view->IStorage::getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
+        const auto * refresh_strategy = metadata->refresh ? metadata->refresh->as<ASTRefreshStrategy>() : nullptr;
+        if (!refresh_strategy || !refresh_strategy->isIncremental())
+            continue;
+
+        auto * source_table_expr = tryGetIncrementalSourceTableExpression(metadata->getSelectQuery().select_query, /*can_throw*/ false);
+        if (!source_table_expr)
+            continue;
+        const auto * identifier = source_table_expr->database_and_table_name->as<ASTTableIdentifier>();
+        if (!identifier)
+            continue;
+        auto source_id = identifier->getTableId();
+        if (source_id.database_name.empty())
+            source_id.database_name = view->getStorageID().database_name;
 
         /// The cursor is in the source's block-number space, so another table under the same name would be read from a stale cursor.
-        if (source_id && source_id->database_name == table_id.database_name && source_id->table_name == table_id.table_name)
+        if (source_id.database_name == table_id.database_name && source_id.table_name == table_id.table_name)
             throw Exception(ErrorCodes::HAVE_DEPENDENT_OBJECTS,
                 "Cannot drop, rename or exchange table {}, because it is the source of incremental refreshable materialized view {}. "
                 "Drop the view first",

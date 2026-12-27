@@ -44,11 +44,6 @@ check_replace --check_referential_table_dependencies=0 --check_table_dependencie
     CREATE OR REPLACE MATERIALIZED VIEW ${DB}.owner ENGINE = MergeTree ORDER BY x AS SELECT x FROM ${DB}.src"
 ${CLIENT} -q "DROP VIEW ${DB}.consumer SYNC"
 
-# The new table itself is an incremental refreshable view reading the replaced inner table.
-check_replace --check_referential_table_dependencies=0 --check_table_dependencies=1 -q "
-    CREATE OR REPLACE MATERIALIZED VIEW ${DB}.owner REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO ${DB}.dst EMPTY
-    AS SELECT x FROM ${DB}.\`${INC_INNER}\`"
-
 # Without dependents the replacement succeeds and removes the inner table with its node.
 ${CLIENT} -q "CREATE OR REPLACE MATERIALIZED VIEW ${DB}.owner ENGINE = MergeTree ORDER BY x AS SELECT x FROM ${DB}.src"
 check_replace -q "SELECT 1 FORMAT Null"
