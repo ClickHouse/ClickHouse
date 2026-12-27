@@ -386,7 +386,6 @@ void RecordBatchEncoder::encodeValues(
         }
         case TypeIndex::Decimal32: case TypeIndex::Decimal64:
         {
-            /// Arrow stores them as 128-bit decimals.
             PODArray<Int128> widened(num_rows);
             auto widen = [&](const auto & data)
             {

@@ -419,7 +419,6 @@ void rejectUnionFields(const ArrowFields & fields)
 ArrowSchema parseSchema(const flatbuf::Schema & schema, flatbuf::MetadataVersion version)
 {
     ArrowSchema result;
-    /// Buffers in the other byte order are converted by `RecordBatchDecoder::convertBuffersToNativeEndian`.
     result.little_endian = schema.endianness() == flatbuf::Endianness_Little;
 
     const auto * fields = schema.fields();

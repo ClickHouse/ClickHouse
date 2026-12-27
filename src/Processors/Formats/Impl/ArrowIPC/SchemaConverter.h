@@ -133,7 +133,6 @@ struct ArrowSchema
 {
     ArrowFields fields;
     KeyValueMetadata custom_metadata;
-    /// The byte order of the file.
     bool little_endian = true;
 
     [[nodiscard]] bool isNativeEndian() const { return little_endian == (std::endian::native == std::endian::little); }

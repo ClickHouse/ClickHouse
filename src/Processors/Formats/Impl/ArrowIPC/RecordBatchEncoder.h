@@ -25,7 +25,6 @@ namespace DB::ArrowIPC
 class RecordBatchEncoder
 {
 public:
-    /// `byte_order_` is the byte order of the values in the body. Arrow IPC is written as little-endian on every host.
     explicit RecordBatchEncoder(const FormatSettings & settings_, std::endian byte_order_ = std::endian::little)
         : settings(settings_), byte_order(byte_order_)
     {

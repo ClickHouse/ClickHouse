@@ -446,7 +446,6 @@ private:
     /// For BinaryView/Utf8View columns: the per-field count of variadic data buffers.
     VectorWithMemoryTracking<Int64> variadic_counts;
     size_t variadic_index = 0;
-    /// Set during `convertBuffersToNativeEndian`: `advanceField` byte-swaps the buffers it passes.
     bool swap_bytes = false;
     UnorderedSetWithMemoryTracking<const ArrowField *> undeclared_null_fields;
 };
