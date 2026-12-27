@@ -32,7 +32,9 @@
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Storages/Statistics/Statistics.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageView.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageDummy.h>
@@ -2463,6 +2465,24 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet cleared_columns;
     NameSet renamed_columns;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
+    auto check_codec_is_applied = [&](const AlterCommand & command)
+    {
+        if (isSecondaryDDLReplay(context))
+            return;
+        /// An `Alias` forwards the ALTER to the last table of its chain.
+        StoragePtr storage = table;
+        if (const auto * alias = table->as<StorageAlias>())
+        {
+            const auto [target_database, target_table] = alias->getTargetChain().back();
+            storage = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), context);
+        }
+        if (storage && StorageFactory::instance().refusesColumnCodecs(storage->getName()))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't apply column codecs, so column {} cannot have {}",
+                storage->getName(), backQuote(command.column_name), command.codec->formatForErrorMessage());
+    };
+    /// Not on the replay of a committed `Replicated` database entry, which an older version may have accepted.
+    DataTypeValidationSettings type_name_depth_settings;
+    type_name_depth_settings.validate_type_name_depth = !isSecondaryDDLReplay(context);
     for (size_t i = 0; i < size(); ++i)
     {
         const auto & command = (*this)[i];
@@ -2540,6 +2560,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
             if (command.codec)
             {
+                check_codec_is_applied(command);
                 CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
                     command.codec,
                     command.data_type,
@@ -2552,7 +2573,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             /// same ALTER that targets a real flattened child (e.g. RENAME COLUMN `n.b`) sees it.
             for (auto & col : columnsAddedByAlter(all_columns, ColumnDescription(column_name, command.data_type),
                                                   context, command.if_not_exists, share_nested))
+            {
+                validateDataType(col.type, type_name_depth_settings);
                 all_columns.add(std::move(col));
+            }
         }
         else if (command.type == AlterCommand::MODIFY_COLUMN)
         {
@@ -2593,6 +2617,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     && (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized);
                 if (all_columns.hasAlias(column_name) && !becomes_physical)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot specify codec for column type ALIAS");
+                check_codec_is_applied(command);
                 /// The type is optional here, and a codec can resolve differently per type, so
                 /// validate against the type the column will have, as `apply` does.
                 CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
@@ -2637,6 +2662,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             if (command.data_type)
             {
                 validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
+                validateDataType(command.data_type, type_name_depth_settings);
                 validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
                 checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 
