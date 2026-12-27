@@ -3103,8 +3103,15 @@ This codec is experimental and requires `SET enable_gdeflate_codec = 1` to use.
 ### Obsolete: SZ3 {#sz3}
 
 The experimental `SZ3` codec was removed in version 27.1.
-This version does not read data compressed with it.
-Before you upgrade, change the codec of such columns with `ALTER TABLE ... MODIFY COLUMN ... CODEC(...)`, then rewrite the existing parts with `OPTIMIZE TABLE ... FINAL`.
+Version 27.1 and later do not read data compressed with it, and do not load a table that declares it.
+
+Before you upgrade:
+
+1. Find the tables that declare the codec: `SELECT database, name FROM system.tables WHERE create_table_query ILIKE '%SZ3%'`.
+2. Change the codec with `ALTER TABLE ... MODIFY COLUMN ... CODEC(...)`. If a `TTL ... RECOMPRESS` clause names the codec, change it with `ALTER TABLE ... MODIFY TTL`.
+3. Rewrite the existing parts with `OPTIMIZE TABLE ... FINAL SETTINGS optimize_skip_merged_partitions = 0, optimize_throw_if_noop = 1`.
+
+`Log`, `TinyLog` and `StripeLog` tables do not support these `ALTER` and `OPTIMIZE` queries. Copy their data into a new table instead.
 
 ### Choosing between LZ4, ZXC and ZSTD {#choosing-between-lz4-zxc-and-zstd}
 
