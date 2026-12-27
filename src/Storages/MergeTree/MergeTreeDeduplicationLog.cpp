@@ -266,9 +266,19 @@ size_t MergeTreeDeduplicationLog::loadSingleLog(const std::string & path)
         MergeTreeDeduplicationLogRecord record;
         readRecord(record, *read_buf);
         if (record.operation == MergeTreeDeduplicationOp::DROP)
+        {
             deduplication_map.erase(record.block_id);
+        }
         else
+        {
+            /// The logs are replayed in the order of their numbers, so a later `ADD` of the same block id is the newer
+            /// one, and it replaces the earlier: the part of the earlier one may be gone without a `DROP` record for it.
+            /// Under `leader_election` a former leader may upload its log after its successor has dropped that part
+            /// without knowing the block id and inserted the block again: the log of the former leader has a smaller
+            /// number, and keeping its `ADD` would bind the block id to the dropped part instead of the live one.
+            deduplication_map.erase(record.block_id);
             deduplication_map.insert(record.block_id, MergeTreePartInfo::fromPartName(record.part_name, format_version));
+        }
         total_entries++;
     }
     return total_entries;
