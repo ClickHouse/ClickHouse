@@ -93,12 +93,12 @@ void restoreStreamingAuxiliaryColumns(ActionsDAG & actions, const StreamSettings
     actions.tryRestoreColumn(BlockOffsetColumn::name);
 
     /// These columns are needed for watermark calculation.
-    if (stream_settings.watermark)
+    if (stream_settings.time)
     {
-        actions.tryRestoreColumn(stream_settings.watermark->time_attribute_column);
+        actions.tryRestoreColumn(stream_settings.time->event_time_column);
 
         const auto metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/false);
-        const auto source_columns = collectWatermarkSourceColumns(stream_settings.watermark->expression, metadata->getColumns().getAllPhysical(), context);
+        const auto source_columns = collectWatermarkSourceColumns(stream_settings.time->watermark_expression, metadata->getColumns().getAllPhysical(), context);
         for (const auto & source_column : source_columns)
             actions.tryRestoreColumn(source_column);
     }
@@ -136,8 +136,9 @@ Names makeColumnsToRead(Names columns, const StreamSettings & stream_settings, c
         if (!std::ranges::contains(columns, aux_name))
             columns.push_back(aux_name);
 
-    if (stream_settings.watermark && !std::ranges::contains(columns, stream_settings.watermark->time_attribute_column))
-        columns.push_back(stream_settings.watermark->time_attribute_column);
+    if (stream_settings.time)
+        if (!std::ranges::contains(columns, stream_settings.time->event_time_column))
+            columns.push_back(stream_settings.time->event_time_column);
 
     for (const auto * filter : {&row_level_filter, &prewhere_filter})
         if (filter->has_value())
