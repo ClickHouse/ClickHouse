@@ -5,6 +5,7 @@
 -- A commit that adds a snapshot applies a lowered `iceberg_metadata_previous_versions_max` even if the metadata
 -- file it replaces is already the last `metadata-log` entry, as after a schema change.
 
+SET allow_nondeterministic_engine_arguments = 1;
 SET allow_insert_into_iceberg = 1;
 SET allow_experimental_iceberg_compaction = 0;
 SET use_iceberg_metadata_files_cache = 0;
