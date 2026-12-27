@@ -251,7 +251,7 @@ void registerTableFunctionExplain(TableFunctionFactory & factory)
 └──────────────┘
 )"}},
             .category = FunctionDocumentation::Category::TableFunction
-        }, SecretArgumentsSpec{});
+        }, SecretArgumentsSpec{}, {.is_expression_argument_fn = [](const ASTs &, size_t position) { return position == 2; }});
 }
 
 }

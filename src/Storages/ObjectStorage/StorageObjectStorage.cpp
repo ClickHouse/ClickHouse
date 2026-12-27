@@ -85,6 +85,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int ACCESS_DENIED;
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int CANNOT_DETECT_FORMAT;
 }
 
 namespace FailPoints
@@ -245,6 +246,7 @@ StorageObjectStorage::StorageObjectStorage(
     const bool creating_new_storage = !is_table_function && !is_datalake_query && mode == LoadingStrictnessLevel::CREATE
         && (!columns_in_table_or_function_definition.empty() || columnless_catalog_create);
 
+    const bool is_stored_definition = configuration->is_replayed_definition || configuration->arguments_from_stored_definition;
     const bool need_resolve_columns_or_format = columns_in_table_or_function_definition.empty() || (configuration->format == "auto");
     const bool need_resolve_sample_path = context->getSettingsRef()[Setting::use_hive_partitioning]
         && !configuration->partition_strategy
@@ -324,7 +326,22 @@ StorageObjectStorage::StorageObjectStorage(
     }
 
     if (need_resolve_columns_or_format)
-        resolveSchemaAndFormat(columns, configuration->format, object_storage, configuration, format_settings, sample_path, context);
+    {
+        try
+        {
+            resolveSchemaAndFormat(columns, configuration->format, object_storage, configuration, format_settings, sample_path, context);
+        }
+        catch (const Poco::Exception &)
+        {
+            /// A stored definition loads with the format unresolved: its reads and writes detect it again, see `checkHeadersAndFormat`.
+            /// The HTTP requests of a wildcard `URL` table throw a `Poco::Exception`, not an `Exception`.
+            if (!configuration->may_keep_format_unresolved || configuration->format != "auto" || columns_in_table_or_function_definition.empty())
+                throw;
+            tryLogCurrentException(log, "Cannot detect the format, it stays unresolved", LogsLevel::warning);
+            format_unresolved = true;
+            validateSupportedColumns(columns, *configuration);
+        }
+    }
     else
         validateSupportedColumns(columns, *configuration);
 
@@ -333,7 +350,7 @@ StorageObjectStorage::StorageObjectStorage(
     hive_partitioning_sample_path_deferred = !is_table_function && need_resolve_sample_path && !need_resolve_columns_or_format;
 
     if (updated_configuration && sample_path.empty() && need_resolve_sample_path
-        && !hive_partitioning_sample_path_deferred && !configuration->partition_strategy)
+        && !hive_partitioning_sample_path_deferred && !configuration->partition_strategy && !format_unresolved)
     {
         try
         {
@@ -341,18 +358,27 @@ StorageObjectStorage::StorageObjectStorage(
         }
         catch (...)
         {
-            /// A path the reader refuses - a malformed or an unbounded glob, or one whose regexp
-            /// cannot be compiled - fails the same way whenever the table is read, so it is reported
-            /// here as well instead of being downgraded to a listing failure that only leaves the
-            /// hive columns unresolved.
-            if (isPathRefusedByReader(getCurrentExceptionCode()))
-                throw;
+            /// A stored definition still loads: its first use lists again, see `resolveHivePartitioningSamplePathIfDeferred`.
+            if (is_stored_definition)
+            {
+                tryLogCurrentException(log, "Failed to list object storage, hive partitioning is resolved on first use", LogsLevel::warning);
+                hive_partitioning_sample_path_deferred = true;
+            }
+            else
+            {
+                /// A path the reader refuses - a malformed or an unbounded glob, or one whose regexp
+                /// cannot be compiled - fails the same way whenever the table is read, so it is reported
+                /// here as well instead of being downgraded to a listing failure that only leaves the
+                /// hive columns unresolved.
+                if (isPathRefusedByReader(getCurrentExceptionCode()))
+                    throw;
 
-            LOG_WARNING(
-                log,
-                "Failed to list object storage, cannot use hive partitioning. "
-                "Error: {}",
-                getCurrentExceptionMessage(true));
+                LOG_WARNING(
+                    log,
+                    "Failed to list object storage, cannot use hive partitioning. "
+                    "Error: {}",
+                    getCurrentExceptionMessage(true));
+            }
         }
     }
 
@@ -375,7 +401,8 @@ StorageObjectStorage::StorageObjectStorage(
     hive_partitioning_columns.set(std::make_unique<const HivePartitioningColumns>(
         HivePartitioningColumns{std::move(hive_partition_columns), std::move(file_columns)}));
 
-    bool format_supports_prewhere = FormatFactory::instance().checkIfFormatSupportsPrewhere(configuration->format, context, format_settings);
+    bool format_supports_prewhere
+        = !format_unresolved && FormatFactory::instance().checkIfFormatSupportsPrewhere(configuration->format, context, format_settings);
 
     /// TODO: Known problems with datalake prewhere:
     ///  * If the iceberg table went through schema evolution, columns read from file may need to
@@ -470,6 +497,8 @@ String StorageObjectStorage::getName() const
 
 bool StorageObjectStorage::prefersLargeBlocks() const
 {
+    if (format_unresolved)
+        return false;
     return FormatFactory::instance().checkIfOutputFormatPrefersLargeBlocks(configuration->format);
 }
 
@@ -495,6 +524,8 @@ size_t StorageObjectStorage::getMaxReadStreams(size_t num_streams, ContextPtr)
 
 bool StorageObjectStorage::supportsSubsetOfColumns(const ContextPtr & context) const
 {
+    if (format_unresolved)
+        return false;
     return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(configuration->format, context, format_settings);
 }
 
@@ -605,13 +636,24 @@ void StorageObjectStorage::resolveHivePartitioningSamplePathIfDeferred(const Con
     inference_context->setSetting("use_hive_partitioning", true);
 
     std::string sample_path;
+    bool checking_headers = false;
     try
     {
         configuration->update(object_storage, access_context);
+
+        /// After `update`, which can replace the client with one built from the current endpoint settings.
+        checking_headers = true;
+        configuration->checkHeaders(access_context, *object_storage);
+        checking_headers = false;
+
         sample_path = getPathSample(access_context);
     }
     catch (...)
     {
+        /// A forbidden header refuses the query: it is not an endpoint failure.
+        if (checking_headers)
+            throw;
+
         /// A query running without hive partitioning may silently return different results.
         if (query_context->getSettingsRef()[Setting::throw_on_hive_partitioning_resolution_failure])
             throw;
@@ -671,6 +713,22 @@ void StorageObjectStorage::resolveHivePartitioningSamplePathIfDeferred(const Con
     setInMemoryMetadata(new_metadata);
 
     hive_partitioning_sample_path_resolved = true;
+}
+
+void StorageObjectStorage::checkHeadersAndFormat(const ContextPtr & context) const
+{
+    configuration->checkHeaders(context, *object_storage);
+    if (!format_unresolved)
+        return;
+
+    /// Throws the reason if the format still cannot be detected.
+    std::string sample_path;
+    resolveFormatFromData(object_storage, configuration, format_settings, sample_path, context);
+    throw Exception(
+        ErrorCodes::CANNOT_DETECT_FORMAT,
+        "The format of table {0} was not detected when the table was loaded. "
+        "It can be detected now: run DETACH TABLE {0} and ATTACH TABLE {0}",
+        getStorageID().getFullTableName());
 }
 
 void StorageObjectStorage::updateExternalDynamicMetadataIfExists(ContextPtr query_context)
@@ -786,6 +844,10 @@ std::optional<UInt64> StorageObjectStorage::totalBytes(ContextPtr query_context)
 StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) const
 {
     if (!has_cluster_variant || is_table_function || distributed_processing)
+        return nullptr;
+
+    /// The table's own `read` reports why its format is unresolved.
+    if (format_unresolved)
         return nullptr;
 
     if (context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
@@ -941,6 +1003,8 @@ void StorageObjectStorage::read(
         configuration->update(object_storage, local_context);
     }
 
+    /// After `update`, which can replace the client with one built from the current endpoint settings.
+    checkHeadersAndFormat(local_context);
 
     if (configuration->partition_strategy && configuration->partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE)
     {
@@ -1063,6 +1127,8 @@ SinkToStoragePtr StorageObjectStorage::write(
     {
         configuration->update(object_storage, local_context);
     }
+
+    checkHeadersAndFormat(local_context);
 
     return createSink(
         configuration, object_storage, storage_id, format_settings, catalog, metadata_snapshot, local_context,

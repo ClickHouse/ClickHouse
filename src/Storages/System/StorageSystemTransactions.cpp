@@ -43,11 +43,16 @@ void StorageSystemTransactions::fillData(MutableColumns & res_columns, ContextPt
     {
         auto txn = elem.second;
         size_t i = 0;
-        res_columns[i++]->insert(Tuple{txn->tid.start_csn, txn->tid.local_tid, txn->tid.host_id, txn->tid.session_node_version});
-        res_columns[i++]->insert(txn->tid.getHash());
-        res_columns[i++]->insert(txn->elapsedSeconds());
-        res_columns[i++]->insert(txn->isReadOnly());
-        res_columns[i++]->insert(txn->getState());
+        res_columns[i]->insert(Tuple{txn->tid.start_csn, txn->tid.local_tid, txn->tid.host_id, txn->tid.session_node_version});
+        ++i;
+        res_columns[i]->insert(txn->tid.getHash());
+        ++i;
+        res_columns[i]->insert(txn->elapsedSeconds());
+        ++i;
+        res_columns[i]->insert(txn->isReadOnly());
+        ++i;
+        res_columns[i]->insert(txn->getState());
+        ++i;
     }
 }
 
