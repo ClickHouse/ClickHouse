@@ -1,0 +1,16 @@
+HTTP, data in the query
+1	[1,2]	[0,0]
+HTTP, data in the body
+1	[1,2]	[0,0]
+HTTP, parallel replicas
+1	[1,2]	[0,0]	0
+client, stdin
+1	[1,2]	[0,0]
+client, INFILE
+1	[1,2]	[0,0]
+client, INFILE with a column list
+1	[1,2]	[0,0]
+independent members
+1	[1,2]	[]
+local, structure hint in RETURNING
+1	[7]	[]

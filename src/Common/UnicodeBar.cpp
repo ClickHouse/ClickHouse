@@ -56,7 +56,7 @@ namespace UnicodeBar
 
     static char* checkedCopy(const char * src, size_t src_size, char * dst, const char * dst_end)
     {
-        if (dst + src_size > dst_end)
+        if (static_cast<size_t>(dst_end - dst) < src_size)
             throw DB::Exception(
                 DB::ErrorCodes::LOGICAL_ERROR,
                 "Not enough space in buffer for UnicodeBar::render, required: {}, got: {}",

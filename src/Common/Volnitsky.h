@@ -635,17 +635,18 @@ public:
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
         {
-            const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
-            for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
+            const uintptr_t last_address = reinterpret_cast<uintptr_t>(haystack_end) - sizeof(VolnitskyTraits::Ngram);
+            for (uintptr_t address = reinterpret_cast<uintptr_t>(haystack) + step - sizeof(VolnitskyTraits::Ngram); address <= last_address; address += step)
             {
+                const auto * pos = reinterpret_cast<const UInt8 *>(address);
                 for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
-                    if (pos >= haystack + hash[cell_num].off - 1)
+                    if (pos - haystack >= hash[cell_num].off - 1)
                     {
                         const auto res = pos - (hash[cell_num].off - 1);
                         const size_t ind = hash[cell_num].id;
-                        if (res + needles[ind].size() <= haystack_end && fallback_searchers[ind].compare(haystack, haystack_end, res))
+                        if (static_cast<size_t>(haystack_end - res) >= needles[ind].size() && fallback_searchers[ind].compare(haystack, haystack_end, res))
                             return true;
                     }
                 }
@@ -668,17 +669,18 @@ public:
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
         {
-            const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
-            for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
+            const uintptr_t last_address = reinterpret_cast<uintptr_t>(haystack_end) - sizeof(VolnitskyTraits::Ngram);
+            for (uintptr_t address = reinterpret_cast<uintptr_t>(haystack) + step - sizeof(VolnitskyTraits::Ngram); address <= last_address; address += step)
             {
+                const auto * pos = reinterpret_cast<const UInt8 *>(address);
                 for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
-                    if (pos >= haystack + hash[cell_num].off - 1)
+                    if (pos - haystack >= hash[cell_num].off - 1)
                     {
                         const auto res = pos - (hash[cell_num].off - 1);
                         const size_t ind = hash[cell_num].id;
-                        if (res + needles[ind].size() <= haystack_end && fallback_searchers[ind].compare(haystack, haystack_end, res))
+                        if (static_cast<size_t>(haystack_end - res) >= needles[ind].size() && fallback_searchers[ind].compare(haystack, haystack_end, res))
                             answer = std::min(answer, ind);
                     }
                 }
@@ -706,17 +708,18 @@ public:
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
         {
-            const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
-            for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
+            const uintptr_t last_address = reinterpret_cast<uintptr_t>(haystack_end) - sizeof(VolnitskyTraits::Ngram);
+            for (uintptr_t address = reinterpret_cast<uintptr_t>(haystack) + step - sizeof(VolnitskyTraits::Ngram); address <= last_address; address += step)
             {
+                const auto * pos = reinterpret_cast<const UInt8 *>(address);
                 for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
-                    if (pos >= haystack + hash[cell_num].off - 1)
+                    if (pos - haystack >= hash[cell_num].off - 1)
                     {
                         const auto res = pos - (hash[cell_num].off - 1);
                         const size_t ind = hash[cell_num].id;
-                        if (res + needles[ind].size() <= haystack_end && fallback_searchers[ind].compare(haystack, haystack_end, res))
+                        if (static_cast<size_t>(haystack_end - res) >= needles[ind].size() && fallback_searchers[ind].compare(haystack, haystack_end, res))
                             answer = std::min<UInt64>(answer, res - haystack);
                     }
                 }
@@ -738,18 +741,19 @@ public:
         /// check if we have one non empty volnitsky searcher
         if (step != std::numeric_limits<size_t>::max())
         {
-            const auto * pos = haystack + step - sizeof(VolnitskyTraits::Ngram);
-            for (; pos <= haystack_end - sizeof(VolnitskyTraits::Ngram); pos += step)
+            const uintptr_t last_address = reinterpret_cast<uintptr_t>(haystack_end) - sizeof(VolnitskyTraits::Ngram);
+            for (uintptr_t address = reinterpret_cast<uintptr_t>(haystack) + step - sizeof(VolnitskyTraits::Ngram); address <= last_address; address += step)
             {
+                const auto * pos = reinterpret_cast<const UInt8 *>(address);
                 for (size_t cell_num = initialCell(VolnitskyTraits::toNGram(pos)); hash[cell_num].off;
                      cell_num = (cell_num + 1) % VolnitskyTraits::hash_size)
                 {
-                    if (pos >= haystack + hash[cell_num].off - 1)
+                    if (pos - haystack >= hash[cell_num].off - 1)
                     {
                         const auto * res = pos - (hash[cell_num].off - 1);
                         const size_t ind = hash[cell_num].id;
                         if (answer[ind] == 0
-                            && res + needles[ind].size() <= haystack_end
+                            && static_cast<size_t>(haystack_end - res) >= needles[ind].size()
                             && fallback_searchers[ind].compare(haystack, haystack_end, res))
                             answer[ind] = count_chars(haystack, res);
                     }
