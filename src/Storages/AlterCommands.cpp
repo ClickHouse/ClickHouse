@@ -2197,6 +2197,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
     auto columns = metadata.columns;
     std::unordered_set<String> columns_with_full_type_modify;
     /// A `MODIFY QUERY` replaces a materialized view's whole column set, which this snapshot cannot follow.
+    /// A later comment command is then resolved by `AlterCommand::apply` against the new columns.
     bool columns_replaced_by_modify_query = false;
 
     /// Used to tell whether a command restates the definition the table already has, so it must not
@@ -2211,6 +2212,9 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
     for (size_t i = 0; i < size(); ++i)
     {
         auto & command = (*this)[i];
+        if (columns_replaced_by_modify_query && command.isCommentAlter() && command.type != AlterCommand::COMMENT_TABLE)
+            continue;
+
         bool has_column = columns.has(command.column_name) || (share_nested_offsets && columns.hasNested(command.column_name));
         if (command.type == AlterCommand::MODIFY_COLUMN)
         {
@@ -2224,7 +2228,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                 }
             }
 
-            if (!has_column && command.if_exists && !columns_replaced_by_modify_query)
+            if (!has_column && command.if_exists)
                 command.ignore = true;
 
             if (!command.ignore)
@@ -2345,7 +2349,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                 || command.type == AlterCommand::COMMENT_COLUMN
                 || command.type == AlterCommand::RENAME_COLUMN)
         {
-            if (!has_column && command.if_exists && !columns_replaced_by_modify_query && !command.isClearOfBlockColumns(metadata))
+            if (!has_column && command.if_exists && !command.isClearOfBlockColumns(metadata))
                 command.ignore = true;
         }
         else if (command.type == AlterCommand::MODIFY_ORDER_BY)
@@ -2469,7 +2473,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet cleared_columns;
     NameSet renamed_columns;
     /// A materialized view's columns are its query's output, so a `MODIFY QUERY` replaces the whole set.
-    /// `AlterCommand::apply` screens later column names against the columns the new query really produces.
+    /// `AlterCommand::apply` screens the column names of later comment commands against the columns the new query
+    /// really produces, including names that the old columns would resolve to a subcolumn or a `Nested` group.
     bool columns_replaced_by_modify_query = false;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
     auto check_codec_is_applied = [&](const AlterCommand & command)
@@ -2528,6 +2533,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT)
             && !isSecondaryDDLReplay(context))
             ConstraintsDescription::validateNoSubqueries({command.constraint_decl}, context);
+
+        if (columns_replaced_by_modify_query && command.isCommentAlter() && command.type != AlterCommand::COMMENT_TABLE)
+            continue;
 
         const auto & column_name = command.column_name;
         if (command.type == AlterCommand::ADD_COLUMN)
@@ -2599,7 +2607,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     continue;
                 }
 
-                if (!command.if_exists && !columns_replaced_by_modify_query)
+                if (!command.if_exists)
                 {
                     throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Wrong column. Cannot find column {} to modify{}",
                                     backQuote(column_name), all_columns.getHintsMessage(column_name));
@@ -2789,7 +2797,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         {
             if (!all_columns.has(command.column_name))
             {
-                if (!command.if_exists && !columns_replaced_by_modify_query)
+                if (!command.if_exists)
                 {
                     auto message = PreformattedMessage::create(
                         "Wrong column name. Cannot find column {} to comment", backQuote(command.column_name));

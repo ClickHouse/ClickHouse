@@ -46,6 +46,34 @@ ALTER TABLE mv_absent (MODIFY QUERY SELECT id, id + 1 AS id2 FROM src_table), (C
 ALTER TABLE mv_absent (MODIFY QUERY SELECT id, id + 1 AS id2 FROM src_table), (COMMENT COLUMN IF EXISTS absent 'c'), (COMMENT COLUMN id2 'kept');
 SELECT name, comment FROM system.columns WHERE database = currentDatabase() AND table = 'mv_absent' ORDER BY name;
 
+-- The new column's name may be one the old columns resolve to a subcolumn (`x.b` of the tuple `x`) or to a
+-- `Nested` group (`n` of `n.a`); the comment must still go to the new top-level column.
+CREATE TABLE src_sub (id UInt64, x Tuple(b UInt64), n Nested(a UInt64)) ENGINE = Memory;
+CREATE TABLE target_sub (id UInt64, x Tuple(b UInt64), `x.b` UInt64, `n.a` Array(UInt64), n Array(UInt64)) ENGINE = Memory;
+
+CREATE MATERIALIZED VIEW mv_subcolumn TO target_sub AS SELECT id, x FROM src_sub;
+ALTER TABLE mv_subcolumn (MODIFY QUERY SELECT id, x.b FROM src_sub), (MODIFY COLUMN `x.b` COMMENT 'c');
+SELECT name, comment FROM system.columns WHERE database = currentDatabase() AND table = 'mv_subcolumn' ORDER BY name;
+
+CREATE MATERIALIZED VIEW mv_subcolumn_if_exists TO target_sub AS SELECT id, x FROM src_sub;
+ALTER TABLE mv_subcolumn_if_exists (MODIFY QUERY SELECT id, x.b FROM src_sub), (MODIFY COLUMN IF EXISTS `x.b` COMMENT 'c');
+SELECT name, comment FROM system.columns WHERE database = currentDatabase() AND table = 'mv_subcolumn_if_exists' ORDER BY name;
+
+CREATE MATERIALIZED VIEW mv_nested TO target_sub AS SELECT id, n.a FROM src_sub;
+ALTER TABLE mv_nested (MODIFY QUERY SELECT id, n.a AS n FROM src_sub), (MODIFY COLUMN n COMMENT 'c');
+SELECT name, comment FROM system.columns WHERE database = currentDatabase() AND table = 'mv_nested' ORDER BY name;
+
+CREATE MATERIALIZED VIEW mv_nested_if_exists TO target_sub AS SELECT id, n.a FROM src_sub;
+ALTER TABLE mv_nested_if_exists (MODIFY QUERY SELECT id, n.a AS n FROM src_sub), (COMMENT COLUMN IF EXISTS n 'c');
+SELECT name, comment FROM system.columns WHERE database = currentDatabase() AND table = 'mv_nested_if_exists' ORDER BY name;
+
+DROP TABLE mv_nested_if_exists;
+DROP TABLE mv_nested;
+DROP TABLE mv_subcolumn_if_exists;
+DROP TABLE mv_subcolumn;
+DROP TABLE target_sub;
+DROP TABLE src_sub;
+
 -- A view with an inner table stores the inner table's columns, so the new query introducing a column
 -- the inner table does not have is reported against the inner table.
 CREATE MATERIALIZED VIEW mv_inner (id UInt64) ENGINE = MergeTree ORDER BY id AS SELECT id FROM src_table;
