@@ -11,8 +11,7 @@ void InMemoryRemovalQueue::submitForRemoval(const StoredObjects & blobs)
         if (index.contains(blob))
             continue;
 
-        int64_t slot = next_slot;
-        ++next_slot;
+        int64_t slot = next_slot++;
         queue.emplace(slot, blob);
         index.emplace(blob, slot);
     }

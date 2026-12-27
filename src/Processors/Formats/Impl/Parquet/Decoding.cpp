@@ -727,10 +727,7 @@ struct PlainBooleanDecoder : public PageDecoder
             size_t bit_i = bit_idx + i;
             bool bit = (data[bit_i / 8] >> (bit_i & 7)) & 1;
             if (filter[filter_offset + i])
-            {
-                to[out_i] = bit;
-                ++out_i;
-            }
+                to[out_i++] = bit;
         }
         bit_idx = end_bit_idx;
         if (!direct)
@@ -856,8 +853,7 @@ struct PlainStringDecoder : public PageDecoder
                         else
                             memcpy(out + pos, data + 4, x);
                         pos += x;
-                        col_offsets[row] = pos;
-                        ++row;
+                        col_offsets[row++] = pos;
                     }
                     data += len;
                 }

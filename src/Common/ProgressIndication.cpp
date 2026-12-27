@@ -342,8 +342,7 @@ void ProgressIndication::writeProgress(WriteBufferFromFileDescriptor & message, 
             }
             if (kept > 0 && bar_segments[kept - 1].second == to_keep.second)
                 continue;
-            bar_segments[kept] = to_keep;
-            ++kept;
+            bar_segments[kept++] = to_keep;
         }
         bar_segments.resize(kept);
 

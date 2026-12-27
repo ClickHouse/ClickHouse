@@ -501,8 +501,7 @@ Chunk SystemPartsSource::generate()
         }
         else
         {
-            const size_t part_index = next_part;
-            ++next_part;
+            const size_t part_index = next_part++;
             storage->processPart(context, columns, columns_mask, info, parts[part_index], parts_states[part_index], has_state_column, *storage_state);
         }
 

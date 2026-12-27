@@ -363,8 +363,7 @@ void ReplaceQueryParameterVisitor::visitIdentifier(ASTPtr & ast)
     {
         if (name_parts[i].empty())
         {
-            const auto & ast_param = ast_identifier->children[j]->as<ASTQueryParameter &>();
-            ++j;
+            const auto & ast_param = ast_identifier->children[j++]->as<ASTQueryParameter &>();
             name_parts[i] = getParamValue(ast_param.name);
             if (name_parts[i].empty())
                 throw Exception(ErrorCodes::BAD_QUERY_PARAMETER, "Empty Identifier part after parameter {} substitution",

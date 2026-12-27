@@ -420,9 +420,8 @@ size_t Aggregator::estimateSizeOfCompressedState(AggregatedDataVariants & result
                 [&](AggregateDataPtr place)
                 {
                     chassert(place);
-                    if (it % period == 0)
+                    if (it++ % period == 0)
                         serialize_state(j, place, wbuf);
-                    ++it;
                     /// A hundred samples should be enough to get a good estimate.
                     return it < 100 * period;
                 });
@@ -1149,10 +1148,7 @@ void Aggregator::compileAggregateFunctionsIfNeeded()
 
     {
         std::lock_guard<std::mutex> lock(mutex);
-        UInt64 & count = aggregate_functions_description_to_count[aggregate_functions_description_hash_key];
-        const UInt64 previous_count = count;
-        ++count;
-        if (previous_count < params.min_count_to_compile_aggregate_expression)
+        if (aggregate_functions_description_to_count[aggregate_functions_description_hash_key]++ < params.min_count_to_compile_aggregate_expression)
             return;
     }
 

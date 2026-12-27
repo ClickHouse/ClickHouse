@@ -274,8 +274,7 @@ std::expected<Int32, StaleVersion> VersionMetadataOnDisk::storeInfoUnlocked(Vers
     {
         LOG_TEST(log, "Object {}, pending store metadata", getObjectName());
         deferred_persist_info = new_info;
-        ++(*deferred_persist_info).storing_version;
-        return (*deferred_persist_info).storing_version;
+        return ++(*deferred_persist_info).storing_version;
     }
 
     Int32 expected_storing_version = 0;

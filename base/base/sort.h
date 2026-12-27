@@ -265,17 +265,9 @@ NO_INLINE bool sortNearlySorted(T * first, T * last, ErasedLess<T> less)
     while (rest_of_dropped != 0)
     {
         if (rest_of_kept != 0 && less(buffer[rest_of_dropped - 1], first[rest_of_kept - 1]))
-        {
-            --to;
-            --rest_of_kept;
-            first[to] = first[rest_of_kept];
-        }
+            first[--to] = first[--rest_of_kept];
         else
-        {
-            --to;
-            --rest_of_dropped;
-            first[to] = buffer[rest_of_dropped];
-        }
+            first[--to] = buffer[--rest_of_dropped];
     }
 
     return true;
@@ -402,17 +394,9 @@ size_t mergeRuns(T * left, size_t left_size, T * right, size_t right_size, size_
     while (rest_of_result != 0 && from_left != left_end && from_right != right_end)
     {
         if (less(*from_right, *from_left))
-        {
-            *to = *from_right;
-            ++to;
-            ++from_right;
-        }
+            *to++ = *from_right++;
         else
-        {
-            *to = *from_left;
-            ++to;
-            ++from_left;
-        }
+            *to++ = *from_left++;
         --rest_of_result;
     }
 

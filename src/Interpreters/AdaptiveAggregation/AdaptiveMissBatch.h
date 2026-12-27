@@ -265,8 +265,7 @@ public:
             requires with_multiplicities
         {
             addDescriptor(row, hash, key);
-            *multiplicities_end = multiplicity;
-            ++multiplicities_end;
+            *multiplicities_end++ = multiplicity;
         }
 
         /// The multiplicity of the batch's last record. The caller guarantees that the batch has a record.
@@ -298,10 +297,8 @@ public:
 
         void ALWAYS_INLINE addDescriptor(UInt32 row, UInt64 hash, const RecordKey & key)
         {
-            *rows_end = row;
-            ++rows_end;
-            *hashes_end = hash;
-            ++hashes_end;
+            *rows_end++ = row;
+            *hashes_end++ = hash;
             unalignedStore<RecordKey>(keys_end, key);
             keys_end += sizeof(RecordKey);
         }

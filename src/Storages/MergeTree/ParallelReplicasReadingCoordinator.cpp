@@ -228,8 +228,7 @@ public:
 
     void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
     {
-        ++received_initial_requests;
-        if (received_initial_requests > replicas_count)
+        if (++received_initial_requests > replicas_count)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR, "Initiator received more initial requests than there are replicas: replica_num={}", announcement.replica_num);
 
@@ -932,8 +931,7 @@ ParallelReadResponse DefaultCoordinator::handleRequest(ParallelReadRequest reque
     {
         response.finish = true;
 
-        ++finished_replicas;
-        if (finished_replicas == replicas_count - unavailable_replicas_count)
+        if (++finished_replicas == replicas_count - unavailable_replicas_count)
         {
             /// Nobody will come to process any more data
 

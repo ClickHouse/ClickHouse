@@ -497,8 +497,7 @@ void StorageHive::lazyInitialize()
         {
             String name{field.name};
             boost::to_lower(name);
-            text_input_field_names[i] = std::move(name);
-            ++i;
+            text_input_field_names[i++] = std::move(name);
         }
     }
 

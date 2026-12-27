@@ -531,8 +531,7 @@ DatabaseReplicated::Shards DatabaseReplicated::fetchClusterTopology(bool all_gro
     constexpr int max_retries = 10;
     int iteration = 0;
     bool success = false;
-    ++iteration;
-    while (iteration <= max_retries)
+    while (++iteration <= max_retries)
     {
         host_ids.resize(0);
         host_groups.resize(0);
@@ -603,7 +602,6 @@ DatabaseReplicated::Shards DatabaseReplicated::fetchClusterTopology(bool all_gro
             success = false;
         if (success)
             break;
-        ++iteration;
     }
     if (!success)
         throw Exception(ErrorCodes::ALL_CONNECTION_TRIES_FAILED, "Cannot get consistent cluster snapshot, "
@@ -2449,7 +2447,7 @@ std::map<String, String> DatabaseReplicated::getConsistentMetadataSnapshotImpl(
 
     size_t iteration = 0;
     auto metadata_path = zookeeper_path + "/metadata";
-    for (++iteration; iteration <= max_retries; ++iteration)
+    while (++iteration <= max_retries)
     {
         table_name_to_metadata.clear();
 

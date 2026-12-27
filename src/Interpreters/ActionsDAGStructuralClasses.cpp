@@ -389,10 +389,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaClass
 
     size_t position = 0;
     for (const auto & argument : capture.lambda_arguments)
-    {
-        input_classes.insert_or_assign(argument.name, getLambdaArgumentClass(scope.lambda_depth, position, argument.type, scope.keep));
-        ++position;
-    }
+        input_classes.insert_or_assign(argument.name, getLambdaArgumentClass(scope.lambda_depth, position++, argument.type, scope.keep));
 
     /// The nodes of the body have classes only in this lambda, because the same body can capture other columns elsewhere.
     NodeClassMap body_classes;
@@ -429,9 +426,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaArgum
 
 ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::createClass()
 {
-    const ClassId result = next_class;
-    ++next_class;
-    return result;
+    return next_class++;
 }
 
 }

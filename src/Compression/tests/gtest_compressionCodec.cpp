@@ -261,8 +261,7 @@ template <typename T, typename ContainerLeft, typename ContainerRight>
                 result = ::testing::AssertionFailure();
             }
 
-            ++mismatching_items;
-            if (mismatching_items <= MAX_MISMATCHING_ITEMS)
+            if (++mismatching_items <= MAX_MISMATCHING_ITEMS)
             {
                 result << "\nmismatching " << sizeof(T) << "-byte item #" << i
                    << "\nexpected: " << bin(left_value) << " (0x" << std::hex << size_t(left_value) << ")"
@@ -789,9 +788,7 @@ auto MinMaxGenerator = []()
 {
     return [step = 0](auto i) mutable
     {
-        const int old_step = step;
-        ++step;
-        if (old_step % 2 == 0)
+        if (step++ % 2 == 0)
         {
             return std::numeric_limits<decltype(i)>::min();
         }

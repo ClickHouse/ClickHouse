@@ -38,15 +38,9 @@ void StorageSystemMacros::fillData(MutableColumns & res_columns, ContextPtr cont
 
         size_t res_index = 0;
         if (columns_mask[0])
-        {
-            res_columns[res_index]->insert(macro.first);
-            ++res_index;
-        }
+            res_columns[res_index++]->insert(macro.first);
         if (columns_mask[1])
-        {
-            res_columns[res_index]->insert(macro.second);
-            ++res_index;
-        }
+            res_columns[res_index++]->insert(macro.second);
     }
 }
 

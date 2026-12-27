@@ -147,8 +147,7 @@ TEST(Context, TableFunctionResultsCopyRace)
         UInt64 i = 1;
         while (!stop.load(std::memory_order_relaxed))
         {
-            auto ast = makeASTFunction("numbers", make_intrusive<ASTLiteral>(Field(i)));
-            ++i;
+            auto ast = makeASTFunction("numbers", make_intrusive<ASTLiteral>(Field(i++)));
             try
             {
                 (void)context->executeTableFunction(ast);
@@ -379,8 +378,7 @@ TEST(Context, SetDefaultProfilesRace)
             size_t iteration = 0;
             while (!stop.load(std::memory_order_relaxed))
             {
-                ++iteration;
-                const UInt64 size = iteration % 2 ? 1048576 : 2097152;
+                const UInt64 size = ++iteration % 2 ? 1048576 : 2097152;
                 context->setSetting("max_read_buffer_size", Field(size));
                 context->setSetting("max_read_buffer_size_local_fs", Field(size));
                 context->setSetting("max_read_buffer_size_remote_fs", Field(size));

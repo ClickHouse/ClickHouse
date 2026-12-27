@@ -52,9 +52,7 @@ std::string receiveInPieces(const std::vector<std::string> & pieces)
     {
         if (next_piece < pieces.size())
         {
-            const std::string & piece = pieces[next_piece];
-            ++next_piece;
-            sendAndWait(client, server, piece);
+            sendAndWait(client, server, pieces[next_piece++]);
         }
         else if (next_piece == pieces.size())
         {

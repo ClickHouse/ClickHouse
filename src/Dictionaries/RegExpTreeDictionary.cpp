@@ -321,9 +321,7 @@ void RegExpTreeDictionary::initTopologyOrder(UInt64 node_idx, SetWithMemoryTrack
             throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION, "The regexp tree is cyclical. Please check your config.");
         else
             initTopologyOrder(child_idx, visited, topology_id);
-    const UInt64 current_id = topology_id;
-    ++topology_id;
-    topology_order[node_idx] = current_id;
+    topology_order[node_idx] = topology_id++;
 }
 
 void RegExpTreeDictionary::loadData()

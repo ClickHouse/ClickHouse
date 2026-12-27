@@ -305,8 +305,7 @@ inline void ALWAYS_INLINE checkStagedBytes(const char * pos, const char * end, s
 inline size_t ALWAYS_INLINE readStagedUInt(const char *& from, const char * end = nullptr)
 {
     checkStagedBytes(from, end, 1);
-    const auto first = static_cast<UInt8>(*from);
-    ++from;
+    const auto first = static_cast<UInt8>(*from++);
     if (first < staged_uint_escape) [[likely]]
         return first;
 

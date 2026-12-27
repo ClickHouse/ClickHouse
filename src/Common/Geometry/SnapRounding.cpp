@@ -146,17 +146,7 @@ void sortCancellable(Vector<T> & values, CancellationBudget * cancellation)
             while (left != middle && right != last)
             {
                 charge(cancellation, 1);
-                if (*right < *left)
-                {
-                    *out = *right;
-                    ++right;
-                }
-                else
-                {
-                    *out = *left;
-                    ++left;
-                }
-                ++out;
+                *out++ = *right < *left ? *right++ : *left++;
             }
             out = std::copy(left, middle, out);
             std::copy(right, last, out);
@@ -174,10 +164,7 @@ void uniqueCancellable(Vector<T> & values, CancellationBudget * cancellation)
     {
         charge(cancellation, 1);
         if (kept == 0 || values[i] != values[kept - 1])
-        {
-            values[kept] = values[i];
-            ++kept;
-        }
+            values[kept++] = values[i];
     }
     values.resize(kept);
 }
@@ -372,10 +359,7 @@ void reduceCollinearSegments(Vector<Segment> & segments, CancellationBudget * ca
     for (size_t i = 0; i < segments.size(); ++i)
     {
         if (!replaced[i])
-        {
-            segments[kept] = segments[i];
-            ++kept;
-        }
+            segments[kept++] = segments[i];
     }
     segments.resize(kept);
     segments.insert(segments.end(), parts.begin(), parts.end());
@@ -488,10 +472,7 @@ bool fewPairs(const Chains & chains, size_t max_pairs, CancellationBudget * canc
         if (chains.index.anyOfBoxesIntersecting(chains.boxes[chain], [&](size_t other)
             {
                 charge(cancellation, 1);
-                if (other <= chain)
-                    return false;
-                ++pairs;
-                return pairs > max_pairs;
+                return other > chain && ++pairs > max_pairs;
             }))
             return false;
     }
@@ -532,8 +513,7 @@ bool findHotPixels(
             {
                 if (other <= chain)
                     return false;
-                ++pairs;
-                if (pairs > max_pairs)
+                if (++pairs > max_pairs)
                     return true;
                 charge(cancellation, (end - begin) * (chains.begin[other + 1] - chains.begin[other]));
                 for (UInt32 i = begin; i < end; ++i)
@@ -583,10 +563,7 @@ Vector<UInt64> findPathPieces(
     {
         Vector<UInt32> fill(contact_count.begin(), contact_count.end() - 1);
         for (const auto & [segment, pixel] : contacts)
-        {
-            grouped[fill[segment]] = pixel;
-            ++fill[segment];
-        }
+            grouped[fill[segment]++] = pixel;
     }
     release(contacts);
 
@@ -712,10 +689,8 @@ Graph::Graph(Vector<IntPoint> points_, Vector<UInt64> pieces, CancellationBudget
         Vector<UInt32> fill(offsets.begin(), offsets.end() - 1);
         for (UInt32 e = 0; e < edge_count; ++e)
         {
-            outgoing[fill[edge_from[e]]] = 2 * e;
-            ++fill[edge_from[e]];
-            outgoing[fill[edge_to[e]]] = 2 * e + 1;
-            ++fill[edge_to[e]];
+            outgoing[fill[edge_from[e]]++] = 2 * e;
+            outgoing[fill[edge_to[e]]++] = 2 * e + 1;
         }
     }
     place.resize(edge_count * 2);

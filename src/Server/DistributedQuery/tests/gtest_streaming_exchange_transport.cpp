@@ -1394,9 +1394,7 @@ protected:
     void transform(Chunk &) override
     {
         std::unique_lock lock(mutex);
-        const size_t chunks_seen_before = chunks_seen;
-        ++chunks_seen;
-        if (chunks_seen_before == 0)
+        if (chunks_seen++ == 0)
             return;
         gate.wait(lock, [&] { return released; });
     }

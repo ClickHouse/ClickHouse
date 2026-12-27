@@ -1754,10 +1754,7 @@ static String getFuzzedTableName(const String & original_name, size_t index)
 String QueryFuzzer::nextFuzzedTableName(const String & full_name)
 {
     const auto original_name = getOriginalTableName(full_name);
-    size_t & next_index = index_of_fuzzed_table[original_name];
-    const size_t index = next_index;
-    ++next_index;
-    return getFuzzedTableName(original_name, index);
+    return getFuzzedTableName(original_name, index_of_fuzzed_table[original_name]++);
 }
 
 /// The `Shared` database and `Shared*MergeTree` engines exist only in the private build.
@@ -6190,8 +6187,7 @@ struct ScopedIncrement
 
 void QueryFuzzer::checkIterationLimit()
 {
-    ++iteration_count;
-    if (iteration_count > iteration_limit)
+    if (++iteration_count > iteration_limit)
         throw Exception(ErrorCodes::TOO_DEEP_RECURSION, "AST complexity limit exceeded while fuzzing ({})", iteration_count);
 }
 
@@ -6217,9 +6213,7 @@ ASTPtr QueryFuzzer::setIdentifierAliasOrNot(ASTPtr & exp)
         if (alias.empty() && fuzz_rand() % 50 == 0)
         {
             // Add alias to the expression to be used later on
-            const uint32_t alias_index = alias_counter;
-            ++alias_counter;
-            const String next_alias = "alias" + std::to_string(alias_index);
+            const String next_alias = "alias" + std::to_string(alias_counter++);
 
             walias->setAlias(next_alias);
         }
@@ -6768,9 +6762,7 @@ ASTPtr QueryFuzzer::addJoinClause()
         std::advance(rand_table, fuzz_rand() % table_like.size());
 
         const ASTPtr & input_table = rand_table->second;
-        const uint32_t alias_index = alias_counter;
-        ++alias_counter;
-        const String next_alias = "alias" + std::to_string(alias_index);
+        const String next_alias = "alias" + std::to_string(alias_counter++);
         const String old_alias = getOldALias(input_table);
 
         if (old_alias.empty() || fuzz_rand() % 2 == 0)
@@ -9560,9 +9552,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             fuzzWindowDefinition(*def);
 
             auto elem = make_intrusive<ASTWindowListElement>();
-            const uint32_t alias_index = alias_counter;
-            ++alias_counter;
-            elem->name = "w_fuzz_" + std::to_string(alias_index);
+            elem->name = "w_fuzz_" + std::to_string(alias_counter++);
             elem->definition = def;
             elem->children.push_back(elem->definition);
 
@@ -11853,9 +11843,7 @@ ASTPtr QueryFuzzer::makeQueryParameter(const String & type, const String & value
     {
         if (param_counter >= max_query_parameters)
             return nullptr;
-        const uint32_t param_index = param_counter;
-        ++param_counter;
-        param_name = "fuzz_param_" + std::to_string(param_index);
+        param_name = "fuzz_param_" + std::to_string(param_counter++);
     } while (last_query_parameters.contains(param_name));
 
     last_query_parameters[param_name] = value;

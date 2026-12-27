@@ -464,8 +464,7 @@ void updateImpl(const ColumnArray * column_array, ColumnArray::OffsetsView colum
             return;
         }
         std::lock_guard lock(mutex);
-        --remaining_rows;
-        if (remaining_rows == 0)
+        if (--remaining_rows == 0)
             finished_or_failed.notify_all();
     };
 

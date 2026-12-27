@@ -15,9 +15,7 @@ String StatementGenerator::getNextAlias(RandomGenerator & rg)
 
     if (noption < 81)
     {
-        const uint32_t alias_number = aliases_counter;
-        ++aliases_counter;
-        return "a" + std::to_string(alias_number);
+        return "a" + std::to_string(aliases_counter++);
     }
     return (noption < 91 ? "a" : "c") + std::to_string(rg.randomInt<uint32_t>(0, noption < 91 ? 2 : 3));
 }

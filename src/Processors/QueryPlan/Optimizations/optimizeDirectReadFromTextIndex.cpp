@@ -134,8 +134,7 @@ String optimizationInfoToString(const IndexReadTasks & index_read_tasks, const N
     {
         for (const auto & added_virtual_column : index_read_task.columns)
         {
-            ++idx;
-            if (idx > 1)
+            if (++idx > 1)
                 result += ", ";
             result += added_virtual_column.name;
         }

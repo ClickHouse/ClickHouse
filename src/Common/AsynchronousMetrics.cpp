@@ -2646,8 +2646,7 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
                     {
                         if (it == parts.end())
                             throw Exception(ErrorCodes::CORRUPTED_DATA, "Cannot parse SigQ from /proc/self/status: {} {}", key, value);
-                        *signal_queue_part = *it;
-                        ++it;
+                        *signal_queue_part = *it++;
                     }
 
                     break;

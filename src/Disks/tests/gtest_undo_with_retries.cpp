@@ -28,8 +28,7 @@ TEST(UndoWithRetries, RepeatsAStageUntilItSucceeds)
     size_t attempts = 0;
     undoWithRetries(getLogger("UndoWithRetries"), "put the marker back", [&]
     {
-        ++attempts;
-        if (attempts < 3)
+        if (++attempts < 3)
             throw Exception(ErrorCodes::FAULT_INJECTED, "Object storage is unavailable");
     });
 
@@ -58,8 +57,7 @@ TEST(UndoWithRetries, DoesNotRepeatCorruptedData)
     size_t attempts = 0;
     EXPECT_THROW(undoWithRetries(getLogger("UndoWithRetries"), "put the marker back", [&]
     {
-        ++attempts;
-        if (attempts < 4)
+        if (++attempts < 4)
             throw Exception(ErrorCodes::CORRUPTED_DATA, "The marker is gone");
     }), Exception);
 
@@ -76,8 +74,7 @@ TEST(UndoWithRetries, DoesNotRepeatReadonly)
     size_t attempts = 0;
     EXPECT_THROW(undoWithRetries(getLogger("UndoWithRetries"), "remove the directory metadata", [&]
     {
-        ++attempts;
-        if (attempts < 4)
+        if (++attempts < 4)
             throw Exception(ErrorCodes::READONLY, "Object storage is readonly");
     }), Exception);
 

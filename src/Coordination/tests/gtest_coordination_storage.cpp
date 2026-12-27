@@ -321,8 +321,7 @@ TEST_P(CoordinationTest, TestCheckNotExistsRequest)
     const auto create_path = [&](const auto & path)
     {
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         create_request->path = path;
         storage.preprocessRequest(create_request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(create_request, 1, new_zxid);
@@ -337,8 +336,7 @@ TEST_P(CoordinationTest, TestCheckNotExistsRequest)
 
     {
         SCOPED_TRACE("CheckNotExists returns ZOK");
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         storage.preprocessRequest(check_request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(check_request, 1, new_zxid);
         EXPECT_GE(responses.size(), 1);
@@ -353,8 +351,7 @@ TEST_P(CoordinationTest, TestCheckNotExistsRequest)
 
     {
         SCOPED_TRACE("CheckNotExists returns ZNODEEXISTS");
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         storage.preprocessRequest(check_request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(check_request, 1, new_zxid);
         EXPECT_GE(responses.size(), 1);
@@ -364,8 +361,7 @@ TEST_P(CoordinationTest, TestCheckNotExistsRequest)
 
     {
         SCOPED_TRACE("CheckNotExists returns ZNODEEXISTS for same version");
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         check_request->version = node_version;
         storage.preprocessRequest(check_request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(check_request, 1, new_zxid);
@@ -376,8 +372,7 @@ TEST_P(CoordinationTest, TestCheckNotExistsRequest)
 
     {
         SCOPED_TRACE("CheckNotExists returns ZOK for different version");
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         check_request->version = node_version + 1;
         storage.preprocessRequest(check_request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(check_request, 1, new_zxid);
@@ -483,8 +478,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveRequest)
 
     const auto create = [&](const String & path, int create_mode)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
         create_request->path = path;
@@ -500,8 +494,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveRequest)
 
     const auto remove = [&](const String & path, int32_t version = -1)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         auto remove_request = std::make_shared<ZooKeeperRemoveRequest>();
         remove_request->path = path;
@@ -513,8 +506,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveRequest)
 
     const auto remove_recursive = [&](const String & path, uint32_t remove_nodes_limit = 1)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         auto remove_request = std::make_shared<ZooKeeperRemoveRecursiveRequest>();
         remove_request->path = path;
@@ -526,8 +518,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveRequest)
 
     const auto exists = [&](const String & path)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto exists_request = std::make_shared<ZooKeeperExistsRequest>();
         exists_request->path = path;
@@ -715,8 +706,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
 
     const auto exists = [&](const String & path)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto exists_request = std::make_shared<ZooKeeperExistsRequest>();
         exists_request->path = path;
@@ -741,8 +731,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
 
     {
         SCOPED_TRACE("Remove In Multi Tx");
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         auto ops = prepare_create_tree();
 
         ops.push_back(zkutil::makeRemoveRequest("/A", -1));
@@ -758,8 +747,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
 
     {
         SCOPED_TRACE("Recursive Remove In Multi Tx");
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         auto ops = prepare_create_tree();
 
         ops.push_back(makeRemoveRecursiveRequest("/A", 4));
@@ -779,8 +767,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
 
     {
         SCOPED_TRACE("Recursive Remove With Regular In Multi Tx");
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         auto ops = prepare_create_tree();
 
         ops.push_back(zkutil::makeRemoveRequest("/A/C", -1));
@@ -802,8 +789,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
 
     {
         SCOPED_TRACE("Recursive Remove From Committed and Uncommitted states");
-        ++zxid;
-        int create_zxid = zxid;
+        int create_zxid = ++zxid;
         auto ops = prepare_create_tree();
 
         /// First create nodes
@@ -822,8 +808,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
         /// In this case we should list storage to understand the tree topology
         /// but ignore already deleted nodes in uncommitted state.
 
-        ++zxid;
-        int remove_zxid = zxid;
+        int remove_zxid = ++zxid;
         ops = {
             zkutil::makeRemoveRequest("/A/C", -1),
             makeRemoveRecursiveRequest("/A", 3),
@@ -843,8 +828,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
 
     {
         SCOPED_TRACE("Recursive Remove For Subtree With Updated Node");
-        ++zxid;
-        int create_zxid = zxid;
+        int create_zxid = ++zxid;
         auto ops = prepare_create_tree();
 
         /// First create nodes
@@ -855,8 +839,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
         ASSERT_TRUE(is_multi_ok(create_responses[0].response));
 
         /// Small limit
-        ++zxid;
-        int remove_zxid = zxid;
+        int remove_zxid = ++zxid;
         ops = {
             zkutil::makeSetRequest("/A/B", "", -1),
             makeRemoveRecursiveRequest("/A", 3),
@@ -869,8 +852,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
         ASSERT_FALSE(is_multi_ok(remove_responses[0].response));
 
         /// Big limit
-        ++zxid;
-        remove_zxid = zxid;
+        remove_zxid = ++zxid;
         ops[1] = makeRemoveRecursiveRequest("/A", 4);
         remove_request = std::make_shared<ZooKeeperMultiRequest>(ops, ACLs{});
         storage.preprocessRequest(remove_request, 1, 0, remove_zxid, /*check_acl=*/true, /*log_idx=*/0);
@@ -886,8 +868,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveInMultiRequest)
 
     {
         SCOPED_TRACE("[BUG] Recursive Remove Level Sorting");
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         Coordination::Requests ops = {
             zkutil::makeCreateRequest("/a", "", zkutil::CreateMode::Persistent),
@@ -927,8 +908,7 @@ TEST_P(CoordinationTest, TestRemoveRecursivePreprocessWithUncommittedBacklog)
 
     const auto preprocess = [&](const ZooKeeperRequestPtr & request)
     {
-        ++zxid;
-        int64_t new_zxid = zxid;
+        int64_t new_zxid = ++zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         return new_zxid;
     };
@@ -1051,8 +1031,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveSeesUncommittedChildrenUntilRollback
 
     const auto preprocess = [&](const ZooKeeperRequestPtr & request)
     {
-        ++zxid;
-        int64_t new_zxid = zxid;
+        int64_t new_zxid = ++zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         return new_zxid;
     };
@@ -1152,8 +1131,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveWatches)
 
     const auto create = [&](const String & path, int create_mode)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
         create_request->path = path;
@@ -1169,8 +1147,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveWatches)
 
     const auto add_watch = [&](const String & path)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto exists_request = std::make_shared<ZooKeeperExistsRequest>();
         exists_request->path = path;
@@ -1185,8 +1162,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveWatches)
 
     const auto add_list_watch = [&](const String & path)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto list_request = std::make_shared<ZooKeeperListRequest>();
         list_request->path = path;
@@ -1213,8 +1189,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveWatches)
     ASSERT_EQ(storage.watches.size(), 4);
     ASSERT_EQ(storage.list_watches.size(), 2);
 
-    ++zxid;
-    int new_zxid = zxid;
+    int new_zxid = ++zxid;
 
     auto remove_request = std::make_shared<ZooKeeperRemoveRecursiveRequest>();
     remove_request->path = "/A";
@@ -1266,8 +1241,7 @@ TEST_P(CoordinationTest, TestOverlappingWatchesNotifySessionOnce)
     using WatchEvents = std::map<int64_t, std::vector<std::pair<Event, String>>>;
     const auto run = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
     {
-        ++zxid;
-        int64_t new_zxid = zxid;
+        int64_t new_zxid = ++zxid;
         storage.preprocessRequest(request, session_id, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         WatchEvents events;
         for (const auto & response_for_session : storage.processRequest(request, session_id, new_zxid))
@@ -1387,8 +1361,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveAcls)
     int zxid = 0;
 
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         String user_auth_data = "test_user:test_password";
 
         const auto auth_request = std::make_shared<ZooKeeperAuthRequest>();
@@ -1404,8 +1377,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveAcls)
 
     const auto create = [&](const String & path, int32_t permissions = ACL::Create)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
         create_request->path = path;
@@ -1425,8 +1397,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveAcls)
     create("/A/B/D");
 
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         auto remove_request = std::make_shared<ZooKeeperRemoveRecursiveRequest>();
         remove_request->path = "/A";
@@ -1441,8 +1412,7 @@ TEST_P(CoordinationTest, TestRemoveRecursiveAcls)
 
     const auto remove_recursive = [&](const String & path, uint32_t limit)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         auto remove_request = std::make_shared<ZooKeeperRemoveRecursiveRequest>();
         remove_request->path = path;
@@ -1502,8 +1472,7 @@ TEST_P(CoordinationTest, TestListRequestTypes)
     const auto create_path = [&](const auto & path, bool is_ephemeral, bool is_sequential = true)
     {
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         create_request->path = path;
         create_request->is_sequential = is_sequential;
         create_request->is_ephemeral = is_ephemeral;
@@ -1539,8 +1508,7 @@ TEST_P(CoordinationTest, TestListRequestTypes)
     const auto get_children = [&](const auto list_request_type)
     {
         const auto list_request = std::make_shared<ZooKeeperListRequest>();
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         list_request->path = std::string{parentNodePath(test_path)};
         list_request->list_request_type = list_request_type;
         storage.preprocessRequest(list_request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
@@ -1589,8 +1557,7 @@ TEST_P(CoordinationTest, TestListWithOptionsRequest)
         request->path = path;
         request->data = data;
         request->is_ephemeral = ephemeral;
-        ++zxid;
-        const int32_t new_zxid = zxid;
+        const int32_t new_zxid = ++zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, 1, new_zxid);
         ASSERT_EQ(responses.size(), 1);
@@ -1601,8 +1568,7 @@ TEST_P(CoordinationTest, TestListWithOptionsRequest)
         auto request = std::make_shared<ZooKeeperListWithOptionsRequest>();
         request->path = path;
         request->options = options;
-        ++zxid;
-        request->xid = zxid;
+        request->xid = ++zxid;
         storage.preprocessRequest(request, 1, 0, request->xid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, 1, request->xid);
         EXPECT_EQ(responses.size(), 1);
@@ -1716,8 +1682,7 @@ TEST_P(CoordinationTest, TestListWithOptionsAcls)
         const auto request = std::make_shared<ZooKeeperAuthRequest>();
         request->scheme = "digest";
         request->data = "test_user:test_password";
-        ++zxid;
-        storage.preprocessRequest(request, authorized_session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, authorized_session_id, zxid);
         ASSERT_EQ(responses.size(), 1);
         ASSERT_EQ(responses[0].response->error, Error::ZOK);
@@ -1728,8 +1693,7 @@ TEST_P(CoordinationTest, TestListWithOptionsAcls)
         const auto request = std::make_shared<ZooKeeperCreateRequest>();
         request->path = path;
         request->acls = std::move(acls);
-        ++zxid;
-        storage.preprocessRequest(request, authorized_session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, authorized_session_id, zxid);
         ASSERT_EQ(responses.size(), 1);
         ASSERT_EQ(responses[0].response->error, Error::ZOK);
@@ -1739,8 +1703,7 @@ TEST_P(CoordinationTest, TestListWithOptionsAcls)
         const auto request = std::make_shared<ZooKeeperListWithOptionsRequest>();
         request->path = path;
         request->options = options;
-        ++zxid;
-        request->xid = zxid;
+        request->xid = ++zxid;
         KeeperRequestsForSessions requests {KeeperRequestForSession {.session_id = session_id, .request = request}};
         const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
         EXPECT_EQ(responses.size(), 1);
@@ -1790,8 +1753,7 @@ TEST_P(CoordinationTest, TestExistsRequestAcl)
         const auto request = std::make_shared<ZooKeeperAuthRequest>();
         request->scheme = "digest";
         request->data = "test_user:test_password";
-        ++zxid;
-        storage.preprocessRequest(request, authorized_session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, authorized_session_id, zxid);
         ASSERT_EQ(responses.size(), 1);
         ASSERT_EQ(responses[0].response->error, Error::ZOK);
@@ -1803,16 +1765,14 @@ TEST_P(CoordinationTest, TestExistsRequestAcl)
         request->path = path;
         request->data = data;
         request->acls = std::move(acls);
-        ++zxid;
-        storage.preprocessRequest(request, authorized_session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, authorized_session_id, zxid);
         ASSERT_EQ(responses.size(), 1);
         ASSERT_EQ(responses[0].response->error, Error::ZOK);
     };
     const auto process_local = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
     {
-        ++zxid;
-        request->xid = zxid;
+        request->xid = ++zxid;
         KeeperRequestsForSessions requests {KeeperRequestForSession {.session_id = session_id, .request = request}};
         const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
         EXPECT_EQ(responses.size(), 1);
@@ -1838,8 +1798,7 @@ TEST_P(CoordinationTest, TestExistsRequestAcl)
     const auto log_exists = [&](const String & path, int64_t session_id)
     {
         const auto request = make_exists(path, /*watch=*/true);
-        ++zxid;
-        storage.preprocessRequest(request, session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         const auto responses = storage.processRequest(request, session_id, zxid);
         EXPECT_EQ(responses.size(), 1);
         return responses[0].response->error;
@@ -1860,8 +1819,7 @@ TEST_P(CoordinationTest, TestExistsRequestAcl)
         const auto request = std::make_shared<ZooKeeperSetRequest>();
         request->path = path;
         request->data = data;
-        ++zxid;
-        storage.preprocessRequest(request, authorized_session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         return storage.processRequest(request, authorized_session_id, zxid);
     };
     const auto has_watch = [&](const String & path, int64_t session_id)
@@ -1929,8 +1887,7 @@ TEST_P(CoordinationTest, TestGetChildrenWithStatsAndData)
 
     const auto create_path = [&](const auto & path, const std::string & data = "")
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
         create_request->path = path;
         create_request->data = data;
@@ -1942,8 +1899,7 @@ TEST_P(CoordinationTest, TestGetChildrenWithStatsAndData)
 
     const auto modify_path = [&](const auto & path, const auto & data)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         const auto set_request = std::make_shared<ZooKeeperSetRequest>();
         set_request->path = path;
         set_request->data = data;
@@ -1955,8 +1911,7 @@ TEST_P(CoordinationTest, TestGetChildrenWithStatsAndData)
 
     const auto get_children_with_options = [&](const auto & path, bool with_stat, bool with_data)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         const auto list_request = std::make_shared<ZooKeeperListRequest>();
         list_request->path = path;
         list_request->list_request_type = ListRequestType::ALL;
@@ -2102,8 +2057,7 @@ TEST_P(CoordinationTest, TestGetChildrenWithStatsAndData)
 
     {
         SCOPED_TRACE("Non-existent path");
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         const auto list_request = std::make_shared<ZooKeeperListRequest>();
         list_request->path = "/nonexistent";
         list_request->list_request_type = ListRequestType::ALL;
@@ -2136,8 +2090,7 @@ TEST_P(CoordinationTest, TestListWithStatOrDataWatches)
     /// Returns the watch notifications the request produced.
     const auto run = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
     {
-        ++zxid;
-        storage.preprocessRequest(request, session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         Events events;
         for (const auto & response_for_session : storage.processRequest(request, session_id, zxid))
         {
@@ -2563,8 +2516,7 @@ TEST_P(CoordinationTest, TestBlockACL)
     {
         static constexpr std::string_view path = "/test";
 
-        auto req_zxid = zxid;
-        ++zxid;
+        auto req_zxid = zxid++;
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
         create_request->path = path;
         create_request->acls = {Coordination::ACL{.permissions = Coordination::ACL::All, .scheme = "digest", .id = std::string{digest}}};
@@ -2575,8 +2527,7 @@ TEST_P(CoordinationTest, TestBlockACL)
         storage.processRequest(create_request, session_id, req_zxid);
         ASSERT_NE(committed_acl_id(path), 0);
 
-        req_zxid = zxid;
-        ++zxid;
+        req_zxid = zxid++;
         const auto set_acl_request = std::make_shared<ZooKeeperSetACLRequest>();
         set_acl_request->path = path;
         set_acl_request->acls = {Coordination::ACL{.permissions = Coordination::ACL::All, .scheme = "digest", .id = std::string{new_digest}}};
@@ -2592,8 +2543,7 @@ TEST_P(CoordinationTest, TestBlockACL)
         static constexpr std::string_view path = "/test_blocked_acl";
         this->keeper_context->setBlockACL(true);
 
-        auto req_zxid = zxid;
-        ++zxid;
+        auto req_zxid = zxid++;
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
         create_request->path = path;
         create_request->acls = {Coordination::ACL{.permissions = Coordination::ACL::All, .scheme = "digest", .id = std::string{digest}}};
@@ -2603,8 +2553,7 @@ TEST_P(CoordinationTest, TestBlockACL)
         storage.processRequest(create_request, session_id, req_zxid);
         ASSERT_EQ(committed_acl_id(path), 0);
 
-        req_zxid = zxid;
-        ++zxid;
+        req_zxid = zxid++;
         const auto set_acl_request = std::make_shared<ZooKeeperSetACLRequest>();
         set_acl_request->path = path;
         set_acl_request->acls = {Coordination::ACL{.permissions = Coordination::ACL::All, .scheme = "digest", .id = std::string{new_digest}}};
@@ -2639,8 +2588,7 @@ TEST_P(CoordinationTest, TestEmptyACLListWithNonzeroId)
 
     const auto assert_get = [&](const std::string & path, Error expected)
     {
-        ++zxid;
-        int64_t new_zxid = zxid;
+        int64_t new_zxid = ++zxid;
         auto request = std::make_shared<ZooKeeperGetRequest>();
         request->path = path;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
@@ -2675,8 +2623,7 @@ TEST_P(CoordinationTest, TestMultiWatches)
         };
         const auto request = std::make_shared<ZooKeeperMultiRequest>(ops, ACLs{});
 
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         storage.processRequest(request, 1, new_zxid);
     }
@@ -2690,8 +2637,7 @@ TEST_P(CoordinationTest, TestMultiWatches)
         };
         const auto request = std::make_shared<ZooKeeperMultiRequest>(ops, ACLs{});
 
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         storage.processRequest(request, 1, new_zxid);
 
@@ -2708,8 +2654,7 @@ TEST_P(CoordinationTest, TestMultiWatches)
         };
         const auto request = std::make_shared<ZooKeeperMultiRequest>(ops, ACLs{});
 
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto remove_responses = storage.processRequest(request, 1, new_zxid);
 
@@ -2726,8 +2671,7 @@ TEST_P(CoordinationTest, TestMultiWatches)
         };
         const auto request = std::make_shared<ZooKeeperMultiRequest>(ops, ACLs{});
 
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto remove_responses = storage.processRequest(request, 1, new_zxid);
 
@@ -2746,8 +2690,7 @@ TEST_P(CoordinationTest, TestMultiWatches)
         };
         const auto request = std::make_shared<ZooKeeperMultiRequest>(ops, ACLs{});
 
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto remove_responses = storage.processRequest(request, 1, new_zxid);
 
@@ -2778,8 +2721,7 @@ TEST_P(CoordinationTest, TestCheckStat)
         };
         const auto create_request = std::make_shared<ZooKeeperMultiRequest>(create_ops, ACLs{});
 
-        ++zxid;
-        int create_zxid = zxid;
+        int create_zxid = ++zxid;
         storage.preprocessRequest(create_request, 1, 0, create_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto create_responses = storage.processRequest(create_request, 1, create_zxid);
         ASSERT_EQ(create_responses.size(), 1);
@@ -2787,8 +2729,7 @@ TEST_P(CoordinationTest, TestCheckStat)
 
         const auto get_request = std::dynamic_pointer_cast<ZooKeeperRequest>(zkutil::makeGetRequest("/A1"));
 
-        ++zxid;
-        int get_zxid = zxid;
+        int get_zxid = ++zxid;
         storage.preprocessRequest(get_request, 1, 0, get_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto get_responses = storage.processRequest(get_request, 1, get_zxid);
         ASSERT_EQ(get_responses.size(), 1);
@@ -2801,8 +2742,7 @@ TEST_P(CoordinationTest, TestCheckStat)
         const auto request = std::dynamic_pointer_cast<ZooKeeperRequest>(zkutil::makeCheckRequest(path, version, not_exists, stat_to_check));
         EXPECT_EQ(request->getOpNum(), op);
 
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         storage.preprocessRequest(request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(request, 1, new_zxid);
 
@@ -2854,8 +2794,7 @@ TEST_P(CoordinationTest, TestTryRemove)
 
     const auto exists = [&](const String & path)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto exists_request = std::make_shared<ZooKeeperExistsRequest>();
         exists_request->path = path;
@@ -2876,8 +2815,7 @@ TEST_P(CoordinationTest, TestTryRemove)
             zkutil::makeCreateRequest("/s1/A/B", "", zkutil::CreateMode::Persistent),
         };
         const auto create_request = std::make_shared<ZooKeeperMultiRequest>(create_ops, ACLs{});
-        ++zxid;
-        int create_zxid = zxid;
+        int create_zxid = ++zxid;
         storage.preprocessRequest(create_request, 1, 0, create_zxid, /*check_acl=*/true, /*log_idx=*/0);
         storage.processRequest(create_request, 1, create_zxid);
 
@@ -2890,8 +2828,7 @@ TEST_P(CoordinationTest, TestTryRemove)
             zkutil::makeRemoveRequest("/s1/A", -1),
         };
         const auto remove_request = std::make_shared<ZooKeeperMultiRequest>(remove_ops, ACLs{});
-        ++zxid;
-        int remove_zxid = zxid;
+        int remove_zxid = ++zxid;
         storage.preprocessRequest(remove_request, 1, 0, remove_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(remove_request, 1, remove_zxid);
         ASSERT_EQ(responses.size(), 1);
@@ -2916,8 +2853,7 @@ TEST_P(CoordinationTest, TestTryRemove)
             zkutil::makeCreateRequest("/s2/A/B", "", zkutil::CreateMode::Persistent),
         };
         const auto create_request = std::make_shared<ZooKeeperMultiRequest>(create_ops, ACLs{});
-        ++zxid;
-        int create_zxid = zxid;
+        int create_zxid = ++zxid;
         storage.preprocessRequest(create_request, 1, 0, create_zxid, /*check_acl=*/true, /*log_idx=*/0);
         storage.processRequest(create_request, 1, create_zxid);
 
@@ -2930,8 +2866,7 @@ TEST_P(CoordinationTest, TestTryRemove)
             zkutil::makeRemoveRequest("/s2/A", -1),
         };
         const auto remove_request = std::make_shared<ZooKeeperMultiRequest>(remove_ops, ACLs{});
-        ++zxid;
-        int remove_zxid = zxid;
+        int remove_zxid = ++zxid;
         storage.preprocessRequest(remove_request, 1, 0, remove_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(remove_request, 1, remove_zxid);
         ASSERT_EQ(responses.size(), 1);
@@ -2960,8 +2895,7 @@ TEST_P(CoordinationTest, TestListRecursiveRequest)
 
     const auto create = [&](const String & path, int create_mode = zkutil::CreateMode::Persistent, std::optional<int> acl_mode = std::nullopt)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
         create_request->path = path;
@@ -2982,8 +2916,7 @@ TEST_P(CoordinationTest, TestListRecursiveRequest)
 
     const auto get_children_recursive = [&](const String & path, uint32_t limit) -> std::pair<Error, std::vector<String>>
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         auto request = std::make_shared<ZooKeeperListRecursiveRequest>();
         request->path = path;
@@ -2999,8 +2932,7 @@ TEST_P(CoordinationTest, TestListRecursiveRequest)
 
     const auto get_children_recursive_error = [&](const String & path, uint32_t limit) -> Error
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         auto request = std::make_shared<ZooKeeperListRecursiveRequest>();
         request->path = path;
@@ -3146,8 +3078,7 @@ TEST_P(CoordinationTest, TestListRecursiveInMultiRequest)
 
     const auto exists = [&](const String & path)
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         const auto exists_request = std::make_shared<ZooKeeperExistsRequest>();
         exists_request->path = path;
@@ -3167,8 +3098,7 @@ TEST_P(CoordinationTest, TestListRecursiveInMultiRequest)
             zkutil::makeCreateRequest("/M/C", "", zkutil::CreateMode::Persistent),
         };
         const auto create_request = std::make_shared<ZooKeeperMultiRequest>(create_ops, ACLs{});
-        ++zxid;
-        int create_zxid = zxid;
+        int create_zxid = ++zxid;
         storage.preprocessRequest(create_request, 1, 0, create_zxid, /*check_acl=*/true, /*log_idx=*/0);
         storage.processRequest(create_request, 1, create_zxid);
     }
@@ -3185,8 +3115,7 @@ TEST_P(CoordinationTest, TestListRecursiveInMultiRequest)
 
         const Coordination::Requests ops{get_req};
         const auto multi_request = std::make_shared<ZooKeeperMultiRequest>(ops, ACLs{});
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         storage.preprocessRequest(multi_request, 1, 0, new_zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(multi_request, 1, new_zxid);
 
@@ -3216,8 +3145,7 @@ TEST_P(CoordinationTest, TestListRecursiveAcls)
     int zxid = 0;
 
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         const auto auth_request = std::make_shared<ZooKeeperAuthRequest>();
         auth_request->scheme = "digest";
         auth_request->data = "test_user:test_password";
@@ -3230,8 +3158,7 @@ TEST_P(CoordinationTest, TestListRecursiveAcls)
     }
 
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
         const auto create_request = std::make_shared<ZooKeeperCreateRequest>();
         create_request->path = "/acl_node";
         create_request->acls = {{.permissions = ACL::Create, .scheme = "auth", .id = ""}};
@@ -3243,8 +3170,7 @@ TEST_P(CoordinationTest, TestListRecursiveAcls)
     }
 
     {
-        ++zxid;
-        int new_zxid = zxid;
+        int new_zxid = ++zxid;
 
         auto get_request = std::make_shared<ZooKeeperListRecursiveRequest>();
         get_request->path = "/acl_node";
@@ -3275,8 +3201,7 @@ TEST_P(CoordinationTest, TestTTLNodeExpiry)
     create_request->include_ttl = true;
     create_request->ttl = ttl_ms;
 
-    ++zxid;
-    storage.preprocessRequest(create_request, session_id, /*time=*/0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(create_request, session_id, /*time=*/0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto responses = storage.processRequest(create_request, session_id, zxid);
     ASSERT_EQ(responses[0].response->error, Error::ZOK);
 
@@ -3298,8 +3223,7 @@ TEST_P(CoordinationTest, TestTTLNodeExpiry)
     remove_request->path = "/ttl_node";
     remove_request->version = -1;
     remove_request->try_remove = true;
-    ++zxid;
-    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, /*time=*/ttl_ms + 1, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, /*time=*/ttl_ms + 1, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto remove_responses = storage.processRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, zxid);
     ASSERT_EQ(remove_responses[0].response->error, Error::ZOK);
 
@@ -3330,8 +3254,7 @@ TEST_P(CoordinationTest, TestTTLSiblingExpiryOrdering)
         request->path = path;
         request->include_ttl = with_ttl;
         request->ttl = ttl_ms;
-        ++zxid;
-        storage.preprocessRequest(request, session_id, create_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(request, session_id, create_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(request, session_id, zxid);
         ASSERT_FALSE(responses.empty());
         ASSERT_EQ(responses[0].response->error, Error::ZOK) << "Unexpected error creating " << path;
@@ -3361,9 +3284,8 @@ TEST_P(CoordinationTest, TestTTLSiblingExpiryOrdering)
         request->path = path;
         request->version = -1;
         request->try_remove = true;
-        ++zxid;
         storage.preprocessRequest(
-            request, keeper_internal_ttl_garbage_collector_session_id, at_ms, zxid, /*check_acl=*/true, /*log_idx=*/0);
+            request, keeper_internal_ttl_garbage_collector_session_id, at_ms, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         return storage.processRequest(request, keeper_internal_ttl_garbage_collector_session_id, zxid);
     };
 
@@ -3399,8 +3321,7 @@ TEST_P(CoordinationTest, TestTTLNodeSetRefreshesUncommittedDestroyTime)
     create_request->path = "/ttl_node";
     create_request->include_ttl = true;
     create_request->ttl = ttl_ms;
-    ++zxid;
-    storage.preprocessRequest(create_request, session_id, create_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(create_request, session_id, create_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     storage.processRequest(create_request, session_id, zxid);
 
     const int64_t original_destroy_time = create_time + ttl_ms;
@@ -3415,8 +3336,7 @@ TEST_P(CoordinationTest, TestTTLNodeSetRefreshesUncommittedDestroyTime)
     auto set_request = std::make_shared<ZooKeeperSetRequest>();
     set_request->path = "/ttl_node";
     set_request->data = "new_data";
-    ++zxid;
-    storage.preprocessRequest(set_request, session_id, set_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(set_request, session_id, set_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
 
     {
         DB::KeeperNodeStats stats;
@@ -3452,8 +3372,7 @@ TEST_P(CoordinationTest, TestTTLGCVersionCheckPreventsStaleRemoval)
     create_request->path = "/ttl_node";
     create_request->include_ttl = true;
     create_request->ttl = ttl_ms;
-    ++zxid;
-    storage.preprocessRequest(create_request, session_id, create_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(create_request, session_id, create_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     storage.processRequest(create_request, session_id, zxid);
 
     auto expired = storage.collectExpiredTTLPaths(create_time + ttl_ms + 1, 1000000);
@@ -3465,8 +3384,7 @@ TEST_P(CoordinationTest, TestTTLGCVersionCheckPreventsStaleRemoval)
     auto set_request = std::make_shared<ZooKeeperSetRequest>();
     set_request->path = "/ttl_node";
     set_request->data = "refreshed";
-    ++zxid;
-    storage.preprocessRequest(set_request, session_id, set_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(set_request, session_id, set_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto set_responses = storage.processRequest(set_request, session_id, zxid);
     ASSERT_EQ(set_responses[0].response->error, Error::ZOK);
 
@@ -3480,8 +3398,7 @@ TEST_P(CoordinationTest, TestTTLGCVersionCheckPreventsStaleRemoval)
     remove_request->path = "/ttl_node";
     remove_request->version = collected_version;
     remove_request->try_remove = true;
-    ++zxid;
-    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, set_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, set_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto remove_responses = storage.processRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, zxid);
     EXPECT_TRUE(remove_responses.empty() || remove_responses[0].response->error == Error::ZOK);
 
@@ -3506,8 +3423,7 @@ TEST_P(CoordinationTest, TestTTLGCDoesNotRemoveRecreatedNode)
     create_request->path = "/ttl_node";
     create_request->include_ttl = true;
     create_request->ttl = ttl_ms;
-    ++zxid;
-    storage.preprocessRequest(create_request, session_id, create_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(create_request, session_id, create_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto create_responses = storage.processRequest(create_request, session_id, zxid);
     ASSERT_EQ(create_responses[0].response->error, Error::ZOK);
 
@@ -3523,16 +3439,14 @@ TEST_P(CoordinationTest, TestTTLGCDoesNotRemoveRecreatedNode)
     auto delete_request = std::make_shared<ZooKeeperRemoveRequest>();
     delete_request->path = "/ttl_node";
     delete_request->version = -1;
-    ++zxid;
-    storage.preprocessRequest(delete_request, session_id, create_time + ttl_ms + 2, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(delete_request, session_id, create_time + ttl_ms + 2, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto delete_responses = storage.processRequest(delete_request, session_id, zxid);
     ASSERT_EQ(delete_responses[0].response->error, Error::ZOK);
 
     auto recreate_request = std::make_shared<ZooKeeperCreateRequest>();
     recreate_request->path = "/ttl_node";
     recreate_request->data = "fresh";
-    ++zxid;
-    storage.preprocessRequest(recreate_request, session_id, create_time + ttl_ms + 3, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(recreate_request, session_id, create_time + ttl_ms + 3, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto recreate_responses = storage.processRequest(recreate_request, session_id, zxid);
     ASSERT_EQ(recreate_responses[0].response->error, Error::ZOK);
 
@@ -3549,8 +3463,7 @@ TEST_P(CoordinationTest, TestTTLGCDoesNotRemoveRecreatedNode)
     remove_request->path = "/ttl_node";
     remove_request->version = collected_version;
     remove_request->try_remove = true;
-    ++zxid;
-    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, create_time + ttl_ms + 4, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, create_time + ttl_ms + 4, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto remove_responses = storage.processRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, zxid);
     ASSERT_EQ(remove_responses.size(), 1u);
     ASSERT_EQ(remove_responses[0].response->error, Error::ZOK);
@@ -3583,8 +3496,7 @@ TEST_P(CoordinationTest, TestTTLGCNoOpDoesNotFireDeleteWatch)
     create_request->path = "/ttl_node";
     create_request->include_ttl = true;
     create_request->ttl = ttl_ms;
-    ++zxid;
-    storage.preprocessRequest(create_request, session_id, create_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(create_request, session_id, create_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     ASSERT_EQ(storage.processRequest(create_request, session_id, zxid)[0].response->error, Error::ZOK);
 
     /// TTL GC collects the expired node.
@@ -3596,23 +3508,20 @@ TEST_P(CoordinationTest, TestTTLGCNoOpDoesNotFireDeleteWatch)
     auto delete_request = std::make_shared<ZooKeeperRemoveRequest>();
     delete_request->path = "/ttl_node";
     delete_request->version = -1;
-    ++zxid;
-    storage.preprocessRequest(delete_request, session_id, create_time + ttl_ms + 2, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(delete_request, session_id, create_time + ttl_ms + 2, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     ASSERT_EQ(storage.processRequest(delete_request, session_id, zxid)[0].response->error, Error::ZOK);
 
     auto recreate_request = std::make_shared<ZooKeeperCreateRequest>();
     recreate_request->path = "/ttl_node";
     recreate_request->data = "fresh";
-    ++zxid;
-    storage.preprocessRequest(recreate_request, session_id, create_time + ttl_ms + 3, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(recreate_request, session_id, create_time + ttl_ms + 3, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     ASSERT_EQ(storage.processRequest(recreate_request, session_id, zxid)[0].response->error, Error::ZOK);
 
     /// Register a watch on the fresh node.
     auto exists_request = std::make_shared<ZooKeeperExistsRequest>();
     exists_request->path = "/ttl_node";
     exists_request->has_watch = true;
-    ++zxid;
-    storage.preprocessRequest(exists_request, session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(exists_request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     ASSERT_EQ(storage.processRequest(exists_request, session_id, zxid)[0].response->error, Error::ZOK);
     ASSERT_EQ(storage.watches.size(), 1u);
 
@@ -3622,8 +3531,7 @@ TEST_P(CoordinationTest, TestTTLGCNoOpDoesNotFireDeleteWatch)
     remove_request->path = "/ttl_node";
     remove_request->version = collected_version;
     remove_request->try_remove = true;
-    ++zxid;
-    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, create_time + ttl_ms + 4, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, create_time + ttl_ms + 4, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto remove_responses = storage.processRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, zxid);
 
     ASSERT_EQ(remove_responses.size(), 1u);
@@ -3651,15 +3559,13 @@ TEST_P(CoordinationTest, TestTTLGCRemovalFiresDeleteWatch)
     create_request->path = "/ttl_node";
     create_request->include_ttl = true;
     create_request->ttl = ttl_ms;
-    ++zxid;
-    storage.preprocessRequest(create_request, session_id, create_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(create_request, session_id, create_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     ASSERT_EQ(storage.processRequest(create_request, session_id, zxid)[0].response->error, Error::ZOK);
 
     auto exists_request = std::make_shared<ZooKeeperExistsRequest>();
     exists_request->path = "/ttl_node";
     exists_request->has_watch = true;
-    ++zxid;
-    storage.preprocessRequest(exists_request, session_id, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(exists_request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     ASSERT_EQ(storage.processRequest(exists_request, session_id, zxid)[0].response->error, Error::ZOK);
     ASSERT_EQ(storage.watches.size(), 1u);
 
@@ -3671,8 +3577,7 @@ TEST_P(CoordinationTest, TestTTLGCRemovalFiresDeleteWatch)
     remove_request->path = "/ttl_node";
     remove_request->version = collected_version;
     remove_request->try_remove = true;
-    ++zxid;
-    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, create_time + ttl_ms + 2, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, create_time + ttl_ms + 2, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto remove_responses = storage.processRequest(remove_request, keeper_internal_ttl_garbage_collector_session_id, zxid);
 
     bool fired_delete_watch = false;
@@ -3714,8 +3619,7 @@ TEST_P(CoordinationTest, TestCreateTTLRejectsInvalidValues)
         req->path = "/n" + std::to_string(ttl);
         req->include_ttl = true;
         req->ttl = ttl;
-        ++zxid;
-        storage.preprocessRequest(req, session_id, /*time=*/0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(req, session_id, /*time=*/0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         auto responses = storage.processRequest(req, session_id, zxid);
         return responses[0].response->error;
     };
@@ -3745,8 +3649,7 @@ TEST_P(CoordinationTest, TestCreateTTLAndEphemeralDoesNotLeakEphemeral)
     bad_create->is_ephemeral = true;
     bad_create->include_ttl = true;
     bad_create->ttl = 1000;
-    ++zxid;
-    storage.preprocessRequest(bad_create, session_id, /*time=*/0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(bad_create, session_id, /*time=*/0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto responses = storage.processRequest(bad_create, session_id, zxid);
     ASSERT_EQ(responses[0].response->error, Error::ZBADARGUMENTS);
 
@@ -3773,8 +3676,7 @@ TEST_P(CoordinationTest, TestFailedMultiRollsBackTTLDestroyTime)
     create_req->path = "/n";
     create_req->include_ttl = true;
     create_req->ttl = ttl_ms;
-    ++zxid;
-    storage.preprocessRequest(create_req, session_id, create_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(create_req, session_id, create_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     storage.processRequest(create_req, session_id, zxid);
 
     const int64_t original_destroy_time = create_time + ttl_ms;
@@ -3787,8 +3689,7 @@ TEST_P(CoordinationTest, TestFailedMultiRollsBackTTLDestroyTime)
     auto multi_req = std::make_shared<ZooKeeperMultiRequest>(ops, ACLs{});
 
     const int64_t set_time = create_time + 100;
-    ++zxid;
-    storage.preprocessRequest(multi_req, session_id, set_time, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(multi_req, session_id, set_time, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto multi_responses = storage.processRequest(multi_req, session_id, zxid);
     ASSERT_EQ(multi_responses.size(), 1u);
     auto & multi_response = dynamic_cast<ZooKeeperMultiResponse &>(*multi_responses[0].response);
@@ -3823,8 +3724,7 @@ TEST_P(CoordinationTest, TestCreate2ResponseDataLength)
     request->data = data;
     request->include_stats = true;
 
-    ++zxid;
-    storage.preprocessRequest(request, 1, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+    storage.preprocessRequest(request, 1, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
     auto responses = storage.processRequest(request, 1, zxid);
 
     ASSERT_EQ(responses.size(), 1u);
@@ -4259,13 +4159,8 @@ TEST_P(CoordinationTest, TestPreprocessAheadOfConcurrentCommitsMatchesSequential
     {
         size_t mismatches = 0;
         for (size_t i = 0; i < num_requests; ++i)
-        {
-            if (actual[i] == expected[i])
-                continue;
-            ++mismatches;
-            if (mismatches <= 10)
+            if (actual[i] != expected[i] && ++mismatches <= 10)
                 ADD_FAILURE() << "Request " << i << " got another " << what << ": " << requests[i]->toString(/*short_format=*/true);
-        }
         return mismatches;
     };
     EXPECT_EQ(count_mismatches(errors, expected_errors, "response"), 0);

@@ -336,8 +336,7 @@ TEST(CompactChildrenSet, IteratorPostIncrement)
     cs.insert(CHILD_A);
 
     auto it = cs.begin();
-    auto prev = it;
-    ++it;
+    auto prev = it++;
     EXPECT_EQ(*prev, CHILD_A);
     EXPECT_EQ(it, cs.end());
 }

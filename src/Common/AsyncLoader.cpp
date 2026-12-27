@@ -379,8 +379,7 @@ void AsyncLoader::schedule(const LoadJobSet & jobs_to_schedule)
         NOEXCEPT_SCOPE({
             ALLOW_ALLOCATIONS_IN_SCOPE;
             scheduled_jobs.try_emplace(job);
-            ++last_job_id;
-            job->scheduled(last_job_id);
+            job->scheduled(++last_job_id);
             if (log_events)
                 LOG_DEBUG(log, "Schedule load job '{}' into {}", job->name, getPoolName(job->pool()));
         });
@@ -748,8 +747,7 @@ void AsyncLoader::enqueue(Info & info, const LoadJobPtr & job, std::unique_lock<
 {
     chassert(!info.isBlocked());
     chassert(info.ready_seqno == 0);
-    ++last_ready_seqno;
-    info.ready_seqno = last_ready_seqno;
+    info.ready_seqno = ++last_ready_seqno;
     Pool & pool = pools[job->pool_id];
     NOEXCEPT_SCOPE({
         ALLOW_ALLOCATIONS_IN_SCOPE;
@@ -1017,8 +1015,7 @@ void AsyncLoader::worker(Pool & pool)
                 }
                 pool.started_workers--;
                 pool.spawn_failed = false; // A thread was just released, so a spawn may succeed again
-                --pool.workers;
-                if (pool.workers == 0)
+                if (--pool.workers == 0)
                     updateCurrentPriorityAndSpawn(lock); // It will spawn lower priority workers if needed
                 return;
             }

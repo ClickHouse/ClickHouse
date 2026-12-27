@@ -156,25 +156,15 @@ void sortLeaves(Leaf * leaves, size_t size, UInt64 all_bits)
             {
                 const size_t bin = static_cast<UInt8>(from[i].count >> shift);
                 if (bin == largest)
-                {
-                    to[position] = from[i];
-                    ++position;
-                }
+                    to[position++] = from[i];
                 else
-                {
-                    to[positions[bin]] = from[i];
-                    ++positions[bin];
-                }
+                    to[positions[bin]++] = from[i];
             }
         }
         else
         {
             for (size_t i = 0; i < size; ++i)
-            {
-                const size_t bin = static_cast<UInt8>(from[i].count >> shift);
-                to[positions[bin]] = from[i];
-                ++positions[bin];
-            }
+                to[positions[static_cast<UInt8>(from[i].count >> shift)]++] = from[i];
         }
         std::swap(from, to);
     }
@@ -259,16 +249,12 @@ void limitLengths(UInt8 * lengths, const UInt8 * used, size_t num_used)
     {
         UInt8 value = used[j];
         size_t length = std::min<size_t>(lengths[value], LIMIT);
-        order[start[length]] = value;
-        ++start[length];
+        order[start[length]++] = value;
     }
     size_t next = 0;
     for (size_t length = 1; length <= LIMIT; ++length)
         for (size_t j = 0; j < count[length]; ++j)
-        {
-            lengths[order[next]] = static_cast<UInt8>(length);
-            ++next;
-        }
+            lengths[order[next++]] = static_cast<UInt8>(length);
 }
 
 
@@ -532,20 +518,16 @@ struct PartitionTables
             {
                 if ((mask >> k) & 1)
                 {
-                    split_low[mask][right_low] = static_cast<UInt8>(k);
-                    --right_low;
-                    split_high[mask][right_high] = static_cast<UInt8>(8 + k);
-                    --right_high;
+                    split_low[mask][right_low--] = static_cast<UInt8>(k);
+                    split_high[mask][right_high--] = static_cast<UInt8>(8 + k);
                     compact[0][mask][num_right] = static_cast<UInt8>(k);
                     compact[1][mask][num_right] = static_cast<UInt8>(8 + k);
                     ++num_right;
                 }
                 else
                 {
-                    split_low[mask][left_low] = static_cast<UInt8>(k);
-                    ++left_low;
-                    split_high[mask][left_high] = static_cast<UInt8>(8 + k);
-                    ++left_high;
+                    split_low[mask][left_low++] = static_cast<UInt8>(k);
+                    split_high[mask][left_high++] = static_cast<UInt8>(8 + k);
                 }
             }
             for (; num_right < 8; ++num_right)
@@ -956,19 +938,14 @@ struct alignas(64) PartitionShuffles
             {
                 if ((mask >> k) & 1)
                 {
-                    split_low[mask][back_low] = static_cast<UInt8>(k);
-                    --back_low;
-                    split_high[mask][back_high] = static_cast<UInt8>(8 + k);
-                    --back_high;
-                    compact_low[mask][num_right] = static_cast<UInt8>(k);
-                    ++num_right;
+                    split_low[mask][back_low--] = static_cast<UInt8>(k);
+                    split_high[mask][back_high--] = static_cast<UInt8>(8 + k);
+                    compact_low[mask][num_right++] = static_cast<UInt8>(k);
                 }
                 else
                 {
-                    split_low[mask][front_low] = static_cast<UInt8>(k);
-                    ++front_low;
-                    split_high[mask][front_high] = static_cast<UInt8>(8 + k);
-                    ++front_high;
+                    split_low[mask][front_low++] = static_cast<UInt8>(k);
+                    split_high[mask][front_high++] = static_cast<UInt8>(8 + k);
                 }
             }
             for (size_t count_low = 0; count_low <= 8; ++count_low)
@@ -978,10 +955,7 @@ struct alignas(64) PartitionShuffles
                 size_t position = count_low;
                 for (size_t k = 0; k < 8; ++k)
                     if ((mask >> k) & 1)
-                    {
-                        compact_high[count_low][mask][position] = static_cast<UInt8>(8 + k);
-                        ++position;
-                    }
+                        compact_high[count_low][mask][position++] = static_cast<UInt8>(8 + k);
             }
         }
     }
@@ -2220,8 +2194,7 @@ NO_INLINE void histogramAVX512(
                 store512(bins + bin_counts[0], _mm512_gf2p8affine_epi64_epi8(current, constants.morsel, 0));
                 bin_counts[0] += 64;
                 row += 64;
-                --left;
-                if (left == 0)
+                if (--left == 0)
                     break;
             }
             if (!left)
@@ -2234,8 +2207,7 @@ NO_INLINE void histogramAVX512(
                 binTwo(constants, current, bins, bin_size, bin_counts);
                 current = next;
                 row += 64;
-                --left;
-                if (left == 0)
+                if (--left == 0)
                     break;
             }
             if (!left)
@@ -2246,8 +2218,7 @@ NO_INLINE void histogramAVX512(
                 binFour(constants, current, ~UInt64(0), bins, bin_size, bin_counts);
                 current = next;
                 row += 64;
-                --left;
-            } while (left);
+            } while (--left);
         }
 
         flushBins(constants, bins, bin_size, bin_counts, 1, round_counts);

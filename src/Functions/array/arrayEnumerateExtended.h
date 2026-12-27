@@ -246,8 +246,7 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
                 {
                     if ((*null_map)[j])
                     {
-                        ++null_count;
-                        res_values[j] = null_count;
+                        res_values[j] = ++null_count;
                         continue;
                     }
                 }
@@ -276,10 +275,7 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
                     if ((*null_map)[j])
                     {
                         if (!null_index)
-                        {
-                            ++rank;
-                            null_index = rank;
-                        }
+                            null_index = ++rank;
 
                         res_values[j] = null_index;
                         continue;
@@ -291,8 +287,7 @@ void FunctionArrayEnumerateExtended<Derived>::executeMethodImpl(
 
                 if (!idx)
                 {
-                    ++rank;
-                    idx = rank;
+                    idx = ++rank;
                     emplace_result.setMapped(idx);
                 }
 

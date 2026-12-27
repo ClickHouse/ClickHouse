@@ -406,8 +406,7 @@ TEST_F(ReadBufferFromS3Test, ReadBigAtReleasesSessionBeforeRetryBackoff)
     size_t requests = 0;
     client->getObjectImpl = [&](const Aws::S3::Model::GetObjectRequest &) -> Aws::S3::Model::GetObjectOutcome
     {
-        const bool is_first = requests == 0;
-        ++requests;
+        const bool is_first = requests++ == 0;
         if (!is_first)
             retry_request_sent = true;
 

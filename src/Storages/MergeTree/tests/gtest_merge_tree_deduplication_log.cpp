@@ -32,8 +32,7 @@ public:
 
     std::unique_ptr<WriteBufferFromFileBase> writeFile(const String & path, size_t buf_size, WriteMode mode, const WriteSettings & settings) override
     {
-        ++calls;
-        if (calls == fail_on_call)
+        if (++calls == fail_on_call)
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while opening {}", path);
         return DiskLocal::writeFile(path, buf_size, mode, settings);
     }
@@ -56,8 +55,7 @@ public:
 private:
     void nextImpl() override
     {
-        ++flushes;
-        if (flushes == fail_on_flush)
+        if (++flushes == fail_on_flush)
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while flushing {}", getFileName());
 
         /// The body of `WriteBufferFromFileDecorator::nextImpl`, which is private.
@@ -87,8 +85,7 @@ public:
 
     std::unique_ptr<WriteBufferFromFileBase> writeFile(const String & path, size_t buf_size, WriteMode mode, const WriteSettings & settings) override
     {
-        ++write_file_calls;
-        if (write_file_calls == fail_write_file_on_call)
+        if (++write_file_calls == fail_write_file_on_call)
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while opening {}", path);
 
         auto impl = DiskLocal::writeFile(path, buf_size, mode, settings);

@@ -281,10 +281,7 @@ struct ScatteredBlock : private boost::noncopyable
         auto & data = new_selector->getData();
         size_t i = 0;
         for (const auto pos : matched_rows)
-        {
-            data[i] = selector[pos];
-            ++i;
-        }
+            data[i++] = selector[pos];
         selector = Selector(std::move(new_selector));
     }
 

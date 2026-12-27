@@ -184,8 +184,7 @@ std::optional<std::unordered_map<String, String>> parseJavaProperties(std::strin
             UInt8 c = s[i];
             if (c == '\\')
             {
-                ++i;
-                if (i == s.size())
+                if (++i == s.size())
                     break;
                 c = s[i];
                 if (c == 'u')

@@ -311,8 +311,7 @@ public:
             return;
 
         /// Either the cache, the expiry index, the LRU indexes and the user quota are all updated, or none of them.
-        ++lru_clock;
-        auto it = cache.emplace(key, Cell{.mapped = mapped, .size_in_bytes = entry_size_in_bytes, .last_used = lru_clock}).first;
+        auto it = cache.emplace(key, Cell{.mapped = mapped, .size_in_bytes = entry_size_in_bytes, .last_used = ++lru_clock}).first;
         const Key & cached_key = it->first; /// the address of a key in `std::unordered_map` is stable
         const Cell & cell = it->second;
         auto expiry_it = expiry_index.end();
@@ -419,8 +418,7 @@ private:
     {
         const Key & key = it->first;
         Cell & cell = it->second;
-        ++lru_clock;
-        const UInt64 now = lru_clock;
+        const UInt64 now = ++lru_clock;
 
         /// Move the nodes of the LRU indexes to their new position. This does not allocate memory, so it cannot fail.
         auto node = lru_index.extract(cell.last_used);

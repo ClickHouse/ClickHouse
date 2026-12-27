@@ -602,12 +602,8 @@ void lookupAllOfConst(
             {
                 /// The lookup searches this value too.
                 work.search = search_before;
-                if (all)
-                {
-                    ++num_found;
-                    if (num_found == num_searched_values)
-                        work.table += LastRows<T>::lookup_work * row_size;
-                }
+                if (all && ++num_found == num_searched_values)
+                    work.table += LastRows<T>::lookup_work * row_size;
             }
         }
         result[row] = all;
@@ -637,8 +633,7 @@ void lookupAllOfConst(
             if (num_searched < num_searched_values)
             {
                 searched_keys[num_searched] = key;
-                searched_values[num_searched] = array.data[i];
-                ++num_searched;
+                searched_values[num_searched++] = array.data[i];
             }
             else
                 last_rows.insert(key);

@@ -82,8 +82,7 @@ inline void intrusive_ptr_add_ref(SharedChunk * ptr)
 
 inline void intrusive_ptr_release(SharedChunk * ptr)
 {
-    --ptr->refcount;
-    if (0 == ptr->refcount)
+    if (0 == --ptr->refcount)
         ptr->allocator->release(ptr);
 }
 

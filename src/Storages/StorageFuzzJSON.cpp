@@ -275,8 +275,7 @@ String fuzzString(UInt64 min_length, UInt64 max_length, pcg64 & rnd, const Strin
         switch (action)
         {
             case FA::Skip: {
-                result.push_back(source[i]);
-                ++i;
+                result.push_back(source[i++]);
             }
             break;
             case FA::Edit: {

@@ -88,11 +88,7 @@ void partitionHashes(std::span<const UInt64> hashes, UInt64 * grouped, size_t * 
     std::array<size_t, partitions> next{};
     std::copy_n(local_starts.begin(), partitions, next.begin());
     for (UInt64 hash : hashes)
-    {
-        size_t & slot = next[SplitBlockBloomFilter::partitionOf(hash, partitions)];
-        grouped[slot] = hash;
-        ++slot;
-    }
+        grouped[next[SplitBlockBloomFilter::partitionOf(hash, partitions)]++] = hash;
     std::ranges::copy(local_starts, starts);
 }
 
@@ -512,8 +508,7 @@ std::optional<HashJoinBloomFilter::Task> HashJoinBloomFilter::claimTask()
 
     if (progress.claimed_groups < progress.groups)
     {
-        const size_t group = progress.claimed_groups;
-        ++progress.claimed_groups;
+        const size_t group = progress.claimed_groups++;
         return GroupTask{
             .first_partition = PARTITIONS * group / progress.groups,
             .end_partition = PARTITIONS * (group + 1) / progress.groups,
@@ -546,8 +541,7 @@ std::optional<HashJoinBloomFilter::Task> HashJoinBloomFilter::claimTask()
         scratch = std::move(build.free_scratch.back());
         build.free_scratch.pop_back();
     }
-    const size_t slot = buffer.progress.chunks;
-    ++buffer.progress.chunks;
+    const size_t slot = buffer.progress.chunks++;
     return ChunkTask{
         .round = fill_round,
         .begin = begin,
@@ -603,8 +597,7 @@ bool HashJoinBloomFilter::finishTask(const Task & task)
     }
 
     auto & progress = build.rounds[build.insert_round].progress;
-    ++progress.inserted_groups;
-    if (progress.inserted_groups < progress.groups)
+    if (++progress.inserted_groups < progress.groups)
         return false;
 
     progress = {};

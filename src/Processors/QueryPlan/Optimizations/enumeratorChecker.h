@@ -184,10 +184,7 @@ EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::mergeInputCandidates(const UIn
     auto add = [&](const Plan & plan, Int8 plan_index, bool sorted, bool shardable)
     {
         if (plan.estimated_rows)
-        {
-            candidates.items[candidates.size] = {plan_index, {plan.cost, *plan.estimated_rows, sorted, shardable}};
-            ++candidates.size;
-        }
+            candidates.items[candidates.size++] = {plan_index, {plan.cost, *plan.estimated_rows, sorted, shardable}};
     };
 
     if (std::popcount(subset) == 1)

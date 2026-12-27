@@ -1444,7 +1444,7 @@ void mutate(
         common_path = "/" + common_path;
 
     int max_retries = MAX_TRANSACTION_RETRIES;
-    for (--max_retries; max_retries > 0; --max_retries)
+    while (--max_retries > 0)
     {
         auto log = getLogger("IcebergMutations");
 

@@ -53,19 +53,12 @@ void StorageSystemHandlers::fillData(MutableColumns & res_columns, ContextPtr co
     for (const auto & [name, handler] : *handlers)
     {
         size_t col = 0;
-        res_columns[col]->insert(name);
-        ++col;
+        res_columns[col++]->insert(name);
 
         if (handler->protocol)
-        {
-            res_columns[col]->insert(*handler->protocol);
-            ++col;
-        }
+            res_columns[col++]->insert(*handler->protocol);
         else
-        {
-            res_columns[col]->insertDefault();
-            ++col;
-        }
+            res_columns[col++]->insertDefault();
 
         String match_type;
         switch (handler->url_match_type)
@@ -74,20 +67,16 @@ void StorageSystemHandlers::fillData(MutableColumns & res_columns, ContextPtr co
             case SQLDefinedHandler::URLMatchType::Prefix: match_type = "prefix"; break;
             case SQLDefinedHandler::URLMatchType::Regexp: match_type = "regexp"; break;
         }
-        res_columns[col]->insert(match_type);
-        ++col;
-        res_columns[col]->insert(handler->url);
-        ++col;
+        res_columns[col++]->insert(match_type);
+        res_columns[col++]->insert(handler->url);
 
         Array methods_array;
         methods_array.reserve(handler->methods.size());
         for (const auto & method : handler->methods)
             methods_array.push_back(method);
-        res_columns[col]->insert(methods_array);
-        ++col;
+        res_columns[col++]->insert(methods_array);
 
-        res_columns[col]->insert(handler->type);
-        ++col;
+        res_columns[col++]->insert(handler->type);
 
         /// The stored statement keeps secrets in clear text (it must be re-executable). Re-parse it and
         /// re-format it with secret hiding driven by the user's privileges and settings, so a user without
@@ -108,10 +97,8 @@ void StorageSystemHandlers::fillData(MutableColumns & res_columns, ContextPtr co
             0);
         const auto & create_query = ast->as<const ASTCreateHandlerQuery &>();
 
-        res_columns[col]->insert(format({context, *create_query.query}));
-        ++col;
-        res_columns[col]->insert(format({context, *ast}));
-        ++col;
+        res_columns[col++]->insert(format({context, *create_query.query}));
+        res_columns[col++]->insert(format({context, *ast}));
     }
 }
 

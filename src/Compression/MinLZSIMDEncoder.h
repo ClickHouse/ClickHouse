@@ -243,12 +243,10 @@ struct Records
     {
         while (value >= 0x80)
         {
-            data[size] = static_cast<UInt8>(value | 0x80);
-            ++size;
+            data[size++] = static_cast<UInt8>(value | 0x80);
             value >>= 7;
         }
-        data[size] = static_cast<UInt8>(value);
-        ++size;
+        data[size++] = static_cast<UInt8>(value);
     }
 };
 

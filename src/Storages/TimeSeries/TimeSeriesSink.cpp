@@ -420,8 +420,7 @@ namespace
                 }
                 else
                 {
-                    ++last_unique;
-                    row_data[last_unique] = row_data[k];
+                    row_data[++last_unique] = row_data[k];
                 }
             }
             if (num_samples > 0)

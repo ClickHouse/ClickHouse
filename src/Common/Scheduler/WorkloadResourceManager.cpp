@@ -495,10 +495,7 @@ void WorkloadResourceManager::Classifier::finalizeResourceStates()
     scheduling_context->initResourceStates(attachments.size());
     size_t index = 0;
     for (auto & item : attachments)
-    {
-        item.second.link.scheduling_state = scheduling_context->resourceState(index);
-        ++index;
-    }
+        item.second.link.scheduling_state = scheduling_context->resourceState(index++);
 }
 
 void WorkloadResourceManager::Resource::updateResource(const ASTPtr & new_resource_entity)

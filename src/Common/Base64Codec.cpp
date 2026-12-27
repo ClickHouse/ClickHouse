@@ -154,10 +154,7 @@ constexpr NibbleTables makeNibbleTables(Variant variant)
         while (k < num_classes && classes[k] != rows[h])
             ++k;
         if (k == num_classes)
-        {
-            classes[num_classes] = rows[h];
-            ++num_classes;
-        }
+            classes[num_classes++] = rows[h];
         high[h] = UInt8(first_alphabet_class << k);
         for (size_t l = 0; l < 16; ++l)
             if (rows[h] & (1u << l))
@@ -389,20 +386,11 @@ ALWAYS_INLINE size_t encodeTail(const UInt8 * src, size_t size, char * dst)
         out[1] = table[(group >> 12) & 63];
         out += 2;
         if (size == 2)
-        {
-            *out = table[(group >> 6) & 63];
-            ++out;
-        }
+            *out++ = table[(group >> 6) & 63];
         else if constexpr (variant == Variant::Normal)
-        {
-            *out = '=';
-            ++out;
-        }
+            *out++ = '=';
         if constexpr (variant == Variant::Normal)
-        {
-            *out = '=';
-            ++out;
-        }
+            *out++ = '=';
     }
     return out - dst;
 }
@@ -726,10 +714,7 @@ constexpr std::array<std::array<UInt8, 8>, 256> makeCompactIndices()
         for (UInt8 lane = 0; lane < 8; ++lane)
         {
             if (bits & (1U << lane))
-            {
-                indices[bits][count] = lane;
-                ++count;
-            }
+                indices[bits][count++] = lane;
         }
     }
     return indices;
@@ -1160,8 +1145,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
     auto push = [&](UInt8 value) ALWAYS_INLINE
     {
         group = (group << 6) | value;
-        ++pending;
-        if (pending == 4)
+        if (++pending == 4)
         {
             out[0] = static_cast<char>(group >> 16);
             out[1] = static_cast<char>(group >> 8);
@@ -1480,8 +1464,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         if (in == in_end)
             break;
 
-        const UInt8 value = table[static_cast<UInt8>(*in)];
-        ++in;
+        const UInt8 value = table[static_cast<UInt8>(*in++)];
         if (value < 64)
         {
             push(value);
@@ -1516,13 +1499,9 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
     if (pending)
     {
         group <<= 6 * (4 - pending);
-        *out = static_cast<char>(group >> 16);
-        ++out;
+        *out++ = static_cast<char>(group >> 16);
         if (pending == 3)
-        {
-            *out = static_cast<char>(group >> 8);
-            ++out;
-        }
+            *out++ = static_cast<char>(group >> 8);
     }
     return out - dst;
 }

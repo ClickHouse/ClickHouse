@@ -551,8 +551,7 @@ public:
                     /// Every slot holds a key that is routed, so that a key is never skipped without being routed.
                     has_routed = true;
                     recent.fill(key);
-                    keys[num_keys] = key;
-                    ++num_keys;
+                    keys[num_keys++] = key;
                 }
                 else if (skip_recent)
                 {
@@ -563,8 +562,7 @@ public:
                 }
                 else
                 {
-                    keys[num_keys] = key;
-                    ++num_keys;
+                    keys[num_keys++] = key;
                 }
             };
 
@@ -582,8 +580,7 @@ public:
                 {
                     if (defer(row))
                     {
-                        deferred_positions[num_deferred] = static_cast<UInt32>(row - begin);
-                        ++num_deferred;
+                        deferred_positions[num_deferred++] = static_cast<UInt32>(row - begin);
                         continue;
                     }
                 }
@@ -674,8 +671,7 @@ public:
                     size_t row = begin;
                     if (row == 0)
                     {
-                        keys[num_keys] = valueKey(data(row));
-                        ++num_keys;
+                        keys[num_keys++] = valueKey(data(row));
                         ++row;
                     }
                     num_keys = appendDistinctFromPrevious<T, Key>(bytes, row, end, keys.data(), num_keys);
@@ -720,8 +716,7 @@ public:
                 if (num_seen_recent == 0)
                 {
                     /// Every slot holds a key that is routed, so that a key is never skipped without being routed.
-                    keys[num_keys] = valueKey(data(row));
-                    ++num_keys;
+                    keys[num_keys++] = valueKey(data(row));
                     recent.fill(keys[0]);
                     ++row;
                 }
@@ -738,10 +733,7 @@ public:
             else
             {
                 for (size_t row = begin; row < end; ++row)
-                {
-                    keys[num_keys] = valueKey(data(row));
-                    ++num_keys;
-                }
+                    keys[num_keys++] = valueKey(data(row));
             }
 
             if (skip_duplicates)
@@ -1240,8 +1232,7 @@ private:
         }
 
         push</*detect_hot=*/true>(stream, bucketHash(key) >> (64 - bucket_bits), key);
-        ++stream.num_buffered;
-        if (stream.num_buffered > stream.deduplication_budget) [[unlikely]]
+        if (++stream.num_buffered > stream.deduplication_budget) [[unlikely]]
             deduplicateStream(stream);
     }
 
@@ -1276,10 +1267,7 @@ private:
 
             /// The set may need to grow, the stream may switch to another mode, or the keys may be deduplicated.
             if (i < num_keys)
-            {
-                insert(stream, keys[i]);
-                ++i;
-            }
+                insert(stream, keys[i++]);
         }
 
         if (!stream.hot_buckets.empty()) [[unlikely]]
@@ -1322,8 +1310,7 @@ private:
         Cursor & cursor = stream.local_cursors[bucket];
         if (cursor.pos == cursor.end) [[unlikely]]
             addBlock<detect_hot>(stream, bucket);
-        *cursor.pos = key;
-        ++cursor.pos;
+        *cursor.pos++ = key;
     }
 
     /// The copies of a few frequent keys that are not consecutive pile up in their buffers, and the median of

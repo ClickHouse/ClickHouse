@@ -56,8 +56,7 @@ std::ostream & dumpBuffer(const T begin,
     for (auto p = begin; p < end && p - begin < max_bytes; ++p)
     {
         *destination << bin(*p);
-        ++col;
-        if (col % cols_in_row == 0)
+        if (++col % cols_in_row == 0)
         {
             if (row_sep)
                 *destination << row_sep;

@@ -114,9 +114,7 @@ AggregationCellIndex::AggregationCellIndex(Table & table, size_t num_partitions_
         const size_t class_end = offsets[(key_class + 1) * num_partitions];
         for (size_t cell = offsets[key_class * num_partitions]; cell < class_end; ++cell)
         {
-            UInt64 & next_position = class_next[partition_of(table_hashes[cell])];
-            const UInt64 i = next_position;
-            ++next_position;
+            const UInt64 i = class_next[partition_of(table_hashes[cell])]++;
             cells[i] = table_cells[cell];
             hashes[i] = table_hashes[cell];
         }

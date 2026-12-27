@@ -682,8 +682,7 @@ private:
                     if (name.empty())
                         name = aggregate->getColumnName();
 
-                    const String internal = internal_name("aggregate", aggregate_ordinal);
-                    ++aggregate_ordinal;
+                    const String internal = internal_name("aggregate", aggregate_ordinal++);
                     aggregate->setAlias(internal);
                     columns.push_back(aggregate);
 

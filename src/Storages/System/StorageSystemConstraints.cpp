@@ -118,44 +118,21 @@ protected:
                 size_t src_index = 0;
                 size_t res_index = 0;
 
-                if (column_mask[src_index])
-                {
-                    res_columns[res_index]->insert(db_name);
-                    ++res_index;
-                }
-                ++src_index;
-                if (column_mask[src_index])
-                {
-                    res_columns[res_index]->insert(tbl_name);
-                    ++res_index;
-                }
-                ++src_index;
-                if (column_mask[src_index])
-                {
-                    res_columns[res_index]->insert(decl->name);
-                    ++res_index;
-                }
-                ++src_index;
-                if (column_mask[src_index])
-                {
-                    res_columns[res_index]->insert(decl->type);
-                    ++res_index;
-                }
-                ++src_index;
-                if (column_mask[src_index])
+                if (column_mask[src_index++])
+                    res_columns[res_index++]->insert(db_name);
+                if (column_mask[src_index++])
+                    res_columns[res_index++]->insert(tbl_name);
+                if (column_mask[src_index++])
+                    res_columns[res_index++]->insert(decl->name);
+                if (column_mask[src_index++])
+                    res_columns[res_index++]->insert(decl->type);
+                if (column_mask[src_index++])
                 {
                     if (can_show_columns)
-                    {
-                        res_columns[res_index]->insert(decl->expr->formatForLogging());
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insert(decl->expr->formatForLogging());
                     else
-                    {
-                        res_columns[res_index]->insertDefault();
-                        ++res_index;
-                    }
+                        res_columns[res_index++]->insertDefault();
                 }
-                ++src_index;
             }
         };
 

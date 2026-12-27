@@ -313,8 +313,7 @@ void PostingListCursor::next()
     if (!is_valid)
         return;
 
-    ++index;
-    if (index < decoded_count)
+    if (++index < decoded_count)
         return;
 
     if (is_embedded)

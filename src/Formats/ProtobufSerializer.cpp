@@ -3302,8 +3302,7 @@ namespace
                     return last_field_index;
                 if (field_tag < last_field_tag)
                     break;
-                ++last_field_index;
-                if (last_field_index >= field_infos.size())
+                if (++last_field_index >= field_infos.size())
                     break;
                 last_field_tag = field_infos[last_field_index].field_tag;
             }
@@ -4111,10 +4110,7 @@ namespace
                 if (columns_are_reordered_outside && !oneof_presence)
                 {
                     for (auto & index : column_indices_to_pass_to_message_serializer)
-                    {
-                        index = sequential_column_index;
-                        ++sequential_column_index;
-                    }
+                        index = sequential_column_index++;
                 }
 
                 field_descs.push_back(

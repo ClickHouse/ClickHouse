@@ -442,10 +442,7 @@ private:
                 continue;
             cluster_of_turn[i] = find_cluster(id);
             if (cluster_of_turn[i] < 0)
-            {
-                missing_ids[missing_count] = id;
-                ++missing_count;
-            }
+                missing_ids[missing_count++] = id;
         }
 
         if (missing_count == 0)
@@ -608,8 +605,7 @@ private:
                     break;
 
                 is_on_cycle[current] = OnPath;
-                path[path_size] = static_cast<UInt32>(current);
-                ++path_size;
+                path[path_size++] = static_cast<UInt32>(current);
                 current = next_of(static_cast<size_t>(current));
             }
 
@@ -660,8 +656,7 @@ private:
                 if (info.usable)
                 {
                     checkRoom(edge_count, edge_capacity);
-                    edges[edge_count] = Edge{node, info.target_node, turns[turn_index].operations[j].seg_id};
-                    ++edge_count;
+                    edges[edge_count++] = Edge{node, info.target_node, turns[turn_index].operations[j].seg_id};
                 }
             }
         };
@@ -704,8 +699,7 @@ private:
             UInt32 & vertex = node >= 0 ? vertex_of_turn[node] : vertex_of_cluster[-node - 1];
             if (vertex == no_vertex)
             {
-                vertex = vertex_count;
-                ++vertex_count;
+                vertex = vertex_count++;
                 node_of_vertex[vertex] = node;
             }
             return vertex;
@@ -722,20 +716,14 @@ private:
                 if (i > 0 && edges[i - 1].source_node == edge.source_node && edges[i - 1].target_node == edge.target_node)
                     arcs[arc_count - 1].seg_id = edge.seg_id;
                 else
-                {
-                    arcs[arc_count] = Arc{source, target, edge.seg_id};
-                    ++arc_count;
-                }
+                    arcs[arc_count++] = Arc{source, target, edge.seg_id};
             }
             else
             {
-                const UInt32 extra = vertex_count;
-                ++vertex_count;
+                const UInt32 extra = vertex_count++;
                 node_of_vertex[extra] = edge.source_node;
-                arcs[arc_count] = Arc{source, extra, edge.seg_id};
-                ++arc_count;
-                arcs[arc_count] = Arc{extra, source, edge.seg_id};
-                ++arc_count;
+                arcs[arc_count++] = Arc{source, extra, edge.seg_id};
+                arcs[arc_count++] = Arc{extra, source, edge.seg_id};
             }
         }
 
@@ -768,10 +756,8 @@ private:
             std::copy(offsets, offsets + vertex_count, fill);
             for (size_t i = 0; i < arc_count; ++i)
             {
-                incidences[fill[arcs[i].source]] = Incidence{arcs[i].target, static_cast<UInt32>(i)};
-                ++fill[arcs[i].source];
-                incidences[fill[arcs[i].target]] = Incidence{arcs[i].source, static_cast<UInt32>(i)};
-                ++fill[arcs[i].target];
+                incidences[fill[arcs[i].source]++] = Incidence{arcs[i].target, static_cast<UInt32>(i)};
+                incidences[fill[arcs[i].target]++] = Incidence{arcs[i].source, static_cast<UInt32>(i)};
             }
         }
 
@@ -818,8 +804,7 @@ private:
                 continue;
 
             colors[root] = Gray;
-            ++time;
-            discover_times[root] = low_points[root] = time;
+            discover_times[root] = low_points[root] = ++time;
             frames[0] = Frame{root, offsets[root]};
             size_t depth = 1;
 
@@ -831,28 +816,23 @@ private:
 
                 while (frame.position < offsets[vertex + 1])
                 {
-                    const Incidence incidence = incidences[frame.position];
-                    ++frame.position;
+                    const Incidence incidence = incidences[frame.position++];
                     const UInt32 neighbor = incidence.neighbor;
                     if (colors[neighbor] == White)
                     {
                         checkRoom(edge_stack_size, arc_count);
-                        edge_stack[edge_stack_size] = StackedEdge{incidence.arc, vertex};
-                        ++edge_stack_size;
+                        edge_stack[edge_stack_size++] = StackedEdge{incidence.arc, vertex};
                         predecessors[neighbor] = vertex;
                         colors[neighbor] = Gray;
-                        ++time;
-                        discover_times[neighbor] = low_points[neighbor] = time;
-                        frames[depth] = Frame{neighbor, offsets[neighbor]};
-                        ++depth;
+                        discover_times[neighbor] = low_points[neighbor] = ++time;
+                        frames[depth++] = Frame{neighbor, offsets[neighbor]};
                         descended = true;
                         break;
                     }
                     if (colors[neighbor] == Gray && neighbor != predecessors[vertex])
                     {
                         checkRoom(edge_stack_size, arc_count);
-                        edge_stack[edge_stack_size] = StackedEdge{incidence.arc, vertex};
-                        ++edge_stack_size;
+                        edge_stack[edge_stack_size++] = StackedEdge{incidence.arc, vertex};
                         low_points[vertex] = std::min(low_points[vertex], discover_times[neighbor]);
                     }
                 }
@@ -872,14 +852,10 @@ private:
                 {
                     /// The edge from the parent is on the stack, under the edges of the component.
                     while (edge_stack_size > 1 && discover_times[edge_stack[edge_stack_size - 1].source] >= discover_times[vertex])
-                    {
-                        --edge_stack_size;
-                        arc_components[edge_stack[edge_stack_size].arc] = component_count;
-                    }
+                        arc_components[edge_stack[--edge_stack_size].arc] = component_count;
                     if (edge_stack_size == 0)
                         throwInconsistentTurns("the search of the components of the graph has lost an edge");
-                    --edge_stack_size;
-                    arc_components[edge_stack[edge_stack_size].arc] = component_count;
+                    arc_components[edge_stack[--edge_stack_size].arc] = component_count;
                     ++component_count;
                 }
             }
@@ -945,10 +921,7 @@ private:
             {
                 const OperationInfo & info = operations[2 * turn_index + j];
                 if (info.usable && info.component == component)
-                {
-                    targets[count] = info.target_node;
-                    ++count;
-                }
+                    targets[count++] = info.target_node;
             }
         }
         return sortUnique(targets, count);
@@ -1002,8 +975,7 @@ private:
                     if (!info.target_listed || isClusterWithoutTurns(info.target_node))
                         continue;
                 }
-                codes[count] = static_cast<OperationCode>(2 * turn_index + j);
-                ++count;
+                codes[count++] = static_cast<OperationCode>(2 * turn_index + j);
             }
         }
         return count;
@@ -1046,8 +1018,7 @@ private:
 
         magnitude = SideFilter<CS>::magnitudeOf(PointsView(&point, 1), magnitude);
         reserveMore(1);
-        data[points_size] = point;
-        ++points_size;
+        data[points_size++] = point;
         while (points_size - ring_begin >= 3 && isCollinear(data[points_size - 3], data[points_size - 2], point))
         {
             /// Without the point before the last one.
@@ -1071,8 +1042,7 @@ private:
             if (end - ring == 1 && PointEquals<CS>::apply(ring[0], point))
                 continue;
 
-            *end = point;
-            ++end;
+            *end++ = point;
             while (end - ring >= 3 && isSpikeOrEqual(end[-3], end[-2], point))
             {
                 /// Without the point before the last one.
@@ -1338,8 +1308,7 @@ private:
         if (visited_stamps[code] != current_stamp)
         {
             visited_stamps[code] = current_stamp;
-            visited[visited_count] = code;
-            ++visited_count;
+            visited[visited_count++] = code;
         }
     }
 
@@ -1451,8 +1420,7 @@ private:
         if (points_size - ring_begin >= 4)
         {
             checkRoom(ring_count, 2 * turn_count);
-            ring_ends[ring_count] = points_size;
-            ++ring_count;
+            ring_ends[ring_count++] = points_size;
         }
         else
             points_size = ring_begin;

@@ -106,68 +106,44 @@ void QueryThreadLogElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i]->insert(getFQDNOrHostName());
-    ++i;
-    columns[i]->insert(VERSION_STRING);
-    ++i;
-    columns[i]->insert(SYSTEM_PROCESSOR);
-    ++i;
-    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    ++i;
-    columns[i]->insert(event_time);
-    ++i;
-    columns[i]->insert(event_time_microseconds);
-    ++i;
-    columns[i]->insert(query_start_time);
-    ++i;
-    columns[i]->insert(query_start_time_microseconds);
-    ++i;
-    columns[i]->insert(query_duration_ms);
-    ++i;
+    columns[i++]->insert(getFQDNOrHostName());
+    columns[i++]->insert(VERSION_STRING);
+    columns[i++]->insert(SYSTEM_PROCESSOR);
+    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    columns[i++]->insert(event_time);
+    columns[i++]->insert(event_time_microseconds);
+    columns[i++]->insert(query_start_time);
+    columns[i++]->insert(query_start_time_microseconds);
+    columns[i++]->insert(query_duration_ms);
 
-    columns[i]->insert(read_rows);
-    ++i;
-    columns[i]->insert(read_bytes);
-    ++i;
-    columns[i]->insert(written_rows);
-    ++i;
-    columns[i]->insert(written_bytes);
-    ++i;
+    columns[i++]->insert(read_rows);
+    columns[i++]->insert(read_bytes);
+    columns[i++]->insert(written_rows);
+    columns[i++]->insert(written_bytes);
 
-    columns[i]->insert(memory_usage);
-    ++i;
-    columns[i]->insert(peak_memory_usage);
-    ++i;
+    columns[i++]->insert(memory_usage);
+    columns[i++]->insert(peak_memory_usage);
 
     auto thread_name_str = toString(thread_name);
-    columns[i]->insertData(thread_name_str.data(), thread_name_str.size());
-    ++i;
-    columns[i]->insert(thread_id);
-    ++i;
-    columns[i]->insert(master_thread_id);
-    ++i;
+    columns[i++]->insertData(thread_name_str.data(), thread_name_str.size());
+    columns[i++]->insert(thread_id);
+    columns[i++]->insert(master_thread_id);
 
-    columns[i]->insertData(current_database.data(), current_database.size());
-    ++i;
-    columns[i]->insertData(query.data(), query.size());
-    ++i;
-    columns[i]->insert(normalized_query_hash);
-    ++i;
+    columns[i++]->insertData(current_database.data(), current_database.size());
+    columns[i++]->insertData(query.data(), query.size());
+    columns[i++]->insert(normalized_query_hash);
 
     QueryLogElement::appendClientInfo(client_info, columns, i);
 
-    columns[i]->insert(ClickHouseRevision::getVersionRevision());
-    ++i;
+    columns[i++]->insert(ClickHouseRevision::getVersionRevision());
 
     if (profile_counters)
     {
-        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i]);
-        ++i;
+        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i++]);
     }
     else
     {
-        columns[i]->insertDefault();
-        ++i;
+        columns[i++]->insertDefault();
     }
 }
 

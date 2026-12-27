@@ -214,10 +214,7 @@ namespace
             node->node_type = node_type;
             node->aliases = splitAliases(aliases);
             if (node_type != GROUP)
-            {
-                node->setFlag(next_flag);
-                ++next_flag;
-            }
+                node->setFlag(next_flag++);
 
             bool has_parent_group = (parent_group_name != std::string_view{"NONE"});
             if (!has_parent_group)

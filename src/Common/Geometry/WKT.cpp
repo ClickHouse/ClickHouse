@@ -135,10 +135,7 @@ bool isEqualToSubnormal(std::string_view token, Float64 value)
     UInt32 limbs[MAX_LIMBS];
     size_t size = 0;
     for (UInt64 k = std::bit_cast<UInt64>(value) & ((1ULL << 52) - 1); k; k /= BASE)
-    {
-        limbs[size] = static_cast<UInt32>(k % BASE);
-        ++size;
-    }
+        limbs[size++] = static_cast<UInt32>(k % BASE);
 
     auto multiply = [&](UInt64 factor)
     {
@@ -150,10 +147,7 @@ bool isEqualToSubnormal(std::string_view token, Float64 value)
             carry = product / BASE;
         }
         for (; carry; carry /= BASE)
-        {
-            limbs[size] = static_cast<UInt32>(carry % BASE);
-            ++size;
-        }
+            limbs[size++] = static_cast<UInt32>(carry % BASE);
     };
 
     /// 1074 = 13 * 82 + 8.

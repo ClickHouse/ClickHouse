@@ -2684,16 +2684,14 @@ private:
                     {
                         if (pos >= value.size())
                             throwMalformedArrayLiteral(value);
-                        char c = value[pos];
-                        ++pos;
+                        char c = value[pos++];
                         if (c == '"')
                             break;
                         if (c == '\\')
                         {
                             if (pos >= value.size())
                                 throwMalformedArrayLiteral(value);
-                            c = value[pos];
-                            ++pos;
+                            c = value[pos++];
                         }
                         element += c;
                     }
@@ -2707,17 +2705,14 @@ private:
                     bool has_escapes = false;
                     while (pos < value.size() && value[pos] != ',' && value[pos] != '}')
                     {
-                        char c = value[pos];
-                        ++pos;
+                        char c = value[pos++];
                         if (c == '{' || c == '"')
                             throwMalformedArrayLiteral(value);
                         if (c == '\\')
                         {
                             if (pos >= value.size())
                                 throwMalformedArrayLiteral(value);
-                            const char escaped = value[pos];
-                            ++pos;
-                            element += escaped;
+                            element += value[pos++];
                             significant_size = element.size();
                             has_escapes = true;
                             continue;

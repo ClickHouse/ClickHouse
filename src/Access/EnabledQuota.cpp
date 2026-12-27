@@ -194,9 +194,7 @@ struct EnabledQuota::Impl
             QuotaValue current_count = 0;
             {
                 std::lock_guard lock(interval.per_hash_mutex);
-                auto & hash_used = interval.per_hash_used[normalized_query_hash];
-                ++hash_used;
-                current_count = hash_used;
+                current_count = ++interval.per_hash_used[normalized_query_hash];
             }
 
             /// Update the atomic `used` counter with the max across all hashes for reporting.

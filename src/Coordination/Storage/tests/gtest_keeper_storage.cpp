@@ -991,8 +991,7 @@ TEST(KeeperStorage, SetWatchesHoldsStorageMutexWhileReadingNodes)
         auto request = std::make_shared<Coordination::ZooKeeperCreateRequest>();
         request->path = fmt::format("/n{:05}", i);
         request->data = fmt::format("data{}", i);
-        ++zxid;
-        storage.preprocessRequest(request, writer, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        storage.preprocessRequest(request, writer, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
         storage.processRequest(request, writer, zxid);
     }
 
@@ -1063,8 +1062,7 @@ TEST(KeeperStorage, SetWatchesHoldsStorageMutexWhileReadingNodes)
         SCOPED_TRACE("SetWatches2, quorum read");
         DB::KeeperResponsesForSessions responses;
         const int64_t last_zxid = zxid;
-        ++zxid;
-        const int64_t commit_zxid = zxid;
+        const int64_t commit_zxid = ++zxid;
         EXPECT_TRUE(lookup_excludes_publishers([&]
         {
             auto request = std::make_shared<Coordination::ZooKeeperSetWatches2Request>();

@@ -356,10 +356,7 @@ static std::vector<bool> quotedPositions(const LineEditor::Text & text)
         {
             quoted[i] = true;
             if (c == '\\' && i + 1 < length)
-            {
-                ++i;
-                quoted[i] = true;
-            }
+                quoted[++i] = true;
             else if (c == quote)
                 quote = 0;
         }
@@ -388,8 +385,7 @@ static std::vector<bool> quotedPositions(const LineEditor::Text & text)
                 else if (text[i] == '*' && text[i + 1] == '/')
                 {
                     ++i;
-                    --nesting_level;
-                    if (nesting_level == 0)
+                    if (--nesting_level == 0)
                         break;
                 }
             }

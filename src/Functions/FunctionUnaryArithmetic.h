@@ -110,10 +110,7 @@ struct StringUnaryOperationReduceImpl
         {
             UInt64 res = 0;
             while (start < end)
-            {
-                res += Op::apply(*start);
-                ++start;
-            }
+                res += Op::apply(*start++);
             return res;
         }))
 

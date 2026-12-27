@@ -21,8 +21,7 @@ String makeStringsEnum(const std::set<String> & values)
     size_t number = 1;
     for (const auto & item : values)
     {
-        enum_string += "\'" + item + "\' = " + std::to_string(number);
-        ++number;
+        enum_string += "\'" + item + "\' = " + std::to_string(number++);
 
         if (number <= values.size())
             enum_string += ", ";

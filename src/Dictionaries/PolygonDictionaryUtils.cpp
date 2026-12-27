@@ -247,13 +247,11 @@ void SlabsPolygonIndex::indexBuild(const VectorWithMemoryTracking<Polygon> & pol
         {
             if (l & 1)
             {
-                edges_index_tree[l].emplace_back(all_edges[i]);
-                ++l;
+                edges_index_tree[l++].emplace_back(all_edges[i]);
             }
             if (r & 1)
             {
-                --r;
-                edges_index_tree[r].emplace_back(all_edges[i]);
+                edges_index_tree[--r].emplace_back(all_edges[i]);
             }
         }
     }

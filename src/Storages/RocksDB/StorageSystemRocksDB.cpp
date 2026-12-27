@@ -127,15 +127,11 @@ void StorageSystemRocksDB::fillData(MutableColumns & res_columns, ContextPtr con
                 name = name.substr(strlen("rocksdb."));
 
             size_t col_num = 0;
-            res_columns[col_num]->insert(database);
-            ++col_num;
-            res_columns[col_num]->insert(table);
-            ++col_num;
+            res_columns[col_num++]->insert(database);
+            res_columns[col_num++]->insert(table);
 
-            res_columns[col_num]->insert(name);
-            ++col_num;
-            res_columns[col_num]->insert(value);
-            ++col_num;
+            res_columns[col_num++]->insert(name);
+            res_columns[col_num++]->insert(value);
         }
     }
 }

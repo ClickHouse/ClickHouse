@@ -329,8 +329,7 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
                         {
                             if (*s_pos == '\n')
                                 has_multiple_lines = true;
-                            res_cout.write(*s_pos);
-                            ++s_pos;
+                            res_cout.write(*s_pos++);
                         }
                         res_cout.finalize();
 
@@ -377,8 +376,7 @@ int mainEntryClickHouseFormat(int argc, char ** argv)
                         {
                             if (*s_pos == '\n')
                                 res_cout.write(" \\", 2);
-                            res_cout.write(*s_pos);
-                            ++s_pos;
+                            res_cout.write(*s_pos++);
                         }
 
                         res_cout.finalize();

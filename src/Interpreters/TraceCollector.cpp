@@ -365,8 +365,7 @@ void TraceCollector::flush()
     }
 
     /// The markers reach the pipe in the order of their numbers, and the collector reads the pipe in order.
-    ++TraceSender::flush_requested;
-    const UInt64 marker = TraceSender::flush_requested;
+    const UInt64 marker = ++TraceSender::flush_requested;
     constexpr auto timeout = std::chrono::seconds(180);
     if (!TraceSender::flush_cv.wait_for(lock, timeout, [&] { return TraceSender::flush_completed >= marker; }))
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded ({} s) while waiting for the trace collector", timeout.count());

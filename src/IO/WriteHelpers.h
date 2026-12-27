@@ -208,20 +208,14 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         {
             result = detail::writeIntegerFloatText(Int64(x), buffer) - buffer;
             if (force_decimal_point)
-            {
-                buffer[result] = '.';
-                ++result;
-            }
+                buffer[result++] = '.';
             return result;
         }
         else if (exp > 53 && exp <= 62)
         {
             result = detail::writeFloatTextFastPathFloat64Rounded(x, exp, buffer);
             if (force_decimal_point)
-            {
-                buffer[result] = '.';
-                ++result;
-            }
+                buffer[result++] = '.';
             return result;
         }
         else
@@ -260,10 +254,7 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         {
             result = detail::writeIntegerFloatText(Int32(f32), buffer) - buffer;
             if (force_decimal_point)
-            {
-                buffer[result] = '.';
-                ++result;
-            }
+                buffer[result++] = '.';
             return result;
         }
         /// Extended fast path: exp 25..30, round to "roundest" decimal then itoa.
@@ -271,10 +262,7 @@ ALWAYS_INLINE inline size_t writeFloatTextFastPath(T x, char * buffer, bool forc
         {
             result = detail::writeFloatTextFastPathFloat32Rounded(f32, exp, buffer);
             if (force_decimal_point)
-            {
-                buffer[result] = '.';
-                ++result;
-            }
+                buffer[result++] = '.';
             return result;
         }
         /// Not an integer, or exp out of range: use zmij.

@@ -134,8 +134,7 @@ void MySQLWithFailoverSource::onStart()
         {
             LOG_WARNING(log, "Failed connection ({}/{}). Trying to reconnect... (Info: {})", count_connect_attempts, settings->default_num_tries_on_connection_loss, ecl.displayText());
 
-            ++count_connect_attempts;
-            if (count_connect_attempts > settings->default_num_tries_on_connection_loss)
+            if (++count_connect_attempts > settings->default_num_tries_on_connection_loss)
             {
                 LOG_ERROR(log, "Failed to create connection to MySQL. ({}/{})", count_connect_attempts, settings->default_num_tries_on_connection_loss);
                 throw;

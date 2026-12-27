@@ -380,9 +380,7 @@ private:
     {
         if (node_index >= batch.nodes.size())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The encoded Arrow record batch has fewer nodes than its schema");
-        const flatbuf::FieldNode & node = batch.nodes[node_index];
-        ++node_index;
-        return node;
+        return batch.nodes[node_index++];
     }
 
     /// The IPC format aligns the buffers of the body to 8 bytes, but a consumer may need the alignment of the values
@@ -392,8 +390,7 @@ private:
     {
         if (buffer_index >= batch.buffers.size())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The encoded Arrow record batch has fewer buffers than its schema");
-        const auto & buffer = batch.buffers[buffer_index];
-        ++buffer_index;
+        const auto & buffer = batch.buffers[buffer_index++];
         if (buffer.length() == 0)
             return is_validity ? nullptr : zero_buffer;
         const char * data = body->data() + buffer.offset();

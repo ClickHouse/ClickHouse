@@ -147,131 +147,72 @@ protected:
                     size_t res_index = 0;
 
                     // 'database' column
-                    if (column_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(database_name);
-                        ++res_index;
-                    }
-                    ++src_index;
+                    if (column_mask[src_index++])
+                        res_columns[res_index++]->insert(database_name);
                     // 'table' column
-                    if (column_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(table_name);
-                        ++res_index;
-                    }
-                    ++src_index;
+                    if (column_mask[src_index++])
+                        res_columns[res_index++]->insert(table_name);
                     // 'name' column
-                    if (column_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(index.name);
-                        ++res_index;
-                    }
-                    ++src_index;
+                    if (column_mask[src_index++])
+                        res_columns[res_index++]->insert(index.name);
                     // 'type' column
-                    if (column_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(index.type);
-                        ++res_index;
-                    }
-                    ++src_index;
+                    if (column_mask[src_index++])
+                        res_columns[res_index++]->insert(index.type);
                     // 'type_full' column
-                    if (column_mask[src_index])
+                    if (column_mask[src_index++])
                     {
                         auto * expression = index.definition_ast->as<ASTIndexDeclaration>();
                         auto index_type = expression ? expression->getType() : nullptr;
                         if (can_show_columns && index_type)
-                        {
-                            res_columns[res_index]->insert(index_type->formatForLogging());
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insert(index_type->formatForLogging());
                         else
-                        {
-                            res_columns[res_index]->insertDefault();
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insertDefault();
                     }
-                    ++src_index;
                     // 'expr' column
-                    if (column_mask[src_index])
+                    if (column_mask[src_index++])
                     {
                         if (auto expression = index.expression_list_ast; can_show_columns && expression)
-                        {
-                            res_columns[res_index]->insert(expression->formatForLogging());
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insert(expression->formatForLogging());
                         else
-                        {
-                            res_columns[res_index]->insertDefault();
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insertDefault();
                     }
-                    ++src_index;
 
                     /// 'creation' column
-                    if (column_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(index.is_implicitly_created);
-                        ++res_index;
-                    }
-                    ++src_index;
+                    if (column_mask[src_index++])
+                        res_columns[res_index++]->insert(index.is_implicitly_created);
 
                     // 'granularity' column
-                    if (column_mask[src_index])
-                    {
-                        res_columns[res_index]->insert(index.granularity);
-                        ++res_index;
-                    }
-                    ++src_index;
+                    if (column_mask[src_index++])
+                        res_columns[res_index++]->insert(index.granularity);
 
                     auto secondary_index_size = secondary_index_sizes.find(index.name);
 
                     // 'compressed bytes' column
-                    if (column_mask[src_index])
+                    if (column_mask[src_index++])
                     {
                         if (secondary_index_size != secondary_index_sizes.end())
-                        {
-                            res_columns[res_index]->insert(secondary_index_size->second.data_compressed);
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insert(secondary_index_size->second.data_compressed);
                         else
-                        {
-                            res_columns[res_index]->insertDefault();
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insertDefault();
                     }
-                    ++src_index;
 
                     // 'uncompressed bytes' column
-                    if (column_mask[src_index])
+                    if (column_mask[src_index++])
                     {
                         if (secondary_index_size != secondary_index_sizes.end())
-                        {
-                            res_columns[res_index]->insert(secondary_index_size->second.data_uncompressed);
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insert(secondary_index_size->second.data_uncompressed);
                         else
-                        {
-                            res_columns[res_index]->insertDefault();
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insertDefault();
                     }
-                    ++src_index;
 
                     /// 'marks_bytes' column
-                    if (column_mask[src_index])
+                    if (column_mask[src_index++])
                     {
                         if (secondary_index_size != secondary_index_sizes.end())
-                        {
-                            res_columns[res_index]->insert(secondary_index_size->second.marks);
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insert(secondary_index_size->second.marks);
                         else
-                        {
-                            res_columns[res_index]->insertDefault();
-                            ++res_index;
-                        }
+                            res_columns[res_index++]->insertDefault();
                     }
-                    ++src_index;
                 }
             }
         }

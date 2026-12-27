@@ -409,16 +409,12 @@ void FreeformFieldMatcher::buildSolutions(
 {
     /// Every candidate is kept in memory and then validated against the sample rows, so an unbounded
     /// search over a wide row of strings exhausts memory and time long before it ends.
-    if (max_search_steps)
-    {
-        ++search_steps;
-        if (search_steps > max_search_steps)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Cannot infer the structure of the row: it can be split into fields in too many ways (the search exceeded {} steps). "
-                "Use a format with a fixed structure, such as `TSV` or `CSV`, or raise `input_format_freeform_max_search_steps`",
-                max_search_steps);
-    }
+    if (max_search_steps && ++search_steps > max_search_steps)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot infer the structure of the row: it can be split into fields in too many ways (the search exceeded {} steps). "
+            "Use a format with a fixed structure, such as `TSV` or `CSV`, or raise `input_format_freeform_max_search_steps`",
+            max_search_steps);
     checkSearchLimits(query_status);
 
     seekInRow(offset);
@@ -476,8 +472,7 @@ void FreeformFieldMatcher::readRowBySolution(
         size_t j = 0;
         for (const auto & [name, type] : result.names_and_types)
         {
-            const auto & field = result.fields[j];
-            ++j;
+            const auto & field = result.fields[j++];
 
             /// A key not seen in the first row (an extra key of a JSON object) is skipped: otherwise
             /// whether a row matches would depend on the order of the keys.
@@ -526,8 +521,7 @@ bool FreeformFieldMatcher::validateSolution(Solution & solution, const QueryStat
             if (column_index.contains(name))
                 throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Duplicate column name '{}' in the inferred solution", name);
 
-            column_index[name] = i;
-            ++i;
+            column_index[name] = i++;
         }
 
         for (size_t row = 0; row < max_rows_to_check; ++row)
@@ -591,10 +585,7 @@ void FreeformFieldMatcher::setFinalSolution(const Solution & solution)
     rules.assign(final_solution.size, FormatSettings::EscapingRule::None);
     whole_line.assign(final_solution.size, false);
     for (unsigned i = 0; const auto & [name, _] : final_solution.columns)
-    {
-        field_name_to_index[name] = i;
-        ++i;
-    }
+        field_name_to_index[name] = i++;
 
     for (size_t step = 0; step < final_solution.matchers_order.size(); ++step)
     {

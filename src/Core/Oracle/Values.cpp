@@ -113,10 +113,8 @@ DecodedNumber decodeNumber(std::string_view bytes)
         const Int32 digit = positive ? static_cast<Int32>(byte) - 1 : 101 - static_cast<Int32>(byte);
         if (digit < 0 || digit > 99)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid digit in an Oracle NUMBER");
-        res.digits[res.num_digits] = static_cast<UInt8>(digit / 10);
-        ++res.num_digits;
-        res.digits[res.num_digits] = static_cast<UInt8>(digit % 10);
-        ++res.num_digits;
+        res.digits[res.num_digits++] = static_cast<UInt8>(digit / 10);
+        res.digits[res.num_digits++] = static_cast<UInt8>(digit % 10);
     }
 
     res.exponent = 2 * (base100_exponent - static_cast<Int32>(num_base100_digits) + 1);
@@ -173,21 +171,16 @@ size_t encodeNumber(bool negative, std::string_view digits, Int32 exponent, char
             "A number with {} significant digits cannot be represented as an Oracle NUMBER", digits.size());
 
     if (prepend_zero)
-    {
-        decimal_digits[num_digits] = 0;
-        ++num_digits;
-    }
+        decimal_digits[num_digits++] = 0;
     for (char c : digits)
     {
         if (c < '0' || c > '9')
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid digit in a number for the Oracle server");
-        decimal_digits[num_digits] = static_cast<UInt8>(c - '0');
-        ++num_digits;
+        decimal_digits[num_digits++] = static_cast<UInt8>(c - '0');
     }
     if (append_zero)
     {
-        decimal_digits[num_digits] = 0;
-        ++num_digits;
+        decimal_digits[num_digits++] = 0;
         --exponent;
     }
 
@@ -198,19 +191,14 @@ size_t encodeNumber(bool negative, std::string_view digits, Int32 exponent, char
 
     const UInt8 exponent_byte = static_cast<UInt8>(193 + base100_exponent);
     size_t size = 0;
-    out[size] = static_cast<char>(negative ? static_cast<UInt8>(~exponent_byte) : exponent_byte);
-    ++size;
+    out[size++] = static_cast<char>(negative ? static_cast<UInt8>(~exponent_byte) : exponent_byte);
     for (size_t i = 0; i < num_base100_digits; ++i)
     {
         const UInt8 digit = static_cast<UInt8>(decimal_digits[2 * i] * 10 + decimal_digits[2 * i + 1]);
-        out[size] = static_cast<char>(negative ? 101 - digit : digit + 1);
-        ++size;
+        out[size++] = static_cast<char>(negative ? 101 - digit : digit + 1);
     }
     if (negative && num_base100_digits < NUMBER_MAX_BASE100_DIGITS)
-    {
-        out[size] = static_cast<char>(NUMBER_NEGATIVE_TERMINATOR);
-        ++size;
-    }
+        out[size++] = static_cast<char>(NUMBER_NEGATIVE_TERMINATOR);
     return size;
 }
 

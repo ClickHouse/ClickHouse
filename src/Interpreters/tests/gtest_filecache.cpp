@@ -2361,8 +2361,7 @@ try
     const auto & user = FileCache::getCommonOrigin();
 
     {
-        ++file_cache_name;
-        auto cache = DB::FileCache(std::to_string(file_cache_name), settings);
+        auto cache = DB::FileCache(std::to_string(++file_cache_name), settings);
         cache.initialize();
         auto key = FileCacheKey::fromPath("key1");
 
@@ -2735,8 +2734,7 @@ TEST_F(FileCacheTest, DynamicResizeConcurrentWithReservations)
             try
             {
                 DB::FileCacheSettings new_settings = resizer_actual_settings;
-                new_settings[FileCacheSetting::max_size] = (toggle % 2 == 0) ? max_size_small : max_size_large;
-                ++toggle;
+                new_settings[FileCacheSetting::max_size] = (toggle++ % 2 == 0) ? max_size_small : max_size_large;
                 cache->applySettingsIfPossible(new_settings, resizer_actual_settings);
             }
             catch (...)
@@ -3998,8 +3996,7 @@ TEST_F(FileCacheTest, EvictionMetricsRuntimeToggle)
     size_t round = 0;
     auto force_evictions = [&]
     {
-        auto key = FileCacheKey::fromPath("toggle_key_" + std::to_string(round));
-        ++round;
+        auto key = FileCacheKey::fromPath("toggle_key_" + std::to_string(round++));
         for (size_t i = 0; i < 8; ++i)
         {
             auto holder = cache.getOrSet(key, i * 10, 5, static_cast<size_t>(-1), {}, 0, FileCache::getCommonOrigin());

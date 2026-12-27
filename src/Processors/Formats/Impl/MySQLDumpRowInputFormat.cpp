@@ -255,8 +255,7 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
 
                     new_child->arguments = make_intrusive<ASTExpressionList>();
                     new_child->arguments->children.push_back(make_intrusive<ASTLiteral>(literal->value.safeGet<String>()));
-                    ++i;
-                    new_child->arguments->children.push_back(make_intrusive<ASTLiteral>(Int16(i)));
+                    new_child->arguments->children.push_back(make_intrusive<ASTLiteral>(Int16(++i)));
                     child = new_child;
                 }
             }

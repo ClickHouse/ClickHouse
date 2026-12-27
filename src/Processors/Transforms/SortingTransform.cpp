@@ -430,8 +430,7 @@ Chunk MergeSorter::mergeBatchImpl(TSortingQueue & queue)
 
                 if (!other_columns.empty())
                 {
-                    other_columns_runs[num_other_columns_runs] = {.columns = &current->all_columns, .start = row, .length = rows_to_insert};
-                    ++num_other_columns_runs;
+                    other_columns_runs[num_other_columns_runs++] = {.columns = &current->all_columns, .start = row, .length = rows_to_insert};
                     if (num_other_columns_runs == max_other_columns_runs)
                         insert_other_columns_runs();
                 }

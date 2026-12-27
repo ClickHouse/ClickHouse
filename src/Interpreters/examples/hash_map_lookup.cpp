@@ -65,8 +65,7 @@ void NO_INLINE bench(const std::vector<UInt16> & data, const char * name)
     for (auto value : data)
     {
         auto it = map.find(value);
-        ++it;
-        auto curr = it;
+        auto curr = ++it;
         if (curr)
             curr->getMapped();
     }

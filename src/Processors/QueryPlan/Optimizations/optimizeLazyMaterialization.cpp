@@ -178,8 +178,7 @@ static void markDependentOutputsAsRequired(const ActionsDAG & dag, VectorWithMem
             auto & [node, next_child] = stack.top();
             if (next_child < node->children.size())
             {
-                const auto * child = node->children[next_child];
-                ++next_child;
+                const auto * child = node->children[next_child++];
                 if (!depends.contains(child))
                     stack.push({child, 0});
                 continue;
@@ -244,10 +243,7 @@ static void removeDanglingNodes(ActionsDAG & dag)
     {
         bool is_dangling = inputs.contains(outputs[i]) && !used_nodes.contains(outputs[i]);
         if (!is_dangling)
-        {
-            outputs[next_pos] = outputs[i];
-            ++next_pos;
-        }
+            outputs[next_pos++] = outputs[i];
     }
     outputs.resize(next_pos);
     dag.removeUnusedActions();
@@ -280,8 +276,7 @@ static void addRequiredInputDependenciesIntoNodesSet(const ActionsDAG & dag, Uno
 
             if (frame.next_child < frame.node->children.size())
             {
-                const auto * child = frame.node->children[frame.next_child];
-                ++frame.next_child;
+                const auto * child = frame.node->children[frame.next_child++];
                 if (visited.contains(child))
                     continue;
                 visited.insert(child);
@@ -900,10 +895,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         {
             size_t output = 0;
             for (size_t input : array_join_step->getInputPositionsOfOutputs())
-            {
-                required_columns[output] = required_columns[input];
-                ++output;
-            }
+                required_columns[output++] = required_columns[input];
             required_columns.resize(output);
             main_steps.push_back(array_join_step->clone());
             lazy_steps.push_back(std::nullopt);
@@ -955,8 +947,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             new_filter_step->setOptimizeConstantColumnsAfterFilter(main_filter_step.optimize_constant_columns_after_filter);
             new_step = std::move(new_filter_step);
         }
-        new_step->setStepDescription(*(main_split_step)->step);
-        ++main_split_step;
+        new_step->setStepDescription(*(main_split_step++)->step);
         main_plan.addStep(std::move(new_step));
     }
 
@@ -1024,8 +1015,7 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     auto lazy_split_step = steps_to_split_reverse.begin();
     for (auto & dag : lazy_steps)
     {
-        const auto * split_step = lazy_split_step->step;
-        ++lazy_split_step;
+        const auto * split_step = (lazy_split_step++)->step;
         if (dag)
             lazy_halves.emplace_back(std::move(*dag), split_step);
     }

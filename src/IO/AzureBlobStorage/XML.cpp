@@ -99,9 +99,7 @@ XmlNode XmlReader::Read()
             return XmlNode{XmlNodeType::Text, {}, std::exchange(context.text, {})};
         context.text.clear();
     }
-    auto & next_node = context.nodes[context.next];
-    ++context.next;
-    return std::move(next_node);
+    return std::move(context.nodes[context.next++]);
 }
 
 struct XmlWriter::XmlWriterContext

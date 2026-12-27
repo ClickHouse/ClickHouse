@@ -230,8 +230,7 @@ IMergeTreeReader::IMergeTreeReader(
         size_t pos = 0;
         for (const auto & column : getColumns())
         {
-            size_t current_pos = pos;
-            ++pos;
+            size_t current_pos = pos++;
 
             /// Only full String and Nullable(String) columns are supported.
             if (column.isSubcolumn() || !isString(removeNullable(column.type)))

@@ -75,8 +75,7 @@ public:
 
     void mergeImpl(AggregateDataPtr, ConstAggregateDataPtr, Arena *) const override
     {
-        ++merge_calls;
-        if (merge_calls == 2 && throws)
+        if (++merge_calls == 2 && throws)
             throw std::runtime_error("State merge failed");
     }
 

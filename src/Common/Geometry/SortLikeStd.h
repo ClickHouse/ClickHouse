@@ -115,17 +115,9 @@ void mergeSort(T * begin, T * end, T * buffer, Less && less)
     while (left < middle && right < end)
     {
         if (less(*right, *left))
-        {
-            *out = *right;
-            ++out;
-            ++right;
-        }
+            *out++ = *right++;
         else
-        {
-            *out = *left;
-            ++out;
-            ++left;
-        }
+            *out++ = *left++;
     }
     out = std::copy(left, middle, out);
     out = std::copy(right, end, out);

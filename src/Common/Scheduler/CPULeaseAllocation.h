@@ -317,8 +317,7 @@ private:
         /// Update running_count/last_running after the leased/preempted/parked bits are set
         void enterRunning(size_t thread_num)
         {
-            ++running_count;
-            if (running_count == 1)
+            if (++running_count == 1)
                 last_running = thread_num;
             else
                 last_running = std::max(last_running, thread_num);

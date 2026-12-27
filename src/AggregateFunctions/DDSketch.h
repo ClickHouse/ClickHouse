@@ -286,8 +286,7 @@ private:
                 int iterations = 0;
                 for (; new_index <= max_new_key && new_mapping->lowerBound(new_index) < in_upper_bound; ++new_index)
                 {
-                    ++iterations;
-                    if (iterations > max_remap_iterations)
+                    if (++iterations > max_remap_iterations)
                         throw Exception(ErrorCodes::INCORRECT_DATA, "Too many iterations in DDSketch changeMapping");
 
                     Float64 out_lower_bound = new_mapping->lowerBound(new_index);

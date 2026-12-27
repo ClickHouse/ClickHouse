@@ -616,11 +616,9 @@ private:
                 best_size = size;
                 without_improvement = 0;
             }
-            else
+            else if (++without_improvement == MAX_CANDIDATES_WITHOUT_IMPROVEMENT)
             {
-                ++without_improvement;
-                if (without_improvement == MAX_CANDIDATES_WITHOUT_IMPROVEMENT)
-                    break;
+                break;
             }
         }
         return best;

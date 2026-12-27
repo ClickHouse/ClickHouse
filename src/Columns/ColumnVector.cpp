@@ -854,8 +854,7 @@ ALWAYS_INLINE size_t compressBlock(UInt64 mask, const T * data_pos, T * res)
         /// Few selected rows: copying them one by one is cheaper than one shuffle per `ROWS` rows.
         while (mask)
         {
-            res[count] = data_pos[std::countr_zero(mask)];
-            ++count;
+            res[count++] = data_pos[std::countr_zero(mask)];
             mask = blsr(mask);
         }
         return count;
@@ -1027,10 +1026,7 @@ void ColumnVector<T>::filter(IColumn::FilterView filt)
     while (filt_pos < filt_end)
     {
         if (*filt_pos)
-        {
-            result_data[result_size] = *data_pos;
-            ++result_size;
-        }
+            result_data[result_size++] = *data_pos;
 
         ++filt_pos;
         ++data_pos;

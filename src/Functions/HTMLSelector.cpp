@@ -302,10 +302,7 @@ private:
             if (*pos == '\\')
                 parseEscape(res);
             else if (isNameChar(*pos))
-            {
-                res += *pos;
-                ++pos;
-            }
+                res += *pos++;
             else
                 break;
         }
@@ -339,8 +336,7 @@ private:
                 parseEscape(res);
                 continue;
             }
-            res += *pos;
-            ++pos;
+            res += *pos++;
         }
         return res;
     }

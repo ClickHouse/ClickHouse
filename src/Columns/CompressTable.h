@@ -53,10 +53,7 @@ alignas(16) constexpr auto compress_table = []
             if ((mask >> row) & 1)
             {
                 for (size_t unit = 0; unit < units; ++unit)
-                {
-                    table[mask][out] = static_cast<UInt8>(row * units + unit);
-                    ++out;
-                }
+                    table[mask][out++] = static_cast<UInt8>(row * units + unit);
             }
         }
     }

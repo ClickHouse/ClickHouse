@@ -638,9 +638,7 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
                 Container::Element * parent = container.findMutableForLoad(parent_path, parent_hash);
                 if (!parent)
                     found_orphans.store(true, std::memory_order_relaxed);
-                size_t & position = next_position[parent_hash % num_parent_groups];
-                children[position] = {&node, parent};
-                ++position;
+                children[next_position[parent_hash % num_parent_groups]++] = {&node, parent};
             });
         });
         can_connect_in_parallel = !found_orphans;

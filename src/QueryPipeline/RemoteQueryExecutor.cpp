@@ -458,9 +458,7 @@ static Block adaptBlockStructure(Block block, const Block & header)
         UnorderedMapWithMemoryTracking<std::string_view, size_t> occurrences;
         for (const auto & elem : header)
         {
-            size_t & num_occurrences = occurrences[elem.name];
-            const size_t occurrence = num_occurrences;
-            ++num_occurrences;
+            const size_t occurrence = occurrences[elem.name]++;
             auto it = block_positions_by_name.find(elem.name);
             if (it == block_positions_by_name.end())
             {
@@ -515,8 +513,7 @@ static Block adaptBlockStructure(Block block, const Block & header)
                 throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK, "Not found column {} in block. There are only columns: {}", elem.name, block.dumpNames());
 
             auto & col = block.getByPosition(*source_position);
-            --remaining_uses[*source_position];
-            const bool is_last_use = remaining_uses[*source_position] == 0;
+            const bool is_last_use = --remaining_uses[*source_position] == 0;
             if (typeid_cast<const ColumnBLOB *>(col.column.get()))
             {
                 /// The block is owned here, so move the column out on its last use to let `IColumn::mutate`

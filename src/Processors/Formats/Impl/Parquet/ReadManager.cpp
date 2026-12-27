@@ -204,8 +204,7 @@ void ReadManager::admitTopKRowGroups(MemoryUsageDiff & diff)
             size_t allowance = std::max(top_k_admission.min_outstanding, top_k_admission.admitted / 2);
             if (top_k_admission.next_row_group == reader.row_groups.size() || top_k_admission.outstanding >= allowance)
                 return;
-            row_group_idx = top_k_admission.next_row_group;
-            ++top_k_admission.next_row_group;
+            row_group_idx = top_k_admission.next_row_group++;
             ++top_k_admission.outstanding;
         }
 
@@ -1101,10 +1100,7 @@ void ReadManager::readAheadColumnData()
         if (!charged)
             return false;
         if (*charged == 0)
-        {
-            ++skipped;
-            return skipped != depth;
-        }
+            return ++skipped != depth;
 
         for (size_t i : run)
         {
@@ -1153,10 +1149,7 @@ void ReadManager::readAheadColumnData()
                 return task.column_idx != UINT64_MAX && !reader.row_groups[i].columns.at(task.column_idx).offset_index.page_locations.empty();
             }))
         {
-            if (!start_run())
-                break;
-            ++skipped;
-            if (skipped == depth)
+            if (!start_run() || ++skipped == depth)
                 break;
             continue;
         }
@@ -1166,10 +1159,7 @@ void ReadManager::readAheadColumnData()
             addColumnDataPrefetches(task, prefetches);
         if (prefetches.empty())
         {
-            if (!start_run())
-                break;
-            ++skipped;
-            if (skipped == depth)
+            if (!start_run() || ++skipped == depth)
                 break;
             continue;
         }

@@ -42,8 +42,7 @@ uint64_t readULEB128(const uint8_t *& buf, const uint8_t * end, bool & ok)
     int shift = 0;
     while (buf < end)
     {
-        const uint8_t byte = *buf;
-        ++buf;
+        const uint8_t byte = *buf++;
         result |= static_cast<uint64_t>(byte & 0x7fu) << shift;
         if (!(byte & 0x80u))
             return result;

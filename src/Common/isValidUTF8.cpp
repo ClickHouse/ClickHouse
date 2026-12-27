@@ -873,8 +873,7 @@ ALWAYS_INLINE void isValidUTF8RowsImpl(const UInt8 * chars, const UInt64 * offse
         /// that is not valid.
         if (row < count && row_end(row) <= scan_end)
         {
-            res[row] = 0;
-            ++row;
+            res[row++] = 0;
             /// Invalid rows are close to each other: a chunk would stop at each of them, so validate the next rows one
             /// by one.
             if (row - first_row <= dense_rows_threshold)

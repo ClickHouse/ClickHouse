@@ -1048,9 +1048,7 @@ private:
             std::lock_guard lock(mutex);
             if (it == parts.end())
                 return nullptr;
-            DataPartPtr res = *it;
-            ++it;
-            return res;
+            return *(it++);
         }
 
         size_t size() const override

@@ -2491,8 +2491,7 @@ void PostingListBuilder::add(UInt32 value, UInt32 position, const PostingListBui
 
         if (inline_state->size < inline_capacity)
         {
-            inline_state->values[inline_state->size] = value;
-            ++inline_state->size;
+            inline_state->values[inline_state->size++] = value;
             return;
         }
 

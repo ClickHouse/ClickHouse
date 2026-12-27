@@ -216,36 +216,27 @@ void encodeBase64(const uint8_t * src, size_t size, char * dst)
     const uint8_t * end = src + size;
     while (src < end)
     {
-        uint32_t c1 = *src;
-        ++src;
-        *dst = base64_alphabet[c1 >> 2];
-        ++dst;
+        uint32_t c1 = *src++;
+        *dst++ = base64_alphabet[c1 >> 2];
         c1 = (c1 & 0x03) << 4;
         if (src == end)
         {
-            *dst = base64_alphabet[c1];
-            ++dst;
+            *dst++ = base64_alphabet[c1];
             return;
         }
 
-        uint32_t c2 = *src;
-        ++src;
-        *dst = base64_alphabet[c1 | (c2 >> 4)];
-        ++dst;
+        uint32_t c2 = *src++;
+        *dst++ = base64_alphabet[c1 | (c2 >> 4)];
         c1 = (c2 & 0x0f) << 2;
         if (src == end)
         {
-            *dst = base64_alphabet[c1];
-            ++dst;
+            *dst++ = base64_alphabet[c1];
             return;
         }
 
-        c2 = *src;
-        ++src;
-        *dst = base64_alphabet[c1 | (c2 >> 6)];
-        ++dst;
-        *dst = base64_alphabet[c2 & 0x3f];
-        ++dst;
+        c2 = *src++;
+        *dst++ = base64_alphabet[c1 | (c2 >> 6)];
+        *dst++ = base64_alphabet[c2 & 0x3f];
     }
 }
 
@@ -262,12 +253,9 @@ bool decodeSalt(const char * src, uint8_t * dst)
 
     for (size_t i = 0, j = 0; i < 5; ++i, j += 4)
     {
-        *dst = static_cast<uint8_t>((c[j] << 2) | (c[j + 1] >> 4));
-        ++dst;
-        *dst = static_cast<uint8_t>((c[j + 1] << 4) | (c[j + 2] >> 2));
-        ++dst;
-        *dst = static_cast<uint8_t>((c[j + 2] << 6) | c[j + 3]);
-        ++dst;
+        *dst++ = static_cast<uint8_t>((c[j] << 2) | (c[j + 1] >> 4));
+        *dst++ = static_cast<uint8_t>((c[j + 1] << 4) | (c[j + 2] >> 2));
+        *dst++ = static_cast<uint8_t>((c[j + 2] << 6) | c[j + 3]);
     }
     *dst = static_cast<uint8_t>((c[20] << 2) | (c[21] >> 4));
     return true;

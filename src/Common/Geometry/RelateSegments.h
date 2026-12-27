@@ -204,8 +204,7 @@ inline PlaneExtent sampleExtent(const GeometryView & geometry)
             res.max_y = std::max(res.max_y, point.y);
         }
 
-        ++part_count;
-        if (part_count == 4)
+        if (++part_count == 4)
             break;
     }
     return res;

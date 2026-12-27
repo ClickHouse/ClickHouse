@@ -415,8 +415,7 @@ private:
             }
         }
 
-        new_configs->counter = counter;
-        ++counter;
+        new_configs->counter = counter++;
         object_configs = new_configs;
         has_uncollected_changes = false;
     }

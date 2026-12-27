@@ -514,8 +514,7 @@ private:
             if (use_last_value_cache)
             {
                 last_value = AggregateFunctionUniqTraits<T, ColumnType>::value(column, row);
-                keys[num_keys] = getKey(last_value);
-                ++num_keys;
+                keys[num_keys++] = getKey(last_value);
 
                 for (size_t i = 1; i < chunk_size; ++i)
                 {
@@ -524,8 +523,7 @@ private:
                         continue;
 
                     last_value = value;
-                    keys[num_keys] = getKey(value);
-                    ++num_keys;
+                    keys[num_keys++] = getKey(value);
                 }
 
                 /// Disable the cache for the rest of the batch when consecutive duplicates are rare.
@@ -667,8 +665,7 @@ private:
                     if (place == last_place && bitEquals(value, last_value))
                         continue;
                     keys[count] = Traits::hashExact(value);
-                    sets[count] = &this->data(place).set;
-                    ++count;
+                    sets[count++] = &this->data(place).set;
                 }
                 last_place = place;
                 last_value = value;
@@ -1030,10 +1027,7 @@ private:
             size_t num_keys = 0;
             for (size_t row = chunk_begin; row < chunk_end; ++row)
                 if ((!flags || flags[row]) && (!null_map || !null_map[row]))
-                {
-                    keys[num_keys] = UniqVariadicHash<true, argument_is_tuple>::apply(num_args, columns, row);
-                    ++num_keys;
-                }
+                    keys[num_keys++] = UniqVariadicHash<true, argument_is_tuple>::apply(num_args, columns, row);
             data.set.template insertMany<hint>(keys.data(), num_keys);
         }
     }
@@ -1086,8 +1080,7 @@ private:
                     continue;
 
                 keys[count] = UniqVariadicHash<true, argument_is_tuple>::apply(num_args, columns, row);
-                sets[count] = &this->data(places[row] + place_offset).set;
-                ++count;
+                sets[count++] = &this->data(places[row] + place_offset).set;
             }
 
             for (size_t i = 0; i < count; ++i)

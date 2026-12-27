@@ -52,8 +52,7 @@ namespace
 
             for (const auto & partition_column : partition_columns)
             {
-                const auto & child = tuple_function->arguments->children[index];
-                ++index;
+                const auto & child = tuple_function->arguments->children[index++];
 
                 concat_args.push_back(make_intrusive<ASTLiteral>(partition_column.name + "="));
 

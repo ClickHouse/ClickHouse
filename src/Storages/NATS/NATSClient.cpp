@@ -1038,8 +1038,7 @@ UInt64 Connection::subscribe(const String & subject, const String & queue_group)
     checkToken(queue_group, "queue group", /* allow_empty */ true);
     return guarded([&]
     {
-        const UInt64 sid = next_sid;
-        ++next_sid;
+        const UInt64 sid = next_sid++;
         if (queue_group.empty())
             writeLine(fmt::format("SUB {} {}", subject, sid));
         else
@@ -1084,8 +1083,7 @@ void Connection::flush()
         writeLine("PING");
         flushOutput();
         /// The server answers every `PING` in order, so this one is answered by the `PONG` with this number.
-        ++pings_sent;
-        const UInt64 expected_pongs = pings_sent;
+        const UInt64 expected_pongs = ++pings_sent;
         last_ping = Clock::now();
 
         const auto deadline = Clock::now() + std::chrono::microseconds(settings.request_timeout.totalMicroseconds());
@@ -1157,9 +1155,7 @@ String Connection::newInbox()
 {
     /// Not under `<inbox_prefix>.r.*`, the subscription for the replies of `request`: a message that matched both would be
     /// delivered twice.
-    const UInt64 inbox_id = next_inbox;
-    ++next_inbox;
-    return fmt::format("{}.i.{}", inbox_prefix, inbox_id);
+    return fmt::format("{}.i.{}", inbox_prefix, next_inbox++);
 }
 
 Message Connection::request(const String & subject, std::string_view data, Poco::Timespan timeout)
@@ -1180,9 +1176,7 @@ Message Connection::request(const String & subject, std::string_view data, Poco:
         }
     }
 
-    const UInt64 inbox_id = next_inbox;
-    ++next_inbox;
-    const String reply_subject = fmt::format("{}.r.{}", inbox_prefix, inbox_id);
+    const String reply_subject = fmt::format("{}.r.{}", inbox_prefix, next_inbox++);
     publish(subject, reply_subject, data);
     awaited_reply = reply_subject;
     SCOPE_EXIT({

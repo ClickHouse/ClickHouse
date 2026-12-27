@@ -168,14 +168,9 @@ TopologicalOrder sortTopologically(const FragmentGraph & graph)
             result.order.push_back(i);
 
     for (size_t pos = 0; pos < result.order.size(); ++pos)
-    {
         for (size_t consumer : consumers[result.order[pos]])
-        {
-            --in_degree[consumer];
-            if (in_degree[consumer] == 0)
+            if (--in_degree[consumer] == 0)
                 result.order.push_back(consumer);
-        }
-    }
 
     if (result.order.size() != num_fragments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The fragment graph has a cycle");

@@ -318,11 +318,7 @@ public:
         size_t old_size = data_to.size();
         data_to.resize(old_size + size);
         T * out = data_to.data() + old_size;
-        data.forEach([&](UInt8 idx)
-        {
-            *out = static_cast<T>(idx);
-            ++out;
-        });
+        data.forEach([&](UInt8 idx) { *out++ = static_cast<T>(idx); });
     }
 };
 

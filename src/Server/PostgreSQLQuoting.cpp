@@ -226,13 +226,9 @@ size_t readEscapeString(std::string_view query, size_t begin, String & value)
             {
                 if (pos < query.size() && isHexDigit(query[pos]))
                 {
-                    UInt32 code = hexValue(query[pos]);
-                    ++pos;
+                    UInt32 code = hexValue(query[pos++]);
                     if (pos < query.size() && isHexDigit(query[pos]))
-                    {
-                        code = (code << 4) | hexValue(query[pos]);
-                        ++pos;
-                    }
+                        code = (code << 4) | hexValue(query[pos++]);
                     value += static_cast<char>(code);
                 }
                 else
@@ -282,10 +278,7 @@ size_t readEscapeString(std::string_view query, size_t begin, String & value)
                 {
                     UInt32 code = escaped - '0';
                     for (size_t k = 0; k < 2 && pos < query.size() && query[pos] >= '0' && query[pos] <= '7'; ++k)
-                    {
-                        code = (code << 3) | (query[pos] - '0');
-                        ++pos;
-                    }
+                        code = (code << 3) | (query[pos++] - '0');
                     value += static_cast<char>(code & 0xFF);
                 }
                 else

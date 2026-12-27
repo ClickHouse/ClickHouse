@@ -888,8 +888,7 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                     places.push_back(it->getMapped());
                     if (records_end == records.size()) [[unlikely]]
                         records.resize(std::max<size_t>(2 * records_end, 4096));
-                    records[records_end] = record;
-                    ++records_end;
+                    records[records_end++] = record;
 
                     /// A record that combined several misses of its key stands for their rows (see
                     /// `AdaptiveMissCombiner`): each `count` takes one of them with the record's arguments
@@ -1513,8 +1512,7 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                 {
                     for (size_t offset : read_offsets)
                         __builtin_prefetch(mapped + offset);
-                    batch[batch_size] = {mapped, reads_hashes ? hash_of() : 0};
-                    ++batch_size;
+                    batch[batch_size++] = {mapped, reads_hashes ? hash_of() : 0};
                     if (batch_size == batch.size())
                         read_batch();
                 });

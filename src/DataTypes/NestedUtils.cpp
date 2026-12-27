@@ -433,9 +433,7 @@ static ColumnPtr reconstructTupleColumnImpl(const DataTypePtr & data_type, const
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "flattened_idx out of range in reconstructTupleColumns");
     }
-    const size_t idx = flattened_idx;
-    ++flattened_idx;
-    return flattened_columns[idx];
+    return flattened_columns[flattened_idx++];
 }
 
 /// Reconstruct tuple columns: input header and flattened columns, return a new vector with tuples reconstructed

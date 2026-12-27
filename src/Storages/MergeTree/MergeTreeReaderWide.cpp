@@ -884,10 +884,7 @@ size_t MergeTreeReaderWide::readRowsWithColumnsCache(size_t max_rows_to_read, Mu
                 size_t rows = 0;
                 size_t j = i;
                 while (j < run_end && stripes.stripeOf(segments[j].mark) == stripe)
-                {
-                    rows += segments[j].rows;
-                    ++j;
-                }
+                    rows += segments[j++].rows;
                 serveRowsFromColumnsCache(segments[i].mark, row_begin, rows, res_columns, shared_columns);
                 i = j;
             }

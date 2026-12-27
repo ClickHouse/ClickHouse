@@ -4333,9 +4333,7 @@ ObjectInfoPtr StorageObjectStorageSource::GlobIterator::nextUnlocked(size_t /* p
             index, object_infos.size());
     }
 
-    const size_t old_index = index;
-    ++index;
-    return object_infos[old_index];
+    return object_infos[index++];
 }
 
 StorageObjectStorageSource::KeysIterator::KeysIterator(

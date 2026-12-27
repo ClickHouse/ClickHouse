@@ -1035,9 +1035,7 @@ AIAgentStep AIServerFunctionTransport::parseResponse(const String & response, si
         String content = response.substr(content_pos, content_end - content_pos);
         pos = next_pos;
 
-        const size_t call_id_number = call_id_counter;
-        ++call_id_counter;
-        String call_id = "call_" + std::to_string(call_id_number);
+        String call_id = "call_" + std::to_string(call_id_counter++);
         try
         {
             ai::JsonValue parsed = ai::JsonValue::parse(content);

@@ -818,10 +818,7 @@ void collectUsedLeaves(const ExpressionTreePtr & node, VectorWithMemoryTracking<
     if (node->op == Op::LEAF)
     {
         if (reorder[node->leaf] == std::numeric_limits<size_t>::max())
-        {
-            reorder[node->leaf] = next;
-            ++next;
-        }
+            reorder[node->leaf] = next++;
         return;
     }
     for (const auto & kid : node->children)

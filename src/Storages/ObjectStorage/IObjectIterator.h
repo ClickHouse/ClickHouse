@@ -240,11 +240,7 @@ public:
         {
             std::lock_guard lock(mutex);
             if (next_peeked_object < peeked_objects.size())
-            {
-                ObjectInfoPtr res = peeked_objects[next_peeked_object];
-                ++next_peeked_object;
-                return res;
-            }
+                return peeked_objects[next_peeked_object++];
         }
         return iterator->next(id);
     }

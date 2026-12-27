@@ -167,8 +167,7 @@ struct NgramDistanceImpl
             }
 
             pos += length;
-            code_points[num] = res;
-            ++num;
+            code_points[num++] = res;
         }
         return num;
     }
@@ -197,10 +196,7 @@ struct NgramDistanceImpl
                 ++len;
                 UInt16 hash = hash_functor(cp + i);
                 if constexpr (save_ngrams)
-                {
-                    *ngram_storage = hash;
-                    ++ngram_storage;
-                }
+                    *ngram_storage++ = hash;
                 ++ngram_stats[hash];
             }
             i = 0;

@@ -402,9 +402,7 @@ private:
             return (*parallel_execution_index)++;
         }
 
-        const size_t res = execution_index;
-        ++execution_index;
-        return res;
+        return execution_index++;
     }
 
     void fillPhysicalColumns(const Block & src, Columns & result_columns) const
@@ -623,10 +621,7 @@ private:
                         size_t pos = 0;
                         for (auto & passed : combined_mask)
                             if (passed)
-                            {
-                                passed = (*filter_description.data)[pos];
-                                ++pos;
-                            }
+                                passed = (*filter_description.data)[pos++];
                         chassert(pos == filter_description.data->size());
                     }
                 }

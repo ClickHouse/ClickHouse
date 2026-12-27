@@ -150,8 +150,7 @@ String unescapePrometheusLabelName(const String & name)
     {
         if (name[pos] != '_')
         {
-            result += name[pos];
-            ++pos;
+            result += name[pos++];
             continue;
         }
 

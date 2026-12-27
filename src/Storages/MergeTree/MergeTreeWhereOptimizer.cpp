@@ -984,10 +984,7 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
     std::unordered_map<const Condition *, size_t> condition_positions;
     size_t position= 0;
     for (const auto & condition : where_conditions)
-    {
-        condition_positions[&condition] = position;
-        ++position;
-    }
+        condition_positions[&condition] = position++;
 
     size_t moved_conditions_count = 0;
     auto move_to_prewhere_conditions = [&](Conditions::iterator cond_it)

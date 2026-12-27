@@ -573,8 +573,7 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
             while (mask)
             {
                 size_t index = std::countr_zero(mask);
-                res_data[res_size] = data_pos[index];
-                ++res_size;
+                res_data[res_size++] = data_pos[index];
                 mask = mask & (mask - 1);
             }
         }
@@ -586,10 +585,7 @@ void ColumnDecimal<T>::filter(IColumn::FilterView filt)
     while (filt_pos < filt_end)
     {
         if (*filt_pos)
-        {
-            res_data[res_size] = *data_pos;
-            ++res_size;
-        }
+            res_data[res_size++] = *data_pos;
 
         ++filt_pos;
         ++data_pos;

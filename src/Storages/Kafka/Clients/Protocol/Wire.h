@@ -329,9 +329,7 @@ private:
     UInt8 readByte()
     {
         need(1);
-        const UInt8 res = static_cast<UInt8>(data[pos]);
-        ++pos;
-        return res;
+        return static_cast<UInt8>(data[pos++]);
     }
 
     template <typename U>

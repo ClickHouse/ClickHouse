@@ -286,74 +286,44 @@ void InterpreterDescribeQuery::fillColumnsFromTable(const ASTTableExpression & t
 void InterpreterDescribeQuery::addColumn(const ColumnDescription & column, bool is_virtual, MutableColumns & res_columns)
 {
     size_t i = 0;
-    res_columns[i]->insert(column.name);
-    ++i;
+    res_columns[i++]->insert(column.name);
 
     if (settings[Setting::print_pretty_type_names])
-    {
-        res_columns[i]->insert(column.type->getPrettyName());
-        ++i;
-    }
+        res_columns[i++]->insert(column.type->getPrettyName());
     else
-    {
-        res_columns[i]->insert(column.type->getName());
-        ++i;
-    }
+        res_columns[i++]->insert(column.type->getName());
 
     if (!settings[Setting::describe_compact_output])
     {
         if (column.default_desc.expression)
         {
-            res_columns[i]->insert(toString(column.default_desc.kind));
-            ++i;
-            res_columns[i]->insert(column.default_desc.expression->formatForLogging());
-            ++i;
+            res_columns[i++]->insert(toString(column.default_desc.kind));
+            res_columns[i++]->insert(column.default_desc.expression->formatForLogging());
         }
         else
         {
-            res_columns[i]->insertDefault();
-            ++i;
-            res_columns[i]->insertDefault();
-            ++i;
+            res_columns[i++]->insertDefault();
+            res_columns[i++]->insertDefault();
         }
 
-        res_columns[i]->insert(column.comment);
-        ++i;
+        res_columns[i++]->insert(column.comment);
 
         if (column.codec)
-        {
-            res_columns[i]->insert(column.codec->as<ASTFunction>()->arguments->formatForLogging());
-            ++i;
-        }
+            res_columns[i++]->insert(column.codec->as<ASTFunction>()->arguments->formatForLogging());
         else
-        {
-            res_columns[i]->insertDefault();
-            ++i;
-        }
+            res_columns[i++]->insertDefault();
 
         if (column.ttl)
-        {
-            res_columns[i]->insert(column.ttl->formatForLogging());
-            ++i;
-        }
+            res_columns[i++]->insert(column.ttl->formatForLogging());
         else
-        {
-            res_columns[i]->insertDefault();
-            ++i;
-        }
+            res_columns[i++]->insertDefault();
     }
 
     if (settings[Setting::describe_include_subcolumns])
-    {
-        res_columns[i]->insertDefault();
-        ++i;
-    }
+        res_columns[i++]->insertDefault();
 
     if (settings[Setting::describe_include_virtual_columns])
-    {
-        res_columns[i]->insert(is_virtual);
-        ++i;
-    }
+        res_columns[i++]->insert(is_virtual);
 }
 
 void InterpreterDescribeQuery::addSubcolumns(const ColumnDescription & column, bool is_virtual, MutableColumns & res_columns)
@@ -361,64 +331,38 @@ void InterpreterDescribeQuery::addSubcolumns(const ColumnDescription & column, b
     IDataType::forEachSubcolumn([&](const auto & path, const auto & name, const auto & data)
     {
         size_t i = 0;
-        res_columns[i]->insert(Nested::concatenateName(column.name, name));
-        ++i;
+        res_columns[i++]->insert(Nested::concatenateName(column.name, name));
 
         if (settings[Setting::print_pretty_type_names])
-        {
-            res_columns[i]->insert(data.type->getPrettyName());
-            ++i;
-        }
+            res_columns[i++]->insert(data.type->getPrettyName());
         else
-        {
-            res_columns[i]->insert(data.type->getName());
-            ++i;
-        }
+            res_columns[i++]->insert(data.type->getName());
 
         if (!settings[Setting::describe_compact_output])
         {
             /// It's not trivial to calculate default expression for subcolumn.
             /// So, leave it empty.
-            res_columns[i]->insertDefault();
-            ++i;
-            res_columns[i]->insertDefault();
-            ++i;
-            res_columns[i]->insert(column.comment);
-            ++i;
+            res_columns[i++]->insertDefault();
+            res_columns[i++]->insertDefault();
+            res_columns[i++]->insert(column.comment);
 
             ASTPtr codec = ISerialization::isSpecialCompressionAllowed(path)
                 ? getSubstreamCodecDescription(path, column) : nullptr;
             if (codec)
-            {
-                res_columns[i]->insert(codec->as<ASTFunction>()->arguments->formatForLogging());
-                ++i;
-            }
+                res_columns[i++]->insert(codec->as<ASTFunction>()->arguments->formatForLogging());
             else
-            {
-                res_columns[i]->insertDefault();
-                ++i;
-            }
+                res_columns[i++]->insertDefault();
 
             if (column.ttl)
-            {
-                res_columns[i]->insert(column.ttl->formatForLogging());
-                ++i;
-            }
+                res_columns[i++]->insert(column.ttl->formatForLogging());
             else
-            {
-                res_columns[i]->insertDefault();
-                ++i;
-            }
+                res_columns[i++]->insertDefault();
         }
 
-        res_columns[i]->insert(1U);
-        ++i;
+        res_columns[i++]->insert(1U);
 
         if (settings[Setting::describe_include_virtual_columns])
-        {
-            res_columns[i]->insert(is_virtual);
-            ++i;
-        }
+            res_columns[i++]->insert(is_virtual);
 
     }, ISerialization::SubstreamData(column.type->getDefaultSerialization()).withType(column.type));
 }

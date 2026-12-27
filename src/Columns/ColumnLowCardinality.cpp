@@ -183,8 +183,7 @@ namespace
                         if (!seen_data[position]) [[unlikely]]
                         {
                             seen_data[position] = 1;
-                            positions[num_positions] = position;
-                            ++num_positions;
+                            positions[num_positions++] = position;
                             found_regular += position >= num_special_positions;
                         }
                     }
@@ -198,8 +197,7 @@ namespace
                         if (!seen_data[position])
                         {
                             seen_data[position] = 1;
-                            positions[num_positions] = position;
-                            ++num_positions;
+                            positions[num_positions++] = position;
                             found_regular += position >= num_special_positions;
                         }
                     }
@@ -219,18 +217,12 @@ namespace
                 continue;
             const T * it = std::find(data + row, data + end, static_cast<T>(special));
             if (it != data + end)
-            {
-                found[num_found] = {static_cast<size_t>(it - data), static_cast<T>(special)};
-                ++num_found;
-            }
+                found[num_found++] = {static_cast<size_t>(it - data), static_cast<T>(special)};
         }
         if (num_found == 2 && found[1].first < found[0].first)
             std::swap(found[0], found[1]);
         for (size_t i = 0; i < num_found; ++i)
-        {
-            positions[num_positions] = found[i].second;
-            ++num_positions;
-        }
+            positions[num_positions++] = found[i].second;
 
         res->getData().resize(num_positions);
         return res;

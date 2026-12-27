@@ -701,8 +701,7 @@ size_t KQLParser::closingBracket(size_t position) const
             case KQLTokenType::ClosingRoundBracket:
             case KQLTokenType::ClosingSquareBracket:
             case KQLTokenType::ClosingCurlyBrace:
-                --nesting;
-                if (nesting == 0)
+                if (--nesting == 0)
                     return position;
                 break;
             case KQLTokenType::EndOfStream: return tokens.size();

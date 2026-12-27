@@ -83,20 +83,11 @@ constexpr auto makeTupleFunctionName(const char (&suffix)[suffix_size])
     std::array<char, prefix.size() + base.size() + suffix_size> res{};
     size_t pos = 0;
     for (char c : prefix)
-    {
-        res[pos] = c;
-        ++pos;
-    }
+        res[pos++] = c;
     for (size_t i = 0; i < base.size(); ++i)
-    {
-        res[pos] = (i == 0 && base[i] >= 'a' && base[i] <= 'z') ? static_cast<char>(base[i] - 'a' + 'A') : base[i];
-        ++pos;
-    }
+        res[pos++] = (i == 0 && base[i] >= 'a' && base[i] <= 'z') ? static_cast<char>(base[i] - 'a' + 'A') : base[i];
     for (size_t i = 0; i < suffix_size; ++i) /// including the terminating zero
-    {
-        res[pos] = suffix[i];
-        ++pos;
-    }
+        res[pos++] = suffix[i];
     return res;
 }
 

@@ -219,15 +219,13 @@ public:
         if (Handling::keeps_rows_without_match && needFilter())
         {
             filter[i] = 1;
-            matched[matched_count] = i;
-            ++matched_count;
+            matched[matched_count++] = i;
         }
         if constexpr (Handling::add_missing)
         {
             if (record_row_refs)
             {
-                kept_words[kept] = 0;
-                ++kept;
+                kept_words[kept++] = 0;
                 ++row_count;
             }
             if constexpr (Handling::need_replication)
@@ -326,8 +324,7 @@ private:
         if (Handling::sets_filter_on_match && needFilter())
         {
             filter[i] = 1;
-            matched[matched_count] = i;
-            ++matched_count;
+            matched[matched_count++] = i;
         }
         size_t hit_rows = 0;
         if constexpr (Handling::adds_row_ref)
@@ -337,8 +334,7 @@ private:
             {
                 if constexpr (Handling::on_match == OnMatch::FirstRowOfKey && maps_all)
                     word = RowRefList::fromWord(word).firstWord();
-                kept_words[kept] = word;
-                ++kept;
+                kept_words[kept++] = word;
                 row_count += hit_rows;
                 matches += hit_rows;
             }
@@ -523,8 +519,7 @@ private:
         {
             if (record_row_refs)
                 words[matched_count] = word;
-            matched[matched_count] = i;
-            ++matched_count;
+            matched[matched_count++] = i;
         }
     }
 

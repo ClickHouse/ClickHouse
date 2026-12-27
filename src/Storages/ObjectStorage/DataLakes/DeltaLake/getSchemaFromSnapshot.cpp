@@ -308,8 +308,7 @@ private:
     static uintptr_t makeFieldList(void * data, uintptr_t capacity_hint)
     {
         SchemaVisitorData * state = static_cast<SchemaVisitorData *>(data);
-        size_t id = state->list_counter;
-        ++state->list_counter;
+        size_t id = state->list_counter++;
 
         auto list = std::make_unique<SchemaVisitorData::Fields>();
         if (capacity_hint > 0)
@@ -820,8 +819,7 @@ uintptr_t deltaMakeFieldList(void * data, uintptr_t reserve)
         return 0;
     try
     {
-        size_t id = v->counter;
-        ++v->counter;
+        size_t id = v->counter++;
         auto & list = v->lists[id];
         if (reserve > 0)
             list.reserve(reserve);

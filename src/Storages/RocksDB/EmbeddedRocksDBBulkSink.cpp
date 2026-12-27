@@ -282,9 +282,7 @@ void EmbeddedRocksDBBulkSink::onFinish()
 
 String EmbeddedRocksDBBulkSink::getTemporarySSTFilePath()
 {
-    const size_t counter = file_counter;
-    ++file_counter;
-    return fs::path(insert_directory_queue) / (toString(counter) + ".sst");
+    return fs::path(insert_directory_queue) / (toString(file_counter++) + ".sst");
 }
 
 bool EmbeddedRocksDBBulkSink::isEnoughSize(const std::vector<Chunk> & input_chunks) const

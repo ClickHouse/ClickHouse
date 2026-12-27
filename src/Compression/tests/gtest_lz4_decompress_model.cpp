@@ -44,8 +44,7 @@ bool modelDecode(const UInt8 * source, size_t source_size, size_t dest_size, Byt
     {
         if (pos >= source_size)
             return false;
-        const unsigned token = source[pos];
-        ++pos;
+        const unsigned token = source[pos++];
         size_t literals = token >> 4;
         if (literals == 15)
         {
@@ -54,8 +53,7 @@ bool modelDecode(const UInt8 * source, size_t source_size, size_t dest_size, Byt
             {
                 if (pos >= source_size)
                     return false;
-                byte = source[pos];
-                ++pos;
+                byte = source[pos++];
                 literals += byte;
             } while (byte == 255);
         }
@@ -80,8 +78,7 @@ bool modelDecode(const UInt8 * source, size_t source_size, size_t dest_size, Byt
             {
                 if (pos >= source_size)
                     return false;
-                byte = source[pos];
-                ++pos;
+                byte = source[pos++];
                 match += byte;
             } while (byte == 255);
         }

@@ -600,10 +600,7 @@ static void sortNodesByAvailableColumnsOrder(
     available_positions.reserve(available_columns.size());
     size_t position = 0;
     for (const auto & column : available_columns)
-    {
-        available_positions.emplace(column.name, position);
-        ++position;
-    }
+        available_positions.emplace(column.name, position++);
 
     std::stable_sort(nodes.begin(), nodes.end(),
         [&](const ActionsDAG::Node * lhs, const ActionsDAG::Node * rhs)

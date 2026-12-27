@@ -89,8 +89,7 @@ void VersionedCollapsingAlgorithm::insertBufferedInvalidSignRow()
 
     merged_data->insertRow(raw_columns, next_invalid_sign_row, invalid_sign_block_sizes[next_invalid_sign_row]);
 
-    ++next_invalid_sign_row;
-    if (next_invalid_sign_row == invalid_sign_block_sizes.size())
+    if (++next_invalid_sign_row == invalid_sign_block_sizes.size())
     {
         invalid_sign_columns.clear();
         invalid_sign_block_sizes.clear();

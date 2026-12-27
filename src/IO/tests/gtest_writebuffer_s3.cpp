@@ -84,12 +84,7 @@ namespace MockS3
 class Sequencer
 {
 public:
-    size_t next()
-    {
-        const size_t res = counter;
-        ++counter;
-        return res;
-    }
+    size_t next() { return counter++; }
     std::string next_id()
     {
         std::stringstream ss;
@@ -704,9 +699,7 @@ struct CompleteMPUInvalidPartOnceIngection : InjectionModel
 
     std::optional<Aws::S3::Model::CompleteMultipartUploadOutcome> call(const Aws::S3::Model::CompleteMultipartUploadRequest & /*request*/) override
     {
-        const size_t previous_calls = calls;
-        ++calls;
-        if (previous_calls >= fail_times)
+        if (calls++ >= fail_times)
             return std::nullopt;
         return Aws::Client::AWSError<Aws::Client::CoreErrors>(
             Aws::Client::CoreErrors::UNKNOWN,
@@ -754,9 +747,7 @@ struct PutObjectLostResponseThenPreconditionFailed : InjectionModel
         seen_if_none_match.emplace_back(request.GetIfNoneMatch());
         seen_if_match.emplace_back(request.GetIfMatch());
 
-        const size_t previous_calls = calls;
-        ++calls;
-        if (previous_calls > 0)
+        if (calls++ > 0)
             return makePreconditionFailedError();
 
         if (store_first_attempt)
@@ -796,9 +787,7 @@ struct PutObjectLostResponseThenOverwriteRefused : InjectionModel
         const std::string data = readRequestBody(request.GetBody(), request.GetContentLength() + 1);
         EXPECT_TRUE(request.GetBody()->fail());
 
-        const size_t previous_calls = calls;
-        ++calls;
-        if (previous_calls > 0)
+        if (calls++ > 0)
             return makePreconditionFailedError();
 
         store->GetBucketStore(request.GetBucket()).PutObject(request.GetKey(), data, metadata, request.GetContentType());
@@ -868,9 +857,7 @@ struct CompleteMPULostResponseThenPreconditionFailed : InjectionModel
         seen_if_none_match.emplace_back(request.GetIfNoneMatch());
         seen_if_match.emplace_back(request.GetIfMatch());
 
-        const size_t previous_calls = calls;
-        ++calls;
-        if (previous_calls > 0)
+        if (calls++ > 0)
             return makePreconditionFailedError();
 
         std::vector<std::string> etags;

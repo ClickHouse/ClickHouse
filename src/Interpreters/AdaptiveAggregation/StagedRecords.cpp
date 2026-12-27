@@ -153,8 +153,7 @@ void addSharingSlots(
                 auto & staged_position = staged_position_of[position];
                 if (!staged_position)
                 {
-                    staged_position = layout.num_positions;
-                    ++layout.num_positions;
+                    staged_position = layout.num_positions++;
                     auto type = stagedType(header, position);
                     if (const auto & size = fixed_sizes[position])
                     {

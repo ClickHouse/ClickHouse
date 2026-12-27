@@ -188,8 +188,7 @@ NO_INLINE size_t normalBlockEncode(const T * residuals, unsigned cnt, uint8_t * 
     if (num_exceptions)
     {
         patch_width = max_width - base_width;
-        *p = static_cast<uint8_t>(patch_width);
-        ++p;
+        *p++ = static_cast<uint8_t>(patch_width);
     }
 
     packBase<T>(residuals, cnt, base_width, p);
@@ -361,8 +360,7 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, T & prev, c
     {
         if (!need(p, 1))
             return 0;
-        hb = *p;
-        ++p;
+        hb = *p++;
         // Valid exceptions have hb in [1, typeBits<T> - b]; hb == 0 drops the patch, larger shifts bits out of T (b < typeBits<T> here, so no underflow).
         if (hb == 0 || hb > typeBits<T> - b)
             return 0;

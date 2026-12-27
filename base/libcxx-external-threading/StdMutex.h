@@ -195,8 +195,7 @@ public:
         if constexpr (_LIBCPP_HARDENING_MODE & (_LIBCPP_HARDENING_MODE_EXTENSIVE | _LIBCPP_HARDENING_MODE_DEBUG))
             if (owner.load(std::memory_order_relaxed) != std::__libcpp_thread_get_current_id())
                 return EPERM;
-        --storage.__count;
-        if (storage.__count == 0)
+        if (--storage.__count == 0)
         {
             owner.store({}, std::memory_order_relaxed);
             std::__libcpp_mutex_unlock(&storage.__mutex);

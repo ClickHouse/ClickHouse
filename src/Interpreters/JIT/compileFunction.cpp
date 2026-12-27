@@ -126,10 +126,8 @@ static void compileFunction(llvm::Module & module, const IFunctionBase & functio
     auto * func = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage, function.getName(), module);
     setJITFunctionType<JITCompiledFunction>(*func);
     auto * args = func->args().begin();
-    llvm::Value * rows_count_arg = args;
-    ++args;
-    llvm::Value * columns_arg = args;
-    ++args;
+    llvm::Value * rows_count_arg = args++;
+    llvm::Value * columns_arg = args++;
 
     /// Initialize ColumnDataPlaceholder llvm representation of ColumnData
 
@@ -303,14 +301,10 @@ static void compileAddIntoAggregateStatesFunctions(llvm::Module & module,
         setJITFunctionType<JITAddIntoAggregateStatesFunctionSinglePlace>(*add_into_aggregate_states_func);
 
     auto * arguments = add_into_aggregate_states_func->args().begin();
-    llvm::Value * row_start_arg = arguments;
-    ++arguments;
-    llvm::Value * row_end_arg = arguments;
-    ++arguments;
-    llvm::Value * columns_arg = arguments;
-    ++arguments;
-    llvm::Value * places_arg = arguments;
-    ++arguments;
+    llvm::Value * row_start_arg = arguments++;
+    llvm::Value * row_end_arg = arguments++;
+    llvm::Value * columns_arg = arguments++;
+    llvm::Value * places_arg = arguments++;
 
     /// Initialize ColumnDataPlaceholder LLVM representation of ColumnData
 
@@ -447,12 +441,9 @@ static void compileMergeAggregatesStates(llvm::Module & module, const std::vecto
         setJITFunctionType<JITMergeAggregateStatesFunction>(*merge_aggregates_states_func);
 
     auto * arguments = merge_aggregates_states_func->args().begin();
-    llvm::Value * aggregate_data_places_dst_arg = arguments;
-    ++arguments;
-    llvm::Value * aggregate_data_places_src_arg = arguments;
-    ++arguments;
-    llvm::Value * aggregate_places_size_arg = arguments;
-    ++arguments;
+    llvm::Value * aggregate_data_places_dst_arg = arguments++;
+    llvm::Value * aggregate_data_places_src_arg = arguments++;
+    llvm::Value * aggregate_places_size_arg = arguments++;
 
     auto * entry = llvm::BasicBlock::Create(b.getContext(), "entry", merge_aggregates_states_func);
     b.SetInsertPoint(entry);
@@ -512,14 +503,10 @@ static void compileInsertAggregatesIntoResultColumns(llvm::Module & module, cons
     setJITFunctionType<JITInsertAggregateStatesIntoColumnsFunction>(*insert_aggregates_into_result_func);
 
     auto * arguments = insert_aggregates_into_result_func->args().begin();
-    llvm::Value * row_start_arg = arguments;
-    ++arguments;
-    llvm::Value * row_end_arg = arguments;
-    ++arguments;
-    llvm::Value * columns_arg = arguments;
-    ++arguments;
-    llvm::Value * aggregate_data_places_arg = arguments;
-    ++arguments;
+    llvm::Value * row_start_arg = arguments++;
+    llvm::Value * row_end_arg = arguments++;
+    llvm::Value * columns_arg = arguments++;
+    llvm::Value * aggregate_data_places_arg = arguments++;
 
     auto * entry = llvm::BasicBlock::Create(b.getContext(), "entry", insert_aggregates_into_result_func);
     b.SetInsertPoint(entry);
@@ -659,14 +646,10 @@ static void compileSortDescription(llvm::Module & module,
     comparator_func->addRetAttr(llvm::Attribute::SExt);
 
     auto * arguments = comparator_func->args().begin();
-    llvm::Value * lhs_index_arg = arguments;
-    ++arguments;
-    llvm::Value * rhs_index_arg = arguments;
-    ++arguments;
-    llvm::Value * columns_lhs_arg = arguments;
-    ++arguments;
-    llvm::Value * columns_rhs_arg = arguments;
-    ++arguments;
+    llvm::Value * lhs_index_arg = arguments++;
+    llvm::Value * rhs_index_arg = arguments++;
+    llvm::Value * columns_lhs_arg = arguments++;
+    llvm::Value * columns_rhs_arg = arguments++;
 
     size_t columns_size = description.size();
 

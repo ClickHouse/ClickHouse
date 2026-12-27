@@ -72,17 +72,13 @@ struct DetailsVisitor
     void operator()(const DeadLetterQueueElement::KafkaDetails & kafka) const
     {
         explicitly_set[i] = true;
-        columns[i]->insertData(kafka.topic_name.data(), kafka.topic_name.size());
-        ++i;
+        columns[i++]->insertData(kafka.topic_name.data(), kafka.topic_name.size());
         explicitly_set[i] = true;
-        columns[i]->insert(kafka.partition);
-        ++i;
+        columns[i++]->insert(kafka.partition);
         explicitly_set[i] = true;
-        columns[i]->insert(kafka.offset);
-        ++i;
+        columns[i++]->insert(kafka.offset);
         explicitly_set[i] = true;
-        columns[i]->insertData(kafka.key.data(), kafka.key.size());
-        ++i;
+        columns[i++]->insertData(kafka.key.data(), kafka.key.size());
     }
 
     void operator()(const DeadLetterQueueElement::RabbitMQDetails & rabbit_mq) const
@@ -90,23 +86,17 @@ struct DetailsVisitor
         i += 4; // skip rows specific for previous details
 
         explicitly_set[i] = true;
-        columns[i]->insertData(rabbit_mq.exchange_name.data(), rabbit_mq.exchange_name.size());
-        ++i;
+        columns[i++]->insertData(rabbit_mq.exchange_name.data(), rabbit_mq.exchange_name.size());
         explicitly_set[i] = true;
-        columns[i]->insertData(rabbit_mq.message_id.data(), rabbit_mq.message_id.size());
-        ++i;
+        columns[i++]->insertData(rabbit_mq.message_id.data(), rabbit_mq.message_id.size());
         explicitly_set[i] = true;
-        columns[i]->insert(rabbit_mq.timestamp);
-        ++i;
+        columns[i++]->insert(rabbit_mq.timestamp);
         explicitly_set[i] = true;
-        columns[i]->insert(rabbit_mq.redelivered);
-        ++i;
+        columns[i++]->insert(rabbit_mq.redelivered);
         explicitly_set[i] = true;
-        columns[i]->insert(rabbit_mq.delivery_tag);
-        ++i;
+        columns[i++]->insert(rabbit_mq.delivery_tag);
         explicitly_set[i] = true;
-        columns[i]->insertData(rabbit_mq.channel_id.data(), rabbit_mq.channel_id.size());
-        ++i;
+        columns[i++]->insertData(rabbit_mq.channel_id.data(), rabbit_mq.channel_id.size());
     }
 };
 }
@@ -115,30 +105,19 @@ void DeadLetterQueueElement::appendToBlock(MutableColumns & columns) const
 {
     size_t i = 0;
 
-    columns[i]->insert(getFQDNOrHostName());
-    ++i;
-    columns[i]->insert(VERSION_STRING);
-    ++i;
-    columns[i]->insert(SYSTEM_PROCESSOR);
-    ++i;
-    columns[i]->insert(static_cast<Int8>(table_engine));
-    ++i;
-    columns[i]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
-    ++i;
-    columns[i]->insert(event_time);
-    ++i;
-    columns[i]->insert(event_time_microseconds);
-    ++i;
+    columns[i++]->insert(getFQDNOrHostName());
+    columns[i++]->insert(VERSION_STRING);
+    columns[i++]->insert(SYSTEM_PROCESSOR);
+    columns[i++]->insert(static_cast<Int8>(table_engine));
+    columns[i++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
+    columns[i++]->insert(event_time);
+    columns[i++]->insert(event_time_microseconds);
 
-    columns[i]->insertData(database.data(), database.size());
-    ++i;
-    columns[i]->insertData(table.data(), table.size());
-    ++i;
-    columns[i]->insertData(error.data(), error.size());
-    ++i;
+    columns[i++]->insertData(database.data(), database.size());
+    columns[i++]->insertData(table.data(), table.size());
+    columns[i++]->insertData(error.data(), error.size());
 
-    columns[i]->insertData(raw_message.data(), raw_message.size());
-    ++i;
+    columns[i++]->insertData(raw_message.data(), raw_message.size());
 
     auto columns_description = getColumnsDescription();
     size_t num_columns = columns_description.size();

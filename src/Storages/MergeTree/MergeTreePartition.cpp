@@ -527,8 +527,7 @@ void MergeTreePartition::create(const StorageMetadataPtr & metadata_snapshot, Bl
         if (element.name.starts_with(modulo_legacy_function_name))
             partition_column.name = "modulo" + partition_column.name.substr(std::strlen(modulo_legacy_function_name));
 
-        partition_column.column->get(row, value[i]);
-        ++i;
+        partition_column.column->get(row, value[i++]);
     }
 }
 

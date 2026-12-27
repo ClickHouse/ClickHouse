@@ -585,8 +585,7 @@ Status IndexHash::decode(const UInt8 *& in, const UInt8 * in_end)
                     if (((crc32_value >> (pos * 8)) & 0xFF) != *in)
                         return Status::DataError;
                     ++in;
-                    ++pos;
-                } while (pos < 4);
+                } while (++pos < 4);
                 return Status::StreamEnd;
         }
     }
