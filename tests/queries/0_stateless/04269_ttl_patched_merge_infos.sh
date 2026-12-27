@@ -99,8 +99,9 @@ ${CLICKHOUSE_CLIENT} -q "
 
     -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
     -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    SYSTEM STOP TTL MERGES t_ttl_patch_blocked;
     SYSTEM START MERGES t_ttl_patch_blocked;
-ALTER TABLE t_ttl_patch_blocked MODIFY TTL event_time + INTERVAL 1 DAY;
+    ALTER TABLE t_ttl_patch_blocked MODIFY TTL event_time + INTERVAL 1 DAY;
 
     SYSTEM STOP TTL MERGES t_ttl_patch_blocked;
     SYSTEM START MERGES t_ttl_patch_blocked;
