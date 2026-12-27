@@ -25,7 +25,7 @@ void AnalysisTableExpressionData::ensureColumnIndexIsBuilt() const
     {
         const auto & name = column_names_and_types[position].name;
         name_to_position.emplace(name, position);
-        if (auto dot_position = name.find('.'); dot_position != std::string::npos)
+        if (auto dot_position = name.find('.'); dot_position != std::string::npos && !isHiddenColumnName(name))
             first_parts.emplace(name.substr(0, dot_position));
     }
 
@@ -45,7 +45,7 @@ const NameAndTypePair * AnalysisTableExpressionData::tryGetColumnNameAndType(std
 
 bool AnalysisTableExpressionData::hasColumn(std::string_view column_name) const
 {
-    return tryGetColumnNameAndType(column_name) != nullptr;
+    return !isHiddenColumnName(column_name) && tryGetColumnNameAndType(column_name);
 }
 
 bool AnalysisTableExpressionData::isFirstPartOfCompoundColumnName(std::string_view name) const
@@ -155,7 +155,7 @@ std::optional<AnalysisTableExpressionData::SubcolumnInfo> AnalysisTableExpressio
 {
     for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(full_identifier_name))
     {
-        const auto * column = tryGetColumnNameAndType(column_name);
+        const auto * column = isHiddenColumnName(column_name) ? nullptr : tryGetColumnNameAndType(column_name);
         if (!column)
             continue;
 

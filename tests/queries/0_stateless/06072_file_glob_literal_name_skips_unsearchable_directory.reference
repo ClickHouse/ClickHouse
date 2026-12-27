@@ -1,0 +1,5 @@
+*/*.csv	1
+*/data.csv	1
+**/*.csv	1
+**/data.csv	1
+Cannot expand the glob: Permission denied

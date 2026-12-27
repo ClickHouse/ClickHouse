@@ -98,7 +98,7 @@ public:
 
         double index = level * (samples.size() - 1);
         size_t int_index = static_cast<size_t>(index + 0.5); /// NOLINT
-        int_index = std::max(0LU, std::min(samples.size() - 1, int_index));
+        int_index = std::max(0uz, std::min(samples.size() - 1, int_index));
         return samples[int_index].first;
     }
 
@@ -139,7 +139,9 @@ public:
         for (const auto & sample : b.samples)
             insertImpl(sample.first, sample.second);
 
-        total_values += b.total_values;
+        /// `read` keeps at most `total_values` samples, so the counter must never wrap below `samples.size()`.
+        if (__builtin_add_overflow(total_values, b.total_values, &total_values))
+            total_values = std::numeric_limits<size_t>::max();
     }
 
     void read(DB::ReadBuffer & buf, size_t version = 0)

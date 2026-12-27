@@ -1,6 +1,7 @@
 #pragma once
 
 #include <IO/Operators.h>
+#include <Core/Names.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/Identifier.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -48,6 +49,15 @@ struct AnalysisTableExpressionData
     /// Names of the ALIAS columns whose expressions are being resolved, outermost first.
     std::vector<std::string> alias_columns_in_resolution;
 
+    /// Generated internal names of disambiguated duplicate subquery columns (e.g. `7_1`): in the column-node
+    /// map so the planner addresses each duplicate distinctly, but not user-addressable.
+    NameSet hidden_column_names;
+
+    bool isHiddenColumnName(std::string_view name) const
+    {
+        return !hidden_column_names.empty() && hidden_column_names.contains(std::string(name));
+    }
+
     /// Returns the `name -> ColumnNode` map of all columns, building the nodes that were not requested yet.
     /// The expressions of ALIAS columns in this map may be not resolved yet, so use it only for
     /// the names and the types of the columns, and use `tryGetColumnNode` to get a column for a query.
@@ -58,6 +68,7 @@ struct AnalysisTableExpressionData
     /// of that column, because a table can have thousands of columns (e.g. `system.metric_log`) while a query uses a few.
     ColumnNodePtr tryGetColumnNode(std::string_view column_name) const;
 
+    /// False for a hidden column, although `tryGetColumnNode` returns it.
     bool hasColumn(std::string_view column_name) const;
 
     bool isSubcolumnName(std::string_view column_name) const;

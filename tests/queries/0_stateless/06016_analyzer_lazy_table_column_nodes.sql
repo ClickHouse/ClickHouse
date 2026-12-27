@@ -28,3 +28,10 @@ SELECT tup.a, m.keys, a4 FROM t_lazy_column_nodes ORDER BY id;
 SELECT id, a6 FROM t_lazy_column_nodes; -- { serverError UNKNOWN_IDENTIFIER }
 
 DROP TABLE t_lazy_column_nodes;
+
+-- A materialized CTE is a table. Its second column `q` has the generated name `q_1`, which a query cannot use,
+-- so the name of the column `q_1` of another table is not ambiguous.
+WITH t AS MATERIALIZED (SELECT materialize(1) AS q, * FROM (SELECT materialize(2) AS q))
+SELECT * FROM t AS a CROSS JOIN t AS b CROSS JOIN (SELECT materialize(5) AS q_1) AS c FORMAT TSVWithNames SETTINGS enable_materialized_cte = 1;
+WITH t AS MATERIALIZED (SELECT materialize(1) AS q, * FROM (SELECT materialize(2) AS q))
+SELECT q_1 FROM t AS a CROSS JOIN t AS b SETTINGS enable_materialized_cte = 1; -- { serverError UNKNOWN_IDENTIFIER }
