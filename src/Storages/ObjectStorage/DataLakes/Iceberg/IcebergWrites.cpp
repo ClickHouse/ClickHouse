@@ -333,7 +333,10 @@ void validateInputSchemaMatchesCurrentIcebergSchema(
         if (allow_missing_fields)
             expected = expected_columns->tryGetByName(input.name);
         else
-            expected = *expected_it++;
+        {
+            expected = *expected_it;
+            ++expected_it;
+        }
 
         if (!expected)
             throw Exception(
