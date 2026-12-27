@@ -1447,13 +1447,28 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     /// Persist the choice before sending the definition to other replicas. Old metadata must
     /// retain its original meaning, including when supplied by a full ATTACH statement.
-    if (mode == LoadingStrictnessLevel::CREATE && create.storage && create.storage->engine
-        && create.storage->engine->name == "Kafka")
+    /// The engines of hidden inner tables, e.g. `CREATE MATERIALIZED VIEW ... ENGINE = Kafka`, are kept in
+    /// `create.targets`. The inner tables are created by internal queries, which are `SECONDARY_CREATE` on
+    /// the other replicas of a `Replicated` database, so the choice is applied here to the definitions they
+    /// are created from.
+    if (mode == LoadingStrictnessLevel::CREATE)
     {
-        const auto implementation = getContext()->getSettingsRef()[Setting::default_kafka_implementation].value;
-        if (implementation != 1 && implementation != 2)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "default_kafka_implementation must be 1 or 2, got {}", implementation);
-        create.storage->engine->name = implementation == 1 ? "Kafka1" : "Kafka2";
+        auto resolve_kafka_implementation = [&](ASTStorage * storage)
+        {
+            if (!storage || !storage->engine || storage->engine->name != "Kafka")
+                return;
+            const auto implementation = getContext()->getSettingsRef()[Setting::default_kafka_implementation].value;
+            if (implementation != 1 && implementation != 2)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "default_kafka_implementation must be 1 or 2, got {}", implementation);
+            storage->engine->name = implementation == 1 ? "Kafka1" : "Kafka2";
+        };
+
+        resolve_kafka_implementation(create.storage);
+        if (create.targets)
+        {
+            for (auto * inner_engine : create.targets->getInnerEngines())
+                resolve_kafka_implementation(inner_engine);
+        }
     }
 
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
