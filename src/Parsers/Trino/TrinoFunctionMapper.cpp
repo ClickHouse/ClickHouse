@@ -488,6 +488,22 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             /// concatenated with `groupArrayArray`; their elements are wrapped in one-element tuples
             /// because `groupArray` skips `NULL` values, which Trino keeps.
             requireArguments(function, arguments, 1, 1, "(array)");
+            /// An untyped `NULL` or empty array literal has no element type for the lambdas below to
+            /// analyze; flattening it yields itself (`NULL` or an empty array).
+            if (const auto * literal = arguments[0]->as<ASTLiteral>();
+                literal && (literal->value.isNull()
+                    || (literal->value.getType() == Field::Types::Array && literal->value.safeGet<Array>().empty())))
+            {
+                node = arguments[0];
+                return;
+            }
+            if (const auto * array_function = arguments[0]->as<ASTFunction>();
+                array_function && array_function->name == "array"
+                && (!array_function->arguments || array_function->arguments->children.empty()))
+            {
+                node = arguments[0];
+                return;
+            }
             const String inner = "__trino_flatten_inner";
             const String element = "__trino_flatten_element";
             const String wrapped = "__trino_flatten_wrapped";
@@ -508,22 +524,19 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
         {"array_except", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
             /// Trino's array_except returns the difference without duplicates;
-            /// ClickHouse's arrayExcept preserves them.
+            /// ClickHouse's arrayExcept preserves them. Duplicates are removed by keeping the first
+            /// occurrence of each element (`arrayEnumerateUniq` = 1) rather than with `arrayDistinct`,
+            /// which would also drop a `NULL` element that Trino keeps.
             requireArguments(function, arguments, 2, 2, "(array, array)");
-            node = makeFunctionWithArguments(
-                "arrayDistinct",
-                {makeFunctionWithArguments("arrayExcept", {arguments[0], arguments[1]})});
-        }},
-        {"reverse", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
-        {
-            /// Trino's reverse(varchar) reverses code points; ClickHouse's
-            /// reverse reverses bytes. Rewrite string literals to the UTF8
-            /// variant; non-literal arguments (arrays, VARBINARY expressions,
-            /// columns) keep ClickHouse's reverse to preserve their semantics.
-            requireArguments(function, arguments, 1, 1, "(value)");
-            const auto * literal = arguments[0]->as<ASTLiteral>();
-            if (literal && literal->value.getType() == Field::Types::String)
-                node = makeFunctionWithArguments("reverseUTF8", {arguments[0]});
+            const String element = "__trino_except_element";
+            const String occurrence = "__trino_except_occurrence";
+            ASTPtr difference = makeFunctionWithArguments("arrayExcept", {arguments[0], arguments[1]});
+            node = makeFunctionWithArguments("arrayFilter",
+                {makeLambda({element, occurrence},
+                    makeFunctionWithArguments("equals",
+                        {make_intrusive<ASTIdentifier>(occurrence), make_intrusive<ASTLiteral>(UInt64(1))})),
+                 difference,
+                 makeFunctionWithArguments("arrayEnumerateUniq", {difference->clone()})});
         }},
         {"array_first", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
         {
