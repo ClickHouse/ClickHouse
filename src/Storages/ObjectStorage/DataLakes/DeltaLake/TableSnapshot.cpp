@@ -1217,12 +1217,12 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
     };
 }
 
-std::optional<size_t> TableSnapshot::getTotalRows() const
+std::optional<size_t> TableSnapshot::getTotalRows(DB::ContextPtr) const
 {
     return getSnapshotStats().total_rows;
 }
 
-std::optional<size_t> TableSnapshot::getTotalBytes() const
+std::optional<size_t> TableSnapshot::getTotalBytes(DB::ContextPtr) const
 {
     return getSnapshotStats().total_bytes;
 }
@@ -1670,7 +1670,7 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(
             DB::ErrorCodes::DELTA_KERNEL_ERROR,
             "ExpiredToken: forced by delta_kernel_force_stale_token_error failpoint");
     });
-    engine = KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
+    engine = buildEngine(engine_builder);
 
     using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
     KernelSnapshotBuilder snapshot_builder(KernelUtils::unwrapResult(
@@ -1735,8 +1735,7 @@ TableSnapshot::KernelExternEngine TableSnapshot::KernelSnapshotState::createQuer
 {
     if (!helper_.readsThroughObjectStorage())
         return {};
-    return KernelExternEngine(KernelUtils::unwrapResult(
-        ::builder_build(helper_.createReadBuilder(object_metadata_cache)), "builder_build"));
+    return KernelExternEngine(buildEngine(helper_.createReadBuilder(object_metadata_cache)));
 }
 
 DB::ObjectIterator TableSnapshot::iterate(

@@ -68,7 +68,7 @@ TEST(ParserStreamSettings, PlainStreamParses)
     const auto * stream_ast = table_expr->stream_settings->as<ASTStreamSettings>();
     ASSERT_NE(stream_ast, nullptr);
     ASSERT_FALSE(stream_ast->cursor);
-    ASSERT_FALSE(stream_ast->watermark);
+    ASSERT_FALSE(stream_ast->time);
 }
 
 TEST(ParserStreamSettings, StreamCursorParses)
@@ -206,13 +206,13 @@ TEST(ParserStreamSettings, WatermarkOnlyParses)
     const auto * stream_ast = table_expr->stream_settings->as<ASTStreamSettings>();
     ASSERT_NE(stream_ast, nullptr);
     ASSERT_FALSE(stream_ast->cursor);
-    ASSERT_TRUE(stream_ast->watermark);
-    ASSERT_EQ(stream_ast->watermark->time_attribute_column, "event_time");
-    ASSERT_NE(stream_ast->watermark->expression, nullptr);
+    ASSERT_TRUE(stream_ast->time);
+    ASSERT_EQ(stream_ast->time->event_time_column, "event_time");
+    ASSERT_NE(stream_ast->time->watermark_expression, nullptr);
 
     /// The expression must be reachable through `children` for generic AST walkers.
     ASSERT_EQ(stream_ast->children.size(), 1u);
-    ASSERT_EQ(stream_ast->children.at(0).get(), stream_ast->watermark->expression.get());
+    ASSERT_EQ(stream_ast->children.at(0).get(), stream_ast->time->watermark_expression.get());
 }
 
 TEST(ParserStreamSettings, CursorAndWatermarkParses)
@@ -229,8 +229,8 @@ TEST(ParserStreamSettings, CursorAndWatermarkParses)
     const auto * stream_ast = table_expr->stream_settings->as<ASTStreamSettings>();
     ASSERT_NE(stream_ast, nullptr);
     ASSERT_TRUE(stream_ast->cursor);
-    ASSERT_TRUE(stream_ast->watermark);
-    ASSERT_EQ(stream_ast->watermark->time_attribute_column, "event_time");
+    ASSERT_TRUE(stream_ast->time);
+    ASSERT_EQ(stream_ast->time->event_time_column, "event_time");
 }
 
 TEST(ParserStreamSettings, FormatRoundTripPreservesWatermark)
@@ -245,8 +245,8 @@ TEST(ParserStreamSettings, FormatRoundTripPreservesWatermark)
 
     const auto * stream_ast = table_expr->stream_settings->as<ASTStreamSettings>();
     ASSERT_NE(stream_ast, nullptr);
-    ASSERT_TRUE(stream_ast->watermark);
-    ASSERT_EQ(stream_ast->watermark->time_attribute_column, "event_time");
+    ASSERT_TRUE(stream_ast->time);
+    ASSERT_EQ(stream_ast->time->event_time_column, "event_time");
 }
 
 TEST(ParserStreamSettings, StreamBoundedParses)
