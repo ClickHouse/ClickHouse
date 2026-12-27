@@ -34,6 +34,13 @@
    "default": false,
    "note": "The smallest run: every brick and every line can be followed by eye.",
    "bytes": 78992
+  },
+  {
+   "file": "dmt3_fail_n1000_c.json.gz",
+   "title": "Before the Increment request (2026-12-23): 1000 replicas, three copies, 100 replicas are stopped",
+   "default": false,
+   "note": "The same scenario four days earlier, when a block number was allocated by a compare-and-swap of one node in Keeper: 84% of the transactions failed (red on the timeline) and were repeated, and the INSERT of the same data took 374 seconds instead of 81.",
+   "bytes": 5995164
   }
  ]
 }
