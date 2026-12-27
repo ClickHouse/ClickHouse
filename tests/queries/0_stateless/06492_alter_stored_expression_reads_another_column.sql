@@ -1,7 +1,7 @@
 -- A skip index, a projection, a default, a constraint and a TTL keep their text. An `ALTER` is refused when a name in such a text would
 -- then read another column than the one that it was written for: a field of a column, or a whole `Nested` with all the columns that are
 -- added to it later. A name may not lose its column either, because it would read the next column with this name. For the same reason a
--- name that means nothing, or that is an alias, may not get a column.
+-- name that means nothing, or that is an alias, may not get a column. `*` and `COLUMNS` may get a new column, but not one that the table has already.
 
 SELECT 'a column becomes a Nested';
 
@@ -160,6 +160,59 @@ SELECT 'a field becomes a plain column';
 
 CREATE TABLE t_field_to_column (id UInt64, secret String, dummy Tuple(secret String), c String DEFAULT toString(dummy.secret)) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_field_to_column MODIFY COLUMN dummy Tuple(zz String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_field_to_column MODIFY COLUMN dummy Tuple(secret String) ALIAS tuple('x'); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- Each analysis gives its own name to the table: `dummy` for a default, `one` for a projection, `_analyze_expression_table` for an index.
+CREATE TABLE t_table_name_index (id UInt64, public String, secret String, `_analyze_expression_table.secret` String ALIAS public, `_analyze_expression_db._analyze_expression_table.secret` String,
+    INDEX i length(_analyze_expression_table.secret) TYPE minmax, INDEX j length(_analyze_expression_db._analyze_expression_table.secret) TYPE minmax) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_table_name_index MODIFY COLUMN `_analyze_expression_table.secret` String EPHEMERAL; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_table_name_index MODIFY COLUMN `_analyze_expression_db._analyze_expression_table.secret` String EPHEMERAL; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_table_name_default (id UInt64, public String, secret String, `dummy.secret` String, `dummy.dummy.secret` String, `dummy.later` String,
+    a String DEFAULT toString(dummy.secret), b String DEFAULT toString(dummy.dummy.secret), c String DEFAULT toString(dummy.later)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_table_name_default MODIFY COLUMN `dummy.secret` String ALIAS public; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_table_name_default MODIFY COLUMN `dummy.dummy.secret` String ALIAS public; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_table_name_default MODIFY COLUMN `dummy.later` String ALIAS public;
+ALTER TABLE t_table_name_default ADD COLUMN later String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- With `analyzer_compatibility_prefer_alias_over_subcolumn = 1` the name would read the new column, although the longer name is a stored column.
+CREATE TABLE t_table_name_projection (id UInt64, `one.later` String, `system.one.later2` String,
+    PROJECTION p (SELECT id, length(one.later) AS x ORDER BY x), PROJECTION q (SELECT id, length(system.one.later2) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_table_name_projection ADD COLUMN later String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_table_name_projection ADD COLUMN later2 String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+SELECT 'a column of the table gets into a matcher';
+
+CREATE TABLE t_matcher_rename (id UInt64, open String, secret String, PROJECTION p (SELECT id, length(toString(tuple(COLUMNS('^open')))) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_rename RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_matcher_rename ADD COLUMN open2 String, DROP COLUMN open2, RENAME COLUMN secret TO open2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_matcher_rename DROP PROJECTION p, ADD PROJECTION q (SELECT id, length(toString(tuple(COLUMNS('^open')))) AS x ORDER BY x), RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_matcher_except (id UInt64, open String, secret String, PROJECTION p (SELECT id, length(toString(tuple(* EXCEPT ('^(id|secret)')))) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_except RENAME COLUMN secret TO s2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_matcher_replace (id UInt64, open String, open2 String, PROJECTION p (SELECT id, length(toString(tuple(COLUMNS('^open') REPLACE ('' AS open2)))) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_replace RENAME COLUMN open2 TO open3; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_matcher_apply (id UInt64, open String, secret String, PROJECTION p (SELECT id, COLUMNS('^open') APPLY (length) ORDER BY id)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_apply RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- The outer matcher only copies columns, but the one inside `REPLACE` does not.
+CREATE TABLE t_matcher_in_matcher (id UInt64, open String, secret String,
+    PROJECTION p (SELECT COLUMNS('^(id|open)$') REPLACE (toUInt64(length(toString(tuple(COLUMNS('^open'))))) AS id) ORDER BY open)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_in_matcher RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_matcher_kind (id UInt64, open String, m String MATERIALIZED open, PROJECTION p (SELECT id, length(toString(tuple(one.*))) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_kind MODIFY COLUMN m REMOVE MATERIALIZED; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+-- This is a new column with the same name.
+ALTER TABLE t_matcher_kind DROP COLUMN m, ADD COLUMN m String;
+
+CREATE TABLE t_matcher_projection_index (id UInt64, open UInt64, secret UInt64, PROJECTION p INDEX COLUMNS('^open') TYPE basic) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_projection_index RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_matcher_check (id UInt64, open String, secret String, open_alias String ALIAS open, CONSTRAINT r CHECK length(toString(tuple(COLUMNS('^open')))) < 100) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_check RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_matcher_check MODIFY COLUMN open_alias String DEFAULT 'x'; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 SELECT 'a field becomes a column of the same name';
 
@@ -274,6 +327,11 @@ ALTER TABLE t_alias_in_expression ADD COLUMN day Date; -- { serverError ALTER_OF
 CREATE TABLE t_alias_in_order_by (ts DateTime, PROJECTION p (SELECT ts, toDate(ts) AS day ORDER BY toMonday(day))) ENGINE = MergeTree ORDER BY ts;
 ALTER TABLE t_alias_in_order_by ADD COLUMN day Date; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
+-- The same in one `ALTER`.
+CREATE TABLE t_alias_same_alter (id UInt64, public String, secret String, ts DateTime) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_alias_same_alter ADD COLUMN c String DEFAULT concat(public AS x, x), RENAME COLUMN secret TO x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_alias_same_alter ADD PROJECTION p (SELECT toDate(ts) AS day, count() GROUP BY day), ADD COLUMN day Date; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
 -- `current_user` is a function without parentheses, not an alias.
 CREATE TABLE t_function_name (id UInt64, PROJECTION p (SELECT id, current_user ORDER BY id)) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_function_name ADD COLUMN current_user String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
@@ -297,6 +355,33 @@ ALTER TABLE t_alias_field ADD COLUMN `day.q` String; -- { serverError ALTER_OF_C
 CREATE TABLE t_alias_order_by (id UInt64, ts DateTime, y Date, PROJECTION p (SELECT id, toDate(ts) AS day ORDER BY day)) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_alias_order_by ADD COLUMN day Date; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_alias_order_by RENAME COLUMN y TO day; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+SELECT 'the type decides between a field and a column';
+
+CREATE TABLE t_type_of_alias (id UInt64, public Tuple(secret String), secret String, other String, PROJECTION p (SELECT id, public AS one, length(toString(one.secret)) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_type_of_alias MODIFY COLUMN public String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_type_of_alias MODIFY COLUMN public Tuple(zz String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_type_of_alias MODIFY COLUMN public String, MODIFY COLUMN secret Tuple(secret String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+-- The projection does not read these columns.
+ALTER TABLE t_type_of_alias MODIFY COLUMN other LowCardinality(String), ADD COLUMN later String;
+ALTER TABLE t_type_of_alias RENAME COLUMN other TO other2;
+
+CREATE TABLE t_type_of_alias_default (id UInt64, public Tuple(q String), `day.q` String, c String DEFAULT concat(toString(public AS day), day.q)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_type_of_alias_default MODIFY COLUMN public String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_type_of_alias_default RENAME COLUMN public TO public2;
+
+CREATE TABLE t_type_of_alias_nested (id UInt64, `nw.secret` Array(String), `nw.a` Array(String), secret String, PROJECTION p (SELECT id, nw AS one, length(toString(one.secret)) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_type_of_alias_nested DROP COLUMN `nw.secret`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_type_in_matcher (id UInt64, public String, secret String, one Tuple(secret String) ALIAS tuple(public), PROJECTION p (SELECT id, length(one.COLUMNS('^secret$')) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_type_in_matcher MODIFY COLUMN one String ALIAS public; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_type_in_matcher_alias (id UInt64, public Tuple(secret String), secret String, PROJECTION p (SELECT id, public AS one, length(one.COLUMNS('^secret$')) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_type_in_matcher_alias MODIFY COLUMN public String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_type_in_matcher_lambda (id UInt64, public Array(Tuple(secret String)), secret String,
+    PROJECTION p (SELECT id, arrayMap(one -> length(one.COLUMNS('^secret$')), public) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_type_in_matcher_lambda MODIFY COLUMN public Array(String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 SELECT 'accepted: another type, or the definition is written again';
 
@@ -428,6 +513,25 @@ ALTER TABLE t_field_renamed RENAME COLUMN q TO `tup.p`;
 ALTER TABLE t_field_renamed DROP INDEX i, DROP COLUMN `tup.p`, ADD INDEX i length(tup.p) TYPE minmax;
 SELECT name, expr FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_field_renamed' AND creation = 'Explicit';
 
+SELECT 'accepted: a matcher gets a new column, or the definition is written again';
+
+CREATE TABLE t_matcher_add (id UInt64, open String, secret String, PROJECTION p (SELECT id, length(toString(tuple(COLUMNS('^open')))) AS x ORDER BY x),
+    CONSTRAINT r CHECK length(toString(tuple(COLUMNS('^open')))) < 20) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_add ADD COLUMN open2 String;
+ALTER TABLE t_matcher_add RENAME COLUMN secret TO s;
+INSERT INTO t_matcher_add VALUES (1, 'a', 'this value is too long for the constraint', 'b');
+INSERT INTO t_matcher_add VALUES (2, 'a', '', 'this value is too long for the constraint'); -- { serverError VIOLATED_CONSTRAINT }
+ALTER TABLE t_matcher_add DROP PROJECTION p, DROP CONSTRAINT r, RENAME COLUMN s TO open_secret, ADD PROJECTION p (SELECT id, length(toString(tuple(COLUMNS('^open')))) AS x ORDER BY x);
+SELECT * FROM t_matcher_add;
+
+SELECT 'accepted: the matcher only copies the columns, or selects the fields of a column';
+
+CREATE TABLE t_matcher_copy (id UInt64, a String, m String MATERIALIZED upper(a), tup Tuple(p String, q String),
+    PROJECTION p (SELECT * ORDER BY a), PROJECTION q (SELECT id, length(concat(tup.*)) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_matcher_copy MODIFY COLUMN m REMOVE MATERIALIZED;
+INSERT INTO t_matcher_copy VALUES (1, 'a', 'm', ('p', 'q'));
+SELECT * FROM t_matcher_copy;
+
 SELECT 'refused also in expressions that cannot read a whole Nested';
 
 CREATE TABLE t_ttl (id UInt64, d Date, nw String, `nw.a` Array(String)) ENGINE = MergeTree ORDER BY id TTL d + toIntervalDay(1000 + length(toString(nw)));
@@ -445,4 +549,7 @@ DROP TABLE t_index, t_projection, t_projection_index, t_default, t_member, t_ren
     t_alias_default, t_alias_column, t_alias_around, t_alias_in_lambda, t_alias_in_expression, t_alias_in_order_by, t_function_name, t_alias_cycle, t_alias_cycle_order_by, t_alias_cycle_tuple, t_alias_field, t_alias_order_by,
     t_subquery, t_subquery_source, t_correlated, t_again, t_modify_again, t_nested_default, t_split_nested, t_other_names, t_ephemeral, t_alias, t_implicit_index,
     t_same_field, t_raw, t_raw_alias, t_visible_again, t_dotted_alias, t_projection_alias, t_tuple_alias, t_ttl_literal, t_ttl_subquery, t_ttl_table, t_set, t_join,
-    t_field_goes_away, t_field_renamed, t_ttl, t_check;
+    t_field_goes_away, t_field_renamed, t_ttl, t_check,
+    t_table_name_index, t_table_name_default, t_table_name_projection, t_matcher_rename, t_matcher_except, t_matcher_replace, t_matcher_apply, t_matcher_in_matcher, t_matcher_kind,
+    t_matcher_projection_index, t_matcher_check, t_matcher_add, t_matcher_copy,
+    t_alias_same_alter, t_type_of_alias, t_type_of_alias_default, t_type_of_alias_nested, t_type_in_matcher, t_type_in_matcher_alias, t_type_in_matcher_lambda;

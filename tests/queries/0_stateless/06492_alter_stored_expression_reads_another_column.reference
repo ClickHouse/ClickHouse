@@ -6,12 +6,14 @@ from_tuple
 the column stays, but does not hide the Nested any more
 a column becomes a field of another column
 a field becomes a plain column
+a column of the table gets into a matcher
 a field becomes a column of the same name
 a name in a subquery
 a condition that is constant now hides that the name loses its column
 a condition that is constant now hides that the name gets a column
 an alias does not let a column in
 publicpublic
+the type decides between a field and a column
 accepted: another type, or the definition is written again
 1	['a']	c
 accepted: a later command of the same ALTER adds the column
@@ -46,4 +48,8 @@ accepted: the column keeps its name or is renamed
 i	length(public)
 i	length(public)
 i	length(tup.p)
+accepted: a matcher gets a new column, or the definition is written again
+1	a	this value is too long for the constraint	b
+accepted: the matcher only copies the columns, or selects the fields of a column
+1	a	m	('p','q')
 refused also in expressions that cannot read a whole Nested
