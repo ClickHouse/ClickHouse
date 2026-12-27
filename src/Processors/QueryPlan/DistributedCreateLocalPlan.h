@@ -2,7 +2,7 @@
 
 #include <Analyzer/IQueryTreeNode.h>
 #include <Core/QueryProcessingStage.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 

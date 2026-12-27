@@ -3,7 +3,7 @@
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Names.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/Logger.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <base/defines.h>
