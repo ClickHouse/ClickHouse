@@ -669,6 +669,7 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
         async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
         context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1, query_snapshot_store);
+    dependencies_builder = insert_dependencies;
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
     if (query.returning)
         returning_metadata = insert_dependencies->getDestinationMetadata();
@@ -1304,6 +1305,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         /*skip_destination_table*/ no_destination,
         insert_threads,
         context);
+    dependencies_builder = insert_dependencies;
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
     if (query.returning)
         returning_metadata = insert_dependencies->getDestinationMetadata();

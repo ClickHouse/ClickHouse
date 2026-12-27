@@ -18,6 +18,7 @@ namespace DB
 {
 
 class IStreamingStorage;
+class CommittingSelectLockHandle;
 struct ObjectMetadata;
 
 class ObjectStorageQueueSource final : public ISource, WithContext
@@ -211,7 +212,8 @@ public:
         bool commit_once_processed_,
         bool is_direct_select_,
         bool is_deduplication_v2_,
-        IStreamingStorage & streaming_storage_);
+        IStreamingStorage & streaming_storage_,
+        std::shared_ptr<CommittingSelectLockHandle> committing_select_reading = nullptr);
 
     static Block getHeader(Block sample_block, const NamesAndTypes & requested_virtual_columns);
 
@@ -223,6 +225,9 @@ public:
 
     /// Commit files after insertion into storage finished.
     /// `success` defines whether insertion was successful or not.
+    /// `rows_persisted` defines whether the reader's output was durable (views, or the query result
+    /// returned to the client); it is true for every current caller, as a view-less batch never
+    /// reaches a commit (the consumption cycle stops before the sources are created).
     void prepareCommitRequests(
         Coordination::Requests & requests,
         bool insert_succeeded,
@@ -230,7 +235,8 @@ public:
         PartitionLastProcessedFileInfoMap & file_map,
         LastProcessedFileInfoMapPtr created_nodes = nullptr,
         const std::string & exception_message = {},
-        int error_code = 0);
+        int error_code = 0,
+        bool rows_persisted = true);
 
     static void preparePartitionProcessedRequests(
         Coordination::Requests & requests,
@@ -289,6 +295,9 @@ private:
     const StorageID storage_id;
     const bool commit_once_processed;
     const bool is_direct_select;
+    /// The locks of the committing SELECT this source reads for, or nullptr for background reads. The source
+    /// releases them as soon as it has read and committed its files.
+    const std::shared_ptr<CommittingSelectLockHandle> committing_select_reading;
     IStreamingStorage & streaming_storage;
     const UInt64 cancel_epoch;
     /// The insert pipeline's deduplication mode controls both chunk tokens and mid-file cancellation.
