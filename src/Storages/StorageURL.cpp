@@ -310,7 +310,8 @@ IStorageURLBase::IStorageURLBase(
             try
             {
                 format_name = getTableStructureAndFormatFromData(
-                    uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access).second;
+                    uri, compression_method, headers, format_settings, context_, glob_caller, check_redirect_access,
+                    /*structure_is_required=*/false).second;
             }
             catch (...)
             {
@@ -2066,7 +2067,8 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
     const RemoteDescriptionCaller & caller,
-    bool check_redirect_access)
+    bool check_redirect_access,
+    bool structure_is_required)
 {
     context->getRemoteHostFilter().checkURL(parseURI(uri));
     /// Enforce <http_forbid_headers> before any network access. This is the single funnel for
@@ -2102,7 +2104,7 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     URLReadBufferIterator read_buffer_iterator(url_producer, uri, format, compression_method, headers, format_settings, context, caller, check_redirect_access);
     if (format)
         return {readSchemaFromFormat(*format, format_settings, read_buffer_iterator, context), *format};
-    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context);
+    return detectFormatAndReadSchema(format_settings, read_buffer_iterator, context, structure_is_required);
 }
 
 ColumnsDescription IStorageURLBase::getTableStructureFromData(
@@ -2125,9 +2127,11 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context,
     const RemoteDescriptionCaller & caller,
-    bool check_redirect_access)
+    bool check_redirect_access,
+    bool structure_is_required)
 {
-    return getTableStructureAndFormatFromDataImpl(std::nullopt, uri, compression_method, headers, format_settings, context, caller, check_redirect_access);
+    return getTableStructureAndFormatFromDataImpl(
+        std::nullopt, uri, compression_method, headers, format_settings, context, caller, check_redirect_access, structure_is_required);
 }
 
 bool IStorageURLBase::supportsSubsetOfColumns(const ContextPtr & context) const
@@ -2169,7 +2173,8 @@ void IStorageURLBase::checkFormatResolved(const ContextPtr & context) const
         return;
 
     /// Throws the reason why the detection failed when the table was loaded.
-    getTableStructureAndFormatFromData(uri, compression_method, headers, format_settings, context, glob_caller, check_redirect_access);
+    getTableStructureAndFormatFromData(
+        uri, compression_method, headers, format_settings, context, glob_caller, check_redirect_access, /*structure_is_required=*/false);
     throw Exception(
         ErrorCodes::CANNOT_DETECT_FORMAT,
         "The format of table {0} was not detected when the table was loaded. "
