@@ -1,0 +1,8 @@
+http://example.com/?a=1#anchor
+http://example.com/?a=1
+http://example.com/?a=1&
+http://example.com/?a=1&#anchor
+http://example.com/?a=1
+http://example.com/?a=1#anchor
+http://example.com/?a=1&#anchor
+http://example.com/?a=1&d=4

@@ -8,7 +8,7 @@
 #include <Core/Field.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/FileNamesGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
@@ -70,6 +70,7 @@ private:
         Int32 schema_id = 0;
         std::vector<String> partition_columns;
         DataTypes partition_types;
+        std::vector<UInt64> truncate_widths;
     };
 
     struct TargetManifest
@@ -88,6 +89,8 @@ private:
     struct DropPlan
     {
         TargetManifests target_manifests;
+        /// Storage paths of the files to remove. Partially matched manifests are rewritten without them.
+        std::unordered_set<String> target_file_paths;
         Iceberg::SnapshotSummaryUpdateDelete snapshot_summary_update;
     };
 

@@ -91,6 +91,8 @@ protected:
     VectorWithMemoryTracking<UInt8> read_columns;
     /// Set of columns which already met in row. Exception is thrown if there are more than one column with the same name.
     VectorWithMemoryTracking<UInt8> seen_columns;
+    /// `IDataType::isDefaultInsertTrivial` of the type of each column.
+    VectorWithMemoryTracking<UInt8> default_insert_trivial;
     size_t seen_columns_count = 0;
     size_t total_columns = 0;
 

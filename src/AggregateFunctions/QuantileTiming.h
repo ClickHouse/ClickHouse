@@ -1,8 +1,10 @@
 #pragma once
 
+#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/PODArray.h>
 #include <base/defines.h>
@@ -81,7 +83,7 @@ namespace detail
         void serialize(WriteBuffer & buf) const
         {
             writeBinaryLittleEndian(count, buf);
-            buf.write(reinterpret_cast<const char *>(elems), count * sizeof(elems[0]));
+            writeArrayLittleEndian(elems, count, buf);
         }
 
         void deserialize(ReadBuffer & buf)
@@ -90,7 +92,7 @@ namespace detail
             readBinaryLittleEndian(new_count, buf);
             if (new_count > TINY_MAX_ELEMS)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The number of elements {} for the 'tiny' kind of quantileTiming is exceeding the maximum of {}", new_count, TINY_MAX_ELEMS);
-            buf.readStrict(reinterpret_cast<char *>(elems), new_count * sizeof(elems[0]));
+            readArrayLittleEndian(elems, new_count, buf);
             count = new_count;
         }
 
@@ -167,7 +169,7 @@ namespace detail
         void serialize(WriteBuffer & buf) const
         {
             writeBinaryLittleEndian(elems.size(), buf);
-            buf.write(reinterpret_cast<const char *>(elems.data()), elems.size() * sizeof(elems[0]));
+            writeArrayLittleEndian(elems.data(), elems.size(), buf);
         }
 
         void deserialize(ReadBuffer & buf)
@@ -181,7 +183,7 @@ namespace detail
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The 'medium' kind of quantileTiming is empty");
 
             elems.resize(size);
-            buf.readStrict(reinterpret_cast<char *>(elems.data()), size * sizeof(elems[0]));
+            readArrayLittleEndian(elems.data(), size, buf);
         }
 
         UInt16 get(double level)
@@ -246,8 +248,6 @@ namespace detail
     #define SMALL_THRESHOLD 1024
     #define BIG_SIZE ((BIG_THRESHOLD - SMALL_THRESHOLD) / BIG_PRECISION)
     #define BIG_PRECISION 16
-
-    #define SIZE_OF_LARGE_WITHOUT_COUNT ((SMALL_THRESHOLD + BIG_SIZE) * sizeof(UInt64))
 
 
     /** For a large number of values. The size is about 22 680 bytes.
@@ -396,8 +396,9 @@ namespace detail
 
             if (common::mulIgnoreOverflow(count, 2) > SMALL_THRESHOLD + BIG_SIZE)
             {
-                /// Simple serialization for a heavily dense case.
-                buf.write(reinterpret_cast<const char *>(this) + sizeof(count), SIZE_OF_LARGE_WITHOUT_COUNT);
+                /// Simple serialization for a heavily dense case: all the counters, `count_small` and then `count_big`.
+                writeArrayLittleEndian(count_small, SMALL_THRESHOLD, buf);
+                writeArrayLittleEndian(count_big, BIG_SIZE, buf);
             }
             else
             {
@@ -432,7 +433,8 @@ namespace detail
 
             if (common::mulIgnoreOverflow(count, 2) > SMALL_THRESHOLD + BIG_SIZE)
             {
-                buf.readStrict(reinterpret_cast<char *>(this) + sizeof(count), SIZE_OF_LARGE_WITHOUT_COUNT);
+                readArrayLittleEndian(count_small, SMALL_THRESHOLD, buf);
+                readArrayLittleEndian(count_big, BIG_SIZE, buf);
             }
             else
             {

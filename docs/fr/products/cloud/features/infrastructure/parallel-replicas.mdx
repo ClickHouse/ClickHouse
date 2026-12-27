@@ -367,6 +367,10 @@ cette section.
 | `max_parallel_replicas`                            | Nombre maximal de répliques à utiliser pour exécuter la requête sur plusieurs répliques. Si un nombre inférieur au nombre de répliques du cluster est spécifié, les nœuds seront sélectionnés aléatoirement. Cette valeur peut également être surallouée pour tenir compte de la mise à l&#39;échelle horizontale. |
 | `parallel_replicas_min_number_of_rows_per_replica` | Permet de limiter le nombre de répliques utilisées en fonction du nombre de lignes à traiter. Le nombre de répliques utilisées est défini par : <br /> `estimated rows to read` / `min_number_of_rows_per_replica`.                                                                                                |
 
+<Note>
+  Pour laisser ClickHouse déterminer, pour chaque requête, s&#39;il convient d&#39;utiliser les répliques parallèles, consultez [Répliques parallèles automatiques](/fr/cloud/features/automatic-parallel-replicas).
+</Note>
+
 ## Investiguer les problèmes liés aux répliques parallèles {#investigating-issues-with-parallel-replicas}
 
 Vous pouvez vérifier quels paramètres sont utilisés pour chaque requête dans la

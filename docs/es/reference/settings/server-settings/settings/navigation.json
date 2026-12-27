@@ -5,6 +5,7 @@
     "es/reference/settings/server-settings/settings",
     "es/reference/settings/server-settings/settings/access-control",
     "es/reference/settings/server-settings/settings/aggregate-function",
+    "es/reference/settings/server-settings/settings/ai-call",
     "es/reference/settings/server-settings/settings/ai-function",
     "es/reference/settings/server-settings/settings/allow",
     "es/reference/settings/server-settings/settings/allow-experimental",
@@ -139,6 +140,7 @@
     "es/reference/settings/server-settings/settings/users",
     "es/reference/settings/server-settings/settings/vector-similarity",
     "es/reference/settings/server-settings/settings/workload",
+    "es/reference/settings/server-settings/settings/workloads-respect",
     "es/reference/settings/server-settings/settings/zookeeper",
     "es/reference/settings/server-settings/settings/other"
   ]

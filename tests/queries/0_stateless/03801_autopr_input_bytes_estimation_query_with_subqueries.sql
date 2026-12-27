@@ -1,4 +1,6 @@
 -- Tags: stateful, long
+-- With unused columns kept, automatic parallel replicas cannot match the plan of the `IN` query and collects no statistics: https://github.com/ClickHouse/ClickHouse/issues/135515
+-- Random settings limits: query_plan_remove_unused_columns=(1, 1)
 
 -- To avoid too slow test execution
 set remote_filesystem_read_method='threadpool', allow_prefetched_read_pool_for_remote_filesystem=1, filesystem_prefetch_step_marks=0, filesystem_prefetch_step_bytes='100Mi';
@@ -53,7 +55,7 @@ WITH (
     SELECT
         ProfileEvents['ReadCompressedBytes']
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES') AND (current_database = currentDatabase()) AND (log_comment = '03801_autopr_input_bytes_estimation_query_with_subqueries_query_0') AND (type = 'QueryFinish')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES') AND (current_database = currentDatabase()) AND (log_comment = '03801_autopr_input_bytes_estimation_query_with_subqueries_query_0') AND (type = 'QueryFinish')
     ORDER BY event_time_microseconds
 ) AS compressed_bytes_subquery
 SELECT format('{} {} {}', log_comment, compressed_bytes, statistics_input_bytes)
@@ -63,7 +65,7 @@ FROM (
         ProfileEvents['ReadCompressedBytes'] - compressed_bytes_subquery AS compressed_bytes,
         ProfileEvents['RuntimeDataflowStatisticsInputBytes']::Int64 statistics_input_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES') AND (current_database = currentDatabase()) AND (match(log_comment, '03801_autopr_input_bytes_estimation_query_with_subqueries_query_[12]')) AND (type = 'QueryFinish')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES') AND (current_database = currentDatabase()) AND (match(log_comment, '03801_autopr_input_bytes_estimation_query_with_subqueries_query_[12]')) AND (type = 'QueryFinish')
     ORDER BY event_time_microseconds
 )
 WHERE greatest(compressed_bytes, statistics_input_bytes) / least(compressed_bytes, statistics_input_bytes) > 2;

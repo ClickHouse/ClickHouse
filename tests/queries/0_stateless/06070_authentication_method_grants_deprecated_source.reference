@@ -1,0 +1,30 @@
+-- CREATE USER with GRANTS (S3 ON *.*)
+['','READ, WRITE ON S3']
+-- It is stored like GRANTS (READ, WRITE ON S3)
+1
+-- The full credential can read t1, the limited one cannot
+1
+ACCESS_DENIED
+-- GRANTS (SOURCES ON *.*)
+['READ, WRITE ON *']
+1
+-- GRANTS (URL, S3 ON *.*)
+['READ, WRITE ON URL, READ, WRITE ON S3']
+-- ALTER USER ADD IDENTIFIED with GRANTS (S3 ON *.*)
+['READ, WRITE ON S3','READ, WRITE ON S3']
+-- GRANTS (S3 ON *.*) and GRANTS (READ, WRITE ON S3) give equal authentication methods
+1
+1
+-- CREATE TOKEN GRANTS (S3 ON *.*)
+1
+READ, WRITE ON S3
+-- SHOW CREATE USER
+CREATE USER user3 IDENTIFIED WITH plaintext_password GRANTS (READ, WRITE ON URL, READ, WRITE ON S3)
+-- GRANTS (ARROW FLIGHT ON *.*) is stored like GRANTS (READ, WRITE ON ARROW_FLIGHT)
+['','READ, WRITE ON ARROW_FLIGHT']
+2
+-- GRANT ARROW FLIGHT ON *.* grants READ ON ARROW_FLIGHT, also through the limited credential
+1
+1
+-- REVOKE ARROW FLIGHT ON *.* revokes READ ON ARROW_FLIGHT
+0

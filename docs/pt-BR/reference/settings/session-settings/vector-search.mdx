@@ -35,6 +35,19 @@ Se uma consulta de busca vetorial incluir uma cláusula WHERE, esta configuraç�
 
 Multiplica por esse número a quantidade de vizinhos mais próximos recuperados do índice de similaridade vetorial. Aplicado apenas na pós-filtragem com outros predicados ou quando a configuração &#39;vector&#95;search&#95;with&#95;rescoring = 1&#39; está definida. Intervalo válido: [1.0, 1000.0]. Valores fora desse intervalo são rejeitados.
 
+## vector_search_quantized_codes_with_rescoring {#vector_search_quantized_codes_with_rescoring}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para ignorar o recálculo de pontuações da busca vetorial sobre os códigos quantizados."}]}]} />
+
+Define se o ClickHouse recalcula as pontuações das linhas encontradas pela busca vetorial sobre os códigos quantizados (consulte `vector_search_use_quantized_codes`).
+Com o recálculo de pontuações, o ClickHouse calcula a distância exata das linhas candidatas a partir dos vetores com precisão completa.
+Sem o recálculo de pontuações, as linhas são ordenadas pela distância aproximada calculada a partir dos códigos.
+Nesse caso, os vetores com precisão completa não são lidos, a menos que a consulta os utilize de outra forma.
+Um `L2Distance` ou `cosineDistance` incluído no SELECT retorna a distância aproximada, e `vector_search_index_fetch_multiplier` não tem efeito.
+Os métodos `rabitq` e `turboquant` não conseguem estimar `L2Distance`, nem `cosineDistance` sobre uma coluna `Array(UInt8)`: sem o recálculo de pontuações, uma consulta desse tipo lança uma exceção.
+
 ## vector_search_use_quantized_codes {#vector_search_use_quantized_codes}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -44,7 +57,7 @@ Multiplica por esse número a quantidade de vizinhos mais próximos recuperados 
 Habilita uma busca vetorial aproximada em dois estágios sem índice (varredura por força bruta) em uma coluna comprimida com `Quantized`. Quando habilitado, `ORDER BY L2Distance|cosineDistance(vec, reference) LIMIT k` sobre uma coluna codificada com um codec `Quantized(...)` irá
 
 1. fazer a varredura e filtrar os vetores quantizados (esta etapa produz `k * vector_search_index_fetch_multiplier` resultados), e
-2. recalcular a pontuação dos vetores encontrados com base nos vetores originais em precisão total.
+2. recalcular a pontuação dos vetores encontrados com base nos vetores originais com precisão completa (a menos que `vector_search_quantized_codes_with_rescoring = 0`).
 
 ## vector_search_with_rescoring {#vector_search_with_rescoring}
 

@@ -33,6 +33,9 @@ void applySettingsQuirks(Settings & settings, LoggerPtr log = nullptr);
 /// that every context driving analysis, planning or task execution sees the adjusted values.
 void adjustSettingsForMakeDistributedPlan(Settings & settings);
 
+/// The same adjustment without checking `make_distributed_plan`, for the context of a distributed plan's task.
+void adjustSettingsForDistributedPlanTask(Settings & settings);
+
 /// Verify that some settings have sane values. Alters the value to a reasonable one if not
 void doSettingsSanityCheckClamp(Settings & settings, LoggerPtr log);
 }

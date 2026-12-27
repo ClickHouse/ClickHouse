@@ -10,6 +10,10 @@ node = cluster.add_instance(
     stay_alive=True,
     with_zookeeper=True,
     with_installed_binary=True,
+    # The test requires that the server log has no unexpected errors. The export of the system logs
+    # to the CI Logs cluster (see helpers/ci_logs_export.py) logs the errors that its senders receive
+    # from that cluster, so the node is not exported.
+    with_ci_logs_export=False,
 )
 
 

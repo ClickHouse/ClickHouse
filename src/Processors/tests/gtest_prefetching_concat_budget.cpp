@@ -30,7 +30,7 @@ constexpr size_t min_buffered_chunks = 2;
 SharedHeader makeHeader()
 {
     return std::make_shared<Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x")});
 }
 
 /// The value encodes the input and the sequence number of the chunk in it, so that the output order can be checked.

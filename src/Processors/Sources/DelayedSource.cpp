@@ -8,7 +8,7 @@ namespace DB
 {
 
 DelayedSource::DelayedSource(SharedHeader header, Creator processors_creator, bool add_totals_port, bool add_extremes_port)
-    : IProcessor({}, OutputPorts(1 + (add_totals_port ? 1 : 0) + (add_extremes_port ? 1 : 0), header))
+    : IProcessor({}, OutputPorts(1 + (add_totals_port ? 1 : 0) + (add_extremes_port ? 1 : 0), std::move(header)))
     , creator(std::move(processors_creator))
 {
     auto output = outputs.begin();
@@ -149,8 +149,11 @@ void DelayedSource::work()
     synchronizePorts(extremes_output, extremes, header, processors);
 }
 
-IProcessor::PipelineUpdate DelayedSource::updatePipeline()
+void DelayedSource::updatePipeline(PipelineUpdate & update)
 {
+    /// Executor will check that all processors are connected.
+    update.to_add = std::move(processors);
+
     /// Add new inputs. They must have the same header as output.
     for (const auto & output : {main_output, totals_output, extremes_output})
     {
@@ -164,9 +167,6 @@ IProcessor::PipelineUpdate DelayedSource::updatePipeline()
         if (output == main_output)
             inputs.back().setNeeded();
     }
-
-    /// Executor will check that all processors are connected.
-    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 Pipe createDelayedPipe(SharedHeader header, DelayedSource::Creator processors_creator, bool add_totals_port, bool add_extremes_port)
