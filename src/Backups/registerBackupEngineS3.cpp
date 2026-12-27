@@ -72,7 +72,8 @@ void registerBackupEngineS3(BackupFactory & factory)
         String role_session_name;
         String external_id;
 
-        if (auto collection = params.backup_info.getNamedCollection(params.context, s3DestinationKeys()))
+        auto collection = params.backup_info.getNamedCollection(params.context, s3DestinationKeys());
+        if (collection)
         {
             s3_uri = collection->get<String>("url");
             access_key_id = collection->getOrDefault<String>("access_key_id", "");
@@ -188,6 +189,7 @@ void registerBackupEngineS3(BackupFactory & factory)
 
             auto snapshot_reader_creator = [&](const String & s3_uri_, const String & s3_bucket_)
             {
+                BackupFactory::checkSourceAccessForMetadataLocation(params.context, collection, {"url"}, s3DestinationKeys());
                 String full_uri = std::filesystem::path(s3_uri_) / s3_bucket_;
                 auto uri_for_lightweight = S3::URI{full_uri};
                 /// We set the prefix to "" because in meta file, object key is absolute path.
