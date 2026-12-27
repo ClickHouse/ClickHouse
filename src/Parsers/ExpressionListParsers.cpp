@@ -4587,7 +4587,9 @@ A subquery in the `IN` clause is always run just one time on a single server. Th
 
 With [transform_null_in](/reference/settings/session-settings/other#transform_null_in) set to `0` (the default):
 
-- If the left operand is `NULL`, both `IN` and `NOT IN` return `NULL`.
+- If the left operand itself is `NULL`, both `IN` and `NOT IN` return `NULL`.
+- A tuple containing `NULL` is not itself `NULL`. For example, when `x` is a nullable integer with value `NULL`,
+  `(x, 1) IN ((NULL, 1), (1, 1))` returns `0` and `(x, 1) NOT IN ((NULL, 1), (1, 1))` returns `1`.
 - For a non-NULL left operand, ClickHouse ignores `NULL` values in the right-hand set.
 
 ```sql
