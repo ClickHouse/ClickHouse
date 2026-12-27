@@ -41,7 +41,8 @@ Squashing::Input::Input(Chunk && chunk_, Sizing sizing) : chunk(std::move(chunk_
 
     /// A selective `JOIN` can retain more data than its selected rows would occupy. On the probe
     /// side there is no output byte limit, so counting stored bytes also avoids sampling the values.
-    if (sizing.count_stored_bytes && !sizing.need_output_bytes)
+    const bool count_stored_bytes = sizing.replicated_bytes == ReplicatedBytes::Stored;
+    if (count_stored_bytes && !sizing.need_output_bytes)
     {
         bytes = chunk.bytes();
         return;
@@ -50,11 +51,13 @@ Squashing::Input::Input(Chunk && chunk_, Sizing sizing) : chunk(std::move(chunk_
     bool compact = false;
     for (const auto & column : chunk.getColumns())
     {
-        const auto expanded_size = column->estimateByteSizeOfFull();
-        if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get()); replicated && !sizing.count_stored_bytes)
+        const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get());
+        const auto expanded_size = replicated && sizing.replicated_bytes == ReplicatedBytes::Exact
+            ? replicated->byteSizeOfFull() : column->estimateByteSizeOfFull();
+        if (replicated && !count_stored_bytes)
             compact |= replicated->getNestedColumn()->byteSize() > expanded_size;
 
-        const auto size = sizing.count_stored_bytes ? column->byteSize() : expanded_size;
+        const auto size = count_stored_bytes ? column->byteSize() : expanded_size;
         if (common::addOverflow(bytes, size, bytes))
             bytes = std::numeric_limits<size_t>::max();
 
@@ -160,6 +163,17 @@ Chunk Squashing::squash(ChunksWithOffsetsAndLengths && input_data, Chunk::ChunkI
 
     chassert(result);
     return result;
+}
+
+void Squashing::add(Chunk && chunk)
+{
+    /// Strict insert limits split a chunk using its average row size. A sample can miss a
+    /// few large values and change the block boundaries compared with the expanded column.
+    const bool exact = squash_with_strict_limits && (min_block_size_bytes || max_block_size_bytes);
+    add(Input(std::move(chunk), {
+        .replicated_bytes = exact ? Input::ReplicatedBytes::Exact : Input::ReplicatedBytes::Estimate,
+        .need_output_bytes = false,
+    }));
 }
 
 void Squashing::add(Input && input)

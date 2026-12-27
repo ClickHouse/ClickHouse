@@ -251,6 +251,27 @@ TEST(ColumnReplicated, SquashingCountsExpandedValues)
     EXPECT_EQ(input.output_bytes, expanded + 4 * sizeof(UInt64));
 }
 
+TEST(ColumnReplicated, PeriodicValueSizes)
+{
+    constexpr size_t rows = 1024;
+    VectorWithMemoryTracking<size_t> indexes(rows);
+    for (size_t row = 0; row < rows; ++row)
+        indexes[row] = (row / 2) % 2;
+
+    auto column = createColumn({"", String(1024, 'x')}, indexes);
+    const auto expanded = column->byteSizeOfFull();
+    const size_t estimate = column->estimateByteSizeOfFull();
+    EXPECT_GT(estimate, expanded * 9 / 10);
+    EXPECT_LT(estimate, expanded * 11 / 10);
+
+    auto header = std::make_shared<Block>();
+    header->insert({DB::make_intrusive<DataTypeString>(), "s"});
+    Squashing squashing(header, rows, 0, rows, expanded / 8, /*squash_with_strict_limits_=*/ true);
+    squashing.add(Chunk(Columns{std::move(column)}, rows));
+    ASSERT_TRUE(squashing.canGenerate());
+    EXPECT_EQ(Squashing::squash(squashing.generate(), header).getNumRows(), rows / 8);
+}
+
 TEST(ColumnReplicated, SquashingDropsLargeUnusedValues)
 {
     const auto make_column = [] { return createColumn({"a", String(1024, 'b')}, {0, 0}); };

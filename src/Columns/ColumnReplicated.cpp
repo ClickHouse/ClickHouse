@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/HashTable/HashMap.h>
 #include <Common/ProfileEvents.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -1154,17 +1155,20 @@ size_t ColumnReplicated::estimateByteSizeOfFull() const
 
     const size_t step = std::max<size_t>(1, rows / target_sampled_rows);
     const ColumnIndexView nested_row_of(indexes);
-    size_t sampled_rows = 0;
-    double sampled_bytes = 0;
-    for (size_t row = 0; row < rows; row += step)
+    double estimate = 0;
+
+    /// Repetition often has the same period as the sampling step. For [short, short, long, long]
+    /// repeated across a block, taking every fourth row would see only short strings. Vary the
+    /// offset within each interval deterministically so the same input always gets the same estimate.
+    for (size_t begin = 0; begin < rows; begin += step)
     {
-        sampled_bytes += static_cast<double>(nested_column->byteSizeAt(nested_row_of[row]));
-        ++sampled_rows;
+        const size_t width = std::min(step, rows - begin);
+        const size_t row = width == 1 ? begin : begin + intHash64(begin) % width;
+        estimate += static_cast<double>(width) * static_cast<double>(nested_column->byteSizeAt(nested_row_of[row]));
     }
 
-    const double estimate = sampled_bytes / static_cast<double>(sampled_rows) * static_cast<double>(rows);
     return estimate < static_cast<double>(std::numeric_limits<size_t>::max()) ? static_cast<size_t>(estimate)
-                                                                                : std::numeric_limits<size_t>::max();
+                                                                              : std::numeric_limits<size_t>::max();
 }
 
 bool ColumnReplicated::insertsKeepOneCopyOfNestedRows() const

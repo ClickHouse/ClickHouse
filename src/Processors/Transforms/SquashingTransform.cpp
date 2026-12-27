@@ -100,8 +100,9 @@ void SimpleSquashingChunksTransform::consume(Chunk chunk)
         return;
     }
 
+    using ReplicatedBytes = Squashing::Input::ReplicatedBytes;
     Squashing::Input input(std::move(chunk), {
-        .count_stored_bytes = compact_columns == CompactColumns::CountStoredBytes,
+        .replicated_bytes = compact_columns == CompactColumns::CountStoredBytes ? ReplicatedBytes::Stored : ReplicatedBytes::Estimate,
         .need_output_bytes = max_block_size_bytes != 0,
     });
     const size_t buffered_rows = squashing.getRows();

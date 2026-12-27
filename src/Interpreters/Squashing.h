@@ -63,9 +63,16 @@ public:
     /// Measures the chunk before adding it, sampling replicated columns at most once.
     struct Input
     {
+        enum class ReplicatedBytes
+        {
+            Estimate,
+            Exact,
+            Stored,
+        };
+
         struct Sizing
         {
-            bool count_stored_bytes = false;
+            ReplicatedBytes replicated_bytes = ReplicatedBytes::Estimate;
             bool need_output_bytes = true;
         };
 
@@ -84,7 +91,7 @@ public:
     };
 
     void add(Input && input);
-    void add(Chunk && chunk) { add(Input(std::move(chunk), {.need_output_bytes = false})); }
+    void add(Chunk && chunk);
     bool canGenerate();
     Chunk generate(bool flush_if_enough_size = false);
     static Chunk squash(Chunk && input_chunk, SharedHeader header);
