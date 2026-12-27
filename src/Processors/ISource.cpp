@@ -90,7 +90,8 @@ std::optional<ISource::ReadProgress> ISource::getReadProgress()
     std::lock_guard lock(read_progress_mutex);
     /// A finished source may still have rows to report without bytes, e.g. the rows that `PREWHERE` filtered out of the last
     /// row groups of a Parquet file, if the file has none of the columns that the query reads.
-    if (finished && read_progress.read_rows == 0 && read_progress.read_bytes == 0 && read_progress.total_rows_approx == 0)
+    if (finished && read_progress.read_rows == 0 && read_progress.read_bytes == 0 && read_progress.total_rows_approx == 0
+        && read_progress.total_bytes == 0)
         return {};
 
     ReadProgressCounters res_progress;

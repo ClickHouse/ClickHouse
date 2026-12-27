@@ -1,0 +1,22 @@
+sync original: UNKNOWN_STATUS_OF_INSERT
+1
+sync waiting for quorum: 1
+sync retry: UNKNOWN_STATUS_OF_INSERT
+0
+all_0_0_0
+sync next retry: OK
+noquorum
+sync_r1	a
+sync_r2	a
+sync_r3	a
+async original: UNKNOWN_STATUS_OF_INSERT
+1
+async waiting for quorum: 1
+async retry: UNKNOWN_STATUS_OF_INSERT
+0
+all_0_0_0
+async next retry: OK
+noquorum
+async_r1	a
+async_r2	a
+async_r3	a

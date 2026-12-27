@@ -12,6 +12,7 @@ namespace DB::PrometheusQueryToSQL
 
 /// Checks that the number of arguments is `expected_count`.
 void checkNumberOfArguments(const PrometheusQueryTree::Node * node, const std::vector<SQLQueryPiece> & arguments, size_t expected_count);
+void checkNumberOfArguments(const PrometheusQueryTree::Node * node, size_t num_arguments, size_t expected_count);
 
 /// Checks that the number of arguments is from `min_count` to `max_count`, both included.
 void checkNumberOfArgumentsBetween(
@@ -19,11 +20,20 @@ void checkNumberOfArgumentsBetween(
 
 /// Checks that the number of arguments is `min_count` or more.
 void checkNumberOfArgumentsAtLeast(const PrometheusQueryTree::Node * node, const std::vector<SQLQueryPiece> & arguments, size_t min_count);
+void checkNumberOfArgumentsAtLeast(const PrometheusQueryTree::Node * node, size_t num_arguments, size_t min_count);
 
 /// Checks that the argument at `index`, counted from 0, has the expected type.
 void checkArgumentType(
     const PrometheusQueryTree::Node * node,
     const std::vector<SQLQueryPiece> & arguments,
+    size_t index,
+    ResultType expected_type,
+    const ConverterContext & context);
+
+/// Checks that `argument`, which is the argument at `index`, counted from 0, has the expected type.
+void checkArgumentType(
+    const PrometheusQueryTree::Node * node,
+    const SQLQueryPiece & argument,
     size_t index,
     ResultType expected_type,
     const ConverterContext & context);
