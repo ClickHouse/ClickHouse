@@ -63,6 +63,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool prefer_column_name_to_alias;
 }
 
 namespace ErrorCodes
@@ -733,13 +734,25 @@ struct ResolvedExpressionList
     std::shared_ptr<TableNode> table;
 };
 
+/// Whether the header has a subcolumn (`a.b` of `a`) or a `Nested` structure (`n` of `n.a`) with the name of a column of the table.
+bool hasSubcolumnNamedLikeColumn(const Block & header, const ColumnsDescription & columns)
+{
+    auto has_prefix_in = [](const String & name, const auto & names)
+    {
+        return std::ranges::any_of(Nested::getAllColumnAndSubcolumnPairs(name), [&](const auto & pair) { return names.has(String(pair.first)); });
+    };
+    return std::ranges::any_of(columns, [&](const auto & column) { return !header.has(column.name) && has_prefix_in(column.name, header); })
+        || std::ranges::any_of(header, [&](const auto & column) { return has_prefix_in(column.name, columns); });
+}
+
 ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context, const ColumnsDescription & columns)
 {
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
     /// The aliases of the list are the values of the columns.
-    execution_context->setSetting("prefer_column_name_to_alias", false);
+    if (context->getSettingsRef()[Setting::prefer_column_name_to_alias] && hasSubcolumnNamedLikeColumn(header, columns))
+        execution_context->setSetting("prefer_column_name_to_alias", false);
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};

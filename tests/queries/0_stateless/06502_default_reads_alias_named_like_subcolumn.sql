@@ -11,7 +11,6 @@ DROP TABLE IF EXISTS t_insert;
 DROP TABLE IF EXISTS t_memory;
 DROP TABLE IF EXISTS t_json;
 DROP TABLE IF EXISTS t_own_alias;
-DROP TABLE IF EXISTS t_alias_setting;
 DROP TABLE IF EXISTS t_bound_by_lambda;
 DROP TABLE IF EXISTS t_bound_by_alias;
 DROP TABLE IF EXISTS t_bound_reads;
@@ -69,7 +68,7 @@ ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_fo
 INSERT INTO t_horizontal VALUES (1, 11, tuple(777), {'x': 1, 'y': 2});
 ALTER TABLE t_horizontal
     ADD COLUMN `tup.p` UInt64 ALIAS public, ADD COLUMN twin_p UInt64 ALIAS public,
-    ADD COLUMN `m.keys` Array(String) ALIAS mapKeys(m), ADD COLUMN twin_keys Array(String) ALIAS mapKeys(m);
+    ADD COLUMN `m.keys` Array(String) ALIAS arrayReverse(mapKeys(m)), ADD COLUMN twin_keys Array(String) ALIAS arrayReverse(mapKeys(m));
 ALTER TABLE t_horizontal
     ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_unquoted UInt64 DEFAULT tup.p, ADD COLUMN p_twin UInt64 DEFAULT twin_p,
     ADD COLUMN keys_quoted Array(String) DEFAULT `m.keys`, ADD COLUMN keys_twin Array(String) DEFAULT twin_keys;
@@ -84,7 +83,7 @@ INSERT INTO t_vertical VALUES (1, 11, tuple(777), {'x': 1, 'y': 2});
 INSERT INTO t_vertical VALUES (2, 12, tuple(778), {'z': 3});
 ALTER TABLE t_vertical
     ADD COLUMN `tup.p` UInt64 ALIAS public, ADD COLUMN twin_p UInt64 ALIAS public,
-    ADD COLUMN `m.keys` Array(String) ALIAS mapKeys(m), ADD COLUMN twin_keys Array(String) ALIAS mapKeys(m);
+    ADD COLUMN `m.keys` Array(String) ALIAS arrayReverse(mapKeys(m)), ADD COLUMN twin_keys Array(String) ALIAS arrayReverse(mapKeys(m));
 ALTER TABLE t_vertical
     ADD COLUMN p_quoted UInt64 DEFAULT `tup.p`, ADD COLUMN p_unquoted UInt64 DEFAULT tup.p, ADD COLUMN p_twin UInt64 DEFAULT twin_p,
     ADD COLUMN keys_quoted Array(String) DEFAULT `m.keys`, ADD COLUMN keys_twin Array(String) DEFAULT twin_keys;
@@ -134,18 +133,10 @@ CREATE TABLE t_json (public UInt64, j JSON, `j.a` UInt64 DEFAULT public, d_quote
 INSERT INTO t_json (public, j) VALUES (11, '{"a": 777}');
 SELECT 'an omitted stored column', d_quoted, d_unquoted, `j.a` FROM t_json;
 
-SELECT '-- in a DEFAULT an alias of the expression wins over a column, whatever `prefer_column_name_to_alias` is';
-CREATE TABLE t_own_alias (id UInt64, x String, c DEFAULT (1 AS x) + x) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_own_alias (id, x) VALUES (1, 'a');
-SET prefer_column_name_to_alias = 1;
-INSERT INTO t_own_alias (id, x) VALUES (2, 'a');
-SELECT id, c, toTypeName(c) FROM t_own_alias ORDER BY id;
-
-SELECT '-- an ALIAS is checked and read with the value of the setting in the session';
-CREATE TABLE t_alias_setting (id UInt64, x UInt64, c String ALIAS concat(('a' AS x), toString(x + 1))) ENGINE = MergeTree ORDER BY id;
-INSERT INTO t_alias_setting (id, x) VALUES (1, 1);
-SELECT c FROM t_alias_setting;
-SET prefer_column_name_to_alias = 0;
+SELECT '-- `prefer_column_name_to_alias` works as before if no such name is calculated';
+CREATE TABLE t_own_alias (id UInt64, x UInt64, c UInt64 DEFAULT (1 AS x) + x, d UInt64 DEFAULT x) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_own_alias (id, x) SETTINGS prefer_column_name_to_alias = 1 VALUES (1, 11);
+SELECT * FROM t_own_alias;
 
 SELECT '-- a name that the expression itself binds still wins over the column, as in a SELECT';
 CREATE TABLE t_bound_by_lambda (public UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public, d UInt64 DEFAULT arraySum(tup -> tup.p, [tup]))
@@ -168,7 +159,7 @@ ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_fo
 INSERT INTO t_bound_reads SELECT number, tuple(number), repeat('s', 1000) FROM numbers(1000);
 ALTER TABLE t_bound_reads
     ADD COLUMN p_lambda UInt64 DEFAULT arraySum(tup -> tup.p, [tup]), ADD COLUMN twin_lambda UInt64 DEFAULT arraySum(twin_p -> twin_p, [id]),
-    ADD COLUMN p_alias UInt64 DEFAULT ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p,
+    ADD COLUMN p_alias UInt64 DEFAULT ((20, 30)::Tuple(p UInt64, q UInt64) AS tup).2 + tup.p + id,
     ADD COLUMN p_free UInt64 DEFAULT arraySum(tup -> tup.p, [tup]) + `tup.p`;
 SELECT sum(p_lambda) FROM t_bound_reads SETTINGS max_bytes_to_read = 100000;
 SELECT sum(twin_lambda) FROM t_bound_reads SETTINGS max_bytes_to_read = 100000;
@@ -202,7 +193,6 @@ DROP TABLE t_insert;
 DROP TABLE t_memory;
 DROP TABLE t_json;
 DROP TABLE t_own_alias;
-DROP TABLE t_alias_setting;
 DROP TABLE t_bound_by_lambda;
 DROP TABLE t_bound_by_alias;
 DROP TABLE t_bound_reads;

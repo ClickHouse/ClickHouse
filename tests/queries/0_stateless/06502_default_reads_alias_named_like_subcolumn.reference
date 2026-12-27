@@ -19,8 +19,8 @@ PREWHERE on the twin	11	11	11
 FINAL	11	11	11
 SAMPLE	11	11	11
 -- merges store the value of the ALIAS
-horizontal	11	11	11	['x','y']	['x','y']
-vertical	11	11	11	['x','y']	['x','y']
+horizontal	11	11	11	['y','x']	['y','x']
+vertical	11	11	11	['y','x']	['y','x']
 vertical	12	12	12	['z']	['z']
 t_horizontal	Horizontal
 t_vertical	Vertical
@@ -34,11 +34,8 @@ stored	11	11	11
 4	11	11	11	11	11	11
 Memory	11	11	11
 an omitted stored column	11	11	11
--- in a DEFAULT an alias of the expression wins over a column, whatever `prefer_column_name_to_alias` is
-1	2	UInt16
-2	2	UInt16
--- an ALIAS is checked and read with the value of the setting in the session
-a2
+-- `prefer_column_name_to_alias` works as before if no such name is calculated
+1	11	12	11
 -- a name that the expression itself binds still wins over the column, as in a SELECT
 lambda	777	777
 alias	1	50	50
@@ -48,7 +45,7 @@ alias in a lambda	2	4
 -- the inputs of an ALIAS are not read for a name that the expression itself binds
 499500
 499500
-50000
+549500
 1499500
 -- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS
 0	0	1	1	1	1
