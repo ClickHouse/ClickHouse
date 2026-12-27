@@ -282,7 +282,8 @@ private:
 
         for (const auto & x : rhs)
         {
-            chunk[chunk_size++] = x.getValue();
+            chunk[chunk_size] = x.getValue();
+            ++chunk_size;
             if (chunk_size == chunk_elements)
             {
                 insertMany(chunk, chunk_size);
