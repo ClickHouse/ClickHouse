@@ -510,6 +510,7 @@
     M(JoinDelayedJoinedTransformBlockCount, "Number of blocks emitted by DelayedJoinedBlocksWorkerTransform.", ValueType::Number) \
     M(JoinDelayedJoinedTransformRowCount, "Number of rows emitted by DelayedJoinedBlocksWorkerTransform.", ValueType::Number) \
     M(JoinSpillingHashJoinSwitchedToGraceJoin, "Number of times a (Concurrent)HashJoin was switched to GraceHashJoin due to memory limit in SpillingHashJoin.", ValueType::Number) \
+    M(RobinHoodHashTableFallbacks, "Number of times a large hash table of `GROUP BY`, `uniqExact` or `JOIN` in the Robin Hood mode went back to growing when it is half full, because the inserts were moving too many cells. This happens when the keys come in the order of their places in the hash table, for example from an inner `GROUP BY` by the same keys, or when the hash function spreads them unevenly. Each bucket of a two-level hash table counts separately.", ValueType::Number) \
     M(JoinReorderMicroseconds, "Total time spent executing JOIN reordering algorithm.", ValueType::Microseconds) \
     M(JoinOptimizeMicroseconds, "Total time spent executing JOIN plan optimizations.", ValueType::Microseconds) \
     M(QueryPlanOptimizeMicroseconds, "Total time spent executing query plan optimizations.", ValueType::Microseconds) \
@@ -551,6 +552,8 @@
     M(FilteringMarksWithPrimaryKeyProcessedMarks, "Total marks processed during PK analysis.", ValueType::Number) \
     M(FilteringMarksWithPrimaryKeyMicroseconds, "Time spent filtering parts by PK.", ValueType::Microseconds) \
     M(FilteringMarksWithSecondaryKeysMicroseconds, "Time spent filtering parts by skip indexes.", ValueType::Microseconds) \
+    M(SkipIndexesOnDataReadEvaluatedMarks, "Number of marks that indexes were evaluated over at data read time (`use_skip_indexes_on_data_read`). A mark is counted each time it is evaluated, by every thread and replica that evaluates it.", ValueType::Number) \
+    M(SkipIndexesOnDataReadEvaluatedMarksPerTask, "Number of marks of `SkipIndexesOnDataReadEvaluatedMarks` that a read task evaluated over its own ranges (`parallel_replicas_evaluate_skip_indexes_per_task`); the others were evaluated for a whole part.", ValueType::Number) \
     M(DistributedIndexAnalysisMicroseconds, "Total time spent during distributed index analysis", ValueType::Microseconds) \
     M(DistributedIndexAnalysisScheduledReplicas, "Number of replicas (local replica will be accounted once) to which distributed index analysis has been scheduled", ValueType::Number) \
     M(DistributedIndexAnalysisReplicaUnavailable, "Number of times distributed index analysis failed on one of replicas without fallback (failed during connect)", ValueType::Number) \
@@ -980,6 +983,9 @@ The server successfully detected this situation and will download merged part fr
     M(FilesystemCacheEvictionSkippedFileSegments, "Number of file segments skipped for eviction because of being in unreleasable state", ValueType::Number) \
     M(FilesystemCacheEvictionSkippedEvictingFileSegments, "Number of file segments skipped for eviction because of being in evicting state", ValueType::Number) \
     M(FilesystemCacheEvictionSkippedMovingFileSegments, "Number of file segments skipped for eviction because of being in moving state", ValueType::Number) \
+    M(FilesystemCacheEvictionSkippedLockedKeyFileSegments, "Number of file segments skipped for eviction because their cache key was locked by another thread", ValueType::Number) \
+    M(FilesystemCacheEvictionCollectCandidatesMicroseconds, "Time spent collecting filesystem cache eviction candidates while holding the priority read lock", ValueType::Microseconds) \
+    M(FilesystemCacheRemoveFileMicroseconds, "Time spent removing files of filesystem cache file segments from the filesystem", ValueType::Microseconds) \
     M(FilesystemCacheEvictionTries, "Number of filesystem cache eviction attempts", ValueType::Number) \
     M(FilesystemCacheEvictionReusedIterator, "Number of filesystem cache iterator reusing", ValueType::Number) \
     M(FilesystemCacheOvercommitCandidatesIterationSteps, "Number of outer iterations the overcommit eviction loop ran beyond its first pass to satisfy a reservation's deficit", ValueType::Number) \

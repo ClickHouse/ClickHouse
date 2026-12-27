@@ -977,7 +977,9 @@ void optimizeTreeSecondPass(
         throw Exception(
             ErrorCodes::PROJECTION_NOT_USED,
             "No projection is used when optimize_use_projections = 1 and force_optimize_projection = 1: {}",
-            describeProjectionRejections(projection_reject_reasons));
+            optimization_settings.hide_projection_reject_reasons
+                ? "the projections of the read are hidden"
+                : describeProjectionRejections(projection_reject_reasons));
 
     if (!optimization_settings.force_projection_name.empty() && has_reading_from_mt
         && !applied_projection_names.contains(optimization_settings.force_projection_name))
@@ -987,7 +989,9 @@ void optimizeTreeSecondPass(
             ErrorCodes::INCORRECT_DATA,
             "Projection {} is specified in setting force_optimize_projection_name but not used: {}",
             optimization_settings.force_projection_name,
-            it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read");
+            optimization_settings.hide_projection_reject_reasons
+                ? "the projections of the read are hidden"
+                : (it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read"));
     }
 
     /// Trying to reuse sorting property for other steps.
