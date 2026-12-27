@@ -116,6 +116,7 @@ The full table of configuration options:
 | `clickhouseSettings`                            | Comma-separated list of ClickHouse settings (e.g. "insert_quorum=2, etc...")                                                                                                                                                       | `""`                                                     |
 | `topic2TableMap`                                | Comma-separated list that maps topic names to table names (e.g. "topic1=table1, topic2=table2, etc...")                                                                                                                            | `""`                                                     |
 | `tableRefreshInterval`                          | Time (in seconds) to refresh the table definition cache                                                                                                                                                                            | `0`                                                      |
+| `clusterName` (since v1.3.10)                   | Name of the ClickHouse cluster. When set, the connector adds `ON CLUSTER '<clusterName>'` to the DDL it runs, such as the `ALTER TABLE ... ADD COLUMN` statements issued by `auto.evolve`. Required for `auto.evolve` on multi-node self-hosted clusters, see [Schema Evolution](#schema-evolution). | `""`                                                     |
 | `keeperOnCluster`                               | Allows configuration of ON CLUSTER parameter for self-hosted instances (e.g. `ON CLUSTER clusterNameInConfigFileDefinition`) for exactly-once connect_state table (see [Distributed DDL Queries](/reference/statements/distributed-ddl)   | `""`                                                     |
 | `bypassRowBinary`                               | Allows disabling use of RowBinary and RowBinaryWithDefaults for Schema-based data (Avro, Protobuf, etc.) - should only be used when data will have missing columns, and Nullable/Default are unacceptable                          | `"false"`                                                |
 | `dateTimeFormats`                               | Date time formats for parsing DateTime64 schema fields, separated by `;` (e.g. `someDateField=yyyy-MM-dd HH:mm:ss.SSSSSSSSS;someOtherDateField=yyyy-MM-dd HH:mm:ss`).                                                              | `""`                                                     |
@@ -124,9 +125,9 @@ The full table of configuration options:
 | `bufferCount` (since v1.3.6)                    | Number of records to buffer in memory before flushing to ClickHouse. `0` disables internal buffering. Buffering is not supported with `exactlyOnce=true`.                                                                       | `"0"`                                                    |
 | `bufferFlushTime` (since v1.3.6)                | Maximum time in milliseconds to buffer records before flush when `exactlyOnce=false`. `0` disables time-based flushing. Default value is `0`. Only required for time-base threshold. Only effective when `bufferCount > 0`.                                                                                           | `"0"`                                                    |
 | `reportInsertedOffsets` (since v1.3.6)          | Enables returning only successfully inserted offsets from `preCommit` (instead of `currentOffsets`) when `exactlyOnce=false`. This does not apply when `ignorePartitionsWhenBatching=true`, where `currentOffsets` are still returned. | `"false"`                                                |
-| `auto.evolve` (since v1.3.8)                    | Automatically create new columns when incoming records contain fields not present in the destination table. Only applies to column creation - type changes and column removal are not supported. Requires schema-based data. See [Schema Evolution](#schema-evolution). | `"false"`                                                |
+| `auto.evolve` (since v1.3.8)                    | Automatically create new columns when incoming records contain fields not present in the destination table. Only applies to column creation - type changes and column removal are not supported. Designed for schema-based data. See [Schema Evolution](#schema-evolution). | `"false"`                                                |
 | `auto.evolve.ddl.refresh.retries` (since v1.3.8) | Number of retries when waiting for DDL changes to propagate after schema evolution. | `"3"`                                                    |
-| `auto.evolve.struct.to.json` (since v1.3.8)    | When `auto.evolve=true`, automatically map STRUCT fields to [JSON](/sql-reference/data-types/json) columns. Without this flag, STRUCT fields that need auto-evolution will cause an error. See [Schema Evolution](#schema-evolution). | `"false"`                                                |
+| `auto.evolve.struct.to.json` (since v1.3.8)    | When `auto.evolve=true`, automatically map STRUCT fields to [JSON](/reference/data-types/newjson) columns. Without this flag, STRUCT fields that need auto-evolution will cause an error. See [Schema Evolution](#schema-evolution). | `"false"`                                                |
 | `client_version` (since v1.2.0)                 | Selects the [ClickHouse Java client](/integrations/language-clients/java/client) the connector uses. Valid values are `"V1"` and `"V2"`.                            | `"V1"`                                                   |
 
 ### Target tables {#target-tables}
@@ -163,7 +164,8 @@ Sink, use [Kafka Connect Transformations](https://docs.confluent.io/platform/cur
 | STRUCT                                  | JSON. See below (1), (2) | ✅         | No        |
 | BYTES                                   | String                   | ✅         | No        |
 | org.apache.kafka.connect.data.Time      | Int64 / DateTime64       | ✅         | No        |
-| org.apache.kafka.connect.data.Timestamp | Int32 / Date32           | ✅         | No        |
+| org.apache.kafka.connect.data.Date      | Int32 / Date32           | ✅         | No        |
+| org.apache.kafka.connect.data.Timestamp | Int64 / DateTime64       | ✅         | No        |
 | org.apache.kafka.connect.data.Decimal   | Decimal                  | ✅         | No        |
 
 - (1) - JSON is supported only when ClickHouse settings has `input_format_binary_read_json_as_string=1`. This works only for RowBinary format family and the setting affects all columns in the insert request so they all should be a string. Connector will convert STRUCT to a JSON string in this case. 
@@ -285,16 +287,14 @@ The type mapping below is defined by `io.confluent.connect.avro.AvroConverter`, 
 
 Refer to [Supported data types](#supported-data-types) for the mapping between Kafka Connect types and ClickHouse types.
 
+Since v1.5.0, nullable multi-type unions such as `{"name": "mixed_union", "type": ["null", "string", "int"], "default": null}` are supported and map to a [`Variant`](/reference/data-types/variant) column, for example `Variant(String, Int32)`.
+
 #### Unsupported Avro schemas {#unsupported-avro-schemas}
 
 The following Avro schemas are unsupported by the connector:
 - fixed `decimal` logical type
 ```json
 {"name": "decimal_18_4", "type": "fixed", "size": 8, "logicalType": "decimal", "precision": 18, "scale": 4}
-```
-- nullable unions
-```json
-{"name": "mixed_union", "type": ["null", "string", "int"], "default": null}
 ```
 - record unions
 ```json
@@ -392,7 +392,7 @@ The type mapping below is defined by `io.confluent.connect.protobuf.ProtobufConv
 Refer to [Supported data types](#supported-data-types) for the mapping between Kafka Connect types and ClickHouse types.
 
 #### Note on translating `oneof` fields to ClickHouse columns {#oneof-translation}
-The connector does not support translating Protobuf unions (`oneof`) to the ClickHouse Variant type. Instead, list the `oneof` fields as individual nullable fields in your ClickHouse table schema.
+When you create the ClickHouse table yourself, the connector does not support translating Protobuf unions (`oneof`) to the ClickHouse Variant type. Instead, list the `oneof` fields as individual nullable fields in your ClickHouse table schema. Columns that the connector adds itself with `auto.evolve` follow the rules in [Schema Evolution](#schema-evolution).
 
 For example:
 ```protobuf
@@ -516,12 +516,13 @@ This mirrors the [`auto.evolve` feature](https://docs.confluent.io/kafka-connect
 
 #### Requirements and limitations {#schema-evolution-limitations}
 
-- **Schema required** - `auto.evolve` requires schema-based data (Avro, Protobuf, or JSON Schema). Schemaless or string records will cause an error when `auto.evolve=true`.
+- **Schema recommended** - `auto.evolve` is designed for schema-based data (Avro, Protobuf, or JSON Schema), where the connector derives column types from the Connect schema. Records read with the String converter have no fields, so they cause an error when `auto.evolve=true`. Schemaless records (for example JSON with `value.converter.schemas.enable=false`) are not rejected: every new top-level key is added as a `Nullable(String)` column, regardless of the type of its value.
 - **Add-only** - Columns are only added, never removed or modified. This is the same behavior as the JDBC connector. Stale nullable columns accumulate harmlessly.
-- **Union types auto-detected** - The connector automatically detects Avro unions and Protobuf `oneof` fields (via Confluent converter metadata). Unions where all branches map to the same ClickHouse type (e.g. `union(string, bytes)`) collapse to that type. Unions with multiple distinct types (e.g. `union(null, string, int)`) map to [`Variant(T1, T2, ...)`](/sql-reference/data-types/variant), which **requires ClickHouse 24.1+** (experimental, with `allow_experimental_variant_type = 1`) or **25.3+** (stable). If a union contains [suspicious similar types](https://clickhouse.com/docs/operations/settings/settings#allow_suspicious_variant_types) (e.g. `Int32` + `Int64`), it falls back to `Nullable(String)`.
-- **STRUCT mapped to JSON (opt-in)** - By default, non-union STRUCT fields cannot be auto-evolved because they could map to Tuple, JSON, or Nested. Set `auto.evolve.struct.to.json=true` to automatically create STRUCT fields as [JSON](/sql-reference/data-types/json) columns. Without this flag, pre-create the column with the desired type manually. The connector supports STRUCT for *insertion* into existing columns regardless of this flag.
+- **Union types auto-detected** - The connector automatically detects Avro unions and Protobuf `oneof` fields (via Confluent converter metadata). Unions where all branches map to the same ClickHouse type (e.g. `union(string, bytes)`) collapse to that type. Unions with multiple distinct types (e.g. `union(null, string, int)`) map to [`Variant(T1, T2, ...)`](/reference/data-types/variant), which **requires ClickHouse 24.1+** (experimental, with `allow_experimental_variant_type = 1`) or **25.3+** (stable). If a union contains [suspicious similar types](/reference/settings/session-settings/allow-suspicious#allow_suspicious_variant_types) (e.g. `Int32` + `Int64`), it falls back to `Nullable(String)`.
+- **STRUCT mapped to JSON (opt-in)** - By default, non-union STRUCT fields cannot be auto-evolved because they could map to Tuple, JSON, or Nested. Set `auto.evolve.struct.to.json=true` to automatically create STRUCT fields as [JSON](/reference/data-types/newjson) columns. Without this flag, pre-create the column with the desired type manually. The connector supports STRUCT for *insertion* into existing columns regardless of this flag.
 - **Schema Registry recommended** - For best results, use a [Schema Registry](https://docs.confluent.io/platform/current/schema-registry/index.html) with BACKWARD or FULL compatibility mode. This ensures new fields are always optional (nullable), which is the safest mode for auto-evolution.
 - **Table must exist** - Auto-evolution adds columns to existing tables. It does not create new tables.
+- **Clusters need `clusterName`** - On a self-hosted cluster with several nodes, set `clusterName` (since v1.3.10) so that the `ALTER TABLE` is executed with `ON CLUSTER`. Without it, the DDL runs only on the node that received it: other nodes keep the old schema, and the connector can fail with a DDL propagation timeout. This is not needed for a database with the `Replicated` engine or for ClickHouse Cloud, where DDL is replicated automatically.
 - **Last record schema check** - The connector checks only the last record in each batch for new fields. If a single batch contains multiple schema versions (e.g., records with schema V1 followed by V2 followed by V1), only the last record's schema is evaluated. In practice this is rarely an issue because schema changes are infrequent and Kafka partitions preserve ordering, so the last record typically carries the newest schema. If you use `ignorePartitionsWhenBatching=true` with producers at different schema versions, consider evolving the table manually before deploying the new schema.
 
 #### Configuration {#schema-evolution-configuration}
@@ -530,7 +531,8 @@ This mirrors the [`auto.evolve` feature](https://docs.confluent.io/kafka-connect
 |---|---|---|
 | `auto.evolve` | Enable automatic column creation for new fields | `false` |
 | `auto.evolve.ddl.refresh.retries` | Number of retries waiting for DDL propagation after schema evolution | `3` |
-| `auto.evolve.struct.to.json` | Map Connect STRUCT fields to ClickHouse [JSON](/sql-reference/data-types/json) columns during schema evolution | `false` |
+| `auto.evolve.struct.to.json` | Map Connect STRUCT fields to ClickHouse [JSON](/reference/data-types/newjson) columns during schema evolution | `false` |
+| `clusterName` | Cluster name for `ON CLUSTER` in the DDL issued by schema evolution. Set it on multi-node self-hosted clusters | `""` |
 
 To use schema evolution, your upstream schemas should be configured so that new fields are either optional or have default values. For Avro, this means using `["null", "type"]` union types or specifying a `default`. For Protobuf, use `optional` fields.
 
@@ -555,12 +557,12 @@ Sink connector properties:
 
 1. For each batch of records, the connector checks the last record's schema against the table's column list.
 2. If new fields are detected, it maps the Kafka Connect types to ClickHouse types and issues `ALTER TABLE ... ADD COLUMN IF NOT EXISTS` with all missing columns in a single DDL statement.
-3. DDL is executed with [`alter_sync=1`](/sql-reference/statements/alter#synchronicity-of-alter-queries) to wait for the local replica to apply the change.
+3. DDL is executed with [`alter_sync=1`](/reference/statements/alter/index#synchronicity-of-alter-queries) to wait for the local replica to apply the change.
 4. After DDL, the connector retries `DESCRIBE TABLE` (configurable via `auto.evolve.ddl.refresh.retries`, default 3 retries with 200ms backoff) to verify the new columns are visible.
 
 #### Type mapping for new columns {#schema-evolution-type-mapping}
 
-All new columns are created as `Nullable(...)` so that records predating the schema change can still be inserted - the new column receives `NULL` for these older records. `ARRAY`, `MAP`, and `Variant` types are the exceptions, as [ClickHouse does not allow Nullable for these types](/sql-reference/data-types/nullable) (`Variant` implicitly supports `NULL`). `JSON` columns are wrapped in `Nullable(JSON)`, which ClickHouse supports. Elements and values inside composite types can still be Nullable (e.g., `Array(Nullable(String))`).
+All new columns are created as `Nullable(...)` so that records predating the schema change can still be inserted - the new column receives `NULL` for these older records. `ARRAY`, `MAP`, and `Variant` types are the exceptions, as [ClickHouse does not allow Nullable for these types](/reference/data-types/nullable) (`Variant` implicitly supports `NULL`). `JSON` columns are wrapped in `Nullable(JSON)`, which ClickHouse supports. Elements and values inside composite types can still be Nullable (e.g., `Array(Nullable(String))`).
 
 | Kafka Connect Type | ClickHouse Type | Notes |
 |---|---|---|
