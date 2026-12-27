@@ -204,6 +204,7 @@ struct DetachedPartInfo : public MergeTreePartInfo
         "broken-on-start",
         "clone",
         "attaching",
+        "inactive",
         "deleting",
         "tmp-fetch",
         "covered-by-broken",
