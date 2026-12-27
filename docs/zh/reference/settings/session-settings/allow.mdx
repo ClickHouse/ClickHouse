@@ -23,16 +23,6 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 当分区键适合 GROUP BY 键时，启用在独立线程上对各分区分别进行聚合。当分区数量接近 CPU 核心数，且各分区大小大致相同时，此功能最有利。`ReadFromMergeTree` 中的启发式规则会在布局不理想时 (分区过少、分区过多，或分区大小严重失衡) 自动禁用该优化；如需绕过这些检查，请参见 `force_aggregate_partitions_independently`。
 
-## allow_ai_functions {#allow_ai_functions}
-
-**别名**：`allow_experimental_ai_functions`
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "1"},{"label": "AI 函数进入 Beta 阶段，并默认启用。该设置当时名为 `allow_experimental_ai_functions`，该名称现为其别名。无论 `compatibility` 如何设置，均保持此默认值。"}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "0"},{"label": "新增设置。该设置当时名为 `allow_experimental_ai_functions`，该名称现为其别名。"}]}, {"id": "row-3","items": [{"label": "26.11"},{"label": "1"},{"label": "新增设置别名 `allow_experimental_ai_functions`。"}]}]} />
-
-允许使用 AI 函数 (`aiGenerate`、`aiClassify`、`aiFilter`、`aiExtract`、`aiTranslate`、`aiRedact`、`aiEmbed`、`aiSimilarity`) 。禁用此设置时，使用这些函数的查询将抛出异常。
-
 ## allow_archive_path_syntax {#allow_archive_path_syntax}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -113,39 +103,63 @@ File/S3 引擎/表函数会将包含 &#39;::&#39; 的路径解析为 `<archive> 
 
 ## allow_database_glue_catalog {#allow_database_glue_catalog}
 
+<BetaBadge />
+
 **别名**：`allow_experimental_database_glue_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="1" />
+<SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "基于 Glue 目录的 DataLakeCatalog 现已正式可用。此变更同样适用于别名 `allow_experimental_database_glue_catalog`。"}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_glue_catalog` 添加了别名"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "允许使用 catalog_type = 'glue' 的实验性数据库引擎 DataLakeCatalog。该设置当时名为 `allow_experimental_database_glue_catalog`，该名称现已成为其别名。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_glue_catalog` 添加了别名"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "允许使用 catalog_type = 'glue' 的实验性数据库引擎 DataLakeCatalog。该设置当时名为 `allow_experimental_database_glue_catalog`，该名称现已成为其别名。"}]}]} />
 
 允许使用 `catalog_type = 'glue'` 的数据库引擎 `DataLakeCatalog`
 
+Cloud 默认值：`1`。
+
 ## allow_database_iceberg {#allow_database_iceberg}
+
+<BetaBadge />
 
 **别名**：`allow_experimental_database_iceberg`
 
-<SettingsInfoBlock type="Bool" default_value="1" />
+<SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "基于 Iceberg 目录的 DataLakeCatalog 现已正式可用。此变更同样适用于别名 `allow_experimental_database_iceberg`。"}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_iceberg` 添加了别名"}]}, {"id": "row-3","items": [{"label": "24.12"},{"label": "0"},{"label": "新增设置。该设置最初名为 `allow_experimental_database_iceberg`，该名称现为其别名。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_iceberg` 添加了别名"}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "新增设置。该设置最初名为 `allow_experimental_database_iceberg`，该名称现为其别名。"}]}]} />
 
 允许使用 `catalog_type = 'iceberg'` 的 数据库引擎 `DataLakeCatalog`
 
+Cloud 默认值：`1`。
+
 ## allow_database_unity_catalog {#allow_database_unity_catalog}
+
+<BetaBadge />
 
 **别名**: `allow_experimental_database_unity_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="1" />
+<SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "基于 Unity catalog 的 DataLakeCatalog 现已正式可用。此变更同样适用于别名 `allow_experimental_database_unity_catalog`。"}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_unity_catalog` 添加了别名"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "允许使用 catalog_type = 'unity' 的实验性数据库引擎 DataLakeCatalog。该设置当时名为 `allow_experimental_database_unity_catalog`，该名称现已成为其别名。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "为设置 `allow_experimental_database_unity_catalog` 添加了别名"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "允许使用 catalog_type = 'unity' 的实验性数据库引擎 DataLakeCatalog。该设置当时名为 `allow_experimental_database_unity_catalog`，该名称现已成为其别名。"}]}]} />
 
 允许使用 `catalog_type = 'unity'` 的 数据库引擎 `DataLakeCatalog`
+
+Cloud 默认值: `1`。
 
 ## allow_ddl {#allow_ddl}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 如果设置为 true，则用户可以执行 DDL 查询。
+
+## allow_delta_kernel_rs {#allow_delta_kernel_rs}
+
+<BetaBadge />
+
+**别名**：`allow_experimental_delta_kernel_rs`
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "`allow_experimental_delta_kernel_rs` 的新名称；该设置不再处于实验阶段，原名称保留为别名。默认值保持不变。"}]}, {"id": "row-2","items": [{"label": "25.5"},{"label": "1"},{"label": "新设置。最初以 `allow_experimental_delta_kernel_rs` 之名引入，现为该设置的别名；为保留完整历史记录，此条目以规范名称延续。"}]}]} />
+
+允许使用 `delta-kernel-rs` 实现读取 Delta Lake 表。
 
 ## allow_delta_lake_create_table {#allow_delta_lake_create_table}
 
@@ -213,21 +227,7 @@ File/S3 引擎/表函数会将包含 &#39;::&#39; 的路径解析为 `<archive> 
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-允许 `multiIf` 函数一次性对整列计算结果，而不是逐行计算，从而提升执行速度。
-
-仅当结果类型为数值、`Decimal`、日期或日期时间类型、`Enum`、`IPv4` 或 `IPv6`，且该函数的分支数不超过 255 个时，才会使用列式执行。其他情况下，无论此设置的值如何，均使用逐行执行。
-
-## allow_expire_snapshots {#allow_expire_snapshots}
-
-<ExperimentalBadge />
-
-**别名**：`allow_experimental_expire_snapshots`
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "0"},{"label": "新增设置。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "0"},{"label": "新增设置别名 `allow_experimental_expire_snapshots`。"}]}]} />
-
-允许执行 Iceberg 命令 `ALTER TABLE ... EXECUTE expire_snapshots`。
+允许以列式方式执行 multiIf 函数
 
 ## allow_fuzz_query_functions {#allow_fuzz_query_functions}
 
@@ -507,14 +507,6 @@ ClickHouse 使用服务器启动时加载的此设置值。
 默认情况下不允许这样做：如果源表在请求的分区中没有数据，那么从该源执行 `REPLACE PARTITION` 会抛出异常，因为这种情况下，该操作实际上等同于对目标端静默执行 `DROP PARTITION` (目标端数据会被删除，但不会有任何内容替换它) ，这也是意外数据丢失的常见原因 (参见 [#23727](https://github.com/ClickHouse/ClickHouse/issues/23727)) 。
 
 启用此设置可恢复之前的行为，例如当你有意使用空源分区来清空目标端数据时。若要无条件删除，建议直接改用 `ALTER TABLE ... DROP PARTITION ...`。
-
-## allow_reserved_column_names {#allow_reserved_column_names}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "拒绝与 MergeTree 表虚拟列同名的列"}]}]} />
-
-允许在 `CREATE TABLE`、带完整定义的 `ATTACH TABLE`，以及 `ALTER TABLE ... ADD COLUMN` 和 `RENAME COLUMN` 中，为 `MergeTree` 家族表的列使用该表某个虚拟列的名称 (例如 `_part`、`_part_offset` 或 `_table`) 。此类列会遮蔽同名的虚拟列。已包含此类列的表无论此设置取值如何都会被正常加载。持久化虚拟列的名称始终会被拒绝。
 
 ## allow_settings_after_format_in_insert {#allow_settings_after_format_in_insert}
 

@@ -85,7 +85,7 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
     , nested_context(makeNestedTableContext(context_->getGlobalContext()))
     , nested_table_id(StorageID(table_id_.database_name, getNestedTableName()))
     , remote_table_name(remote_table_name_)
-    , is_attach(expectsExistingState(mode))
+    , is_attach(mode >= LoadingStrictnessLevel::ATTACH)
 {
     if (table_id_.uuid == UUIDHelpers::Nil)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MaterializedPostgreSQL is allowed only for Atomic database");
@@ -152,8 +152,8 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
 VirtualColumnsDescription StorageMaterializedPostgreSQL::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_sign", make_intrusive<DataTypeInt8>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_version", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_sign", std::make_shared<DataTypeInt8>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_version", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
     return desc;
 }
 
@@ -258,9 +258,10 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
 
 void StorageMaterializedPostgreSQL::shutdown(bool)
 {
-    stopBackgroundWrites();
     {
         std::lock_guard lock(replication_handler_mutex);
+        if (replication_handler)
+            replication_handler->shutdown();
         /// An earlier drop of this table has shut its nested table down, and another table can have that name now.
         if (nested_table_id_to_drop)
             return;
@@ -268,13 +269,6 @@ void StorageMaterializedPostgreSQL::shutdown(bool)
     auto nested = tryGetNested();
     if (nested)
         nested->shutdown();
-}
-
-void StorageMaterializedPostgreSQL::stopBackgroundWrites()
-{
-    std::lock_guard lock(replication_handler_mutex);
-    if (replication_handler)
-        replication_handler->shutdown();
 }
 
 
@@ -327,12 +321,6 @@ bool StorageMaterializedPostgreSQL::needRewriteQueryWithFinal(const Names & colu
 }
 
 
-NameSet StorageMaterializedPostgreSQL::getUnreadableColumns(const ContextPtr & /*query_context*/) const
-{
-    return {"_sign", "_version"};
-}
-
-
 bool StorageMaterializedPostgreSQL::supportsPrewhere() const
 {
     /// `read` hands the `SelectQueryInfo` over to the nested table untouched, so whatever the nested table
@@ -377,13 +365,6 @@ bool StorageMaterializedPostgreSQL::supportsOptimizationToSubcolumns() const
     return false;
 }
 
-
-bool StorageMaterializedPostgreSQL::supportsSubcolumnOptimizationWithFinal() const
-{
-    if (auto nested = tryGetNested())
-        return nested->supportsSubcolumnOptimizationWithFinal();
-    return false;
-}
 
 bool StorageMaterializedPostgreSQL::hasBucketedMapSerialization() const
 {
@@ -709,8 +690,8 @@ ASTPtr StorageMaterializedPostgreSQL::getCreateNestedTableQuery(
     }
 
     /// Add columns _sign and _version, so that they can be accessed from nested ReplacingMergeTree table if needed.
-    ordinary_columns_and_types.push_back({"_sign", make_intrusive<DataTypeInt8>()});
-    ordinary_columns_and_types.push_back({"_version", make_intrusive<DataTypeUInt64>()});
+    ordinary_columns_and_types.push_back({"_sign", std::make_shared<DataTypeInt8>()});
+    ordinary_columns_and_types.push_back({"_version", std::make_shared<DataTypeUInt64>()});
 
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(ordinary_columns_and_types));
@@ -748,7 +729,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         metadata.setConstraints(args.constraints);
         metadata.setComment(args.comment);
 
-        if (isFreshDefinition(args.mode)
+        if (args.mode <= LoadingStrictnessLevel::CREATE
             && !args.getLocalContext()->getSettingsRef()[Setting::enable_materialized_postgresql_table])
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "MaterializedPostgreSQL is an experimental table engine."
                                 " You can enable it with the `enable_materialized_postgresql_table` setting");
@@ -772,9 +753,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
         /// The arguments are evaluated and the named collection is authorized with the context of the query,
         /// as for the `PostgreSQL` engine, and not with the global context, which is allowed everything.
-        auto configuration = StoragePostgreSQL::getConfiguration(
-            args.engine_args, args.getLocalContext(), /*storage_settings=*/ nullptr,
-            globCaller("Table engine 'MaterializedPostgreSQL'"));
+        auto configuration = StoragePostgreSQL::getConfiguration(args.engine_args, args.getLocalContext(), /*storage_settings=*/ nullptr);
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only
         /// `configuration.addresses` and leaves `host` / `port` empty, while the connection string
@@ -826,7 +805,7 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
         /// For the table engine the user declares the column types explicitly, so this setting cannot
         /// affect anything (it would be a silent no-op). It is only meaningful for the database engine,
         /// where the nested table structure is derived from PostgreSQL.
-        if (isFreshDefinition(args.mode)
+        if (args.mode <= LoadingStrictnessLevel::CREATE
             && (*postgresql_replication_settings)[MaterializedPostgreSQLSetting::materialized_postgresql_use_extended_date_and_time_types].isChanged())
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Setting `materialized_postgresql_use_extended_date_and_time_types` is not applicable to the "
@@ -848,7 +827,6 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
             .supports_settings = true,
             .supports_sort_order = true,
             .source_access_type = AccessTypeObjects::Source::POSTGRES,
-            .named_collection_argument = true,
             .has_builtin_setting_fn = MaterializedPostgreSQLSettings::hasBuiltin,
         },
         Documentation{

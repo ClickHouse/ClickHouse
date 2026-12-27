@@ -3,7 +3,6 @@
 #include <Common/CacheBase.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/Logger.h>
-#include <Interpreters/Cache/IQueryConditionCacheSink.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Common/SharedMutex.h>
 
@@ -39,7 +38,7 @@ UInt64 queryConditionCacheHash(UInt64 condition_dag_hash, UInt64 settings_salt);
 /// But it is equally correct for the cache to store this.
 ///     000001111111110000000000000
 /// It is just less efficient for pruning (false positives).
-class QueryConditionCache : public IQueryConditionCacheSink
+class QueryConditionCache
 {
 public:
     /// False means none of the rows in the mark match the predicate. We can skip such marks.
@@ -132,7 +131,7 @@ public:
     /// Add an entry to the cache. The passed marks represent ranges of the column with matches of the predicate.
     void write(
         const UUID & table_id, const String & part_name, UInt64 condition_hash, const String & condition,
-        const MarkRanges & mark_ranges, size_t marks_count, bool has_final_mark) override;
+        const MarkRanges & mark_ranges, size_t marks_count, bool has_final_mark);
 
     /// Check the cache if it contains an entry for the given table + part id and predicate hash.
     /// A single logical consultation may probe more than one key (e.g. the bare condition hash and

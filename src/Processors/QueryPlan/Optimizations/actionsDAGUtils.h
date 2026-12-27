@@ -21,9 +21,6 @@ namespace DB
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG::Node * predicate);
 VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntimeFilters(const ActionsDAG & dag, const String & filter_column_name);
 
-/// Every `__applyFilter` call anywhere in `dag`, paired with the value of its constant label: the key of its runtime filter.
-VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag);
-
 using NodeSet = UnorderedSetWithMemoryTracking<const ActionsDAG::Node *>;
 using NodeMap = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool>;
 
@@ -115,9 +112,6 @@ struct MatchedTrees
 
     using Matches = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, Match>;
 };
-
-/// an alias has the value of its child
-const ActionsDAG::Node * skipAliases(const ActionsDAG::Node * node);
 
 /// `max_size_for_sets_from_tuple_to_compare` bounds the cost of comparing `IN`-clause sets
 /// (`ColumnSet` wrapping a `FutureSetFromTuple`) by content hash. Zero disables content-hash

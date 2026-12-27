@@ -25,6 +25,9 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_ddl;
+    extern const SettingsBool dynamic_disk_allow_from_env;
+    extern const SettingsBool dynamic_disk_allow_include;
+    extern const SettingsBool dynamic_disk_allow_from_zk;
     extern const SettingsUInt64 readonly;
 }
 
@@ -98,9 +101,6 @@ bool isAlwaysChangeableInReadonly(std::string_view name)
     /// Output format selection and response compression.
     if (name == "format" || name == "input_format" || name == "output_format" || name == "compression")
         return true;
-    /// Response buffering; also set by the `buffer_size` / `wait_end_of_query` URL parameters.
-    if (name == "http_response_buffer_size" || name == "http_wait_end_of_query")
-        return true;
     /// Query-construction settings introduced for the HTTP "table as file" feature.
     if (name == "select" || name == "order" || name == "sort" || name == "filter")
         return true;
@@ -132,7 +132,7 @@ void SettingsConstraints::clear()
     settings_alias_cache.clear();
 }
 
-void SettingsConstraints::set(const String & full_name, const Field & min_value, const Field & max_value, const VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability writability)
+void SettingsConstraints::set(const String & full_name, const Field & min_value, const Field & max_value, const std::vector<Field> & disallowed_values, SettingConstraintWritability writability)
 {
     std::string resolved_name{resolveSettingName(full_name)};
 
@@ -150,12 +150,10 @@ void SettingsConstraints::set(const String & full_name, const Field & min_value,
         for (const auto & allowed_value : disallowed_values)
             constraint.disallowed_values.emplace_back(settingCastValueUtil(resolved_name, allowed_value));
     }
-    /// As in `merge`, without `settings_constraints_replace_previous` a `READONLY` constraint cannot be made writable again.
-    if (writability == SettingConstraintWritability::CONST || access_control->doesSettingsConstraintsReplacePrevious())
-        constraint.writability = writability;
+    constraint.writability = writability;
 }
 
-void SettingsConstraints::get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const
+void SettingsConstraints::get(const Settings & current_settings, std::string_view short_name, Field & min_value, Field & max_value, std::vector<Field> & disallowed_values, SettingConstraintWritability & writability) const
 {
     // NOTE: for `Settings` short name is equal to full name
     auto checker = getChecker(current_settings, short_name);
@@ -165,7 +163,7 @@ void SettingsConstraints::get(const Settings & current_settings, std::string_vie
     writability = checker.constraint.writability;
 }
 
-void SettingsConstraints::get(const MergeTreeSettings &, std::string_view short_name, Field & min_value, Field & max_value, VectorWithMemoryTracking<Field> & disallowed_values, SettingConstraintWritability & writability) const
+void SettingsConstraints::get(const MergeTreeSettings &, std::string_view short_name, Field & min_value, Field & max_value, std::vector<Field> & disallowed_values, SettingConstraintWritability & writability) const
 {
     auto checker = getMergeTreeChecker(short_name);
     min_value = checker.constraint.min_value;
@@ -484,7 +482,6 @@ void SettingsConstraints::clampResetToDefault(
     const Settings & current_settings,
     std::vector<String> & names,
     SettingsChanges & clamped_changes,
-    std::vector<String> & unchanged_names,
     SettingSource source) const
 {
     std::vector<String> allowed_resets;
@@ -516,9 +513,6 @@ void SettingsConstraints::clampResetToDefault(
                         && change.value == default_value)
                         allowed_resets.push_back(name);
                 }
-                else if (SettingChange unchanged{name, default_value};
-                         checkImpl(current_settings, unchanged, CLAMP_ON_VIOLATION, source, /*ignore_unchanged_settings=*/ true))
-                    unchanged_names.push_back(name);
                 continue;
             }
 

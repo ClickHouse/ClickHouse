@@ -20,7 +20,7 @@ namespace
     constexpr Float64 MIN_LIFETIME_RATIO = 0.8;
 
     /// Returns `block` without the rows filtered out, `num_passed_rows` is the number of rows passing the filter.
-    Block applyFilter(const Block & block, PaddedSpan<const UInt8> filter, size_t num_passed_rows)
+    Block applyFilter(const Block & block, const PaddedPODArray<UInt8> & filter, size_t num_passed_rows)
     {
         if (num_passed_rows == block.rows())
             return block;
@@ -60,20 +60,6 @@ TimeSeriesDeduplicationCache::TimePoint TimeSeriesDeduplicationCache::currentTim
 Block TimeSeriesDeduplicationCache::filterOutWrittenRows(
     const Block & block, size_t key_column_index, PendingRows & pending_rows, PaddedPODArray<UInt8> filter)
 {
-    const size_t indices[] = {key_column_index};
-    return filterOutWrittenRowsImpl(block, indices, pending_rows, std::move(filter));
-}
-
-Block TimeSeriesDeduplicationCache::filterOutWrittenRows(
-    const Block & block, std::pair<size_t, size_t> key_column_indices, PendingRows & pending_rows, PaddedPODArray<UInt8> filter)
-{
-    const size_t indices[] = {key_column_indices.first, key_column_indices.second};
-    return filterOutWrittenRowsImpl(block, indices, pending_rows, std::move(filter));
-}
-
-Block TimeSeriesDeduplicationCache::filterOutWrittenRowsImpl(
-    const Block & block, std::span<const size_t> key_column_indices, PendingRows & pending_rows, PaddedPODArray<UInt8> filter)
-{
     size_t num_rows = block.rows();
     if (num_rows == 0)
         return block.cloneEmpty();
@@ -85,14 +71,14 @@ Block TimeSeriesDeduplicationCache::filterOutWrittenRowsImpl(
         filter.resize_fill(num_rows, true);
     chassert(filter.size() == num_rows);
 
-    size_t num_passed_rows = excludeWrittenRowsFromFilter(block, key_column_indices, filter, pending_rows);
+    size_t num_passed_rows = excludeWrittenRowsFromFilter(block, key_column_index, filter, pending_rows);
     return applyFilter(block, filter, num_passed_rows);
 }
 
 size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
-    const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows)
+    const Block & block, size_t key_column_index, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows)
 {
-    auto hashed_rows = hashRows(block, key_column_indices, filter);
+    auto hashed_rows = hashRows(block, key_column_index, filter);
 
     std::vector<KeyHash> key_hashes;
     key_hashes.reserve(hashed_rows.size());
@@ -110,20 +96,20 @@ size_t TimeSeriesDeduplicationCache::excludeWrittenRowsFromFilter(
 }
 
 TimeSeriesDeduplicationCache::HashedRows TimeSeriesDeduplicationCache::hashRows(
-    const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter)
+    const Block & block, size_t key_column_index, const PaddedPODArray<UInt8> & filter)
 {
     size_t num_rows = block.rows();
     HashedRows hashed_rows;
     hashed_rows.reserve(num_rows);
 
+    const auto & key_column = *block.getByPosition(key_column_index).column;
     for (size_t row = 0; row != num_rows; ++row)
     {
         if (!filter[row])
             continue;
 
         SipHash key_hash_calculator;
-        for (size_t key_column_index : key_column_indices)
-            block.getByPosition(key_column_index).column->updateHashWithValue(row, key_hash_calculator);
+        key_column.updateHashWithValue(row, key_hash_calculator);
 
         SipHash row_hash_calculator;
         for (const auto & column : block)
@@ -180,7 +166,7 @@ size_t TimeSeriesDeduplicationCache::excludeDuplicateRowsFromFilter(
 }
 
 void TimeSeriesDeduplicationCache::trimPendingRows(
-    const HashedRows & hashed_rows, const WrittenRows & written_rows, PendingRows & pending_rows, PaddedSpan<const UInt8> filter)
+    const HashedRows & hashed_rows, const WrittenRows & written_rows, PendingRows & pending_rows, const PaddedPODArray<UInt8> & filter)
 {
     /// The map is capped by the capacity of the cache, see PendingRows.
     for (size_t i = hashed_rows.size(); (i > 0) && (pending_rows.size() > max_pending_rows); --i)

@@ -5,8 +5,6 @@
 namespace DB
 {
 
-class Field;
-
 class CompressionCodecZSTD : public ICompressionCodec
 {
 public:
@@ -38,8 +36,6 @@ protected:
     }
 
 private:
-    [[nodiscard]] ASTPtr makeDescription(const Field & level_field) const;
-
     const int level;
     const bool enable_long_range;
     const int window_log;

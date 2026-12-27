@@ -259,11 +259,10 @@
     M(KeeperStorageSharedLockWaitMicroseconds) \
     M(KeeperChangelogLockWaitMicroseconds) \
     M(KeeperServerWriteLockWaitMicroseconds) \
+    M(KeeperSessionCallbackLockWaitMicroseconds) \
+    M(KeeperReadRequestQueueLockWaitMicroseconds) \
     M(KeeperProcessAndResponsesLockWaitMicroseconds) \
-    M(KeeperLogStoreAppend) \
-    M(KeeperLogStoreAppendMicroseconds) \
-    M(KeeperSnapshotWriteMicroseconds) \
-    M(KeeperSnapshotApplyMicroseconds) \
+    M(KeeperCommitWaitElapsedMicroseconds) \
     M(KeeperBatchMaxCount) \
     M(KeeperBatchMaxTotalSize) \
     M(KeeperBatchMaxReadCount) \
@@ -308,17 +307,10 @@
     M(KeeperRejectedCommittedLogRollback) \
     M(KeeperChangelogWrittenBytes) \
     M(KeeperChangelogFileSyncMicroseconds) \
-    M(KeeperChangelogCompactions) \
-    M(KeeperChangelogCompactMicroseconds) \
     M(KeeperChangelogStartupReadMicroseconds) \
     M(KeeperChangelogStartupStitchMicroseconds) \
     M(KeeperChangelogStartupReadEntries) \
     M(KeeperChangelogStartupReadBytes) \
-    M(KeeperChangelogZeroFillBytes) \
-    M(KeeperChangelogZeroFillMicroseconds) \
-    M(KeeperChangelogPrefilledFiles) \
-    M(KeeperChangelogPrefilledFileNotReady) \
-    M(KeeperChangelogZeroTailTruncations) \
     M(KeeperSnapshotWrittenBytes) \
     M(KeeperSnapshotFileSyncMicroseconds) \
     M(KeeperSnapshotRemoteLoaderErrors) \
@@ -408,6 +400,7 @@
 \
     M(KeeperRequestRejectedDueToSoftMemoryLimitCount) \
     M(KeeperStaleRequestsSkipped) \
+    M(KeeperLiveSessionsLockWaitMicroseconds) \
 
 namespace ProfileEvents
 {
@@ -530,20 +523,12 @@ namespace HistogramMetrics
 #undef M
 
 
-/// The caller declares this in PrometheusMetricsWriter.cpp. -Wmissing-prototypes requires a declaration here too.
-const std::vector<MetricFamily *> & getKeeperHistograms();
-
-const std::vector<MetricFamily *> & getKeeperHistograms()
+std::vector<MetricFamily *> keeper_histograms
 {
-    /// Resolve family references on first use, after static initialization has completed.
-    static const std::vector<MetricFamily *> histograms
-    {
 #define M(NAME) &(NAME),
-        APPLY_FOR_KEEPER_HISTOGRAMS(M)
+    APPLY_FOR_KEEPER_HISTOGRAMS(M)
 #undef M
-    };
-    return histograms;
-}
+};
 
 }
 

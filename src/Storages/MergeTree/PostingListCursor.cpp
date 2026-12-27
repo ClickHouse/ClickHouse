@@ -75,15 +75,9 @@ inline UInt32 requireUInt32(UInt64 value, std::string_view field_name)
 
 }
 
-PostingListCursor::PostingListCursor(
-    MergeTreeReaderStream & stream_,
-    const TokenPostingsInfo & info_,
-    TextIndexScoringKind scoring_,
-    TextIndexPostingsCache * postings_cache_,
-    const String & index_id_for_cache_)
+PostingListCursor::PostingListCursor(MergeTreeReaderStream & stream_, const TokenPostingsInfo & info_, TextIndexPostingsCache * postings_cache_, const String & index_id_for_cache_)
     : stream(&stream_)
     , info(&info_)
-    , scoring(PostingsSerialization::getScoring(info_.header, scoring_))
     , postings_cache(postings_cache_)
     , index_id_for_cache(index_id_for_cache_)
     , total_segments(info_.offsets.size())
@@ -218,16 +212,6 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
             segment_idx, segment.doc_count, info->ranges[segment_idx].begin, info->ranges[segment_idx].end, max_cardinality);
     }
 
-    const bool has_weights = scoring != TextIndexScoringKind::None;
-
-    /// The weights follow the Index Section, and the cursor does not read them.
-    if (has_weights)
-    {
-        readBinaryLittleEndian(segment.min_dl_byte, *data_buffer);
-        readBinaryLittleEndian(segment.max_weight_minus_one, *data_buffer);
-        ignoreVarUInt(*data_buffer);
-    }
-
     /// Create the per-block codec for this segment's codec type now and reuse it for decoding (see
     /// `decodeBlock`). It owns the codec-specific per-block worst-case size, so the cursor can bound
     /// `payload_bytes` against corrupted metadata without naming a concrete codec.
@@ -236,7 +220,8 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
 
     /// Cap `payload_bytes` before resizing so corrupted metadata can't force a huge allocation.
     const UInt64 max_blocks_count = (static_cast<UInt64>(segment.doc_count) + IPostingListBlockCodec::BLOCK_SIZE - 1) / IPostingListBlockCodec::BLOCK_SIZE;
-    const UInt64 max_payload_bytes = max_blocks_count * block_codec->maxBlockBytes();
+    const UInt64 per_block_cap = block_codec->maxBlockBytes();
+    const UInt64 max_payload_bytes = max_blocks_count * per_block_cap;
 
     if (payload_bytes > max_payload_bytes)
     {
@@ -318,11 +303,11 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
                 i, segment.block_offsets[i], payload_bytes);
         }
 
-        if (i > 0 && segment.block_offsets[i] <= segment.block_offsets[static_cast<ssize_t>(i) - 1])
+        if (i > 0 && segment.block_offsets[i] <= segment.block_offsets[i - 1])
         {
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "Corrupted data in lazy posting list cursor: block_offsets not strictly monotonic at block {}: previous = {}, current = {}",
-                i, segment.block_offsets[static_cast<ssize_t>(i) - 1], segment.block_offsets[i]);
+                i, segment.block_offsets[i - 1], segment.block_offsets[i]);
         }
     }
 
@@ -375,8 +360,7 @@ void PostingListCursor::decodeBlock(size_t block_idx)
 
     /// The block span comes from the Index Section offsets and must be consumed in full.
     const size_t expected_bytes = block_data.size();
-    /// The block codec also checks that the row ids strictly increase.
-    const size_t consumed_bytes = block_codec->decodeBlock(block_data, count, out_span, last_decoded_doc_id, /*is_first_block=*/ block_idx == 0);
+    const size_t consumed_bytes = block_codec->decodeBlock(block_data, count, out_span, last_decoded_doc_id);
 
     if (consumed_bytes != expected_bytes)
         throw Exception(ErrorCodes::CORRUPTED_DATA,

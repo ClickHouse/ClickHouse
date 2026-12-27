@@ -7,9 +7,9 @@
 #include <Processors/Sources/SourceFromChunks.h>
 #include <Processors/Transforms/ScatterByPartitionTransform.h>
 #include <Common/assert_cast.h>
-#include <Common/iota.h>
 
 #include <algorithm>
+#include <numeric>
 
 using namespace DB;
 using namespace DB::Runtime::V1;
@@ -26,7 +26,7 @@ struct TestChunkInfo : public ChunkInfoCloneable<TestChunkInfo>
 SharedHeader makeHeader()
 {
     return std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
 }
 
 Chunk makeChunk(size_t rows)
@@ -248,7 +248,7 @@ TEST(ScatterByPartition, DoesNotPullAnotherChunkWhileOneIsPending)
 
     std::sort(routed.begin(), routed.end());
     std::vector<UInt64> expected(rows);
-    iota(expected.data(), expected.size(), UInt64{0});
+    std::iota(expected.begin(), expected.end(), 0);
     EXPECT_EQ(routed, expected);
 }
 
