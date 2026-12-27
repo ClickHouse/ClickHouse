@@ -198,6 +198,55 @@ SELECT 'materialized', id, a.size0, b FROM t_added_default ORDER BY id;
 
 DROP TABLE t_added_default;
 
+SELECT 'parent in the part and rewritten by the same mutation';
+
+DROP TABLE IF EXISTS t_rewritten;
+
+CREATE TABLE t_rewritten (id UInt8, a Array(UInt32), x Nullable(UInt32), b UInt64, c UInt8) ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_rewritten VALUES (1, [1, 2], NULL, 0, 0), (2, [3], 4, 0, 0);
+
+SYSTEM STOP MERGES t_rewritten;
+
+ALTER TABLE t_rewritten UPDATE a = [7, 8, 9], x = 5, b = a.size0, c = x.null WHERE id = 1;
+
+SELECT 'pending mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_rewritten' AND NOT is_done;
+SELECT 'pending', id, a.size0, b, x.null, c FROM t_rewritten ORDER BY id;
+SELECT 'pending', id, b FROM t_rewritten PREWHERE a.size0 = 3 ORDER BY id;
+
+SYSTEM START MERGES t_rewritten;
+ALTER TABLE t_rewritten UPDATE b = b WHERE 1 SETTINGS mutations_sync = 2;
+
+SELECT 'pending mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_rewritten' AND NOT is_done;
+SELECT 'materialized', id, a.size0, b, x.null, c FROM t_rewritten ORDER BY id;
+SELECT 'materialized', id, b FROM t_rewritten PREWHERE a.size0 = 3 ORDER BY id;
+
+DROP TABLE t_rewritten;
+
+SELECT 'parent in the part and rewritten by a later mutation';
+
+DROP TABLE IF EXISTS t_rewritten_later;
+
+CREATE TABLE t_rewritten_later (id UInt8, a Array(UInt32), b UInt64) ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_rewritten_later VALUES (1, [1, 2], 0), (2, [3], 0);
+
+SYSTEM STOP MERGES t_rewritten_later;
+
+ALTER TABLE t_rewritten_later UPDATE b = a.size0 WHERE 1;
+ALTER TABLE t_rewritten_later UPDATE a = [7, 8, 9] WHERE id = 1;
+
+SELECT 'pending mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_rewritten_later' AND NOT is_done;
+SELECT 'pending', id, a.size0, b FROM t_rewritten_later ORDER BY id;
+
+SYSTEM START MERGES t_rewritten_later;
+ALTER TABLE t_rewritten_later UPDATE b = b WHERE 1 SETTINGS mutations_sync = 2;
+
+SELECT 'pending mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_rewritten_later' AND NOT is_done;
+SELECT 'materialized', id, a.size0, b FROM t_rewritten_later ORDER BY id;
+
+DROP TABLE t_rewritten_later;
+
 SET enable_lightweight_update = 1;
 
 SELECT 'lightweight update older than the mutation';
@@ -290,3 +339,33 @@ SELECT 'materialized', id, a.size0, b, y FROM t_patch_between ORDER BY id;
 SELECT 'materialized', id, b, y FROM t_patch_between PREWHERE a.size0 = 2 ORDER BY id;
 
 DROP TABLE t_patch_between;
+
+SELECT 'lightweight updates around a mutation that rewrites the parent';
+
+DROP TABLE IF EXISTS t_patch_around;
+
+CREATE TABLE t_patch_around (id UInt8, a Array(UInt32), b UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO t_patch_around VALUES (1, [1, 2], 0), (2, [3], 0);
+
+SYSTEM STOP MERGES t_patch_around;
+
+UPDATE t_patch_around SET a = [1] WHERE id = 1;
+ALTER TABLE t_patch_around UPDATE a = [7, 8, 9], b = a.size0 WHERE id = 1;
+UPDATE t_patch_around SET a = [4, 4] WHERE id = 2;
+
+SELECT 'pending mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_patch_around' AND NOT is_done;
+SELECT 'pending', id, a.size0, b FROM t_patch_around ORDER BY id;
+SELECT 'pending', id, b FROM t_patch_around PREWHERE a.size0 = 3 ORDER BY id;
+
+SYSTEM START MERGES t_patch_around;
+ALTER TABLE t_patch_around UPDATE b = b WHERE 1 SETTINGS mutations_sync = 2;
+OPTIMIZE TABLE t_patch_around FINAL;
+
+SELECT 'pending mutations', count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_patch_around' AND NOT is_done;
+SELECT 'materialized', id, a.size0, b FROM t_patch_around ORDER BY id;
+SELECT 'materialized', id, b FROM t_patch_around PREWHERE a.size0 = 3 ORDER BY id;
+
+DROP TABLE t_patch_around;
