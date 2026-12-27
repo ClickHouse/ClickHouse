@@ -2,9 +2,14 @@
 
 #include <algorithm>
 
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentMetrics.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeString.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 
 namespace CurrentMetrics
@@ -597,4 +602,61 @@ TEST(ColumnsCache, AutoResizeYieldsMemoryAndGrowsBack)
     /// reports that it is not enough.
     EXPECT_FALSE(cache.autoResize(static_cast<Int64>(2 * limit), limit));
     EXPECT_EQ(cache.count(), 0u);
+}
+
+TEST(ColumnsCache, SharedDictionariesAreNotReleasable)
+{
+    auto cache = makeCache();
+    TestColumn low_cardinality(UUIDHelpers::generateV4(), "part_1", "low_cardinality");
+    TestColumn array(low_cardinality.table_uuid, "part_1", "array");
+    TestColumn numbers(low_cardinality.table_uuid, "part_2", "numbers");
+    const auto generation = cache.getInvalidationGeneration(low_cardinality.table_uuid);
+
+    auto keys = ColumnString::create();
+    keys->insertDefault();
+    for (char c : {'a', 'b', 'c'})
+        keys->insert(String(100000, c));
+    ColumnPtr dictionary = DataTypeLowCardinality::createColumnUnique(DataTypeString(), std::move(keys));
+    const size_t dictionary_bytes = dictionary->allocatedBytes();
+    ASSERT_GT(dictionary_bytes, 300000u);
+
+    /// Entries of the granules [first_mark, end_mark) of stripe 0, with the same value in every row.
+    auto make_low_cardinality = [&](size_t first_mark, size_t end_mark)
+    {
+        auto entry = makeEntry(low_cardinality, 0, first_mark, end_mark);
+        entry->column = ColumnLowCardinality::create(dictionary, ColumnUInt8::create(entry->rows, UInt8(1)), /*is_shared=*/ true);
+        return entry;
+    };
+    auto make_array = [&](size_t first_mark, size_t end_mark)
+    {
+        auto entry = makeEntry(array, 0, first_mark, end_mark);
+        auto offsets = ColumnArray::ColumnOffsets::create();
+        for (size_t row = 1; row <= entry->rows; ++row)
+            offsets->insertValue(row);
+        entry->column = ColumnArray::create(
+            ColumnLowCardinality::create(dictionary, ColumnUInt8::create(entry->rows, UInt8(2)), /*is_shared=*/ true), std::move(offsets));
+        return entry;
+    };
+
+    EXPECT_GT(cache.setMany({makeEntry(numbers, 0, 0, 8)}, generation), 0u);
+    EXPECT_GT(cache.sizeInBytes(), 0u);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes());
+
+    /// Both entries are charged for the dictionary, and evicting one of them does not free it.
+    EXPECT_GT(cache.setMany({make_low_cardinality(0, 4), make_array(0, 4)}, generation), 0u);
+    EXPECT_EQ(cache.count(), 3u);
+    EXPECT_GT(cache.sizeInBytes(), 2 * dictionary_bytes);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes() - 2 * dictionary_bytes);
+
+    /// A longer run of the same stripe replaces the entry.
+    EXPECT_GT(cache.setMany({make_low_cardinality(0, 8)}, generation), 0u);
+    EXPECT_EQ(cache.count(), 3u);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes() - 2 * dictionary_bytes);
+
+    cache.removePart(low_cardinality.table_uuid, "part_1");
+    EXPECT_EQ(cache.count(), 1u);
+    EXPECT_EQ(cache.releasableSizeInBytes(), cache.sizeInBytes());
+
+    cache.clearAll();
+    EXPECT_EQ(cache.releasableSizeInBytes(), 0u);
 }

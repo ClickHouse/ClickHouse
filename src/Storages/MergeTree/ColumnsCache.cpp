@@ -2,6 +2,7 @@
 #include <chrono>
 #include <optional>
 
+#include <Columns/ColumnLowCardinality.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
@@ -25,6 +26,7 @@
 
 namespace CurrentMetrics
 {
+    extern const Metric ColumnsCacheDictionaryBytes;
     extern const Metric ColumnsCacheSizeLimit;
 }
 
@@ -129,6 +131,21 @@ size_t chargedBytesOfColumn(const IColumn & column)
 {
     size_t bytes = column.allocatedBytes() + ::Memory::getActualAllocationSize(column.sizeOfObject());
     column.forEachSubcolumnRecursively([&](const IColumn & subcolumn) { bytes += ::Memory::getActualAllocationSize(subcolumn.sizeOfObject()); });
+    return bytes;
+}
+
+/// What `ColumnsCacheWeightFunction` charges for the dictionaries of the `LowCardinality` columns in `column`. All of them,
+/// not only those marked as shared: a part of a column that was cut out shares the dictionary of the whole without the mark.
+size_t dictionaryBytesOfColumn(const IColumn & column)
+{
+    size_t bytes = 0;
+    auto add_dictionary = [&](const IColumn & subcolumn)
+    {
+        if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(&subcolumn))
+            bytes += low_cardinality->getDictionary().allocatedBytes();
+    };
+    add_dictionary(column);
+    column.forEachSubcolumnRecursively(add_dictionary);
     return bytes;
 }
 
@@ -516,6 +533,7 @@ size_t ColumnsCache::setManyImpl(
             auto & entry = *to_store[i];
             if (!entry.owned_by_server.exchange(true, std::memory_order_relaxed))
                 bytes_to_hand_over += chargedBytesOfColumn(*entry.column);
+            entry.dictionary_bytes.changeTo(static_cast<CurrentMetrics::Value>(dictionaryBytesOfColumn(*entry.column)));
         });
     }
 
@@ -925,6 +943,18 @@ size_t ColumnsCache::sizeInBytes() const
     for (const auto & shard : shards)
         sum += shard->sizeInBytes();
     return sum;
+}
+
+size_t ColumnsCache::releasableSizeInBytes() const
+{
+    /// Nothing done under the mutex of a shard may reach `autoResize` from `MemoryTracker`: it takes the same mutex.
+    MemoryTrackerBlockerInThread blocker(VariableContext::Global);
+
+    /// Read on both sides of the size, so that an entry inserted or removed in between is not counted without its dictionaries.
+    const auto dictionary_bytes_before = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+    const size_t size = sizeInBytes();
+    const auto dictionary_bytes_after = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+    return size - std::min(size, static_cast<size_t>(std::max<CurrentMetrics::Value>({dictionary_bytes_before, dictionary_bytes_after, 0})));
 }
 
 size_t ColumnsCache::count() const

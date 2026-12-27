@@ -2,6 +2,7 @@
 #include <limits>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/IMemoryReleasableCache.h>
 #include <Common/Logger.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -14,16 +15,31 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-static std::optional<UInt64> getMostStrictAvailableMemory(MemoryTracker * memory_tracker, bool exclude_releasable_page_cache = false)
+/// The memory the tracker holds without what `MemoryTracker::allocImpl` can evict from the caches before it refuses an allocation.
+static Int64 getUsedMemoryWithoutReleasableCaches(const MemoryTracker & memory_tracker)
+{
+    Int64 used = memory_tracker.get();
+
+    /// Only the server tracker is charged for the caches.
+    if (memory_tracker.level == VariableContext::Global)
+    {
+        if (const auto * page_cache = memory_tracker.getPageCache())
+            used -= static_cast<Int64>(page_cache->releasableSizeInBytes());
+        if (const auto * releasable_cache = DB::getMemoryReleasableCache())
+            used -= static_cast<Int64>(releasable_cache->releasableSizeInBytes());
+    }
+
+    return std::max<Int64>(used, 0);
+}
+
+static std::optional<UInt64> getMostStrictAvailableMemory(MemoryTracker * memory_tracker, bool exclude_releasable_caches = false)
 {
     std::optional<UInt64> available;
     for (; memory_tracker; memory_tracker = memory_tracker->getParent())
     {
         if (Int64 tracker_limit = memory_tracker->getHardLimit(); tracker_limit > 0)
         {
-            Int64 used = memory_tracker->get();
-            if (const auto * page_cache = exclude_releasable_page_cache ? memory_tracker->getPageCache() : nullptr)
-                used = std::max<Int64>(used - static_cast<Int64>(page_cache->releasableSizeInBytes()), 0);
+            Int64 used = exclude_releasable_caches ? getUsedMemoryWithoutReleasableCaches(*memory_tracker) : memory_tracker->get();
             UInt64 tracker_available = static_cast<UInt64>(std::max<Int64>(tracker_limit - used, 0));
             available = available ? std::min(*available, tracker_available) : tracker_available;
         }
@@ -40,7 +56,7 @@ std::optional<UInt64> getAvailableMemoryForSpilling()
     if (!memory_tracker || memory_tracker->level != VariableContext::Process)
         return {};
 
-    return getMostStrictAvailableMemory(memory_tracker, /*exclude_releasable_page_cache=*/ true);
+    return getMostStrictAvailableMemory(memory_tracker, /*exclude_releasable_caches=*/ true);
 }
 
 size_t getMaxBytesBeforeExternalProcessing(size_t max_bytes, double max_bytes_ratio, std::string_view ratio_setting_name)
@@ -146,7 +162,7 @@ std::optional<Int64> getServerFreeMemory()
     Int64 hard_limit = total_memory_tracker.getHardLimit();
     if (hard_limit <= 0)
         return std::nullopt;
-    return hard_limit - total_memory_tracker.get();
+    return hard_limit - getUsedMemoryWithoutReleasableCaches(total_memory_tracker);
 }
 
 static size_t getMaxThreadsForFreeMemoryImpl(size_t max_threads, UInt64 min_free_per_thread, std::optional<Int64> free_memory)

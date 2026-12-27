@@ -537,7 +537,10 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
             if (overcommit_result == OvercommitResult::NONE && level == VariableContext::Global)
             {
                 DB::IMemoryReleasableCache * releasable_cache_ptr = DB::getMemoryReleasableCache();
-                if (releasable_cache_ptr && releasable_cache_ptr->autoResize(std::max(will_be, will_be_rss), current_hard_limit))
+                /// Not `will_be`: the page cache may have given back a part of it.
+                if (releasable_cache_ptr
+                    && releasable_cache_ptr->autoResize(
+                        std::max(amount.load(std::memory_order_relaxed), rss.load(std::memory_order_relaxed)), current_hard_limit))
                     overcommit_result = OvercommitResult::MEMORY_FREED;
             }
 

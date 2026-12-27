@@ -4,18 +4,24 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <optional>
+#include <string>
 #include <thread>
 
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/IMemoryReleasableCache.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/MemoryTrackerUntrackedAllocationsBlockerInThread.h>
+#include <Common/MemoryTrackerUtils.h>
 #include <Common/OvercommitTracker.h>
+#include <Common/PageCache.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/ThreadStatus.h>
 #include <Common/TraceSender.h>
 #include <Interpreters/ProcessList.h>
@@ -157,6 +163,155 @@ TEST(MemoryTracker, GlobalLimitFailureRollsBackAmountAndRSS)
 
     EXPECT_LE(std::abs(total_memory_tracker.get() - amount_before), GLOBAL_TOLERANCE);
     EXPECT_LE(std::abs(total_memory_tracker.getRSS() - rss_before), GLOBAL_TOLERANCE);
+}
+
+/// Holds memory of the server and gives all of it back when asked, like the columns cache under a limit that leaves no room for it.
+class ReleasableCacheForTest : public DB::IMemoryReleasableCache
+{
+public:
+    ~ReleasableCacheForTest() override { clear(); }
+
+    void fill(Int64 size_)
+    {
+        ServerOwnedMemoryScope scope;
+        std::ignore = CurrentMemoryTracker::alloc(size_);
+        size += size_;
+    }
+
+    bool autoResize(Int64 memory_usage, size_t memory_limit) override
+    {
+        const Int64 usage_after = memory_usage - size;
+        clear();
+        return usage_after <= static_cast<Int64>(memory_limit);
+    }
+
+    [[nodiscard]] size_t releasableSizeInBytes() const override { return size; }
+
+private:
+    void clear()
+    {
+        ServerOwnedMemoryScope scope;
+        std::ignore = CurrentMemoryTracker::free(size);
+        size = 0;
+    }
+
+    Int64 size = 0;
+};
+
+/// The server tracker with a limit, a page cache and another cache that it evicts before it refuses an allocation.
+class MemoryTrackerReleasableCaches : public ::testing::Test
+{
+protected:
+    static constexpr Int64 CACHE_SIZE = 32 * MB;
+    static constexpr Int64 FREE_MEMORY = 10 * CACHE_SIZE;
+
+    /// The caches are empty when `body` starts.
+    void runWithCaches(size_t page_cache_min_size, const std::function<void()> & body)
+    {
+        const Int64 hard_limit_before = total_memory_tracker.getHardLimit();
+        runInThread(hierarchy, [&](MemoryTracker &)
+        {
+            page_cache.emplace(
+                /*history_window=*/ std::chrono::milliseconds(0), "LRU", /*size_ratio=*/ 0.5,
+                page_cache_min_size, /*max_size_in_bytes=*/ 2 * CACHE_SIZE, /*free_memory_ratio=*/ 0.0, /*num_shards=*/ 1);
+            /// The page cache starts at its minimum size and grows when the server has free memory.
+            page_cache->autoResize(0, 2 * CACHE_SIZE);
+            releasable_cache.emplace();
+
+            total_memory_tracker.setPageCache(&*page_cache);
+            DB::setMemoryReleasableCache(&*releasable_cache);
+            total_memory_tracker.setHardLimit(total_memory_tracker.get() + FREE_MEMORY);
+            SCOPE_EXIT({
+                total_memory_tracker.setHardLimit(hard_limit_before);
+                DB::setMemoryReleasableCache(nullptr);
+                total_memory_tracker.resetPageCache();
+                releasable_cache.reset();
+                page_cache.reset();
+            });
+
+            body();
+        });
+    }
+
+    void fillCaches()
+    {
+        const Int64 total_before = total_memory_tracker.get();
+
+        DB::PageCacheFile file;
+        file.path = "file";
+        for (Int64 offset = 0; offset < CACHE_SIZE; offset += MB)
+            page_cache->getOrSet(
+                file, {static_cast<size_t>(offset), static_cast<size_t>(MB)},
+                /*detached_if_missing=*/ false, /*inject_eviction=*/ false, [](const auto &) {});
+        releasable_cache->fill(CACHE_SIZE);
+
+        expectNear(page_cache->sizeInBytes(), CACHE_SIZE);
+        expectNear(total_memory_tracker.get() - total_before, 2 * CACHE_SIZE);
+    }
+
+    MemoryTrackerHierarchy hierarchy;
+    std::optional<DB::PageCache> page_cache;
+    std::optional<ReleasableCacheForTest> releasable_cache;
+};
+
+TEST_F(MemoryTrackerReleasableCaches, CountAsFreeServerMemory)
+{
+    runWithCaches(/*page_cache_min_size=*/ 0, [&]
+    {
+        expectNear(getServerFreeMemory().value(), FREE_MEMORY);
+        fillCaches();
+        expectNear(getServerFreeMemory().value(), FREE_MEMORY);
+
+        total_memory_tracker.setHardLimit(0);
+        EXPECT_FALSE(getServerFreeMemory().has_value());
+    });
+
+    /// The page cache never shrinks below its minimum size.
+    runWithCaches(/*page_cache_min_size=*/ 2 * CACHE_SIZE, [&]
+    {
+        fillCaches();
+        expectNear(getServerFreeMemory().value(), FREE_MEMORY - CACHE_SIZE);
+    });
+}
+
+TEST_F(MemoryTrackerReleasableCaches, CountAsAvailableForSpilling)
+{
+    runWithCaches(/*page_cache_min_size=*/ 0, [&]
+    {
+        expectNear(getAvailableMemoryForSpilling().value(), FREE_MEMORY);
+        fillCaches();
+        expectNear(getAvailableMemoryForSpilling().value(), FREE_MEMORY);
+
+        /// The caches are not charged to the query, so they do not make room under its own limit.
+        std::ignore = CurrentMemoryTracker::alloc(2 * CACHE_SIZE);
+        hierarchy.process.setHardLimit(3 * CACHE_SIZE);
+        expectNear(getAvailableMemoryForSpilling().value(), CACHE_SIZE);
+        hierarchy.process.setHardLimit(0);
+        std::ignore = CurrentMemoryTracker::free(2 * CACHE_SIZE);
+    });
+
+    runWithCaches(/*page_cache_min_size=*/ 2 * CACHE_SIZE, [&]
+    {
+        fillCaches();
+        expectNear(getAvailableMemoryForSpilling().value(), FREE_MEMORY - CACHE_SIZE);
+    });
+}
+
+TEST_F(MemoryTrackerReleasableCaches, BothAreEvictedForOneAllocation)
+{
+    runWithCaches(/*page_cache_min_size=*/ 0, [&]
+    {
+        fillCaches();
+        total_memory_tracker.setHardLimit(std::max(total_memory_tracker.get(), total_memory_tracker.getRSS()));
+
+        /// More than either cache holds.
+        constexpr Int64 size = CACHE_SIZE + CACHE_SIZE / 2;
+        EXPECT_NO_THROW(std::ignore = CurrentMemoryTracker::alloc(size));
+        std::ignore = CurrentMemoryTracker::free(size);
+
+        EXPECT_EQ(page_cache->sizeInBytes(), 0u);
+        EXPECT_EQ(releasable_cache->releasableSizeInBytes(), 0u);
+    });
 }
 
 TEST(MemoryTracker, ParentLimitFailureDoesNotUpdatePeaks)
