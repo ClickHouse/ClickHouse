@@ -5136,17 +5136,11 @@ public:
     }
 
     /// True for `Array`/`Tuple`/`Map`, looking through `Nullable` and `LowCardinality`
-    /// (`Nullable(Tuple)` is a reachable key type). Takes a reference rather than a `DataTypePtr`
-    /// because `getMonotonicityForRange` receives one, and `IDataType::getPtr()` throws for a type
-    /// that is not owned by a `shared_ptr`.
+    /// (`Nullable(Tuple)` is a reachable key type).
     static bool isCompoundForMonotonicity(const IDataType & type)
     {
-        const IDataType * unwrapped = &type;
-        if (const auto * low_cardinality = typeid_cast<const DataTypeLowCardinality *>(unwrapped))
-            unwrapped = low_cardinality->getDictionaryType().get();
-        if (const auto * nullable = typeid_cast<const DataTypeNullable *>(unwrapped))
-            unwrapped = nullable->getNestedType().get();
-        return isArray(*unwrapped) || isTuple(*unwrapped) || isMap(*unwrapped);
+        const IDataType & unwrapped = removeNullable(removeLowCardinality(type));
+        return isArray(unwrapped) || isTuple(unwrapped) || isMap(unwrapped);
     }
 
     /// Arithmetic substitutes `IPv4` and `IPv6` with their respective unsigned integer types
