@@ -439,12 +439,6 @@ std::unique_ptr<rocksdb::Iterator> SSTFileReader::newIterator(const ReadSettings
     return std::make_unique<ScopedReadIterator>(std::unique_ptr<rocksdb::Iterator>(index_reader->NewIterator(options)), read_settings);
 }
 
-rocksdb::Status SSTFileReader::verifyChecksum() const
-{
-    SSTReadScope read_scope;
-    return index_reader->VerifyChecksum();
-}
-
 SSTFileReaderPtr openSSTReaderFromStorage(
     const DataPartStoragePtr & storage, const String & sst_file_name, const std::shared_ptr<rocksdb::Cache> & block_cache)
 {

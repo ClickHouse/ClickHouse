@@ -1161,14 +1161,15 @@ def test_geography_null_rejected_where_bigquery_forbids_it():
     )
 
 
-def test_geography_unsupported_shape_rejected():
-    # A GEOMETRYCOLLECTION has no counterpart in the `Geometry` type, so reading such a value raises an
-    # error instead of silently coercing it to a different shape.
+def test_geography_collection():
+    # A GEOMETRYCOLLECTION is read into the `GeometryCollection` alternative of the `Geometry` type.
     mock_reset()
-    error = node.query_and_get_error(
-        f"SELECT g FROM {bq('test_geo_collection')} FORMAT TSV"
+    assert (
+        node.query(
+            f"SELECT i, variantType(g), wkt(g) FROM {bq('test_geo_collection')} FORMAT TSV"
+        )
+        == "1\tGeometryCollection\tGEOMETRYCOLLECTION(POINT(0 0),LINESTRING(1 1,2 2))\n"
     )
-    assert "GEOMETRYCOLLECTION" in error and "not supported" in error
 
 
 def test_service_account_auth():

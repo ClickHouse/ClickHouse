@@ -122,7 +122,7 @@ ObjectStorageQueuePostProcessor::ObjectStorageQueuePostProcessor(
     : WithContext(context_)
     , type(type_)
     , object_storage(object_storage_)
-    , engine_name(engine_name_)
+    , engine_name(std::move(engine_name_))
     , storage_id(storage_id_)
     , table_metadata(table_metadata_)
     , settings(std::move(settings_))
@@ -339,7 +339,7 @@ static AzureBlobStorage::ConnectionParams getAzureConnectionParams(
 #endif
 
 void ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
-    [[maybe_unused]] const String & move_connection_string, [[maybe_unused]] const String & move_container)
+    const String & move_connection_string, const String & move_container)
 {
 #if USE_AZURE_BLOB_STORAGE
     AzureBlobStorage::ConnectionParams params;
@@ -352,6 +352,8 @@ void ObjectStorageQueuePostProcessor::checkAzureMoveDestination(
             "Moving processed blobs to another Azure container requires explicit credentials in "
             "`after_processing_move_connection_string`: a connection string or a SAS token. "
             "It may not use the server's own identity.");
+#else
+    UNUSED(move_connection_string, move_container);
 #endif
 }
 
@@ -468,7 +470,7 @@ void ObjectStorageQueuePostProcessor::moveS3Objects(
             auto s3_settings = std::make_unique<S3Settings>();
             auto contextPtr = getContext();
             s3_settings->loadFromConfig(
-                contextPtr->getConfigRef(),
+                contextPtr->getConfigRefSlow(),
                 /* config_prefix */ "s3",
                 contextPtr->getSettingsRef()
             );

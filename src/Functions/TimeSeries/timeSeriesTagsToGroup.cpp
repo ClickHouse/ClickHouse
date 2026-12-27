@@ -26,7 +26,7 @@ public:
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesTagsToGroup>(context); }
     /// The creation context may expire before execution; without a query context only the signature is usable.
     explicit FunctionTimeSeriesTagsToGroup(const ContextPtr & context)
-        : tags_collector(context->hasQueryContext() ? context->getQueryContext()->getTimeSeriesTagsCollector() : nullptr)
+        : tags_collector(context->hasQueryContext() ? TimeSeriesTagsFunctionHelpers::getQueryTagsCollector(context) : nullptr)
     {
     }
 
@@ -42,6 +42,9 @@ public:
 
     /// This function allows NULLs as a way to specify that some tags don't have values.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
+    /// The default value of a `LowCardinality` dictionary is an empty string, which isn't a valid tag name.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
 
     /// Stateful: result depends on the per-query tags collector populated by timeSeriesStoreTags().
     [[nodiscard]] bool isStateful() const override { return true; }

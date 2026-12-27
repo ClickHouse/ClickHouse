@@ -367,7 +367,8 @@ std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_d
             if (!filter[data[i]])
             {
                 filter[data[i]] = 1;
-                if (++used_rows == indexed_data_size)
+                ++used_rows;
+                if (used_rows == indexed_data_size)
                     return;
             }
     };
@@ -390,7 +391,10 @@ size_t ColumnIndex::compactIndexes(IColumn::FilterView filter, size_t indexed_da
         for (size_t i = 0; i != filter.size(); ++i)
         {
             if (filter[i])
-                indexes_remapping[i] = static_cast<CurIndexType>(new_index++);
+            {
+                indexes_remapping[i] = static_cast<CurIndexType>(new_index);
+                ++new_index;
+            }
         }
         auto & data = getIndexesData<CurIndexType>();
         for (size_t i = 0; i != data.size(); ++i)
@@ -659,6 +663,24 @@ bool ColumnIndex::containsDefault() const
 
     callForType(std::move(check_contains_default), size_of_type);
     return contains;
+}
+
+size_t ColumnIndex::countRuns(size_t max_runs) const
+{
+    size_t runs = 0;
+
+    auto count_runs = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    {
+        const auto & data = getIndexesData<CurIndexType>();
+        if (data.empty() || max_runs == 0)
+            return;
+        runs = 1;
+        for (size_t row = 1; row < data.size() && runs < max_runs; ++row)
+            runs += data[row] != data[row - 1];
+    };
+
+    callForType(std::move(count_runs), size_of_type);
+    return runs;
 }
 
 void ColumnIndex::computeHashInto(

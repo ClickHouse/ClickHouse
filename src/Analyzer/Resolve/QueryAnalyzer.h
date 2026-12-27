@@ -164,6 +164,10 @@ private:
         const ProjectionNames & parameters_projection_names,
         const ProjectionNames & arguments_projection_names);
 
+    static ProjectionName calculateInlinedCallProjectionName(const QueryTreeNodePtr & call_node,
+        ProjectionNames arguments_projection_names,
+        const IdentifierResolveScope & scope);
+
     static ProjectionName calculateWindowProjectionName(const QueryTreeNodePtr & window_node,
         const QueryTreeNodePtr & parent_window_node,
         const String & parent_window_name,
@@ -303,6 +307,10 @@ private:
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
 
+    /// Count the nodes of a copy of a lambda and `created_nodes` new nodes against `max_expanded_ast_elements` of the whole query,
+    /// and check the memory limit
+    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
+
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
 
     ProjectionNames resolveExpressionNode(
@@ -423,6 +431,9 @@ private:
 
     /// Global resolve expression node to tree size
     std::unordered_map<QueryTreeNodePtr, size_t> node_to_tree_size;
+
+    /// The number of nodes in all the copies of lambdas made by the analysis, including the copies that were dropped
+    size_t lambda_copies_tree_size = 0;
 
     /// Global scalar subquery to scalar value map
     std::unordered_map<QueryTreeNodePtrWithHash, Block> scalar_subquery_to_scalar_value_local;

@@ -61,7 +61,8 @@ void ASTTableOverride::formatImpl(WriteBuffer & ostr, const FormatSettings & set
         {
             if (elem)
             {
-                ostr << (override_elems++ ? nl_or_ws : "") << indent_str << elem_name << ' ';
+                ostr << (override_elems ? nl_or_ws : "") << indent_str << elem_name << ' ';
+                ++override_elems;
                 elem->format(ostr, settings, state, override_frame);
             }
         };

@@ -5,10 +5,12 @@
 #include <Formats/ReadSchemaUtils.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/PeekableReadBuffer.h>
+#include <IO/UTFConvertingReadBuffer.h>
 #include <IO/WithFileSize.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Port.h>
 #include <Storages/IStorage.h>
@@ -361,7 +363,7 @@ try
                         size_t rows_read = schema_reader->getNumRowsRead();
                         chassert(rows_read <= max_rows_to_read);
                         max_rows_to_read -= schema_reader->getNumRowsRead();
-                        size_t bytes_read = iterator_data.buf->count();
+                        size_t bytes_read = std::max(iterator_data.buf->count(), schema_reader->getNumBytesRead());
                         /// We could exceed max_bytes_to_read a bit to complete row parsing.
                         max_bytes_to_read -= std::min(bytes_read, max_bytes_to_read);
                         if (rows_read != 0 && (max_rows_to_read == 0 || max_bytes_to_read == 0))
@@ -462,6 +464,42 @@ try
                     ReadBuffer & detection_buf = support_buf_recreation ? *iterator_data.buf : *peekable_buf;
                     bool has_zero_byte = !detection_buf.eof()
                         && memchr(detection_buf.position(), 0, std::min(detection_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
+
+                    if (has_zero_byte)
+                    {
+                        const FormatSettings resolved_settings = format_settings ? *format_settings : getFormatSettings(context);
+                        const size_t avail = detection_buf.available();
+                        const auto * raw = reinterpret_cast<const uint8_t *>(detection_buf.position());
+                        const bool has_utf16_or_utf32_bom = (avail >= 2 && ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw[0] == 0xFE && raw[1] == 0xFF)))
+                            || (avail >= 4 && raw[0] == 0x00 && raw[1] == 0x00 && raw[2] == 0xFE && raw[3] == 0xFF);
+
+                        /// UTF-16 and UTF-32 ASCII text contains NUL bytes before BOM conversion; check
+                        /// for NUL bytes in the decoded UTF-8 prefix instead so auto-detection still works
+                        /// for `TSV`/`CSV` while keeping binary NUL rejection intact.
+                        if (resolved_settings.detect_utf_bom && has_utf16_or_utf32_bom)
+                        {
+                            try
+                            {
+                                UTFConvertingReadBuffer utf_buf(detection_buf, resolved_settings.utf_replace_invalid_sequences);
+                                has_zero_byte = !utf_buf.eof()
+                                    && memchr(utf_buf.position(), 0, std::min(utf_buf.available(), max_bytes_to_check_for_zero_byte)) != nullptr;
+                            }
+                            catch (const std::exception &) // NOLINT(bugprone-empty-catch)
+                            {
+                                has_zero_byte = true;
+                            }
+
+                            if (support_buf_recreation)
+                            {
+                                read_buffer_iterator.setPreviousReadBuffer(std::move(iterator_data.buf));
+                                iterator_data.buf = read_buffer_iterator.recreateLastReadBuffer();
+                            }
+                            else
+                            {
+                                peekable_buf->rollbackToCheckpoint();
+                            }
+                        }
+                    }
 
                     static const VectorWithMemoryTracking<String> no_formats;
                     UnorderedMapWithMemoryTracking<String, NamesAndTypesList> format_to_schema;
@@ -604,6 +642,14 @@ try
 
         if (names_and_types.empty())
         {
+            /// A schema reader returns an empty schema without an error, for example when a
+            /// `*_skip_columns_with_unsupported_types_in_schema_inference` setting skipped every column.
+            if (!exception_messages.empty())
+                exception_messages += "\n";
+            exception_messages += "The schema has no columns. If the data has columns, the format may not support any of "
+                                  "their types, and a `*_skip_columns_with_unsupported_types_in_schema_inference` setting "
+                                  "may have skipped all of them";
+
             if (iterations <= 1)
             {
                 throw Exception(
@@ -713,11 +759,25 @@ std::optional<UInt128> getColumnNamesHashForNumRowsCache(
     if (!FormatFactory::instance().checkIfFormatNumRowsDependOnColumnNames(format, context, format_settings))
         return std::nullopt;
 
+    std::optional<FormatSettings> settings_from_context;
+    const FormatSettings & settings = format_settings ? *format_settings : settings_from_context.emplace(getFormatSettings(context));
+
     SipHash hash;
-    for (const auto & column : header)
+    hash.update(header.columns());
+    /// Whether and how the names in the data are matched with the columns.
+    hash.update(settings.with_names_use_header);
+    hash.update(static_cast<UInt8>(settings.input_format_column_matching_case_sensitivity));
+
+    /// The types are hashed as the format parses them (see `FormatFactory::getInput`).
+    const auto header_to_parse = AggregateFunctionStatesFromValuesInputFormat::getHeaderToParse(header, settings.aggregate_function_input_format);
+    for (const auto & column : header_to_parse ? *header_to_parse : header)
     {
         hash.update(column.name.size());
         hash.update(column.name);
+        /// The canonical name spells out every parameter of the type, `IDataType::updateHash` does not (e.g. for `QBit`).
+        const auto type_name = column.type->getName();
+        hash.update(type_name.size());
+        hash.update(type_name);
     }
     return hash.get128();
 }

@@ -8,15 +8,15 @@
 #   docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
 # The image with a full Ubuntu userland is published with the `-ubuntu` tag suffix (`Dockerfile.ubuntu`).
 #
-# Usage:
+# Usage
+# Build from the package repository with a statically linked release (26.12 or later).
+#   docker build -f Dockerfile.scratch -t clickhouse/clickhouse-server --build-arg VERSION=<version> .
+# For older releases with a dynamically linked binary, use `Dockerfile.ubuntu`.
+#docker-official-library:off
+# Or provide a statically linked binary directly:
 #   docker build -f Dockerfile.scratch -t clickhouse/clickhouse-server \
 #       --build-arg single_binary_location_url=<URL of a statically linked clickhouse binary> .
-# or, from the package repository, with a release whose binary is statically linked (`musl`):
-#   docker build -f Dockerfile.scratch -t clickhouse/clickhouse-server --build-arg VERSION=<version> .
-# The image has no C library, so the binary must be static. Until a release built with the `musl` toolchain is
-# published, the default `VERSION` (the latest release, set by `utils/list-versions/update-docker-version.sh`) is
-# linked against glibc, and the build stops with an error saying so: pass `single_binary_location_url` (e.g. of a
-# master build) instead.
+#docker-official-library:on
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Stage 1: Install ClickHouse and assemble the output directory tree.
@@ -53,7 +53,7 @@ RUN apt_update() { apt-get update --error-on=any || { sed -i -e "s|${apt_archive
 ARG REPO_CHANNEL="stable"
 ARG REPOSITORY="deb [signed-by=/usr/share/keyrings/clickhouse-keyring.gpg] https://packages.clickhouse.com/deb ${REPO_CHANNEL} main"
 # The latest release, updated on every release; see "Usage" above for a release whose binary is not static.
-ARG VERSION="26.11.22.26"
+ARG VERSION="26.12.8.12"
 ARG PACKAGES="clickhouse-client clickhouse-server clickhouse-common-static"
 
 #docker-official-library:off
@@ -113,6 +113,8 @@ RUN if [ -n "${single_binary_location_url}" ]; then \
         && rm -rf /tmp/* ; \
     fi
 
+#docker-official-library:on
+
 # Fall back to installation from the ClickHouse repository.
 # `--tmp` keeps `clickhouse local` from creating its default data directory in the home inside the image.
 # The check goes first, so that the whole `RUN` is a no-op when the packages are already installed.
@@ -144,8 +146,6 @@ RUN clickhouse local --tmp -q 'SELECT 1' >/dev/null 2>&1 && exit 0 || : \
     && apt-get install --yes --no-install-recommends ${packages} \
     && rm -rf /var/lib/apt/lists/* /var/cache/debconf /tmp/* \
     && apt-get autoremove --purge -yq dirmngr gnupg2
-
-#docker-official-library:on
 
 # Verify the installation.
 RUN clickhouse-local --tmp -q 'SELECT * FROM system.build_options'
@@ -179,8 +179,7 @@ RUN mkdir -p \
     # (the `musl` build): a dynamically linked one would fail to start with `no such file`.
     && if ldd /usr/bin/clickhouse 2>&1 | grep -q '=>'; then \
         echo "ERROR: /usr/bin/clickhouse is dynamically linked, but the FROM scratch image needs a static binary." ; \
-        echo "The releases built with the glibc toolchain cannot be used: pass a VERSION whose binary is statically linked (musl)," ; \
-        echo "or single_binary_location_url of a static binary (e.g. of a master build). See the usage at the top of Dockerfile.scratch." ; \
+        echo "Pass a VERSION with a statically linked binary (musl). See the usage at the top of Dockerfile.scratch." ; \
         ldd /usr/bin/clickhouse ; \
         exit 1 ; \
     fi \
