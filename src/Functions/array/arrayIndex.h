@@ -355,15 +355,12 @@ private:
         size_t row_index,
         ArrOffset current_offset)
     {
-        /** Use binary search if the following conditions are met.
-          *   1. The array type is not nullable. (Case = 1)
-          *   2. Target is not a column or an array.
-          */
-        if constexpr (
-            std::is_same_v<ConcreteAction, IndexOfAssumeSorted> && !std::is_same_v<Target, PaddedSpan<const Result>>
-            && !std::is_same_v<Target, IColumn> && Case == 1)
+        if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted> && Case == 1 && !std::is_same_v<Target, IColumn>)
         {
-            return lowerBound(data, target, array_size, current_offset);
+            if constexpr (!std::is_same_v<Target, PaddedSpan<const Result>>)
+                return lowerBound(data, target, array_size, current_offset);
+            else if constexpr (std::is_integral_v<Initial>)
+                return lowerBound(data, target[row_index], array_size, current_offset);
         }
         return linearSearch<Case>(data, target, array_size, null_map_data, null_map_item, row_index, current_offset);
     }
@@ -1569,18 +1566,19 @@ private:
             }
         }
 
+        /// Enum names need not follow numeric order, the cast of a container to the common type may not keep the order,
+        /// and `Field` comparisons put NULLs first.
+        const bool can_use_binary_search = std::is_same_v<ConcreteAction, IndexOfAssumeSorted> && !enum_type
+            && !isContainerType(removeNullable(assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType()))
+            && !isColumnNullableOrLowCardinalityNullable(assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData());
+
         if (isColumnConst(*item_arg))
         {
             ResultType current = 0;
             const auto & value = (*item_arg)[0];
             if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
             {
-                /// The array is sorted by the numeric values of the enum, which is not the order of the names.
-                /// The cast of a container to the common type may not keep the order either.
-                if (enum_type
-                    || isContainerType(removeNullable(assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType()))
-                    || isColumnNullableOrLowCardinalityNullable(
-                        assert_cast<const ColumnArray &>(col_array->getDataColumn()).getData()))
+                if (!can_use_binary_search)
                     current = Impl::Main<ConcreteAction, true>::linearSearchConst(arr, value);
                 else
                     current = Impl::Main<ConcreteAction, true>::lowerBound(arr, value, arr.size(), 0);
@@ -1604,6 +1602,26 @@ private:
         auto col_res = ResultColumnType::create(size);
 
         auto & data = col_res->getData();
+
+        if constexpr (std::is_same_v<ConcreteAction, IndexOfAssumeSorted>)
+        {
+            /// Restrict varying needles to integers because `Field` comparisons can differ from the array sort order.
+            /// Even identical types can disagree, for example tuples with nested NULLs.
+            const auto array_nested_type = removeLowCardinalityAndNullable(
+                assert_cast<const DataTypeArray &>(*removeLowCardinalityAndNullable(arguments[0].type)).getNestedType());
+            const auto needle_type = removeLowCardinalityAndNullable(arguments[1].type);
+            if (can_use_binary_search && isInteger(array_nested_type) && isInteger(needle_type))
+            {
+                for (size_t row = 0; row < size; ++row)
+                {
+                    if (null_map && (*null_map)[row])
+                        data[row] = 0;
+                    else
+                        data[row] = Impl::Main<ConcreteAction, false>::lowerBound(arr, (*item_arg)[row], arr.size(), 0);
+                }
+                return col_res;
+            }
+        }
 
         for (size_t row = 0; row < size; ++row)
         {

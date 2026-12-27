@@ -1068,6 +1068,10 @@ void optimizeTreeSecondPass(
                     while (tryMergeExpressions(&frame_node, nodes, extra_settings))
                     {
                     }
+
+                /// A merge in this pass can put nested calls into one expression, after the first pass looked for them.
+                if (optimization_settings.simplify_nested_functions)
+                    trySimplifyNestedFunctions(&frame_node, nodes, extra_settings);
             });
     }
 
