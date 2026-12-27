@@ -222,16 +222,24 @@ void KafkaStreamSource::discoverPartitions()
                 continue;
 
             PartitionState state;
-            if (auto it = cursor_offsets.find(TopicPartition{topic, partition}); it != cursor_offsets.end())
-                state.last_offset = it->second;
+            const Kafka::TopicPartition kafka_topic_partition{topic, partition};
+            const auto cursor_it = cursor_offsets.find(TopicPartition{topic, partition});
+            if (cursor_it != cursor_offsets.end())
+                state.last_offset = cursor_it->second;
+
+            /// `TAIL` skips the messages that the partition has at the start of the stream, as if the cursor pointed to
+            /// its last message. The partitions that an unbounded stream discovers later are created after its start,
+            /// so all of their messages are new and they are read from the beginning.
+            const bool skip_existing = stream_settings.tail && !started && cursor_it == cursor_offsets.end();
 
             /// A bounded stream reads the messages that exist at its start: up to the end of the partition, which is
             /// the last stable offset when only the committed messages are read.
             if (!stream_settings.subscribe_for_updates)
             {
-                const Kafka::TopicPartition kafka_topic_partition{topic, partition};
                 const Int64 low = client->listOffset(kafka_topic_partition, Kafka::OffsetSpec::earliest(), METADATA_TIMEOUT);
                 const Int64 high = client->listOffset(kafka_topic_partition, Kafka::OffsetSpec::latest(), METADATA_TIMEOUT);
+                if (skip_existing)
+                    state.last_offset = high - 1;
                 const Int64 next_offset = state.last_offset + 1;
                 if (state.last_offset >= 0 && (next_offset > high || next_offset < low))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -242,6 +250,10 @@ void KafkaStreamSource::discoverPartitions()
                 state.end_offset = high;
                 if (high <= low || next_offset >= high)
                     markReachedEnd(state);
+            }
+            else if (skip_existing)
+            {
+                state.last_offset = client->listOffset(kafka_topic_partition, Kafka::OffsetSpec::latest(), METADATA_TIMEOUT) - 1;
             }
 
             partitions.emplace(TopicPartition{topic, partition}, std::move(state));

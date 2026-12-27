@@ -1097,6 +1097,24 @@ def test_kafka_stream_cursor(kafka_cluster, create_query_generator):
         assert refresh() == "9\t72\n"
         assert refresh() == "9\t72\n"
 
+        # `TAIL` skips the messages that exist at the start of the stream.
+        assert query(f"SELECT count() FROM test.{kafka_table} STREAM BOUNDED TAIL") == "0\n"
+        query_id = f"stream_tail_{suffix}"
+        request = instance.get_query_request(
+            f"SELECT key FROM test.{kafka_table} STREAM TAIL LIMIT 1",
+            settings={"enable_streaming_queries": 1, "max_execution_time": 120},
+            query_id=query_id,
+        )
+        assert_eq_with_retry(instance, f"SELECT count() FROM system.processes WHERE query_id = '{query_id}'", "1")
+        # The stream finds the end of the partitions when it starts, which can be later than the query appears in
+        # `system.processes`: produce new messages until it returns one of them.
+        new_key = 100
+        while new_key < 400 and instance.query(f"SELECT count() FROM system.processes WHERE query_id = '{query_id}'") == "1\n":
+            produce(1, [new_key])
+            new_key += 1
+            time.sleep(0.5)
+        assert int(request.get_answer()) >= 100
+
         instance.query(f"DROP TABLE test.{kafka_table}_mv")
         instance.query(f"DROP TABLE test.{kafka_table}_target")
         instance.query(f"DROP TABLE test.{kafka_table}")
