@@ -20,7 +20,7 @@ String ASTDeleteQuery::getID(char delim) const
     return "DeleteQuery" + (delim + getDatabase()) + delim + getTable();
 }
 
-ASTPtr ASTDeleteQuery::clone() const
+MutableASTPtr ASTDeleteQuery::clone() const
 {
     auto res = make_intrusive<ASTDeleteQuery>(*this);
     res->children.clear();

@@ -137,7 +137,7 @@ public:
 
     static void visit(const ASTPtr & ast, Data & data)
     {
-        if (auto * t = ast->as<ASTExpressionList>())
+        if (const auto * t = ast->as<ASTExpressionList>())
             visit(*t, ast, data);
     }
 
@@ -146,13 +146,13 @@ public:
         if (!ast || ast->as<ASTSubquery>())
             return;
 
-        if (auto * expression_list = ast->as<ASTExpressionList>())
+        if (auto * expression_list = ast->assumeMutableRef().as<ASTExpressionList>())
         {
             extractNestedColumnsRegexpMatchers(*expression_list, data);
             return;
         }
 
-        for (auto & child : ast->children)
+        for (const auto & child : ast->children)
             extractNestedColumnsRegexpMatchers(child, data);
     }
 
@@ -189,7 +189,7 @@ private:
         if (!qualified_columns_regexp_matcher.qualifier)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Qualified COLUMNS matcher must have a qualifier");
 
-        auto & identifier = qualified_columns_regexp_matcher.qualifier->as<ASTIdentifier &>();
+        const auto & identifier = qualified_columns_regexp_matcher.qualifier->as<ASTIdentifier &>();
 
         String pattern = qualified_columns_regexp_matcher.getPattern();
         re2::RE2 regexp(pattern, re2::RE2::Quiet);
@@ -245,7 +245,7 @@ private:
                 if (!qualified_asterisk->qualifier)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Qualified asterisk must have a qualifier");
 
-                auto & identifier = qualified_asterisk->qualifier->as<ASTIdentifier &>();
+                const auto & identifier = qualified_asterisk->qualifier->as<ASTIdentifier &>();
 
                 data.addTableColumns(identifier.name(), columns);
 
@@ -345,11 +345,11 @@ struct RewriteTablesVisitorData
     bool done = false;
 
     /// @note Do not change ASTTablesInSelectQuery itself. No need to change select.tables.
-    void visit(ASTTablesInSelectQuery &, ASTPtr & ast)
+    void visit(ASTTablesInSelectQuery & tables, ASTPtr &)
     {
         if (done)
             return;
-        ast->children.swap(new_tables);
+        tables.children.swap(new_tables);
         done = true;
     }
 };
@@ -428,7 +428,8 @@ struct CollectColumnIdentifiersMatcher
             for (const auto & aliases : ignored)
                 if (aliases.contains(ident.name()))
                     return;
-            identifiers.push_back(const_cast<ASTIdentifier *>(&ident));
+            /// The identifiers are renamed in place, see `normalizeColumnNamesExtractNeeded`.
+            identifiers.push_back(&ident.assumeMutableRef().as<ASTIdentifier &>());
         }
 
         void pushIgnored(const Names & names)
@@ -459,9 +460,9 @@ struct CollectColumnIdentifiersMatcher
 
     static void visit(const ASTPtr & ast, Data & data)
     {
-        if (auto * t = ast->as<ASTIdentifier>())
+        if (const auto * t = ast->as<ASTIdentifier>())
             visit(*t, ast, data);
-        else if (auto * f = ast->as<ASTFunction>())
+        else if (const auto * f = ast->as<ASTFunction>())
             visit(*f, ast, data);
     }
 
@@ -491,15 +492,15 @@ struct CheckAliasDependencyVisitorData
     const Aliases & aliases;
     const ASTIdentifier * dependency = nullptr;
 
-    void visit(ASTIdentifier & ident, ASTPtr &)
+    void visit(const ASTIdentifier & ident, const ASTPtr &)
     {
         if (!dependency && aliases.contains(ident.name()))
             dependency = &ident;
     }
 };
 
-using CheckAliasDependencyMatcher = OneTypeMatcher<CheckAliasDependencyVisitorData>;
-using CheckAliasDependencyVisitor = InDepthNodeVisitor<CheckAliasDependencyMatcher, true>;
+using CheckAliasDependencyMatcher = ConstOneTypeMatcher<CheckAliasDependencyVisitorData>;
+using CheckAliasDependencyVisitor = ConstInDepthNodeVisitor<CheckAliasDependencyMatcher, true>;
 
 struct RewriteWithAliasMatcher
 {
@@ -528,7 +529,7 @@ class SubqueryExpressionsRewriteMatcher
 public:
     struct Data
     {
-        ASTPtr expression_list;
+        boost::intrusive_ptr<ASTExpressionList> expression_list;
         bool done = false;
     };
 
@@ -539,7 +540,7 @@ public:
 
     static void visit(ASTPtr & ast, Data & data)
     {
-        if (auto * t = ast->as<ASTSelectQuery>())
+        if (auto * t = ast->assumeMutableRef().as<ASTSelectQuery>())
             visit(*t, ast, data);
     }
 
@@ -667,7 +668,7 @@ std::vector<TableNeededColumns> normalizeColumnNamesExtractNeeded(
     const std::vector<TableWithColumnNamesAndTypes> & tables,
     const Aliases & aliases,
     const std::vector<ASTIdentifier *> & identifiers,
-    const std::unordered_set<ASTIdentifier *> & public_identifiers,
+    const std::unordered_set<const ASTIdentifier *> & public_identifiers,
     UniqueShortNames & unique_names)
 {
     std::vector<TableNeededColumns> needed_columns;
@@ -780,7 +781,7 @@ bool JoinToSubqueryTransformMatcher::needChildVisit(ASTPtr & node, const ASTPtr 
 
 void JoinToSubqueryTransformMatcher::visit(ASTPtr & ast, Data & data)
 {
-    if (auto * t = ast->as<ASTSelectQuery>())
+    if (auto * t = ast->assumeMutableRef().as<ASTSelectQuery>())
         visit(*t, ast, data);
 }
 
@@ -797,7 +798,7 @@ void JoinToSubqueryTransformMatcher::visit(ASTSelectQuery & select, ASTPtr & ast
     if (!needRewrite(select, table_expressions))
         return;
 
-    auto & src_tables = select.tables()->children;
+    const auto & src_tables = select.tables()->children;
     size_t tables_count = src_tables.size();
 
     if (table_expressions.size() != data.tables.size() ||
@@ -827,10 +828,10 @@ void JoinToSubqueryTransformMatcher::visit(ASTSelectQuery & select, ASTPtr & ast
     /// Collect columns from JOIN sections. Detect if we have aliases there (they need pushdown).
     for (size_t table_pos = 0; table_pos < tables_count; ++table_pos)
     {
-        auto * table = src_tables[table_pos]->as<ASTTablesInSelectQueryElement>();
+        const auto * table = src_tables[table_pos]->as<ASTTablesInSelectQueryElement>();
         if (table->table_join)
         {
-            auto & join = table->table_join->as<ASTTableJoin &>();
+            const auto & join = table->table_join->as<ASTTableJoin &>();
             if (join.on_expression)
             {
                 std::vector<ASTIdentifier *> on_identifiers;
@@ -883,9 +884,9 @@ void JoinToSubqueryTransformMatcher::visit(ASTSelectQuery & select, ASTPtr & ast
     on_aliases.clear();
 
     /// We need to know if identifier is public. If so we have too keep its output name.
-    std::unordered_set<ASTIdentifier *> public_identifiers;
-    for (auto & top_level_child : select.select()->children)
-        if (auto * ident = top_level_child->as<ASTIdentifier>())
+    std::unordered_set<const ASTIdentifier *> public_identifiers;
+    for (const auto & top_level_child : select.select()->children)
+        if (const auto * ident = top_level_child->as<ASTIdentifier>())
         {
             if (!data.try_to_keep_original_names || startsWith(ident->name(), UniqueShortNames::pattern))
                 public_identifiers.insert(ident);
@@ -914,7 +915,7 @@ void JoinToSubqueryTransformMatcher::visit(ASTSelectQuery & select, ASTPtr & ast
 
     // expand the last table into a subselect, to resolve alias clashes inside it
     static ASTPtr last_select_template = makeSubqueryTemplate("`--.t`");
-    auto last_select = last_select_template->clone();
+    ASTPtr last_select = last_select_template->clone();
     {
         auto expression_list = make_intrusive<ASTExpressionList>();
         needed_columns[src_tables.size() - 1].fillExpressionList(*expression_list);
@@ -923,8 +924,8 @@ void JoinToSubqueryTransformMatcher::visit(ASTSelectQuery & select, ASTPtr & ast
         SubqueryExpressionsRewriteVisitor(expr_rewrite_data).visit(last_select);
 
         // move ASTTableJoin out of subquery
-        auto * last_table_elem = src_tables.back()->as<ASTTablesInSelectQueryElement>();
-        auto * last_select_elem = last_select->as<ASTTablesInSelectQueryElement>();
+        auto * last_table_elem = src_tables.back()->assumeMutableRef().as<ASTTablesInSelectQueryElement>();
+        auto * last_select_elem = last_select->assumeMutableRef().as<ASTTablesInSelectQueryElement>();
         if (!last_table_elem || !last_select_elem)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Two TablesInSelectQueryElements expected");
 
@@ -937,8 +938,8 @@ void JoinToSubqueryTransformMatcher::visit(ASTSelectQuery & select, ASTPtr & ast
             std::remove(last_table_elem->children.begin(), last_table_elem->children.end(), last_select_elem->table_join),
             last_table_elem->children.end());
 
-        ASTTableExpression * source_table_expression = last_table_elem->table_expression->as<ASTTableExpression>();
-        ASTTableExpression * target_table_expression = last_select_elem->table_expression->as<ASTTableExpression>();
+        ASTTableExpression * source_table_expression = last_table_elem->table_expression->assumeMutableRef().as<ASTTableExpression>();
+        ASTTableExpression * target_table_expression = last_select_elem->table_expression->assumeMutableRef().as<ASTTableExpression>();
         if (source_table_expression && target_table_expression && source_table_expression->subquery && source_table_expression->final)
         {
             target_table_expression->final = source_table_expression->final;

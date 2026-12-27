@@ -216,8 +216,7 @@ namespace
             const auto * impl_info = getImplInfo(function_node->function_name);
             chassert(impl_info);
 
-            auto function = makeASTFunction(impl_info->ch_function_name);
-            auto & function_arguments = function->arguments->children;
+            ASTs function_arguments;
             function_arguments.push_back(std::move(group));
 
             /// The source labels passed as an array.
@@ -236,7 +235,7 @@ namespace
             if (impl_info->src_labels_index != static_cast<size_t>(-1))
                 function_arguments.push_back(make_intrusive<ASTLiteral>(std::move(src_labels)));
 
-            group = std::move(function);
+            group = makeASTFunction(impl_info->ch_function_name, std::move(function_arguments));
         }
 
         return group;
@@ -325,11 +324,11 @@ SQLQueryPiece applyLabelManipulationFunction(
             /// FROM <scalar_grid>
             SelectQueryBuilder builder;
 
-            builder.select_list.push_back(
-                transformGroupASTForLabelManipulationFunction(timeSeriesNoTagsGroupToAST(), function_nodes, string_arguments));
-            builder.select_list.back()->setAlias(ColumnNames::Group);
+            builder.select_list.push_back(setAlias(
+                transformGroupASTForLabelManipulationFunction(timeSeriesNoTagsGroupToAST(), function_nodes, string_arguments),
+                ColumnNames::Group));
 
-            ASTPtr values;
+            MutableASTPtr values;
             if (first_argument.store_method == StoreMethod::SCALAR_GRID)
             {
                 values = make_intrusive<ASTIdentifier>(ColumnNames::Values);
@@ -383,12 +382,12 @@ SQLQueryPiece applyLabelManipulationFunction(
             {
                 SelectQueryBuilder builder;
 
-                builder.select_list.push_back(transformGroupASTForLabelManipulationFunction(
-                    make_intrusive<ASTIdentifier>(ColumnNames::Group), function_nodes, string_arguments));
-                builder.select_list.back()->setAlias(ColumnNames::NewGroup);
+                builder.select_list.push_back(setAlias(
+                    transformGroupASTForLabelManipulationFunction(
+                        make_intrusive<ASTIdentifier>(ColumnNames::Group), function_nodes, string_arguments),
+                    ColumnNames::NewGroup));
 
-                builder.select_list.push_back(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
-                builder.select_list.back()->setAlias(ColumnNames::Values);
+                builder.select_list.push_back(setAlias(makeNoDuplicateSeriesPerStepValues(make_intrusive<ASTIdentifier>(ColumnNames::Values)), ColumnNames::Values));
 
                 context.subqueries.emplace_back(
                     SQLSubquery{context.subqueries.size(), std::move(first_argument.select_query), SQLSubqueryType::TABLE});
@@ -410,8 +409,7 @@ SQLQueryPiece applyLabelManipulationFunction(
             {
                 SelectQueryBuilder builder;
 
-                builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-                builder.select_list.back()->setAlias(ColumnNames::Group);
+                builder.select_list.push_back(setAlias(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup), ColumnNames::Group));
 
                 builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
 

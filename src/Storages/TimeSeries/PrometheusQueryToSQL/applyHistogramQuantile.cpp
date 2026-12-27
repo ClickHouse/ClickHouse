@@ -89,7 +89,7 @@ SQLQueryPiece applyHistogramQuantile(
         /// These short-circuits happen before looking at the histogram, so instead of
         /// calling quantilePrometheusHistogramForEach we emit a constant-valued array
         /// aligned to the time grid (preserving NULL at positions where no input existed).
-        ASTPtr quantile_expr;
+        MutableASTPtr quantile_expr;
         if (std::isnan(phi) || phi < 0.0 || phi > 1.0)
         {
             Float64 out_of_range_value = std::numeric_limits<Float64>::quiet_NaN();
@@ -170,8 +170,7 @@ SQLQueryPiece applyHistogramQuantile(
     {
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        builder.select_list.push_back(setAlias(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup), ColumnNames::Group));
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Values));
 

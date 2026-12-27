@@ -572,7 +572,7 @@ bool GlueCatalog::empty() const
 GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTableAccess(const String & s3_location, const TableMetadata & table_metadata) const
 {
     auto table_engine_definition_ast = DB::parseDatabaseEngineDefinition(table_engine_definition);
-    DB::ASTStorage * storage = table_engine_definition_ast->as<DB::ASTStorage>();
+    const DB::ASTStorage * storage = table_engine_definition_ast->as<DB::ASTStorage>();
     DB::ASTs args;
     if (storage->engine->arguments)
         args = storage->engine->arguments->children;

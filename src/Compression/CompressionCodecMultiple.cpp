@@ -88,7 +88,7 @@ ASTPtr CompressionCodecMultiple::getFullCodecDescription() const
     if (codecs->size() == 1)
         codec = makeASTFunction("CODEC", description);
     else
-        codec = makeASTFunction("CODEC", std::move(description->children));
+        codec = makeASTFunction("CODEC", std::move(IAST::mutateInPlace(description).children));
     codec->setKind(ASTFunction::Kind::CODEC);
     return codec;
 }

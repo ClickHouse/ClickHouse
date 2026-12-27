@@ -16,7 +16,7 @@ using namespace DB;
 namespace
 {
 
-ASTBackupQuery * parseBackupQuery(ASTPtr & holder, const String & query)
+ASTBackupQuery * parseBackupQuery(MutableASTPtr & holder, const String & query)
 {
     ParserQuery parser(query.data() + query.size());
     holder = parseQuery(parser, query, "", 0, 0, 0);
@@ -33,7 +33,7 @@ TEST(BackupSettingsDefault, BackupCopySettingsToQueryForwardsNoReset)
 {
     const String query = "BACKUP TABLE t TO Disk('d', 'b') "
                          "SETTINGS max_execution_time = DEFAULT, backup_uuid = DEFAULT";
-    ASTPtr holder;
+    MutableASTPtr holder;
     ASTBackupQuery * backup_query = parseBackupQuery(holder, query);
     ASSERT_NE(nullptr, backup_query) << "query: " << query;
 
@@ -64,14 +64,14 @@ TEST(BackupSettingsDefault, BackupCopySettingsToQueryForwardsNoReset)
 /// A clause left with no change once the overrides of resets are dropped is omitted, not sent as an empty `SETTINGS`.
 TEST(BackupSettingsDefault, CopySettingsToQueryOmitsAnEmptyClause)
 {
-    ASTPtr backup_holder;
+    MutableASTPtr backup_holder;
     ASTBackupQuery * backup_query
         = parseBackupQuery(backup_holder, "BACKUP TABLE t TO Disk('d', 'b') SETTINGS max_threads = 4, max_threads = DEFAULT");
     ASSERT_NE(nullptr, backup_query);
     BackupSettings::fromBackupQuery(*backup_query).copySettingsToQuery(*backup_query);
     EXPECT_EQ(nullptr, backup_query->settings) << "rebuilt: " << backup_query->formatWithSecretsOneLine();
 
-    ASTPtr restore_holder;
+    MutableASTPtr restore_holder;
     ASTBackupQuery * restore_query
         = parseBackupQuery(restore_holder, "RESTORE TABLE t FROM Disk('d', 'b') SETTINGS max_threads = 4, max_threads = DEFAULT");
     ASSERT_NE(nullptr, restore_query);
@@ -91,7 +91,7 @@ TEST(BackupSettingsDefault, BackupCopySettingsToQuerySendsAResetFsyncBackupFiles
     for (const auto & [clause, expect_sent] : cases)
     {
         const String query = String("BACKUP TABLE t TO Disk('d', 'b') SETTINGS ") + clause;
-        ASTPtr holder;
+        MutableASTPtr holder;
         ASTBackupQuery * backup_query = parseBackupQuery(holder, query);
         ASSERT_NE(nullptr, backup_query) << "query: " << query;
 
@@ -115,7 +115,7 @@ TEST(BackupSettingsDefault, BackupCopySettingsToQueryDropsTheOverridesOfAReset)
     const String query = "BACKUP TABLE t TO Disk('d', 'b') "
                          "SETTINGS max_threads = 4, max_threads = DEFAULT, "
                          "insert_distributed_sync = 1, distributed_foreground_insert = DEFAULT, max_block_size = 1000";
-    ASTPtr holder;
+    MutableASTPtr holder;
     ASTBackupQuery * backup_query = parseBackupQuery(holder, query);
     ASSERT_NE(nullptr, backup_query) << "query: " << query;
 
@@ -141,7 +141,7 @@ TEST(BackupSettingsDefault, BackupCopySettingsToQueryDropsAResetCustomSetting)
 {
     const String query = "BACKUP TABLE t TO Disk('d', 'b') "
                          "SETTINGS SQL_x = 1, SQL_x = DEFAULT, max_threads = 4";
-    ASTPtr holder;
+    MutableASTPtr holder;
     ASTBackupQuery * backup_query = parseBackupQuery(holder, query);
     ASSERT_NE(nullptr, backup_query) << "query: " << query;
 
@@ -168,7 +168,7 @@ TEST(BackupSettingsDefault, BackupCopySettingsToQueryDropsEveryNameOfAResetMerge
     const String query = "BACKUP TABLE t TO Disk('d', 'b') SETTINGS "
                          "merge_tree_enable_block_number_column = 1, merge_tree_enable_block_offset_column = 1, "
                          "merge_tree_allow_experimental_block_number_column = DEFAULT";
-    ASTPtr holder;
+    MutableASTPtr holder;
     ASTBackupQuery * backup_query = parseBackupQuery(holder, query);
     ASSERT_NE(nullptr, backup_query) << "query: " << query;
 
@@ -194,7 +194,7 @@ TEST(BackupSettingsDefault, RestoreCopySettingsToQueryForwardsNoReset)
 {
     const String query = "RESTORE TABLE t FROM Disk('d', 'b') "
                          "SETTINGS max_execution_time = 10, max_execution_time = DEFAULT, restore_uuid = DEFAULT";
-    ASTPtr holder;
+    MutableASTPtr holder;
     ASTBackupQuery * restore_query = parseBackupQuery(holder, query);
     ASSERT_NE(nullptr, restore_query) << "query: " << query;
 
@@ -239,7 +239,7 @@ TEST(BackupSettingsDefault, RestoreCopySettingsToQueryForwardsCreationModesAsStr
     for (const auto & query : queries)
     {
         SCOPED_TRACE(query);
-        ASTPtr holder;
+        MutableASTPtr holder;
         ASTBackupQuery * restore_query = parseBackupQuery(holder, query);
         ASSERT_NE(nullptr, restore_query);
 
@@ -256,7 +256,7 @@ TEST(BackupSettingsDefault, RestoreCopySettingsToQueryForwardsCreationModesAsStr
         }
 
         const String forwarded = restore_query->formatWithSecretsOneLine();
-        ASTPtr reparsed_holder;
+        MutableASTPtr reparsed_holder;
         ASTBackupQuery * reparsed = parseBackupQuery(reparsed_holder, forwarded);
         ASSERT_NE(nullptr, reparsed) << "forwarded: " << forwarded;
         RestoreSettings received = RestoreSettings::fromRestoreQuery(*reparsed);
@@ -298,13 +298,13 @@ TEST(BackupSettingsDefault, AsyncIsTheLastValueUnlessReset)
     {
         SCOPED_TRACE(test_case.settings);
 
-        ASTPtr backup_holder;
+        MutableASTPtr backup_holder;
         ASTBackupQuery * backup_query
             = parseBackupQuery(backup_holder, String("BACKUP TABLE t TO Disk('d', 'b') SETTINGS ") + test_case.settings);
         ASSERT_NE(nullptr, backup_query);
         EXPECT_EQ(test_case.expected, BackupSettings::fromBackupQuery(*backup_query).async);
 
-        ASTPtr restore_holder;
+        MutableASTPtr restore_holder;
         ASTBackupQuery * restore_query
             = parseBackupQuery(restore_holder, String("RESTORE TABLE t FROM Disk('d', 'b') SETTINGS ") + test_case.settings);
         ASSERT_NE(nullptr, restore_query);

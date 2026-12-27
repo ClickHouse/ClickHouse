@@ -41,7 +41,7 @@ ASTPtr processColumnTransformersImpl(
 
     TranslateQualifiedNamesVisitor::Data visitor_data(source_columns_set, tables_with_columns);
     TranslateQualifiedNamesVisitor visitor(visitor_data);
-    auto columns_ast = query_columns->clone();
+    ASTPtr columns_ast = query_columns->clone();
     visitor.visit(columns_ast);
 
     return columns_ast;

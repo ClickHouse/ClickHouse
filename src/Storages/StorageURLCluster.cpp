@@ -139,7 +139,7 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
     if (!table_function)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected SELECT query from table function urlCluster, got '{}'", query->formatForErrorMessage());
 
-    auto * expression_list = table_function->arguments->as<ASTExpressionList>();
+    const auto * expression_list = table_function->arguments->as<ASTExpressionList>();
     if (!expression_list || expression_list->children.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected SELECT query from table function urlCluster, got '{}'", query->formatForErrorMessage());
 
@@ -155,7 +155,7 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
     /// by the `parallel_replicas_for_cluster_engines` setting, rename it to the Cluster variant
     /// (`urlCluster`) and prepend the cluster name argument. This ensures that on the shard,
     /// `TableFunctionURLCluster` is used, which correctly handles `distributed_processing`.
-    ASTs & args = expression_list->children;
+    ASTs & args = table_function->mutableChild(table_function->arguments).children;
     if (!endsWith(table_function->name, "Cluster"))
     {
         args.insert(args.begin(), make_intrusive<ASTLiteral>(target_cluster_name));

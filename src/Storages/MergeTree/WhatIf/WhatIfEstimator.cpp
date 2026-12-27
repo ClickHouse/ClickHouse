@@ -336,29 +336,28 @@ WhatIfResult buildResultWithoutScan(const MergeTreeData & data, const Hypothetic
 }
 
 /// Drop the inner-SELECT settings we pin for a deterministic local baseline
-void stripWhatIfControlledSettings(IAST * node)
+void stripWhatIfControlledSettings(IAST & node)
 {
-    if (!node)
-        return;
-
-    if (auto * select = node->as<ASTSelectQuery>())
+    if (auto * select = node.as<ASTSelectQuery>())
     {
-        if (auto settings_ast = select->settings())
+        const IAST * settings_ast = select->settings().get();
+        if (settings_ast && settings_ast->as<ASTSetQuery>())
         {
-            if (auto * set_query = settings_ast->as<ASTSetQuery>())
-                std::erase_if(set_query->changes, [](const auto & change)
-                {
-                    /// keep the estimate local
-                    return change.name == "force_optimize_projection_name"
-                        || change.name == "preferred_optimize_projection_name"
-                        || change.name == "enable_parallel_replicas"
-                        || change.name == "allow_experimental_parallel_reading_from_replicas";
-                });
+            auto & set_query = select->mutableChild(settings_ast).as<ASTSetQuery &>();
+            std::erase_if(set_query.changes, [](const auto & change)
+            {
+                /// keep the estimate local
+                return change.name == "force_optimize_projection_name"
+                    || change.name == "preferred_optimize_projection_name"
+                    || change.name == "enable_parallel_replicas"
+                    || change.name == "allow_experimental_parallel_reading_from_replicas";
+            });
         }
     }
 
-    for (const auto & child : node->children)
-        stripWhatIfControlledSettings(child.get());
+    for (size_t i = 0; i < node.children.size(); ++i)
+        if (node.children[i])
+            stripWhatIfControlledSettings(node.mutableChild(i));
 }
 
 /// Check applicability, then try empirical → statistical → applicability_only
@@ -512,7 +511,7 @@ WhatIfResult estimateHypotheticalObjects(
     local_context->resetSettingsToDefaultValue({"force_optimize_projection_name", "preferred_optimize_projection_name"});
 
     auto select_query_copy = select_query->clone();
-    stripWhatIfControlledSettings(select_query_copy.get());
+    stripWhatIfControlledSettings(*select_query_copy);
 
     /// the plans of the statement cannot see hypothetical projections, so a forced projection must not fail them
     local_context->setSkipForcedProjectionCheck();

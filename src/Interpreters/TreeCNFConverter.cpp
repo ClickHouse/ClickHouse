@@ -44,7 +44,7 @@ size_t countAtoms(const ASTPtr & node)
 void splitMultiLogic(ASTPtr & node)
 {
     checkStackSize();
-    auto * func = node->as<ASTFunction>();
+    const auto * func = node->as<ASTFunction>();
 
     if (func && (func->name == "and" || func->name == "or"))
     {
@@ -60,13 +60,13 @@ void splitMultiLogic(ASTPtr & node)
             node = res;
         }
 
-        auto * new_func = node->as<ASTFunction>();
-        for (auto & child : new_func->arguments->children)
+        const auto * new_func = node->as<ASTFunction>();
+        for (auto & child : new_func->arguments->assumeMutableRef().children)
             splitMultiLogic(child);
     }
     else if (func && func->name == "not")
     {
-        for (auto & child : func->arguments->children)
+        for (auto & child : func->arguments->assumeMutableRef().children)
             splitMultiLogic(child);
     }
 }
@@ -75,7 +75,7 @@ void splitMultiLogic(ASTPtr & node)
 void traversePushNot(ASTPtr & node, bool add_negation)
 {
     checkStackSize();
-    auto * func = node->as<ASTFunction>();
+    const auto * func = node->as<ASTFunction>();
 
     if (func && (func->name == "and" || func->name == "or"))
     {
@@ -91,8 +91,8 @@ void traversePushNot(ASTPtr & node, bool add_negation)
                 func->arguments->children[1]->clone());
         }
 
-        auto * new_func = node->as<ASTFunction>();
-        for (auto & child : new_func->arguments->children)
+        const auto * new_func = node->as<ASTFunction>();
+        for (auto & child : new_func->arguments->assumeMutableRef().children)
             traversePushNot(child, add_negation);
     }
     else if (func && func->name == "not")
@@ -118,11 +118,11 @@ bool traversePushOr(ASTPtr & node, size_t num_atoms, size_t max_atoms)
         return false;
 
     checkStackSize();
-    auto * func = node->as<ASTFunction>();
+    const auto * func = node->as<ASTFunction>();
 
     if (func && (func->name == "or" || func->name == "and"))
     {
-        for (auto & child : func->arguments->children)
+        for (auto & child : func->arguments->assumeMutableRef().children)
             if (!traversePushOr(child, num_atoms, max_atoms))
                 return false;
     }
@@ -133,8 +133,8 @@ bool traversePushOr(ASTPtr & node, size_t num_atoms, size_t max_atoms)
         size_t and_node_id = func->arguments->children.size();
         for (size_t i = 0; i < func->arguments->children.size(); ++i)
         {
-            auto & child = func->arguments->children[i];
-            auto * and_func = child->as<ASTFunction>();
+            const auto & child = func->arguments->children[i];
+            const auto * and_func = child->as<ASTFunction>();
             if (and_func && and_func->name == "and")
                 and_node_id = i;
         }
@@ -168,10 +168,10 @@ void traverseCNF(const ASTPtr & node, CNFQuery::AndGroup & and_group, CNFQuery::
 {
     checkStackSize();
 
-    auto * func = node->as<ASTFunction>();
+    const auto * func = node->as<ASTFunction>();
     if (func && func->name == "and")
     {
-        for (auto & child : func->arguments->children)
+        for (const auto & child : func->arguments->children)
         {
             CNFQuery::OrGroup group;
             traverseCNF(child, and_group, group);
@@ -181,7 +181,7 @@ void traverseCNF(const ASTPtr & node, CNFQuery::AndGroup & and_group, CNFQuery::
     }
     else if (func && func->name == "or")
     {
-        for (auto & child : func->arguments->children)
+        for (const auto & child : func->arguments->children)
         {
             traverseCNF(child, and_group, or_group);
         }
@@ -211,7 +211,7 @@ void traverseCNF(const ASTPtr & node, CNFQuery::AndGroup & result)
 std::optional<CNFQuery> TreeCNFConverter::tryConvertToCNF(
     const IAST * query, size_t max_growth_multiplier)
 {
-    auto cnf = query->clone();
+    ASTPtr cnf = query->clone();
     size_t num_atoms = countAtoms(cnf);
 
     splitMultiLogic(cnf);
@@ -263,40 +263,41 @@ ASTPtr TreeCNFConverter::fromCNF(const CNFQuery & cnf)
         }
         else if (group.size() > 1)
         {
-            or_groups.push_back(makeASTOperator("or"));
-            auto * func = or_groups.back()->as<ASTFunction>();
+            auto func = makeASTOperator("or");
+            auto & arguments = func->mutableChild(func->arguments).children;
             for (const auto & atom : group)
             {
                 if (atom.negative)
-                    func->arguments->children.push_back(makeASTOperator("not", atom.ast->clone()));
+                    arguments.push_back(makeASTOperator("not", atom.ast->clone()));
                 else
-                    func->arguments->children.push_back(atom.ast->clone());
+                    arguments.push_back(atom.ast->clone());
             }
+            or_groups.push_back(std::move(func));
         }
     }
 
     if (or_groups.size() == 1)
         return or_groups.front();
 
-    ASTPtr res = makeASTOperator("and");
-    auto * func = res->as<ASTFunction>();
+    auto res = makeASTOperator("and");
+    auto & arguments = res->mutableChild(res->arguments).children;
     for (const auto & group : or_groups)
-        func->arguments->children.push_back(group);
+        arguments.push_back(group);
 
     return res;
 }
 
 static void pushPullNotInAtom(CNFQueryAtomicFormula & atom, const std::unordered_map<std::string, std::string> & inverse_relations)
 {
-    auto * func = atom.ast->as<ASTFunction>();
+    const auto * func = atom.ast->as<ASTFunction>();
     if (!func)
         return;
     if (auto it = inverse_relations.find(func->name); it != std::end(inverse_relations))
     {
         /// inverse func
-        atom.ast = atom.ast->clone();
-        auto * new_func = atom.ast->as<ASTFunction>();
-        new_func->name = it->second;
+        auto new_ast = atom.ast->clone();
+        new_ast->as<ASTFunction &>().name = it->second;
+        atom.ast = std::move(new_ast);
         /// add not
         atom.negative = !atom.negative;
     }

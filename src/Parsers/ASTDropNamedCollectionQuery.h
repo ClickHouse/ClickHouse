@@ -15,7 +15,7 @@ public:
 
     String getID(char) const override { return "DropNamedCollectionQuery"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTDropNamedCollectionQuery>(clone()); }
 

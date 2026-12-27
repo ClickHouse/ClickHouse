@@ -16,7 +16,7 @@ namespace DB
 {
 namespace
 {
-    bool parseRenameTo(IParserBase::Pos & pos, Expected & expected, boost::intrusive_ptr<ASTUserNameWithHost> & new_name)
+    bool parseRenameTo(IParserBase::Pos & pos, Expected & expected, boost::intrusive_ptr<const ASTUserNameWithHost> & new_name)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -27,7 +27,7 @@ namespace
             if (!ParserUserNameWithHost(/*allow_query_parameter=*/ true, /*parse_host_pattern=*/ false).parse(pos, new_name_ast, expected))
                 return false;
 
-            new_name = boost::static_pointer_cast<ASTUserNameWithHost>(new_name_ast);
+            new_name = boost::static_pointer_cast<const ASTUserNameWithHost>(new_name_ast);
             return true;
         });
     }
@@ -42,7 +42,7 @@ namespace
             if (!elements_p.parse(pos, ast, expected))
                 return false;
 
-            settings = boost::static_pointer_cast<ASTSettingsProfileElements>(ast);
+            settings = boost::static_pointer_cast<ASTSettingsProfileElements>(IAST::mutate(std::move(ast)));
             return true;
         });
     }
@@ -56,7 +56,7 @@ namespace
             if (!elements_p.parse(pos, ast, expected))
                 return false;
 
-            alter_settings = boost::static_pointer_cast<ASTAlterSettingsProfileElements>(ast);
+            alter_settings = boost::static_pointer_cast<ASTAlterSettingsProfileElements>(IAST::mutate(std::move(ast)));
             return true;
         });
     }
@@ -106,9 +106,9 @@ bool ParserCreateRoleQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     ASTPtr names_ast;
     if (!ParserUserNamesWithHost(/*allow_query_parameter=*/ true, /*parse_host_pattern=*/ false).parse(pos, names_ast, expected))
         return false;
-    auto names = boost::static_pointer_cast<ASTUserNamesWithHost>(names_ast);
+    auto names = boost::static_pointer_cast<const ASTUserNamesWithHost>(names_ast);
 
-    boost::intrusive_ptr<ASTUserNameWithHost> new_name;
+    boost::intrusive_ptr<const ASTUserNameWithHost> new_name;
     boost::intrusive_ptr<ASTSettingsProfileElements> settings;
     boost::intrusive_ptr<ASTAlterSettingsProfileElements> alter_settings;
     String cluster;

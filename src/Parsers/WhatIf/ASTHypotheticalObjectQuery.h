@@ -42,7 +42,7 @@ public:
     bool if_exists{false};
 
     String getID(char delim) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     QueryKind getQueryKind() const override
     {
         return kind == Create ? QueryKind::Create : QueryKind::Drop;
@@ -50,6 +50,14 @@ public:
 
 protected:
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &index_decl);
+        f(nullptr, &projection_decl);
+        f(nullptr, &object_name);
+        ASTQueryWithTableAndOutput::forEachPointerToChild(f);
+    }
 };
 
 }

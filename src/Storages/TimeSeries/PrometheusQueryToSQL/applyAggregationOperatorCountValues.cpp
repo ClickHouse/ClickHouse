@@ -119,8 +119,7 @@ SQLQueryPiece applyAggregationOperatorCountValues(
             SQLSubquery{context.subqueries.size(), std::move(vector_argument.select_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-        builder.select_list.back()->setAlias(ColumnNames::OriginalGroup);
+        builder.select_list.push_back(setAlias(make_intrusive<ASTIdentifier>(ColumnNames::Group), ColumnNames::OriginalGroup));
 
         auto array_join = makeASTFunction(
             "arrayJoin",
@@ -130,13 +129,12 @@ SQLQueryPiece applyAggregationOperatorCountValues(
                 make_intrusive<ASTIdentifier>(ColumnNames::Values)));
         array_join->setAlias(SAMPLE);
 
-        builder.select_list.push_back(makeASTFunction("tupleElement", std::move(array_join), make_intrusive<ASTLiteral>(1u)));
-        builder.select_list.back()->setAlias(TIME_INDEX);
+        builder.select_list.push_back(setAlias(makeASTFunction("tupleElement", std::move(array_join), make_intrusive<ASTLiteral>(1u)), TIME_INDEX));
 
         auto sample_value = makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>(SAMPLE), make_intrusive<ASTLiteral>(2u));
-        builder.select_list.push_back(
-            makeASTFunction("timeSeriesPrometheusValueToString", makeASTFunction("assumeNotNull", sample_value->clone())));
-        builder.select_list.back()->setAlias(LABEL_VALUE);
+        builder.select_list.push_back(setAlias(
+            makeASTFunction("timeSeriesPrometheusValueToString", makeASTFunction("assumeNotNull", sample_value->clone())),
+            LABEL_VALUE));
 
         builder.where = makeASTFunction("isNotNull", std::move(sample_value));
         unrolled_query = builder.getSelectQuery();
@@ -149,8 +147,7 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(unrolled_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        builder.select_list.push_back(setValueLabel(make_intrusive<ASTIdentifier>(ColumnNames::OriginalGroup), label_name));
-        builder.select_list.back()->setAlias(SET_GROUP);
+        builder.select_list.push_back(setAlias(setValueLabel(make_intrusive<ASTIdentifier>(ColumnNames::OriginalGroup), label_name), SET_GROUP));
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(TIME_INDEX));
 
         relabeled_query = builder.getSelectQuery();
@@ -163,12 +160,11 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(relabeled_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        builder.select_list.push_back(
-            transformGroup(operator_node, make_intrusive<ASTIdentifier>(SET_GROUP), label_name, res.metric_name_count));
-        builder.select_list.back()->setAlias(ColumnNames::NewGroup);
+        builder.select_list.push_back(setAlias(
+            transformGroup(operator_node, make_intrusive<ASTIdentifier>(SET_GROUP), label_name, res.metric_name_count),
+            ColumnNames::NewGroup));
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(TIME_INDEX));
-        builder.select_list.push_back(makeASTFunction("count"));
-        builder.select_list.back()->setAlias(VALUE_COUNT);
+        builder.select_list.push_back(setAlias(makeASTFunction("count"), VALUE_COUNT));
 
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(TIME_INDEX));
@@ -184,9 +180,10 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         builder.from_table = context.subqueries.back().name;
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.push_back(makeASTFunction(
-            "groupArray", makeASTFunction("tuple", make_intrusive<ASTIdentifier>(TIME_INDEX), make_intrusive<ASTIdentifier>(VALUE_COUNT))));
-        builder.select_list.back()->setAlias(COUNT_PAIRS);
+        builder.select_list.push_back(setAlias(
+            makeASTFunction(
+                "groupArray", makeASTFunction("tuple", make_intrusive<ASTIdentifier>(TIME_INDEX), make_intrusive<ASTIdentifier>(VALUE_COUNT))),
+            COUNT_PAIRS));
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
 
         paired_query = builder.getSelectQuery();
@@ -200,19 +197,20 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         builder.from_table = context.subqueries.back().name;
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.push_back(makeASTFunction(
-            "mapFromArrays",
+        builder.select_list.push_back(setAlias(
             makeASTFunction(
-                "arrayMap",
-                makeASTLambda(
-                    {"pair"}, makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("pair"), make_intrusive<ASTLiteral>(1u))),
-                make_intrusive<ASTIdentifier>(COUNT_PAIRS)),
-            makeASTFunction(
-                "arrayMap",
-                makeASTLambda(
-                    {"pair"}, makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("pair"), make_intrusive<ASTLiteral>(2u))),
-                make_intrusive<ASTIdentifier>(COUNT_PAIRS))));
-        builder.select_list.back()->setAlias(COUNTS);
+                "mapFromArrays",
+                makeASTFunction(
+                    "arrayMap",
+                    makeASTLambda(
+                        {"pair"}, makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("pair"), make_intrusive<ASTLiteral>(1u))),
+                    make_intrusive<ASTIdentifier>(COUNT_PAIRS)),
+                makeASTFunction(
+                    "arrayMap",
+                    makeASTLambda(
+                        {"pair"}, makeASTFunction("tupleElement", make_intrusive<ASTIdentifier>("pair"), make_intrusive<ASTLiteral>(2u))),
+                    make_intrusive<ASTIdentifier>(COUNT_PAIRS))),
+            COUNTS));
 
         packed_query = builder.getSelectQuery();
     }
@@ -223,8 +221,7 @@ SQLQueryPiece applyAggregationOperatorCountValues(
         context.subqueries.emplace_back(SQLSubquery{context.subqueries.size(), std::move(packed_query), SQLSubqueryType::TABLE});
         builder.from_table = context.subqueries.back().name;
 
-        builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup));
-        builder.select_list.back()->setAlias(ColumnNames::Group);
+        builder.select_list.push_back(setAlias(make_intrusive<ASTIdentifier>(ColumnNames::NewGroup), ColumnNames::Group));
 
         const size_t num_steps = stepsInTimeSeriesRange(res.start_time, res.end_time, res.step);
         auto grid_indices = makeASTFunction("range", make_intrusive<ASTLiteral>(1u), make_intrusive<ASTLiteral>(num_steps + 1));
@@ -234,9 +231,9 @@ SQLQueryPiece applyAggregationOperatorCountValues(
             timeSeriesScalarASTCast(std::move(count_at_index)),
             timeSeriesScalarToAST(0));
 
-        builder.select_list.push_back(
-            makeASTFunction("arrayMap", makeASTLambda({"i"}, std::move(nullable_count)), std::move(grid_indices)));
-        builder.select_list.back()->setAlias(ColumnNames::Values);
+        builder.select_list.push_back(setAlias(
+            makeASTFunction("arrayMap", makeASTLambda({"i"}, std::move(nullable_count)), std::move(grid_indices)),
+            ColumnNames::Values));
 
         res.select_query = builder.getSelectQuery();
     }

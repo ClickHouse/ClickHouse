@@ -14,24 +14,24 @@ class ASTProjectionDeclaration : public IAST
 {
 public:
     String name;
-    IAST * query = nullptr;
-    IAST * index = nullptr;
-    ASTFunction * type = nullptr;
-    ASTSetQuery * with_settings = nullptr;
+    const IAST * query = nullptr;
+    const IAST * index = nullptr;
+    const ASTFunction * type = nullptr;
+    const ASTSetQuery * with_settings = nullptr;
 
     String getID(char) const override { return "Projection"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(&query, nullptr);
         f(&index, nullptr);
-        f(reinterpret_cast<IAST **>(&type), nullptr);
-        f(reinterpret_cast<IAST **>(&with_settings), nullptr);
+        f(reinterpret_cast<const IAST **>(&type), nullptr);
+        f(reinterpret_cast<const IAST **>(&with_settings), nullptr);
     }
 
     /// everything after the name, so a statement that prints the name itself can reuse it

@@ -456,7 +456,7 @@ NamesWithAliases TableJoin::getNamesWithAliases(const NameSet & required_columns
 
 ASTPtr TableJoin::leftKeysList() const
 {
-    ASTPtr keys_list = make_intrusive<ASTExpressionList>();
+    auto keys_list = make_intrusive<ASTExpressionList>();
     keys_list->children = key_asts_left;
 
     for (const auto & clause : clauses)
@@ -469,7 +469,7 @@ ASTPtr TableJoin::leftKeysList() const
 
 ASTPtr TableJoin::rightKeysList() const
 {
-    ASTPtr keys_list = make_intrusive<ASTExpressionList>();
+    auto keys_list = make_intrusive<ASTExpressionList>();
 
     if (hasOn())
         keys_list->children = key_asts_right;
@@ -1188,8 +1188,11 @@ static void addJoinConditionWithAnd(ASTPtr & current_cond, const ASTPtr & new_co
         /// no conditions, set new one
         current_cond = new_cond;
     else if (const auto * func = current_cond->as<ASTFunction>(); func && func->name == "and")
+    {
         /// already have `and` in condition, just add new argument
-        func->arguments->children.push_back(new_cond);
+        auto & and_function = IAST::mutateInPlace(current_cond).as<ASTFunction &>();
+        and_function.mutableChild(and_function.arguments).children.push_back(new_cond);
+    }
     else
         /// already have some conditions, unite it with `and`
         current_cond = makeASTOperator("and", current_cond, new_cond);

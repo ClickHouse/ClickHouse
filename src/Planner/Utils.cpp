@@ -310,24 +310,24 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     }
 }
 
-ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name)
+MutableASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name)
 {
     auto & query_node_typed = query_node->as<QueryNode &>();
 
     // In case of cross-replication we don't know what database is used for the table.
     // Each shard will use the default database (in the case of cross-replication shards may have different defaults).
-    auto result_ast = query_node_typed.toAST({
+    ASTPtr result_ast = query_node_typed.toAST({
         .qualify_indentifiers_with_database = false,
         .set_subquery_cte_name = set_subquery_cte_name
     });
 
     while (true)
     {
-        if (auto * /*select_query*/ _ = result_ast->as<ASTSelectQuery>())
+        if (const auto * /*select_query*/ _ = result_ast->as<ASTSelectQuery>())
             break;
-        if (auto * select_with_union = result_ast->as<ASTSelectWithUnionQuery>())
+        if (const auto * select_with_union = result_ast->as<ASTSelectWithUnionQuery>())
             result_ast = select_with_union->list_of_selects->children.at(0);
-        else if (auto * subquery = result_ast->as<ASTSubquery>())
+        else if (const auto * subquery = result_ast->as<ASTSubquery>())
             result_ast = subquery->children.at(0);
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Query node invalid conversion to select query");
@@ -336,7 +336,8 @@ ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subq
     if (result_ast == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query node invalid conversion to select query");
 
-    return result_ast;
+    /// The nodes around the `SELECT` are released, so nothing else refers to it, and it is returned without a copy.
+    return IAST::mutate(std::move(result_ast));
 }
 
 namespace
@@ -365,14 +366,16 @@ namespace
 /// See https://github.com/ClickHouse/ClickHouse/issues/74324.
 void deduplicateProjectionAliases(ASTSelectQuery & select_query)
 {
-    auto projection_ast = select_query.select();
-    if (!projection_ast)
+    if (!select_query.select())
         return;
 
+    auto & projection_ast = select_query.mutableChild(select_query.refSelect());
+
     std::unordered_map<String, IASTHash> alias_to_first_body_hash;
-    for (auto & child : projection_ast->children)
+    for (size_t i = 0; i < projection_ast.children.size(); ++i)
     {
-        auto * with_alias = dynamic_cast<ASTWithAlias *>(child.get());
+        const auto & child = projection_ast.children[i];
+        const auto * with_alias = dynamic_cast<const ASTWithAlias *>(child.get());
         if (!with_alias)
             continue;
         const auto & alias = with_alias->alias;
@@ -385,7 +388,7 @@ void deduplicateProjectionAliases(ASTSelectQuery & select_query)
         const auto body_hash = child->getTreeHash(/*ignore_aliases=*/true);
         auto [it, inserted] = alias_to_first_body_hash.emplace(alias, body_hash);
         if (!inserted && it->second != body_hash)
-            with_alias->setAlias(String());
+            projection_ast.mutableChild(i).setAlias(String());
     }
 }
 
@@ -393,52 +396,59 @@ void deduplicateProjectionAliases(ASTSelectQuery & select_query)
 /// nested subqueries. Each subquery is its own alias scope and the whole AST is
 /// re-analyzed on the remote replica, so the duplicate-alias conflict can occur at
 /// any nesting level — not just the top-level `SELECT` that is dispatched.
-void deduplicateProjectionAliasesRecursive(const ASTPtr & ast)
+void deduplicateProjectionAliasesRecursive(IAST & ast)
 {
-    if (!ast)
-        return;
-
-    if (auto * select_query = ast->as<ASTSelectQuery>())
+    if (auto * select_query = ast.as<ASTSelectQuery>())
         deduplicateProjectionAliases(*select_query);
 
-    for (const auto & child : ast->children)
-        deduplicateProjectionAliasesRecursive(child);
+    for (size_t i = 0; i < ast.children.size(); ++i)
+        if (ast.children[i])
+            deduplicateProjectionAliasesRecursive(ast.mutableChild(i));
 }
 
 /// Calls of lambdas are already replaced by their bodies, so a call named like a lambda alias visible there is a call of the real
 /// function, but the receiver would take it for the lambda. Strips such aliases, returns the functions called in the scope.
-NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const ContextPtr & context)
+/// The scope is made of the given nodes, which are taken for modification (copy-on-write) on the way down.
+NameSet stripAliasesOfLambdasNamedLikeFunctions(std::vector<IAST *> nodes_to_visit, const ContextPtr & context)
 {
     NameSet called_functions;
     std::vector<ASTFunction *> aliased_lambdas;
 
-    ASTs nodes_to_visit = scope_nodes;
+    auto mutable_children = [](IAST & node)
+    {
+        std::vector<IAST *> result;
+        result.reserve(node.children.size());
+        for (size_t i = 0; i < node.children.size(); ++i)
+            if (node.children[i])
+                result.push_back(&node.mutableChild(i));
+        return result;
+    };
+
     while (!nodes_to_visit.empty())
     {
-        auto node = std::move(nodes_to_visit.back());
+        IAST * node = nodes_to_visit.back();
         nodes_to_visit.pop_back();
-        if (!node)
-            continue;
 
-        if (const auto * table_expression = node->as<ASTTableExpression>())
+        if (auto * table_expression = node->as<ASTTableExpression>())
         {
             /// The text inside a table function can be unresolved, e.g. a query in `view` that calls its own lambda.
-            nodes_to_visit.push_back(table_expression->subquery);
+            if (table_expression->subquery)
+                nodes_to_visit.push_back(&table_expression->mutableChild(table_expression->subquery));
             continue;
         }
 
-        if (const auto * select_with_union = node->as<ASTSelectWithUnionQuery>())
+        if (auto * select_with_union = node->as<ASTSelectWithUnionQuery>())
         {
             auto operands_context = ApplyWithSubqueryVisitor::getSetOperationContext(
                 select_with_union->list_of_selects->children, select_with_union->settings_ast, context);
-            called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions(select_with_union->children, operands_context));
+            called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions(mutable_children(*select_with_union), operands_context));
             continue;
         }
 
-        if (const auto * select = node->as<ASTSelectQuery>())
+        if (auto * select = node->as<ASTSelectQuery>())
         {
             auto select_context = ApplyWithSubqueryVisitor::getSubqueryContext(select->settings(), context);
-            auto functions_called_in_select = stripAliasesOfLambdasNamedLikeFunctions(select->children, select_context);
+            auto functions_called_in_select = stripAliasesOfLambdasNamedLikeFunctions(mutable_children(*select), select_context);
             if (select_context->getSettingsRef()[Setting::enable_global_with_statement])
                 called_functions.merge(functions_called_in_select);
             continue;
@@ -452,7 +462,9 @@ NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const 
                     aliased_lambdas.push_back(function);
 
                 /// The first argument is the list of parameters in the form `tuple(x)`, it is not a call.
-                called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions({function->arguments->children.back()}, context));
+                auto & arguments = function->mutableChild(function->arguments);
+                IAST & body = arguments.mutableChild(arguments.children.size() - 1);
+                called_functions.merge(stripAliasesOfLambdasNamedLikeFunctions({&body}, context));
                 continue;
             }
 
@@ -461,7 +473,8 @@ NameSet stripAliasesOfLambdasNamedLikeFunctions(const ASTs & scope_nodes, const 
                 called_functions.insert(function->name);
         }
 
-        nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+        auto children = mutable_children(*node);
+        nodes_to_visit.insert(nodes_to_visit.end(), children.begin(), children.end());
     }
 
     for (auto * lambda : aliased_lambdas)
@@ -481,8 +494,12 @@ ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node)
     /// Removing cte_name forces subquery to be always printed.
     auto ast = queryNodeToSelectQuery(query_node, /*set_subquery_cte_name=*/false);
 
-    deduplicateProjectionAliasesRecursive(ast);
-    stripAliasesOfLambdasNamedLikeFunctions(ast->children, query_node->as<QueryNode &>().getContext());
+    deduplicateProjectionAliasesRecursive(*ast);
+    std::vector<IAST *> top_level_nodes;
+    for (size_t i = 0; i < ast->children.size(); ++i)
+        if (ast->children[i])
+            top_level_nodes.push_back(&ast->mutableChild(i));
+    stripAliasesOfLambdasNamedLikeFunctions(std::move(top_level_nodes), query_node->as<QueryNode &>().getContext());
 
     return ast;
 }

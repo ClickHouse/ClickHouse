@@ -28,7 +28,7 @@ class ASTShowCreateAccessEntityQuery : public ASTQueryWithOutput
 public:
     AccessEntityType type{};
     Strings names;
-    boost::intrusive_ptr<ASTRowPolicyNames> row_policy_names;
+    boost::intrusive_ptr<const ASTRowPolicyNames> row_policy_names;
 
     bool current_quota = false;
     bool current_user = false;
@@ -38,7 +38,7 @@ public:
     std::optional<std::pair<String, String>> database_and_table_name;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     void replaceEmptyDatabase(const String & current_database);
 

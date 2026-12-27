@@ -96,16 +96,22 @@ namespace
         return {};
     }
 
-    /// Replaces references to the `metric_name` column with a string literal, in place.
-    void substituteMetricNameInPlace(ASTPtr & node, const String & metric_name_value)
+    bool isMetricNameColumn(const IAST & node)
     {
-        if (const auto * identifier = node->as<ASTIdentifier>(); identifier && (identifier->name() == TimeSeriesColumnNames::MetricName))
+        const auto * identifier = node.as<ASTIdentifier>();
+        return identifier && (identifier->name() == TimeSeriesColumnNames::MetricName);
+    }
+
+    /// Replaces references to the `metric_name` column among the descendants of `node` with a string literal, in place.
+    void substituteMetricNameInPlace(IAST & node, const String & metric_name_value)
+    {
+        for (size_t i = 0; i != node.children.size(); ++i)
         {
-            node = make_intrusive<ASTLiteral>(metric_name_value);
-            return;
+            if (isMetricNameColumn(*node.children[i]))
+                node.children[i] = make_intrusive<ASTLiteral>(metric_name_value);
+            else
+                substituteMetricNameInPlace(node.mutableChild(i), metric_name_value);
         }
-        for (auto & child : node->children)
-            substituteMetricNameInPlace(child, metric_name_value);
     }
 
     /// Returns the type of the second component of a two-component tuple type, otherwise null.
@@ -183,8 +189,16 @@ std::optional<TimeSeriesIDRanges> tryGetTimeSeriesIDRanges(
     {
         TimeSeriesIDRange range;
         /// Substitute the metric name for the `metric_name` column, for example sipHash64(metric_name) -> sipHash64('my_metric').
-        range.first_component = first_component->clone();
-        substituteMetricNameInPlace(range.first_component, metric_name);
+        if (isMetricNameColumn(*first_component))
+        {
+            range.first_component = make_intrusive<ASTLiteral>(metric_name);
+        }
+        else
+        {
+            auto first_component_of_range = first_component->clone();
+            substituteMetricNameInPlace(*first_component_of_range, metric_name);
+            range.first_component = std::move(first_component_of_range);
+        }
         range.metric_name = std::move(metric_name);
         range.min_second_component = min_max_second_component->first->clone();
         range.max_second_component = min_max_second_component->second->clone();
@@ -225,10 +239,11 @@ ASTPtr makeIDOutOfRangesCondition(const ASTPtr & id, const TimeSeriesIDRanges & 
 
     auto first_components = make_intrusive<ASTFunction>();
     first_components->name = "tuple";
-    first_components->arguments = make_intrusive<ASTExpressionList>();
-    first_components->children.push_back(first_components->arguments);
+    auto first_components_arguments = make_intrusive<ASTExpressionList>();
     for (const auto & range : ranges)
-        first_components->arguments->children.push_back(range.first_component->clone());
+        first_components_arguments->children.push_back(range.first_component->clone());
+    first_components->arguments = first_components_arguments;
+    first_components->children.push_back(std::move(first_components_arguments));
 
     return makeASTFunction("notIn", makeASTFunction("tupleElement", id->clone(), make_intrusive<ASTLiteral>(UInt64{1})), std::move(first_components));
 }

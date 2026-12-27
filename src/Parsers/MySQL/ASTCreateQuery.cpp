@@ -15,7 +15,7 @@ namespace DB
 namespace MySQLParser
 {
 
-ASTPtr ASTCreateQuery::clone() const
+MutableASTPtr ASTCreateQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateQuery>(*this);
     res->children.clear();

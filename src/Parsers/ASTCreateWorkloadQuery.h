@@ -39,7 +39,7 @@ public:
 
     String getID(char delim) const override { return "CreateWorkloadQuery" + (delim + getWorkloadName()); }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTCreateWorkloadQuery>(clone()); }
 
@@ -51,6 +51,12 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & format, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &workload_name);
+        f(nullptr, &workload_parent);
+    }
 };
 
 }

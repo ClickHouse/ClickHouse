@@ -30,7 +30,9 @@ namespace ErrorCodes
 BlockIO InterpreterDropAccessEntityQuery::execute()
 {
     const auto updated_query_ptr = removeOnClusterClauseIfNeeded(query_ptr, getContext());
-    auto & query = updated_query_ptr->as<ASTDropAccessEntityQuery &>();
+    /// The query is modified in place (it is the query of this interpreter, or its own copy without `ON CLUSTER`):
+    /// it is distributed `ON CLUSTER` and logged by the caller as it was executed.
+    auto & query = updated_query_ptr->assumeMutableRef().as<ASTDropAccessEntityQuery &>();
 
     /// Masking policies are available only in ClickHouse Cloud. Reject `DROP MASKING POLICY` outright in
     /// open-source builds (including the `IF EXISTS` and `ON CLUSTER` forms), consistently with `CREATE`,

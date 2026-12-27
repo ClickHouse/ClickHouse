@@ -54,7 +54,7 @@ bool DDLMatcherBase::needChildVisit(const ASTPtr & node, const ASTPtr & child)
     if (node->as<ASTStorage>())
         return false;
 
-    if (auto * create = node->as<ASTCreateQuery>())
+    if (const auto * create = node->as<ASTCreateQuery>())
     {
         if (child.get() == create->select)
             return false;

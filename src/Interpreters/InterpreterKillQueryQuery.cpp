@@ -581,7 +581,7 @@ BlockIO InterpreterKillQueryQuery::execute()
 Block InterpreterKillQueryQuery::getSelectResult(const String & columns, const String & table)
 {
     String select_query = "SELECT " + columns + " FROM " + table;
-    auto & where_expression = query_ptr->as<ASTKillQueryQuery>()->where_expression;
+    const auto & where_expression = query_ptr->as<ASTKillQueryQuery>()->where_expression;
     if (where_expression)
         select_query += " WHERE (" + where_expression->formatWithSecretsOneLine() + ")";
 

@@ -15,7 +15,7 @@ public:
 
     String getID(char) const override { return "Foreign Key"; }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTForeignKeyDeclaration>();
         res->name = name;

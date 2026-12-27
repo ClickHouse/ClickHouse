@@ -73,7 +73,7 @@ static bool isHandlerQuery(const ASTPtr & query)
 
 ASTPtr removeOnClusterClauseIfNeeded(const ASTPtr & query, ContextPtr context, const WithoutOnClusterASTRewriteParams & params)
 {
-    auto * query_on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(query.get());
+    const auto * query_on_cluster = dynamic_cast<const ASTQueryWithOnCluster *>(query.get());
 
     if (!query_on_cluster || query_on_cluster->cluster.empty())
         return query;

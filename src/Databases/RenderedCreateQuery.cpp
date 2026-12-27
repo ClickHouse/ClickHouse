@@ -48,21 +48,23 @@ RenderOptions resolveRenderOptions(const ContextPtr & context)
     return options;
 }
 
-RenderedCreateQueryPtr renderCreateQuery(const ASTPtr & ast, const RenderOptions & options, RenderedCreateQueryFields fields)
+RenderedCreateQueryPtr renderCreateQuery(ASTPtr ast, const RenderOptions & options, RenderedCreateQueryFields fields)
 {
     auto rendered = std::make_shared<RenderedCreateQuery>();
     if (!ast)
         return rendered;
 
-    auto * ast_create = ast->as<ASTCreateQuery>();
+    const auto * ast_create = ast->as<ASTCreateQuery>();
 
     rendered->is_dictionary = ast_create && ast_create->is_dictionary;
 
     if (ast_create && !options.show_uuid)
     {
-        ast_create->uuid = UUIDHelpers::Nil;
-        if (ast_create->targets)
-            ast_create->targets->resetInnerUUIDs();
+        auto & mutable_ast_create = IAST::mutateInPlace(ast).as<ASTCreateQuery &>();
+        mutable_ast_create.uuid = UUIDHelpers::Nil;
+        if (mutable_ast_create.targets)
+            mutable_ast_create.mutableChild(mutable_ast_create.targets).resetInnerUUIDs();
+        ast_create = &mutable_ast_create;
     }
 
     if (fields.create_table_query)

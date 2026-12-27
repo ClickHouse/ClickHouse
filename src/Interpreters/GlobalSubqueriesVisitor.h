@@ -56,9 +56,9 @@ public:
 
     static void visit(ASTPtr & ast, Data & data)
     {
-        if (auto * t = ast->as<ASTFunction>())
+        if (auto * t = ast->assumeMutableRef().as<ASTFunction>())
             visit(*t, ast, data);
-        if (auto * t = ast->as<ASTTablesInSelectQueryElement>())
+        if (auto * t = ast->assumeMutableRef().as<ASTTablesInSelectQueryElement>())
             visit(*t, ast, data);
     }
 

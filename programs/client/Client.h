@@ -31,7 +31,7 @@ protected:
 
     bool processWithASTFuzzer(std::string_view full_query) override;
     bool buzzHouse() override;
-    bool processASTFuzzerStep(const String & query_to_execute, const ASTPtr & parsed_query);
+    bool processASTFuzzerStep(const String & query_to_execute, IAST & parsed_query);
 
 #if USE_JWT_CPP && USE_SSL
     void login();

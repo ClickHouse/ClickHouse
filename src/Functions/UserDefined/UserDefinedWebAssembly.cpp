@@ -1018,7 +1018,7 @@ WasmFunctionDefinition validateAndGetDefinition(const ASTCreateWasmFunctionQuery
 }
 
 UserDefinedWebAssemblyFunctionFactory::RegisteredFunction
-UserDefinedWebAssemblyFunctionFactory::prepareFunction(ASTPtr create_function_query, WasmModuleManager & module_manager) const
+UserDefinedWebAssemblyFunctionFactory::prepareFunction(MutableASTPtr create_function_query, WasmModuleManager & module_manager) const
 {
     auto * create_query = typeid_cast<ASTCreateWasmFunctionQuery *>(create_function_query.get());
     if (!create_query)
@@ -1064,7 +1064,8 @@ UserDefinedWebAssemblyFunctionFactory::prepareFunction(ASTPtr create_function_qu
 std::shared_ptr<UserDefinedWebAssemblyFunction>
 UserDefinedWebAssemblyFunctionFactory::addOrReplace(ASTPtr create_function_query, WasmModuleManager & module_manager)
 {
-    auto registered_function = prepareFunction(std::move(create_function_query), module_manager);
+    /// The definition can be shared with the storage of the SQL objects, so the hash of the module is filled in a copy of it.
+    auto registered_function = prepareFunction(IAST::mutate(std::move(create_function_query)), module_manager);
     auto wasm_func = registered_function.function;
     addOrReplace(std::move(registered_function));
     return wasm_func;

@@ -8,10 +8,12 @@
 namespace DB
 {
 
+class ASTSelectQuery;
+
 /// analysis of a projection query; keeps the column names and key order that existing parts rely on
 
 /// keeps in the stored query the settings that change what it means
-void storeSettingsOfProjectionQuery(const ASTPtr & query_ast, const ContextPtr & context);
+void storeSettingsOfProjectionQuery(ASTSelectQuery & select_query, const ContextPtr & context);
 
 /// session settings do not change the analysis; with `only_analyze` scalar subqueries are not run and get a default value
 QueryTreeNodePtr buildProjectionQueryTree(const ASTPtr & query_ast, const StoragePtr & source, const ContextPtr & context, bool only_analyze = true);

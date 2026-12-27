@@ -265,7 +265,7 @@ ASTPtr ColumnStatisticsDescription::getAST() const
     auto function_node = make_intrusive<ASTFunction>();
     function_node->name = "STATISTICS";
     function_node->setKind(ASTFunction::Kind::STATISTICS);
-    function_node->arguments = make_intrusive<ASTExpressionList>();
+    auto arguments = make_intrusive<ASTExpressionList>();
 
     for (const auto & [type, desc] : types_to_desc)
     {
@@ -273,10 +273,11 @@ ASTPtr ColumnStatisticsDescription::getAST() const
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown ast");
 
         if (!desc.is_implicit)
-            function_node->arguments->children.push_back(desc.ast);
+            arguments->children.push_back(desc.ast);
     }
 
-    function_node->children.push_back(function_node->arguments);
+    function_node->arguments = arguments;
+    function_node->children.push_back(std::move(arguments));
     return function_node;
 }
 

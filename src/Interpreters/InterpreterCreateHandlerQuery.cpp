@@ -157,6 +157,7 @@ void collectScopeAliases(const IAST & ast, std::unordered_set<String> & aliases)
 /// `AddDefaultDatabaseVisitor` leaves the table name of `joinGet` alone, and `joinGet` resolves a bare name in the current
 /// database of the request. Qualify it, so the handler reads the table its query was checked against.
 /// `scope_aliases` are the aliases of the innermost query that contains `ast`.
+/// The tree is rewritten in place: it is the query of a handler that the caller owns as a whole.
 void qualifyJoinGetTableNames(IAST & ast, const String & database, const std::unordered_set<String> & scope_aliases)
 {
     if (ast.as<ASTSelectQuery>())
@@ -165,14 +166,14 @@ void qualifyJoinGetTableNames(IAST & ast, const String & database, const std::un
         collectScopeAliases(ast, aliases);
         for (const auto & child : ast.children)
             if (child)
-                qualifyJoinGetTableNames(*child, database, aliases);
+                qualifyJoinGetTableNames(child->assumeMutableRef(), database, aliases);
         return;
     }
 
     if (auto * function = ast.as<ASTFunction>(); function && function->arguments && functionIsJoinGet(function->name)
         && !function->arguments->children.empty())
     {
-        auto & table_argument = function->arguments->children[0];
+        auto & table_argument = function->arguments->assumeMutableRef().children[0];
         if (const auto * identifier = table_argument->as<ASTIdentifier>())
         {
             /// A compound identifier is already qualified, and a parameterized name is only known when the handler is invoked.
@@ -187,7 +188,7 @@ void qualifyJoinGetTableNames(IAST & ast, const String & database, const std::un
                 table_argument = make_intrusive<ASTIdentifier>(std::vector<String>{database, identifier->name()});
             }
         }
-        else if (auto * literal = table_argument->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+        else if (auto * literal = table_argument->assumeMutableRef().as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
         {
             auto qualified_table_name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
             if (qualified_table_name && qualified_table_name->database.empty())
@@ -200,10 +201,11 @@ void qualifyJoinGetTableNames(IAST & ast, const String & database, const std::un
 
     for (const auto & child : ast.children)
         if (child)
-            qualifyJoinGetTableNames(*child, database, scope_aliases);
+            qualifyJoinGetTableNames(child->assumeMutableRef(), database, scope_aliases);
 }
 
 /// Qualifies the names with the current database of the user storing the handler, as `CREATE VIEW` does.
+/// The statement is rewritten in place: it is a part of the query of a handler that the caller owns as a whole.
 void qualifyStatement(ASTPtr & statement, const AddDefaultDatabaseVisitor & visitor, const String & database, const ContextPtr & context)
 {
     const size_t max_expanded_ast_elements = context->getSettingsRef()[Setting::max_expanded_ast_elements];
@@ -212,10 +214,10 @@ void qualifyStatement(ASTPtr & statement, const AddDefaultDatabaseVisitor & visi
         /// The full traversal of the visitor expects the common table expressions to be expanded.
         ApplyWithSubqueryVisitor::visit(select, max_expanded_ast_elements);
         visitor.visit(select);
-        qualifyJoinGetTableNames(*select, database, {});
+        qualifyJoinGetTableNames(select->assumeMutableRef(), database, {});
     };
 
-    if (auto * insert = statement->as<ASTInsertQuery>())
+    if (auto * insert = statement->assumeMutableRef().as<ASTInsertQuery>())
     {
         if (!insert->database)
             insert->setDatabase(database);
@@ -321,7 +323,7 @@ void validateHandlerQuery(ASTCreateHandlerQuery & handler, const ContextPtr & co
     const AddDefaultDatabaseVisitor visitor(context, database);
     ContextPtr self_definer_context;
 
-    for (ASTPtr * statement_ptr : getExecutedStatements(handler.query))
+    for (ASTPtr * statement_ptr : getExecutedStatements(handler))
     {
         ASTPtr & statement = *statement_ptr;
         const bool is_select = isSelectShapedStatement(*statement);
@@ -420,7 +422,7 @@ void InterpreterCreateHandlerQuery::checkAccessAndPrepareToStore(
     /// After the validation, so a rejected handler creates no definer clone of an ephemeral user.
     if (create.sql_security)
         InterpreterCreateQuery::processSQLSecurityOption(
-            current_context, create.sql_security->as<ASTSQLSecurity &>(), /* is_materialized_view= */ false, mode);
+            current_context, create.mutableChild<ASTSQLSecurity>(create.sql_security), /* is_materialized_view= */ false, mode);
 }
 
 BlockIO InterpreterCreateHandlerQuery::execute()
@@ -472,11 +474,11 @@ BlockIO InterpreterCreateHandlerQuery::execute()
     auto alter_ast = query.clone();
     auto & alter = alter_ast->as<ASTCreateHandlerQuery &>();
     /// Made once, and kept apart from `alter`, so that every attempt validates the clause as written.
-    ASTPtr processed_sql_security;
+    MutableASTPtr processed_sql_security;
     for (size_t attempt = 0; attempt < SQLDefinedHandlersFactory::max_replicated_write_attempts; ++attempt)
     {
         const String base = factory.prepareAlter(alter.handler_name);
-        auto merged_ast = parseStoredHandlerStatement(base, alter.handler_name);
+        auto merged_ast = IAST::mutate(parseStoredHandlerStatement(base, alter.handler_name));
         auto & merged = merged_ast->as<ASTCreateHandlerQuery &>();
         mergeAlterIntoCreateHandler(merged, alter);
 

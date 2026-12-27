@@ -52,7 +52,7 @@ bool removeJoin(ASTSelectQuery & select, TreeRewriterResult & rewriter_result, C
     if (!hasJoin(select))
         return false;
 
-    select.tables()->children.resize(1);
+    select.mutableChild(select.refTables()).children.resize(1);
 
     /// Also remove GROUP BY cause ExpressionAnalyzer would check if it has all aggregate columns but joined columns would be missed.
     /// The `group_by_all` flag must not survive either: a re-analysis of this rewritten query
@@ -89,18 +89,19 @@ bool removeJoin(ASTSelectQuery & select, TreeRewriterResult & rewriter_result, C
         const size_t left_table_pos = 0;
         /// Test each argument of `and` function and select ones related to only left table
         boost::intrusive_ptr<ASTFunction> new_conj = makeASTOperator("and");
+        auto & new_conj_arguments = new_conj->mutableChild(new_conj->arguments).children;
         for (auto && node : splitConjunctionsAst(where))
         {
             if (membership_collector.getIdentsMembership(node) == left_table_pos)
-                new_conj->arguments->children.push_back(std::move(node));
+                new_conj_arguments.push_back(std::move(node));
         }
 
-        if (new_conj->arguments->children.empty())
+        if (new_conj_arguments.empty())
             /// No identifiers from left table
             query.setExpression(expr, {});
-        else if (new_conj->arguments->children.size() == 1)
+        else if (new_conj_arguments.size() == 1)
             /// Only one expression, lift from `and`
-            query.setExpression(expr, std::move(new_conj->arguments->children[0]));
+            query.setExpression(expr, std::move(new_conj_arguments[0]));
         else
             /// Set new expression
             query.setExpression(expr, std::move(new_conj));
@@ -183,9 +184,10 @@ SharedHeader getHeaderForProcessingStage(
                 }
                 else
                 {
-                    query = query_info.query->clone();
+                    auto query_without_join = query_info.query->clone();
                     TreeRewriterResult new_rewriter_result = *query_info.syntax_analyzer_result;
-                    removeJoin(*query->as<ASTSelectQuery>(), new_rewriter_result, context);
+                    removeJoin(*query_without_join->as<ASTSelectQuery>(), new_rewriter_result, context);
+                    query = std::move(query_without_join);
                 }
             }
 

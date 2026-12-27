@@ -15,7 +15,7 @@ class ASTSelectWithUnionQuery : public ASTQueryWithOutput
 public:
     String getID(char) const override { return "SelectWithUnionQuery"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
@@ -39,6 +39,13 @@ public:
     bool hasQueryParameters() const;
 
     NameToNameMap getQueryParameters() const;
+
+protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &list_of_selects);
+        ASTQueryWithOutput::forEachPointerToChild(f);
+    }
 
 private:
     /// This variable is optional as we want to set it on the first call to hasQueryParameters

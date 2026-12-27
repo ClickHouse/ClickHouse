@@ -10,7 +10,7 @@ namespace DB
 
 void replaceSubcolumnsToGetSubcolumnFunctionInQuery(ASTPtr & ast, const NamesAndTypesList & columns)
 {
-    if (auto * identifier = ast->as<ASTIdentifier>())
+    if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         if (columns.contains(identifier->getColumnName()))
             return;
@@ -22,17 +22,17 @@ void replaceSubcolumnsToGetSubcolumnFunctionInQuery(ASTPtr & ast, const NamesAnd
 
         ast = makeASTFunction("getSubcolumn", make_intrusive<ASTIdentifier>(column_name), make_intrusive<ASTLiteral>(subcolumn_name));
     }
-    else if (auto * node = ast->as<ASTFunction>())
+    else if (const auto * node = ast->as<ASTFunction>())
     {
         if (node->arguments)
         {
-            for (auto & child : node->arguments->children)
+            for (auto & child : node->arguments->assumeMutableRef().children)
                 replaceSubcolumnsToGetSubcolumnFunctionInQuery(child, columns);
         }
     }
     else
     {
-        for (auto & child : ast->children)
+        for (auto & child : ast->assumeMutableRef().children)
             replaceSubcolumnsToGetSubcolumnFunctionInQuery(child, columns);
     }
 }

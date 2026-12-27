@@ -60,7 +60,7 @@ private:
 
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     std::shared_ptr<ElasticsearchConfiguration> configuration;
     ElasticsearchSettings settings_provided_in_call;
@@ -104,17 +104,18 @@ VectorWithMemoryTracking<size_t> TableFunctionElasticsearch::skipAnalysisForArgu
     return result;
 }
 
-void TableFunctionElasticsearch::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionElasticsearch::parseArguments(IAST & ast_function, ContextPtr context)
 {
     if (context->hasQueryContext() && !context->getSettingsRef()[Setting::enable_elasticsearch])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The elasticsearch table function is disabled. Set `enable_elasticsearch` setting to enable it");
 
-    const auto & func_args = ast_function->as<ASTFunction &>();
+    auto & func_args = ast_function.as<ASTFunction &>();
     if (!func_args.arguments)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' must have arguments", getName());
 
-    ASTs args = func_args.arguments->children;
+    auto & persisted_args = func_args.mutableChild(func_args.arguments).children;
+    ASTs args = persisted_args;
 
     for (auto it = args.begin(); it != args.end(); ++it)
     {
@@ -147,7 +148,6 @@ void TableFunctionElasticsearch::parseArguments(const ASTPtr & ast_function, Con
     const ASTs unevaluated_args = args;
     configuration = std::make_shared<ElasticsearchConfiguration>(ElasticsearchConfiguration::fromArguments(args, context));
 
-    auto & persisted_args = func_args.arguments->children;
     for (size_t i = 0; i < args.size(); ++i)
         std::ranges::replace(persisted_args, unevaluated_args[i], args[i]);
 }

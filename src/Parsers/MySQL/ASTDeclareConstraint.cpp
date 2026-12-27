@@ -11,7 +11,7 @@ namespace DB
 namespace MySQLParser
 {
 
-ASTPtr ASTDeclareConstraint::clone() const
+MutableASTPtr ASTDeclareConstraint::clone() const
 {
     auto res = make_intrusive<ASTDeclareConstraint>(*this);
     res->children.clear();

@@ -40,7 +40,7 @@ ASTPtr lit(Field value)
     return make_intrusive<ASTLiteral>(std::move(value));
 }
 
-ASTPtr ident(const String & name)
+boost::intrusive_ptr<ASTIdentifier> ident(const String & name)
 {
     return make_intrusive<ASTIdentifier>(name);
 }
@@ -156,11 +156,12 @@ public:
     {
         if (!select->tables() || select->tables()->children.empty())
             return;
-        auto * element = select->tables()->children.front()->as<ASTTablesInSelectQueryElement>();
+        auto * element = select->mutableChild(select->refTables()).mutableChild(0).as<ASTTablesInSelectQueryElement>();
         if (!element || !element->table_expression)
             return;
-        if (auto * expression = element->table_expression->as<ASTTableExpression>(); expression && expression->subquery)
-            expression->subquery->setAlias(alias);
+        auto * expression = element->mutableChild(element->table_expression).as<ASTTableExpression>();
+        if (expression && expression->subquery)
+            expression->mutableChild(expression->subquery).setAlias(alias);
     }
 
     /// Adds a JOIN element beside the existing table.
@@ -171,7 +172,7 @@ public:
         element->table_join = table_join;
         element->children.push_back(table_join);
         element->children.push_back(table_expression);
-        select->tables()->children.push_back(element);
+        select->mutableChild(select->refTables()).children.push_back(element);
     }
 
     void addWhere(ASTPtr predicate)
@@ -395,7 +396,8 @@ private:
         }
 
         auto values = makeASTFunction("values");
-        values->arguments->children.push_back(lit(structure));
+        auto & arguments = values->mutableChild(values->arguments).children;
+        arguments.push_back(lit(structure));
 
         const size_t width = source.column_names.size();
         for (size_t offset = 0; offset < source.values.size(); offset += width)
@@ -405,14 +407,15 @@ private:
             /// column type.
             if (width == 1)
             {
-                values->arguments->children.push_back(source.values[offset]);
+                arguments.push_back(source.values[offset]);
                 continue;
             }
 
             auto row = makeASTFunction("tuple");
+            auto & elements = row->mutableChild(row->arguments).children;
             for (size_t i = 0; i < width; ++i)
-                row->arguments->children.push_back(source.values[offset + i]);
-            values->arguments->children.push_back(row);
+                elements.push_back(source.values[offset + i]);
+            arguments.push_back(row);
         }
 
         auto table_expression = make_intrusive<ASTTableExpression>();
@@ -439,7 +442,7 @@ private:
         inner.setTableExpression(numbers_expression);
 
         /// `number` is `numbers()`'s output column.
-        ASTPtr value = makeASTFunction(
+        auto value = makeASTFunction(
             "plus", source.range_from->clone(), makeASTFunction("kqlMultiply", source.range_step->clone(), ident("number")));
         value->setAlias(source.range_column);
         inner.setProjection({value});
@@ -467,17 +470,18 @@ private:
         auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
         union_query->union_mode = SelectUnionMode::UNION_ALL;
         union_query->is_normalized = true;
-        union_query->list_of_selects = make_intrusive<ASTExpressionList>();
-        union_query->children.push_back(union_query->list_of_selects);
+        auto list_of_selects = make_intrusive<ASTExpressionList>();
+        union_query->list_of_selects = list_of_selects;
+        union_query->children.push_back(list_of_selects);
 
         for (const auto & operand : operands)
         {
             /// Splice each operand's own selects in, so nested unions stay flat.
             for (const auto & child : operand->as<ASTSelectWithUnionQuery>()->list_of_selects->children)
-                union_query->list_of_selects->children.push_back(child);
+                list_of_selects->children.push_back(child);
         }
 
-        const size_t operand_count = union_query->list_of_selects->children.size();
+        const size_t operand_count = list_of_selects->children.size();
         union_query->list_of_modes.assign(operand_count ? operand_count - 1 : 0, SelectUnionMode::UNION_ALL);
         union_query->set_of_modes.insert(SelectUnionMode::UNION_ALL);
 
@@ -494,7 +498,7 @@ private:
         /// Always a fresh node: the same KQL expression can reach the translator twice (a
         /// `let`-bound tabular expression used in two places), and the two copies must not
         /// share nodes with each other.
-        ASTPtr expression = named.expression->clone();
+        auto expression = named.expression->clone();
         if (!named.alias.empty())
             expression->setAlias(named.alias);
         else if (!expression->as<ASTIdentifier>() && !expression->as<ASTAsterisk>())
@@ -571,7 +575,7 @@ private:
                 columns.push_back(asteriskExcept(old_names));
                 for (const auto & [new_name, old_name] : op.renames)
                 {
-                    ASTPtr column = ident(old_name);
+                    auto column = ident(old_name);
                     column->setAlias(new_name);
                     columns.push_back(column);
                 }
@@ -649,14 +653,14 @@ private:
                     const String internal = internal_name("groupkey", ordinal);
                     ++ordinal;
 
-                    ASTPtr computed = key->clone();
+                    auto computed = key->clone();
                     computed->setAlias(internal);
                     precomputed.push_back(computed);
 
                     columns.push_back(ident(internal));
                     group_by.push_back(ident(internal));
 
-                    ASTPtr output = ident(internal);
+                    auto output = ident(internal);
                     output->setAlias(name);
                     output_columns.push_back(output);
                 }
@@ -677,7 +681,7 @@ private:
                 size_t aggregate_ordinal = 1;
                 for (const auto & named : op.expressions)
                 {
-                    ASTPtr aggregate = named.expression->clone();
+                    auto aggregate = named.expression->clone();
                     String name = named.alias.empty() ? defaultAggregateName(aggregate) : named.alias;
                     if (name.empty())
                         name = aggregate->getColumnName();
@@ -686,7 +690,7 @@ private:
                     aggregate->setAlias(internal);
                     columns.push_back(aggregate);
 
-                    ASTPtr output = ident(internal);
+                    auto output = ident(internal);
                     output->setAlias(name);
                     output_columns.push_back(output);
                 }
@@ -742,7 +746,7 @@ private:
 
             case KQLOperatorKind::Count:
             {
-                ASTPtr count = makeASTFunction("count");
+                auto count = makeASTFunction("count");
                 count->setAlias(op.alias);
                 builder.setAggregation({count}, {});
                 return;
@@ -769,12 +773,12 @@ private:
                 /// NULL. One `arrayJoin` over `arrayZipUnaligned` preserves that row shape;
                 /// independent `arrayJoin` calls would form a Cartesian product.
                 ASTPtr zipped = makeASTFunction("arrayZipUnaligned", std::move(arrays));
-                ASTPtr expansion = makeASTFunction("arrayJoin", std::move(zipped));
+                auto expansion = makeASTFunction("arrayJoin", std::move(zipped));
                 expansion->setAlias("kql_mv_expand");
                 ASTs expanded_columns;
                 for (size_t i = 0; i < columns.size(); ++i)
                 {
-                    ASTPtr element = makeASTFunction("tupleElement", ident("kql_mv_expand"), lit(i + 1));
+                    auto element = makeASTFunction("tupleElement", ident("kql_mv_expand"), lit(i + 1));
                     element->setAlias(columns[i]->as<ASTIdentifier>()->shortName());
                     expanded_columns.push_back(std::move(element));
                 }
@@ -825,7 +829,7 @@ private:
         for (size_t i = 0; i < op.join_keys.size(); ++i)
         {
             const String & name = left_side ? op.join_keys[i].first : op.join_keys[i].second;
-            ASTPtr key = make_intrusive<ASTIdentifier>(Strings{source_alias, name});
+            auto key = make_intrusive<ASTIdentifier>(Strings{source_alias, name});
             key->setAlias(droppedSideKeyName(i));
             keys.push_back(std::move(key));
         }

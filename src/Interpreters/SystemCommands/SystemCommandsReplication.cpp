@@ -86,13 +86,13 @@ public:
 
     void restartReplica(const StorageID & replica);
     void restartReplicas();
-    void syncReplica(ASTSystemQuery & query);
+    void syncReplica(const ASTSystemQuery & query);
     void waitLoadingParts();
     void waitQueryRunner();
-    void syncReplicatedDatabase(ASTSystemQuery & query);
+    void syncReplicatedDatabase(const ASTSystemQuery & query);
     void syncTransactionLog();
     void restoreReplica();
-    void restoreDatabaseReplica(ASTSystemQuery & query);
+    void restoreDatabaseReplica(const ASTSystemQuery & query);
     void stopReplicatedDDLQueries();
     void startReplicatedDDLQueries();
 };
@@ -120,7 +120,7 @@ void ReplicationCommands::restoreReplica()
         false);
 }
 
-void ReplicationCommands::restoreDatabaseReplica(ASTSystemQuery & query)
+void ReplicationCommands::restoreDatabaseReplica(const ASTSystemQuery & query)
 {
     const String database_name = query.getDatabase();
     getContext()->checkAccess(AccessType::SYSTEM_RESTORE_DATABASE_REPLICA, database_name);
@@ -195,7 +195,7 @@ StoragePtr ReplicationCommands::doRestartReplica(const StorageID & replica, bool
     ASTPtr create_ast = database->getCreateTableQuery(replica_table_id.table_name, getContext());
 
     /// getCreateTableQuery must return canonical CREATE query representation, there are no need for AST postprocessing
-    auto & create = create_ast->as<ASTCreateQuery &>();
+    auto & create = IAST::mutateInPlace(create_ast).as<ASTCreateQuery &>();
     create.attach = true;
     /// The definition comes from metadata stored on this server, not from a user, so it must load the
     /// same way a short `ATTACH TABLE t` does: storage creators read this flag to skip the validation
@@ -396,7 +396,7 @@ void ReplicationCommands::restartReplicas()
     pool.wait();
 }
 
-void ReplicationCommands::syncReplica(ASTSystemQuery & query)
+void ReplicationCommands::syncReplica(const ASTSystemQuery & query)
 {
     getContext()->checkAccess(AccessType::SYSTEM_SYNC_REPLICA, table_id);
     StoragePtr table;
@@ -451,7 +451,7 @@ void ReplicationCommands::waitQueryRunner()
             "Command WAIT QUERY RUNNER is supported only for QueryRunner table, but got: {}", table->getName());
 }
 
-void ReplicationCommands::syncReplicatedDatabase(ASTSystemQuery & query)
+void ReplicationCommands::syncReplicatedDatabase(const ASTSystemQuery & query)
 {
     const auto database_name = query.getDatabase();
     getContext()->checkAccess(AccessType::SYSTEM_SYNC_DATABASE_REPLICA, database_name);
@@ -621,12 +621,12 @@ void registerSystemCommandsReplication(SystemCommandFactory & factory)
 {
     using Type = ASTSystemQuery::Type;
 
-    auto register_command = [&](Type type, SystemCommandFactory::AccessOnClusterFn access_on_cluster, std::function<void(ASTSystemQuery &, ReplicationCommands &)> action)
+    auto register_command = [&](Type type, SystemCommandFactory::AccessOnClusterFn access_on_cluster, std::function<void(const ASTSystemQuery &, ReplicationCommands &)> action)
     {
         factory.registerCommand(
             type,
             std::move(access_on_cluster),
-            [action_fn = std::move(action)](ASTSystemQuery & query, SystemCommandContext & context)
+            [action_fn = std::move(action)](const ASTSystemQuery & query, SystemCommandContext & context)
             {
                 ReplicationCommands commands(context);
                 action_fn(query, commands);
@@ -634,57 +634,57 @@ void registerSystemCommandsReplication(SystemCommandFactory & factory)
             });
     };
 
-    register_command(Type::SYNC_REPLICA, tableAccessOnCluster(AccessType::SYSTEM_SYNC_REPLICA), [](ASTSystemQuery & query, ReplicationCommands & commands)
+    register_command(Type::SYNC_REPLICA, tableAccessOnCluster(AccessType::SYSTEM_SYNC_REPLICA), [](const ASTSystemQuery & query, ReplicationCommands & commands)
     {
         commands.syncReplica(query);
     });
 
-    register_command(Type::SYNC_DATABASE_REPLICA, databaseAccessOnCluster(AccessType::SYSTEM_SYNC_DATABASE_REPLICA), [](ASTSystemQuery & query, ReplicationCommands & commands)
+    register_command(Type::SYNC_DATABASE_REPLICA, databaseAccessOnCluster(AccessType::SYSTEM_SYNC_DATABASE_REPLICA), [](const ASTSystemQuery & query, ReplicationCommands & commands)
     {
         commands.syncReplicatedDatabase(query);
     });
 
-    register_command(Type::STOP_REPLICATED_DDL_QUERIES, globalAccessOnCluster(AccessType::SYSTEM_REPLICATION_QUEUES), [](ASTSystemQuery &, ReplicationCommands & commands)
+    register_command(Type::STOP_REPLICATED_DDL_QUERIES, globalAccessOnCluster(AccessType::SYSTEM_REPLICATION_QUEUES), [](const ASTSystemQuery &, ReplicationCommands & commands)
     {
         commands.stopReplicatedDDLQueries();
     });
 
-    register_command(Type::START_REPLICATED_DDL_QUERIES, globalAccessOnCluster(AccessType::SYSTEM_REPLICATION_QUEUES), [](ASTSystemQuery &, ReplicationCommands & commands)
+    register_command(Type::START_REPLICATED_DDL_QUERIES, globalAccessOnCluster(AccessType::SYSTEM_REPLICATION_QUEUES), [](const ASTSystemQuery &, ReplicationCommands & commands)
     {
         commands.startReplicatedDDLQueries();
     });
 
-    register_command(Type::SYNC_TRANSACTION_LOG, globalAccessOnCluster(AccessType::SYSTEM_SYNC_TRANSACTION_LOG), [](ASTSystemQuery &, ReplicationCommands & commands)
+    register_command(Type::SYNC_TRANSACTION_LOG, globalAccessOnCluster(AccessType::SYSTEM_SYNC_TRANSACTION_LOG), [](const ASTSystemQuery &, ReplicationCommands & commands)
     {
         commands.syncTransactionLog();
     });
 
-    register_command(Type::RESTART_REPLICAS, globalAccessOnCluster(AccessType::SYSTEM_RESTART_REPLICA), [](ASTSystemQuery &, ReplicationCommands & commands)
+    register_command(Type::RESTART_REPLICAS, globalAccessOnCluster(AccessType::SYSTEM_RESTART_REPLICA), [](const ASTSystemQuery &, ReplicationCommands & commands)
     {
         commands.restartReplicas();
     });
 
-    register_command(Type::RESTART_REPLICA, tableAccessOnCluster(AccessType::SYSTEM_RESTART_REPLICA), [](ASTSystemQuery &, ReplicationCommands & commands)
+    register_command(Type::RESTART_REPLICA, tableAccessOnCluster(AccessType::SYSTEM_RESTART_REPLICA), [](const ASTSystemQuery &, ReplicationCommands & commands)
     {
         commands.restartReplica(commands.table_id);
     });
 
-    register_command(Type::RESTORE_REPLICA, tableAccessOnCluster(AccessType::SYSTEM_RESTORE_REPLICA), [](ASTSystemQuery &, ReplicationCommands & commands)
+    register_command(Type::RESTORE_REPLICA, tableAccessOnCluster(AccessType::SYSTEM_RESTORE_REPLICA), [](const ASTSystemQuery &, ReplicationCommands & commands)
     {
         commands.restoreReplica();
     });
 
-    register_command(Type::RESTORE_DATABASE_REPLICA, databaseAccessOnCluster(AccessType::SYSTEM_RESTORE_DATABASE_REPLICA), [](ASTSystemQuery & query, ReplicationCommands & commands)
+    register_command(Type::RESTORE_DATABASE_REPLICA, databaseAccessOnCluster(AccessType::SYSTEM_RESTORE_DATABASE_REPLICA), [](const ASTSystemQuery & query, ReplicationCommands & commands)
     {
         commands.restoreDatabaseReplica(query);
     });
 
-    register_command(Type::WAIT_LOADING_PARTS, tableAccessOnCluster(AccessType::SYSTEM_WAIT_LOADING_PARTS), [](ASTSystemQuery &, ReplicationCommands & commands)
+    register_command(Type::WAIT_LOADING_PARTS, tableAccessOnCluster(AccessType::SYSTEM_WAIT_LOADING_PARTS), [](const ASTSystemQuery &, ReplicationCommands & commands)
     {
         commands.waitLoadingParts();
     });
 
-    register_command(Type::WAIT_QUERY_RUNNER, tableAccessOnCluster(AccessType::SYSTEM_WAIT_QUERY_RUNNER), [](ASTSystemQuery &, ReplicationCommands & commands)
+    register_command(Type::WAIT_QUERY_RUNNER, tableAccessOnCluster(AccessType::SYSTEM_WAIT_QUERY_RUNNER), [](const ASTSystemQuery &, ReplicationCommands & commands)
     {
         commands.waitQueryRunner();
     });

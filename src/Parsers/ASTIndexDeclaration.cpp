@@ -77,7 +77,7 @@ ASTIndexDeclaration::ASTIndexDeclaration(ASTPtr expression, ASTPtr type, const S
     }
 }
 
-ASTPtr ASTIndexDeclaration::clone() const
+MutableASTPtr ASTIndexDeclaration::clone() const
 {
     ASTPtr expr = getExpression();
     if (expr)
@@ -115,11 +115,11 @@ ASTPtr ASTIndexDeclaration::getExpression() const
     return children[expression_idx];
 }
 
-boost::intrusive_ptr<ASTFunction> ASTIndexDeclaration::getType() const
+boost::intrusive_ptr<const ASTFunction> ASTIndexDeclaration::getType() const
 {
     if (children.size() <= type_idx)
         return nullptr;
-    auto func_ast = boost::dynamic_pointer_cast<ASTFunction>(children[type_idx]);
+    auto func_ast = boost::dynamic_pointer_cast<const ASTFunction>(children[type_idx]);
     if (!func_ast)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Index declaration type must be a function");
     return func_ast;
@@ -163,7 +163,7 @@ void ASTIndexDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings & 
     if (auto expr = getExpression())
     {
         auto nested_frame = frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
             nested_frame.need_parens = true;
 
         if (part_of_create_index_query)
@@ -221,7 +221,7 @@ void ASTIndexDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettings & 
     ostr << " GRANULARITY " << granularity;
 }
 
-UInt64 getSecondaryIndexGranularity(const boost::intrusive_ptr<ASTFunction> & type, const ASTPtr & granularity)
+UInt64 getSecondaryIndexGranularity(const boost::intrusive_ptr<const ASTFunction> & type, const ASTPtr & granularity)
 {
     /// Match the type name case-insensitively: it is lowercased everywhere downstream
     /// (`IndicesDescription::getIndexFromAST`), so an uppercase `TEXT`/`VECTOR_SIMILARITY` must get the

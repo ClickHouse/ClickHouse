@@ -44,7 +44,7 @@ static bool removeInjectiveFunction(
 
 void RemoveInjectiveFunctionsMatcher::visit(ASTPtr & ast, const Data & data)
 {
-    if (auto * func = ast->as<ASTFunction>())
+    if (auto * func = ast->assumeMutableRef().as<ASTFunction>())
         visit(*func, ast, data);
 }
 
@@ -54,7 +54,7 @@ void RemoveInjectiveFunctionsMatcher::visit(ASTFunction & func, ASTPtr &, const 
     {
         const FunctionFactory & function_factory = FunctionFactory::instance();
 
-        for (auto & arg : func.arguments->children)
+        for (auto & arg : func.arguments->assumeMutableRef().children)
         {
             while (removeInjectiveFunction(arg, data.getContext(), data.source_columns, data.array_join_result_names, function_factory))
                 ;

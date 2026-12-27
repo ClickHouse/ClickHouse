@@ -27,7 +27,7 @@ public:
     ASTPtr table_options;
     ASTPtr partition_options;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char) const override { return "create query"; }
 
@@ -35,6 +35,14 @@ protected:
     void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTCreateQuery.");
+    }
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &like_table);
+        f(nullptr, &columns_list);
+        f(nullptr, &table_options);
+        f(nullptr, &partition_options);
     }
 };
 

@@ -19,11 +19,17 @@ public:
     ASTPtr subquery;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
 protected:
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        ASTQueryWithOutput::forEachPointerToChild(f);
+        f(nullptr, &target_user);
+        f(nullptr, &subquery);
+    }
 };
 
 }

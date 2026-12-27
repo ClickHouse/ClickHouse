@@ -38,7 +38,7 @@ public:
     bool or_replace = false;
     String storage_name;
 
-    boost::intrusive_ptr<ASTRowPolicyNames> names;
+    boost::intrusive_ptr<const ASTRowPolicyNames> names;
     String new_short_name;
 
     std::optional<bool> is_restrictive;
@@ -56,21 +56,21 @@ public:
     /// hidden in the logs is searched for in the tree.
     void addFilter(RowPolicyFilterType filter_type, ASTPtr expression);
 
-    boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> roles;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTCreateRowPolicyQuery>(clone()); }
 
-    void replaceCurrentUserTag(const String & current_user_name) const;
-    void replaceEmptyDatabase(const String & current_database) const;
+    void replaceCurrentUserTag(const String & current_user_name);
+    void replaceEmptyDatabase(const String & current_database);
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         for (auto & [_, filter] : filters)
             f(nullptr, &filter);

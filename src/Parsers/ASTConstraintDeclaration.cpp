@@ -15,7 +15,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTConstraintDeclaration::clone() const
+MutableASTPtr ASTConstraintDeclaration::clone() const
 {
     auto res = make_intrusive<ASTConstraintDeclaration>();
 
@@ -77,7 +77,7 @@ void ASTConstraintDeclaration::formatImpl(WriteBuffer & ostr, const FormatSettin
     ostr << (type == Type::CHECK ? " CHECK " : " ASSUME ");
     chassert(expr);
     auto nested_frame = frame;
-    if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(expr); ast_alias && !ast_alias->tryGetAlias().empty())
+    if (const auto * ast_alias = dynamic_cast<const ASTWithAlias *>(expr); ast_alias && !ast_alias->tryGetAlias().empty())
         nested_frame.need_parens = true;
     expr->format(ostr, s, state, nested_frame);
 }

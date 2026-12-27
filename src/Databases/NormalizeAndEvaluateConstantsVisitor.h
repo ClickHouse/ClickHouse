@@ -11,6 +11,7 @@ namespace DB
 {
 
 /// Evaluates constants in DDL query.
+/// The query is modified in place, so whoever runs the visitor has to own it as a whole.
 class NormalizeAndEvaluateConstants : public DDLMatcherBase
 {
 public:
@@ -24,8 +25,8 @@ public:
     static void visit(const ASTPtr & ast, Data & data);
 
 private:
-    static void visit(const ASTFunction & function, Data & data);
-    static void visit(const ASTFunctionWithKeyValueArguments & dict_source, Data & data);
+    static void visit(ASTFunction & function, Data & data);
+    static void visit(ASTFunctionWithKeyValueArguments & dict_source, Data & data);
 };
 
 using NormalizeAndEvaluateConstantsVisitor = NormalizeAndEvaluateConstants::Visitor;

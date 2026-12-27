@@ -23,18 +23,18 @@ TEST(ParserColumn, AllNonGeneratedColumnOption)
     EXPECT_EQ(ast->as<ASTDeclareColumn>()->data_type->as<ASTDataType>()->name, "VARCHAR");
     EXPECT_EQ(ast->as<ASTDeclareColumn>()->data_type->as<ASTDataType>()->getArguments()->children[0]->as<ASTLiteral>()->value.safeGet<UInt64>(), 100);
 
-    ASTDeclareOptions * declare_options = ast->as<ASTDeclareColumn>()->column_options->as<ASTDeclareOptions>();
-    EXPECT_EQ(declare_options->changes["is_null"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
-    EXPECT_TRUE(declare_options->changes["default"]->as<ASTLiteral>()->value.isNull());
-    EXPECT_EQ(declare_options->changes["auto_increment"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["unique_key"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["primary_key"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["comment"]->as<ASTLiteral>()->value.safeGet<String>(), "column comment");
-    EXPECT_EQ(declare_options->changes["collate"]->as<ASTIdentifier>()->name(), "utf8");
-    EXPECT_EQ(declare_options->changes["column_format"]->as<ASTIdentifier>()->name(), "FIXED");
-    EXPECT_EQ(declare_options->changes["storage"]->as<ASTIdentifier>()->name(), "MEMORY");
-    EXPECT_TRUE(declare_options->changes["reference"]->as<ASTDeclareReference>());
-    EXPECT_TRUE(declare_options->changes["constraint"]->as<ASTDeclareConstraint>());
+    const ASTDeclareOptions * declare_options = ast->as<ASTDeclareColumn>()->column_options->as<ASTDeclareOptions>();
+    EXPECT_EQ(declare_options->changes.at("is_null")->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
+    EXPECT_TRUE(declare_options->changes.at("default")->as<ASTLiteral>()->value.isNull());
+    EXPECT_EQ(declare_options->changes.at("auto_increment")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("unique_key")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("primary_key")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("comment")->as<ASTLiteral>()->value.safeGet<String>(), "column comment");
+    EXPECT_EQ(declare_options->changes.at("collate")->as<ASTIdentifier>()->name(), "utf8");
+    EXPECT_EQ(declare_options->changes.at("column_format")->as<ASTIdentifier>()->name(), "FIXED");
+    EXPECT_EQ(declare_options->changes.at("storage")->as<ASTIdentifier>()->name(), "MEMORY");
+    EXPECT_TRUE(declare_options->changes.at("reference")->as<ASTDeclareReference>());
+    EXPECT_TRUE(declare_options->changes.at("constraint")->as<ASTDeclareConstraint>());
 }
 
 TEST(ParserColumn, AllGeneratedColumnOption)
@@ -48,14 +48,14 @@ TEST(ParserColumn, AllGeneratedColumnOption)
     EXPECT_EQ(ast->as<ASTDeclareColumn>()->data_type->as<ASTDataType>()->name, "VARCHAR");
     EXPECT_EQ(ast->as<ASTDeclareColumn>()->data_type->as<ASTDataType>()->getArguments()->children[0]->as<ASTLiteral>()->value.safeGet<UInt64>(), 100);
 
-    ASTDeclareOptions * declare_options = ast->as<ASTDeclareColumn>()->column_options->as<ASTDeclareOptions>();
-    EXPECT_EQ(declare_options->changes["is_null"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["unique_key"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["primary_key"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["comment"]->as<ASTLiteral>()->value.safeGet<String>(), "column comment");
-    EXPECT_EQ(declare_options->changes["collate"]->as<ASTIdentifier>()->name(), "utf8");
-    EXPECT_EQ(declare_options->changes["generated"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["is_stored"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_TRUE(declare_options->changes["reference"]->as<ASTDeclareReference>());
-    EXPECT_TRUE(declare_options->changes["constraint"]->as<ASTDeclareConstraint>());
+    const ASTDeclareOptions * declare_options = ast->as<ASTDeclareColumn>()->column_options->as<ASTDeclareOptions>();
+    EXPECT_EQ(declare_options->changes.at("is_null")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("unique_key")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("primary_key")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("comment")->as<ASTLiteral>()->value.safeGet<String>(), "column comment");
+    EXPECT_EQ(declare_options->changes.at("collate")->as<ASTIdentifier>()->name(), "utf8");
+    EXPECT_EQ(declare_options->changes.at("generated")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("is_stored")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_TRUE(declare_options->changes.at("reference")->as<ASTDeclareReference>());
+    EXPECT_TRUE(declare_options->changes.at("constraint")->as<ASTDeclareConstraint>());
 }

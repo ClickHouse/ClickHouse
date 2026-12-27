@@ -22,7 +22,7 @@ public:
     Strings element_names;
 
     String getID(char delim) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
     /// Named-tuple field names live in `element_names` (not as AST children), so the generic

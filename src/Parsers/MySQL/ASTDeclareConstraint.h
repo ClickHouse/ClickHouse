@@ -21,7 +21,7 @@ public:
     String constraint_name;
     ASTPtr check_expression;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char /*delimiter*/) const override { return "constraint declaration"; }
 
@@ -29,6 +29,11 @@ protected:
     void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTDeclareConstraint.");
+    }
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &check_expression);
     }
 };
 

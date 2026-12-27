@@ -46,21 +46,23 @@ bool ParserCreateIndexDeclaration::parseImpl(Pos & pos, ASTPtr & node, Expected 
         /// ASC and DESC modifiers are not supported and are ignored further.
         if (order_list->children.size() == 1)
         {
-            auto order_by_elem = order_list->children[0];
-            expr = order_by_elem->children[0];
+            expr = order_list->children[0]->children[0];
+            /// The list is not needed anymore, and the expression must not be shared with it to be modified.
+            order_list.reset();
             /// The index's own `(...)` already groups the expression; a top-level parenthesization
             /// flag (from input like `((expr))`) is redundant and does not survive a format-parse
             /// round trip, so drop it.
-            expr->setParenthesized(false);
+            IAST::mutateInPlace(expr).setParenthesized(false);
         }
         else
         {
             auto tuple_func = makeASTOperator("tuple");
+            auto & tuple_arguments = tuple_func->mutableChild(tuple_func->arguments).children;
 
             for (const auto & order_by_elem : order_list->children)
             {
                 auto elem_expr = order_by_elem->children[0];
-                tuple_func->arguments->children.push_back(std::move(elem_expr));
+                tuple_arguments.push_back(std::move(elem_expr));
             }
             expr = std::move(tuple_func);
         }
@@ -143,7 +145,7 @@ bool ParserCreateIndexQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expect
     if (!parser_create_idx_decl.parse(pos, index_decl, expected))
         return false;
 
-    auto & ast_index_decl = index_decl->as<ASTIndexDeclaration &>();
+    auto & ast_index_decl = IAST::mutateInPlace(index_decl).as<ASTIndexDeclaration &>();
     ast_index_decl.name = index_name->as<ASTIdentifier &>().name();
 
     query->index_name = index_name;

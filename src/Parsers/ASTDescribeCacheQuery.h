@@ -12,7 +12,7 @@ public:
     String cache_name;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     QueryKind getQueryKind() const override { return QueryKind::Describe; }
 

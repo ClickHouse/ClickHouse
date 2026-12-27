@@ -1123,7 +1123,7 @@ void registerStorageHive(StorageFactory & factory)
                                 "Storage Hive requires 3 arguments: "
                                 "hive metastore address, hive database and hive table");
 
-            auto * partition_by = args.storage_def->partition_by;
+            const auto * partition_by = args.storage_def->partition_by;
             if (!partition_by)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage Hive requires partition by clause");
 

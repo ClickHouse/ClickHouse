@@ -45,7 +45,7 @@ DataLakeStorageSettings::~DataLakeStorageSettings() = default;
 STORAGE_DATA_LAKE_STORAGE_SETTINGS_SUPPORTED_TYPES(DataLakeStorageSettings, IMPLEMENT_SETTING_SUBSCRIPT_OPERATOR)
 
 
-void DataLakeStorageSettings::loadFromQuery(ASTSetQuery & settings_ast)
+void DataLakeStorageSettings::loadFromQuery(const ASTSetQuery & settings_ast)
 {
     for (const auto & change : settings_ast.changes)
         if (change.name == "disk")

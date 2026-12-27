@@ -26,7 +26,7 @@ public:
     explicit ASTTransactionControl(QueryType action_) : action(action_) {}
 
     String getID(char /*delimiter*/) const override { return "ASTTransactionControl"; }
-    ASTPtr clone() const override { return make_intrusive<ASTTransactionControl>(*this); }
+    MutableASTPtr clone() const override { return make_intrusive<ASTTransactionControl>(*this); }
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
     void writeJSON(WriteBuffer & out) const override;

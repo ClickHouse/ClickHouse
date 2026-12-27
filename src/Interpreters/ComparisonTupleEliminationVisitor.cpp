@@ -40,7 +40,7 @@ ASTPtr concatWithAnd(const ASTs & nodes)
         return nodes[0];
 
     auto result = makeASTOperator("and");
-    result->arguments->children = nodes;
+    result->mutableChild(result->arguments).children = nodes;
     return result;
 }
 
@@ -52,7 +52,7 @@ public:
     static bool needChildVisit(const ASTPtr &, const ASTPtr &) { return true; }
     static void visit(ASTPtr & ast, Data &)
     {
-        auto * func = ast->as<ASTFunction>();
+        const auto * func = ast->as<ASTFunction>();
         if (!func || func->arguments->children.size() != 2)
             return;
 
@@ -89,7 +89,7 @@ bool ComparisonTupleEliminationMatcher::needChildVisit(ASTPtr &, const ASTPtr &)
 
 void ComparisonTupleEliminationMatcher::visit(ASTPtr & ast, Data & data)
 {
-    auto * select_ast = ast->as<ASTSelectQuery>();
+    auto * select_ast = ast->assumeMutableRef().as<ASTSelectQuery>();
     if (!select_ast || !select_ast->where())
         return;
 

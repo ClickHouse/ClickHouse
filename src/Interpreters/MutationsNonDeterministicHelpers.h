@@ -22,6 +22,6 @@ FirstNonDeterministicFunctionResult findFirstNonDeterministicFunction(const Muta
 /// Executes non-deterministic functions and subqueries in expressions of mutation
 /// command and replaces them to the literals with a result of expressions.
 /// Returns rewritten query if expressions were replaced, nullptr otherwise.
-ASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, ContextPtr context);
+MutableASTPtr replaceNonDeterministicToScalars(const ASTAlterCommand & alter_command, ContextPtr context);
 
 }

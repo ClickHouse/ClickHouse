@@ -20,7 +20,7 @@ public:
 
     String getID(char delim) const override { return "CreateSQLFunctionQuery" + (delim + getFunctionName()); }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTCreateSQLFunctionQuery>(clone()); }
 
@@ -33,6 +33,12 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &function_name);
+        f(nullptr, &function_core);
+    }
 };
 
 }

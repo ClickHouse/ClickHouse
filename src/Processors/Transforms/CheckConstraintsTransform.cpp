@@ -113,7 +113,7 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
                 return;
             }
 
-            auto * constraint_ptr = constraints_to_check[i]->as<ASTConstraintDeclaration>();
+            const auto * constraint_ptr = constraints_to_check[i]->as<ASTConstraintDeclaration>();
 
             const auto & result_header = constraint_expr->getSampleBlock();
             size_t result_position = result_header.getPositionByName(constraint_ptr->expr->getColumnName());

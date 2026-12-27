@@ -58,9 +58,9 @@ public:
 
     static void visit(ASTPtr & ast, Data & data)
     {
-        if (auto * t = ast->as<ASTIdentifier>())
+        if (auto * t = ast->assumeMutableRef().as<ASTIdentifier>())
             visit(*t, ast, data);
-        if (auto * node = ast->as<ASTQualifiedAsterisk>())
+        if (const auto * node = ast->as<ASTQualifiedAsterisk>())
             visit(*node, ast, data);
     }
 
@@ -99,7 +99,7 @@ private:
 
     static void visit(const ASTQualifiedAsterisk & node, const ASTPtr &, Data & data)
     {
-        auto & identifier = node.qualifier->as<ASTIdentifier &>();
+        auto & identifier = node.qualifier->assumeMutableRef().as<ASTIdentifier &>();
         bool rewritten = false;
         for (const auto & table : data)
         {

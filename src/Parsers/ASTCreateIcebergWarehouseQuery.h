@@ -17,7 +17,7 @@ public:
 
     String getID(char) const override { return "CreateIcebergWarehouseQuery"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     QueryKind getQueryKind() const override { return QueryKind::Create; }
 

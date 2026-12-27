@@ -10,6 +10,21 @@
 namespace DB
 {
 
+/// The children of a visited node, to pass them to the visitor one by one.
+///
+/// A visitor that is not const (`T` is `ASTPtr`) rewrites the tree in place, without copy-on-write:
+/// it replaces the children of the nodes and gives the nodes to the matcher for modification.
+/// The tree must be owned by the caller of the visitor exclusively, as a whole (see `IAST::clone`),
+/// and this is not checked. See `IAST::assumeMutableRef`.
+template <typename T>
+auto & getChildrenForVisitor(T & ast)
+{
+    if constexpr (std::is_const_v<T>)
+        return ast->children;
+    else
+        return ast->assumeMutableRef().children;
+}
+
 /// Visits AST tree in depth, call functions for nodes according to Matcher type data.
 /// You need to define Data, visit() and needChildVisit() in Matcher class.
 template <typename Matcher, bool _top_to_bottom, bool need_child_accept_data = false, typename T = ASTPtr>
@@ -80,7 +95,7 @@ private:
     template <bool with_dump>
     void visitChildren(T & ast)
     {
-        for (auto & child : ast->children)
+        for (auto & child : getChildrenForVisitor(ast))
         {
             bool need_visit_child = false;
             if constexpr (need_child_accept_data)
@@ -90,12 +105,16 @@ private:
 
             if (need_visit_child)
             {
-                IAST * old_ptr = child.get();
+                const IAST * old_ptr = child.get();
                 visitImpl<with_dump>(child);
-                /// Some AST classes have raw pointers to children elements as members.
-                /// We have to replace them if the child was replaced.
-                if (child.get() != old_ptr)
-                    ast->updatePointerToChild(old_ptr, child);
+
+                if constexpr (!std::is_const_v<T>)
+                {
+                    /// Some AST classes have pointers to children elements as members.
+                    /// We have to replace them if the child was replaced.
+                    if (child.get() != old_ptr)
+                        ast->assumeMutableRef().updatePointerToChild(old_ptr, child);
+                }
             }
         }
     }
@@ -124,8 +143,17 @@ public:
 
     static void visit(T & ast, Data & data)
     {
-        if (auto * t = typeid_cast<TypeToVisit *>(ast.get()))
-            data.visit(*t, ast);
+        if constexpr (std::is_const_v<T>)
+        {
+            if (const auto * t = typeid_cast<const TypeToVisit *>(ast.get()))
+                data.visit(*t, ast);
+        }
+        else
+        {
+            /// The node is modified in place, see `getChildrenForVisitor`.
+            if (auto * t = ast ? typeid_cast<TypeToVisit *>(&ast->assumeMutableRef()) : nullptr)
+                data.visit(*t, ast);
+        }
     }
 };
 
@@ -140,7 +168,7 @@ struct InDepthNodeVisitorWithChildInfo : Visitor
     ChildInfo visit(T & ast, const T & parent = {})
     {
         ChildInfo all_children_info;
-        for (auto & child : ast->children)
+        for (auto & child : getChildrenForVisitor(ast))
         {
             if (Visitor::needVisitChild(ast, child))
             {

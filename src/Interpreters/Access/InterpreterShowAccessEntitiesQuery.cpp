@@ -33,7 +33,8 @@ BlockIO InterpreterShowAccessEntitiesQuery::execute()
 
 String InterpreterShowAccessEntitiesQuery::getRewrittenQuery() const
 {
-    auto & query = query_ptr->as<ASTShowAccessEntitiesQuery &>();
+    /// The query is modified in place: the caller logs it as it was executed.
+    auto & query = query_ptr->assumeMutableRef().as<ASTShowAccessEntitiesQuery &>();
     query.replaceEmptyDatabase(getContext()->getCurrentDatabase());
 
     String origin;

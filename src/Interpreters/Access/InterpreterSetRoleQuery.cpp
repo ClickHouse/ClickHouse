@@ -51,7 +51,9 @@ void throwIfReadonlyRestrictsSetRole(const ContextPtr & context, std::string_vie
 BlockIO InterpreterSetRoleQuery::execute()
 {
     const auto updated_query_ptr = removeOnClusterClauseIfNeeded(query_ptr, getContext());
-    const auto & query = updated_query_ptr->as<const ASTSetRoleQuery &>();
+    /// The query is modified in place (it is the query of this interpreter, or its own copy without `ON CLUSTER`):
+    /// it is distributed `ON CLUSTER` and logged by the caller as it was executed.
+    auto & query = updated_query_ptr->assumeMutableRef().as<ASTSetRoleQuery &>();
 
     /// Only `SET DEFAULT ROLE` changes the user and can be distributed. `SET ROLE` and `SET ROLE DEFAULT`
     /// change the current session, so a cluster is meaningless for them - and executing one on another
@@ -88,7 +90,7 @@ void InterpreterSetRoleQuery::setRole(const ASTSetRoleQuery & query)
 }
 
 
-BlockIO InterpreterSetRoleQuery::setDefaultRole(const ASTPtr & updated_query_ptr, const ASTSetRoleQuery & query)
+BlockIO InterpreterSetRoleQuery::setDefaultRole(const ASTPtr & updated_query_ptr, ASTSetRoleQuery & query)
 {
     /// The default roles are what the next session of the user starts with, so changing them is a way around the
     /// restriction of `SET ROLE` if it is not restricted as well. The access check below does not catch it for the
@@ -110,7 +112,7 @@ BlockIO InterpreterSetRoleQuery::setDefaultRole(const ASTPtr & updated_query_ptr
         if (without_self->names)
         {
             const String user_name = getContext()->getUserName();
-            auto & names = without_self->names->children;
+            auto & names = without_self->mutableChild(without_self->names).children;
             names.erase(
                 std::remove_if(names.begin(), names.end(),
                     [&](const ASTPtr & name) { return name->as<const ASTUserNameWithHost &>().toString() == user_name; }),

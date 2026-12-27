@@ -33,7 +33,7 @@ class ASTAuthenticationData : public IAST
 public:
     String getID(char) const override { return "AuthenticationData"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     bool hasSecretParts() const override;
 
@@ -70,7 +70,7 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 };
 
 }

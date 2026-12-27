@@ -9,8 +9,6 @@
 namespace DB
 {
 
-using ASTUserNamesWithHostPtr = boost::intrusive_ptr<ASTUserNamesWithHost>;
-
 /// Represents a set of users/roles like
 /// {user_name | role_name | CURRENT_USER | ALL | NONE} [,...]
 /// [EXCEPT {user_name | role_name | CURRENT_USER | ALL | NONE} [,...]]
@@ -18,9 +16,9 @@ class ASTRolesOrUsersSet : public IAST
 {
 public:
     bool all = false;
-    ASTUserNamesWithHostPtr names;
+    boost::intrusive_ptr<const ASTUserNamesWithHost> names;
     bool current_user = false;
-    ASTUserNamesWithHostPtr except_names;
+    boost::intrusive_ptr<const ASTUserNamesWithHost> except_names;
     bool except_current_user = false;
 
     bool allow_users = true;      /// whether this set can contain names of users
@@ -39,7 +37,8 @@ public:
     AccessRightsElements collectRequiredGrants(AccessType access_type) const;
 
     String getID(char) const override { return "RolesOrUsersSet"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;

@@ -65,7 +65,7 @@ private:
 
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
 
     String script_name;
     VectorWithMemoryTracking<String> arguments;
@@ -93,9 +93,9 @@ VectorWithMemoryTracking<size_t> TableFunctionExecutable::skipAnalysisForArgumen
     return result_indexes;
 }
 
-void TableFunctionExecutable::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionExecutable::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
 
     if (!function->arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR,

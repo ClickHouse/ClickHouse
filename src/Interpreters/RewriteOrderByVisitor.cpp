@@ -9,7 +9,7 @@ namespace DB
 
 void RewriteOrderBy::visit(ASTPtr & ast, Data &)
 {
-    auto * query = ast->as<ASTSelectQuery>();
+    auto * query = ast->assumeMutableRef().as<ASTSelectQuery>();
     if (!query)
         return;
 

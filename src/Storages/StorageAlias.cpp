@@ -770,7 +770,7 @@ void StorageAlias::updateExternalDynamicMetadataIfExists(ContextPtr local_contex
     resolveStorageProxyLoading(getTargetTable())->updateExternalDynamicMetadataIfExists(local_context);
 }
 
-std::optional<QueryPipeline> StorageAlias::distributedWrite(const ASTInsertQuery & query, ContextPtr local_context)
+std::optional<QueryPipeline> StorageAlias::distributedWrite(ASTInsertQuery & query, ContextPtr local_context)
 {
     /// The target checks its own views, not the views of this alias.
     if (local_context->getSettingsRef()[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL

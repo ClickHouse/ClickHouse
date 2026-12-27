@@ -106,7 +106,7 @@ private:
         ASTSelectQuery::Expression clause,
         const ASTPtr & predicate,
         SelectUnionMode union_mode,
-        const std::function<void(const ASTPtr &)> & transform = {});
+        const std::function<void(ASTSelectQuery &)> & transform = {});
 
     /// Format an AST to a one-line SQL string.
     static String formatAST(const ASTPtr & ast);

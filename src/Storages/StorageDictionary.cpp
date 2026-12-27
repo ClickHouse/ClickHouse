@@ -465,7 +465,7 @@ void registerStorageDictionary(StorageFactory & factory)
 {
     factory.registerStorage("Dictionary", [](const StorageFactory::Arguments & args)
     {
-        auto query = args.query;
+        const auto & query = args.query;
 
         auto local_context = args.getLocalContext();
 

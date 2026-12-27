@@ -19,7 +19,7 @@ struct ASTCounting : public StackDecrementer, public DB::IAST
     explicit ASTCounting(size_t & depth_) : StackDecrementer(depth_) {}
 
     String getID(char) const override { return ""; }
-    DB::ASTPtr clone() const override { return nullptr; }
+    DB::MutableASTPtr clone() const override { return nullptr; }
 };
 
 class ASTWithMembers : public ASTCounting
@@ -94,14 +94,15 @@ TEST(ASTDeleter, ChainWithExtraMember)
 
         for (size_t i = 0; i < chain_length; ++i)
         {
-            ast = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast)}, depth, max_depth);
+            auto node = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast)}, depth, max_depth);
             if (i > member_depth)
             {
-                DB::ASTPtr member = ast;
+                DB::ASTPtr member = node;
                 for (size_t j = 0; j < member_depth; ++j)
                     member = member->children.front();
-                ast->as<ASTWithDecrementer>()->members.push_back(std::move(member));
+                node->members.push_back(std::move(member));
             }
+            ast = std::move(node);
         }
     }
 }
@@ -118,10 +119,12 @@ TEST(ASTDeleter, DoubleChain)
 
         for (size_t i = 0; i < chain_length; ++i)
         {
-            ast1 = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast1)}, depth, max_depth);
-            ast2 = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast2)}, depth, max_depth);
-            ast1->as<ASTWithDecrementer>()->members.push_back(ast2->children.front());
-            ast2->as<ASTWithDecrementer>()->members.push_back(ast1->children.front());
+            auto node1 = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast1)}, depth, max_depth);
+            auto node2 = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast2)}, depth, max_depth);
+            node1->members.push_back(node2->children.front());
+            node2->members.push_back(node1->children.front());
+            ast1 = std::move(node1);
+            ast2 = std::move(node2);
         }
     }
 }
@@ -138,10 +141,12 @@ TEST(ASTDeleter, DoubleChainLong)
 
         for (size_t i = 0; i < chain_length; ++i)
         {
-            ast1 = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast1)}, depth, max_depth);
-            ast2 = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast2)}, depth, max_depth);
-            ast1->as<ASTWithDecrementer>()->members.push_back(ast2->children.front());
-            ast2->as<ASTWithDecrementer>()->members.push_back(ast1->children.front());
+            auto node1 = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast1)}, depth, max_depth);
+            auto node2 = make_intrusive<ASTWithDecrementer>(DB::ASTs{std::move(ast2)}, depth, max_depth);
+            node1->members.push_back(node2->children.front());
+            node2->members.push_back(node1->children.front());
+            ast1 = std::move(node1);
+            ast2 = std::move(node2);
         }
     }
 }
@@ -155,7 +160,7 @@ public:
     explicit ASTDestructionObserver(size_t & observations_) : observations(observations_) {}
 
     String getID(char) const override { return "ASTDestructionObserver"; }
-    DB::ASTPtr clone() const override { return nullptr; }
+    DB::MutableASTPtr clone() const override { return nullptr; }
 
     ~ASTDestructionObserver() override
     {
@@ -186,7 +191,7 @@ TEST(ASTDeleter, SecondaryBaseWithChild)
     size_t parents_alive = 1;
     size_t children_alive = 1;
     size_t observations = 0;
-    DB::ASTPtr parent = DB::make_intrusive<ASTSecondaryBase>(parents_alive, observations);
+    DB::MutableASTPtr parent = DB::make_intrusive<ASTSecondaryBase>(parents_alive, observations);
     ASSERT_NE(static_cast<void *>(parent.get()), dynamic_cast<void *>(parent.get()));
     EXPECT_TRUE(parent->dumpTree().starts_with("ASTSecondaryBase\n"));
 

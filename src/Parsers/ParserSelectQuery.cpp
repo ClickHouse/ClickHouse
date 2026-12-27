@@ -116,8 +116,9 @@ bool parseOrderByClauseBody(
             elem->nulls_direction_was_explicitly_specified = nulls_direction_was_explicitly_specified;
             elem->children.push_back(make_intrusive<ASTIdentifier>("all"));
 
-            order_expression_list = make_intrusive<ASTExpressionList>();
-            order_expression_list->children.push_back(std::move(elem));
+            auto order_by_all_list = make_intrusive<ASTExpressionList>();
+            order_by_all_list->children.push_back(std::move(elem));
+            order_expression_list = std::move(order_by_all_list);
         }
     }
 
@@ -409,7 +410,7 @@ bool ParserSelectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
             for (const auto & child : with_expression_list->children) /// For cases: WITH _ (a, b) AS ...      <- (a, b) are aliases
             {
-                if (auto * with_element = child->as<ASTWithElement>())
+                if (const auto * with_element = child->as<ASTWithElement>())
                     if (with_element->aliases)
                         expression_list_for_cte_aliases = with_element->aliases;
             }

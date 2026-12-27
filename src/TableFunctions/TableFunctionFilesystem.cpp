@@ -114,14 +114,14 @@ WHERE depth = 0;
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{}, {}, TableFunctionFactory::Case::Insensitive);
 }
 
-void TableFunctionFilesystem::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionFilesystem::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    ASTs & args_func = ast_function->children;
+    ASTs & args_func = ast_function.children;
 
     if (args_func.size() != 1)
         throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "Wrong AST structure in table function '{}'.", getName());
 
-    ASTs & args = args_func.at(0)->children;
+    ASTs & args = ast_function.mutableChild(0).children;
 
     /// With no arguments it assumes empty path.
     if (args.empty())

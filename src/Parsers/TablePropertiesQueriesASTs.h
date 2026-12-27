@@ -84,7 +84,7 @@ using ASTShowCreateDictionaryQuery = ASTQueryWithTableAndOutputImpl<ASTShowCreat
 class ASTExistsDatabaseQuery : public ASTQueryWithTableAndOutputImpl<ASTExistsDatabaseQueryIDAndQueryNames>
 {
 public:
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTExistsDatabaseQuery>(*this);
         res->children.clear();
@@ -107,7 +107,7 @@ protected:
 class ASTShowCreateDatabaseQuery : public ASTQueryWithTableAndOutputImpl<ASTShowCreateDatabaseQueryIDAndQueryNames>
 {
 public:
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTShowCreateDatabaseQuery>(*this);
         res->children.clear();
@@ -133,7 +133,7 @@ public:
 
     String getID(char) const override { return "DescribeQuery"; }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTDescribeQuery>(*this);
         res->children.clear();
@@ -147,6 +147,12 @@ public:
     }
 
     QueryKind getQueryKind() const override { return QueryKind::Describe; }
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &table_expression);
+        ASTQueryWithOutput::forEachPointerToChild(f);
+    }
 
 protected:
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override

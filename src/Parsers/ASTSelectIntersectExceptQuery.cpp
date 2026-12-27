@@ -15,7 +15,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTSelectIntersectExceptQuery::clone() const
+MutableASTPtr ASTSelectIntersectExceptQuery::clone() const
 {
     auto res = make_intrusive<ASTSelectIntersectExceptQuery>(*this);
 
@@ -96,37 +96,57 @@ void ASTSelectIntersectExceptQuery::scopeNonTrailingSettings(ASTPtr & operand)
 {
     auto wrap = [](ASTPtr & node)
     {
+        auto list_of_selects = make_intrusive<ASTExpressionList>();
+        list_of_selects->children.push_back(node);
+
         auto wrapper = make_intrusive<ASTSelectWithUnionQuery>();
         wrapper->union_mode = SelectUnionMode::UNION_ALL;
         wrapper->is_normalized = true;
-        wrapper->list_of_selects = make_intrusive<ASTExpressionList>();
-        wrapper->list_of_selects->children.push_back(node);
-        wrapper->children.push_back(wrapper->list_of_selects);
+        wrapper->list_of_selects = list_of_selects;
+        wrapper->children.push_back(std::move(list_of_selects));
         node = std::move(wrapper);
     };
 
-    ASTPtr * node = &operand;
-    if (const auto * select = (*node)->as<ASTSelectQuery>())
+    if (const auto * select = operand->as<ASTSelectQuery>())
     {
         if (select->settings())
-            wrap(*node);
+            wrap(operand);
         return;
     }
 
-    while (auto * intersect_except = (*node)->as<ASTSelectIntersectExceptQuery>())
+    /// Find the innermost `INTERSECT` / `EXCEPT` on the way through the last operands
+    /// whose last operand is a `SELECT`: it is the one to wrap if that `SELECT` has settings.
+    size_t depth = 0;
+    const IAST * current = operand.get();
+    while (true)
     {
-        if (intersect_except->children.empty())
+        const auto * intersect_except = current->as<ASTSelectIntersectExceptQuery>();
+        if (!intersect_except || intersect_except->children.empty())
             return;
 
-        auto & last = intersect_except->children.back();
+        const auto & last = intersect_except->children.back();
         if (const auto * select = last->as<ASTSelectQuery>())
         {
-            if (select->settings())
-                wrap(*node);
-            return;
+            if (!select->settings())
+                return;
+            break;
         }
-        node = &last;
+        current = last.get();
+        ++depth;
     }
+
+    if (depth == 0)
+    {
+        wrap(operand);
+        return;
+    }
+
+    /// The node to wrap is the last operand of its parent, so the parent is modified.
+    /// The nodes on the way to it are copied if they are shared.
+    IAST * parent = &IAST::mutateInPlace(operand);
+    for (size_t i = 1; i < depth; ++i)
+        parent = &parent->mutableChild(parent->children.size() - 1);
+    wrap(parent->children.back());
 }
 
 ASTs ASTSelectIntersectExceptQuery::getListOfSelects() const
@@ -138,9 +158,9 @@ ASTs ASTSelectIntersectExceptQuery::getListOfSelects() const
     ASTs selects;
     for (const auto & child : children)
     {
-        if (typeid_cast<ASTSelectQuery *>(child.get())
-            || typeid_cast<ASTSelectWithUnionQuery *>(child.get())
-            || typeid_cast<ASTSelectIntersectExceptQuery *>(child.get()))
+        if (typeid_cast<const ASTSelectQuery *>(child.get())
+            || typeid_cast<const ASTSelectWithUnionQuery *>(child.get())
+            || typeid_cast<const ASTSelectIntersectExceptQuery *>(child.get()))
             selects.push_back(child);
     }
     return selects;

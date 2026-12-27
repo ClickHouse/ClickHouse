@@ -75,10 +75,9 @@ SQLQueryPiece repeatExpressionResult(SQLQueryPiece && expression, const NodeEval
 
             const size_t repeat_grid_size = stepsInTimeSeriesRange(repeat_range.start_time, repeat_range.end_time, repeat_range.step);
 
-            auto new_values = repeatFirstGridValue(make_intrusive<ASTIdentifier>(ColumnNames::Values), repeat_grid_size);
-
-            new_values->setAlias(ColumnNames::Values);
-            builder.select_list.push_back(std::move(new_values));
+            builder.select_list.push_back(setAlias(
+                repeatFirstGridValue(make_intrusive<ASTIdentifier>(ColumnNames::Values), repeat_grid_size),
+                ColumnNames::Values));
 
             auto & subqueries = context.subqueries;
             subqueries.emplace_back(subqueries.size(), std::move(expression.select_query), SQLSubqueryType::TABLE);

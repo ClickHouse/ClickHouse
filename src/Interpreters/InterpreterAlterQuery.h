@@ -75,7 +75,7 @@ private:
     /// and the parts of `MODIFY TTL`. They need `SELECT` on the columns they read.
     static ASTs getExpressionsEvaluatedByCommand(const ASTAlterCommand & command, RowExistsColumnKind row_exists_column_kind);
 
-    BlockIO executeToTable(const ASTAlterQuery & alter);
+    BlockIO executeToTable(ASTAlterQuery & alter);
 
     BlockIO executeToDatabase(const ASTAlterQuery & alter);
 

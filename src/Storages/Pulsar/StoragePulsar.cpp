@@ -1149,7 +1149,7 @@ void registerStoragePulsar(StorageFactory & factory)
                     settings_ast->is_standalone = false;
                     args.storage_def->set(args.storage_def->settings, settings_ast);
                 }
-                args.storage_def->settings->changes.setSetting(setting_name, expanded);
+                args.storage_def->mutableChild(args.storage_def->settings).changes.setSetting(setting_name, expanded);
             }
         }
 

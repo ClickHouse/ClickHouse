@@ -16,7 +16,7 @@ public:
 
     String getID(char) const override { return "DropWorkloadQuery"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTDropWorkloadQuery>(clone()); }
 

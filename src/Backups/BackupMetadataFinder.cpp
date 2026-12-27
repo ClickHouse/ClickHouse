@@ -151,7 +151,7 @@ void BackupMetadataFinder::checkIsQueryCancelled() const
         process_list_element->checkTimeLimit();
 }
 
-void BackupMetadataFinder::applyCustomStoragePolicy(ASTPtr)
+void BackupMetadataFinder::applyCustomStoragePolicy(ASTCreateQuery &)
 {
     /// Default implementation does nothing. RestorerFromBackup overrides this.
 }
@@ -303,7 +303,7 @@ void BackupMetadataFinder::findTableInBackupImpl(
     readStringUntilEOF(create_query_str, *read_buffer);
     read_buffer.reset();
     ParserCreateQuery create_parser;
-    ASTPtr create_table_query
+    auto create_table_query
         = parseQuery(create_parser, create_query_str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 
     /// `BACKUP` writes the full definition, without `AS` (see `cleanupObjectDefinitionFromTemporaryFlags`). A definition that
@@ -356,8 +356,8 @@ void BackupMetadataFinder::findTableInBackupImpl(
         create.storage && create.storage->engine && create.storage->engine->name == "Alias")
         create.reset(create.columns_list);
 
-    applyCustomStoragePolicy(create_table_query);
-    renameDatabaseAndTableNameInCreateQuery(create_table_query, renaming_map, context->getGlobalContext());
+    applyCustomStoragePolicy(create_table_query->as<ASTCreateQuery &>());
+    renameDatabaseAndTableNameInCreateQuery(*create_table_query, renaming_map, context->getGlobalContext());
     String create_table_query_str = create_table_query->formatWithSecretsOneLine();
 
     bool is_predefined_table = DatabaseCatalog::instance().isPredefinedTable(StorageID{table_name.database, table_name.table});
@@ -449,7 +449,7 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
         readStringUntilEOF(create_query_str, *read_buffer);
         read_buffer.reset();
         ParserCreateQuery create_parser;
-        ASTPtr create_database_query
+        auto create_database_query
             = parseQuery(create_parser, create_query_str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
         /// The same for the definition of a database.
         if (const auto & create = create_database_query->as<const ASTCreateQuery &>();
@@ -462,7 +462,7 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
 
         create_database_query->as<ASTCreateQuery &>().attach = false;
 
-        ASTPtr create_database_query_with_disk = create_database_query->clone();
+        auto create_database_query_with_disk = create_database_query->clone();
         if (BackupUtils::removeDiskOfBigLakeCatalogWithGoogleCredentials(create_database_query->as<ASTCreateQuery &>()))
             LOG_WARNING(log, "The `disk` setting of the BigLake catalog {} in the backup is combined with Google credentials. "
                 "It is restored without `disk`, so its data files are read with the credentials of the catalog",
@@ -470,9 +470,9 @@ void BackupMetadataFinder::findDatabaseInBackupImpl(
         else
             create_database_query_with_disk = nullptr;
 
-        renameDatabaseAndTableNameInCreateQuery(create_database_query, renaming_map, context->getGlobalContext());
+        renameDatabaseAndTableNameInCreateQuery(*create_database_query, renaming_map, context->getGlobalContext());
         if (create_database_query_with_disk)
-            renameDatabaseAndTableNameInCreateQuery(create_database_query_with_disk, renaming_map, context->getGlobalContext());
+            renameDatabaseAndTableNameInCreateQuery(*create_database_query_with_disk, renaming_map, context->getGlobalContext());
         String create_database_query_str = create_database_query->formatWithSecretsOneLine();
 
         String database_name = renaming_map.getNewDatabaseName(database_name_in_backup);

@@ -20,34 +20,34 @@ TEST(ParserTableOptions, AllSubpatitionOptions)
     ParserDeclareTableOptions p_table_options;
     ASTPtr ast = parseQuery(p_table_options, input.data(), input.data() + input.size(), "", 0, 0, 0);
 
-    ASTDeclareOptions * declare_options = ast->as<ASTDeclareOptions>();
-    EXPECT_EQ(declare_options->changes["auto_increment"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["avg_row_length"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 3);
-    EXPECT_EQ(declare_options->changes["character_set"]->as<ASTIdentifier>()->name(), "utf8");
-    EXPECT_EQ(declare_options->changes["checksum"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["collate"]->as<ASTIdentifier>()->name(), "utf8_bin");
-    EXPECT_EQ(declare_options->changes["comment"]->as<ASTLiteral>()->value.safeGet<String>(), "table option comment");
-    EXPECT_EQ(declare_options->changes["compression"]->as<ASTLiteral>()->value.safeGet<String>(), "LZ4");
-    EXPECT_EQ(declare_options->changes["connection"]->as<ASTLiteral>()->value.safeGet<String>(), "connect_string");
-    EXPECT_EQ(declare_options->changes["data_directory"]->as<ASTLiteral>()->value.safeGet<String>(), "data_directory");
-    EXPECT_EQ(declare_options->changes["index_directory"]->as<ASTLiteral>()->value.safeGet<String>(), "index_directory");
-    EXPECT_EQ(declare_options->changes["delay_key_write"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
-    EXPECT_EQ(declare_options->changes["encryption"]->as<ASTLiteral>()->value.safeGet<String>(), "Y");
-    EXPECT_EQ(declare_options->changes["engine"]->as<ASTIdentifier>()->name(), "INNODB");
-    EXPECT_EQ(declare_options->changes["insert_method"]->as<ASTIdentifier>()->name(), "NO");
-    EXPECT_EQ(declare_options->changes["key_block_size"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 3);
+    const ASTDeclareOptions * declare_options = ast->as<ASTDeclareOptions>();
+    EXPECT_EQ(declare_options->changes.at("auto_increment")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("avg_row_length")->as<ASTLiteral>()->value.safeGet<UInt64>(), 3);
+    EXPECT_EQ(declare_options->changes.at("character_set")->as<ASTIdentifier>()->name(), "utf8");
+    EXPECT_EQ(declare_options->changes.at("checksum")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("collate")->as<ASTIdentifier>()->name(), "utf8_bin");
+    EXPECT_EQ(declare_options->changes.at("comment")->as<ASTLiteral>()->value.safeGet<String>(), "table option comment");
+    EXPECT_EQ(declare_options->changes.at("compression")->as<ASTLiteral>()->value.safeGet<String>(), "LZ4");
+    EXPECT_EQ(declare_options->changes.at("connection")->as<ASTLiteral>()->value.safeGet<String>(), "connect_string");
+    EXPECT_EQ(declare_options->changes.at("data_directory")->as<ASTLiteral>()->value.safeGet<String>(), "data_directory");
+    EXPECT_EQ(declare_options->changes.at("index_directory")->as<ASTLiteral>()->value.safeGet<String>(), "index_directory");
+    EXPECT_EQ(declare_options->changes.at("delay_key_write")->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
+    EXPECT_EQ(declare_options->changes.at("encryption")->as<ASTLiteral>()->value.safeGet<String>(), "Y");
+    EXPECT_EQ(declare_options->changes.at("engine")->as<ASTIdentifier>()->name(), "INNODB");
+    EXPECT_EQ(declare_options->changes.at("insert_method")->as<ASTIdentifier>()->name(), "NO");
+    EXPECT_EQ(declare_options->changes.at("key_block_size")->as<ASTLiteral>()->value.safeGet<UInt64>(), 3);
 
-    EXPECT_EQ(declare_options->changes["max_rows"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1000);
-    EXPECT_EQ(declare_options->changes["min_rows"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
-    EXPECT_EQ(declare_options->changes["pack_keys"]->as<ASTIdentifier>()->name(), "DEFAULT");
-    EXPECT_EQ(declare_options->changes["password"]->as<ASTLiteral>()->value.safeGet<String>(), "password");
-    EXPECT_EQ(declare_options->changes["row_format"]->as<ASTIdentifier>()->name(), "DYNAMIC");
-    EXPECT_EQ(declare_options->changes["stats_auto_recalc"]->as<ASTIdentifier>()->name(), "DEFAULT");
-    EXPECT_EQ(declare_options->changes["stats_persistent"]->as<ASTIdentifier>()->name(), "DEFAULT");
-    EXPECT_EQ(declare_options->changes["stats_sample_pages"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 3);
-    EXPECT_EQ(declare_options->changes["tablespace"]->as<ASTIdentifier>()->name(), "tablespace_name");
+    EXPECT_EQ(declare_options->changes.at("max_rows")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1000);
+    EXPECT_EQ(declare_options->changes.at("min_rows")->as<ASTLiteral>()->value.safeGet<UInt64>(), 0);
+    EXPECT_EQ(declare_options->changes.at("pack_keys")->as<ASTIdentifier>()->name(), "DEFAULT");
+    EXPECT_EQ(declare_options->changes.at("password")->as<ASTLiteral>()->value.safeGet<String>(), "password");
+    EXPECT_EQ(declare_options->changes.at("row_format")->as<ASTIdentifier>()->name(), "DYNAMIC");
+    EXPECT_EQ(declare_options->changes.at("stats_auto_recalc")->as<ASTIdentifier>()->name(), "DEFAULT");
+    EXPECT_EQ(declare_options->changes.at("stats_persistent")->as<ASTIdentifier>()->name(), "DEFAULT");
+    EXPECT_EQ(declare_options->changes.at("stats_sample_pages")->as<ASTLiteral>()->value.safeGet<UInt64>(), 3);
+    EXPECT_EQ(declare_options->changes.at("tablespace")->as<ASTIdentifier>()->name(), "tablespace_name");
 
-    ASTPtr arguments = declare_options->changes["union"]->as<ASTFunction>()->arguments;
+    ASTPtr arguments = declare_options->changes.at("union")->as<ASTFunction>()->arguments;
     EXPECT_EQ(arguments->children[0]->as<ASTIdentifier>()->name(), "table_01");
     EXPECT_EQ(arguments->children[1]->as<ASTIdentifier>()->name(), "table_02");
 }
@@ -58,7 +58,7 @@ TEST(ParserTableOptions, OptionalTableOptions)
     ParserDeclareTableOptions p_table_options;
     ASTPtr ast = parseQuery(p_table_options, input.data(), input.data() + input.size(), "", 0, 0, 0);
 
-    ASTDeclareOptions * declare_options = ast->as<ASTDeclareOptions>();
-    EXPECT_EQ(declare_options->changes["auto_increment"]->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
-    EXPECT_EQ(declare_options->changes["stats_auto_recalc"]->as<ASTIdentifier>()->name(), "DEFAULT");
+    const ASTDeclareOptions * declare_options = ast->as<ASTDeclareOptions>();
+    EXPECT_EQ(declare_options->changes.at("auto_increment")->as<ASTLiteral>()->value.safeGet<UInt64>(), 1);
+    EXPECT_EQ(declare_options->changes.at("stats_auto_recalc")->as<ASTIdentifier>()->name(), "DEFAULT");
 }

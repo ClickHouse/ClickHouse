@@ -12,7 +12,7 @@ String ASTCheckGrantQuery::getID(char) const
 }
 
 
-ASTPtr ASTCheckGrantQuery::clone() const
+MutableASTPtr ASTCheckGrantQuery::clone() const
 {
     auto res = make_intrusive<ASTCheckGrantQuery>(*this);
 

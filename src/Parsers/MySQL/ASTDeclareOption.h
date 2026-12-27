@@ -35,7 +35,7 @@ class ASTDeclareOptions : public IAST
 public:
     UnorderedMapWithMemoryTracking<String, ASTPtr> changes;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char /*delimiter*/) const override { return "options declaration"; }
 
@@ -43,6 +43,12 @@ protected:
     void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTDeclareOptions.");
+    }
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        for (auto & [_, value] : changes)
+            f(nullptr, &value);
     }
 };
 

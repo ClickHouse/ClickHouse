@@ -34,7 +34,10 @@ void stripNamesFromSetQuery(ASTSetQuery & set_query, std::span<const std::string
 /// Pruning matters because ASTSelectQuery, ASTInsertQuery, ASTQueryWithOutput, ASTStorage and
 /// ASTBackupQuery formatters all print `SETTINGS ` whenever their slot is non-null, so a clause that
 /// held only stripped settings would serialize to a trailing bare `SETTINGS` that throws on re-parse.
-void removeSettingsFromQuery(const ASTPtr & ast, std::span<const std::string_view> setting_names);
+///
+/// The tree is modified in place: every node of it is visited for modification, so the nodes that are
+/// shared with other trees are replaced by their copies (see `IAST::mutableChild`).
+void removeSettingsFromQuery(IAST & ast, std::span<const std::string_view> setting_names);
 
 /// Like removeSettingsFromQuery, but touches only the SETTINGS carriers of the top-level query itself:
 /// the INSERT clause, the trailing clause of the (top-level) SELECT-UNION, and the SETTINGS clause of
@@ -46,6 +49,6 @@ void removeSettingsFromQuery(const ASTPtr & ast, std::span<const std::string_vie
 /// the context shipped alongside it (InterpreterSetQuery::applySettingsFromQuery and the interpreter of
 /// the top-level SELECT only read these top-level carriers), rather than to erase the settings from the
 /// query wholesale. Empty SETTINGS nodes are pruned the same way as in removeSettingsFromQuery.
-void removeSettingsFromQueryTopLevel(const ASTPtr & ast, std::span<const std::string_view> setting_names);
+void removeSettingsFromQueryTopLevel(IAST & ast, std::span<const std::string_view> setting_names);
 
 }

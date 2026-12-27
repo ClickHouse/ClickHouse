@@ -14,7 +14,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTRefreshStrategy::clone() const
+MutableASTPtr ASTRefreshStrategy::clone() const
 {
     auto res = make_intrusive<ASTRefreshStrategy>(*this);
     res->children.clear();

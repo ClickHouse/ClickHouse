@@ -44,7 +44,7 @@ String ASTCreateMaskingPolicyQuery::getID(char) const
 }
 
 
-ASTPtr ASTCreateMaskingPolicyQuery::clone() const
+MutableASTPtr ASTCreateMaskingPolicyQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateMaskingPolicyQuery>(*this);
     res->children.clear();
@@ -116,15 +116,15 @@ void ASTCreateMaskingPolicyQuery::formatImpl(WriteBuffer & ostr, const FormatSet
 }
 
 
-void ASTCreateMaskingPolicyQuery::replaceCurrentUserTag(const String & current_user_name) const
+void ASTCreateMaskingPolicyQuery::replaceCurrentUserTag(const String & current_user_name)
 {
     if (roles)
-        roles->replaceCurrentUserTag(current_user_name);
+        mutableChild(roles).replaceCurrentUserTag(current_user_name);
 }
 
-void ASTCreateMaskingPolicyQuery::replaceEmptyDatabase(const String & current_database) const
+void ASTCreateMaskingPolicyQuery::replaceEmptyDatabase(const String & current_database)
 {
     if (database.empty())
-        const_cast<ASTCreateMaskingPolicyQuery *>(this)->database = current_database;
+        database = current_database;
 }
 }

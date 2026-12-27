@@ -91,7 +91,7 @@ private:
                 throw Exception(ErrorCodes::DISTRIBUTED_IN_JOIN_SUBQUERY_DENIED,
                                 "Distributed table should have an alias when distributed_product_mode set to local");
 
-            auto & identifier = database_and_table->as<ASTTableIdentifier &>();
+            auto & identifier = database_and_table->assumeMutableRef().as<ASTTableIdentifier &>();
             renamed_tables.emplace_back(identifier.clone());
             identifier.resetTable(database, table);
         }
@@ -151,7 +151,7 @@ public:
 
     static void visit(ASTPtr & node, Data & data)
     {
-        if (auto * function = node->as<ASTFunction>())
+        if (auto * function = node->assumeMutableRef().as<ASTFunction>())
             visit(*function, node, data);
         if (const auto * tables = node->as<ASTTablesInSelectQueryElement>())
             visit(*tables, node, data);
@@ -159,7 +159,7 @@ public:
 
     static bool needChildVisit(ASTPtr & node, const ASTPtr & child)
     {
-        if (auto * function = node->as<ASTFunction>())
+        if (const auto * function = node->as<ASTFunction>())
             if (function->name == "in" || function->name == "notIn")
                 return false; /// Processed, process others
 
@@ -182,7 +182,7 @@ private:
                     "Function '{}' expects two arguments, given: '{}'",
                     node.name, node.formatForErrorMessage());
             }
-            auto & subquery = node.arguments->children.at(1);
+            auto & subquery = node.arguments->assumeMutableRef().children.at(1);
             std::vector<ASTPtr> renamed;
             NonGlobalTableVisitor::Data table_data(data.getContext(), data.checker, renamed, &node, nullptr);
             NonGlobalTableVisitor(table_data).visit(subquery);
@@ -196,10 +196,10 @@ private:
         if (!node.table_join || !node.table_expression)
             return;
 
-        ASTTableJoin * table_join = node.table_join->as<ASTTableJoin>();
+        ASTTableJoin * table_join = node.table_join->assumeMutableRef().as<ASTTableJoin>();
         if (table_join->locality != JoinLocality::Global)
         {
-            if (auto * table = node.table_expression->as<ASTTableExpression>())
+            if (auto * table = node.table_expression->assumeMutableRef().as<ASTTableExpression>())
             {
                 if (auto & subquery = table->subquery)
                 {
@@ -235,7 +235,7 @@ void InJoinSubqueriesPreprocessor::visit(ASTPtr & ast) const
 
     checkStackSize();
 
-    ASTSelectQuery * query = ast->as<ASTSelectQuery>();
+    const ASTSelectQuery * query = ast->as<ASTSelectQuery>();
     if (!query || !query->tables())
         return;
 

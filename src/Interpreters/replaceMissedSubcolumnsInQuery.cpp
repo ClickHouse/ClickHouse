@@ -10,7 +10,7 @@ bool replaceMissedSubcolumnsInFunction(ASTPtr & ast, const String & column_name)
 {
     bool is_replaced = false;
 
-    if (auto * identifier = ast->as<ASTIdentifier>())
+    if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         if (column_name == identifier->getColumnName())
         {
@@ -18,14 +18,15 @@ bool replaceMissedSubcolumnsInFunction(ASTPtr & ast, const String & column_name)
             return true;
         }
     }
-    else if (auto * node = ast->as<ASTFunction>())
+    else if (const auto * node = ast->as<ASTFunction>())
     {
         if (node->arguments)
         {
-            size_t num_arguments = node->arguments->children.size();
+            auto & arguments = node->arguments->assumeMutableRef().children;
+            size_t num_arguments = arguments.size();
             for (size_t arg = 0; arg < num_arguments; ++arg)
             {
-                auto & child = node->arguments->children[arg];
+                auto & child = arguments[arg];
                 if (replaceMissedSubcolumnsInFunction(child, column_name))
                     is_replaced = true;
             }
@@ -33,7 +34,7 @@ bool replaceMissedSubcolumnsInFunction(ASTPtr & ast, const String & column_name)
     }
     else
     {
-        for (auto & child : ast->children)
+        for (auto & child : ast->assumeMutableRef().children)
         {
             if (replaceMissedSubcolumnsInFunction(child, column_name))
                 is_replaced = true;
@@ -45,7 +46,7 @@ bool replaceMissedSubcolumnsInFunction(ASTPtr & ast, const String & column_name)
 
 void replaceMissedSubcolumnsInQuery(ASTPtr & ast, const String & column_name)
 {
-    if (auto * identifier = ast->as<ASTIdentifier>())
+    if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         if (column_name == identifier->getColumnName())
         {
@@ -54,15 +55,15 @@ void replaceMissedSubcolumnsInQuery(ASTPtr & ast, const String & column_name)
             ast = literal;
         }
     }
-    else if (auto * node = ast->as<ASTFunction>())
+    else if (const auto * node = ast->as<ASTFunction>())
     {
         String function_alias = node->getAliasOrColumnName();
         if (replaceMissedSubcolumnsInFunction(ast, column_name))
-            ast->setAlias(function_alias);
+            ast->assumeMutableRef().setAlias(function_alias);
     }
     else
     {
-        for (auto & child : ast->children)
+        for (auto & child : ast->assumeMutableRef().children)
             replaceMissedSubcolumnsInQuery(child, column_name);
     }
 }

@@ -53,23 +53,23 @@ public:
     bool add_identified_with = false;
     bool replace_authentication_methods = false;
 
-    boost::intrusive_ptr<ASTUserNamesWithHost> names;
-    boost::intrusive_ptr<ASTUserNameWithHost> new_name;
+    boost::intrusive_ptr<const ASTUserNamesWithHost> names;
+    boost::intrusive_ptr<const ASTUserNameWithHost> new_name;
     String storage_name;
 
-    VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> authentication_methods;
+    VectorWithMemoryTracking<boost::intrusive_ptr<const ASTAuthenticationData>> authentication_methods;
 
     std::optional<AllowedClientHosts> hosts;
     std::optional<AllowedClientHosts> add_hosts;
     std::optional<AllowedClientHosts> remove_hosts;
 
-    boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
-    boost::intrusive_ptr<ASTRolesOrUsersSet> default_roles;
-    boost::intrusive_ptr<ASTSettingsProfileElements> settings;
-    boost::intrusive_ptr<ASTAlterSettingsProfileElements> alter_settings;
-    boost::intrusive_ptr<ASTRolesOrUsersSet> grantees;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> roles;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> default_roles;
+    boost::intrusive_ptr<const ASTSettingsProfileElements> settings;
+    boost::intrusive_ptr<const ASTAlterSettingsProfileElements> alter_settings;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> grantees;
 
-    boost::intrusive_ptr<ASTDatabaseOrNone> default_database;
+    boost::intrusive_ptr<const ASTDatabaseOrNone> default_database;
 
     ASTPtr global_valid_until;
     /// If true, `global_valid_until` holds an interval expression coming from `VALID FOR <interval>`
@@ -77,7 +77,7 @@ public:
     bool global_valid_until_is_interval = false;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     bool hasSecretParts() const override;
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTCreateUserQuery>(clone()); }
 
@@ -85,7 +85,7 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & format, FormatState &, FormatStateStacked) const override;
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override;
 };
 
 }

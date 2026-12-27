@@ -96,8 +96,9 @@ void appendUnusedGroupByColumn(ASTSelectQuery * select_query)
 {
     /// Since ASTLiteral is different from ASTIdentifier, so we can use a special constant String Literal for this,
     /// and do not need to worry about it conflict with the name of the column in the table.
-    select_query->setExpression(ASTSelectQuery::Expression::GROUP_BY, make_intrusive<ASTExpressionList>());
-    select_query->groupBy()->children.emplace_back(make_intrusive<ASTLiteral>("__unused_group_by_column"));
+    auto group_by = make_intrusive<ASTExpressionList>();
+    group_by->children.emplace_back(make_intrusive<ASTLiteral>("__unused_group_by_column"));
+    select_query->setExpression(ASTSelectQuery::Expression::GROUP_BY, std::move(group_by));
 }
 
 /// Eliminates injective function calls and constant expressions from group by statement.
@@ -126,7 +127,7 @@ void optimizeGroupBy(ASTSelectQuery * select_query, const NamesAndTypesList & so
         return ast->as<ASTLiteral>();
     };
 
-    auto & group_exprs = select_query->groupBy()->children;
+    auto & group_exprs = select_query->groupBy()->assumeMutableRef().children;
 
     /// removes expression at index idx by making it last one and calling .pop_back()
     const auto remove_expr_at_index = [&group_exprs] (const size_t idx)
@@ -321,7 +322,7 @@ void optimizeDuplicatesInOrderBy(const ASTSelectQuery * select_query)
     using NameAndLocale = std::pair<String, String>;
     std::set<NameAndLocale> elems_set;
 
-    ASTs & elems = select_query->orderBy()->children;
+    ASTs & elems = select_query->orderBy()->assumeMutableRef().children;
     ASTs unique_elems;
     unique_elems.reserve(elems.size());
 
@@ -434,7 +435,7 @@ void optimizeRedundantFunctionsInOrderBy(const ASTSelectQuery * select_query, Co
 
     for (const auto & child : order_by->children)
     {
-        auto * order_by_element = child->as<ASTOrderByElement>();
+        const auto * order_by_element = child->as<ASTOrderByElement>();
 
         if (!order_by_element || order_by_element->children.empty())
             throw Exception(ErrorCodes::UNKNOWN_TYPE_OF_AST_NODE, "Bad ORDER BY expression AST");
@@ -447,10 +448,10 @@ void optimizeRedundantFunctionsInOrderBy(const ASTSelectQuery * select_query, Co
     ASTs modified;
     modified.reserve(order_by->children.size());
 
-    for (auto & order_by_element : order_by->children)
+    for (const auto & order_by_element : order_by->children)
     {
         /// Order by contains ASTOrderByElement as children and meaning item only as a grand child.
-        ASTPtr & name_or_function = order_by_element->children[0];
+        const ASTPtr & name_or_function = order_by_element->children[0];
 
         if (name_or_function->as<ASTFunction>())
         {
@@ -464,14 +465,14 @@ void optimizeRedundantFunctionsInOrderBy(const ASTSelectQuery * select_query, Co
         }
 
         /// @note Leave duplicate keys unchanged. They would be removed in optimizeDuplicatesInOrderBy()
-        if (auto * identifier = name_or_function->as<ASTIdentifier>())
+        if (const auto * identifier = name_or_function->as<ASTIdentifier>())
             prev_keys.emplace(getIdentifierName(identifier));
 
         modified.push_back(order_by_element);
     }
 
     if (modified.size() < order_by->children.size())
-        order_by->children = std::move(modified);
+        order_by->assumeMutableRef().children = std::move(modified);
 }
 
 /// Remove duplicate items from LIMIT BY.
@@ -482,7 +483,7 @@ void optimizeLimitBy(const ASTSelectQuery * select_query)
 
     std::set<String> elems_set;
 
-    ASTs & elems = select_query->limitBy()->children;
+    ASTs & elems = select_query->limitBy()->assumeMutableRef().children;
     ASTs unique_elems;
     unique_elems.reserve(elems.size());
 
@@ -544,7 +545,7 @@ void optimizeUsing(const ASTSelectQuery * select_query)
     if (!(table_join && table_join->using_expression_list))
         return;
 
-    ASTs & expression_list = table_join->using_expression_list->children;
+    ASTs & expression_list = table_join->using_expression_list->assumeMutableRef().children;
     ASTs uniq_expressions_list;
 
     std::set<String> expressions_names;
@@ -672,7 +673,7 @@ void TreeOptimizer::optimizeGroupByFunctionKeys(ASTSelectQuery * select_query)
             modified.push_back(group_key);
 
     /// modifying the input
-    group_by->children = modified;
+    group_by->assumeMutableRef().children = modified;
 }
 
 void TreeOptimizer::apply(ASTPtr & query, TreeRewriterResult & result,
@@ -680,7 +681,7 @@ void TreeOptimizer::apply(ASTPtr & query, TreeRewriterResult & result,
 {
     const auto & settings = context->getSettingsRef();
 
-    auto * select_query = query->as<ASTSelectQuery>();
+    auto * select_query = query->assumeMutableRef().as<ASTSelectQuery>();
     if (!select_query)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Select analyze for not select asts.");
 

@@ -107,18 +107,19 @@ StoragePtr DatabaseS3::getTableImpl(const String & name, ContextPtr context_) co
 
     auto function = make_intrusive<ASTFunction>();
     function->name = "s3";
-    function->arguments = make_intrusive<ASTExpressionList>();
-    function->children.push_back(function->arguments);
+    auto function_arguments = make_intrusive<ASTExpressionList>();
+    function->arguments = function_arguments;
+    function->children.push_back(function_arguments);
 
-    function->arguments->children.push_back(make_intrusive<ASTLiteral>(url));
+    function_arguments->children.push_back(make_intrusive<ASTLiteral>(url));
     if (config.no_sign_request)
     {
-        function->arguments->children.push_back(make_intrusive<ASTLiteral>("NOSIGN"));
+        function_arguments->children.push_back(make_intrusive<ASTLiteral>("NOSIGN"));
     }
     else if (config.access_key_id.has_value() && config.secret_access_key.has_value())
     {
         addS3CredentialArguments(
-            function->arguments->children, config.access_key_id.value(), String(*config.secret_access_key), /* session_token= */ "",
+            function_arguments->children, config.access_key_id.value(), String(*config.secret_access_key), /* session_token= */ "",
             /* with_structure= */ true);
     }
     /// With `use_environment_credentials`, the positional `s3(url)` form uses the environment credentials by default.
@@ -188,7 +189,7 @@ ASTPtr DatabaseS3::getCreateDatabaseQueryImpl() const
         creation_args += ", use_environment_credentials = 1";
 
     const String query = fmt::format("CREATE DATABASE {} ENGINE = S3({})", backQuoteIfNeed(database_name), creation_args);
-    ASTPtr ast
+    auto ast
         = parseQuery(parser, query.data(), query.data() + query.size(), "", 0, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
     if (!comment.empty())
@@ -328,14 +329,14 @@ void registerDatabaseS3(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        auto * engine_define = args.create_query.storage;
+        const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
 
         DatabaseS3::Configuration config;
 
         if (engine->arguments && !engine->arguments->children.empty())
         {
-            ASTs & engine_args = engine->arguments->children;
+            const ASTs & engine_args = engine->arguments->children;
             config = DatabaseS3::parseArguments(engine_args, args.context);
         }
 

@@ -1587,7 +1587,7 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
      */
     if (copy_query_parsed && copy_query_parsed->as<ASTCopyQuery>()->type == ASTCopyQuery::QueryType::COPY_FROM)
     {
-        auto * copy_query = copy_query_parsed->as<ASTCopyQuery>();
+        const auto * copy_query = copy_query_parsed->as<ASTCopyQuery>();
         auto query_context = session->makeQueryContext();
         assignStatementQueryId(query_context);
 
@@ -1959,7 +1959,7 @@ PostgreSQLHandler::CopyQueryResult PostgreSQLHandler::processCopyQuery(const Str
      */
     if (copy_query_parsed && copy_query_parsed->as<ASTCopyQuery>()->type == ASTCopyQuery::QueryType::COPY_TO)
     {
-        auto * copy_query = copy_query_parsed->as<ASTCopyQuery>();
+        const auto * copy_query = copy_query_parsed->as<ASTCopyQuery>();
         auto query_context = session->makeQueryContext();
         assignStatementQueryId(query_context);
 
@@ -2453,7 +2453,7 @@ bool PostgreSQLHandler::processPrepareStatement(const String & query)
         return false;
     }
 
-    auto * prepared_statement = prepare->as<ASTPreparedStatement>();
+    const auto * prepared_statement = prepare->as<ASTPreparedStatement>();
     ParserQuery statement_parser(prepared_statement->function_body.data() + prepared_statement->function_body.size());
     parseQuery(statement_parser, prepared_statement->function_body, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
 

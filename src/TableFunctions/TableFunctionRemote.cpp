@@ -19,14 +19,14 @@ namespace ErrorCodes
 }
 
 
-void TableFunctionRemote::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionRemote::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    ASTs & args_func = ast_function->children;
+    ASTs & args_func = ast_function.children;
 
     if (args_func.size() != 1)
         throw Exception(help_message, ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH);
 
-    ASTs & args = args_func.at(0)->children;
+    ASTs & args = ast_function.mutableChild(0).children;
 
     /// A stored `CREATE TABLE ... AS remote(...)` keeps loading if it was accepted by the per-stage limit
     /// of an older version, as the `Remote` table engine does.

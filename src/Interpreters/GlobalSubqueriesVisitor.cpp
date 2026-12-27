@@ -106,13 +106,13 @@ void GlobalSubqueriesMatcher::Data::addExternalStorage(ASTPtr & ast, const Names
     auto database_and_table_name = make_intrusive<ASTTableIdentifier>(external_table_name);
     if (set_alias)
     {
-        if (auto * table_name = subquery_or_table_name->as<ASTTableIdentifier>())
+        if (const auto * table_name = subquery_or_table_name->as<ASTTableIdentifier>())
             if (alias.empty())
                 alias = table_name->shortName();
         database_and_table_name->setAlias(alias);
     }
 
-    if (auto * ast_table_expr = ast->as<ASTTableExpression>())
+    if (auto * ast_table_expr = ast->assumeMutableRef().as<ASTTableExpression>())
     {
         ast_table_expr->subquery.reset();
         ast_table_expr->database_and_table_name = database_and_table_name;
@@ -170,7 +170,7 @@ void GlobalSubqueriesMatcher::visit(ASTFunction & func, ASTPtr &, Data & data)
          && (func.name == "in" || func.name == "notIn" || func.name == "nullIn" || func.name == "notNullIn"))
         || func.name == "globalIn" || func.name == "globalNotIn" || func.name == "globalNullIn" || func.name == "globalNotNullIn")
     {
-        ASTPtr & ast = func.arguments->children[1];
+        ASTPtr & ast = func.arguments->assumeMutableRef().children[1];
         if (enable_parallel_processing_of_joins)
         {
             /// We don't enable parallel replicas for IN (subquery)

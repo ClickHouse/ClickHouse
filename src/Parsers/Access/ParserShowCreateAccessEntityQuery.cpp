@@ -77,7 +77,7 @@ bool ParserShowCreateAccessEntityQuery::parseImpl(Pos & pos, ASTPtr & node, Expe
         return false;
 
     Strings names;
-    boost::intrusive_ptr<ASTRowPolicyNames> row_policy_names;
+    boost::intrusive_ptr<const ASTRowPolicyNames> row_policy_names;
     bool all = false;
     bool current_quota = false;
     bool current_user = false;
@@ -118,7 +118,7 @@ bool ParserShowCreateAccessEntityQuery::parseImpl(Pos & pos, ASTPtr & node, Expe
             bool wildcard = false;
             bool default_database = false;
             if (ParserRowPolicyNames{}.parse(pos, ast, expected))
-                row_policy_names = boost::static_pointer_cast<ASTRowPolicyNames>(ast);
+                row_policy_names = boost::static_pointer_cast<const ASTRowPolicyNames>(ast);
             else if (parseOnDBAndTableName(pos, expected, database, table_name, wildcard, default_database))
             {
                 if (database.empty() && !default_database)

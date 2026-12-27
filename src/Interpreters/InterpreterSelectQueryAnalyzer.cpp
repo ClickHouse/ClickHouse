@@ -101,7 +101,7 @@ ASTPtr normalizeAndValidateQuery(const ASTPtr & query, const Names & column_name
 
     if (query->as<ASTSelectWithUnionQuery>() || query->as<ASTSelectQuery>())
         result_query = query;
-    else if (auto * subquery = query->as<ASTSubquery>())
+    else if (const auto * subquery = query->as<ASTSubquery>())
         result_query = subquery->children[0];
     else
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
@@ -122,7 +122,7 @@ ASTPtr normalizeAndValidateQuery(const ASTPtr & query, const Names & column_name
     tables_in_select_query_element_ast->children.push_back(std::move(result_table_expression_ast));
     tables_in_select_query_element_ast->table_expression = tables_in_select_query_element_ast->children.back();
 
-    ASTPtr tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
+    auto tables_in_select_query_ast = make_intrusive<ASTTablesInSelectQuery>();
     tables_in_select_query_ast->children.push_back(std::move(tables_in_select_query_element_ast));
 
     select_query->setExpression(ASTSelectQuery::Expression::TABLES, std::move(tables_in_select_query_ast));

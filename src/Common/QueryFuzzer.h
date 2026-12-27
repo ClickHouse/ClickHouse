@@ -119,7 +119,7 @@ public:
 
 private:
     template <typename Parser>
-    ASTPtr tryParseQueryForFuzzedTables(const std::string_view & full_query)
+    MutableASTPtr tryParseQueryForFuzzedTables(const std::string_view & full_query)
     {
         String message;
         const char * pos = full_query.data();
@@ -278,7 +278,7 @@ private:
     /// A `(key, value)` tuple, the element type of `Map`
     Field getRandomMapEntry();
     Field fuzzField(Field field);
-    ASTPtr getRandomColumnLike();
+    MutableASTPtr getRandomColumnLike();
     const ASTIdentifier * getRandomColumnIdentifier();
     String getRandomColumnName();
     /// Builds a fuzzed asterisk/matcher (`*`, `* LIKE/ILIKE '<pattern>'`, `table.*`, `COLUMNS(...)`),
@@ -388,7 +388,7 @@ private:
     String fuzzStructure(const String & structure);
     String fuzzHivePath(String path);
     String fuzzQueryText(const String & text, bool is_expression);
-    ASTPtr makeScalarSubquery(ASTPtr expr);
+    MutableASTPtr makeScalarSubquery(ASTPtr expr);
     void fuzzDictionaryLayout(ASTDictionaryLayout & layout);
     void fuzzDictionarySource(ASTFunctionWithKeyValueArguments & source);
     void addQueueSettings(SettingsChanges & changes, bool on_s3);
@@ -401,16 +401,16 @@ private:
     String makeBraceExpansion();
     String makeRemoteHostDescriptor(bool secure);
     ASTPtr makeShardingKey();
-    ASTPtr makeLoopbackTableFunction(const ASTs & args);
+    boost::intrusive_ptr<ASTFunction> makeLoopbackTableFunction(const ASTs & args);
     void wrapTableAsDistributed(ASTTableExpression & table);
     void callTableAsParameterizedView(ASTTableExpression & table);
     void wrapTableAsMerge(ASTTableExpression & table);
-    void replaceTableExpressionWithFunction(ASTTableExpression & table, ASTPtr replaced, ASTPtr wrapped);
+    void replaceTableExpressionWithFunction(ASTTableExpression & table, ASTPtr replaced, MutableASTPtr wrapped);
     ASTPtr fuzzLiteralUnderExpressionList(ASTPtr child);
     ASTPtr reverseLiteralFuzzing(ASTPtr child);
     void fuzzExpressionList(ASTExpressionList & expr_list);
     ASTPtr fuzzPredicate(const ASTPtr & pred, int negProb);
-    ASTPtr setIdentifierAliasOrNot(ASTPtr & exp);
+    MutableASTPtr setIdentifierAliasOrNot(const MutableASTPtr & exp);
     ASTPtr addJoinClause();
     ASTPtr addArrayJoinClause();
     ASTPtr generatePredicate();
@@ -419,7 +419,7 @@ private:
     void fuzzMandatoryPredicate(ASTPtr & predicate, ASTs & children);
     void fuzzAssignments(ASTs & assignments);
     void swapDeleteUpdate(ASTAlterCommand & command);
-    ASTPtr fuzzMutationForm(ASTPtr alter);
+    ASTPtr fuzzMutationForm(MutableASTPtr alter);
     void fuzz(ASTs & asts);
     void fuzz(ASTPtr & ast);
     void fuzzChildrenWithAlias(IAST & parent, ASTPtr & aliased_member);
@@ -432,7 +432,7 @@ private:
     String generateParamValue();
     ASTPtr makeQueryParameter(const String & type, const String & value);
     ASTPtr makeLimitExpression(const Field & value);
-    ASTPtr makeParameterizedIdentifier(const ASTIdentifier & ident);
+    MutableASTPtr makeParameterizedIdentifier(const ASTIdentifier & ident);
     void checkIterationLimit();
 
     void extractPredicates(const ASTPtr & node, ASTs & predicates, const std::string & op, int negProb);
@@ -451,7 +451,7 @@ private:
             declarations.erase(declarations.begin() + fuzz_rand() % declarations.size());
 
         for (auto & declaration_ast : declarations)
-            if (auto * declaration = declaration_ast->as<ASTDeclaration>())
+            if (auto * declaration = declaration_ast->assumeMutableRef().as<ASTDeclaration>())
                 fuzz_declaration(*declaration, declaration_ast);
     }
 

@@ -29,7 +29,7 @@ public:
 
     AccessRightsElements getRequiredAccessOnCluster(const ASTSystemQuery & query) const override { return access_on_cluster(query); }
 
-    BlockIO execute(ASTSystemQuery & query, SystemCommandContext & context) const override { return execute_fn(query, context); }
+    BlockIO execute(const ASTSystemQuery & query, SystemCommandContext & context) const override { return execute_fn(query, context); }
 
 private:
     SystemCommandFactory::AccessOnClusterFn access_on_cluster;
@@ -141,7 +141,7 @@ void SystemCommandFactory::registerSimpleCommand(Type type, AccessType access_ty
     registerCommand(
         type,
         globalAccessOnCluster(access_type),
-        [access_type, action_fn = std::move(action)](ASTSystemQuery & query, SystemCommandContext & context)
+        [access_type, action_fn = std::move(action)](const ASTSystemQuery & query, SystemCommandContext & context)
         {
             context.getContext()->checkAccess(access_type);
             action_fn(query, context);

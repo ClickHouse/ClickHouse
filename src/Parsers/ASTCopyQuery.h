@@ -60,7 +60,7 @@ public:
 
     String getID(char) const override { return "CopyQuery"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     QueryKind getQueryKind() const override { return QueryKind::Copy; }
 
@@ -72,7 +72,7 @@ protected:
 
     /// `subquery_ast` is a separate pointer to the node that `children` holds too, so a visitor that
     /// replaces the child has to be able to repair it.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(nullptr, &subquery_ast);
     }

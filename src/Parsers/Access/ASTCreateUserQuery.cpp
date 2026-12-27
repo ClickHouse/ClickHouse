@@ -22,7 +22,7 @@ namespace
             ostr << quoteString(new_name.toString());
     }
 
-    void formatAuthenticationData(const VectorWithMemoryTracking<boost::intrusive_ptr<ASTAuthenticationData>> & authentication_methods, WriteBuffer & ostr, const IAST::FormatSettings & settings)
+    void formatAuthenticationData(const VectorWithMemoryTracking<boost::intrusive_ptr<const ASTAuthenticationData>> & authentication_methods, WriteBuffer & ostr, const IAST::FormatSettings & settings)
     {
         // safe because this method is only called if authentication_methods.size > 1
         // if the first type is present, include the `WITH` keyword
@@ -187,7 +187,7 @@ String ASTCreateUserQuery::getID(char) const
 }
 
 
-ASTPtr ASTCreateUserQuery::clone() const
+MutableASTPtr ASTCreateUserQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateUserQuery>(*this);
     res->children.clear();
@@ -251,8 +251,18 @@ bool ASTCreateUserQuery::hasSecretParts() const
 }
 
 
-void ASTCreateUserQuery::forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f)
+void ASTCreateUserQuery::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
 {
+    forTypedPointerToChild(f, names);
+    forTypedPointerToChild(f, new_name);
+    for (auto & authentication_method : authentication_methods)
+        forTypedPointerToChild(f, authentication_method);
+    forTypedPointerToChild(f, roles);
+    forTypedPointerToChild(f, default_roles);
+    forTypedPointerToChild(f, settings);
+    forTypedPointerToChild(f, alter_settings);
+    forTypedPointerToChild(f, grantees);
+    forTypedPointerToChild(f, default_database);
     f(nullptr, &global_valid_until);
 }
 

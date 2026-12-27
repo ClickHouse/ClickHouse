@@ -5,7 +5,7 @@
 namespace DB
 {
 
-ASTPtr ASTDropResourceQuery::clone() const
+MutableASTPtr ASTDropResourceQuery::clone() const
 {
     return make_intrusive<ASTDropResourceQuery>(*this);
 }

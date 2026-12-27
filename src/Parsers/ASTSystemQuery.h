@@ -288,7 +288,7 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTSystemQuery>(*this);
         res->children.clear();
@@ -309,6 +309,16 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &database);
+        f(nullptr, &table);
+        f(nullptr, &index);
+        f(nullptr, &query_settings);
+        f(nullptr, &backup_source);
+        f(nullptr, &scheduled_merge_parts);
+    }
 };
 
 

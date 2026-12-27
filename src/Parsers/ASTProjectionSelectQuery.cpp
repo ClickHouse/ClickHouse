@@ -26,7 +26,7 @@ namespace ErrorCodes
 }
 
 
-ASTPtr ASTProjectionSelectQuery::clone() const
+MutableASTPtr ASTProjectionSelectQuery::clone() const
 {
     auto res = make_intrusive<ASTProjectionSelectQuery>(*this);
     res->children.clear();
@@ -122,14 +122,15 @@ void ASTProjectionSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettin
         /// unwrapping it would change the AST or produce a definition which cannot be parsed back.
         ostr << s.nl_or_ws << indent_str << "ORDER BY";
         ASTPtr order_by;
-        if (auto * func = orderBy()->as<ASTFunction>(); func && func->name == "tuple" && func->arguments
+        if (const auto * func = orderBy()->as<ASTFunction>(); func && func->name == "tuple" && func->arguments
             && func->arguments->children.size() > 1
             && std::ranges::none_of(func->arguments->children, [](const ASTPtr & argument) { return !argument->tryGetAlias().empty(); }))
             order_by = func->arguments;
         else
         {
-            order_by = make_intrusive<ASTExpressionList>();
-            order_by->children.push_back(orderBy());
+            auto order_by_list = make_intrusive<ASTExpressionList>();
+            order_by_list->children.push_back(orderBy());
+            order_by = std::move(order_by_list);
         }
         s.one_line ? order_by->format(ostr, s, state, frame) : order_by->as<ASTExpressionList &>().formatImplMultiline(ostr, s, state, frame);
     }
@@ -166,15 +167,14 @@ ASTPtr & ASTProjectionSelectQuery::getExpression(Expression expr)
     return children[positions[expr]];
 }
 
-ASTPtr ASTProjectionSelectQuery::cloneToASTSelect() const
+MutableASTPtr ASTProjectionSelectQuery::cloneToASTSelect() const
 {
     auto select_query = make_intrusive<ASTSelectQuery>();
-    ASTPtr node = select_query;
     if (with())
         select_query->setExpression(ASTSelectQuery::Expression::WITH, with()->clone());
     if (select())
     {
-        ASTPtr select_list = select()->clone();
+        auto select_list = select()->clone();
         if (orderBy())
         {
             /// Add ORDER BY list to SELECT for simplicity. It is Ok because we only uses this to find all required columns.
@@ -213,7 +213,7 @@ ASTPtr ASTProjectionSelectQuery::cloneToASTSelect() const
     settings_query->changes = std::move(settings_changes);
     settings_query->is_standalone = false;
     select_query->setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings_query));
-    return node;
+    return select_query;
 }
 
 void ASTProjectionSelectQuery::writeJSON(WriteBuffer & out) const

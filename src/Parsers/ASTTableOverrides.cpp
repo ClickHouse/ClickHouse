@@ -16,7 +16,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-ASTPtr ASTTableOverride::clone() const
+MutableASTPtr ASTTableOverride::clone() const
 {
     auto res = make_intrusive<ASTTableOverride>(*this);
     res->children.clear();
@@ -57,7 +57,7 @@ void ASTTableOverride::formatImpl(WriteBuffer & ostr, const FormatSettings & set
     }
     if (storage)
     {
-        const auto & format_storage_elem = [&](IAST * elem, const String & elem_name)
+        const auto & format_storage_elem = [&](const IAST * elem, const String & elem_name)
         {
             if (elem)
             {
@@ -76,7 +76,7 @@ void ASTTableOverride::formatImpl(WriteBuffer & ostr, const FormatSettings & set
         ostr << nl_or_nothing << ')';
 }
 
-ASTPtr ASTTableOverrideList::clone() const
+MutableASTPtr ASTTableOverrideList::clone() const
 {
     auto res = make_intrusive<ASTTableOverrideList>(*this);
     res->cloneChildren();
@@ -157,7 +157,7 @@ void ASTTableOverrideList::readJSON(const Poco::JSON::Object & json)
     positions.clear();
     for (size_t i = 0; i < children.size(); ++i)
     {
-        auto & override = children[i]->as<ASTTableOverride &>();
+        const auto & override = children[i]->as<ASTTableOverride &>();
         /// `ParserTableOverridesDeclarationList` fills this list only through `setTableOverride`
         /// with standalone overrides (`TABLE OVERRIDE name (...)`), so every parser-produced child
         /// is standalone, has a non-empty name, and names never repeat (`setTableOverride` replaces

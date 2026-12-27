@@ -337,7 +337,7 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
 
     if (const auto * func = ast->as<ASTFunction>())
     {
-        ASTPtr codecs_descriptions = make_intrusive<ASTExpressionList>();
+        auto codecs_descriptions = make_intrusive<ASTExpressionList>();
 
         /// A codec that depends on the data type resolves differently per substream, and every
         /// substream is compressed with its own chain, so there is one chain per substream.

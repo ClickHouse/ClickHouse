@@ -64,7 +64,7 @@ public:
 
     /// Get the text that identifies this element.
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
@@ -82,6 +82,12 @@ protected:
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &database_and_tables);
+        ASTQueryWithTableAndOutput::forEachPointerToChild(f);
+    }
 };
 
 }

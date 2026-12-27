@@ -1094,7 +1094,7 @@ public:
     using TypeToVisit = ASTFunction;
     bool has_aggregate_function = false;
 
-    void visit(const ASTFunction & func, ASTPtr &)
+    void visit(const ASTFunction & func, const ASTPtr &)
     {
         /// Do not throw if found aggregate function inside another aggregate function,
         /// because it will be checked, while creating expressions.
@@ -1103,8 +1103,8 @@ public:
     }
 };
 
-using FindAggregateFunctionFinderMatcher = OneTypeMatcher<FindAggregateFunctionData>;
-using FindAggregateFunctionVisitor = InDepthNodeVisitor<FindAggregateFunctionFinderMatcher, true>;
+using FindAggregateFunctionFinderMatcher = ConstOneTypeMatcher<FindAggregateFunctionData>;
+using FindAggregateFunctionVisitor = ConstInDepthNodeVisitor<FindAggregateFunctionFinderMatcher, true>;
 
 /// Widens `Date` / `DateTime` to `Date32` / `DateTime64(0, tz)`, recursively inside
 /// `Tuple`, `Array`, and `Map` carriers. A TTL expression can refer to a nested temporal
@@ -1346,7 +1346,7 @@ static ExpressionAndSets analyzeExpressionAndSets(
     ExpressionAndSets result;
     /// `TreeRewriter::analyze` mutates the AST in place; clone so a failed attempt does
     /// not leave a half-rewritten AST behind for the fallback analysis to choke on.
-    auto ast = ast_template->clone();
+    ASTPtr ast = ast_template->clone();
     auto ttl_string = ast->formatWithSecretsOneLine();
     auto syntax_analyzer_result = TreeRewriter(context).analyze(ast, columns);
     if (required_source_columns)
@@ -1368,7 +1368,7 @@ static ExpressionAndSets analyzeExpressionAndSets(
 }
 
 static ExpressionAndSets buildExpressionAndSets(
-    ASTPtr & ast,
+    const ASTPtr & ast,
     const NamesAndTypesList & columns,
     const ContextPtr & context,
     NamesAndTypesList * required_source_columns = nullptr,
@@ -1450,7 +1450,7 @@ static void collectAggregateFunctionArguments(const ASTPtr & ast, ASTs & argumen
 ExpressionActionsPtr TTLAggregateDescription::buildArgumentsExpression(const ContextPtr & context) const
 {
     const auto expression_context = getTTLAggregationContext(context);
-    auto ast = expression_ast->clone();
+    ASTPtr ast = expression_ast->clone();
 
     /// Checked before the analysis, which executes scalar subqueries, and after it, which expands SQL user-defined functions.
     ASTs arguments;
@@ -1670,7 +1670,8 @@ TTLDescription TTLDescription::getTTLFromAST(
             for (const auto & ast : ttl_element->group_by_assignments)
             {
                 const auto assignment = ast->as<const ASTAssignment &>();
-                auto ass_expression = assignment.expression();
+                /// A copy: the analysis below rewrites the expression in place, and the definition belongs to the caller.
+                ASTPtr ass_expression = assignment.expression()->clone();
 
                 FindAggregateFunctionVisitor::Data data{false};
                 FindAggregateFunctionVisitor(data).visit(ass_expression);
@@ -1861,7 +1862,7 @@ TTLTableDescription TTLTableDescription::parse(
         return result;
 
     ParserTTLExpressionList parser;
-    ASTPtr ast = parseQuery(parser, str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    auto ast = parseQuery(parser, str, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     FunctionNameNormalizer::visit(ast.get());
 
     return getTTLForTableFromAST(ast, columns, context, primary_key, validation_mode);

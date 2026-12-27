@@ -378,9 +378,10 @@ static String killConnectionIdReplacementQuery(const String & query)
 /// Lowercase every string literal reachable through this node (a plain literal, a literal
 /// tuple/array, or a tuple/array function of literals, as on the right side of IN).
 /// Returns whether at least one string was lowercased.
+/// The tree is rewritten in place: the caller has just parsed it and owns it as a whole.
 static bool lowercaseStringLiterals(ASTPtr & node)
 {
-    if (auto * literal = node->as<ASTLiteral>())
+    if (auto * literal = node->assumeMutableRef().as<ASTLiteral>())
     {
         if (literal->value.getType() == Field::Types::String)
         {
@@ -422,7 +423,7 @@ static bool lowercaseStringLiterals(ASTPtr & node)
         function && (function->name == "tuple" || function->name == "array") && function->arguments)
     {
         bool lowered = false;
-        for (auto & argument : function->arguments->children)
+        for (auto & argument : function->arguments->assumeMutableRef().children)
             lowered |= lowercaseStringLiterals(argument);
         return lowered;
     }
@@ -447,9 +448,10 @@ static bool isStringValuedCollationColumn(const String & name)
 /// comparisons of a string-valued column against string literals, lowercase both sides (every
 /// string value in the synthetic set has a single known spelling, so this is lossless). Numeric
 /// columns are left untouched: ClickHouse already coerces string literals to numbers there.
+/// The tree is rewritten in place: the caller has just parsed it and owns it as a whole.
 static void makeShowCollationsFilterCaseInsensitive(ASTPtr & node)
 {
-    if (auto * identifier = node->as<ASTIdentifier>())
+    if (const auto * identifier = node->as<ASTIdentifier>())
     {
         static constexpr std::array canonical_columns{"Collation", "Charset", "Id", "Default", "Compiled", "Sortlen", "Pad_attribute"};
         for (const auto * column : canonical_columns)
@@ -463,19 +465,21 @@ static void makeShowCollationsFilterCaseInsensitive(ASTPtr & node)
         return;
     }
 
-    if (auto * function = node->as<ASTFunction>();
+    if (const auto * function = node->as<ASTFunction>();
         function && function->arguments && function->arguments->children.size() == 2
         && (function->name == "equals" || function->name == "notEquals" || function->name == "like"
             || function->name == "notLike" || function->name == "ilike" || function->name == "notILike"
             || function->name == "in" || function->name == "notIn"))
     {
+        ASTs & arguments = function->arguments->assumeMutableRef().children;
+
         /// Canonicalize identifiers first, then decide by the canonical name whether this
         /// comparison targets a string-valued column.
-        for (auto & argument : function->arguments->children)
+        for (auto & argument : arguments)
             makeShowCollationsFilterCaseInsensitive(argument);
 
         bool string_column = false;
-        for (const auto & argument : function->arguments->children)
+        for (const auto & argument : arguments)
             if (const auto * argument_identifier = argument->as<ASTIdentifier>();
                 argument_identifier && isStringValuedCollationColumn(argument_identifier->name()))
                 string_column = true;
@@ -483,17 +487,17 @@ static void makeShowCollationsFilterCaseInsensitive(ASTPtr & node)
         if (string_column)
         {
             bool lowered_literal = false;
-            for (auto & argument : function->arguments->children)
+            for (auto & argument : arguments)
                 lowered_literal |= lowercaseStringLiterals(argument);
             if (lowered_literal)
-                for (auto & argument : function->arguments->children)
+                for (auto & argument : arguments)
                     if (argument->as<ASTIdentifier>())
                         argument = makeASTFunction("lower", argument);
         }
         return;
     }
 
-    for (auto & child : node->children)
+    for (auto & child : node->assumeMutableRef().children)
         makeShowCollationsFilterCaseInsensitive(child);
 }
 

@@ -26,6 +26,13 @@ using DictionaryConfigurationPtr = Poco::AutoPtr<Poco::Util::AbstractConfigurati
 DictionaryConfigurationPtr
 getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr context, const std::string & database_ = "");
 
+/// A dictionary with a composite key, or with a key that is not a number, needs a layout with a complex key.
+/// If its layout has a simple key, `getDictionaryConfigurationFromAST` replaces the layout in the configuration
+/// with its variant with a complex key, if there is one: `HASHED` -> `COMPLEX_KEY_HASHED`.
+/// This function makes the same replacement in the definition of the dictionary,
+/// so that the definition that is stored names the layout that the dictionary uses.
+void convertDictionaryLayoutToComplexIfNeeded(ASTCreateQuery & query);
+
 struct ClickHouseDictionarySourceInfo
 {
     QualifiedTableName table_name;

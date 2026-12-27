@@ -18,13 +18,26 @@ namespace ErrorCodes
 
 ASTPtr addTypeConversionToAST(ASTPtr && ast, const String & type_name)
 {
+    String alias;
+    bool prefer_alias_to_column_name = false;
+
+    const auto * ast_with_alias = dynamic_cast<const ASTWithAlias *>(ast.get());
+    if (ast_with_alias)
+    {
+        alias = ast_with_alias->alias;
+        prefer_alias_to_column_name = ast_with_alias->preferAliasToColumnName();
+
+        /// The alias moves from the expression to the conversion. If the expression is shared, it is copied.
+        if (!alias.empty())
+            dynamic_cast<ASTWithAlias &>(IAST::mutateInPlace(ast)).alias.clear();
+    }
+
     auto func = makeASTFunction("_CAST", ast, make_intrusive<ASTLiteral>(type_name));
 
-    if (ASTWithAlias * ast_with_alias = dynamic_cast<ASTWithAlias *>(ast.get()))
+    if (ast_with_alias)
     {
-        func->alias = ast_with_alias->alias;
-        func->setPreferAliasToColumnName(ast_with_alias->preferAliasToColumnName());
-        ast_with_alias->alias.clear();
+        func->alias = std::move(alias);
+        func->setPreferAliasToColumnName(prefer_alias_to_column_name);
     }
 
     return func;

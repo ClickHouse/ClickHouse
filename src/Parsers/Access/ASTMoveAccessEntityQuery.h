@@ -16,15 +16,15 @@ class ASTMoveAccessEntityQuery : public IAST, public ASTQueryWithOnCluster
 public:
     AccessEntityType type{};
     Strings names;
-    boost::intrusive_ptr<ASTRowPolicyNames> row_policy_names;
+    boost::intrusive_ptr<const ASTRowPolicyNames> row_policy_names;
 
     String storage_name;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override { return removeOnCluster<ASTMoveAccessEntityQuery>(clone()); }
 
-    void replaceEmptyDatabase(const String & current_database) const;
+    void replaceEmptyDatabase(const String & current_database);
 
     QueryKind getQueryKind() const override { return QueryKind::Move; }
 

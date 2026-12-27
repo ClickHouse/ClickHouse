@@ -1601,12 +1601,12 @@ void logExceptionBeforeStart(
     }
 }
 
-void normalizeAnalyzerSettings(ASTPtr ast)
+void normalizeAnalyzerSettings(IAST & ast)
 {
-    std::vector<ASTPtr> nodes_to_process{ ast };
+    std::vector<IAST *> nodes_to_process{ &ast };
     while (!nodes_to_process.empty())
     {
-        auto node = nodes_to_process.back();
+        auto * node = nodes_to_process.back();
         nodes_to_process.pop_back();
 
         if (auto * set_query = node->as<ASTSetQuery>())
@@ -1618,10 +1618,11 @@ void normalizeAnalyzerSettings(ASTPtr ast)
             }
         }
 
-        for (auto child : node->children)
+        /// The query is rewritten in place: the caller owns the whole tree of `ast`.
+        for (const auto & child : node->children)
         {
             if (child)
-                nodes_to_process.push_back(std::move(child));
+                nodes_to_process.push_back(&child->assumeMutableRef());
         }
     }
 }
@@ -1639,7 +1640,7 @@ void normalizeAnalyzerSettings(ASTPtr ast)
 /// any SETTINGS clause that becomes empty, so a clause holding only these caps does not re-serialize
 /// to a bare `SETTINGS` keyword (which would throw on re-parse and make the fuzzer silently skip the
 /// query instead of running it under the caps).
-static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
+static void stripFuzzerSafetyLimitSettings(IAST & ast)
 {
     static constexpr std::string_view limit_settings[] = {
         "max_rows_to_read",
@@ -1659,25 +1660,26 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
 }
 
 /// PARALLEL WITH and EXECUTE AS run each nested statement with its own ON CLUSTER clause, so clear it on every node.
-static void removeOnClusterFromFuzzedQuery(const ASTPtr & ast)
+static void removeOnClusterFromFuzzedQuery(IAST & ast)
 {
-    VectorWithMemoryTracking<ASTPtr> nodes_to_process{ast};
+    VectorWithMemoryTracking<IAST *> nodes_to_process{&ast};
     while (!nodes_to_process.empty())
     {
-        auto node = nodes_to_process.back();
+        IAST & node = *nodes_to_process.back();
         nodes_to_process.pop_back();
 
-        if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(node.get()))
-            on_cluster->cluster.clear();
-
         /// EXECUTE AS formats `subquery`, which the fuzzer can leave out of `children` when it replaces that slot.
-        if (const auto * execute_as = node->as<ASTExecuteAsQuery>();
-            execute_as && execute_as->subquery && std::ranges::find(node->children, execute_as->subquery) == node->children.end())
-            nodes_to_process.push_back(execute_as->subquery);
+        if (auto * execute_as = node.as<ASTExecuteAsQuery>();
+            execute_as && execute_as->subquery && std::ranges::find(node.children, execute_as->subquery) == node.children.end())
+            nodes_to_process.push_back(&execute_as->mutableChild(execute_as->subquery));
 
-        for (const auto & child : node->children)
-            if (child)
-                nodes_to_process.push_back(child);
+        /// The fuzzer can put the same node into several places, so a child is copied if it is shared.
+        for (size_t i = 0; i < node.children.size(); ++i)
+            if (node.children[i])
+                nodes_to_process.push_back(&node.mutableChild(i));
+
+        if (auto * on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(&node))
+            on_cluster->cluster.clear();
     }
 }
 
@@ -1875,7 +1877,7 @@ static void translatePageToLimitOffset(Float64 page, Float64 & limit, Float64 & 
 /// shared core that materializes the construction settings, used both for the top-level query (from
 /// the context, in `applyQueryConstructionSettings`) and for each (sub)query / `UNION` arm that
 /// carries them in its own `SETTINGS` clause.
-static ASTPtr wrapAsConstructedSelect(
+static boost::intrusive_ptr<ASTSelectWithUnionQuery> wrapAsConstructedSelect(
     ASTPtr inner,
     const String & select_expr,
     const String & filter_expr,
@@ -1897,8 +1899,9 @@ static ASTPtr wrapAsConstructedSelect(
     ASTPtr select_list;
     if (select_expr.empty())
     {
-        select_list = make_intrusive<ASTExpressionList>();
-        select_list->children.push_back(make_intrusive<ASTAsterisk>());
+        auto asterisk_list = make_intrusive<ASTExpressionList>();
+        asterisk_list->children.push_back(make_intrusive<ASTAsterisk>());
+        select_list = std::move(asterisk_list);
     }
     else
     {
@@ -1912,9 +1915,10 @@ static ASTPtr wrapAsConstructedSelect(
     if (!inner->as<ASTSelectWithUnionQuery>())
     {
         auto inner_union = make_intrusive<ASTSelectWithUnionQuery>();
-        inner_union->list_of_selects = make_intrusive<ASTExpressionList>();
-        inner_union->list_of_selects->children.push_back(std::move(inner));
-        inner_union->children.push_back(inner_union->list_of_selects);
+        auto inner_list_of_selects = make_intrusive<ASTExpressionList>();
+        inner_list_of_selects->children.push_back(std::move(inner));
+        inner_union->list_of_selects = inner_list_of_selects;
+        inner_union->children.push_back(std::move(inner_list_of_selects));
         inner = std::move(inner_union);
     }
     auto subquery = make_intrusive<ASTSubquery>(std::move(inner));
@@ -1944,9 +1948,10 @@ static ASTPtr wrapAsConstructedSelect(
         outer_select->setExpression(ASTSelectQuery::Expression::LIMIT_OFFSET, make_intrusive<ASTLiteral>(Field(offset)));
 
     auto outer_union = make_intrusive<ASTSelectWithUnionQuery>();
-    outer_union->list_of_selects = make_intrusive<ASTExpressionList>();
-    outer_union->list_of_selects->children.push_back(std::move(outer_select));
-    outer_union->children.push_back(outer_union->list_of_selects);
+    auto outer_list_of_selects = make_intrusive<ASTExpressionList>();
+    outer_list_of_selects->children.push_back(std::move(outer_select));
+    outer_union->list_of_selects = outer_list_of_selects;
+    outer_union->children.push_back(std::move(outer_list_of_selects));
     return outer_union;
 }
 
@@ -2083,11 +2088,12 @@ static void takeConstructionSettingsFromSetQuery(ASTSetQuery & set_query, Constr
 /// into `out`. A single `SELECT … SETTINGS …` keeps the clause on the inner `ASTSelectQuery`
 /// (`settings()`); a `UNION … SETTINGS …` keeps it on the union node (`settings_ast`). Both are
 /// consumed so the subquery's own interpreter does not re-apply them on top of the wrapping.
+/// The query is rewritten in place, see `wrapNestedConstructionSettings`.
 static void takeNestedConstructionSettings(ASTSelectWithUnionQuery & select_union, ConstructionSettings & out)
 {
     auto take = [&](ASTPtr & settings_ptr, ASTSelectQuery * owner_select)
     {
-        auto * set_query = settings_ptr ? settings_ptr->as<ASTSetQuery>() : nullptr;
+        auto * set_query = settings_ptr ? settings_ptr->assumeMutableRef().as<ASTSetQuery>() : nullptr;
         if (!set_query)
             return;
         takeConstructionSettingsFromSetQuery(*set_query, out);
@@ -2102,9 +2108,9 @@ static void takeNestedConstructionSettings(ASTSelectWithUnionQuery & select_unio
     take(select_union.settings_ast, nullptr);
     if (select_union.list_of_selects)
     {
-        for (auto & select_child : select_union.list_of_selects->children)
+        for (const auto & select_child : select_union.list_of_selects->children)
         {
-            if (auto * inner_select = select_child->as<ASTSelectQuery>())
+            if (auto * inner_select = select_child->assumeMutableRef().as<ASTSelectQuery>())
             {
                 ASTPtr inner_settings = inner_select->settings();
                 take(inner_settings, inner_select);
@@ -2163,7 +2169,9 @@ void wrapNestedConstructionSettings(
     /// `InterpreterInsertQuery` / `InterpreterCreateQuery` read it. Settings on the `INSERT` / `CREATE`
     /// node itself (not on the source `SELECT`) are left alone — like any setting, they do not
     /// propagate into the `SELECT`, so they have no effect on the result it produces.
-    if (auto * insert_query = ast->as<ASTInsertQuery>())
+    /// The query is rewritten in place: the caller owns the whole tree behind `ast`.
+    auto & node = ast->assumeMutableRef();
+    if (auto * insert_query = node.as<ASTInsertQuery>())
     {
         if (insert_query->select)
         {
@@ -2179,7 +2187,7 @@ void wrapNestedConstructionSettings(
         }
         return;
     }
-    if (auto * create_query = ast->as<ASTCreateQuery>())
+    if (auto * create_query = node.as<ASTCreateQuery>())
     {
         /// A view definition (ordinary / materialized / window, including a `POPULATE` materialized view)
         /// cannot carry construction settings — that is rejected in `InterpreterCreateQuery`. Do NOT wrap
@@ -2216,10 +2224,10 @@ void wrapNestedConstructionSettings(
         return;
 
     /// Bottom-up: handle inner-most subqueries before their parents.
-    for (auto & child : ast->children)
+    for (auto & child : node.children)
         wrapNestedConstructionSettings(child, max_query_size, max_parser_depth, max_parser_backtracks);
 
-    auto * select_union = ast->as<ASTSelectWithUnionQuery>();
+    auto * select_union = node.as<ASTSelectWithUnionQuery>();
     if (!select_union || select_union->out_file)
         return;
 
@@ -2263,7 +2271,9 @@ static void wrapPerArmConstructionSettingsImpl(
     /// Descend into an `INSERT … SELECT` / immediate `CREATE … AS SELECT` source `SELECT` and keep the
     /// `select` member in sync, so per-arm settings on a source `UNION` are materialized too (see
     /// `wrapNestedConstructionSettings`).
-    if (auto * insert_query = ast->as<ASTInsertQuery>())
+    /// The query is rewritten in place: the caller owns the whole tree behind `ast`.
+    auto & node = ast->assumeMutableRef();
+    if (auto * insert_query = node.as<ASTInsertQuery>())
     {
         if (insert_query->select)
         {
@@ -2279,7 +2289,7 @@ static void wrapPerArmConstructionSettingsImpl(
         }
         return;
     }
-    if (auto * create_query = ast->as<ASTCreateQuery>())
+    if (auto * create_query = node.as<ASTCreateQuery>())
     {
         /// As in `wrapNestedConstructionSettings`: skip a view definition (construction settings in one
         /// are rejected in `InterpreterCreateQuery`); only a non-view immediate-insert `CREATE` is wrapped.
@@ -2303,22 +2313,22 @@ static void wrapPerArmConstructionSettingsImpl(
     }
 
     /// Bottom-up: handle inner-most unions before their parents.
-    for (auto & child : ast->children)
+    for (auto & child : node.children)
         wrapPerArmConstructionSettingsImpl(child, max_query_size, max_parser_depth, max_parser_backtracks);
 
-    auto * select_union = ast->as<ASTSelectWithUnionQuery>();
+    const auto * select_union = node.as<ASTSelectWithUnionQuery>();
     if (!select_union || !select_union->list_of_selects)
         return;
-    auto & arms = select_union->list_of_selects->children;
+    auto & arms = select_union->list_of_selects->assumeMutableRef().children;
     if (arms.size() < 2)
         return;
 
-    auto arm_construction_settings = [](ASTSelectQuery * select) -> ASTSetQuery *
+    auto arm_construction_settings = [](const ASTSelectQuery * select) -> const ASTSetQuery *
     {
         if (!select)
             return nullptr;
         ASTPtr settings_ptr = select->settings();
-        auto * set_query = settings_ptr ? settings_ptr->as<ASTSetQuery>() : nullptr;
+        const auto * set_query = settings_ptr ? settings_ptr->as<ASTSetQuery>() : nullptr;
         if (!set_query)
             return nullptr;
         for (const auto & change : set_query->changes)
@@ -2358,10 +2368,12 @@ static void wrapPerArmConstructionSettingsImpl(
 
     for (auto & arm : arms)
     {
-        auto * select = arm->as<ASTSelectQuery>();
-        auto * set_query = arm_construction_settings(select);
-        if (!set_query)
+        const auto * arm_settings = arm_construction_settings(arm->as<ASTSelectQuery>());
+        if (!arm_settings)
             continue;
+
+        auto * select = arm->assumeMutableRef().as<ASTSelectQuery>();
+        auto * set_query = arm_settings->assumeMutableRef().as<ASTSetQuery>();
 
         /// An arm-local `SETTINGS <construction setting> = DEFAULT` resets the setting in THIS arm's
         /// scope only, and an arm never inherits a construction setting to begin with (the session /
@@ -2418,7 +2430,9 @@ static void applyQueryConstructionSettings(
     /// explained query is what actually runs. Apply the construction settings to it so the explained
     /// plan matches what `EXPLAIN`-less execution of the same query would do (otherwise e.g.
     /// `EXPLAIN SELECT * FROM t SETTINGS filter = 'a > 0'` would plan the unfiltered query).
-    if (auto * explain_query = ast->as<ASTExplainQuery>())
+    /// The query is rewritten in place: the caller owns the whole tree behind `ast`.
+    auto & node = ast->assumeMutableRef();
+    if (auto * explain_query = node.as<ASTExplainQuery>())
     {
         if (const ASTPtr & explained = explain_query->getExplainedQuery())
         {
@@ -2436,9 +2450,12 @@ static void applyQueryConstructionSettings(
     /// query kind BEFORE validating or applying `page` / `order` / `sort`: otherwise a repair statement
     /// such as `SET page = 0` — run while the session still carries `page` from a previous query —
     /// would hit the `page requires limit` check below and fail before `InterpreterSetQuery` clears it.
-    auto * base_select = ast->as<ASTSelectWithUnionQuery>();
+    auto * base_select = node.as<ASTSelectWithUnionQuery>();
     if (!base_select)
         return;
+
+    /// The `SELECT`s of the base query are modified in place as well.
+    auto as_mutable_select = [](const ASTPtr & select_child) { return select_child->assumeMutableRef().as<ASTSelectQuery>(); };
 
     const auto & settings = context->getSettingsRef();
 
@@ -2538,7 +2555,7 @@ static void applyQueryConstructionSettings(
         {
             const ASTSetQuery * local = nullptr;
             if (base_select->list_of_selects && !base_select->list_of_selects->children.empty())
-                if (auto * last_select = base_select->list_of_selects->children.back()->as<ASTSelectQuery>())
+                if (const auto * last_select = base_select->list_of_selects->children.back()->as<ASTSelectQuery>())
                     if (auto last_settings = last_select->settings())
                         local = last_settings->as<ASTSetQuery>();
             if (local)
@@ -2577,7 +2594,7 @@ static void applyQueryConstructionSettings(
     /// (`settings_ast`), so both locations have to be handled.
     auto strip_construction_settings = [](ASTPtr & settings_ptr)
     {
-        auto * set_query = settings_ptr ? settings_ptr->as<ASTSetQuery>() : nullptr;
+        auto * set_query = settings_ptr ? settings_ptr->assumeMutableRef().as<ASTSetQuery>() : nullptr;
         if (!set_query)
             return;
         /// Erase ALL occurrences of each construction setting (`ParserSetQuery` appends one entry per
@@ -2594,9 +2611,9 @@ static void applyQueryConstructionSettings(
     };
 
     strip_construction_settings(base_settings);
-    for (auto & select_child : base_select->list_of_selects->children)
+    for (const auto & select_child : base_select->list_of_selects->children)
     {
-        if (auto * inner_select = select_child->as<ASTSelectQuery>())
+        if (auto * inner_select = as_mutable_select(select_child))
         {
             if (ASTPtr inner_settings = inner_select->settings())
             {
@@ -2616,7 +2633,7 @@ static void applyQueryConstructionSettings(
     /// subquery-level query result cache.
     if (!base_select->list_of_selects->children.empty())
     {
-        if (auto * last_select = base_select->list_of_selects->children.back()->as<ASTSelectQuery>())
+        if (auto * last_select = as_mutable_select(base_select->list_of_selects->children.back()))
         {
             if (ASTPtr last_settings = last_select->settings())
             {
@@ -2630,8 +2647,8 @@ static void applyQueryConstructionSettings(
                     /// `ASTSetQuery` carriers — `changes` (`name = value`), `default_settings`
                     /// (`name = DEFAULT`) and `query_parameters` — so a reset or a query parameter carried
                     /// only by the inner arm is not dropped from the wrapped query's settings contract.
-                    auto & base_set = base_settings->as<ASTSetQuery &>();
-                    auto & last_set = last_settings->as<ASTSetQuery &>();
+                    auto & base_set = base_settings->assumeMutableRef().as<ASTSetQuery &>();
+                    const auto & last_set = last_settings->as<ASTSetQuery &>();
 
                     /// A setting named in `base` (as a value or a DEFAULT reset) already wins, so carry
                     /// over only the inner arm's settings that `base` does not mention.
@@ -2683,9 +2700,9 @@ static void applyQueryConstructionSettings(
     if (const String & implicit_table = settings[Setting::implicit_table_at_top_level]; !implicit_table.empty())
     {
         ASTPtr tables_template;
-        for (auto & select_child : base_select->list_of_selects->children)
+        for (const auto & select_child : base_select->list_of_selects->children)
         {
-            auto * inner_select = select_child->as<ASTSelectQuery>();
+            auto * inner_select = as_mutable_select(select_child);
             if (!inner_select || inner_select->tables())
                 continue;
             if (!tables_template)
@@ -2701,14 +2718,14 @@ static void applyQueryConstructionSettings(
 
     /// Build `SELECT [select] FROM (base) [WHERE filter] [ORDER BY order] [LIMIT][OFFSET]` from the
     /// effective (session + top-level `SETTINGS`) construction settings — the outermost scope.
-    ASTPtr outer_union_ast = wrapAsConstructedSelect(
+    auto outer_union_ast = wrapAsConstructedSelect(
         ast, select_expr, filter_expr, order_expr, limit_setting, offset_setting,
         max_query_size, max_parser_depth, max_parser_backtracks);
 
     /// Re-attach the top-level-only output options (`INTO OUTFILE`, `FORMAT`, the query-level
     /// `SETTINGS`, and the `INTO OUTFILE` compression) to the outer (wrapped) query so they shape the
     /// final result.
-    auto & outer_union = outer_union_ast->as<ASTSelectWithUnionQuery &>();
+    auto & outer_union = *outer_union_ast;
     if (base_out_file)
         outer_union.set(outer_union.out_file, base_out_file);
     if (base_format)
@@ -3071,6 +3088,11 @@ static BlockIO executeQueryImpl(
             out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
 
 #ifndef NDEBUG
+            /// Verify that every node of the query lists the members that point to its children:
+            /// copy-on-write of a child (`IAST::mutableChild`) relies on it.
+            if (String violation = out_ast->validatePointersToChildren(); !violation.empty())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "{}. The query: {}", violation, std::string_view{begin, static_cast<size_t>(end - begin)});
+
             try
             {
                 /// Verify that AST formatting is consistent:
@@ -3512,7 +3534,7 @@ static BlockIO executeQueryImpl(
                 context->setSetting("max_parser_backtracks", UInt64(0));
             }
 
-            normalizeAnalyzerSettings(out_ast);
+            normalizeAnalyzerSettings(IAST::mutateInPlace(out_ast));
 
             if (settings[Setting::enforce_strict_identifier_format])
             {
@@ -3522,7 +3544,7 @@ static BlockIO executeQueryImpl(
                 out_ast->format(buf, enforce_strict_identifier_format_settings);
             }
 
-            if (auto * insert_query = out_ast->as<ASTInsertQuery>())
+            if (const auto * insert_query = out_ast->as<ASTInsertQuery>())
                 insert_query->tail = std::move(istr);
 
             if (const auto * query_with_table_output = dynamic_cast<const ASTQueryWithTableAndOutput *>(out_ast.get()))
@@ -3535,7 +3557,7 @@ static BlockIO executeQueryImpl(
             /// entry, a SQL UDF, or a distributed query. Replayed ASTs already carry that decision.
             if (!internal && !flags.distributed_backup_restore && !context->isDDLOrOnClusterInternal()
                 && client_info.query_kind != ClientInfo::QueryKind::SECONDARY_QUERY)
-                normalizeDivision(*out_ast, context);
+                normalizeDivision(IAST::mutateInPlace(out_ast), context);
 
             /// Propagate WITH statement to children ASTSelect.
             if (settings[Setting::enable_global_with_statement])
@@ -3581,7 +3603,7 @@ static BlockIO executeQueryImpl(
 
         ASTInsertQuery * insert_query = nullptr;
         if (out_ast)
-            insert_query = out_ast->as<ASTInsertQuery>();
+            insert_query = IAST::mutateInPlace(out_ast).as<ASTInsertQuery>();
         bool async_insert_enabled = settings[Setting::async_insert];
 
         /// Resolve database before trying to use async insert feature - to properly hash the query.
@@ -4363,19 +4385,23 @@ static String getNameOfFuzzedCopy(const UUID & uuid)
 /// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition, which is not run:
 /// with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it. And with `FROM`
 /// the seed has already moved the source files, so a copy that fails can still point to them, and its drop would remove them.
-static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(const ASTPtr & ast, const ContextPtr & context)
+static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(IAST & ast, const ContextPtr & context)
 {
     VectorWithMemoryTracking<FuzzedCopy> copies;
-    VectorWithMemoryTracking<ASTPtr> statements{ast};
+    VectorWithMemoryTracking<IAST *> statements{&ast};
     while (!statements.empty())
     {
-        auto statement = statements.back();
+        auto * statement = statements.back();
         statements.pop_back();
 
+        /// The fuzzer can put the same node into several places, so a statement is copied if it is shared.
         if (statement->as<ASTParallelWithQuery>())
-            statements.insert(statements.end(), statement->children.rbegin(), statement->children.rend());
-        else if (const auto * execute_as = statement->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
-            statements.push_back(execute_as->subquery);
+        {
+            for (size_t i = statement->children.size(); i > 0; --i)
+                statements.push_back(&statement->mutableChild(i - 1));
+        }
+        else if (auto * execute_as = statement->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
+            statements.push_back(&execute_as->mutableChild(execute_as->subquery));
         else if (auto * create = statement->as<ASTCreateQuery>(); create && !create->isTemporary())
         {
             /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
@@ -4585,12 +4611,12 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
 
         /// Drop any SETTINGS that would override the fuzz-context resource caps below; otherwise a
         /// seed/fuzzed `SETTINGS max_rows_to_read = 0` (etc.) lets the heavy query run unbounded.
-        stripFuzzerSafetyLimitSettings(fuzzed_ast);
+        stripFuzzerSafetyLimitSettings(IAST::mutateInPlace(fuzzed_ast));
 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
-        removeOnClusterFromFuzzedQuery(fuzzed_ast);
+        removeOnClusterFromFuzzedQuery(IAST::mutateInPlace(fuzzed_ast));
 
-        const auto created_copies = assignUUIDsToFuzzedCreates(fuzzed_ast, context);
+        const auto created_copies = assignUUIDsToFuzzedCreates(IAST::mutateInPlace(fuzzed_ast), context);
         if (!created_copies)
             continue;
 

@@ -86,7 +86,7 @@ public:
 
     void loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup) override;
 
-    ASTPtr getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const override;
+    MutableASTPtr getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const override;
 
     std::vector<std::pair<ASTPtr, StoragePtr>> getTablesForBackup(const FilterByNameFunction &, const ContextPtr &) const override;
 

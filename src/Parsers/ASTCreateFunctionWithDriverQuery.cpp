@@ -30,7 +30,7 @@ String ASTCreateFunctionWithDriverQuery::getFunctionName() const
     return name;
 }
 
-ASTPtr ASTCreateFunctionWithDriverQuery::clone() const
+MutableASTPtr ASTCreateFunctionWithDriverQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateFunctionWithDriverQuery>(*this);
     res->children.clear();

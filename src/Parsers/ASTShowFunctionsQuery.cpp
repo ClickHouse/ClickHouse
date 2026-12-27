@@ -5,7 +5,7 @@
 namespace DB
 {
 
-ASTPtr ASTShowFunctionsQuery::clone() const
+MutableASTPtr ASTShowFunctionsQuery::clone() const
 {
     auto res = make_intrusive<ASTShowFunctionsQuery>(*this);
     res->children.clear();

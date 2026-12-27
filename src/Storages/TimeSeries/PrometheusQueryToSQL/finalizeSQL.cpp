@@ -40,7 +40,7 @@ namespace
     /// CAST(<the default value of `type`>, '<type>') AS <name>, e.g. NULL of a `Nullable` type or [] of an `Array`.
     ASTPtr makeDefaultValueColumn(const String & name, const DataTypePtr & type)
     {
-        ASTPtr column = makeASTFunction(
+        auto column = makeASTFunction(
             "CAST", make_intrusive<ASTLiteral>(type->getDefault()), make_intrusive<ASTLiteral>(type->getName()));
         column->setAlias(name);
         return column;
@@ -51,7 +51,7 @@ namespace
     {
         chassert(result.type == ResultType::SCALAR);
 
-        ASTPtr value;
+        MutableASTPtr value;
 
         switch (result.store_method)
         {
@@ -112,7 +112,7 @@ namespace
             throwCannotFinalize(result, context);
 
         /// <start_time> AS timestamp
-        ASTPtr timestamp = timeSeriesTimestampToAST(result.start_time, context.result_timestamp_type);
+        auto timestamp = timeSeriesTimestampToAST(result.start_time, context.result_timestamp_type);
         timestamp->setAlias(ColumnNames::Timestamp);
 
         SelectQueryBuilder builder;
@@ -147,10 +147,10 @@ namespace
         if (result.start_time != result.end_time)
             throwCannotFinalize(result, context);
 
-        ASTPtr timestamp = timeSeriesTimestampToAST(result.start_time, context.result_timestamp_type);
+        auto timestamp = timeSeriesTimestampToAST(result.start_time, context.result_timestamp_type);
         timestamp->setAlias(ColumnNames::Timestamp);
 
-        ASTPtr value = make_intrusive<ASTLiteral>(result.string_value);
+        auto value = make_intrusive<ASTLiteral>(result.string_value);
         value->setAlias(ColumnNames::Value);
 
         SelectQueryBuilder builder;
@@ -174,8 +174,8 @@ namespace
     {
         chassert(result.type == ResultType::INSTANT_VECTOR);
 
-        ASTPtr tags;
-        ASTPtr value;
+        MutableASTPtr tags;
+        MutableASTPtr value;
         ASTPtr where;
 
         switch (result.store_method)
@@ -294,7 +294,7 @@ namespace
             throwCannotFinalize(result, context);
 
         /// <start_time> AS timestamp
-        ASTPtr timestamp = timeSeriesTimestampToAST(result.start_time, context.result_timestamp_type);
+        auto timestamp = timeSeriesTimestampToAST(result.start_time, context.result_timestamp_type);
         timestamp->setAlias(ColumnNames::Timestamp);
 
         SelectQueryBuilder builder;
@@ -332,8 +332,8 @@ namespace
 
         const auto * samples_outer_column_name = ColumnNames::getOuterSamples(context.time_series_version);
 
-        ASTPtr tags;
-        ASTPtr time_series;
+        MutableASTPtr tags;
+        MutableASTPtr time_series;
         ASTPtr values;
         ASTPtr where;
         ASTs group_by;
@@ -442,8 +442,7 @@ namespace
                     SelectQueryBuilder builder;
                     builder.from_table = context.subqueries.back().name;
                     builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
-                    builder.select_list.push_back(makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(ColumnNames::Samples)));
-                    builder.select_list.back()->setAlias(ColumnNames::Samples);
+                    builder.select_list.push_back(setAlias(makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(ColumnNames::Samples)), ColumnNames::Samples));
                     builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
                     result.select_query = builder.getSelectQuery();

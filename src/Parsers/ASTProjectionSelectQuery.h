@@ -25,7 +25,7 @@ public:
     /** Get the text that identifies this element. */
     String getID(char) const override { return "ProjectionSelectQuery"; }
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
     ASTPtr & refSelect() { return getExpression(Expression::SELECT); }
@@ -47,7 +47,7 @@ public:
         return {};
     }
 
-    ASTPtr cloneToASTSelect() const;
+    MutableASTPtr cloneToASTSelect() const;
 
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;

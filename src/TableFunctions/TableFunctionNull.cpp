@@ -38,7 +38,7 @@ private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override { return "Null"; }
 
-    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void parseArguments(IAST & ast_function, ContextPtr context) override;
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
     String structure = "auto";
@@ -47,9 +47,9 @@ private:
     const ColumnsDescription default_structure{NamesAndTypesList{{"dummy", make_intrusive<DataTypeUInt8>()}}};
 };
 
-void TableFunctionNull::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionNull::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto * function = ast_function->as<ASTFunction>();
+    const auto * function = ast_function.as<ASTFunction>();
     if (!function || !function->arguments)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'structure'", getName());
 

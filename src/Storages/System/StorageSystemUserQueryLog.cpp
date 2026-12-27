@@ -159,12 +159,13 @@ ASTPtr tryBuildPushableAST(const ActionsDAG::Node & node)
                 return nullptr;
 
             auto function = makeASTFunction(function_name);
+            auto & arguments = function->mutableChild(function->arguments);
             for (const auto * child : node.children)
             {
                 ASTPtr child_ast = tryBuildPushableAST(*child);
                 if (!child_ast)
                     return nullptr;
-                function->arguments->children.push_back(std::move(child_ast));
+                arguments.children.push_back(std::move(child_ast));
             }
             return function;
         }
@@ -236,7 +237,7 @@ String ReadFromUserQueryLog::buildPushedDownConditions() const
     else
     {
         auto function = makeASTFunction("and");
-        function->arguments->children = std::move(pushable);
+        function->mutableChild(function->arguments).children = std::move(pushable);
         condition = function;
     }
 

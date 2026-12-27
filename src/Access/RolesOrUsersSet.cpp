@@ -146,9 +146,10 @@ boost::intrusive_ptr<ASTRolesOrUsersSet> RolesOrUsersSet::toAST() const
         for (const UUID & id : ids)
             names.emplace_back(::DB::toString(id));
         ::sort(names.begin(), names.end());
-        ast->names = make_intrusive<ASTUserNamesWithHost>();
+        auto names_ast = make_intrusive<ASTUserNamesWithHost>();
         for (const auto & name : names)
-            ast->names->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+            names_ast->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+        ast->names = std::move(names_ast);
     }
 
     if (!except_ids.empty())
@@ -158,9 +159,10 @@ boost::intrusive_ptr<ASTRolesOrUsersSet> RolesOrUsersSet::toAST() const
         for (const UUID & except_id : except_ids)
             except_names.emplace_back(::DB::toString(except_id));
         ::sort(except_names.begin(), except_names.end());
-        ast->except_names = make_intrusive<ASTUserNamesWithHost>();
+        auto except_names_ast = make_intrusive<ASTUserNamesWithHost>();
         for (const auto & name : except_names)
-            ast->except_names->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+            except_names_ast->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+        ast->except_names = std::move(except_names_ast);
     }
 
     return ast;
@@ -183,9 +185,10 @@ boost::intrusive_ptr<ASTRolesOrUsersSet> RolesOrUsersSet::toASTWithNames(const A
                 names.emplace_back(std::move(*name));
         }
         ::sort(names.begin(), names.end());
-        ast->names = make_intrusive<ASTUserNamesWithHost>();
+        auto names_ast = make_intrusive<ASTUserNamesWithHost>();
         for (const auto & name : names)
-            ast->names->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+            names_ast->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+        ast->names = std::move(names_ast);
     }
 
     if (!except_ids.empty())
@@ -199,9 +202,10 @@ boost::intrusive_ptr<ASTRolesOrUsersSet> RolesOrUsersSet::toASTWithNames(const A
                 except_names.emplace_back(std::move(*except_name));
         }
         ::sort(except_names.begin(), except_names.end());
-        ast->except_names = make_intrusive<ASTUserNamesWithHost>();
+        auto except_names_ast = make_intrusive<ASTUserNamesWithHost>();
         for (const auto & name : except_names)
-            ast->except_names->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+            except_names_ast->children.push_back(make_intrusive<ASTUserNameWithHost>(name));
+        ast->except_names = std::move(except_names_ast);
     }
 
     return ast;

@@ -758,7 +758,7 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
                     condition.addCondition(sampling_key_name, Range::createLeftBounded(lower, true, isNullableOrLowCardinalityNullable(sampling_key_type)));
                 });
 
-                ASTPtr args = make_intrusive<ASTExpressionList>();
+                auto args = make_intrusive<ASTExpressionList>();
                 args->children.push_back(sampling_key_ast);
                 args->children.push_back(make_intrusive<ASTLiteral>(lower));
 
@@ -780,7 +780,7 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
                     condition.addCondition(sampling_key_name, Range::createRightBounded(upper, false, isNullableOrLowCardinalityNullable(sampling_key_type)));
                 });
 
-                ASTPtr args = make_intrusive<ASTExpressionList>();
+                auto args = make_intrusive<ASTExpressionList>();
                 args->children.push_back(sampling_key_ast);
                 args->children.push_back(make_intrusive<ASTLiteral>(upper));
 
@@ -794,14 +794,16 @@ MergeTreeDataSelectSamplingData MergeTreeDataSelectExecutor::getSampling(
 
             if (has_lower_limit && has_upper_limit)
             {
-                ASTPtr args = make_intrusive<ASTExpressionList>();
+                auto args = make_intrusive<ASTExpressionList>();
                 args->children.push_back(lower_function);
                 args->children.push_back(upper_function);
 
-                sampling.filter_function = make_intrusive<ASTFunction>();
-                sampling.filter_function->name = "and";
-                sampling.filter_function->arguments = args;
-                sampling.filter_function->children.push_back(sampling.filter_function->arguments);
+                auto and_function = make_intrusive<ASTFunction>();
+                and_function->name = "and";
+                and_function->arguments = args;
+                and_function->children.push_back(and_function->arguments);
+
+                sampling.filter_function = std::move(and_function);
             }
 
             sampling.filter_expression = std::make_shared<const ActionsDAG>(

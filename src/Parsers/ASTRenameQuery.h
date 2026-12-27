@@ -105,7 +105,7 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTRenameQuery>(*this);
         res->children.clear();
@@ -169,6 +169,18 @@ public:
     }
 
 protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        for (auto & elem : elements)
+        {
+            f(nullptr, &elem.from.database);
+            f(nullptr, &elem.from.table);
+            f(nullptr, &elem.to.database);
+            f(nullptr, &elem.to.table);
+        }
+        ASTQueryWithOutput::forEachPointerToChild(f);
+    }
+
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override
     {
         if (database)

@@ -245,7 +245,7 @@ TEST(TreeHashCompleteness, ResetOutputASTClearsTheFlags)
     const auto stripped_hash = [](const std::string & query)
     {
         ASTPtr ast = parse(query);
-        EXPECT_TRUE(ASTQueryWithOutput::resetOutputASTIfExist(*ast)) << query;
+        EXPECT_TRUE(ASTQueryWithOutput::resetOutputASTIfExist(IAST::mutateInPlace(ast))) << query;
         return ast->getTreeHash(/*ignore_aliases=*/ false);
     };
 
@@ -324,7 +324,7 @@ TEST(TreeHashCompleteness, CloneOwnsOutputOptions)
     for (const auto & query : queries)
     {
         ASTPtr ast = parse(query);
-        auto & with_output = dynamic_cast<ASTQueryWithOutput &>(*ast);
+        auto & with_output = dynamic_cast<ASTQueryWithOutput &>(IAST::mutateInPlace(ast));
         with_output.set(with_output.out_file, make_intrusive<ASTLiteral>("x"));
 
         ASTPtr cloned = ast->clone();
@@ -660,14 +660,14 @@ TEST(TreeHashCompleteness, CreateQueryUpdatesEveryDirectChildPointer)
         "CREATE MATERIALIZED VIEW v ENGINE = Memory DEFINER = CURRENT_USER SQL SECURITY DEFINER "
         "COMMENT 'c' AS SELECT count(a) FROM t";
     ASTPtr ast = parse(query);
-    auto & create = ast->as<ASTCreateQuery &>();
+    auto & create = IAST::mutateInPlace(ast).as<ASTCreateQuery &>();
     ASSERT_TRUE(create.sql_security);
     ASSERT_TRUE(create.comment);
 
-    for (IAST ** member : {&create.sql_security, &create.comment})
+    for (const IAST ** member : {&create.sql_security, &create.comment})
     {
         ASTPtr replacement = (*member)->clone();
-        ast->updatePointerToChild(*member, replacement);
+        create.updatePointerToChild(*member, replacement);
         EXPECT_EQ(*member, replacement.get());
     }
 }

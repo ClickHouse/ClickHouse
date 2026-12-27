@@ -147,7 +147,7 @@ void replaceToConstants(ASTPtr & term, const ComparisonGraph<ASTPtr> & graph)
     }
     else
     {
-        for (auto & child : term->children)
+        for (auto & child : term->assumeMutableRef().children)
             replaceToConstants(child, graph);
     }
 }

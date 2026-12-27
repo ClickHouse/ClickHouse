@@ -25,14 +25,14 @@ namespace ErrorCodes
 
 
 template <ViewTarget::Kind target_kind>
-void TableFunctionTimeSeriesTarget<target_kind>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+void TableFunctionTimeSeriesTarget<target_kind>::parseArguments(IAST & ast_function, ContextPtr context)
 {
-    const auto & args_func = ast_function->as<ASTFunction &>();
+    auto & args_func = ast_function.as<ASTFunction &>();
 
     if (!args_func.arguments)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Table function '{}' must have arguments.", name);
 
-    auto & args = args_func.arguments->children;
+    auto & args = args_func.mutableChild(args_func.arguments).children;
 
     if ((args.size() != 1) && (args.size() != 2))
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,

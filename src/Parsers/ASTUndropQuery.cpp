@@ -22,7 +22,7 @@ void ASTUndropQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliase
     ASTQueryWithTableAndOutput::updateTreeHashImpl(hash_state, ignore_aliases);
 }
 
-ASTPtr ASTUndropQuery::clone() const
+MutableASTPtr ASTUndropQuery::clone() const
 {
     auto res = make_intrusive<ASTUndropQuery>(*this);
     /// The copy constructor shares `children` with the source; rebuild them as deep copies in the

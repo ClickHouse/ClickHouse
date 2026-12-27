@@ -24,7 +24,7 @@ public:
     bool sync = false;          // SYNC or ASYNC mode
     bool test = false;          // does it TEST mode? (doesn't cancel queries just checks and shows them)
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto clone = make_intrusive<ASTKillQueryQuery>(*this);
         clone->children.clear();
@@ -49,6 +49,13 @@ public:
     }
 
     QueryKind getQueryKind() const override { return QueryKind::KillQuery; }
+
+protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &where_expression);
+        ASTQueryWithOutput::forEachPointerToChild(f);
+    }
 };
 
 }

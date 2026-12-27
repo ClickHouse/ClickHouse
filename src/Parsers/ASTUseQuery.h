@@ -16,7 +16,7 @@ namespace DB
 class ASTUseQuery : public IAST
 {
 public:
-    IAST * database{};
+    const IAST * database{};
 
     String getDatabase() const
     {
@@ -28,7 +28,7 @@ public:
     /** Get the text that identifies this element. */
     String getID(char delim) const override { return "UseQuery" + (delim + getDatabase()); }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTUseQuery>(*this);
         res->children.clear();
@@ -42,6 +42,11 @@ public:
     void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(&database, nullptr);
+    }
+
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override
     {
         ostr << "USE ";

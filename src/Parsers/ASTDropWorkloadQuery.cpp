@@ -5,7 +5,7 @@
 namespace DB
 {
 
-ASTPtr ASTDropWorkloadQuery::clone() const
+MutableASTPtr ASTDropWorkloadQuery::clone() const
 {
     return make_intrusive<ASTDropWorkloadQuery>(*this);
 }

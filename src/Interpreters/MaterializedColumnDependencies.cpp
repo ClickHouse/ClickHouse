@@ -69,7 +69,7 @@ MaterializedColumnDependencies::findNode(const String & column_name) const
     replaceSubcolumnsToGetSubcolumnFunctionInQuery(materialized.expression, source_columns_);
 
     /// `analyze` rewrites in place, so keep `materialized.expression` pristine for callers.
-    auto query = materialized.expression->clone();
+    ASTPtr query = materialized.expression->clone();
     materialized.dependencies = TreeRewriter(context).analyze(query, source_columns_)->requiredSourceColumns();
     materialized.reads_ephemeral = std::ranges::any_of(
         materialized.dependencies, [&](const auto & dependency) { return ephemeral_columns.contains(dependency); });

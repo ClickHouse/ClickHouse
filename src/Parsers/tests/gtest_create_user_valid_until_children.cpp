@@ -13,11 +13,11 @@ using namespace DB;
 namespace
 {
 
-boost::intrusive_ptr<ASTCreateUserQuery> parseCreateUser(const String & query)
+boost::intrusive_ptr<const ASTCreateUserQuery> parseCreateUser(const String & query)
 {
     ParserCreateUserQuery parser;
     ASTPtr ast = parseQuery(parser, query.data(), query.data() + query.size(), "", 0, 0, 0);
-    return boost::static_pointer_cast<ASTCreateUserQuery>(ast);
+    return boost::static_pointer_cast<const ASTCreateUserQuery>(ast);
 }
 
 bool isChild(const IAST & parent, const ASTPtr & node)

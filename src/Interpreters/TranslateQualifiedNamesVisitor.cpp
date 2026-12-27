@@ -105,15 +105,15 @@ bool TranslateQualifiedNamesMatcher::needChildVisit(ASTPtr & node, const ASTPtr 
 
 void TranslateQualifiedNamesMatcher::visit(ASTPtr & ast, Data & data)
 {
-    if (auto * t = ast->as<ASTIdentifier>())
+    if (auto * t = ast->assumeMutableRef().as<ASTIdentifier>())
         visit(*t, ast, data);
-    if (auto * t = ast->as<ASTTableJoin>())
+    if (auto * t = ast->assumeMutableRef().as<ASTTableJoin>())
         visit(*t, ast, data);
-    if (auto * t = ast->as<ASTSelectQuery>())
+    if (auto * t = ast->assumeMutableRef().as<ASTSelectQuery>())
         visit(*t, ast, data);
-    if (auto * node = ast->as<ASTExpressionList>())
+    if (auto * node = ast->assumeMutableRef().as<ASTExpressionList>())
         visit(*node, ast, data);
-    if (auto * node = ast->as<ASTFunction>())
+    if (auto * node = ast->assumeMutableRef().as<ASTFunction>())
         visit(*node, ast, data);
 }
 
@@ -188,10 +188,11 @@ void TranslateQualifiedNamesMatcher::visit(ASTFunction & node, const ASTPtr &, D
         /// Remove all asterisk arguments
         /// For count() and countState(), asterisk means "count all rows"
         /// For countIf(*, condition), we remove the asterisk but keep the condition
-        func_arguments->children.erase(
-            std::remove_if(func_arguments->children.begin(), func_arguments->children.end(),
+        auto & arguments = func_arguments->assumeMutableRef().children;
+        arguments.erase(
+            std::remove_if(arguments.begin(), arguments.end(),
                 [](const ASTPtr & arg) { return arg->as<ASTAsterisk>() != nullptr; }),
-            func_arguments->children.end());
+            arguments.end());
     }
 }
 
@@ -312,7 +313,7 @@ void TranslateQualifiedNamesMatcher::visit(ASTExpressionList & node, const ASTPt
                     applyColumnsTransformer(transformer, columns);
             }
         }
-        else if (auto * asterisk_column_list = child->as<ASTColumnsListMatcher>())
+        else if (const auto * asterisk_column_list = child->as<ASTColumnsListMatcher>())
         {
             for (const auto & ident : asterisk_column_list->column_list->children)
                 columns.emplace_back(ident->clone());
@@ -474,7 +475,7 @@ bool RestoreQualifiedNamesMatcher::needChildVisit(ASTPtr &, const ASTPtr & child
 
 void RestoreQualifiedNamesMatcher::visit(ASTPtr & ast, Data & data)
 {
-    if (auto * t = ast->as<ASTIdentifier>())
+    if (auto * t = ast->assumeMutableRef().as<ASTIdentifier>())
         visit(*t, ast, data);
 }
 

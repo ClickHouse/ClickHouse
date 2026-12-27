@@ -8,7 +8,7 @@
 namespace DB
 {
 
-ASTPtr ASTCreateWorkloadQuery::clone() const
+MutableASTPtr ASTCreateWorkloadQuery::clone() const
 {
     auto res = make_intrusive<ASTCreateWorkloadQuery>(*this);
     res->children.clear();

@@ -187,7 +187,7 @@ void normalizeSetOperations(ASTPtr & ast, const ContextPtr & context)
     }
 }
 
-ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, const StoragePtr & storage, ContextPtr context)
+MutableASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, const StoragePtr & storage, ContextPtr context)
 {
     /// Execute `SELECT count() FROM storage WHERE predicate1 OR predicate2 OR ...` query.
     /// The result can differ from the number of affected rows (e.g. if there is an UPDATE command that
@@ -196,9 +196,10 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
 
     auto select = make_intrusive<ASTSelectQuery>();
 
-    select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
+    auto select_list = make_intrusive<ASTExpressionList>();
     auto count_func = makeASTFunction("count");
-    select->select()->children.push_back(count_func);
+    select_list->children.push_back(count_func);
+    select->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
 
     ASTs conditions;
     for (const MutationCommand & command : commands)
@@ -211,7 +212,7 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
     if (conditions.size() > 1)
     {
         auto coalesced_predicates = makeASTOperator("or");
-        coalesced_predicates->arguments->children = std::move(conditions);
+        coalesced_predicates->mutableChild(coalesced_predicates->arguments).children = std::move(conditions);
         select->setExpression(ASTSelectQuery::Expression::WHERE, std::move(coalesced_predicates));
     }
     else if (conditions.size() == 1)
@@ -235,6 +236,7 @@ ASTPtr makeDeletedRowsByCommandsExpression(const std::vector<MutationCommand> & 
     /// mutations with the same condition would exceed `max_temporary_columns`, as each branch adds a constant.
     SetWithMemoryTracking<IASTHash> seen_conditions;
     auto multi_if = makeASTFunction("multiIf");
+    auto & multi_if_arguments = multi_if->mutableChild(multi_if->arguments).children;
     for (size_t i = 0; i < commands.size(); ++i)
     {
         const auto alter = commands[i].ast();
@@ -244,10 +246,10 @@ ASTPtr makeDeletedRowsByCommandsExpression(const std::vector<MutationCommand> & 
         if (!seen_conditions.emplace(condition->getTreeHash(/*ignore_aliases=*/ true)).second)
             continue;
 
-        multi_if->arguments->children.push_back(makeASTFunction("not", makeASTFunction("isZeroOrNull", std::move(condition))));
-        multi_if->arguments->children.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(i + 1)));
+        multi_if_arguments.push_back(makeASTFunction("not", makeASTFunction("isZeroOrNull", std::move(condition))));
+        multi_if_arguments.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(i + 1)));
     }
-    multi_if->arguments->children.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(0)));
+    multi_if_arguments.push_back(make_intrusive<ASTLiteral>(static_cast<UInt64>(0)));
 
     auto command_indices = makeASTFunction("array", std::move(multi_if));
     auto existing_rows = makeASTFunction("array", make_intrusive<ASTIdentifier>(RowExistsColumn::name));
@@ -270,7 +272,10 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(
 {
     auto ast = prepareQueryAffectedAST(commands, storage, context);
     if (result == QueryAffectedResult::DeletedRowsByCommands)
-        ast->as<ASTSelectQuery &>().select()->children = {makeDeletedRowsByCommandsExpression(commands, storage, context)};
+    {
+        auto & select = ast->as<ASTSelectQuery &>();
+        select.mutableChild(select.refSelect()).children = {makeDeletedRowsByCommandsExpression(commands, storage, context)};
+    }
     auto query_tree = buildQueryTree(ast, context);
 
     auto & query_node = query_tree->as<QueryNode &>();
@@ -652,11 +657,13 @@ ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
         else
         {
             auto func = makeASTFunction("in");
-            func->arguments->children.push_back(make_intrusive<ASTIdentifier>("_partition_id"));
+            auto & func_arguments = func->mutableChild(func->arguments).children;
+            func_arguments.push_back(make_intrusive<ASTIdentifier>("_partition_id"));
             auto tuple_func = makeASTFunction("tuple");
+            auto & tuple_arguments = tuple_func->mutableChild(tuple_func->arguments).children;
             for (const auto & partition_id : partition_ids)
-                tuple_func->arguments->children.push_back(make_intrusive<ASTLiteral>(partition_id));
-            func->arguments->children.push_back(std::move(tuple_func));
+                tuple_arguments.push_back(make_intrusive<ASTLiteral>(partition_id));
+            func_arguments.push_back(std::move(tuple_func));
             partition_predicate_as_ast_func = std::move(func);
         }
     }
@@ -667,8 +674,10 @@ ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
         auto storage_from_merge_tree_data_part = std::dynamic_pointer_cast<StorageFromMergeTreeDataPart>(resolved_storage);
 
         auto func = makeASTFunction("in");
-        func->arguments->children.push_back(make_intrusive<ASTIdentifier>("_partition_id"));
+        auto & func_arguments = func->mutableChild(func->arguments).children;
+        func_arguments.push_back(make_intrusive<ASTIdentifier>("_partition_id"));
         auto tuple_func = makeASTFunction("tuple");
+        auto & tuple_arguments = tuple_func->mutableChild(tuple_func->arguments).children;
         for (const auto & partition_ast : alter->partitions->children)
         {
             String partition_id;
@@ -678,9 +687,9 @@ ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
                 partition_id = storage_from_merge_tree_data_part->getPartitionIDFromQuery(partition_ast, context);
             else
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ALTER UPDATE/DELETE ... IN PARTITION is not supported for non-MergeTree tables");
-            tuple_func->arguments->children.push_back(make_intrusive<ASTLiteral>(partition_id));
+            tuple_arguments.push_back(make_intrusive<ASTLiteral>(partition_id));
         }
-        func->arguments->children.push_back(std::move(tuple_func));
+        func_arguments.push_back(std::move(tuple_func));
         partition_predicate_as_ast_func = std::move(func);
     }
     else if (alter && alter->partition)
@@ -703,13 +712,14 @@ ASTPtr getPartitionAndPredicateExpressionForMutationCommand(
         );
     }
 
-    IAST * predicate = alter ? alter->predicate : nullptr;
+    const IAST * predicate = alter ? alter->predicate : nullptr;
     if (!predicate)
         return partition_predicate_as_ast_func;
 
     /// The predicate was re-parsed from the serialized mutation command, so its set operations
     /// (UNION/INTERSECT/EXCEPT) are not normalized yet. Normalize them as `executeQuery` does.
-    ASTPtr predicate_ast(predicate);
+    /// The command belongs to the caller, so they are normalized in a copy of the predicate.
+    ASTPtr predicate_ast = predicate->clone();
     normalizeSetOperations(predicate_ast, context);
 
     if (alter->partition || alter->partitions)
@@ -1567,7 +1577,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                     {
                         function = makeASTFunction("validateNestedArraySizes", validation_condition);
                         for (const auto & it : *nested_update_exprs)
-                            function->arguments->children.push_back(it->clone());
+                            function->mutableChild(function->arguments).children.push_back(it->clone());
                     }
 
                     if (function)
@@ -1690,7 +1700,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                     }
                 }
 
-                auto query = (*it).expression_list_ast->clone();
+                ASTPtr query = (*it).expression_list_ast->clone();
                 auto syntax_result = TreeRewriter(context).analyze(query, index_all_columns);
                 const auto required_columns = syntax_result->requiredSourceColumns();
                 for (const auto & column : required_columns)
@@ -2472,7 +2482,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
     {
         auto & stage = prepared_stages[i];
 
-        ASTPtr all_asts = make_intrusive<ASTExpressionList>();
+        auto all_asts = make_intrusive<ASTExpressionList>();
 
         for (const auto & ast : stage.filters)
             all_asts->children.push_back(ast);
@@ -3055,13 +3065,15 @@ void MutationsInterpreter::Source::read(
         auto select = make_intrusive<ASTSelectQuery>();
         std::shared_ptr<const ActionsDAG> filter_actions_dag;
 
-        select->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
+        auto select_list = make_intrusive<ASTExpressionList>();
         for (const auto & column_name : first_stage.output_columns)
-            select->select()->children.push_back(make_intrusive<ASTIdentifier>(column_name));
+            select_list->children.push_back(make_intrusive<ASTIdentifier>(column_name));
 
         /// Don't let select list be empty.
-        if (select->select()->children.empty())
-            select->select()->children.push_back(make_intrusive<ASTLiteral>(Field(0)));
+        if (select_list->children.empty())
+            select_list->children.push_back(make_intrusive<ASTLiteral>(Field(0)));
+
+        select->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
 
         if (!first_stage.filters.empty())
         {
@@ -3075,9 +3087,10 @@ void MutationsInterpreter::Source::read(
             {
                 auto coalesced_predicates = make_intrusive<ASTFunction>();
                 coalesced_predicates->name = "and";
-                coalesced_predicates->arguments = make_intrusive<ASTExpressionList>();
-                coalesced_predicates->children.push_back(coalesced_predicates->arguments);
-                coalesced_predicates->arguments->children = first_stage.filters;
+                auto arguments = make_intrusive<ASTExpressionList>();
+                arguments->children = first_stage.filters;
+                coalesced_predicates->arguments = arguments;
+                coalesced_predicates->children.push_back(std::move(arguments));
                 where_expression = std::move(coalesced_predicates);
             }
 
@@ -3280,7 +3293,7 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
         {
             if (const auto * column = real_columns.tryGet(command.column_name); column && column->default_desc.expression)
             {
-                ASTPtr expressions = make_intrusive<ASTExpressionList>();
+                auto expressions = make_intrusive<ASTExpressionList>();
                 expressions->children.push_back(column->default_desc.expression->clone());
                 scopes.push_back(std::move(expressions));
             }
@@ -3290,7 +3303,7 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
         if (command.type != MutationCommand::UPDATE && command.type != MutationCommand::DELETE)
             continue;
 
-        ASTPtr expressions = make_intrusive<ASTExpressionList>();
+        auto expressions = make_intrusive<ASTExpressionList>();
         auto alter = command.ast();
         if (alter->predicate)
             expressions->children.push_back(alter->predicate->clone());
@@ -3371,7 +3384,7 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
             const auto * description = real_columns.tryGet(column->getNameInStorage());
             if (description && description->default_desc.expression && followed_ephemeral_columns.insert(description->name).second)
             {
-                ASTPtr expressions = make_intrusive<ASTExpressionList>();
+                auto expressions = make_intrusive<ASTExpressionList>();
                 expressions->children.push_back(description->default_desc.expression->clone());
                 scopes.push_back(std::move(expressions));
             }

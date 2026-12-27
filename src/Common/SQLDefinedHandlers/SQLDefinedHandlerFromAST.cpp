@@ -312,19 +312,23 @@ bool isMutatingHTTPMethod(const String & method)
 }
 
 
-void collectExecutedStatementsMutable(ASTPtr & query, std::vector<ASTPtr *> & result)
+/// `query` is a pointer to a child of `parent`: its member or an element of its `children`.
+/// The nodes on the way to the collected pointers are copied if they are shared.
+void collectExecutedStatementsMutable(IAST & parent, ASTPtr & query, std::vector<ASTPtr *> & result)
 {
     if (query->as<ASTParallelWithQuery>())
     {
-        for (auto & child : query->children)
-            collectExecutedStatementsMutable(child, result);
+        auto & parallel_with = parent.mutableChild(query);
+        for (auto & child : parallel_with.children)
+            collectExecutedStatementsMutable(parallel_with, child, result);
         return;
     }
 
-    if (auto * execute_as = query->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
+    if (const auto * execute_as = query->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
     {
         result.push_back(&query);
-        collectExecutedStatementsMutable(execute_as->subquery, result);
+        auto & mutable_execute_as = parent.mutableChild<ASTExecuteAsQuery>(query);
+        collectExecutedStatementsMutable(mutable_execute_as, mutable_execute_as.subquery, result);
         return;
     }
 
@@ -333,10 +337,10 @@ void collectExecutedStatementsMutable(ASTPtr & query, std::vector<ASTPtr *> & re
 
 }
 
-std::vector<ASTPtr *> getExecutedStatements(ASTPtr & query)
+std::vector<ASTPtr *> getExecutedStatements(ASTCreateHandlerQuery & handler)
 {
     std::vector<ASTPtr *> result;
-    collectExecutedStatementsMutable(query, result);
+    collectExecutedStatementsMutable(handler, handler.query, result);
     return result;
 }
 

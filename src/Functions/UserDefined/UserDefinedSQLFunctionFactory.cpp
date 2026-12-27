@@ -110,7 +110,7 @@ namespace
 
     void validateSQLFunction(ASTPtr function, const String & name)
     {
-        ASTFunction * lambda_function = function->as<ASTFunction>();
+        const ASTFunction * lambda_function = function->as<ASTFunction>();
 
         if (!lambda_function)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected function, got: {}", function->formatForErrorMessage());
@@ -121,7 +121,7 @@ namespace
         if (!lambda_function->arguments || lambda_function->arguments->children.size() != 2)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Lambda must have arguments and body");
 
-        auto & lambda_function_expression_list = lambda_function->arguments->children;
+        const auto & lambda_function_expression_list = lambda_function->arguments->children;
 
         const ASTFunction * tuple_function_arguments = lambda_function_expression_list[0]->as<ASTFunction>();
 
@@ -140,7 +140,7 @@ namespace
     }
 }
 
-ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const ContextPtr & context)
+MutableASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const ContextPtr & context)
 {
     auto ptr = create_function_query.clone();
 
@@ -148,7 +148,7 @@ ASTPtr normalizeCreateFunctionQuery(const IAST & create_function_query, const Co
     {
         query->if_not_exists = false;
         query->or_replace = false;
-        FunctionNameNormalizer::visit(query->function_core.get());
+        FunctionNameNormalizer::visit(&query->mutableChild(query->function_core));
 
         {
             SelectIntersectExceptQueryVisitor::Data data{context->getSettingsRef()[Setting::intersect_default_mode], context->getSettingsRef()[Setting::except_default_mode]};
@@ -257,21 +257,21 @@ static void checkCanBeUnregistered(const ContextPtr & context, const String & fu
 bool UserDefinedSQLFunctionFactory::registerFunction(const ContextMutablePtr & current_context, const String & function_name, ASTPtr create_function_query, bool throw_if_exists, bool replace_if_exists)
 {
     checkCanBeRegistered(current_context, function_name, *create_function_query, throw_if_exists);
-    create_function_query = normalizeCreateFunctionQuery(*create_function_query, current_context);
+    auto normalized_query = normalizeCreateFunctionQuery(*create_function_query, current_context);
 
     try
     {
         auto & wasm_factory = UserDefinedWebAssemblyFunctionFactory::instance();
         std::optional<UserDefinedWebAssemblyFunctionFactory::RegisteredFunction> wasm_function;
-        if (create_function_query->as<ASTCreateWasmFunctionQuery>())
-            wasm_function = wasm_factory.prepareFunction(create_function_query, current_context->getWasmModuleManager());
+        if (normalized_query->as<ASTCreateWasmFunctionQuery>())
+            wasm_function = wasm_factory.prepareFunction(normalized_query, current_context->getWasmModuleManager());
 
         auto & loader = current_context->getUserDefinedSQLObjectsStorage();
         bool stored = loader.storeObject(
             current_context,
             UserDefinedSQLObjectType::Function,
             function_name,
-            create_function_query,
+            normalized_query,
             throw_if_exists,
             replace_if_exists,
             current_context->getSettingsRef());

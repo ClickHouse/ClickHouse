@@ -19,7 +19,7 @@ String ASTDataType::getID(char delim) const
     return "DataType" + (delim + name);
 }
 
-ASTPtr ASTDataType::clone() const
+MutableASTPtr ASTDataType::clone() const
 {
     auto res = make_intrusive<ASTDataType>(*this);
     const auto & arguments = getArguments();

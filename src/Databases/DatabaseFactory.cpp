@@ -79,7 +79,7 @@ bool DatabaseFactory::Arguments::isLoadingFromExistingMetadata() const
 
 void DatabaseFactory::validate(const ASTCreateQuery & create_query) const
 {
-    auto * storage = create_query.storage;
+    const auto * storage = create_query.storage;
 
     const String & engine_name = storage->engine->name;
     const EngineFeatures & engine_features = database_engines.at(engine_name).features;
@@ -101,7 +101,7 @@ void DatabaseFactory::validate(const ASTCreateQuery & create_query) const
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Database engine `{}` cannot have table overrides", engine_name);
 }
 
-DatabasePtr DatabaseFactory::get(const ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode, bool internal, bool is_metadata_replay, bool is_restore_from_backup)
+DatabasePtr DatabaseFactory::get(ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode, bool internal, bool is_metadata_replay, bool is_restore_from_backup)
 {
     const auto engine_name = create.storage->engine->name;
     /// check if the database engine is a valid one before proceeding
@@ -169,20 +169,23 @@ bool DatabaseFactory::isDatabaseExternal(const String & engine_name) const
     return it->second.features.is_external;
 }
 
-DatabasePtr DatabaseFactory::getImpl(const ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode, bool internal, bool is_metadata_replay, bool is_restore_from_backup)
+DatabasePtr DatabaseFactory::getImpl(ASTCreateQuery & create, const String & metadata_path, ContextPtr context, LoadingStrictnessLevel mode, bool internal, bool is_metadata_replay, bool is_restore_from_backup)
 {
-    auto * storage = create.storage;
+    /// The engine can modify the engine definition and the arguments of the engine in `create`.
+    auto & storage = create.mutableChild(create.storage);
+    auto & engine = storage.mutableChild(storage.engine);
     const String & database_name = create.getDatabase();
-    const String & engine_name = storage->engine->name;
+    const String & engine_name = engine.name;
 
-    bool has_engine_args = false;
-    if (storage->engine->arguments)
-        has_engine_args = true;
+    ASTs * engine_args = nullptr;
+    if (engine.arguments)
+        engine_args = &engine.mutableChild(engine.arguments).children;
 
     ASTs empty_engine_args;
     Arguments arguments{
         .engine_name = engine_name,
-        .engine_args = has_engine_args ? storage->engine->arguments->children : empty_engine_args,
+        .engine_args = engine_args ? *engine_args : empty_engine_args,
+        .storage = &storage,
         .create_query = create,
         .database_name = database_name,
         .metadata_path = metadata_path,

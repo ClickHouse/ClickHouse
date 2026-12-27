@@ -14,7 +14,7 @@ namespace DB
 /// a tuple or an array, is written as a point in time in the form of ISO 8601 with the `Z` suffix, such as
 /// `2024-02-29T12:34:56.789Z`: for an external database that stores local times, where the caller turns a point in time
 /// into the local time of the time zone in which ClickHouse reads the column that it is compared with.
-ASTPtr getASTForExternalDatabaseFromQueryTree(
+MutableASTPtr getASTForExternalDatabaseFromQueryTree(
     ContextPtr context, const QueryTreeNodePtr & query_tree, const TableExpressionNodePtr & table_expression,
     bool date_time_constants_as_points_in_time = false);
 

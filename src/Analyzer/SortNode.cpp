@@ -130,7 +130,7 @@ QueryTreeNodePtr SortNode::cloneImpl() const
     return result;
 }
 
-ASTPtr SortNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr SortNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto result = make_intrusive<ASTOrderByElement>();
     result->direction = sort_direction == SortDirection::ASCENDING ? 1 : -1;

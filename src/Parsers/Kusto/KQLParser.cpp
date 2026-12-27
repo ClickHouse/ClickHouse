@@ -51,17 +51,20 @@ ASTPtr makeIdentifier(const String & name)
 }
 
 /// Aliases that describe scalar UDF results must not leak into nested SQL expressions.
-void clearScalarFunctionAliases(const ASTPtr & expression)
+void clearScalarFunctionAliases(IAST & expression)
 {
-    const auto * function = expression->as<ASTFunction>();
+    auto * function = expression.as<ASTFunction>();
     if (!function)
         return;
 
     checkStackSize();
-    expression->setAlias({});
+    function->setAlias({});
     if (function->arguments)
-        for (const auto & argument : function->arguments->children)
-            clearScalarFunctionAliases(argument);
+    {
+        auto & arguments = function->mutableChild(function->arguments);
+        for (size_t i = 0; i < arguments.children.size(); ++i)
+            clearScalarFunctionAliases(arguments.mutableChild(i));
+    }
 }
 
 bool isLiteralWrapper(const String & name)
@@ -303,12 +306,21 @@ bool producesBoolean(const ASTPtr & node)
 /// move its cheap conditions to `PREWHERE`, and a `count` is not answered from the metadata.
 void removeBooleanPresentation(ASTPtr & predicate)
 {
-    /// Not a recursion: a chain of connectives is as deep as it is long.
-    VectorWithMemoryTracking<ASTPtr *> nodes{&predicate};
-    while (!nodes.empty())
+    /// Where a node is held: in the list of the arguments of a connective, or, without a list, in `predicate` itself.
+    struct Position
     {
-        ASTPtr & node = *nodes.back();
-        nodes.pop_back();
+        IAST * list = nullptr;
+        size_t index = 0;
+    };
+
+    /// Not a recursion: a chain of connectives is as deep as it is long.
+    VectorWithMemoryTracking<Position> positions{Position{}};
+    while (!positions.empty())
+    {
+        const Position position = positions.back();
+        positions.pop_back();
+
+        ASTPtr & node = position.list ? position.list->children[position.index] : predicate;
 
         while (const auto * function = node->as<ASTFunction>())
         {
@@ -322,8 +334,13 @@ void removeBooleanPresentation(ASTPtr & predicate)
 
         const auto * function = node->as<ASTFunction>();
         if (function && function->arguments && (function->name == "and" || function->name == "or" || function->name == "not"))
-            for (auto & argument : function->arguments->children)
-                nodes.push_back(&argument);
+        {
+            auto & connective
+                = (position.list ? position.list->mutableChild(position.index) : IAST::mutateInPlace(predicate)).as<ASTFunction &>();
+            auto & arguments = connective.mutableChild(connective.arguments);
+            for (size_t i = 0; i < arguments.children.size(); ++i)
+                positions.push_back(Position{&arguments, i});
+        }
     }
 }
 
@@ -1053,7 +1070,7 @@ ASTPtr KQLParser::callScalarFunction(const String & name, const KQLToken & call_
     {
         const String alias = defaultAggregateAlias(result, expression_start);
         if (!alias.empty())
-            result->setAlias(alias);
+            IAST::mutateInPlace(result).setAlias(alias);
     }
 
     if (index != definition.body_end)
@@ -1129,7 +1146,7 @@ void KQLParser::parseLetStatement()
         {
             const String alias = defaultAggregateAlias(value, expression_start);
             if (!alias.empty())
-                value->setAlias(alias);
+                IAST::mutateInPlace(value).setAlias(alias);
         }
         scope.scalars[name] = std::move(value);
     }
@@ -1736,7 +1753,7 @@ KQLNamedExpression KQLParser::parseNamedExpression()
         }
 
         /// Keep the result name on the select item, not on an aggregate nested inside it.
-        clearScalarFunctionAliases(named.expression);
+        clearScalarFunctionAliases(IAST::mutateInPlace(named.expression));
     }
     return named;
 }
@@ -2464,12 +2481,12 @@ ASTPtr KQLParser::tryParseWordOperator(const ASTPtr & left)
                 return finish(comparisons.front());
 
             auto disjunction = makeASTFunction("or");
-            disjunction->arguments->children = comparisons;
+            disjunction->mutableChild(disjunction->arguments).children = comparisons;
             return finish(ASTPtr(disjunction));
         }
 
         auto tuple = makeASTFunction("tuple");
-        tuple->arguments->children = elements;
+        tuple->mutableChild(tuple->arguments).children = elements;
         return finish(makeASTFunction("in", left, tuple));
     }
 

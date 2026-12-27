@@ -140,12 +140,12 @@ VectorWithMemoryTracking<LogsQLParser::PatternStep> LogsQLParser::parsePatternSt
     return steps;
 }
 
-void LogsQLParser::applyComputedFields(Layer & layer, const VectorWithMemoryTracking<std::pair<String, ASTPtr>> & fields, bool use_replace)
+void LogsQLParser::applyComputedFields(Layer & layer, VectorWithMemoryTracking<std::pair<String, ASTPtr>> fields, bool use_replace)
 {
     if (!use_replace)
     {
-        for (const auto & [name, expression] : fields)
-            appendComputedColumn(layer, expression, name);
+        for (auto & [name, expression] : fields)
+            appendComputedColumn(layer, std::move(expression), name);
         return;
     }
 
@@ -263,7 +263,7 @@ void LogsQLParser::parsePipeExtract(Layer & layer, bool is_regexp)
 
     /// The inner layer computes the capture groups once; the outer layer projects them into fields.
     wrapLayerIf(layer, !layer.select.empty());
-    ASTPtr groups = makeASTFunction("extractGroups", stringValueExpr(source), makeString(regexp));
+    auto groups = makeASTFunction("extractGroups", stringValueExpr(source), makeString(regexp));
     layer.select.push_back(make_intrusive<ASTAsterisk>());
     groups->setAlias("__logsql_extract");
     layer.select.push_back(groups);
@@ -321,7 +321,7 @@ void LogsQLParser::parsePipeExtract(Layer & layer, bool is_regexp)
     {
         for (auto & [name, expression] : computed)
         {
-            expression->setAlias(name);
+            IAST::mutateInPlace(expression).setAlias(name);
             layer.select.push_back(expression);
         }
     }
@@ -466,14 +466,15 @@ void LogsQLParser::parsePipeFormat(Layer & layer)
     };
 
     auto concat = makeASTFunction("concat");
+    auto & parts = concat->mutableChild(concat->arguments).children;
     for (const auto & step : steps)
     {
         if (!step.prefix.empty())
-            concat->arguments->children.push_back(makeString(step.prefix));
+            parts.push_back(makeString(step.prefix));
         if (!step.field.empty())
         {
             if (ASTPtr value = transform_value(step.field))
-                concat->arguments->children.push_back(value);
+                parts.push_back(value);
         }
     }
     ASTPtr formatted = concat;
@@ -619,8 +620,9 @@ void LogsQLParser::parsePipeUnpack(Layer & layer, bool is_logfmt)
             auto with_path = [&](const String & function)
             {
                 auto call = makeASTFunction(function);
+                auto & arguments = call->mutableChild(call->arguments).children;
                 for (const auto & argument : path_arguments)
-                    call->arguments->children.push_back(argument->clone());
+                    arguments.push_back(argument->clone());
                 return ASTPtr(call);
             };
 
@@ -651,7 +653,7 @@ void LogsQLParser::parsePipeUnpack(Layer & layer, bool is_logfmt)
         computed.emplace_back(columnName(output_name), value);
     }
 
-    applyComputedFields(layer, computed, use_replace);
+    applyComputedFields(layer, std::move(computed), use_replace);
 }
 
 /// ---- The join pipe ----
@@ -727,7 +729,7 @@ ASTPtr makeWindowCall(
     bool running_frame)
 {
     auto function = makeASTFunction(name);
-    function->arguments->children = std::move(arguments);
+    function->mutableChild(function->arguments).children = std::move(arguments);
     function->setIsWindowFunction(true);
 
     auto window = make_intrusive<ASTWindowDefinition>();
@@ -929,7 +931,7 @@ void LogsQLParser::parsePipeRunningStats(Layer & layer, bool is_total)
     layer.select.push_back(asterisk);
     for (auto & entry : entries)
     {
-        entry.expression->setAlias(columnName(entry.result_name));
+        IAST::mutateInPlace(entry.expression).setAlias(columnName(entry.result_name));
         layer.select.push_back(entry.expression);
     }
     layer.has_projection = true;

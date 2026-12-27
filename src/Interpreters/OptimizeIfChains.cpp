@@ -22,7 +22,7 @@ void OptimizeIfChainsVisitor::visit(ASTPtr & current_ast)
 
     checkStackSize();
 
-    for (ASTPtr & child : current_ast->children)
+    for (ASTPtr & child : current_ast->assumeMutableRef().children)
     {
         /// Fallthrough cases
 
@@ -52,8 +52,9 @@ void OptimizeIfChainsVisitor::visit(ASTPtr & current_ast)
 
         auto chain = ifChain(child);
         std::reverse(chain.begin(), chain.end());
-        child->as<ASTFunction>()->name = "multiIf";
-        child->as<ASTFunction>()->arguments->children = std::move(chain);
+        auto & function = child->assumeMutableRef().as<ASTFunction &>();
+        function.name = "multiIf";
+        function.arguments->assumeMutableRef().children = std::move(chain);
     }
 }
 

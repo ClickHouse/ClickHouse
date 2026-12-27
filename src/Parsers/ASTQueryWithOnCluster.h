@@ -45,7 +45,7 @@ public:
 
 protected:
     template <typename T>
-    static ASTPtr removeOnCluster(ASTPtr query_ptr, const std::string & new_database)
+    static ASTPtr removeOnCluster(MutableASTPtr query_ptr, const std::string & new_database)
     {
         T & query = static_cast<T &>(*query_ptr);
 
@@ -57,7 +57,7 @@ protected:
     }
 
     template <typename T>
-    static ASTPtr removeOnCluster(ASTPtr query_ptr)
+    static ASTPtr removeOnCluster(MutableASTPtr query_ptr)
     {
         T & query = static_cast<T &>(*query_ptr);
         query.cluster.clear();

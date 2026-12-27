@@ -20,7 +20,7 @@ InterpreterSystemQuery::InterpreterSystemQuery(const ASTPtr & query_ptr_, Contex
 
 BlockIO InterpreterSystemQuery::execute()
 {
-    auto & query = query_ptr->as<ASTSystemQuery &>();
+    const auto & query = query_ptr->as<ASTSystemQuery &>();
     const auto & command = SystemCommandFactory::instance().get(query.type);
 
     if (!query.cluster.empty())

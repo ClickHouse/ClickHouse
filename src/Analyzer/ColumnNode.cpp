@@ -93,7 +93,7 @@ QueryTreeNodePtr ColumnNode::cloneImpl() const
     return std::make_shared<ColumnNode>(column, source);
 }
 
-ASTPtr ColumnNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr ColumnNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     std::vector<std::string> column_identifier_parts;
 

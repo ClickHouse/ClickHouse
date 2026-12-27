@@ -48,7 +48,7 @@ struct PreparedSubquery
 PreparedSubquery prepareSubquery(
     const ASTPtr & table_expression, const ContextPtr & context, const SelectQueryOptions & options)
 {
-    if (auto * expr = table_expression->as<ASTTableExpression>())
+    if (const auto * expr = table_expression->as<ASTTableExpression>())
     {
         ASTPtr table;
         if (expr->subquery)
@@ -94,13 +94,14 @@ PreparedSubquery prepareSubquery(
         const auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
         query = select_with_union_query;
 
-        select_with_union_query->list_of_selects = make_intrusive<ASTExpressionList>();
+        const auto list_of_selects = make_intrusive<ASTExpressionList>();
+        select_with_union_query->list_of_selects = list_of_selects;
 
         const auto select_query = make_intrusive<ASTSelectQuery>();
-        select_with_union_query->list_of_selects->children.push_back(select_query);
+        list_of_selects->children.push_back(select_query);
 
-        select_query->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
-        const auto select_expression_list = select_query->select();
+        const auto select_expression_list = make_intrusive<ASTExpressionList>();
+        select_query->setExpression(ASTSelectQuery::Expression::SELECT, select_expression_list);
 
         NamesAndTypesList columns;
         /// get columns list for target table
@@ -110,7 +111,7 @@ PreparedSubquery prepareSubquery(
             const auto & storage = query_context->executeTableFunction(table_expression);
             auto metadata_snapshot = storage->getInMemoryMetadataPtr(query_context, false);
             columns = metadata_snapshot->getColumns().getOrdinary();
-            select_query->addTableFunction(*const_cast<ASTPtr *>(&table_expression)); // XXX: const_cast should be avoided!
+            select_query->addTableFunction(table_expression);
         }
         else
         {
@@ -182,8 +183,8 @@ std::shared_ptr<InterpreterSelectQueryAnalyzer> interpretSubqueryWithAnalyzer(
         std::string_view{"enable_parallel_replicas"},
         std::string_view{"use_structure_from_insertion_table_in_table_functions"},
     };
-    ASTPtr query = prepared.query->clone();
-    removeSettingsFromQuery(query, pinned_settings);
+    auto query = prepared.query->clone();
+    removeSettingsFromQuery(*query, pinned_settings);
     /// The plan is extracted before anything else could add the materialization of the subquery's
     /// `MATERIALIZED` CTEs, so it has to carry it; `collectMaterializedCTEs` returns nothing for subquery
     /// options unless materialization is forced.

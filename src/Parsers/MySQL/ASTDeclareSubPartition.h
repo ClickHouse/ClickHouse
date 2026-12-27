@@ -20,7 +20,7 @@ public:
     ASTPtr options;
     String logical_name;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
 
     String getID(char /*delimiter*/) const override { return "subpartition declaration"; }
 
@@ -28,6 +28,11 @@ protected:
     void formatImpl(WriteBuffer & /*ostr*/, const FormatSettings & /*settings*/, FormatState & /*state*/, FormatStateStacked /*frame*/) const override
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method formatImpl is not supported by MySQLParser::ASTDeclareSubPartition.");
+    }
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &options);
     }
 };
 

@@ -679,7 +679,7 @@ QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const TableExpressionNodePtr & 
     return cloneAndReplace(replacement_map);
 }
 
-ASTPtr IQueryTreeNode::toAST(const ConvertToASTOptions & options) const
+MutableASTPtr IQueryTreeNode::toAST(const ConvertToASTOptions & options) const
 {
     checkStackSize();
 

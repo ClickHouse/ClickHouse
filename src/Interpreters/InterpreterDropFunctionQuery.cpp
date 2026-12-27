@@ -117,10 +117,11 @@ namespace
 
 BlockIO InterpreterDropFunctionQuery::execute()
 {
-    FunctionNameNormalizer::visit(query_ptr.get());
+    /// The query of the interpreter is modified in place: the caller logs and forwards it as it was executed.
+    FunctionNameNormalizer::visit(&query_ptr->assumeMutableRef());
 
     const auto updated_query_ptr = removeOnClusterClauseIfNeeded(query_ptr, getContext());
-    ASTDropFunctionQuery & drop_function_query = updated_query_ptr->as<ASTDropFunctionQuery &>();
+    const ASTDropFunctionQuery & drop_function_query = updated_query_ptr->as<ASTDropFunctionQuery &>();
 
     AccessRightsElements access_rights_elements;
     access_rights_elements.emplace_back(AccessType::DROP_FUNCTION);

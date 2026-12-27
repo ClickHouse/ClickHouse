@@ -414,7 +414,7 @@ static size_t countPositionalArguments(const ASTs & args)
 }
 
 bool AzureStorageParsedArguments::collectCredentials(
-    ASTPtr maybe_credentials, std::optional<String> & client_id, std::optional<String> & tenant_id, ContextPtr local_context)
+    ASTPtr & maybe_credentials, std::optional<String> & client_id, std::optional<String> & tenant_id, ContextPtr local_context)
 {
     if (!maybe_credentials)
         return false;
@@ -426,17 +426,18 @@ bool AzureStorageParsedArguments::collectCredentials(
     if (!credentials_ast_function || credentials_ast_function->name != "extra_credentials")
         return false;
 
-    const auto * credentials_function_args_expr = assert_cast<const ASTExpressionList *>(credentials_ast_function->arguments.get());
-    auto credentials_function_args = credentials_function_args_expr->children;
+    /// The names and the values of the credentials are replaced with the literals they evaluate to.
+    auto & credentials_function = IAST::mutateInPlace(maybe_credentials).as<ASTFunction &>();
+    auto & credentials_function_args = credentials_function.mutableChild<ASTExpressionList>(credentials_function.arguments);
 
-    for (auto & credential_arg : credentials_function_args)
+    for (size_t i = 0; i != credentials_function_args.children.size(); ++i)
     {
-        const auto * credential_ast = credential_arg->as<ASTFunction>();
+        const auto * credential_ast = credentials_function_args.children[i]->as<ASTFunction>();
         if (!credential_ast || credential_ast->name != "equals")
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credentials argument is incorrect");
 
-        auto * credential_args_expr = assert_cast<ASTExpressionList *>(credential_ast->arguments.get());
-        auto & credential_args = credential_args_expr->children;
+        auto & credential_function = credentials_function_args.mutableChild(i).as<ASTFunction &>();
+        auto & credential_args = credential_function.mutableChild<ASTExpressionList>(credential_function.arguments).children;
         if (credential_args.size() != 2)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,

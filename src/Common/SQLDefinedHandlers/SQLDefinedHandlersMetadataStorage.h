@@ -11,7 +11,7 @@ namespace DB
 class ASTCreateHandlerQuery;
 
 /// Parses a stored CREATE HANDLER statement (an `ASTCreateHandlerQuery`) with unlimited parser depth and backtracks.
-ASTPtr parseStoredHandlerStatement(const String & statement, const String & handler_location);
+MutableASTPtr parseStoredHandlerStatement(const String & statement, const String & handler_location);
 
 /// Persistent storage for SQL-defined HTTP handlers.
 /// Mirrors NamedCollectionsMetadataStorage: handlers are stored either on local disk or in Keeper,

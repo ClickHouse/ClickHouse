@@ -38,7 +38,7 @@ namespace
             if (!elements_p.parse(pos, ast, expected))
                 return false;
 
-            settings = boost::static_pointer_cast<ASTSettingsProfileElements>(ast);
+            settings = boost::static_pointer_cast<ASTSettingsProfileElements>(IAST::mutate(std::move(ast)));
             return true;
         });
     }
@@ -53,12 +53,12 @@ namespace
             if (!elements_p.parse(pos, ast, expected))
                 return false;
 
-            alter_settings = boost::static_pointer_cast<ASTAlterSettingsProfileElements>(ast);
+            alter_settings = boost::static_pointer_cast<ASTAlterSettingsProfileElements>(IAST::mutate(std::move(ast)));
             return true;
         });
     }
 
-    bool parseToRoles(IParserBase::Pos & pos, Expected & expected, bool id_mode, boost::intrusive_ptr<ASTRolesOrUsersSet> & roles)
+    bool parseToRoles(IParserBase::Pos & pos, Expected & expected, bool id_mode, boost::intrusive_ptr<const ASTRolesOrUsersSet> & roles)
     {
         return IParserBase::wrapParseImpl(pos, [&]
         {
@@ -71,7 +71,7 @@ namespace
             if (!roles_p.parse(pos, ast, expected))
                 return false;
 
-            roles = boost::static_pointer_cast<ASTRolesOrUsersSet>(ast);
+            roles = boost::static_pointer_cast<const ASTRolesOrUsersSet>(ast);
             return true;
         });
     }
@@ -165,7 +165,7 @@ bool ParserCreateSettingsProfileQuery::parseImpl(Pos & pos, ASTPtr & node, Expec
         break;
     }
 
-    boost::intrusive_ptr<ASTRolesOrUsersSet> to_roles;
+    boost::intrusive_ptr<const ASTRolesOrUsersSet> to_roles;
     parseToRoles(pos, expected, attach_mode, to_roles);
 
     if (cluster.empty())

@@ -85,7 +85,7 @@ namespace
 
 /// Returns a copy of the aliased expression that is put instead of an identifier. The size is checked before
 /// the copy, and for all the copies together: an expression that is used many times fits alone, but its copies do not.
-ASTPtr cloneAliasedExpression(const ASTPtr & alias_node, QueryNormalizer::Data & data)
+MutableASTPtr cloneAliasedExpression(const ASTPtr & alias_node, QueryNormalizer::Data & data)
 {
     const size_t max_elements = data.settings.max_expanded_ast_elements;
 
@@ -99,7 +99,7 @@ ASTPtr cloneAliasedExpression(const ASTPtr & alias_node, QueryNormalizer::Data &
 
 }
 
-void QueryNormalizer::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
+void QueryNormalizer::visit(const ASTIdentifier & node, ASTPtr & ast, Data & data)
 {
     /// We do handle cycles via tracking current_asts
     /// but in case of bug in that tricky logic we need to prevent stack overflow
@@ -151,8 +151,9 @@ void QueryNormalizer::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
             if (!is_cycle)
             {
                 /// In a construct like "a AS b", where a is an alias, you must set alias b to the result of substituting alias a.
-                ast = cloneAliasedExpression(alias_node, data);
-                ast->setAlias(node_alias);
+                auto aliased_expression = cloneAliasedExpression(alias_node, data);
+                aliased_expression->setAlias(node_alias);
+                ast = std::move(aliased_expression);
 
                 /// If the cloned AST was finished, this one should also be considered finished
                 if (data.finished_asts.contains(alias_node))
@@ -167,8 +168,9 @@ void QueryNormalizer::visit(ASTIdentifier & node, ASTPtr & ast, Data & data)
         else
         {
             auto alias_name = ast->getAliasOrColumnName();
-            ast = cloneAliasedExpression(alias_node, data);
-            ast->setAlias(alias_name);
+            auto aliased_expression = cloneAliasedExpression(alias_node, data);
+            aliased_expression->setAlias(alias_name);
+            ast = std::move(aliased_expression);
 
             /// If the cloned AST was finished, this one should also be considered finished
             if (data.finished_asts.contains(alias_node))
@@ -188,7 +190,7 @@ void QueryNormalizer::visit(ASTTablesInSelectQueryElement & node, const ASTPtr &
     /// normalize JOIN ON section
     if (node.table_join)
     {
-        auto & join = node.table_join->as<ASTTableJoin &>();
+        auto & join = node.table_join->assumeMutableRef().as<ASTTableJoin &>();
         if (join.on_expression)
         {
             ASTPtr original_on_expression = join.on_expression;
@@ -277,7 +279,7 @@ void QueryNormalizer::visitChildren(IAST * node, Data & data)
 
         if (func_node->arguments)
         {
-            auto & func_children = func_node->arguments->children;
+            auto & func_children = func_node->arguments->assumeMutableRef().children;
 
             for (size_t i = first_pos; i < func_children.size(); ++i)
             {
@@ -290,7 +292,7 @@ void QueryNormalizer::visitChildren(IAST * node, Data & data)
 
         if (func_node->window_definition)
         {
-            visitChildren(func_node->window_definition.get(), data);
+            visitChildren(&func_node->window_definition->assumeMutableRef(), data);
         }
 
         for (auto & it : extracted_aliases)
@@ -329,18 +331,18 @@ void QueryNormalizer::visit(ASTPtr & ast, Data & data)
             data.current_alias = my_alias;
     }
 
-    if (auto * node_id = ast->as<ASTIdentifier>())
+    if (const auto * node_id = ast->as<ASTIdentifier>())
         visit(*node_id, ast, data);
-    else if (auto * node_tables = ast->as<ASTTablesInSelectQueryElement>())
+    else if (auto * node_tables = ast->assumeMutableRef().as<ASTTablesInSelectQueryElement>())
         visit(*node_tables, ast, data);
-    else if (auto * node_select = ast->as<ASTSelectQuery>())
+    else if (auto * node_select = ast->assumeMutableRef().as<ASTSelectQuery>())
         visit(*node_select, ast, data);
-    else if (auto * node_param = ast->as<ASTQueryParameter>())
+    else if (const auto * node_param = ast->as<ASTQueryParameter>())
     {
         if (!data.is_create_parameterized_view)
             throw Exception(ErrorCodes::UNKNOWN_QUERY_PARAMETER, "Query parameter {} was not set", backQuote(node_param->name));
     }
-    else if (auto * node_function = ast->as<ASTFunction>())
+    else if (auto * node_function = ast->assumeMutableRef().as<ASTFunction>())
         if (node_function->parameters)
             visit(node_function->parameters, data);
 
@@ -348,12 +350,12 @@ void QueryNormalizer::visit(ASTPtr & ast, Data & data)
     if (ast.get() != initial_ast.get())
         visit(ast, data);
     else
-        visitChildren(ast.get(), data);
+        visitChildren(&ast->assumeMutableRef(), data);
 
     current_asts.erase(initial_ast.get());
     current_asts.erase(ast.get());
     if (data.ignore_alias && !ast->tryGetAlias().empty())
-        ast->setAlias("");
+        ast->assumeMutableRef().setAlias("");
     finished_asts[initial_ast] = ast;
 
     /// @note can not place it in CheckASTDepth dtor cause of exception.

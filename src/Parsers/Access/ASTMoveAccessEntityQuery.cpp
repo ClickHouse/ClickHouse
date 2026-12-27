@@ -25,7 +25,7 @@ String ASTMoveAccessEntityQuery::getID(char) const
     return String("MOVE ") + toString(type) + " query";
 }
 
-ASTPtr ASTMoveAccessEntityQuery::clone() const
+MutableASTPtr ASTMoveAccessEntityQuery::clone() const
 {
     auto res = make_intrusive<ASTMoveAccessEntityQuery>(*this);
 
@@ -56,9 +56,9 @@ void ASTMoveAccessEntityQuery::formatImpl(WriteBuffer & ostr, const FormatSettin
     formatOnCluster(ostr, settings);
 }
 
-void ASTMoveAccessEntityQuery::replaceEmptyDatabase(const String & current_database) const
+void ASTMoveAccessEntityQuery::replaceEmptyDatabase(const String & current_database)
 {
     if (row_policy_names)
-        row_policy_names->replaceEmptyDatabase(current_database);
+        mutableChild(row_policy_names).replaceEmptyDatabase(current_database);
 }
 }

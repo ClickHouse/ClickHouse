@@ -471,7 +471,10 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
         /// The definition of a table keeps the value an expression had when the table was created.
         if (dependent_table_id)
         {
-            auto & value_ast = (*it)->as<ASTFunction &>().arguments->children[1];
+            /// The arguments belong to the definition of the table that is being created. The definition is updated
+            /// in place, without copy-on-write: the callers pass the list of arguments by value, and the update
+            /// has to reach the definition that they hold.
+            auto & value_ast = (*it)->as<ASTFunction &>().arguments->assumeMutableRef().children[1];
             if (!value_ast->as<ASTLiteral>() && !value_ast->as<ASTIdentifier>())
                 value_ast = make_intrusive<ASTLiteral>(value_string);
         }

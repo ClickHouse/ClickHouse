@@ -35,19 +35,20 @@ PredicateRewriteVisitorData::PredicateRewriteVisitorData(
 
 void PredicateRewriteVisitorData::visit(ASTSelectWithUnionQuery & union_select_query, ASTPtr &)
 {
-    auto & internal_select_list = union_select_query.list_of_selects->children;
+    auto & internal_select_list = union_select_query.list_of_selects->assumeMutableRef().children;
 
     for (size_t index = 0; index < internal_select_list.size(); ++index)
     {
-        if (auto * child_union = internal_select_list[index]->as<ASTSelectWithUnionQuery>())
+        auto & internal_select = internal_select_list[index]->assumeMutableRef();
+        if (auto * child_union = internal_select.as<ASTSelectWithUnionQuery>())
         {
             visit(*child_union, internal_select_list[index]);
         }
-        else if (auto * child_select = internal_select_list[index]->as<ASTSelectQuery>())
+        else if (auto * child_select = internal_select.as<ASTSelectQuery>())
         {
             visitInternalSelect(index, *child_select, internal_select_list[index]);
         }
-        else if (auto * child_intersect_except = internal_select_list[index]->as<ASTSelectIntersectExceptQuery>())
+        else if (auto * child_intersect_except = internal_select.as<ASTSelectIntersectExceptQuery>())
         {
             visit(*child_intersect_except, internal_select_list[index]);
         }
@@ -67,15 +68,16 @@ void PredicateRewriteVisitorData::visit(ASTSelectIntersectExceptQuery & intersec
     auto internal_select_list = intersect_except_query.getListOfSelects();
     for (size_t index = 0; index < internal_select_list.size(); ++index)
     {
-        if (auto * union_node = internal_select_list[index]->as<ASTSelectWithUnionQuery>())
+        auto & internal_select = internal_select_list[index]->assumeMutableRef();
+        if (auto * union_node = internal_select.as<ASTSelectWithUnionQuery>())
         {
             visit(*union_node, internal_select_list[index]);
         }
-        else if (auto * select_node = internal_select_list[index]->as<ASTSelectQuery>())
+        else if (auto * select_node = internal_select.as<ASTSelectQuery>())
         {
             visitInternalSelect(index, *select_node, internal_select_list[index]);
         }
-        else if (auto * intersect_node = internal_select_list[index]->as<ASTSelectIntersectExceptQuery>())
+        else if (auto * intersect_node = internal_select.as<ASTSelectIntersectExceptQuery>())
         {
             visit(*intersect_node, internal_select_list[index]);
         }
@@ -91,17 +93,17 @@ void PredicateRewriteVisitorData::visitFirstInternalSelect(ASTSelectQuery & sele
 void PredicateRewriteVisitorData::visitOtherInternalSelect(ASTSelectQuery & select_query, ASTPtr &)
 {
     /// For non first select, its alias has no more significance, so we can set a temporary alias for them
-    ASTPtr temp_internal_select = select_query.clone();
+    auto temp_internal_select = select_query.clone();
     ASTSelectQuery * temp_select_query = temp_internal_select->as<ASTSelectQuery>();
 
     size_t alias_index = 0;
-    for (auto & ref_select : temp_select_query->refSelect()->children)
+    for (const auto & ref_select : temp_select_query->refSelect()->children)
     {
         if (!ref_select->as<ASTAsterisk>() && !ref_select->as<ASTQualifiedAsterisk>() && !ref_select->as<ASTColumnsListMatcher>()
             && !ref_select->as<ASTColumnsRegexpMatcher>() && !ref_select->as<ASTIdentifier>())
         {
             if (const auto & alias = ref_select->tryGetAlias(); alias.empty())
-                ref_select->setAlias("--predicate_optimizer_" + toString(alias_index++));
+                ref_select->assumeMutableRef().setAlias("--predicate_optimizer_" + toString(alias_index++));
         }
     }
 
@@ -120,36 +122,39 @@ void PredicateRewriteVisitorData::visitOtherInternalSelect(ASTSelectQuery & sele
 
 static void cleanAliasAndCollectIdentifiers(ASTPtr & predicate, std::vector<ASTIdentifier *> & identifiers)
 {
+    auto & node = predicate->assumeMutableRef();
+
     /// Skip WHERE x in (SELECT ...)
-    if (!predicate->as<ASTSubquery>())
+    if (!node.as<ASTSubquery>())
     {
-        for (auto & children : predicate->children)
+        for (auto & children : node.children)
             cleanAliasAndCollectIdentifiers(children, identifiers);
     }
 
-    if (const auto alias = predicate->tryGetAlias(); !alias.empty())
-        predicate->setAlias({});
+    if (const auto alias = node.tryGetAlias(); !alias.empty())
+        node.setAlias({});
 
-    if (ASTIdentifier * identifier = predicate->as<ASTIdentifier>())
+    if (ASTIdentifier * identifier = node.as<ASTIdentifier>())
         identifiers.emplace_back(identifier);
 }
 
 
 /// Clean aliases and use aliased name
 /// Transforms `(a = b as c) AND (x = y)` to `(a = c) AND (x = y)`
-static void useAliasInsteadOfIdentifier(const ASTPtr & predicate)
+/// The tree is modified in place: the caller passes its own copy.
+static void useAliasInsteadOfIdentifier(IAST & predicate)
 {
-    if (!predicate->as<ASTSubquery>())
+    if (!predicate.as<ASTSubquery>())
     {
-        for (auto & children : predicate->children)
-            useAliasInsteadOfIdentifier(children);
+        for (const auto & children : predicate.children)
+            useAliasInsteadOfIdentifier(children->assumeMutableRef());
     }
 
-    if (const auto alias = predicate->tryGetAlias(); !alias.empty())
+    if (const auto alias = predicate.tryGetAlias(); !alias.empty())
     {
-        if (ASTIdentifier * identifier = predicate->as<ASTIdentifier>())
+        if (ASTIdentifier * identifier = predicate.as<ASTIdentifier>())
             identifier->setShortName(alias);
-        predicate->setAlias({});
+        predicate.setAlias({});
     }
 }
 
@@ -158,8 +163,8 @@ static void getConjunctionHashesFrom(const ASTPtr & ast, std::set<IASTHash> & ha
     for (const auto & pred : splitConjunctionsAst(ast))
     {
         /// Clone not to modify `ast`
-        ASTPtr pred_copy = pred->clone();
-        useAliasInsteadOfIdentifier(pred_copy);
+        auto pred_copy = pred->clone();
+        useAliasInsteadOfIdentifier(*pred_copy);
         hashes.emplace(pred_copy->getTreeHash(/*ignore_aliases=*/ true));
     }
 }

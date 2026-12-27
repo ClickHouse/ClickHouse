@@ -12,20 +12,21 @@ namespace DB
 
 void applyTableOverrideToCreateQuery(const ASTTableOverride & override, ASTCreateQuery * create_query)
 {
-    if (auto * columns = override.columns)
+    if (const auto * columns = override.columns)
     {
         if (!create_query->columns_list)
             create_query->set(create_query->columns_list, make_intrusive<ASTColumns>());
+        auto & columns_list = create_query->mutableChild(create_query->columns_list);
         if (columns->columns)
         {
             for (const auto & override_column_ast : columns->columns->children)
             {
-                auto * override_column = override_column_ast->as<ASTColumnDeclaration>();
+                const auto * override_column = override_column_ast->as<ASTColumnDeclaration>();
                 if (!override_column)
                     continue;
-                if (!create_query->columns_list->columns)
-                    create_query->columns_list->set(create_query->columns_list->columns, make_intrusive<ASTExpressionList>());
-                auto & dest_children = create_query->columns_list->columns->children;
+                if (!columns_list.columns)
+                    columns_list.set(columns_list.columns, make_intrusive<ASTExpressionList>());
+                auto & dest_children = columns_list.mutableChild(columns_list.columns).children;
                 auto exists = std::find_if(
                     dest_children.begin(),
                     dest_children.end(),
@@ -46,12 +47,12 @@ void applyTableOverrideToCreateQuery(const ASTTableOverride & override, ASTCreat
         {
             for (const auto & override_index_ast : columns->indices->children)
             {
-                auto * override_index = override_index_ast->as<ASTIndexDeclaration>();
+                const auto * override_index = override_index_ast->as<ASTIndexDeclaration>();
                 if (!override_index)
                     continue;
-                if (!create_query->columns_list->indices)
-                    create_query->columns_list->set(create_query->columns_list->indices, make_intrusive<ASTExpressionList>());
-                auto & dest_children = create_query->columns_list->indices->children;
+                if (!columns_list.indices)
+                    columns_list.set(columns_list.indices, make_intrusive<ASTExpressionList>());
+                auto & dest_children = columns_list.mutableChild(columns_list.indices).children;
                 auto exists = std::find_if(
                     dest_children.begin(),
                     dest_children.end(),
@@ -66,12 +67,12 @@ void applyTableOverrideToCreateQuery(const ASTTableOverride & override, ASTCreat
         {
             for (const auto & override_constraint_ast : columns->constraints->children)
             {
-                auto * override_constraint = override_constraint_ast->as<ASTConstraintDeclaration>();
+                const auto * override_constraint = override_constraint_ast->as<ASTConstraintDeclaration>();
                 if (!override_constraint)
                     continue;
-                if (!create_query->columns_list->constraints)
-                    create_query->columns_list->set(create_query->columns_list->constraints, make_intrusive<ASTExpressionList>());
-                auto & dest_children = create_query->columns_list->constraints->children;
+                if (!columns_list.constraints)
+                    columns_list.set(columns_list.constraints, make_intrusive<ASTExpressionList>());
+                auto & dest_children = columns_list.mutableChild(columns_list.constraints).children;
                 auto exists = std::find_if(
                     dest_children.begin(),
                     dest_children.end(),
@@ -86,12 +87,12 @@ void applyTableOverrideToCreateQuery(const ASTTableOverride & override, ASTCreat
         {
             for (const auto & override_projection_ast : columns->projections->children)
             {
-                auto * override_projection = override_projection_ast->as<ASTProjectionDeclaration>();
+                const auto * override_projection = override_projection_ast->as<ASTProjectionDeclaration>();
                 if (!override_projection)
                     continue;
-                if (!create_query->columns_list->projections)
-                    create_query->columns_list->set(create_query->columns_list->projections, make_intrusive<ASTExpressionList>());
-                auto & dest_children = create_query->columns_list->projections->children;
+                if (!columns_list.projections)
+                    columns_list.set(columns_list.projections, make_intrusive<ASTExpressionList>());
+                auto & dest_children = columns_list.mutableChild(columns_list.projections).children;
                 auto exists = std::find_if(
                     dest_children.begin(),
                     dest_children.end(),
@@ -103,20 +104,21 @@ void applyTableOverrideToCreateQuery(const ASTTableOverride & override, ASTCreat
             }
         }
     }
-    if (auto * storage = override.storage)
+    if (const auto * storage = override.storage)
     {
         if (!create_query->storage)
             create_query->set(create_query->storage, make_intrusive<ASTStorage>());
+        auto & create_storage = create_query->mutableChild(create_query->storage);
         if (storage->partition_by)
-            create_query->storage->set(create_query->storage->partition_by, storage->partition_by->clone());
+            create_storage.set(create_storage.partition_by, storage->partition_by->clone());
         if (storage->primary_key)
-            create_query->storage->set(create_query->storage->primary_key, storage->primary_key->clone());
+            create_storage.set(create_storage.primary_key, storage->primary_key->clone());
         if (storage->order_by)
-            create_query->storage->set(create_query->storage->order_by, storage->order_by->clone());
+            create_storage.set(create_storage.order_by, storage->order_by->clone());
         if (storage->sample_by)
-            create_query->storage->set(create_query->storage->sample_by, storage->sample_by->clone());
+            create_storage.set(create_storage.sample_by, storage->sample_by->clone());
         if (storage->ttl_table)
-            create_query->storage->set(create_query->storage->ttl_table, storage->ttl_table->clone());
+            create_storage.set(create_storage.ttl_table, storage->ttl_table->clone());
         // No support for overriding ENGINE and SETTINGS
     }
 

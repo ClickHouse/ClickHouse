@@ -38,16 +38,16 @@ SQLQueryPiece fromEvaluationTime(const PrometheusQueryTree::Node * node, Convert
 
         SelectQueryBuilder builder;
 
-        builder.select_list.push_back(makeASTFunction(
-            "CAST",
+        builder.select_list.push_back(setAlias(
             makeASTFunction(
-                "timeSeriesRange",
-                timeSeriesTimestampToAST(node_range.start_time, context.result_timestamp_type),
-                timeSeriesTimestampToAST(node_range.end_time, context.result_timestamp_type),
-                timeSeriesDurationToAST(node_range.step, context.result_timestamp_type)),
-            make_intrusive<ASTLiteral>("Array(Float64)")));
-
-        builder.select_list.back()->setAlias(ColumnNames::Values);
+                "CAST",
+                makeASTFunction(
+                    "timeSeriesRange",
+                    timeSeriesTimestampToAST(node_range.start_time, context.result_timestamp_type),
+                    timeSeriesTimestampToAST(node_range.end_time, context.result_timestamp_type),
+                    timeSeriesDurationToAST(node_range.step, context.result_timestamp_type)),
+                make_intrusive<ASTLiteral>("Array(Float64)")),
+            ColumnNames::Values));
         res.select_query = builder.getSelectQuery();
 
         return res;

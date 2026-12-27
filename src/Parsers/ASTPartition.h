@@ -12,21 +12,21 @@ namespace DB
 class ASTPartition : public IAST
 {
 public:
-    IAST * value{nullptr};
+    const IAST * value{nullptr};
     std::optional<size_t> fields_count;
 
-    IAST * id{nullptr};
+    const IAST * id{nullptr};
     bool all = false;
 
     String getID(char) const override;
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
     void setPartitionID(const ASTPtr & ast);
     void setPartitionValue(const ASTPtr & ast);
 
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
     {
         f(&value, nullptr);
         f(&id, nullptr);

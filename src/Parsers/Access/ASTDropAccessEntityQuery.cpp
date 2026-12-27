@@ -34,7 +34,7 @@ String ASTDropAccessEntityQuery::getID(char) const
 }
 
 
-ASTPtr ASTDropAccessEntityQuery::clone() const
+MutableASTPtr ASTDropAccessEntityQuery::clone() const
 {
     auto res = make_intrusive<ASTDropAccessEntityQuery>(*this);
 
@@ -85,12 +85,18 @@ void ASTDropAccessEntityQuery::formatImpl(WriteBuffer & ostr, const FormatSettin
 }
 
 
-void ASTDropAccessEntityQuery::replaceEmptyDatabase(const String & current_database) const
+void ASTDropAccessEntityQuery::replaceEmptyDatabase(const String & current_database)
 {
     if (row_policy_names)
-        row_policy_names->replaceEmptyDatabase(current_database);
+        mutableChild(row_policy_names).replaceEmptyDatabase(current_database);
 
     if (masking_policy_name && masking_policy_name->database.empty())
         masking_policy_name->database = current_database;
 }
+void ASTDropAccessEntityQuery::forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f)
+{
+    forTypedPointerToChild(f, names);
+    forTypedPointerToChild(f, row_policy_names);
+}
+
 }

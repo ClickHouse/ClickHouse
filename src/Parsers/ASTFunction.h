@@ -97,13 +97,13 @@ public:
     /** Get text identifying the AST node. */
     String getID(char delim) const override;
 
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 
-    ASTSelectWithUnionQuery * tryGetQueryArgument() const;
+    const ASTSelectWithUnionQuery * tryGetQueryArgument() const;
 
     ASTPtr toLiteral() const;  // Try to convert functions like Array or Tuple to a literal form.
 
@@ -117,6 +117,14 @@ protected:
     void formatImplWithoutAlias(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
     void appendColumnNameImpl(WriteBuffer & ostr) const override;
 
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &arguments);
+        f(nullptr, &parameters);
+        f(nullptr, &window_definition);
+        ASTWithAlias::forEachPointerToChild(f);
+    }
+
 private:
     void finishFormatWithWindow(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const;
 };
@@ -129,10 +137,11 @@ boost::intrusive_ptr<ASTFunction> makeASTFunction(std::string_view name, Args &&
 
     function->name = name;
 
-    function->arguments = make_intrusive<ASTExpressionList>();
-    function->children.push_back(function->arguments);
+    auto arguments = make_intrusive<ASTExpressionList>();
+    arguments->children = { std::forward<Args>(args)... };
 
-    function->arguments->children = { std::forward<Args>(args)... };
+    function->arguments = arguments;
+    function->children.push_back(std::move(arguments));
 
     return function;
 }
@@ -160,7 +169,7 @@ boost::intrusive_ptr<ASTFunction> addParametersToAggregateFunction(boost::intrus
         function->parameters = make_intrusive<ASTExpressionList>();
         function->children.push_back(function->parameters);
     }
-    function->parameters->children.push_back(std::move(parameter));
+    function->mutableChild(function->parameters).children.push_back(std::move(parameter));
     return addParametersToAggregateFunction(std::move(function), std::forward<OtherParameters>(other_parameters)...);
 }
 

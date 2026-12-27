@@ -191,7 +191,7 @@ namespace
     /// Returns an expression for the value of the tag `tag_name`.
     /// It is either `toString(ifNull(<tag_column_name>, ''))` (if `tag_column_name` is specified)
     /// or `toString(tags['<tag_name>'])`.
-    ASTPtr makeExpressionForOuterTag(std::string_view tag_name, std::optional<std::string_view> tag_column_name)
+    boost::intrusive_ptr<ASTFunction> makeExpressionForOuterTag(std::string_view tag_name, std::optional<std::string_view> tag_column_name)
     {
         ASTPtr value;
 
@@ -225,7 +225,7 @@ namespace
     ASTPtr makeExpressionForOuterTags(const NameSet & requested_tags,
                                       const std::unordered_map<String, String> & columns_by_tags)
     {
-        ASTPtr tags;
+        boost::intrusive_ptr<ASTFunction> tags;
         if (!requested_tags.empty())
         {
             /// A reduced Map containing only the requested tags, each resolved from its cheapest source:
@@ -296,12 +296,14 @@ namespace
 
     /// Wraps a SELECT into a subquery `FROM` element `(<select_query>) AS <alias>`. The alias is required
     /// by `joined_subquery_requires_alias` when the element takes part in a JOIN.
-    ASTPtr makeTableElementFromSubquery(ASTPtr select_query, const String & alias)
+    boost::intrusive_ptr<ASTTablesInSelectQueryElement> makeTableElementFromSubquery(ASTPtr select_query, const String & alias)
     {
+        auto subquery = make_intrusive<ASTSubquery>(makeSelectWithUnionQuery(std::move(select_query)));
+        subquery->setAlias(alias);
+
         auto table_exp = make_intrusive<ASTTableExpression>();
-        table_exp->subquery = make_intrusive<ASTSubquery>(makeSelectWithUnionQuery(std::move(select_query)));
-        table_exp->subquery->setAlias(alias);
-        table_exp->children.push_back(table_exp->subquery);
+        table_exp->subquery = subquery;
+        table_exp->children.push_back(std::move(subquery));
 
         auto table_elem = make_intrusive<ASTTablesInSelectQueryElement>();
         table_elem->table_expression = table_exp;
@@ -401,7 +403,7 @@ namespace
     /// ) AS __tags
     /// Here `LIMIT 1 BY id` deduplicates series: the table can hold several rows per series `id`, in unmerged parts
     /// and, in a table with a row per time bucket, one row for each bucket of the series.
-    ASTPtr makeTagsTableElement(const StorageID & tags_table_id)
+    boost::intrusive_ptr<ASTTablesInSelectQueryElement> makeTagsTableElement(const StorageID & tags_table_id)
     {
         auto inner = make_intrusive<ASTSelectQuery>();
         auto select_list = make_intrusive<ASTExpressionList>();
@@ -494,10 +496,8 @@ namespace
         join->children.push_back(join->using_expression_list);
 
         auto tags_elem = makeTagsTableElement(tags_table_id);
-
-        auto & tags_elem_ref = *tags_elem->as<ASTTablesInSelectQueryElement>();
-        tags_elem_ref.table_join = join;
-        tags_elem_ref.children.push_back(join);
+        tags_elem->table_join = join;
+        tags_elem->children.push_back(join);
         return tags_elem;
     }
 
@@ -544,9 +544,8 @@ namespace
         join->children.push_back(join->on_expression);
 
         auto metric_families_elem = makeTableElementFromSubquery(std::move(expanded), metric_families_with_all_suffixes_subquery_alias);
-        auto & metric_families_elem_ref = *metric_families_elem->as<ASTTablesInSelectQueryElement>();
-        metric_families_elem_ref.table_join = join;
-        metric_families_elem_ref.children.push_back(join);
+        metric_families_elem->table_join = join;
+        metric_families_elem->children.push_back(join);
         return metric_families_elem;
     }
 

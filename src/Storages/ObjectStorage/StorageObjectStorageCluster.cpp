@@ -493,7 +493,7 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     auto * table_function = extractTableFunctionFromSelectQuery(query);
     if (!table_function)
         return;
-    auto * expression_list = table_function->arguments->as<ASTExpressionList>();
+    auto * expression_list = table_function->mutableChild(table_function->arguments).as<ASTExpressionList>();
     if (!expression_list)
     {
         throw Exception(
@@ -520,7 +520,7 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     ASTPtr settings_temporary_storage = nullptr;
     for (auto it = args.begin(); it != args.end(); ++it)
     {
-        ASTSetQuery * settings_ast = (*it)->as<ASTSetQuery>();
+        const auto * settings_ast = (*it)->as<ASTSetQuery>();
         if (settings_ast)
         {
             settings_temporary_storage = std::move(*it);
@@ -579,8 +579,9 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
                     settings_ast->is_standalone = false;
                     settings_temporary_storage = std::move(settings_ast);
                 }
+                auto & settings_to_send = IAST::mutateInPlace(settings_temporary_storage).as<ASTSetQuery &>();
                 for (const auto & change : changes)
-                    settings_temporary_storage->as<ASTSetQuery &>().changes.setSetting(change.name, change.value);
+                    settings_to_send.changes.setSetting(change.name, change.value);
             }
         }
     }
@@ -594,15 +595,18 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     /// so it overrides both them and the same settings that the reading query has in its own `SETTINGS` clause.
     if (auto forced_settings = configuration->getSettingsToForceOnClusterNodes(); !forced_settings.empty())
     {
-        auto & select_query = query->as<ASTSelectQuery &>();
-        if (!select_query.settings())
+        auto & select_query = IAST::mutateInPlace(query).as<ASTSelectQuery &>();
+        ASTPtr settings_ast = select_query.settings();
+        if (!settings_ast)
         {
-            auto settings_ast = make_intrusive<ASTSetQuery>();
-            settings_ast->is_standalone = false;
-            select_query.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings_ast));
+            auto new_settings_ast = make_intrusive<ASTSetQuery>();
+            new_settings_ast->is_standalone = false;
+            settings_ast = std::move(new_settings_ast);
         }
+        auto & settings_to_force = IAST::mutateInPlace(settings_ast).as<ASTSetQuery &>();
         for (const auto & change : forced_settings)
-            select_query.settings()->as<ASTSetQuery &>().changes.setSetting(change.name, change.value);
+            settings_to_force.changes.setSetting(change.name, change.value);
+        select_query.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings_ast));
     }
 }
 

@@ -56,7 +56,7 @@ ASTs getGridAggregateFunctionSampleArguments(const SQLQueryPiece & range_vector,
         {
             /// timestamps: (timeSeriesFromGrid(<start_time>, <end_time>, <step>, values) AS samples).1
             /// values:     samples.2
-            ASTPtr samples = makeASTFunction(
+            auto samples = makeASTFunction(
                 "timeSeriesFromGrid",
                 timeSeriesTimestampToAST(range_vector.start_time, context.result_timestamp_type),
                 timeSeriesTimestampToAST(range_vector.end_time, context.result_timestamp_type),

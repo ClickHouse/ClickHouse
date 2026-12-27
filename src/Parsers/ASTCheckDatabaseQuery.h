@@ -15,7 +15,7 @@ struct ASTCheckDatabaseQuery : public ASTQueryWithOutput
     /** Get the text that identifies this element. */
     String getID(char delim) const override { return "CheckQuery" + (delim + getDatabase()); }
 
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTCheckDatabaseQuery>(*this);
         res->children.clear();
@@ -44,6 +44,12 @@ struct ASTCheckDatabaseQuery : public ASTQueryWithOutput
         return name;
     }
 protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &database);
+        ASTQueryWithOutput::forEachPointerToChild(f);
+    }
+
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override
     {
         std::string indent_str = settings.one_line ? "" : std::string(4 * frame.indent, ' ');

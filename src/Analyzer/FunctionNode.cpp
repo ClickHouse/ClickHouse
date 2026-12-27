@@ -248,7 +248,7 @@ QueryTreeNodePtr FunctionNode::cloneImpl() const
     return result_function;
 }
 
-ASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
+MutableASTPtr FunctionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
     auto function_ast = make_intrusive<ASTFunction>();
 

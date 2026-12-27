@@ -79,7 +79,9 @@ struct S3StorageParsedArguments : private StorageParsedArguments
         return with_structure ? max_number_of_arguments_with_structure : max_number_of_arguments_without_structure;
     }
 
-    static bool collectCredentials(ASTPtr maybe_credentials, S3::S3AuthSettings & auth_settings_, ContextPtr local_context);
+    /// Reads the credentials from `extra_credentials(...)`. The names and the values inside `maybe_credentials` are replaced with
+    /// the literals they evaluate to (in a copy of the node if it is shared).
+    static bool collectCredentials(ASTPtr & maybe_credentials, S3::S3AuthSettings & auth_settings_, ContextPtr local_context);
 
 
     S3::URI url;

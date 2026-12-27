@@ -52,15 +52,15 @@ SQLQueryPiece applyBinaryOperatorUnless(
         SelectQueryBuilder builder;
 
         MetricNameCount right_metric_name_count = right_argument.metric_name_count;
-        builder.select_list.push_back(transformGroupASTForBinaryOperator(
-            operator_node,
-            make_intrusive<ASTIdentifier>(ColumnNames::Group),
-            right_metric_name_count,
-            /*drop_metric_name=*/ true));
-        builder.select_list.back()->setAlias(ColumnNames::JoinGroup);
+        builder.select_list.push_back(setAlias(
+            transformGroupASTForBinaryOperator(
+                operator_node,
+                make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                right_metric_name_count,
+                /*drop_metric_name=*/ true),
+            ColumnNames::JoinGroup));
 
-        builder.select_list.push_back(makePresenceMask(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
-        builder.select_list.back()->setAlias(ColumnNames::JoinPresence);
+        builder.select_list.push_back(setAlias(makePresenceMask(make_intrusive<ASTIdentifier>(ColumnNames::Values)), ColumnNames::JoinPresence));
 
         builder.group_by.push_back(make_intrusive<ASTIdentifier>(ColumnNames::JoinGroup));
 
@@ -93,24 +93,24 @@ SQLQueryPiece applyBinaryOperatorUnless(
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
 
-        builder.select_list.push_back(makeASTFunction(
-            "if",
-            makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(ColumnNames::JoinPresence)),
+        builder.select_list.push_back(setAlias(
             makeASTFunction(
-                "arrayMap",
+                "if",
+                makeASTFunction("notEmpty", make_intrusive<ASTIdentifier>(ColumnNames::JoinPresence)),
                 makeASTFunction(
-                    "lambda",
-                    makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y")),
+                    "arrayMap",
                     makeASTFunction(
-                        "if",
-                        makeASTFunction("equals", make_intrusive<ASTIdentifier>("y"), make_intrusive<ASTLiteral>(0u)),
-                        make_intrusive<ASTIdentifier>("x"),
-                        make_intrusive<ASTLiteral>(Field{} /* NULL */))),
-                make_intrusive<ASTIdentifier>(ColumnNames::Values),
-                make_intrusive<ASTIdentifier>(ColumnNames::JoinPresence)),
-            make_intrusive<ASTIdentifier>(ColumnNames::Values)));
-
-        builder.select_list.back()->setAlias(ColumnNames::Values);
+                        "lambda",
+                        makeASTFunction("tuple", make_intrusive<ASTIdentifier>("x"), make_intrusive<ASTIdentifier>("y")),
+                        makeASTFunction(
+                            "if",
+                            makeASTFunction("equals", make_intrusive<ASTIdentifier>("y"), make_intrusive<ASTLiteral>(0u)),
+                            make_intrusive<ASTIdentifier>("x"),
+                            make_intrusive<ASTLiteral>(Field{} /* NULL */))),
+                    make_intrusive<ASTIdentifier>(ColumnNames::Values),
+                    make_intrusive<ASTIdentifier>(ColumnNames::JoinPresence)),
+                make_intrusive<ASTIdentifier>(ColumnNames::Values)),
+            ColumnNames::Values));
 
         builder.from_table = left;
 

@@ -15,11 +15,11 @@ class ASTSQLSecurity : public IAST
 {
 public:
     bool is_definer_current_user{false};
-    boost::intrusive_ptr<ASTUserNameWithHost> definer = nullptr;
+    boost::intrusive_ptr<const ASTUserNameWithHost> definer = nullptr;
     std::optional<SQLSecurityType> type = std::nullopt;
 
     String getID(char) const override { return "View SQL Security"; }
-    ASTPtr clone() const override { return make_intrusive<ASTSQLSecurity>(*this); }
+    MutableASTPtr clone() const override { return make_intrusive<ASTSQLSecurity>(*this); }
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 

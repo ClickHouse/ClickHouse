@@ -61,7 +61,7 @@ QueryTreeNodePtr IdentifierNode::cloneImpl() const
     return clone_identifier_node;
 }
 
-ASTPtr IdentifierNode::toASTImpl(const ConvertToASTOptions & /* options */) const
+MutableASTPtr IdentifierNode::toASTImpl(const ConvertToASTOptions & /* options */) const
 {
     auto identifier_parts = identifier.getParts();
     return make_intrusive<ASTIdentifier>(std::move(identifier_parts));

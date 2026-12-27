@@ -13,7 +13,7 @@ class ASTAsterisk : public IAST
 {
 public:
     String getID(char) const override { return "Asterisk"; }
-    ASTPtr clone() const override;
+    MutableASTPtr clone() const override;
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
     void appendColumnName(WriteBuffer & ostr) const override;
@@ -23,6 +23,12 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &expression);
+        f(nullptr, &transformers);
+    }
 };
 
 /// Writes the `expression` of an expression matcher (`expression.*`, `expression.COLUMNS(...)`) followed by the dot.

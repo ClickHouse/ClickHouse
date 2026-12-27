@@ -21,7 +21,7 @@ String ASTTupleDataType::getID(char delim) const
     return "TupleDataType" + (delim + name);
 }
 
-ASTPtr ASTTupleDataType::clone() const
+MutableASTPtr ASTTupleDataType::clone() const
 {
     auto res = make_intrusive<ASTTupleDataType>(*this);
     res->children.clear();

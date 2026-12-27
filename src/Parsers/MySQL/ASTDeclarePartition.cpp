@@ -12,7 +12,7 @@ namespace DB
 namespace MySQLParser
 {
 
-ASTPtr ASTDeclarePartition::clone() const
+MutableASTPtr ASTDeclarePartition::clone() const
 {
     auto res = make_intrusive<ASTDeclarePartition>(*this);
     res->children.clear();

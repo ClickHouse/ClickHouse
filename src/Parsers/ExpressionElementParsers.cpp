@@ -143,33 +143,33 @@ bool parseColumnsMatcherFromLikePattern(IParser::Pos & pos, Expected & expected,
     return true;
 }
 
-void attachColumnTransformers(ASTPtr & matcher, ASTPtr transformers)
+void attachColumnTransformers(IAST & matcher, ASTPtr transformers)
 {
     if (!transformers || transformers->children.empty())
         return;
 
     ASTPtr * matcher_transformers = nullptr;
 
-    if (auto * asterisk = matcher->as<ASTAsterisk>())
+    if (auto * asterisk = matcher.as<ASTAsterisk>())
     {
         matcher_transformers = &asterisk->transformers;
     }
-    else if (auto * qualified_asterisk = matcher->as<ASTQualifiedAsterisk>())
+    else if (auto * qualified_asterisk = matcher.as<ASTQualifiedAsterisk>())
     {
         matcher_transformers = &qualified_asterisk->transformers;
     }
-    else if (auto * columns_matcher = matcher->as<ASTColumnsRegexpMatcher>())
+    else if (auto * columns_matcher = matcher.as<ASTColumnsRegexpMatcher>())
     {
         matcher_transformers = &columns_matcher->transformers;
     }
     else
     {
-        auto & qualified_columns_matcher = matcher->as<ASTQualifiedColumnsRegexpMatcher &>();
+        auto & qualified_columns_matcher = matcher.as<ASTQualifiedColumnsRegexpMatcher &>();
         matcher_transformers = &qualified_columns_matcher.transformers;
     }
 
     *matcher_transformers = std::move(transformers);
-    matcher->children.push_back(*matcher_transformers);
+    matcher.children.push_back(*matcher_transformers);
 }
 
 }
@@ -195,8 +195,9 @@ static ASTPtr buildSelectFromTableFunction(const boost::intrusive_ptr<ASTFunctio
 
     {
         auto select_ast = make_intrusive<ASTSelectQuery>();
-        select_ast->setExpression(ASTSelectQuery::Expression::SELECT, make_intrusive<ASTExpressionList>());
-        select_ast->select()->children.push_back(make_intrusive<ASTAsterisk>());
+        auto select_expression_list = make_intrusive<ASTExpressionList>();
+        select_expression_list->children.push_back(make_intrusive<ASTAsterisk>());
+        select_ast->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_expression_list));
 
         auto list_of_selects = make_intrusive<ASTExpressionList>();
         list_of_selects->children.push_back(select_ast);
@@ -623,20 +624,22 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
 
     if (options.table_name)
     {
+        boost::intrusive_ptr<ASTTableIdentifier> table_identifier;
         if (parts.size() > 2)
         {
             /// the parts are kept, `ASTTableIdentifier` folds them; a parameter is allowed only as the first part
             for (size_t i = 1; i < parts.size(); ++i)
                 if (parts[i].empty())
                     return false;
-            node = make_intrusive<ASTTableIdentifier>(std::move(parts), std::move(params));
+            table_identifier = make_intrusive<ASTTableIdentifier>(std::move(parts), std::move(params));
         }
         else if (parts.size() == 1)
-            node = make_intrusive<ASTTableIdentifier>(parts[0], std::move(params));
+            table_identifier = make_intrusive<ASTTableIdentifier>(parts[0], std::move(params));
         else
-            node = make_intrusive<ASTTableIdentifier>(parts[0], parts[1], std::move(params));
-        node->as<ASTTableIdentifier>()->uuid = uuid;
-        node->as<ASTTableIdentifier>()->has_uuid = has_uuid_clause;
+            table_identifier = make_intrusive<ASTTableIdentifier>(parts[0], parts[1], std::move(params));
+        table_identifier->uuid = uuid;
+        table_identifier->has_uuid = has_uuid_clause;
+        node = std::move(table_identifier);
     }
     else
         node = make_intrusive<ASTIdentifier>(std::move(parts), false, std::move(params));
@@ -705,7 +708,7 @@ ASTPtr createFunctionCast(const ASTPtr & expr_ast, String type_text)
 bool ParserFilterClause::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     chassert(node);
-    ASTFunction & function = dynamic_cast<ASTFunction &>(*node);
+    ASTFunction & function = dynamic_cast<ASTFunction &>(IAST::mutateInPlace(node));
 
     ParserToken parser_opening_bracket(TokenType::OpeningRoundBracket);
     if (!parser_opening_bracket.ignore(pos, expected))
@@ -731,11 +734,13 @@ bool ParserFilterClause::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
         return false;
     }
 
+    auto & arguments = function.mutableChild(function.arguments);
+
     if (function.name == "count")
     {
         /// Remove child from function.arguments if it's '*' because countIf(*) is not supported.
         /// See https://github.com/ClickHouse/ClickHouse/issues/61004
-        auto & children = function.arguments->children;
+        auto & children = arguments.children;
         children.erase(std::remove_if(children.begin(), children.end(), [] (const ASTPtr & child)
         {
             return typeid_cast<const ASTAsterisk *>(child.get()) || typeid_cast<const ASTQualifiedAsterisk *>(child.get());
@@ -743,14 +748,14 @@ bool ParserFilterClause::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     }
 
     function.name += "If";
-    function.arguments->children.push_back(condition->children[0]);
+    arguments.children.push_back(condition->children[0]);
     return true;
 }
 
 bool ParserWindowReference::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     chassert(node);
-    ASTFunction & function = dynamic_cast<ASTFunction &>(*node);
+    ASTFunction & function = dynamic_cast<ASTFunction &>(IAST::mutateInPlace(node));
 
     // Variant 1:
     // function_name ( * ) OVER window_name
@@ -2206,7 +2211,7 @@ bool CommonCollection<Container, end_token>::parse(IParser::Pos & pos, Collectio
 {
     if (node)
     {
-        container.push_back(std::move(node->as<ASTLiteral &>().value));
+        container.push_back(std::move(IAST::mutateInPlace(node).as<ASTLiteral &>().value));
         node.reset();
     }
 
@@ -2230,7 +2235,7 @@ bool CommonCollection<Container, end_token>::parse(IParser::Pos & pos, Collectio
             return false;
 
         if (literal_p.parse(pos, literal, expected))
-            container.push_back(std::move(literal->as<ASTLiteral &>().value));
+            container.push_back(std::move(IAST::mutateInPlace(literal).as<ASTLiteral &>().value));
         else
             return parseAllCollectionsStart(pos, collections, expected, allow_map);
     }
@@ -2242,7 +2247,7 @@ bool MapCollection::parse(IParser::Pos & pos, Collections & collections, ASTPtr 
 {
     if (node)
     {
-        container.push_back(std::move(node->as<ASTLiteral &>().value));
+        container.push_back(std::move(IAST::mutateInPlace(node).as<ASTLiteral &>().value));
         node.reset();
     }
 
@@ -2272,10 +2277,10 @@ bool MapCollection::parse(IParser::Pos & pos, Collections & collections, ASTPtr 
         if (!colon_p.parse(pos, literal, expected))
             return false;
 
-        container.push_back(std::move(literal->as<ASTLiteral &>().value));
+        container.push_back(std::move(IAST::mutateInPlace(literal).as<ASTLiteral &>().value));
 
         if (literal_p.parse(pos, literal, expected))
-            container.push_back(std::move(literal->as<ASTLiteral &>().value));
+            container.push_back(std::move(IAST::mutateInPlace(literal).as<ASTLiteral &>().value));
         else
             return parseAllCollectionsStart(pos, collections, expected, allow_map);
     }
@@ -2481,7 +2486,7 @@ void setParsedAlias(ASTWithAlias & node, const ASTPtr & alias)
     tryGetIdentifierNameInto(alias, node.alias);
     node.parametrised_alias.reset();
     if (!alias->children.empty())
-        node.parametrised_alias = boost::dynamic_pointer_cast<ASTQueryParameter>(alias->children.front());
+        node.parametrised_alias = boost::dynamic_pointer_cast<const ASTQueryParameter>(alias->children.front());
 }
 
 bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -2508,7 +2513,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
         auto opos = pos;
         if (ParserExpression().parse(pos, lambda, expected))
         {
-            auto * func = lambda->as<ASTFunction>();
+            const auto * func = lambda->as<ASTFunction>();
             if (!func || func->name != "lambda")
             {
                 /// ParserExpression also takes an operator after `lambda(...)`, as in `APPLY lambda(tuple(x), f(x)) > 1`.
@@ -2541,7 +2546,7 @@ bool ParserColumnsTransformers::parseImpl(Pos & pos, ASTPtr & node, Expected & e
                 if (!tryGetIdentifierName(lambda_arg_asts[0]))
                     throw Exception(ErrorCodes::SYNTAX_ERROR, "lambda argument declarations must be identifiers");
 
-                func->setIsLambdaFunction(true);
+                IAST::mutateInPlace(lambda).as<ASTFunction &>().setIsLambdaFunction(true);
             }
             else
             {
@@ -2723,7 +2728,7 @@ bool ParserAsterisk::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             transformers->children.push_back(transformer);
         }
 
-        attachColumnTransformers(res, std::move(transformers));
+        attachColumnTransformers(IAST::mutateInPlace(res), std::move(transformers));
 
         node = std::move(res);
         return true;
@@ -2759,21 +2764,23 @@ bool ParserQualifiedAsterisk::parseImpl(Pos & pos, ASTPtr & node, Expected & exp
         transformers->children.push_back(transformer);
     }
 
+    auto & matcher = IAST::mutateInPlace(res);
+
     ASTPtr * matcher_qualifier = nullptr;
-    if (auto * qualified_asterisk = res->as<ASTQualifiedAsterisk>())
+    if (auto * qualified_asterisk = matcher.as<ASTQualifiedAsterisk>())
     {
         matcher_qualifier = &qualified_asterisk->qualifier;
     }
     else
     {
-        auto & columns_matcher = res->as<ASTQualifiedColumnsRegexpMatcher &>();
+        auto & columns_matcher = matcher.as<ASTQualifiedColumnsRegexpMatcher &>();
         matcher_qualifier = &columns_matcher.qualifier;
     }
 
     *matcher_qualifier = std::move(node);
-    res->children.push_back(*matcher_qualifier);
+    matcher.children.push_back(*matcher_qualifier);
 
-    attachColumnTransformers(res, std::move(transformers));
+    attachColumnTransformers(matcher, std::move(transformers));
 
     node = std::move(res);
     return true;
@@ -2854,21 +2861,22 @@ bool ParserQualifiedColumnsMatcher::parseImpl(Pos & pos, ASTPtr & node, Expected
     if (!ParserCompoundIdentifier(false, true).parse(pos, node, expected))
         return false;
 
-    auto identifier_node = node;
-    auto & identifier_node_typed = identifier_node->as<ASTIdentifier &>();
-    auto & name_parts = identifier_node_typed.name_parts;
+    auto & parsed_identifier = IAST::mutateInPlace(node);
+    auto & name_parts = parsed_identifier.as<ASTIdentifier &>().name_parts;
 
     /// ParserCompoundIdentifier parse identifier.COLUMNS
     if (name_parts.size() == 1 || name_parts.back() != "COLUMNS")
         return false;
 
     name_parts.pop_back();
-    identifier_node = make_intrusive<ASTIdentifier>(std::move(name_parts), false, std::move(node->children));
+    ASTPtr identifier_node = make_intrusive<ASTIdentifier>(std::move(name_parts), false, std::move(parsed_identifier.children));
 
     if (!parseColumnsMatcherBody(pos, node, expected, allowed_transformers))
         return false;
 
-    if (auto * columns_list_matcher = node->as<ASTColumnsListMatcher>())
+    auto & matcher = IAST::mutateInPlace(node);
+
+    if (auto * columns_list_matcher = matcher.as<ASTColumnsListMatcher>())
     {
         auto result = make_intrusive<ASTQualifiedColumnsListMatcher>();
         result->qualifier = std::move(identifier_node);
@@ -2885,7 +2893,7 @@ bool ParserQualifiedColumnsMatcher::parseImpl(Pos & pos, ASTPtr & node, Expected
 
         node = std::move(result);
     }
-    else if (auto * column_regexp_matcher = node->as<ASTColumnsRegexpMatcher>())
+    else if (auto * column_regexp_matcher = matcher.as<ASTColumnsRegexpMatcher>())
     {
         auto result = make_intrusive<ASTQualifiedColumnsRegexpMatcher>();
         result->setPattern(column_regexp_matcher->getPattern());
@@ -2986,8 +2994,9 @@ bool ParserMySQLGlobalVariable::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     }
 
     auto name_literal = make_intrusive<ASTLiteral>(name);
-    node = makeASTFunction("globalVariable", name_literal);
-    node->setAlias("@@" + name);
+    auto function = makeASTFunction("globalVariable", name_literal);
+    function->setAlias("@@" + name);
+    node = std::move(function);
 
     return true;
 }
@@ -3027,9 +3036,9 @@ bool ParserWithOptionalAlias::parseImpl(Pos & pos, ASTPtr & node, Expected & exp
     if (ParserAlias(allow_alias_without_as_keyword_now).parse(pos, alias_node, expected))
     {
         /// FIXME: try to prettify this cast using `as<>()`
-        if (auto * ast_with_alias = dynamic_cast<ASTWithAlias *>(node.get()))
+        if (dynamic_cast<const ASTWithAlias *>(node.get()))
         {
-            setParsedAlias(*ast_with_alias, alias_node);
+            setParsedAlias(dynamic_cast<ASTWithAlias &>(IAST::mutateInPlace(node)), alias_node);
         }
         else
         {
@@ -3367,7 +3376,9 @@ bool ParserTTLElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         ttl_element->setWhere(std::move(where_expr));
 
     if (mode == TTLMode::GROUP_BY)
-        ttl_element->setGroupBy(std::move(group_by_key->children), group_by_assignments ? std::move(group_by_assignments->children) : ASTs{});
+        ttl_element->setGroupBy(
+            std::move(IAST::mutateInPlace(group_by_key).children),
+            group_by_assignments ? std::move(IAST::mutateInPlace(group_by_assignments).children) : ASTs{});
 
     if (mode == TTLMode::RECOMPRESS)
         ttl_element->setRecompressionCodec(recompression_codec);
@@ -3383,7 +3394,7 @@ bool ParserIdentifierWithOptionalParameters::parseImpl(Pos & pos, ASTPtr & node,
 
     if (parametric.parse(pos, node, expected))
     {
-        auto * func = node->as<ASTFunction>();
+        auto * func = IAST::mutateInPlace(node).as<ASTFunction>();
         func->setNoEmptyArgs(true);
         return true;
     }

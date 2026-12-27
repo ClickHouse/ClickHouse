@@ -120,7 +120,7 @@ namespace
 /// interpreting a large tuple/array as a whole function through `evaluateConstantExpression` is
 /// extremely slow.
 std::pair<ColumnPtr, DataTypePtr> buildCollectionColumnAndTypeFromASTFunction(
-    const boost::intrusive_ptr<ASTFunction> & func, ContextPtr context)
+    const boost::intrusive_ptr<const ASTFunction> & func, ContextPtr context)
 {
     if (!func)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "IN: empty function AST for constant set");
@@ -222,7 +222,7 @@ ColumnsWithTypeAndName createBlockForSet(
   */
 ColumnsWithTypeAndName createBlockForSet(
     const DataTypePtr & left_arg_type,
-    const boost::intrusive_ptr<ASTFunction> & right_arg,
+    const boost::intrusive_ptr<const ASTFunction> & right_arg,
     ContextPtr context)
 {
     GetSetElementParams params{
@@ -348,7 +348,7 @@ ASTPtr makeArrayForNonConstantInRightOperand(
         if (function->name == "tuple" && right_operand_tuple_function_is_set)
         {
             auto array_function = makeASTFunction("array");
-            auto & array_arguments = array_function->arguments->children;
+            auto & array_arguments = array_function->mutableChild(array_function->arguments).children;
             array_arguments.reserve(function->arguments->children.size() + include_right_operand_tuple_value);
             for (const auto & child : function->arguments->children)
                 array_arguments.push_back(make_element(child->clone()));
@@ -364,7 +364,7 @@ ASTPtr makeArrayForNonConstantInRightOperand(
     if (right_operand_tuple_type && !left_operand_is_tuple)
     {
         auto array_function = makeASTFunction("array");
-        auto & array_arguments = array_function->arguments->children;
+        auto & array_arguments = array_function->mutableChild(array_function->arguments).children;
         array_arguments.reserve(right_operand_tuple_type->getElements().size());
         for (size_t i = 0; i != right_operand_tuple_type->getElements().size(); ++i)
             array_arguments.push_back(make_element(
@@ -378,7 +378,7 @@ ASTPtr makeArrayForNonConstantInRightOperand(
 ASTPtr makeFunctionCall(const String & function_name, ASTs arguments)
 {
     auto function = makeASTFunction(function_name);
-    function->arguments->children = std::move(arguments);
+    function->mutableChild(function->arguments).children = std::move(arguments);
     return function;
 }
 
@@ -542,7 +542,7 @@ FutureSetPtr makeExplicitSet(
     const auto & dag_node = actions.findInOutputs(column_name);
     const DataTypePtr & left_arg_type = dag_node.result_type;
 
-    const auto & right_arg_func = boost::dynamic_pointer_cast<ASTFunction>(right_arg);
+    const auto & right_arg_func = boost::dynamic_pointer_cast<const ASTFunction>(right_arg);
 
     ColumnsWithTypeAndName block;
     if (right_arg_func && (right_arg_func->name == "tuple" || right_arg_func->name == "array"))
@@ -848,11 +848,11 @@ void ActionsMatcher::visit(const ASTPtr & ast, Data & data)
         visit(*node, ast, data);
     else if (const auto * literal = ast->as<ASTLiteral>())
         visit(*literal, ast, data);
-    else if (auto * expression_list = ast->as<ASTExpressionList>())
+    else if (auto * expression_list = ast->assumeMutableRef().as<ASTExpressionList>())
         visit(*expression_list, ast, data);
     else
     {
-        for (auto & child : ast->children)
+        for (const auto & child : ast->children)
             if (needChildVisit(ast, child))
                 visit(child, data);
     }
@@ -888,7 +888,7 @@ ASTs ActionsMatcher::doUntuple(const ASTFunction * function, ActionsMatcher::Dat
                         "Number of arguments for function untuple doesn't match. Passed {}, should be 1",
                         function->arguments->children.size());
 
-    auto & child = function->arguments->children[0];
+    const auto & child = function->arguments->children[0];
 
     /// Calculate nested function.
     visit(child, data);
@@ -1426,7 +1426,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
         Array parameters;
         if (node.parameters)
         {
-            auto & node_parameters = node.parameters->children;
+            const auto & node_parameters = node.parameters->children;
             size_t parameters_size = node_parameters.size();
             parameters.resize(parameters_size);
 
@@ -1487,7 +1487,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
         size_t num_arguments = node.arguments->children.size();
         for (size_t arg = 0; arg < num_arguments; ++arg)
         {
-            auto & child = node.arguments->children[arg];
+            const auto & child = node.arguments->children[arg];
 
             const auto * function = child->as<ASTFunction>();
             const auto * identifier = child->as<ASTTableIdentifier>();
@@ -1525,8 +1525,9 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                         arguments_present = false;
                 }
 
-                node.arguments->children.erase(node.arguments->children.begin() + arg);
-                node.arguments->children.insert(node.arguments->children.begin() + arg, columns.begin(), columns.end());
+                auto & arguments = node.arguments->assumeMutableRef().children;
+                arguments.erase(arguments.begin() + arg);
+                arguments.insert(arguments.begin() + arg, columns.begin(), columns.end());
                 num_arguments += columns.size() - 1;
                 arg += columns.size() - 1;
             }
@@ -1734,11 +1735,11 @@ void ActionsMatcher::visit(const ASTLiteral & literal, const ASTPtr & /* ast */,
             && existing_column->column
             && existing_column->column->getField() == value)
         {
-            const_cast<ASTLiteral &>(literal).unique_column_name = default_name;
+            literal.assumeMutableRef().as<ASTLiteral &>().unique_column_name = default_name;
         }
         else
         {
-            const_cast<ASTLiteral &>(literal).unique_column_name
+            literal.assumeMutableRef().as<ASTLiteral &>().unique_column_name
                 = data.getUniqueName(default_name);
         }
     }

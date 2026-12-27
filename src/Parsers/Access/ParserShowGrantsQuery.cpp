@@ -23,7 +23,7 @@ bool ParserShowGrantsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         if (!for_roles_p.parse(pos, for_roles_ast, expected))
             return false;
 
-        for_roles = boost::static_pointer_cast<ASTRolesOrUsersSet>(for_roles_ast);
+        for_roles = boost::static_pointer_cast<ASTRolesOrUsersSet>(IAST::mutate(std::move(for_roles_ast)));
     }
     else
     {

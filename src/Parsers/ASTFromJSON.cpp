@@ -117,7 +117,7 @@ static thread_local size_t json_deser_current_elements = 0;
 namespace
 {
 
-using ASTCreator = std::function<ASTPtr()>;
+using ASTCreator = std::function<MutableASTPtr()>;
 
 /// Registry: maps JSON type name -> factory function that creates an empty AST node.
 /// After creation, readJSON is called on the node to populate it.
@@ -438,7 +438,7 @@ void dismantleJSON(JSONDismantleState & state) noexcept
 
 }
 
-ASTPtr IAST::createFromJSON(const String & json)
+MutableASTPtr IAST::createFromJSON(const String & json)
 {
     /// The budget is a safe multiple of the effective depth limit (the JSON encoding adds bracket
     /// levels per AST/`Field` level), not the limit itself, so a valid serialized AST is never
@@ -460,7 +460,7 @@ ASTPtr IAST::createFromJSON(const String & json)
     /// the document built so far, whole if only trailing characters are rejected, or as deep as the
     /// stack allows if `StackCheckingParseHandler` throws, and `parser` would destroy it recursively.
     /// The handler records the root as soon as it creates it, so the root is known on every path.
-    ASTPtr ast;
+    MutableASTPtr ast;
     try
     {
         Poco::Dynamic::Var result;
@@ -503,7 +503,7 @@ ASTPtr IAST::createFromJSON(const String & json)
 }
 
 
-ASTPtr IAST::createFromJSON(const Poco::JSON::Object & json)
+MutableASTPtr IAST::createFromJSON(const Poco::JSON::Object & json)
 {
     /// Check depth limit during recursive construction. When `max_ast_depth = 0` the semantic limit
     /// is disabled, but the stack-safety ceiling still applies.
@@ -537,7 +537,7 @@ ASTPtr IAST::createFromJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown AST node type in JSON: '{}'", type);
 
     /// Create empty instance.
-    ASTPtr node = it->second();
+    MutableASTPtr node = it->second();
 
     /// Populate from JSON via virtual dispatch.
     /// readJSON may recursively call createFromJSON for child nodes.
@@ -547,7 +547,7 @@ ASTPtr IAST::createFromJSON(const Poco::JSON::Object & json)
 }
 
 
-ASTPtr IAST::createFromJSON(const String & json, size_t max_depth, size_t max_elements)
+MutableASTPtr IAST::createFromJSON(const String & json, size_t max_depth, size_t max_elements)
 {
     /// Set thread-local limits for recursive deserialization.
     json_deser_max_depth = max_depth;

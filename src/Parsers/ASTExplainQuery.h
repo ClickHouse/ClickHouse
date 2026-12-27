@@ -81,7 +81,7 @@ public:
 
     String getID(char delim) const override { return "Explain" + (delim + toString(kind)); }
     ExplainKind getKind() const { return kind; }
-    ASTPtr clone() const override
+    MutableASTPtr clone() const override
     {
         auto res = make_intrusive<ASTExplainQuery>(*this);
 
@@ -170,6 +170,15 @@ public:
     void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
+    void forEachPointerToChild(std::function<void(const IAST **, ASTPtr *)> f) override
+    {
+        f(nullptr, &query);
+        f(nullptr, &ast_settings);
+        f(nullptr, &table_function);
+        f(nullptr, &table_override);
+        ASTQueryWithOutput::forEachPointerToChild(f);
+    }
+
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override
     {
         ostr << toString(kind);

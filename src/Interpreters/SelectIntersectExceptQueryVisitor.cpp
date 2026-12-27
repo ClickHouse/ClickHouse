@@ -35,7 +35,7 @@ void SelectIntersectExceptQueryMatcher::visit(ASTPtr & ast, Data & data)
     /// (`NormalizeSelectWithUnionQueryMatcher` only sets `union_mode` to
     /// `UNION_ALL` or `UNION_DISTINCT`), so this matcher has nothing to do.
     /// Mirrors the early-return check in `NormalizeSelectWithUnionQueryMatcher::visit`.
-    if (auto * select_union = ast->as<ASTSelectWithUnionQuery>(); select_union && !select_union->is_normalized)
+    if (auto * select_union = ast->assumeMutableRef().as<ASTSelectWithUnionQuery>(); select_union && !select_union->is_normalized)
         visit(*select_union, data);
 }
 
@@ -98,9 +98,10 @@ void SelectIntersectExceptQueryMatcher::visit(ASTSelectWithUnionQuery & ast, Dat
                 /// trailing clause of the query: keep it from applying to the whole left side.
                 ASTSelectIntersectExceptQuery::scopeNonTrailingSettings(children.back());
 
-                left->list_of_selects = make_intrusive<ASTExpressionList>();
-                left->children.push_back(left->list_of_selects);
-                left->list_of_selects->children = std::move(children);
+                auto left_selects = make_intrusive<ASTExpressionList>();
+                left->list_of_selects = left_selects;
+                left->children.push_back(left_selects);
+                left_selects->children = std::move(children);
 
                 left->list_of_modes = std::move(modes);
                 modes = {};
@@ -130,7 +131,7 @@ void SelectIntersectExceptQueryMatcher::visit(ASTSelectWithUnionQuery & ast, Dat
                 ASTPtr left;
                 if (from_except)
                 {
-                    left = std::move(children.back()->children[1]);
+                    left = std::move(children.back()->assumeMutableRef().children[1]);
                 }
                 else
                 {
@@ -148,7 +149,7 @@ void SelectIntersectExceptQueryMatcher::visit(ASTSelectWithUnionQuery & ast, Dat
                 intersect_node->children = {left, right};
 
                 if (from_except)
-                    children.back()->children[1] = std::move(intersect_node);
+                    children.back()->assumeMutableRef().children[1] = std::move(intersect_node);
                 else
                     children.push_back(std::move(intersect_node));
 
@@ -182,7 +183,7 @@ void SelectIntersectExceptQueryMatcher::visit(ASTSelectWithUnionQuery & ast, Dat
         if (children[i]->as<ASTSelectIntersectExceptQuery>())
             ASTSelectIntersectExceptQuery::scopeNonTrailingSettings(children[i]);
 
-    ast.list_of_selects->children = std::move(children);
+    ast.list_of_selects->assumeMutableRef().children = std::move(children);
     ast.list_of_modes = std::move(modes);
 }
 
