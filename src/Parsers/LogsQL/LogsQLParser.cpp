@@ -74,6 +74,12 @@ ASTPtr makeNot(ASTPtr condition)
     return makeASTFunction("not", std::move(condition));
 }
 
+/// A failed conversion means the filter does not match, so its negation must match.
+ASTPtr makeNonNullableFilter(ASTPtr condition)
+{
+    return makeASTFunction("ifNull", std::move(condition), make_intrusive<ASTLiteral>(Field(static_cast<UInt8>(0))));
+}
+
 /// Word boundary patterns for RE2. They match the LogsQL lexer definition.
 /// In particular, `_` and every non-ASCII UTF-8 byte belong to a word.
 constexpr const char * boundary_before = "(?:^|[^0-9A-Za-z_\\x80-\\xFF])";
@@ -1271,11 +1277,11 @@ ASTPtr LogsQLParser::parseFilterIPv4Range(const String & field_name)
     };
 
     ASTPtr parsed = makeASTFunction("toIPv4OrNull", columnExpr(field_name));
-    return makeAnd({
+    return makeNonNullableFilter(makeAnd({
         makeASTFunction("greaterOrEquals", parsed,
             makeASTFunction("toIPv4", make_intrusive<ASTLiteral>(Field(format_address(range_start))))),
         makeASTFunction("lessOrEquals", parsed->clone(),
-            makeASTFunction("toIPv4", make_intrusive<ASTLiteral>(Field(format_address(range_end)))))});
+            makeASTFunction("toIPv4", make_intrusive<ASTLiteral>(Field(format_address(range_end)))))}));
 }
 
 ASTPtr LogsQLParser::parseFilterIPv6Range(const String & field_name)
@@ -1305,17 +1311,20 @@ ASTPtr LogsQLParser::parseFilterIPv6Range(const String & field_name)
             ASTPtr range = makeASTFunction("IPv6CIDRToRange",
                 makeASTFunction("toIPv6", make_intrusive<ASTLiteral>(Field(args[0].substr(0, slash)))),
                 make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(bits))));
-            return makeAnd({
-                makeASTFunction("greaterOrEquals", parsed, makeASTFunction("tupleElement", range, make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(1))))),
-                makeASTFunction("lessOrEquals", parsed->clone(), makeASTFunction("tupleElement", range->clone(), make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(2)))))});
+            return makeNonNullableFilter(makeAnd({
+                makeASTFunction("greaterOrEquals", parsed,
+                    makeASTFunction("tupleElement", range, make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(1))))),
+                makeASTFunction("lessOrEquals", parsed->clone(),
+                    makeASTFunction("tupleElement", range->clone(), make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(2)))))}));
         }
-        return makeASTFunction("equals", parsed, makeASTFunction("toIPv6", make_intrusive<ASTLiteral>(Field(args[0]))));
+        return makeNonNullableFilter(
+            makeASTFunction("equals", parsed, makeASTFunction("toIPv6", make_intrusive<ASTLiteral>(Field(args[0])))));
     }
     if (args.size() == 2)
     {
-        return makeAnd({
+        return makeNonNullableFilter(makeAnd({
             makeASTFunction("greaterOrEquals", parsed, makeASTFunction("toIPv6", make_intrusive<ASTLiteral>(Field(args[0])))),
-            makeASTFunction("lessOrEquals", parsed->clone(), makeASTFunction("toIPv6", make_intrusive<ASTLiteral>(Field(args[1]))))});
+            makeASTFunction("lessOrEquals", parsed->clone(), makeASTFunction("toIPv6", make_intrusive<ASTLiteral>(Field(args[1]))))}));
     }
     throwSyntaxError(fmt::format("unexpected number of args for ipv6_range(); got {}; want 1 or 2", args.size()));
 }
