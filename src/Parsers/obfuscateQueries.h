@@ -20,6 +20,9 @@ using WordMap = UnorderedMapWithMemoryTracking<std::string_view, std::string_vie
 using WordSet = UnorderedSetWithMemoryTracking<std::string_view>;
 using KnownIdentifierFunc = std::function<bool(std::string_view)>;
 
+/// The words of all keywords in upper case. Names that consist of several words are split.
+const UnorderedSetWithMemoryTracking<std::string> & getObfuscateKeywords();
+
 /** Takes one or multiple queries and obfuscates them by replacing identifiers to pseudorandom words
   * and replacing literals to random values, while preserving the structure of the queries and the general sense.
   *

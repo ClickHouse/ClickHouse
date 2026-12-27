@@ -350,21 +350,7 @@ void highlight(const String & query, std::vector<LineEditor::Color> & colors, co
 
     try
     {
-        while (!token_iterator->isEnd())
-        {
-            parse_res = parser.parse(token_iterator, ast, expected);
-            if (!parse_res)
-                break;
-
-            if (!token_iterator->isEnd() && token_iterator->type != TokenType::Semicolon)
-            {
-                parse_res = false;
-                break;
-            }
-
-            while (token_iterator->type == TokenType::Semicolon)
-                ++token_iterator;
-        }
+        parse_res = parseQueriesForHighlighting(parser, token_iterator, ast, expected);
     }
     catch (...)
     {

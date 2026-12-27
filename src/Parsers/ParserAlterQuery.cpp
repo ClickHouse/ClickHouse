@@ -155,7 +155,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
         /* allow_empty = */ false);
     ParserSetQuery parser_settings(true);
     ParserList parser_reset_setting(
-        std::make_unique<ParserIdentifier>(), std::make_unique<ParserToken>(TokenType::Comma),
+        std::make_unique<ParserIdentifier>(false, Highlight::builtin_name), std::make_unique<ParserToken>(TokenType::Comma),
         /* allow_empty = */ false);
 
     ParserExpressionList parser_add_enum_values(false);

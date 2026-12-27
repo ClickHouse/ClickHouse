@@ -245,7 +245,7 @@ static bool parseDiskFunction(IParser::Pos & pos, Field & value, Expected & expe
 /// Parse `name = value`.
 bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & pos, Expected & expected)
 {
-    ParserCompoundIdentifier name_p;
+    ParserCompoundIdentifier name_p({.highlight = Highlight::builtin_name});
     ParserLiteralOrMap literal_or_map_p;
     ParserToken s_eq(TokenType::Equals);
     ParserSetQuery set_p(true);
@@ -277,7 +277,7 @@ bool ParserSetQuery::parseNameValuePair(SettingChange & change, IParser::Pos & p
 bool ParserSetQuery::parseNameValuePairWithParameterOrDefault(
     SettingChange & change, String & default_settings, ParserSetQuery::Parameter & parameter, IParser::Pos & pos, Expected & expected, bool enable_shorthand_syntax)
 {
-    ParserCompoundIdentifier name_p;
+    ParserCompoundIdentifier name_p({.highlight = Highlight::builtin_name});
     ParserLiteralOrMap value_p;
     ParserToken s_eq(TokenType::Equals);
 

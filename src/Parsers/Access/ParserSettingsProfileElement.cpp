@@ -109,7 +109,7 @@ namespace
     bool parseSettingName(IParserBase::Pos & pos, Expected & expected, String & res)
     {
         ASTPtr name_ast;
-        if (!ParserCompoundIdentifier{}.parse(pos, name_ast, expected))
+        if (!ParserCompoundIdentifier({.highlight = Highlight::builtin_name}).parse(pos, name_ast, expected))
             return false;
 
         res = getIdentifierName(name_ast);
@@ -387,7 +387,7 @@ bool ParserAlterSettingsProfileElements::parseImpl(Pos & pos, ASTPtr & node, Exp
                 if (action == "DROP")
                 {
                     ASTPtr name_ast;
-                    if (!ParserCompoundIdentifier{}.parse(pos, name_ast, expected))
+                    if (!ParserCompoundIdentifier({.highlight = Highlight::builtin_name}).parse(pos, name_ast, expected))
                         return false;
                     element->setting_name = getIdentifierName(name_ast);
                     drop_settings.push_back(element);

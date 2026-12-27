@@ -217,7 +217,7 @@ bool ParserQueryWithOutput::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     {
         if (!query_with_output.format_ast && s_format.ignore(pos, expected))
         {
-            ParserIdentifier format_p;
+            ParserIdentifier format_p{false, Highlight::builtin_name};
 
             if (!format_p.parse(pos, query_with_output.format_ast, expected))
                 return false;
