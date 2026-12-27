@@ -35,6 +35,7 @@
 #include <Storages/StorageMerge.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
+#include <Common/SipHash.h>
 #include <Common/checkStackSize.h>
 
 namespace DB
@@ -432,6 +433,19 @@ bool hasRowDependentFilters(const SourceStepWithFilterBase & read)
         || (prewhere_info && hasRowDependentFunctions(prewhere_info->prewhere_actions));
 }
 
+/// Hashes a condition as `calculateHashTableCacheKeys` hashes PREWHERE to match the plans of automatic parallel replicas.
+static UInt64 getConditionHashForPlanMatching(const ActionsDAG::Node & condition)
+{
+    SipHash hash;
+    condition.updateHash(
+        hash,
+        /*build_independent=*/true,
+        /*input_header=*/nullptr,
+        /*with_variable_size_constant_values=*/false,
+        /*for_autopr_plan_matching=*/true);
+    return hash.get64();
+}
+
 bool optimizePrewhere(
     QueryPlan::Node & parent_node,
     const bool remove_unused_columns,
@@ -620,9 +634,15 @@ bool optimizePrewhere(
     }
 
     /// Only the probe plan of automatic parallel replicas reads it.
+    std::shared_ptr<ReadFromMergeTree::PrewhereSizing> sizing_for_probe;
     if (use_pruned_parts && settings[Setting::automatic_parallel_replicas_mode] != 0)
-        read_from_merge_tree_step->setPrewhereSizing(
-            std::make_shared<ReadFromMergeTree::PrewhereSizing>(column_compressed_sizes, column_uncompressed_sizes, selectivity_estimator));
+    {
+        sizing_for_probe = std::make_shared<ReadFromMergeTree::PrewhereSizing>();
+        sizing_for_probe->column_compressed_sizes = column_compressed_sizes;
+        sizing_for_probe->column_uncompressed_sizes = column_uncompressed_sizes;
+        sizing_for_probe->selectivity_estimator = selectivity_estimator;
+        read_from_merge_tree_step->setPrewhereSizing(sizing_for_probe);
+    }
 
     MergeTreeWhereOptimizer where_optimizer{
         std::move(column_compressed_sizes),
@@ -658,25 +678,37 @@ bool optimizePrewhere(
     /// A part where a condition is true for all rows reads its PREWHERE without it, see `MergeTreeReadPoolBase::proveAlwaysTrueConditions`,
     /// which is done under the same conditions.
     MergeTreeWhereOptimizer::ConditionPredicate is_always_true_in_some_part;
-    if (settings[Setting::optimize_skip_always_true_conditions] && read_from_merge_tree_step
+    if (single_node_sizing)
+    {
+        is_always_true_in_some_part = [&single_node_sizing](const ActionsDAG::Node & condition)
+        {
+            return single_node_sizing->always_true_conditions.contains(getConditionHashForPlanMatching(condition));
+        };
+    }
+    else if (settings[Setting::optimize_skip_always_true_conditions] && read_from_merge_tree_step
         && !source_step_with_filter->getRowLevelFilter()
         && !read_from_merge_tree_step->getMergeTreeData().hasEnabledMaskingPolicies(context))
     {
         const auto & parts = use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts();
         const auto mutations_snapshot = read_from_merge_tree_step->getMutationsSnapshot();
         const bool use_statistics = !mutations_snapshot || (!mutations_snapshot->hasDataMutations() && !mutations_snapshot->hasPatchParts());
-        is_always_true_in_some_part = [&parts, mutations_snapshot, use_statistics, &storage_snapshot, read_from_merge_tree_step, &context](const ActionsDAG::Node & condition)
+        is_always_true_in_some_part
+            = [&parts, mutations_snapshot, use_statistics, &storage_snapshot, read_from_merge_tree_step, &context, sizing_for_probe](
+                  const ActionsDAG::Node & condition)
         {
             const AlwaysTrueConditionsAnalyzer analyzer(
                 condition, storage_snapshot->metadata, read_from_merge_tree_step->getMergeTreeData().getSettings(), context, use_statistics);
             if (!analyzer.hasCandidates())
                 return false;
-            return std::ranges::any_of(parts, [&](const RangesInDataPart & part)
+            const bool is_always_true = std::ranges::any_of(parts, [&](const RangesInDataPart & part)
             {
                 const bool statistics_describe_read_values = use_statistics
                     && !MergeTreeDataSelectExecutor::partHasPendingAlterOrMetadataMutations(part.data_part, mutations_snapshot);
                 return analyzer.prove(*part.data_part, statistics_describe_read_values) != 0;
             });
+            if (is_always_true && sizing_for_probe)
+                sizing_for_probe->always_true_conditions.insert(getConditionHashForPlanMatching(condition));
+            return is_always_true;
         };
     }
 
