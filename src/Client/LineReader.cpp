@@ -46,6 +46,7 @@
 #include <fmt/format.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/IO.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/quoteString.h>
@@ -216,20 +217,6 @@ int executeCommand(char * const argv[])
 #endif
 }
 
-void writeRetry(int fd, const std::string & data)
-{
-    size_t bytes_written = 0;
-    const char * begin = data.c_str();
-    size_t offset = data.size();
-
-    while (bytes_written != offset)
-    {
-        Int64 res = DB::platformWrite(fd, begin + bytes_written, offset - bytes_written);
-        if ((-1 == res || 0 == res) && errno != EINTR)
-            throw std::runtime_error(fmt::format("Cannot write to {}: {}", fd, errnoToString()));
-        bytes_written += res;
-    }
-}
 std::string readFile(const std::string & path)
 {
     std::string out;
@@ -301,7 +288,8 @@ public:
         if (fd == -1)
             throw std::runtime_error(fmt::format("Cannot write to uninitialized file {}", path));
 
-        writeRetry(fd, data);
+        if (!::writeRetry(fd, data.data(), data.size()))
+            throw std::runtime_error(fmt::format("Cannot write to {}: {}", fd, errnoToString()));
     }
 
     void unlink()
