@@ -12503,9 +12503,9 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     let plain_http_each_row_error = false;
     reply = '';
     try {
-        if (profile_traces && ((!use_framing && !user_event_stream) || explicit_format?.toLowerCase() === 'jsoncompactcolumns'))
+        if (profile_traces && !use_framing && !user_event_stream)
         {
-            throw new Error('Live flame graphs require EventStream framing. Uncheck Flame graph to use JSONCompactColumns or another framing_output_format.');
+            throw new Error('Live flame graphs require EventStream framing. Uncheck Flame graph to use another framing_output_format.');
         }
         if (user_sets_session_framing)
         {

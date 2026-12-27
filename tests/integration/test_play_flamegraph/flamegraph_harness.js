@@ -211,21 +211,24 @@ async function main()
     assert.equal(new URL(sessionResult.url).searchParams.get('session_id'), 'logs');
     const packetQuery = "SELECT 1 SETTINGS framing_output_format = 'JSONEachPacketString'";
     checkRequest(await request(packetQuery, {}, false), packetQuery, false, 'None', false);
-    const chartQuery = 'SELECT 1 FORMAT JSONCompactColumns';
-    checkRequest(await request(chartQuery, {}, false), chartQuery, false, 'None', false, 'JSONStringsEachRowWithProgress');
+    /// `JSONCompactColumns` is framed like any other format.
+    const columnsQuery = 'SELECT 1 FORMAT JSONCompactColumns';
+    for (const enabled of [false, true])
+        checkRequest(await request(columnsQuery, {}, enabled), columnsQuery, enabled, 'EventStream');
+    const columnsEventStreamQuery = "SELECT 1 FORMAT JSONCompactColumns SETTINGS framing_output_format = 'EventStream'";
+    for (const enabled of [false, true])
+        checkRequest(await request(columnsEventStreamQuery, {}, enabled), columnsEventStreamQuery, enabled, 'None');
     for (const query of [
         "SELECT 1 SETTINGS framing_output_format = 'None'",
         'SELECT 1 SETTINGS framing_output_format = DEFAULT',
         "SELECT 1 SETTINGS framing_output_format = 'JSONEachPacketString'",
         "SELECT 1 SETTINGS framing_output_format = 'EventStream', framing_output_format = 'None'",
         "SELECT 1 SETTINGS framing_output_format = DEFAULT, framing_output_format = 'EventStream'",
-        "SELECT 1 FORMAT JSONCompactColumns SETTINGS framing_output_format = 'EventStream'",
     ])
         await assert.rejects(request(query), /framing/, query);
-    console.log('PASS explicit EventStream preserves logs and request settings while incompatible framing and chart formats remain rejected');
+    console.log('PASS explicit EventStream preserves logs and request settings while incompatible framing remains rejected');
 
     for (const query of [
-        'SELECT 1 FORMAT JSONCompactColumns',
         "SET framing_output_format = 'EventStream'",
         "INSERT INTO FUNCTION null('line String') FORMAT LineAsString\nSETTINGS send_profile_traces = 0",
         "SELECT 1 SETTINGS framing_output_format = 'None'",

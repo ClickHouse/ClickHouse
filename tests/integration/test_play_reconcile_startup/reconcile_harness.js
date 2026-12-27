@@ -1758,7 +1758,7 @@ async function main() {
             await sleep(100);
             checkFlame(label + ' restores the selected result state', r.sandbox, enabled);
         }
-        for (const sql of ['SELECT 1 FORMAT JSONCompactColumns', "SET framing_output_format = 'EventStream'",
+        for (const sql of ["SET framing_output_format = 'EventStream'",
             "INSERT INTO FUNCTION null('line String') FORMAT LineAsString\nSETTINGS send_profile_traces = 0"]) {
             const before = requests;
             await run(sql, true);
