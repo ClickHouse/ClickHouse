@@ -451,9 +451,8 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callWithRedirects(
         ++redirects;
         if (redirects > max_redirects)
         {
-            /// Every hop gets the userinfo of the initial URL.
             Strings request_secrets = headerCredentialSecrets(http_header_entries);
-            std::ranges::move(urlCredentials(initial_uri.toString()), std::back_inserter(request_secrets));
+            request_secrets.append_range(previous_url_secrets);
 
             throw Exception(
                 ErrorCodes::TOO_MANY_REDIRECTS,
@@ -478,6 +477,7 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callWithRedirects(
             rewritten_to_get_by_redirect = true;
         }
 
+        previous_url_secrets.append_range(urlCredentials(current_uri.toString()));
         current_uri = uri_redirect;
         result = callImpl(response, effective_method, range, true, with_request_body);
     }

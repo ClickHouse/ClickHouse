@@ -187,6 +187,8 @@ private:
     RedirectCallback redirect_callback;
 
     Poco::URI current_uri;
+    /// The credentials in the URLs that redirected before `current_uri`: a later location can repeat them.
+    Strings previous_url_secrets;
     size_t redirects = 0;
     /// Set when a `303 See Other` redirect has rewritten the request to `GET`: `current_uri` then points to a
     /// resource that has to be requested with `GET` and without the original request body, also on retries.

@@ -31,6 +31,10 @@ class Handler(BaseHTTPRequestHandler):
             # A server can repeat the credentials that it received.
             'echo': b'http://' + host + f'/third/{token}/{signature}'.encode(),
             'password': b'third/' + password,
+            # Or the ones that an earlier request of the same chain received.
+            'signed': b'http://' + host + b'/second/unsigned?sig=NotShownSignature',
+            'unsigned': b'http://' + host + b'/second/repeated',
+            'repeated': b'http://' + host + b'/third/NotShownSignature',
         }
         path = self.path.split('?')[0].split('/')
         location = locations[path[2]] if path[1] == 'second' else b'http://' + host + b'/second/' + path[1].encode()
@@ -78,9 +82,12 @@ ${CLICKHOUSE_CLIENT} -q "CREATE TABLE redirected (s String) ENGINE = URL('http:/
 show_error "SELECT * FROM redirected SETTINGS max_http_get_redirects = 1, enable_url_encoding = 1"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE redirected"
 
+show_error "SELECT * FROM url('http://127.0.0.1:${PORT}/second/signed', 'LineAsString', 's String') SETTINGS max_http_get_redirects = 2"
+
 echo "--- s3"
 show_error "SELECT * FROM s3('http://127.0.0.1:${PORT}/unusual/key.csv', NOSIGN, 'LineAsString', 's String') SETTINGS s3_max_redirects = 1"
 show_error "SELECT * FROM s3('http://127.0.0.1:${PORT}/second/echo', NOSIGN, 'LineAsString', 's String', headers('Authorization' = 'Bearer NotShownToken')) SETTINGS s3_max_redirects = 0"
+show_error "SELECT * FROM s3('http://127.0.0.1:${PORT}/second/signed', NOSIGN, 'LineAsString', 's String') SETTINGS s3_max_redirects = 2"
 
 echo "--- azureBlobStorage"
 show_error "SELECT * FROM azureBlobStorage('http://127.0.0.1:${PORT}/unusual', 'cont', 'key.csv', 'account', 'a2V5', 'LineAsString', 'auto', 's String') SETTINGS azure_max_redirects = 1, azure_sdk_max_retries = 0"
@@ -89,4 +96,5 @@ show_error "SELECT * FROM azureBlobStorage('http://127.0.0.1:${PORT}/unusual', '
 COLLECTION="${CLICKHOUSE_DATABASE}_too_many_redirects"
 ${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${COLLECTION} AS connection_string = 'http://127.0.0.1:${PORT}/second?sig=NotShownSignature', container = 'echo', blob_path = 'key.csv', format = 'LineAsString', structure = 's String'"
 show_error "SELECT * FROM azureBlobStorage(${COLLECTION}) SETTINGS azure_max_redirects = 0, azure_sdk_max_retries = 0"
+show_error "SELECT * FROM azureBlobStorage(${COLLECTION}, container = 'unsigned') SETTINGS azure_max_redirects = 1, azure_sdk_max_retries = 1"
 ${CLICKHOUSE_CLIENT} -q "DROP NAMED COLLECTION ${COLLECTION}"
