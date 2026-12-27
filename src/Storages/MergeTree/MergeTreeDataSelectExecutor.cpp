@@ -223,13 +223,11 @@ struct CPUSlotHolder : boost::noncopyable
 /// Calls `process_part(part_index)` for the parts [0, num_parts), until one of the calls returns false or throws.
 /// The parts are taken in order by the calling thread and by up to `num_threads - 1` threads of a pool.
 ///
-/// With `use_concurrency_control` every thread that processes parts runs on a CPU slot (see `allocateCPUSlots`):
-/// - The calling thread never waits for one: it gets a slot at once and never renews it. Otherwise it could wait forever
-///   for the slot that it holds itself as a thread of `PipelineExecutor` (`mergeTreeAnalyzeIndexes`), and `KILL QUERY`
+/// With `use_concurrency_control` every thread that takes parts runs on a CPU slot (see `allocateCPUSlots`), but none waits for one:
+/// - The calling thread always runs: it gets a slot at once and never renews it. Otherwise it could wait forever for
+///   the slot that it holds itself as a thread of `PipelineExecutor` (`mergeTreeAnalyzeIndexes`), and `KILL QUERY`
 ///   does not interrupt such a wait. In return, the workload is not charged with its CPU time.
 /// - A pool thread is started for each slot granted along the way, and stops once it is preempted.
-/// - The workload scheduler grants slots asynchronously, so while parts are left, one more thread waits for them and
-///   starts the pool threads. The function does not wait for this thread.
 template <typename ProcessPart>
 void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concurrency_control, const ProcessPart & process_part)
 {
@@ -248,7 +246,7 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         : std::make_shared<GrantedAllocation>(num_threads);
 
     AcquiredSlotPtr calling_thread_slot = cpu_slots->acquire();
-    /// Only the slots of the workload scheduler are leases.
+    /// The workload scheduler grants even free slots asynchronously and without a notification. Only its slots are leases.
     const bool wait_for_slots = dynamic_cast<ISlotLease *>(calling_thread_slot.get()) != nullptr;
 
     std::atomic<size_t> next_part_index = 0;
@@ -282,8 +280,7 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         return true;
     };
 
-    /// Nobody joins the thread that waits for slots: it uses the variables of this function only while it holds the mutex
-    /// and `finished` is false.
+    /// The waiting thread is not joined: it may use the variables of this function only under `mutex`, while not `finished`.
     struct SlotWaiter
     {
         std::mutex mutex;
@@ -321,8 +318,7 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
 
     /// Starts a thread for each granted slot, but only while parts are left: a thread that finds no part
     /// releases its slot, which is granted here again, and so on without an end.
-    /// Called under `waiter->mutex`: a job that throws stops the pool, and only one of two concurrent calls would get
-    /// its exception.
+    /// Needs `waiter->mutex`: only one of two concurrent `schedule` calls gets the exception of a job that stopped the pool.
     auto start_threads = [&]
     {
         while (has_parts())
@@ -354,7 +350,6 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
                 stopped.store(true, std::memory_order_relaxed);
                 return;
             }
-            /// An allocation does not notify about a granted slot, so check for one every millisecond.
             waiter->finished_cv.wait_for(lock.getUnderlyingLock(), std::chrono::milliseconds(1));
         }
     };
@@ -363,7 +358,6 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         /// Main thread cannot be preemptible, since we need at least one thread which will do the job and check for cancellation
         CPUSlotHolder slot_holder(std::move(calling_thread_slot), /*preemptible=*/ false);
 
-        /// Also if the calling thread throws.
         SCOPE_EXIT({
             {
                 std::lock_guard lock(waiter->mutex);
