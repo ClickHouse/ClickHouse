@@ -3817,6 +3817,47 @@ def test_table_engine_unsupported_structure_error(started_cluster):
     pg_manager.execute("DROP TABLE mpg_like_source")
 
 
+def test_failed_full_attach_table_engine(started_cluster):
+    # A full ATTACH with another UUID builds the storage, then fails in the database. The storage is destroyed
+    # without `startup`, so its replication must not have started (it used to run on the freed table).
+    table = "failed_full_attach"
+
+    pg_manager.create_postgres_table(table)
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number FROM numbers(0, 50)"
+    )
+
+    engine = f"""(key Int32, value Int32)
+        ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}') ORDER BY key"""
+    instance.query(
+        f"SET enable_materialized_postgresql_table=1; CREATE TABLE {table} {engine}"
+    )
+    check_tables_are_synchronized(
+        instance,
+        table,
+        postgres_database=pg_manager.get_default_database(),
+        materialized_database="default",
+    )
+
+    instance.query(f"DETACH TABLE {table}")
+
+    for _ in range(5):
+        new_uuid = str(uuid.uuid4())
+        error = instance.query_and_get_error(
+            f"SET enable_materialized_postgresql_table=1; ATTACH TABLE {table} UUID '{new_uuid}' {engine}"
+        )
+        assert "already exist (detached or detached permanently)" in error, error
+        assert not instance.contains_in_log(f"{new_uuid}_nested")
+
+    instance.query(f"ATTACH TABLE {table}")
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number FROM numbers(50, 50)"
+    )
+    assert_eq_with_retry(instance, f"SELECT count() FROM {table}", "100")
+
+    instance.query(f"DROP TABLE {table} SYNC")
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

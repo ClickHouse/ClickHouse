@@ -108,6 +108,11 @@ SERVER_START_WAIT_SECONDS = 180
 # them, so `max_elements` is capped to keep a restart within `SERVER_START_WAIT_SECONDS`.
 MAX_CACHE_ELEMENTS = 10000
 
+# A server loads the dropped tables that it has not removed yet before it opens its ports, with about
+# 11 GET requests for each part on S3, so a lower limit keeps a healthy server down for longer than
+# `SERVER_START_WAIT_SECONDS`. This one allows for about 3000 parts.
+MIN_S3_GET_RPS = 200
+
 # The sleeps `dolor.py` takes between stopping and starting a server: one for the process to
 # settle before the binary may be swapped, one for the Keeper session to expire.
 SERVER_SETTLE_SLEEP_SECONDS = 1
@@ -771,7 +776,7 @@ object_storages_properties = {
         "s3_check_objects_after_upload": true_false_lambda,
         "s3_enable_request_logging": true_false_lambda,
         "s3_max_get_burst": threshold_generator(0.2, 0.2, 0, 100),
-        "s3_max_get_rps": threshold_generator(0.2, 0.2, 0, 100),
+        "s3_max_get_rps": threshold_generator(0.2, 0.2, MIN_S3_GET_RPS, 1000),
         "s3_max_inflight_parts_for_one_file": threshold_generator(0.2, 0.2, 0, 16),
         # validateUploadSettings rejects 0
         "s3_max_part_number": threshold_generator(0.2, 0.2, 10, 10000, 14),
