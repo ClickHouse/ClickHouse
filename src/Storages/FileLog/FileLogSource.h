@@ -49,6 +49,7 @@ private:
     struct ReadPosition
     {
         UInt64 offset;
+        UInt64 num_records_read;
         StorageFileLog::FileStatus status;
     };
 

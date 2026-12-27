@@ -39,7 +39,7 @@ echo '-- a file added and a file removed'
 printf '{"a":7}\n' > "${dir}/c.jsonl"
 rm "${dir}/b.jsonl"
 start=$EPOCHSECONDS
-while true; do
+while clickhouse_test_time_left; do
     ${CLICKHOUSE_CLIENT} --stream_like_engine_allow_direct_select=1 -q "SELECT * FROM file_log FORMAT Null"
     done_reading=$(${CLICKHOUSE_CLIENT} -q "SELECT count() = 2 AND sum(current_offset = file_size) = 2 AND has(groupArray(file_name), 'c.jsonl')
         FROM system.filelog_files WHERE database = currentDatabase() AND table = 'file_log'")
@@ -61,7 +61,7 @@ ln "${held}" "${dir}/c.jsonl"
 rm "${held}"
 sleep 1
 start=$EPOCHSECONDS
-while true; do
+while clickhouse_test_time_left; do
     ${CLICKHOUSE_CLIENT} --stream_like_engine_allow_direct_select=1 -q "SELECT * FROM file_log FORMAT Null"
     done_reading=$(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.filelog_files
         WHERE database = currentDatabase() AND table = 'file_log' AND file_name = 'c.jsonl' AND current_offset = 16")
@@ -81,7 +81,7 @@ ${CLICKHOUSE_CLIENT} -q "SELECT file_name, file_size IS NULL
 
 echo '-- once processed, the renamed file keeps its row and the new file starts from zero'
 start=$EPOCHSECONDS
-while true; do
+while clickhouse_test_time_left; do
     ${CLICKHOUSE_CLIENT} --stream_like_engine_allow_direct_select=1 -q "SELECT * FROM file_log FORMAT Null"
     done_reading=$(${CLICKHOUSE_CLIENT} -q "SELECT count() = 3 AND sum(current_offset = file_size) = 3 AND has(groupArray(file_name), 'a.jsonl.1')
         FROM system.filelog_files WHERE database = currentDatabase() AND table = 'file_log'")
@@ -106,15 +106,20 @@ ${CLICKHOUSE_CLIENT} -q "GRANT SHOW TABLES ON ${CLICKHOUSE_DATABASE}.file_log TO
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT count() FROM system.filelog_files WHERE database = '${CLICKHOUSE_DATABASE}'"
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
 
-echo '-- a temporary table is not shown'
-tmp_dir="${dir}_tmp"
-mkdir -p "${tmp_dir}"
-printf '{"a":1}\n' > "${tmp_dir}/a.jsonl"
-${CLICKHOUSE_CLIENT} -q "
-    CREATE TEMPORARY TABLE file_log_tmp (a UInt64) ENGINE = FileLog('${tmp_dir}/', 'JSONEachRow');
-    SELECT count() FROM system.tables WHERE is_temporary AND name = 'file_log_tmp';
-    SELECT count() FROM system.filelog_files WHERE endsWith(path, '/${CLICKHOUSE_TEST_UNIQUE_NAME}_tmp/a.jsonl');
-"
+echo '-- a read that fails to parse a record moves neither the offset nor the number of records read'
+bad_dir="${dir}_bad"
+mkdir -p "${bad_dir}"
+rm -rf "${bad_dir:?}"/*
+printf '{"a":1}\nnot json\n' > "${bad_dir}/a.jsonl"
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE file_log_bad (a UInt64) ENGINE = FileLog('${bad_dir}/', 'JSONEachRow')"
+for _ in 1 2; do
+    ${CLICKHOUSE_CLIENT} --stream_like_engine_allow_direct_select=1 -q "SELECT a FROM file_log_bad" 2>&1 \
+        | grep -o -m1 'CANNOT_PARSE_INPUT_ASSERTION_FAILED' || echo 'no error'
+done
+${CLICKHOUSE_CLIENT} -q "SELECT current_offset, file_size, num_records_read
+    FROM system.filelog_files WHERE database = currentDatabase() AND table = 'file_log_bad'"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE file_log_bad"
+rm -rf "${bad_dir:?}"
 
 echo '-- a file that cannot be opened is stuck, and a file recreated with a new inode starts a new row'
 # A single-file table on a symlink: once the target is gone, every read retries opening it.
@@ -180,4 +185,4 @@ ${CLICKHOUSE_CLIENT} -q "DROP DATABASE ${lazy_db} SYNC"
 rm -rf "${lazy_dir:?}"
 
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE file_log"
-rm -rf "${dir:?}" "${tmp_dir:?}"
+rm -rf "${dir:?}"

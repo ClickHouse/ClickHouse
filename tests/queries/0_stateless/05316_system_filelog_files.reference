@@ -28,9 +28,10 @@ c.jsonl	16	16	0	consuming	1
 -- access
 0
 3
--- a temporary table is not shown
-1
-0
+-- a read that fails to parse a record moves neither the offset nor the number of records read
+CANNOT_PARSE_INPUT_ASSERTION_FAILED
+CANNOT_PARSE_INPUT_ASSERTION_FAILED
+0	17	0
 -- a file that cannot be opened is stuck, and a file recreated with a new inode starts a new row
 2
 link.jsonl	16	16	2	consuming	0

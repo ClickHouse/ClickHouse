@@ -742,7 +742,7 @@ void StorageFileLog::closeFilesAndStoreMeta(size_t start, size_t end)
 
         auto & meta = findInMap(file_infos.meta_by_inode, file_ctx.inode);
         serialize(file_ctx.inode, meta);
-        setFileOffset(file_ctx.inode, meta);
+        setFileProgress(file_ctx.inode, meta);
     }
 }
 
@@ -757,7 +757,7 @@ void StorageFileLog::storeMetas(size_t start, size_t end)
 
         auto & meta = findInMap(file_infos.meta_by_inode, file_ctx.inode);
         serialize(file_ctx.inode, meta);
-        setFileOffset(file_ctx.inode, meta);
+        setFileProgress(file_ctx.inode, meta);
     }
 }
 
@@ -1187,7 +1187,7 @@ The delivered records are tracked automatically, so each record in a log file is
 
 A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it.
 
-The read offset, the unread size, the number of records read and the last exception of every file are shown in [system.filelog_files](/reference/system-tables/filelog_files).
+Since version 27.1, the read offset, the unread size, the number of records read and the last exception of every file are shown in [system.filelog_files](/reference/system-tables/filelog_files).
 
 `SELECT` is not particularly useful for reading records (except for debugging), because each record can be read only once. It is more practical to create real-time threads using [materialized views](/reference/statements/create/view). To do this:
 
@@ -1528,6 +1528,7 @@ void StorageFileLog::syncFileStatistics()
         auto & statistics = file_statistics[inode];
         statistics.file_name = meta.file_name;
         statistics.offset = meta.last_writen_position;
+        statistics.num_records_read = meta.num_records_read;
     }
 }
 
@@ -1537,13 +1538,14 @@ void StorageFileLog::eraseFileStatistics(UInt64 inode)
     file_statistics.erase(inode);
 }
 
-void StorageFileLog::setFileOffset(UInt64 inode, const FileMeta & meta)
+void StorageFileLog::setFileProgress(UInt64 inode, const FileMeta & meta)
 {
     std::lock_guard lock(file_statistics_mutex);
     if (auto it = file_statistics.find(inode); it != file_statistics.end())
     {
         it->second.file_name = meta.file_name;
         it->second.offset = meta.last_writen_position;
+        it->second.num_records_read = meta.num_records_read;
     }
 }
 
@@ -1553,13 +1555,6 @@ void StorageFileLog::setFilePolled(UInt64 inode)
     std::lock_guard lock(file_statistics_mutex);
     if (auto it = file_statistics.find(inode); it != file_statistics.end())
         it->second.last_poll_time = now;
-}
-
-void StorageFileLog::addRecordsRead(UInt64 inode, size_t num_records)
-{
-    std::lock_guard lock(file_statistics_mutex);
-    if (auto it = file_statistics.find(inode); it != file_statistics.end())
-        it->second.num_records_read += num_records;
 }
 
 void StorageFileLog::setFileOpenFailed(UInt64 inode, const String & error)
@@ -1683,7 +1678,7 @@ void StorageFileLog::resetReadPosition(const std::optional<String> & file_name, 
             auto & target = targets[i];
             disk->replaceFile(tmp_paths[i], getFullMetaPath(target.new_meta.file_name));
             LOG_INFO(log, "File {} will be read from offset {}", target.name, target.new_meta.last_writen_position);
-            setFileOffset(target.file_ctx->inode, target.new_meta);
+            setFileProgress(target.file_ctx->inode, target.new_meta);
             findInMap(file_infos.meta_by_inode, target.file_ctx->inode) = std::move(target.new_meta);
             target.file_ctx->status = FileStatus::UPDATED;
         }

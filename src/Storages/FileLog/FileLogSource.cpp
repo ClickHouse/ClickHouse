@@ -86,7 +86,9 @@ void FileLogSource::closeAndRestoreReadPositions(const std::vector<ReadPosition>
             file_ctx.reader->close();
 
         const auto & position = positions[i - start];
-        StorageFileLog::findInMap(file_infos.meta_by_inode, file_ctx.inode).last_writen_position = position.offset;
+        auto & meta = StorageFileLog::findInMap(file_infos.meta_by_inode, file_ctx.inode);
+        meta.last_writen_position = position.offset;
+        meta.num_records_read = position.num_records_read;
         file_ctx.status = position.status;
     }
 }
@@ -103,7 +105,7 @@ Chunk FileLogSource::generate()
     {
         const auto & file_ctx = StorageFileLog::findInMap(file_infos.context_by_name, file_infos.file_names[i]);
         const auto & meta = StorageFileLog::findInMap(file_infos.meta_by_inode, file_ctx.inode);
-        stored_read_positions.push_back({meta.last_writen_position, file_ctx.status});
+        stored_read_positions.push_back({meta.last_writen_position, meta.num_records_read, file_ctx.status});
     }
 
     try
