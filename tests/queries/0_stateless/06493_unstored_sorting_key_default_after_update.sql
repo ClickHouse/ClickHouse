@@ -1,4 +1,4 @@
--- Random settings limits: force_primary_key_reverse_order=(0, 0)
+-- Random settings limits: force_primary_key_reverse_order=(0, 0); merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability=(0, 0)
 -- The parts of `dst` come from tables without the DEFAULT, so they do not store the sorting key column `k`. Its value
 -- must stay the one from before an update of the column `w` that the DEFAULT reads: the rows are sorted by that value.
 
@@ -127,7 +127,8 @@ DROP TABLE dst;
 DROP TABLE src_wide;
 
 -- The DEFAULT cannot be computed from the values in the part. It must not be evaluated if `k` is not read and its value does not change.
--- The queries name a column that they read: `count()` may choose `k`.
+-- The queries name a column that they read: `count()` may choose `k`. The injected split of ranges is off in the first line: it reads
+-- the whole sorting key.
 CREATE TABLE src_wide (a UInt64, id UInt64, w String, v String) ENGINE = MergeTree ORDER BY a
 SETTINGS index_granularity = 8, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
 INSERT INTO src_wide SELECT a, id, w, v FROM src_compact;
