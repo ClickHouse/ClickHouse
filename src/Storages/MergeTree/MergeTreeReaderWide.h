@@ -60,6 +60,8 @@ public:
 
     void updateReadRequestMap(MarkRangesPtr request_map) override;
 
+    void updateAllMarkRanges(const MarkRanges & ranges) override;
+
     /// Whether the streams of the column are known only after reading the serialization prefixes:
     /// the structure of dynamic types and the number of buckets of non-basic `Map`s are stored there.
     static bool streamsDependOnPrefixes(const NameAndTypePair & column, const SerializationInfoByName & infos);

@@ -33,6 +33,9 @@ public:
     /// as few reads as possible.
     void loadMissingMarks(const MarksInCompressedFile & marks, const MarkRanges & ranges, size_t num_columns_in_mark) const;
 
+    /// Whether `loadMissingMarks` has anything to read for these ranges.
+    [[nodiscard]] bool hasMissingMarks(const MarksInCompressedFile & marks, const MarkRanges & ranges, size_t num_columns_in_mark) const;
+
 private:
     const MergeTreeDataPartInfoForReaderPtr data_part_reader;
     const String mrk_path;
@@ -115,6 +118,11 @@ public:
     /// these ranges from the file too, so that the reads of the marks files of the streams of a reader overlap,
     /// as the loads of whole files do.
     void startAsyncLoad(const MarkRanges & ranges);
+    /// For a reader that goes on to other rows with the marks it has loaded: if they are loaded on demand, a job
+    /// reads the marks of `ranges` that are missing, for the same reason. Nothing waits for the job: a reader that
+    /// needs a mark before the job has read it waits for the range of the file that the job has claimed, or reads
+    /// the mark itself.
+    void startAsyncLoadOfRanges(const MarkRanges & ranges);
     MergeTreeMarksGetterPtr loadMarks();
     size_t getNumColumns() const { return num_columns_in_mark; }
 

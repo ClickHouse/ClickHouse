@@ -129,6 +129,14 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     }
 }
 
+void MergeTreeReaderWide::updateAllMarkRanges(const MarkRanges & ranges)
+{
+    IMergeTreeReader::updateAllMarkRanges(ranges);
+
+    /// The streams keep the marks they have loaded. Marks that are loaded on demand are read for the new ranges.
+    streams.forEach([&](const String &, MergeTreeReaderStream & stream) { stream.prefetchMarks(ranges); });
+}
+
 void MergeTreeReaderWide::updateReadRequestMap(MarkRangesPtr request_map)
 {
     IMergeTreeReader::updateReadRequestMap(request_map);

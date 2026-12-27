@@ -63,6 +63,12 @@ MergeTreeReaderStream::MergeTreeReaderStream(
 
 MergeTreeReaderStream::~MergeTreeReaderStream() = default;
 
+void MergeTreeReaderStream::prefetchMarks(const MarkRanges & ranges)
+{
+    if (marks_loader)
+        marks_loader->startAsyncLoadOfRanges(ranges);
+}
+
 void MergeTreeReaderStream::loadMarks()
 {
     if (!marks_getter)

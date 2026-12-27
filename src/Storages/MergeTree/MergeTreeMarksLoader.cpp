@@ -129,6 +129,20 @@ void MergeTreeMarksFileReader::loadMissingMarks(
     readFileRange(marks, current);
 }
 
+bool MergeTreeMarksFileReader::hasMissingMarks(
+    const MarksInCompressedFile & marks, const MarkRanges & ranges, size_t num_columns_in_mark) const
+{
+    size_t num_rows = marks.getNumberOfMarks() / num_columns_in_mark;
+    for (const auto & range : ranges)
+    {
+        size_t begin = std::min(range.begin, num_rows);
+        size_t end = std::min(range.end + 1, num_rows);
+        if (marks.getMissingFileRange(begin * num_columns_in_mark, end * num_columns_in_mark))
+            return true;
+    }
+    return false;
+}
+
 void MergeTreeMarksFileReader::readFileRange(const MarksInCompressedFile & marks, MarksInCompressedFile::FileRange missing_range) const
 {
     Stopwatch watch(CLOCK_MONOTONIC);
@@ -291,6 +305,37 @@ void MergeTreeMarksLoader::startAsyncLoad(const MarkRanges & ranges)
         ranges_to_load_asynchronously = std::make_shared<const MarkRanges>(ranges);
         future = loadMarksAsync();
     }
+}
+
+void MergeTreeMarksLoader::startAsyncLoadOfRanges(const MarkRanges & ranges)
+{
+    if (!load_marks_threadpool)
+        return;
+
+    MarkCache::MappedPtr loaded_marks;
+    {
+        std::lock_guard lock(load_mutex);
+        loaded_marks = marks;
+    }
+
+    /// Marks that are not loaded yet are loaded with the ranges of `startAsyncLoad`, or when they are asked for.
+    if (!loaded_marks || !loaded_marks->isLoadedOnDemand())
+        return;
+
+    MergeTreeMarksFileReader reader(data_part_reader, mrk_path, read_settings);
+    if (!reader.hasMissingMarks(*loaded_marks, ranges, num_columns_in_mark))
+        return;
+
+    /// The job owns everything it uses, and nothing waits for it.
+    scheduleFromThreadPoolUnsafe<void>(
+        [loaded_marks, reader_of_job = std::move(reader), ranges, num_columns = num_columns_in_mark]
+        {
+            auto component_guard = Coordination::setCurrentComponent("MergeTreeMarksLoader::startAsyncLoadOfRanges");
+            ProfileEvents::increment(ProfileEvents::BackgroundLoadingMarksTasks);
+            reader_of_job.loadMissingMarks(*loaded_marks, ranges, num_columns);
+        },
+        *load_marks_threadpool,
+        ThreadName::LOAD_MARKS);
 }
 
 MergeTreeMarksLoader::~MergeTreeMarksLoader()
