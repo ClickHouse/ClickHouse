@@ -630,6 +630,14 @@ WhatIfResult estimateHypotheticalObjects(
     /// the scans of the estimates are the reads of the statement, so the statement accounts them
     WhatIfScanBudget scan_budget(*read_step, plan_context);
     scan_budget.query_id_holder = analysis.checkLimits(*read_step->getContext(), data, *read_step->getDataSettings());
+    if (projection_read)
+    {
+        /// each half of a split read checks the limits by its own marks
+        auto projection_holder = projection_read->getAnalyzedResult()->checkLimits(
+            *projection_read->getContext(), data, *projection_read->getDataSettings());
+        if (!scan_budget.query_id_holder)
+            scan_budget.query_id_holder = std::move(projection_holder);
+    }
 
     /// the candidates scan with the read step's metadata; a read served from a projection carries the projection's and scans nothing
     const auto objects = validateHypotheticalObjects(
