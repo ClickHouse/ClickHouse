@@ -10,6 +10,7 @@
 #include <Common/Scheduler/IResourceManager.h>
 #include <Common/Scheduler/Nodes/TimeShared/FairPolicy.h>
 #include <Common/Scheduler/Nodes/TimeShared/PriorityPolicy.h>
+#include <Common/Scheduler/Nodes/TimeShared/RequestQueue.h>
 #include <Common/Scheduler/Nodes/TimeShared/SemaphoreConstraint.h>
 #include <Common/Scheduler/Nodes/TimeShared/ThrottlerConstraint.h>
 #include <Common/Scheduler/Nodes/SpaceShared/AllocationLimit.h>
@@ -163,6 +164,9 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
         {"pending", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For `allocation_queue` nodes only. The current number of pending resource allocations in this node."
         },
+        {"scheduler", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
+            "For `request_queue` nodes only. Effective leaf scheduling algorithm (`fifo`, `fair`, `las` or `priority`), corresponding to the workload `scheduler` setting."
+        },
     };
 }
 
@@ -224,6 +228,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         Field soft_limit;
         Field rejects;
         Field pending;
+        Field scheduler;
 
         if (auto * ptr = dynamic_cast<ITimeSharedNode *>(node))
         {
@@ -297,6 +302,9 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
             rejects = ptr->getRejects();
             pending = ptr->getPending();
         }
+
+        if (auto * ptr = dynamic_cast<RequestQueue *>(node))
+            scheduler = String(schedulerAlgorithmName(ptr->getScheduler()));
 
         res_columns[i]->insert(is_active);
         ++i;
@@ -375,6 +383,8 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i]->insert(rejects);
         ++i;
         res_columns[i]->insert(pending);
+        ++i;
+        res_columns[i]->insert(scheduler);
         ++i;
     });
 }
