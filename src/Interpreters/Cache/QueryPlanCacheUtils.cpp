@@ -18,6 +18,7 @@
 #include <Analyzer/Utils.h>
 #include <Common/FailPoint.h>
 #include <Common/SipHash.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
@@ -1341,8 +1342,19 @@ std::optional<QueryPlanCacheKey> tryBuildQueryPlanCacheKey(
 namespace
 {
 
-bool queryTreeIsEligibleImpl(const IQueryTreeNode & node, const ContextPtr & context, bool allow_scalar_subqueries)
+/// The nodes already found eligible in one walk. A query tree is a DAG, not a tree: a folded constant shares its source
+/// expression with every clone (`ConstantNode::cloneImpl`), so each reference of an alias like `a16` in
+/// `WITH 1 AS a0, a0 + a0 AS a1, ..., a15 + a15 AS a16` leads to the same nested sources. Without remembering them, the
+/// walk is exponential in the depth of such aliases. The result for a node depends only on the node, so one check is
+/// enough; a node that is not eligible ends the walk.
+using VisitedQueryTreeNodes = UnorderedSetWithMemoryTracking<const IQueryTreeNode *>;
+
+bool queryTreeIsEligibleImpl(
+    const IQueryTreeNode & node, const ContextPtr & context, bool allow_scalar_subqueries, VisitedQueryTreeNodes & visited)
 {
+    if (!visited.insert(&node).second)
+        return true;
+
     /// A table function is planned as a `ReadFromTableFunctionStep` leaf, and a temporary table
     /// (including the storage of a reused `MATERIALIZED` CTE) resolves into the temporary database.
     /// `collectQueryPlanCacheDependencies` always rejects both, so reject them here, before the
@@ -1419,7 +1431,7 @@ bool queryTreeIsEligibleImpl(const IQueryTreeNode & node, const ContextPtr & con
                 if (!allow_scalar_subqueries)
                     return false;
             }
-            else if (!queryTreeIsEligibleImpl(*source, context, allow_scalar_subqueries))
+            else if (!queryTreeIsEligibleImpl(*source, context, allow_scalar_subqueries, visited))
                 return false;
         }
     }
@@ -1428,7 +1440,7 @@ bool queryTreeIsEligibleImpl(const IQueryTreeNode & node, const ContextPtr & con
     {
         if (!child)
             continue;
-        if (!queryTreeIsEligibleImpl(*child, context, allow_scalar_subqueries))
+        if (!queryTreeIsEligibleImpl(*child, context, allow_scalar_subqueries, visited))
             return false;
     }
 
@@ -1439,7 +1451,10 @@ bool queryTreeIsEligibleImpl(const IQueryTreeNode & node, const ContextPtr & con
 
 bool queryTreeIsEligibleForPlanCache(const QueryTreeNodePtr & query_tree, const ContextPtr & context, bool allow_scalar_subqueries)
 {
-    return query_tree && queryTreeIsEligibleImpl(*query_tree, context, allow_scalar_subqueries);
+    if (!query_tree)
+        return false;
+    VisitedQueryTreeNodes visited;
+    return queryTreeIsEligibleImpl(*query_tree, context, allow_scalar_subqueries, visited);
 }
 
 std::optional<std::vector<QueryPlanCacheDependency>> collectQueryPlanCacheDependencies(
