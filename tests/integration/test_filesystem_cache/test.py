@@ -1356,21 +1356,33 @@ SETTINGS disk = disk(type = cache,
         node.query(
             "SYSTEM ENABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
         )
+        node.query(
+            "SYSTEM ENABLE FAILPOINT file_cache_background_eviction_pause_after_push"
+        )
     finally:
         node.query(
             "SYSTEM DISABLE FAILPOINT file_cache_stall_free_space_ratio_keeping_thread"
         )
 
     try:
-        # The remover of the first batch stops while it holds the lock of the only key,
-        # so the next collection skips every entry and finds nothing.
+        # The job stops after it hands the first batch to the remover, and the remover stops while it
+        # holds the lock of the only key: so the next collection skips every entry and finds nothing.
+        node.query(
+            "SYSTEM WAIT FAILPOINT file_cache_background_eviction_pause_after_push PAUSE"
+        )
         node.query("SYSTEM WAIT FAILPOINT file_cache_pause_eviction_with_locked_key PAUSE")
+        node.query(
+            "SYSTEM DISABLE FAILPOINT file_cache_background_eviction_pause_after_push"
+        )
         for _ in range(60):
             if event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before:
                 break
             time.sleep(1)
         assert event("FilesystemCacheEvictionSkippedLockedKeyFileSegments") > skipped_before
     finally:
+        node.query(
+            "SYSTEM DISABLE FAILPOINT file_cache_background_eviction_pause_after_push"
+        )
         node.query(
             "SYSTEM DISABLE FAILPOINT file_cache_pause_eviction_with_locked_key"
         )
@@ -1883,6 +1895,14 @@ def slru_config(max_size=100, max_elements=10):
     )
 
 
+def get_cache_size_limit_metric(node):
+    return int(
+        node.query(
+            "SELECT value FROM system.metrics WHERE metric = 'FilesystemCacheSizeLimit'"
+        )
+    )
+
+
 def test_dynamic_resize_slru(cluster):
     """Test that SLRU filesystem cache properly evicts from both protected and
     probationary queues when max_size and max_elements are shrunk via config reload,
@@ -1963,6 +1983,7 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         s, e = get_cache_settings()
         assert s == 10
         assert e == 10
+        assert get_cache_size_limit_metric(node) == 10
         # Total cached bytes must not exceed the new limit
         assert get_downloaded_size() <= 10
 
@@ -1976,6 +1997,7 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         s, e = get_cache_settings()
         assert s == 100
         assert e == 10
+        assert get_cache_size_limit_metric(node) == 100
 
         # Re-read to populate the cache again
         node.query("SELECT * FROM test_slru1 FORMAT Null")
@@ -2124,6 +2146,8 @@ SYSTEM CLEAR FILESYSTEM CACHE;
         assert get_max_size() == 100, (
             f"max_size should have reverted to 100 after failed resize, got {get_max_size()}"
         )
+
+        assert get_cache_size_limit_metric(node) == 100
 
         # Entries should have been restored -- count and size should be
         # the same as before the failed resize attempt

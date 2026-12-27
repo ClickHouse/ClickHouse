@@ -27,16 +27,18 @@ Expression (Project names)
 13	-50000300000
 14	-50000400000
 -- overlapping keys, NULL values and several aggregates
-Expression ((Project names + (Before ORDER BY + Projection)))
+Expression (Project names)
   Sorting
-    MergingAggregated
-      GatherExchange
-        Aggregating
-          Union
-            Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-              ReadFromMergeTree (ParallelRead default.t_union_agg_left)
-            Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
-              ReadFromMergeTree (ParallelRead default.t_union_agg_right)
+    GatherExchange
+      Expression ((Before ORDER BY + Projection))
+        MergingAggregated
+          ShuffleExchange
+            Aggregating
+              Union
+                Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+                  ReadFromMergeTree (ParallelRead default.t_union_agg_left)
+                Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+                  ReadFromMergeTree (ParallelRead default.t_union_agg_right)
 0	49500000000	99000	10	999990	99000
 1	49999600000	100000	1	999991	100000
 2	49999700000	100000	2	999992	100000
