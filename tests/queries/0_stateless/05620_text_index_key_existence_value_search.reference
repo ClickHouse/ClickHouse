@@ -8,6 +8,9 @@
 [1,2]
 [2]
 [2]
+-- mapKeys: the index skips granules and gives a hint
+1
+1
 -- mapKeys and mapValues
 [2]
 [2]
@@ -17,6 +20,8 @@
 []
 []
 []
+-- mapKeys and mapValues: both indexes give a hint
+1	1
 -- mapKeys with a postprocessor
 [2]
 [2]
@@ -40,6 +45,10 @@
 -- JSONAllPaths
 [1,2]
 [1,2]
+[1,1,0]
+-- JSONAllPaths: the index skips granules and gives a hint
+1
+1
 -- JSONAllPaths and JSONAllValues
 [2]
 [2]

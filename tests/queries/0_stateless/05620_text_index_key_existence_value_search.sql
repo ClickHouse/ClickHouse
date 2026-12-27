@@ -1,4 +1,4 @@
--- A text index on `mapKeys(m)` or `JSONAllPaths(d)` only skips granules: it does not change how a token search reads a value.
+-- A text index on `mapKeys(m)` or `JSONAllPaths(d)` only excludes granules and rows without the key: it does not change how a token search reads a value.
 -- With a `mapValues(m)` or `JSONAllValues(d)` index next to it, the search uses that index, as without the key index.
 -- Random settings limits: query_plan_direct_read_from_text_index=(1, None); query_plan_text_index_add_hint=(1, None); optimize_functions_to_subcolumns=(1, None)
 
@@ -32,6 +32,10 @@ SELECT groupArray(id) FROM (SELECT id FROM tab_keys WHERE m['k'] != '' AND if(id
 SELECT groupArray(id) FROM (SELECT id FROM tab_keys WHERE m['k'] != '' AND if(hasAnyTokens(m['k'], 'Hello'), toUInt8(2), toUInt8(0)) = id ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM tab_keys WHERE m['k'] != '' AND if(hasAnyTokens(m['k'], 'Hello'), toUInt8(2), toUInt8(0)) = id ORDER BY id SETTINGS use_skip_indexes = 0);
 
+SELECT '-- mapKeys: the index skips granules and gives a hint';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM tab_keys WHERE hasAnyTokens(m['k'], 'Hello')) WHERE explain ILIKE '%Granules: 2/3%' SETTINGS enable_parallel_replicas = 0;
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id FROM tab_keys WHERE hasAnyTokens(m['k'], 'Hello')) WHERE explain ILIKE '%\_\_text\_index\_ik\_mapContainsKey\_%' SETTINGS enable_parallel_replicas = 0;
+
 SELECT '-- mapKeys and mapValues';
 SELECT groupArray(id) FROM (SELECT id FROM tab_both WHERE hasAnyTokens(m['k'], 'Hello') ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM tab_both WHERE hasAnyTokens(m['k'], 'Hello') ORDER BY id SETTINGS use_skip_indexes = 0);
@@ -41,6 +45,9 @@ SELECT groupArray(id) FROM (SELECT id FROM tab_both WHERE hasAllTokens(m['k'], '
 SELECT groupArray(id) FROM (SELECT id FROM tab_both WHERE hasAllTokens(m['k'], 'there Hello') ORDER BY id SETTINGS use_skip_indexes = 0);
 SELECT groupArray(id) FROM (SELECT id FROM tab_both WHERE hasPhrase(m['k'], 'there') ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM tab_both WHERE hasPhrase(m['k'], 'there') ORDER BY id SETTINGS use_skip_indexes = 0);
+
+SELECT '-- mapKeys and mapValues: both indexes give a hint';
+SELECT countIf(explain ILIKE '%\_\_text\_index\_ik\_mapContainsKey\_%') > 0, countIf(explain ILIKE '%\_\_text\_index\_iv\_hasAnyTokens\_%') > 0 FROM (EXPLAIN actions = 1 SELECT id FROM tab_both WHERE hasAnyTokens(m['k'], 'Hello')) SETTINGS enable_parallel_replicas = 0;
 
 SELECT '-- mapKeys with a postprocessor';
 CREATE TABLE tab_keys_post (id UInt32, m Map(String, String), INDEX ik mapKeys(m) TYPE text(tokenizer = splitByNonAlpha, postprocessor = lower(mapKeys(m))))
@@ -87,6 +94,10 @@ INSERT INTO tab_json_paths VALUES (1, '{"msg": "connection timeout"}'), (2, '{"m
 INSERT INTO tab_json_both VALUES (1, '{"msg": "connection timeout"}'), (2, '{"msg": "timeout"}'), (3, '{"other": "timeout"}');
 SELECT groupArray(id) FROM (SELECT id FROM tab_json_paths WHERE hasAnyTokens(d.msg::String, 'timeout') ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM tab_json_paths WHERE hasAnyTokens(d.msg::String, 'timeout') ORDER BY id SETTINGS use_skip_indexes = 0);
+SELECT groupArray(found) FROM (SELECT id, hasAnyTokens(d.msg::String, 'timeout') AS found FROM tab_json_paths ORDER BY id);
+SELECT '-- JSONAllPaths: the index skips granules and gives a hint';
+SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT id FROM tab_json_paths WHERE hasAnyTokens(d.msg::String, 'timeout')) WHERE explain ILIKE '%Granules: 2/3%' SETTINGS enable_parallel_replicas = 0;
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id FROM tab_json_paths WHERE hasAnyTokens(d.msg::String, 'timeout')) WHERE explain ILIKE '%\_\_text\_index\_ip\_JSONPathExists\_%' SETTINGS enable_parallel_replicas = 0;
 SELECT '-- JSONAllPaths and JSONAllValues';
 SELECT groupArray(id) FROM (SELECT id FROM tab_json_both WHERE hasAnyTokens(d.msg::String, 'timeout') ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM tab_json_both WHERE hasAnyTokens(d.msg::String, 'timeout') ORDER BY id SETTINGS use_skip_indexes = 0);
