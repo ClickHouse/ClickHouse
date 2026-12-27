@@ -663,8 +663,8 @@ public:
         Columns holders(num_arguments);
         ArrayColumns columns(num_arguments);
 
-        /// Elements are equal only if they have the same type, so the arrays are cast to their common type, for example
-        /// `Array(UInt8)` and `Array(Int64)`. Decimals of one type with different scales are compared without a cast, see `alignScale`.
+        /// `Field`s of different types are never equal, so arrays with different element types, for example `Array(UInt8)` and `Array(Int64)`,
+        /// are cast to their common type. Decimals of one type with different scales are compared without a cast, see `alignScale`.
         DataTypePtr common_type;
         const DataTypePtr & from_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
         const DataTypePtr & to_type = assert_cast<const DataTypeArray &>(*arguments[1].type).getNestedType();

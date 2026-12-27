@@ -8,6 +8,7 @@
 0
 0
 0
+0
 --- arrayLevenshteinDistanceWeighted ---
 0
 2
@@ -17,4 +18,5 @@
 0.6666666666666667
 1
 --- No common type ---
+1
 1
