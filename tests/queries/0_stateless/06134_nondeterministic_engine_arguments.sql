@@ -121,8 +121,8 @@ RESTORE TABLE t_kv_allowed FROM Memory('b') FORMAT Null; -- { serverError BAD_AR
 RESTORE TABLE t_kv_allowed FROM Memory('b') SETTINGS allow_nondeterministic_engine_arguments = 1 FORMAT Null;
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 't_kv_allowed';
 
--- A full definition in ATTACH is user input too.
-ATTACH TABLE t_attach_full UUID '06134000-0000-4000-8000-000000000001' (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))), CSV); -- { serverError BAD_ARGUMENTS }
+-- A server refuses a full definition in ATTACH TABLE. In ATTACH DATABASE it is user input too.
+ATTACH TABLE t_attach_full UUID '06134000-0000-4000-8000-000000000001' (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))), CSV); -- { serverError SUPPORT_IS_DISABLED }
 ATTACH DATABASE {CLICKHOUSE_DATABASE_2:Identifier} ENGINE = S3(concat('http://127.0.0.1:1/', toString(today()))); -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_merge, t_distributed, t_remote, t_remote_quoted, t_remote_nc_key, t_executable, t_mysql, t_in_literal,

@@ -83,7 +83,8 @@ expect_error "SELECT * FROM t_columns"
 
 echo "-- S3: a definition the user writes is refused"
 expect_error "CREATE TABLE t_fresh (x UInt64) ENGINE = S3(${nc_s3})"
-expect_error "ATTACH TABLE t_fresh UUID '$(${client} --query "SELECT generateUUIDv4()")' (x UInt64) ENGINE = S3(${nc_s3})"
+# A server refuses a full definition in ATTACH, so clickhouse-local runs it.
+client="${CLICKHOUSE_LOCAL}" expect_error "ATTACH TABLE t_fresh UUID '$(${client} --query "SELECT generateUUIDv4()")' (x UInt64) ENGINE = S3('${s3}/later', 'test', 'testtest', 'auto')"
 
 echo "-- S3: the object exists now"
 ${client} --query "INSERT INTO FUNCTION s3('${s3}/later', 'test', 'testtest', 'TSV', 'x UInt64') VALUES (3), (4)"
