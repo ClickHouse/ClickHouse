@@ -27,7 +27,7 @@ FROM
 (
     SELECT path, op_num, max(op_num = 'Remove' AND endsWith(path, '/metadata')) OVER (PARTITION BY session_id, xid) AS removes_metadata
     FROM system.zookeeper_log
-    WHERE type = 'Request' AND startsWith(path, prefix)
+    WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'Request' AND startsWith(path, prefix)
 )
 GROUP BY table_name
 ORDER BY table_name;

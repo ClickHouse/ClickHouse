@@ -84,7 +84,7 @@ TEST(AdaptiveSpillStreams, AppendAfterBrokenWriteRethrowsItsError)
             AdaptiveSpillStreams::Writer writer(streams, /*bytes=*/0, /*min_free_disk_space_=*/0);
             try
             {
-                writer.append(/*partition=*/0, AdaptiveSpillStreams::BlockKind::StagedRecords, records, /*records_partition=*/0);
+                writer.appendStagedRecords(/*partition=*/0, records);
             }
             catch (...)
             {

@@ -222,7 +222,7 @@ public:
     /// Every decoded weight is appended to `weights`, parallel to the decoded row ids.
     void decodeWithWeights(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> & weights, PaddedPODArray<char> & buffer);
 
-    /// Decodes into `postings` only the packed blocks of `segment` that `filter` selects.
+    /// Decodes only the packed blocks of `segment` that `filter` selects, and adds to `postings` the row ids that it leaves of them.
     static void decodeSelectedBlocks(const PostingListSegment & segment, PostingsBlockFilter & filter, PostingList & postings);
     /// Decodes all packed blocks of `segment` into `postings`. As `decode`, it does not compare them with the Index Section.
     void decodeAllBlocks(const PostingListSegment & segment, PostingList & postings);
