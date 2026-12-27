@@ -1,0 +1,11 @@
+{
+ "runs": [
+  {
+   "file": "viz3_fail_n0010.json.gz",
+   "title": "10 replicas, three copies of every part, one replica is killed",
+   "default": true,
+   "note": "",
+   "bytes": 78824
+  }
+ ]
+}
