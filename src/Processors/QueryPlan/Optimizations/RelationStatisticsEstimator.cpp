@@ -99,13 +99,13 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
             *total_number_of_distinct_values *= static_cast<Float64>(key_number_of_distinct_values);
     }
 
-    if (total_number_of_distinct_values && input_stats.estimated_rows)
-        total_number_of_distinct_values = std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows));
+    /// A global aggregation emits one row even on empty input by default.
+    if (aggregator_params.keys.empty() && !is_grouping_sets && !aggregator_params.empty_result_for_aggregation_by_empty_set)
+        aggregation_stats.estimated_rows = 1;
+    else if (total_number_of_distinct_values && input_stats.estimated_rows)
+        aggregation_stats.estimated_rows = toUInt64Saturating(std::min(*total_number_of_distinct_values, Float64(*input_stats.estimated_rows)));
     else
-        total_number_of_distinct_values = input_stats.estimated_rows;
-
-    if (total_number_of_distinct_values)
-        aggregation_stats.estimated_rows = toUInt64Saturating(*total_number_of_distinct_values);
+        aggregation_stats.estimated_rows = input_stats.estimated_rows;
 
     aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !aggregator_params.keys.empty()
         && (aggregation_stats.estimated_rows == input_stats.estimated_rows || multiplies_clamped_ndv);
@@ -314,7 +314,10 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
             else if (input_stats.estimated_rows)
                 input_stats.estimated_rows = toUInt64Saturating(Float64(*input_stats.estimated_rows) * array_join_rows_multiplier);
             input_stats.rows_exact = is_exactly_empty;
-            if (!is_exactly_empty && input_stats.source == RowEstimateSource::PrimaryIndex)
+            /// The multiplier is a guess, so a count that was not derived from statistics is no longer one from the
+            /// primary index, or of a known origin.
+            if (!is_exactly_empty
+                && (input_stats.source == RowEstimateSource::PrimaryIndex || input_stats.source == RowEstimateSource::NoSource))
                 input_stats.source = RowEstimateSource::NoStatistics;
 
             /// Array-joined columns lose their statistics.
@@ -794,8 +797,11 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         /// A plan-time filter above the join is not accounted for, so like a storage read with a filter
         /// it cannot use, the row count is then unknown. A runtime filter prunes nothing at plan time.
         const bool has_plan_time_filter = filter && !prunesNothingAtPlanTime(filter);
+        /// The same holds without a filter: the row count of a join of tables without column statistics is a guess. The
+        /// parent must neither order its joins nor choose its build side by it, so the join has no row count for it.
+        const bool keep_estimate = !has_plan_time_filter && !join_step->isEstimatedWithoutStatistics();
         auto stats = RelationStats{
-            .estimated_rows = has_plan_time_filter ? std::nullopt : join_step->getResultRowsEstimation(),
+            .estimated_rows = keep_estimate ? join_step->getResultRowsEstimation() : std::nullopt,
             .column_stats = join_step->getResultColumnStats(),
             .table_name = join_step->getReadableRelationName(),
             .imprecise_estimate = has_plan_time_filter || join_step->hasImpreciseEstimate(),
