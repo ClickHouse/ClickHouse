@@ -352,7 +352,8 @@ WITH toDateTimeOrDefault({from:String}, '', now() - {seconds:UInt32}) AS from,
 SELECT toStartOfInterval(event_time, INTERVAL {rounding:UInt32} SECOND)::INT AS t,
     avg(ProfileEvent_FilesystemCacheEvictionSkippedFileSegments) AS Unreleasable,
     avg(ProfileEvent_FilesystemCacheEvictionSkippedEvictingFileSegments) AS Evicting,
-    avg(ProfileEvent_FilesystemCacheEvictionSkippedMovingFileSegments) AS Moving
+    avg(ProfileEvent_FilesystemCacheEvictionSkippedMovingFileSegments) AS Moving,
+    avg(ProfileEvent_FilesystemCacheEvictionSkippedLockedKeyFileSegments) AS LockedKey
 FROM merge('system', '^metric_log')
 WHERE event_date BETWEEN toDate(from) AND toDate(to) AND event_time BETWEEN from AND to
 GROUP BY t
@@ -366,7 +367,9 @@ ORDER BY t WITH FILL STEP {rounding:UInt32}
 WITH toDateTimeOrDefault({from:String}, '', now() - {seconds:UInt32}) AS from,
     toDateTimeOrDefault({to:String}, '', now()) AS to
 SELECT toStartOfInterval(event_time, INTERVAL {rounding:UInt32} SECOND)::INT AS t,
-    avg(ProfileEvent_FilesystemCacheEvictMicroseconds) / 1000000 AS Evict
+    avg(ProfileEvent_FilesystemCacheEvictMicroseconds) / 1000000 AS Evict,
+    avg(ProfileEvent_FilesystemCacheEvictionCollectCandidatesMicroseconds) / 1000000 AS CollectCandidates,
+    avg(ProfileEvent_FilesystemCacheRemoveFileMicroseconds) / 1000000 AS RemoveFile
 FROM merge('system', '^metric_log')
 WHERE event_date BETWEEN toDate(from) AND toDate(to) AND event_time BETWEEN from AND to
 GROUP BY t

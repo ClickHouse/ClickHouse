@@ -47,6 +47,7 @@ struct FileCacheReserveStat
         size_t evicting_count = 0;
         size_t moving_count = 0;
         size_t invalidated_count = 0;
+        size_t locked_key_count = 0;
 
         size_t candidates_iteration_steps = 0;
         size_t clients_iterated = 0;
@@ -60,6 +61,7 @@ struct FileCacheReserveStat
             evicting_count += other.evicting_count;
             moving_count += other.moving_count;
             invalidated_count += other.invalidated_count;
+            locked_key_count += other.locked_key_count;
             candidates_iteration_steps += other.candidates_iteration_steps;
             clients_iterated += other.clients_iterated;
             return *this;
@@ -83,6 +85,7 @@ struct FileCacheReserveStat
         Evicting,
         Moving,
         Invalidated,
+        LockedKey,
     };
     void update(size_t size, FileSegmentKind kind, State state);
 
