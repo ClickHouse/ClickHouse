@@ -149,4 +149,8 @@ echo '--- T9: a column name with a dot finds its statistics as a plain one does'
 labels "${ON} --delta_lake_enable_engine_predicate=0" "deltaLakeLocal('${LAKE}/dotted')" "t.plain < 6"
 labels "${ON} --delta_lake_enable_engine_predicate=0" "deltaLakeLocal('${LAKE}/dotted')" 't.`price.usd` < 6'
 
+${CLICKHOUSE_CLIENT} --query "
+    DROP TABLE mt;
+    DROP TABLE written;
+"
 rm -rf "${LAKE}"

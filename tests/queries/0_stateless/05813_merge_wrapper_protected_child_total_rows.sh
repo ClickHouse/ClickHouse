@@ -70,4 +70,8 @@ SELECT 'admin merge_wrapper trivial count', count() FROM merge_wrapper SETTINGS 
 SELECT 'admin system.tables', name, total_rows FROM system.tables WHERE database = '${db}' AND name = 'merge_wrapper';
 DROP DATABASE ${scratch};
 DROP USER ${user};
+DROP TABLE merge_wrapper;
+DROP TABLE excluded_wrapper;
+DROP TABLE protected;
+DROP TABLE allowed;
 "
