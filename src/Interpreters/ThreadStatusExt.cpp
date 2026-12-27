@@ -779,7 +779,7 @@ void ThreadStatus::resetPerformanceCountersLastUsage()
     }
 }
 
-void ThreadStatus::initGlobalProfiler([[maybe_unused]] UInt64 global_profiler_real_time_period, [[maybe_unused]] UInt64 global_profiler_cpu_time_period)
+void ThreadStatus::initGlobalProfiler(UInt64 global_profiler_real_time_period, UInt64 global_profiler_cpu_time_period)
 {
 #if defined(QUERY_PROFILER_SUPPORTED)
     /// profilers are useless without trace collector
@@ -802,6 +802,8 @@ void ThreadStatus::initGlobalProfiler([[maybe_unused]] UInt64 global_profiler_re
         /// GlobalProfiler is optional.
         tryLogCurrentException(LogFrequencyLimiter(log, 10), "Cannot initialize GlobalProfiler. This usually happens when RLIMIT_SIGPENDING is too low. You may tune it via pending_signals in config.", LogsLevel::warning);
     }
+#else
+    UNUSED(global_profiler_real_time_period, global_profiler_cpu_time_period);
 #endif
 }
 
