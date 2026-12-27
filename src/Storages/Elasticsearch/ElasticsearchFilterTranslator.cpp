@@ -199,6 +199,7 @@ struct FieldRef
     bool missing_is_default;
     bool read_without_conversion;
     bool read_from_dynamic;
+    bool is_metadata = false;
 };
 
 using Predicate = std::variant<ComparisonAtom, InSetAtom, IsNotNullAtom>;
@@ -237,7 +238,7 @@ std::optional<FieldRef> resolveField(const ActionsDAG::Node * node, const NamesA
         if (!isString(removeLowCardinalityAndNullable(node->result_type)))
             return std::nullopt;
 
-        return FieldRef{.source_path = input->result_name, .type = make_intrusive<DataTypeString>(), .missing_is_default = false, .read_without_conversion = true, .read_from_dynamic = false};
+        return FieldRef{.source_path = input->result_name, .type = make_intrusive<DataTypeString>(), .missing_is_default = false, .read_without_conversion = true, .read_from_dynamic = false, .is_metadata = true};
     }
 
     if (isDynamic(removeNullable(node->result_type)))
@@ -778,7 +779,7 @@ TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const Elasticsea
 
     const UInt64 max_terms = context->getSettingsRef()[Setting::elasticsearch_pushdown_max_terms];
     const FieldRef & field_ref = canonical_atom->ref_field;
-    if (field_ref.source_path == "_id" || field_ref.source_path == "_index")
+    if (field_ref.is_metadata)
         return translateMetadataFieldAtom(field_ref, canonical_atom->predicate, max_terms);
 
     auto it = catalog.find(field_ref.source_path);

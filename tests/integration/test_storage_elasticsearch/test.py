@@ -1490,15 +1490,20 @@ def test_filter_pushdown_different_mappings():
 def test_filter_pushdown_disabled_mapping():
     create_index_with_documents(
         "disabled_mapping",
-        [{"s": "hello"}],
+        [{"s": "hello", "_id": "source-id", "_index": "source-index"}],
         mapping={"enabled": False, "properties": {"s": {"type": "keyword"}}},
     )
-    check_filter_pushdown(
-        elasticsearch_table_function("disabled_mapping"),
-        condition="document.s::Nullable(String) = 'hello'",
-        pushed_filter=None,
-        expected_ids=[1],
-    )
+    for condition in [
+        "document.s::Nullable(String) = 'hello'",
+        "document._id::Nullable(String) = 'source-id'",
+        "document._index::Nullable(String) = 'source-index'",
+    ]:
+        check_filter_pushdown(
+            elasticsearch_table_function("disabled_mapping"),
+            condition,
+            pushed_filter=None,
+            expected_ids=[1],
+        )
 
 
 def test_filter_pushdown_with_query_argument(pushdown_index):
