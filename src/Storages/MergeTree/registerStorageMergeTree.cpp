@@ -459,13 +459,17 @@ std::optional<StoredExpressions> collectStoredExpressions(
     else
     {
         String date_column_name;
-        if (!tryGetIdentifierNameInto(args.engine_args[arg_num++], date_column_name))
+        if (!tryGetIdentifierNameInto(args.engine_args[arg_num], date_column_name))
             return {};
+        ++arg_num;
 
         result.partition_by = makeASTFunction("toYYYYMM", make_intrusive<ASTIdentifier>(date_column_name));
 
         if (arg_cnt - arg_num == 3)
-            result.sample_by = args.engine_args[arg_num++];
+        {
+            result.sample_by = args.engine_args[arg_num];
+            ++arg_num;
+        }
 
         result.order_by = args.engine_args[arg_num];
     }
@@ -1532,6 +1536,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .supports_unique_key = true,
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
+        .applies_column_codecs = true,
         .supports_temporary = true,
         .supports_quantized_codec = true,
         .supports_drop_without_loading = true,
@@ -2104,8 +2109,8 @@ Indexes of type `set` can be utilized by all functions. The other index types ar
 | [like](/reference/functions/regular-functions/string-search-functions#like)                                                              | ✔           | ✔      | ✔          | ✔          | ✗            | ✔            | ✔    |
 | [notLike](/reference/functions/regular-functions/string-search-functions#notLike)                                                        | ✔           | ✔      | ✔          | ✔          | ✗            | ✔            | ✗    |
 | [match](/reference/functions/regular-functions/string-search-functions#match)                                                            | ✗           | ✗      | ✔          | ✔          | ✗            | ✔            | ✔    |
-| [startsWith](/reference/functions/regular-functions/string-functions#startsWith)                                                         | ✔           | ✔      | ✔          | ✔          | ✗            | ✔            | ✔    |
-| [endsWith](/reference/functions/regular-functions/string-functions#endsWith)                                                             | ✗           | ✗      | ✔          | ✔          | ✗            | ✔            | ✔    |
+| [startsWith](/reference/functions/regular-functions/string-functions#startsWith)                                                         | ✔           | ✔      | ✔          | ✔          | ✔ (**)       | ✔            | ✔    |
+| [endsWith](/reference/functions/regular-functions/string-functions#endsWith)                                                             | ✗           | ✗      | ✔          | ✔          | ✔ (**)       | ✔            | ✔    |
 | [multiSearchAny](/reference/functions/regular-functions/string-search-functions#multiSearchAny)                                          | ✗           | ✗      | ✔          | ✗          | ✗            | ✗            | ✔    |
 | [multiSearchAnyUTF8](/reference/functions/regular-functions/string-search-functions#multiSearchAnyUTF8)                                  | ✗           | ✗      | ✗          | ✗          | ✗            | ✗            | ✔    |
 | [multiSearchAnyCaseInsensitive](/reference/functions/regular-functions/string-search-functions#multiSearchAnyCaseInsensitive)            | ✗           | ✗      | ✗          | ✗          | ✗            | ✗            | ✔    |
@@ -2122,6 +2127,7 @@ Indexes of type `set` can be utilized by all functions. The other index types ar
 | [has](/reference/functions/regular-functions/array-functions#has)                                                                            | ✔           | ✔      | ✔          | ✔          | ✔            | ✔            | ✔    |
 | [hasAny](/reference/functions/regular-functions/array-functions#hasAny)                                                                      | ✗           | ✗      | ✔          | ✔          | ✔            | ✔            | ✗    |
 | [hasAll](/reference/functions/regular-functions/array-functions#hasAll)                                                                      | ✗           | ✗      | ✔          | ✔          | ✔            | ✔            | ✗    |
+| [hasSubstr](/reference/functions/regular-functions/array-functions#hasSubstr)                                                                | ✗           | ✗      | ✗          | ✗          | ✔            | ✗            | ✗    |
 | [hasToken](/reference/functions/regular-functions/string-search-functions#hasToken)                                                      | ✗           | ✗      | ✗          | ✔          | ✗            | ✗            | ✔    |
 | [hasTokenOrNull](/reference/functions/regular-functions/string-search-functions#hasTokenOrNull)                                          | ✗           | ✗      | ✗          | ✔          | ✗            | ✗            | ✔    |
 | [hasTokenCaseInsensitive (`*`)](/reference/functions/regular-functions/string-search-functions#hasTokenCaseInsensitive)                  | ✗           | ✗      | ✗          | ✔          | ✗            | ✗            | ✗    |
@@ -2138,6 +2144,8 @@ Indexes of type `set` can be utilized by all functions. The other index types ar
 Functions with a constant argument that is less than ngram size can't be used by `ngrambf_v1` for query optimization.
 
 (*) For `hasTokenCaseInsensitive` and `hasTokenCaseInsensitiveOrNull` to be effective, the `tokenbf_v1` index must be created on lowercased data, for example `INDEX idx (lower(str_col)) TYPE tokenbf_v1(512, 3, 0)`.
+
+(**) For `bloom_filter`, only supported on `Array` columns.
 
 <Note>
 Bloom filters can have false positive matches, so the `ngrambf_v1`, `tokenbf_v1`, `sparse_grams`, and `bloom_filter` indexes can not be used for optimizing queries where the result of a function is expected to be false.
@@ -2223,6 +2231,8 @@ Projections are stored inside the part directory. It's similar to an index but c
 1. Check if the projection can be used to answer the given query, that is, it generates the same answer as querying the base table.
 2. Select the best feasible match, which contains the least granules to read.
 3. The query pipeline which uses projections will be different from the one that uses the original parts. If the projection is absent in some parts, we can add the pipeline to "project" it on the fly.
+
+A projection with `GROUP BY` can answer a query whose keys and filter are expressions of the keys of the projection. A key that is a `DateTime` column `t` rounded to a unit of time, such as `toStartOfMinute(t)`, `toStartOfHour(t)`, `toDate(t)` or `toStartOfMonth(t)`, also answers a query with a function that has one value over every unit: the same unit in another form, such as `CAST(t AS Date)` for the key `toStartOfDay(t)`, or a larger unit, such as `toStartOfHour(t)` and `toDate(t)` for the key `toStartOfMinute(t)`, or `toYear(t)` for the key `toStartOfMonth(t)`. It also answers a query that compares `t` with a boundary between the units, such as `t >= '2024-03-01 10:00:00'` for the key `toStartOfHour(t)`. The key must specify the time zone in the column type or as a literal argument. The planner checks whether the function has one value over every unit in the relevant time zones. See `optimize_use_projection_time_keys` for the conditions.
 
 ## Concurrent data access {#concurrent-data-access}
 
