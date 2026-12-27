@@ -124,6 +124,8 @@ DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr 
 
 DataTypePtr buildDeclaredVariantObjectType(const DeclaredVariantObjectNode & root, const FormatSettings & format_settings)
 {
+    checkStackSize();
+
     if (root.children.empty())
         return getDeclaredVariantShreddedTypeForParquetWriteImpl(root.value_type, format_settings);
 
@@ -156,6 +158,8 @@ DataTypePtr buildDeclaredVariantObjectType(const DeclaredVariantObjectNode & roo
 
 DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr & type, const FormatSettings & format_settings)
 {
+    checkStackSize();
+
     DataTypePtr normalized_type = unwrapVariantTypeHint(type);
     if (!normalized_type)
         return nullptr;
@@ -203,6 +207,13 @@ DataTypePtr getDeclaredVariantShreddedTypeForParquetWriteImpl(const DataTypePtr 
         DeclaredVariantObjectNode root;
         for (const auto & [path, path_type] : object_type->getTypedPaths())
         {
+            /// Every key of a shredded path adds a definition level, and a column has at most 255 of them
+            /// (see `assertNoDefOverflow`). A deeper declared path (a single typed path like `a.a.....a` is not
+            /// bounded by the parser depth) cannot be shredded, and its tree must not be built: the object is written
+            /// unshredded, where the depth of the value is checked against `max_parser_depth`.
+            if (static_cast<size_t>(std::count(path.begin(), path.end(), '.')) >= UINT8_MAX)
+                return nullptr;
+
             if (!insertDeclaredVariantObjectPath(root, path, path_type))
                 return nullptr;
         }

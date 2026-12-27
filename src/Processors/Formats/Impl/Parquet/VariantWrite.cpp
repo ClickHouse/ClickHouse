@@ -1070,6 +1070,8 @@ DataTypePtr makeVariantShreddedLeafTypeSigned(const DataTypePtr & type)
 
 DataTypePtr makeVariantShreddedTypeLeavesSigned(const DataTypePtr & type)
 {
+    checkStackSize();
+
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
         return make_intrusive<DataTypeNullable>(makeVariantShreddedTypeLeavesSigned(nullable_type->getNestedType()));
 
