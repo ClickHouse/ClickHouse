@@ -205,12 +205,15 @@ const std::vector<Chart> & getCharts()
                 {"Unreleasable", "sum(ProfileEvent_FilesystemCacheEvictionSkippedFileSegments)"},
                 {"Evicting", "sum(ProfileEvent_FilesystemCacheEvictionSkippedEvictingFileSegments)"},
                 {"Moving", "sum(ProfileEvent_FilesystemCacheEvictionSkippedMovingFileSegments)"},
+                {"LockedKey", "sum(ProfileEvent_FilesystemCacheEvictionSkippedLockedKeyFileSegments)"},
             },
         },
         {
             "Time spent on eviction (seconds/second)",
             {
                 {"Evict", "sum(ProfileEvent_FilesystemCacheEvictMicroseconds) / 1000000"},
+                {"CollectCandidates", "sum(ProfileEvent_FilesystemCacheEvictionCollectCandidatesMicroseconds) / 1000000"},
+                {"RemoveFile", "sum(ProfileEvent_FilesystemCacheRemoveFileMicroseconds) / 1000000"},
             },
         },
         {
