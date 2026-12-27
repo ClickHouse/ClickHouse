@@ -239,9 +239,12 @@ if previous_release_at_most 26.12 "the skip of the tests of the removed SZ3 code
 then
     skipped_tests+=" sz3 04791_lossy_codec_key_column 05407_subcolumn_codecs_lossy 05493_first_applicable_codec_lossy"
 fi
-stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip $skipped_tests" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
-    && echo -e "Test script exit code$OK" >> /test_output/test_results.tsv \
-    || echo -e "Test script failed$FAIL script exit code: $?" >> /test_output/test_results.tsv
+run_capturing_output /tmp/stress_script.log \
+    stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip $skipped_tests" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200
+stress_script_exit_code=$?
+set -e
+append_script_result_row /test_output/test_results.tsv "$stress_script_exit_code" \
+    /tmp/stress_script.log
 
 # The full server stacktrace dumps must survive the removal of the phase
 # output folder below.
@@ -653,8 +656,10 @@ then
         # One line per covered table: the check of the filter on it and the same check without the filter.
         # A parameterized view is not checked: it cannot be read without the values of its parameters.
         # Nor is a table created AS a table function: analyzing it runs the function, whose source can be unreachable.
+        # A table created with `s3_allow_server_credentials_in_user_queries`, as under an old `compatibility`, refuses a
+        # session without it (497) before the filter is analyzed, so the checks enable it.
         if ! timeout 1m clickhouse-client --param_id="$row_policy_id" --query "
-                WITH format('USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
+                WITH format('SET s3_allow_server_credentials_in_user_queries = 1; USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
                     replaceAll(replaceAll(t.database, char(92), char(92, 92)), char(96), char(92, 96)),
                     replaceAll(replaceAll(t.name, char(92), char(92, 92)), char(96), char(92, 96))) AS table_check
                 SELECT base64Encode(table_check || ' WHERE ' || p.select_filter || ');'), base64Encode(table_check || ');')
