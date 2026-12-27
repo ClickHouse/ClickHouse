@@ -599,6 +599,9 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
             transactions[i]->commit(parts_lock);
             transactions[i].reset();
         }
+
+        /// For `waitForPartBeingAdded`.
+        state_changed.notify_all();
     }
     transactions.clear();
 
@@ -813,6 +816,7 @@ bool StorageSimpleReplicatedMergeTree::ensureDuplicatesAreNotLost(
                                 is_committed = true;
                                 parts[i].is_stored_as_existing_part = true;
                             }
+                            state_changed.notify_all();
                         };
 
                         /// A replica that is registered for a part has the part, see `registerReplicaForPart`. So when the request

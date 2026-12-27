@@ -42,6 +42,7 @@ namespace DB
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
     ONCE(simple_replicated_merge_tree_insert_fail_after_commit) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_insert_pause_after_commit) \
+    PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_adding_merged_part) \
     ONCE(simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum) \
     ONCE(simple_replicated_merge_tree_keeper_error_after_adding_fetched_part) \
     PAUSEABLE_ONCE(simple_replicated_merge_tree_pause_before_adding_fetched_part) \
