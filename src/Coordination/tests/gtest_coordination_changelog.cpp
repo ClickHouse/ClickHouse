@@ -5887,9 +5887,9 @@ TYPED_TEST(CoordinationChangelogTest, StartupReadGarbageTailIsTruncated)
     struct GarbageTail
     {
         std::string name;
-        uint8_t version;
-        uint64_t blob_size;
-        size_t payload_size;
+        uint8_t version = 0;
+        uint64_t blob_size = 0;
+        size_t payload_size = 0;
     };
 
     const std::vector<GarbageTail> tails{
