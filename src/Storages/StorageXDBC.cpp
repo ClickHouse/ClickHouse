@@ -187,7 +187,7 @@ SinkToStoragePtr StorageXDBC::write(const ASTPtr & /* query */, const StorageMet
         compression_method);
 }
 
-bool StorageXDBC::supportsSubsetOfColumns(const ContextPtr &) const
+bool StorageXDBC::supportsSubsetOfColumns(const StorageSnapshotPtr &, const ContextPtr &) const
 {
     return true;
 }

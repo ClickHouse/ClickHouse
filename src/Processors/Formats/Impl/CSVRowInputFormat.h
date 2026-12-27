@@ -64,10 +64,11 @@ public:
 
     void setDataTypes(const DataTypes & types) override;
 
-    [[nodiscard]] bool readsTupleFromSeparateFields() const override
+    static bool canReadTupleFromSeparateFields(const FormatSettings & settings)
     {
-        return format_settings.csv.deserialize_separate_columns_into_tuple && format_settings.csv.tuple_delimiter == format_settings.csv.delimiter;
+        return settings.csv.deserialize_separate_columns_into_tuple && settings.csv.tuple_delimiter == settings.csv.delimiter;
     }
+    [[nodiscard]] bool readsTupleFromSeparateFields() const override { return canReadTupleFromSeparateFields(format_settings); }
 
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 

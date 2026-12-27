@@ -137,7 +137,7 @@ public:
     /// Is is useful because such formats could effectively skip unknown columns
     /// So we can create a header of only required columns in read method and ask
     /// format to read only them. Note: this hack cannot be done with ordinary formats like TSV.
-    bool supportsSubsetOfColumns(const ContextPtr & context) const;
+    bool supportsSubsetOfColumns(const StorageSnapshotPtr & storage_snapshot, const ContextPtr & context) const;
 
     /// Things required for PREWHERE.
     bool supportsPrewhere() const override;

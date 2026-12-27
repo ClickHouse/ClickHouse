@@ -51,11 +51,12 @@ public:
     void setDataTypes(const DataTypes & types) override;
 
     /// `csv.delimiter` is rewritten per field by `updateFormatSettings`, so compare the field delimiter.
-    [[nodiscard]] bool readsTupleFromSeparateFields() const override
+    static bool canReadTupleFromSeparateFields(const FormatSettings & settings)
     {
-        return format_settings.custom.escaping_rule == EscapingRule::CSV && format_settings.csv.deserialize_separate_columns_into_tuple
-            && format_settings.custom.field_delimiter.size() == 1 && format_settings.custom.field_delimiter[0] == format_settings.csv.tuple_delimiter;
+        return settings.custom.escaping_rule == EscapingRule::CSV && settings.csv.deserialize_separate_columns_into_tuple
+            && settings.custom.field_delimiter.size() == 1 && settings.custom.field_delimiter[0] == settings.csv.tuple_delimiter;
     }
+    [[nodiscard]] bool readsTupleFromSeparateFields() const override { return canReadTupleFromSeparateFields(format_settings); }
 
     bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) override;
 

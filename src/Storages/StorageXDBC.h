@@ -70,7 +70,7 @@ private:
 
     Block getHeaderBlock(const Names & column_names, const StorageSnapshotPtr & storage_snapshot) const override;
 
-    bool supportsSubsetOfColumns(const ContextPtr &) const override;
+    bool supportsSubsetOfColumns(const StorageSnapshotPtr &, const ContextPtr &) const override;
 };
 
 /// The `SecretArgumentsSpec` of `jdbc`, `odbc` and the `JDBC`/`ODBC` table engines.

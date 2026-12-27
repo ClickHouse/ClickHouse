@@ -2,13 +2,19 @@
 
 #include <Core/Block.h>
 #include <Core/CaseAwareBlockNameMap.h>
+#include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatSettings.h>
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/isValidUTF8.h>
 #include <Common/typeid_cast.h>
+
+#include <Poco/String.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -99,6 +105,10 @@ void collapseCSVHeaderTupleNames(
     bool check_types,
     bool header_detection)
 {
+    /// Leave a header that does not give one type for each name as it is: the caller rejects it.
+    if (check_types && !type_names.empty() && type_names.size() != names.size())
+        return;
+
     struct Candidate
     {
         const ColumnWithTypeAndName * column;
@@ -121,6 +131,9 @@ void collapseCSVHeaderTupleNames(
     if (candidates.empty())
         return;
 
+    using MatchingMode = FormatSettings::InputFormatColumnMatchingCaseSensitivity;
+    const auto matching_mode = format_settings.input_format_column_matching_case_sensitivity;
+
     auto spells = [&](const Candidate & candidate, size_t pos, bool ignore_case)
     {
         if (pos + candidate.num_leaves > names.size())
@@ -135,9 +148,6 @@ void collapseCSVHeaderTupleNames(
         return true;
     };
 
-    using MatchingMode = FormatSettings::InputFormatColumnMatchingCaseSensitivity;
-    const auto matching_mode = format_settings.input_format_column_matching_case_sensitivity;
-
     /// A name that is a column keeps mapping to it, so a run holding one is not collapsed.
     auto names_a_column = [&](const Candidate & candidate, size_t pos)
     {
@@ -149,6 +159,25 @@ void collapseCSVHeaderTupleNames(
                 return true;
         }
         return false;
+    };
+
+    /// Like columns, elements whose names differ only by case cannot be told apart when the case is ignored.
+    auto check_elements_not_ambiguous = [&](const Candidate & candidate, size_t pos)
+    {
+        const auto leaves_begin = leaf_names.begin() + candidate.first_leaf;
+        const auto leaves_end = leaves_begin + candidate.num_leaves;
+        for (size_t k = 0; k < candidate.num_leaves; ++k)
+        {
+            const auto & name = names[pos + k];
+            const auto & leaf = leaf_names[candidate.first_leaf + k];
+            if (matching_mode == MatchingMode::AUTO && name == leaf)
+                continue;
+            if (std::any_of(leaves_begin, leaves_end, [&](const String & other) { return other != leaf && equalsCaseInsensitive(name, other); }))
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Ambiguous field (`{}`) in format header: it can be more than one element of Tuple column `{}`",
+                    name, candidate.column->name);
+        }
     };
 
     auto find_candidate = [&](size_t pos, bool ignore_case) -> const Candidate *
@@ -169,6 +198,8 @@ void collapseCSVHeaderTupleNames(
             }
             found = &candidate;
         }
+        if (found && ignore_case)
+            check_elements_not_ambiguous(*found, pos);
         return found;
     };
 
@@ -217,6 +248,28 @@ void collapseCSVHeaderTupleNames(
     names = std::move(collapsed_names);
     if (collapse_types)
         type_names = std::move(collapsed_type_names);
+}
+
+bool csvHeaderTupleNamesCollide(const NamesAndTypesList & columns, bool ignore_case)
+{
+    auto normalize = [&](const String & name) { return ignore_case ? Poco::toLower(name) : name; };
+
+    UnorderedMapWithMemoryTracking<String, const NameAndTypePair *> name_owners;
+    for (const auto & column : columns)
+        name_owners.emplace(normalize(column.name), &column);
+
+    for (const auto & column : columns)
+    {
+        if (!typeid_cast<const DataTypeTuple *>(column.type.get()))
+            continue;
+        Names element_names;
+        Names element_types;
+        flattenField(column.name, column.type, element_names, element_types);
+        for (const auto & name : element_names)
+            if (name_owners.emplace(normalize(name), &column).first->second != &column)
+                return true;
+    }
+    return false;
 }
 
 }
