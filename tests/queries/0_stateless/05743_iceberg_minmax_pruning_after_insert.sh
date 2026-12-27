@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, long
 # Tag no-fasttest: Iceberg needs Avro.
+# Tag long: six Iceberg tables over local, S3 and Azure storage with 18 queries each take up to ~3 minutes in sanitizer builds.
 
 # The column statistics an INSERT writes into the manifest prune data files by min/max. Four
 # INSERTs write one data file each; a filter matching one file's values prunes the other three.
