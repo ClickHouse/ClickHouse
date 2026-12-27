@@ -25,6 +25,7 @@
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
@@ -32,6 +33,7 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTTLElement.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
@@ -298,9 +300,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
 
-    /// The grants of some settings depend on the engine. A table that is not loaded yet is a stand-in without its name.
-    const String engine = table ? resolveStorageProxyLoading(table)->getName() : String{};
-    getContext()->checkAccess(getRequiredAccess(engine));
+    getContext()->checkAccess(getRequiredAccess(table));
     checkNoRowPolicyForExport(alter, getContext());
 
     if (!table_id)
@@ -636,13 +636,96 @@ BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
     return res;
 }
 
-AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const String & engine) const
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(const ASTs & assignments, const ASTPtr & predicate)
+{
+    /// `_row_exists = 0` (what `DELETE FROM` becomes) reads nothing. The predicate is always checked.
+    ASTs expressions;
+    for (const ASTPtr & assignment_ast : assignments)
+        expressions.push_back(assignment_ast->as<const ASTAssignment &>().expression());
+    if (predicate)
+        expressions.push_back(predicate);
+    return expressions;
+}
+
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterCommand & command)
+{
+    switch (command.type)
+    {
+        case ASTAlterCommand::ADD_COLUMN:
+        case ASTAlterCommand::MODIFY_COLUMN:
+        {
+            if (!command.col_decl)
+                return {};
+            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+            return {declaration.getDefaultExpression(), declaration.getTTL()};
+        }
+        case ASTAlterCommand::UPDATE:
+        {
+            return getExpressionsEvaluatedByUpdate(
+                command.update_assignments->children, command.predicate ? command.predicate->ptr() : nullptr);
+        }
+        case ASTAlterCommand::DELETE:
+        {
+            if (!command.predicate)
+                return {};
+            return {command.predicate->ptr()};
+        }
+        case ASTAlterCommand::MODIFY_TTL:
+        {
+            ASTs expressions;
+            if (!command.ttl)
+                return expressions;
+            for (const auto & child : command.ttl->children)
+            {
+                const auto * element = child->as<ASTTTLElement>();
+                if (!element)
+                {
+                    expressions.push_back(child);
+                    continue;
+                }
+                expressions.push_back(element->ttl());
+                expressions.push_back(element->where());
+                expressions.insert(expressions.end(), element->group_by_key.begin(), element->group_by_key.end());
+                for (const auto & assignment_ast : element->group_by_assignments)
+                    expressions.push_back(assignment_ast->as<const ASTAssignment &>().expression());
+            }
+            return expressions;
+        }
+        default:
+            return {};
+    }
+}
+
+AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
 {
     AccessRightsElements required_access;
     const auto & alter = query_ptr->as<ASTAlterQuery &>();
+
+    /// The grants of some settings depend on the engine. A table that is not loaded yet is a stand-in without its name.
+    const String engine = storage ? resolveStorageProxyLoading(storage)->getName() : String{};
+
+    /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
+    /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
+    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
+    /// have other columns than this host, so its table is not consulted then.
+    NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<ASTAlterCommand &>();
         boost::range::push_back(required_access, getRequiredAccessForCommand(
-            child->as<ASTAlterCommand&>(), alter.getDatabase(), alter.getTable(), engine));
+            command, alter.getDatabase(), alter.getTable(), engine));
+
+        if (const ASTs expressions = getExpressionsEvaluatedByCommand(command); !expressions.empty())
+        {
+            const Names columns_read = getColumnsReadByExpressionsOverTable(
+                expressions, StorageID(alter.getDatabase(), alter.getTable()), storage, getContext(), columns_added_by_statement);
+            if (!columns_read.empty())
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
+        }
+
+        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
+            columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
+    }
     return required_access;
 }
 

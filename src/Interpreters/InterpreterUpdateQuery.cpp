@@ -3,6 +3,7 @@
 
 #include <Access/ContextAccess.h>
 #include <Databases/IDatabase.h>
+#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/InterpreterAlterQuery.h>
@@ -17,6 +18,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 
 
 namespace DB
@@ -78,8 +80,18 @@ BlockIO InterpreterUpdateQuery::execute()
     AccessRightsElements required_access;
     required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
 
+    const ASTs expressions_evaluated
+        = InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(update_query.assignments->children, update_query.predicate);
+
     if (!update_query.cluster.empty())
     {
+        /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
+        /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted.
+        const Names columns_read = getColumnsReadByExpressionsOverTable(
+            expressions_evaluated, StorageID(update_query.getDatabase(), update_query.getTable()), nullptr, getContext());
+        if (!columns_read.empty())
+            required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);
+
         DDLQueryOnClusterParams params;
         params.access_to_check = std::move(required_access);
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
@@ -94,6 +106,12 @@ BlockIO InterpreterUpdateQuery::execute()
 
     /// First check table storage for validations.
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
+
+    /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
+    const Names columns_read = getColumnsReadByExpressionsOverTable(expressions_evaluated, table_id, table, getContext());
+    if (!columns_read.empty())
+        getContext()->checkAccess(AccessType::SELECT, table_id, columns_read);
+
     if (table->isStaticStorage())
         throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is read-only");
 
@@ -106,6 +124,21 @@ BlockIO InterpreterUpdateQuery::execute()
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {}, std::move(guard));
+    }
+
+    /// Add the default database to the table identifiers of the update expressions, e.g. on the right side of `IN`,
+    /// as the other mutation paths do. A separate visitor per expression: the two expressions have separate scopes.
+    if (update_query.predicate)
+    {
+        AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
+        ASTPtr predicate = update_query.predicate->ptr();
+        visitor.visit(predicate);
+    }
+    if (update_query.assignments)
+    {
+        AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
+        ASTPtr assignments = update_query.assignments->ptr();
+        visitor.visit(assignments);
     }
 
     MutationCommands commands;
