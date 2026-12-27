@@ -9,6 +9,7 @@ node1 = cluster.add_instance(
     main_configs=[
         "configs/config_replicated_default.xml",
         "configs/table_engines_require_grant.xml",
+        "configs/named_collections.xml",
     ],
     user_configs=["configs/settings.xml"],
     with_zookeeper=True,
@@ -22,6 +23,7 @@ node2 = cluster.add_instance(
     main_configs=[
         "configs/config_replicated_default.xml",
         "configs/default_database.xml",
+        "configs/named_collections.xml",
     ],
     user_configs=["configs/settings.xml"],
     with_zookeeper=True,
@@ -185,3 +187,32 @@ def test_implicit_engine_requires_grant(started_cluster):
     node1.query("DROP DATABASE test_grant_local SYNC")
     node1.query("DROP DATABASE test_grant_cluster ON CLUSTER 'default' SYNC")
     node1.query("DROP USER restricted")
+
+
+def test_implicit_engine_authorizes_collection_name(started_cluster):
+    """With the implicit Replicated engine, `collection_name` of an ON CLUSTER query is authorized and replayed on the
+    other hosts like with an explicit `ENGINE = Replicated`."""
+
+    node1.query("DROP USER IF EXISTS collection_user ON CLUSTER 'default'")
+    node1.query("CREATE USER collection_user ON CLUSTER 'default'")
+    node1.query(
+        "GRANT ON CLUSTER 'default' CREATE DATABASE ON *.*, DROP DATABASE ON *.*, CLUSTER ON *.*, TABLE ENGINE ON * TO collection_user"
+    )
+
+    query = "CREATE DATABASE test_collection_implicit ON CLUSTER 'default' SETTINGS collection_name = 'db_auth'"
+    error = node1.query_and_get_error(query, user="collection_user")
+    assert "ACCESS_DENIED" in error, error
+    assert "db_auth" in error, error
+
+    node1.query("GRANT ON CLUSTER 'default' NAMED COLLECTION ON db_auth TO collection_user")
+    node1.query(query, user="collection_user")
+    for node in [node1, node2]:
+        assert (
+            node.query(
+                "SELECT engine FROM system.databases WHERE name = 'test_collection_implicit'"
+            ).strip()
+            == "Replicated"
+        )
+
+    node1.query("DROP DATABASE test_collection_implicit ON CLUSTER 'default' SYNC")
+    node1.query("DROP USER collection_user ON CLUSTER 'default'")

@@ -5103,6 +5103,22 @@ BlockIO InterpreterCreateQuery::execute()
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
     }
 
+    /// `CREATE DATABASE` without an `ENGINE` clause that gets `Replicated` from `default_database_engine` is written down as
+    /// an explicit `ENGINE = Replicated` before anything inspects the query: the access check, the named collections that
+    /// `ON CLUSTER` authorizes and replays on the other hosts (`collection_name`), and the query sent there all see the same
+    /// engine as `createDatabase` creates. The implicit `Atomic` is left implicit, as it always was.
+    if (is_create_database && !create.attach && (!create.storage || !create.storage->engine)
+        && getDefaultDatabaseEngineName(create.getDatabase(), getContext()) == "Replicated")
+    {
+        if (!create.storage)
+            create.set(create.storage, make_intrusive<ASTStorage>());
+        auto engine = make_intrusive<ASTFunction>();
+        engine->name = "Replicated";
+        engine->setNoEmptyArgs(true);
+        create.storage->set(create.storage->engine, engine);
+        create.storage->normalizeChildrenOrder();
+    }
+
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
         if (create.attach_as_replicated.has_value())
@@ -5223,21 +5239,11 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
         }
     }
 
-    /// `CREATE DATABASE` without an `ENGINE` clause gets the engine of `default_database_engine` in `createDatabase`, which
-    /// runs after this check (and, for `ON CLUSTER`, on the hosts that do not run the query as this user), so the implicit
-    /// engine is authorized here like an explicit one. `Atomic`, the default, has always been allowed without a grant.
-    String engine_name;
+    /// An implicit `Replicated` database engine is already explicit here (see `execute`). `Atomic`, the implicit default,
+    /// has always been allowed without a grant.
     if (create.storage && create.storage->engine)
-        engine_name = create.storage->engine->name;
-    else if (!create.table && !create.attach)
     {
-        engine_name = getDefaultDatabaseEngineName(create.getDatabase(), getContext());
-        if (engine_name == "Atomic")
-            engine_name.clear();
-    }
-
-    if (!engine_name.empty())
-    {
+        const String & engine_name = create.storage->engine->name;
         auto required_before = required_access;
         /// `CREATE DATABASE ... ON CLUSTER` checks `CLUSTER` before these.
         if (!create.cluster.empty() && !create.table)

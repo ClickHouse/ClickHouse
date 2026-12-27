@@ -1,0 +1,7 @@
+<clickhouse>
+    <named_collections>
+        <db_auth>
+            <cluster_username>default</cluster_username>
+        </db_auth>
+    </named_collections>
+</clickhouse>
