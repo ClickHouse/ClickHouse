@@ -262,10 +262,10 @@ const MapWithMemoryTracking<String, Entry> & scalarFunctions()
                     if (arguments.size() == 2)
                         return parts;
                     /// An indexed split still returns an array of strings, with at most one element.
-                    /// Negative indices must not count from the end, as arraySlice normally does.
+                    /// Clamp the offset to avoid counting from the end. Negative and `NULL` indices select zero elements.
                     ASTPtr index = arguments[2];
                     ASTPtr offset = makeASTFunction("plus", makeASTFunction("greatest", index->clone(), litI(0)), litI(1));
-                    ASTPtr length = makeASTFunction("if", makeASTFunction("less", index, litI(0)), litI(0), litI(1));
+                    ASTPtr length = makeASTFunction("if", makeASTFunction("greaterOrEquals", index, litI(0)), litI(1), litI(0));
                     return makeASTFunction("arraySlice", parts, offset, length);
                 }});
         result.emplace(
