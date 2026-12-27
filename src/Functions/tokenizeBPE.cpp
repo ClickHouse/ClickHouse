@@ -42,7 +42,7 @@ public:
                     "Argument {} of function {} must be a constant string naming a BPE vocabulary", argument + 1, function_name);
 
             /// Vocabularies are declared in the server configuration.
-            vocabulary = BPEVocabularyFactory::instance().get(column->getValue<String>(), Context::getGlobalContextInstance()->getConfigRef());
+            vocabulary = BPEVocabularyFactory::instance().get(column->getValue<String>(), Context::getGlobalContextInstance()->getConfigRefSlow());
         });
         return vocabulary;
     }
