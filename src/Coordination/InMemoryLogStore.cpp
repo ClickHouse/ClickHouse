@@ -85,7 +85,8 @@ nuraft::ptr<std::vector<nuraft::ptr<nuraft::log_entry>>> InMemoryLogStore::log_e
             }
             src = entry->second;
         }
-        (*ret)[cc++] = makeClone(src);
+        (*ret)[cc] = makeClone(src);
+        ++cc;
     }
     return ret;
 }

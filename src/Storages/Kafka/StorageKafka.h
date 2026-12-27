@@ -51,8 +51,9 @@ public:
 
     void startup() override;
     void shutdown(bool is_drop) override;
-
-    void renameInMemory(const StorageID & new_table_id) override;
+    /// Stops consuming but keeps `shutdown_called` unset, so inserts into the table still publish.
+    void stopBackgroundWrites() override;
+    bool hasBackgroundWrites() const override { return true; }
 
     void read(
         QueryPlan & query_plan,

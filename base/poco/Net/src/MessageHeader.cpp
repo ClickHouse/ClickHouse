@@ -20,6 +20,8 @@
 #include "Poco/StringTokenizer.h"
 #include "Poco/Base64.h"
 #include "Poco/UTF8Encoding.h"
+#include <string_view>
+#include <utility>
 
 
 namespace Poco {
@@ -293,7 +295,10 @@ void MessageHeader::quote(const std::string& value, std::string& result, bool al
 }
 
 
-void MessageHeader::decodeRFC2047(const std::string& ins, std::string& outs, const std::string& charset_to) 
+namespace
+{
+
+bool tryDecodeRFC2047(const std::string & ins, std::string & outs, const std::string & charset_to)
 {
 	std::string tempout;
 	StringTokenizer tokens(ins, "?");
@@ -305,7 +310,10 @@ void MessageHeader::decodeRFC2047(const std::string& ins, std::string& outs, con
 	if (encoding == "B") 
 	{
 		// Base64 encoding.
-		tempout = Poco::base64Decode(text);
+		auto decoded = Poco::tryBase64Decode(text);
+		if (!decoded)
+			return false;
+		tempout = std::move(*decoded);
 	}
 	else if (encoding == "Q") 
 	{
@@ -350,86 +358,63 @@ void MessageHeader::decodeRFC2047(const std::string& ins, std::string& outs, con
 	{
 		// Wrong encoding
 		outs = ins;
-		return;
+		return true;
 	}
 
-	// convert to the right charset.
-	if (charset != charset_to) 
+	if (charset != charset_to)
 	{
-		try 
+		auto enc = TextEncoding::find(charset);
+		auto dec = TextEncoding::find(charset_to);
+		if (enc && dec)
 		{
-			TextEncoding& enc = TextEncoding::byName(charset);
-			TextEncoding& dec = TextEncoding::byName(charset_to);
-			TextConverter converter(enc, dec);
+			TextConverter converter(*enc, *dec);
 			converter.convert(tempout, outs);
-		}
-		catch (...) 
-		{
-			// FIXME: Unsupported encoding...
-			outs = tempout;
+			return true;
 		}
 	}
-	else 
-	{
-		// Not conversion necessary.
-		outs = tempout;
-	}
+	outs = std::move(tempout);
+	return true;
+}
+
+}
+
+
+void MessageHeader::decodeRFC2047(const std::string & ins, std::string & outs, const std::string & charset_to)
+{
+	if (!tryDecodeRFC2047(ins, outs, charset_to))
+		throw DataFormatException();
 }
 
 
 std::string MessageHeader::decodeWord(const std::string& text, const std::string& charset)
 {
-	std::string outs, tmp = text;
-	do {
-		std::string tmp2;
-		// find the beginning of the next rfc2047 chunk 
-		size_t pos = tmp.find("=?");
-		if (pos == std::string::npos) {
-			// No more found, return
-			outs += tmp;
+	std::string outs;
+	std::string_view remaining(text);
+	while (!remaining.empty())
+	{
+		const auto start = remaining.find("=?");
+		if (start == std::string_view::npos)
 			break;
-		}
-
-		// check if there are standard text before the rfc2047 chunk, and if so, copy it.
-		if (pos > 0) {
-			outs += tmp.substr(0, pos);
-		}
-
-		// remove text already copied.
-		tmp = tmp.substr(pos + 2);
-
-		// find the first separator
-		size_t pos1 = tmp.find("?");
-		if (pos1 == std::string::npos) {
-			// not found.
-			outs += tmp;
+		const auto charset_end = remaining.find('?', start + 2);
+		if (charset_end == std::string_view::npos)
 			break;
-		}
-
-		// find the second separator
-		size_t pos2 = tmp.find("?", pos1 + 1);
-		if (pos2 == std::string::npos) {
-			// not found
-			outs += tmp;
+		const auto encoding_end = remaining.find('?', charset_end + 1);
+		if (encoding_end == std::string_view::npos)
 			break;
-		}
-
-		// find the end of the actual rfc2047 chunk
-		size_t pos3 = tmp.find("?=", pos2 + 1);
-		if (pos3 == std::string::npos) {
-			// not found.
-			outs += tmp;
+		const auto word_end = remaining.find("?=", encoding_end + 1);
+		if (word_end == std::string_view::npos)
 			break;
 
-		}
-		// At this place, there are a valid rfc2047 chunk, so decode and copy the result.
-		decodeRFC2047(tmp.substr(0, pos3), tmp2, charset);
-		outs += tmp2;
-
-		// Jump at the rest of the string and repeat the whole process.
-		tmp = tmp.substr(pos3 + 2);
-	} while (true);
-
+		outs.append(remaining.substr(0, start));
+		const auto word = remaining.substr(start + 2, word_end - start - 2);
+		std::string decoded;
+		if (tryDecodeRFC2047(std::string(word), decoded, charset))
+			outs += decoded;
+		else
+			outs.append(remaining.substr(start, word_end + 2 - start));
+		remaining.remove_prefix(word_end + 2);
+	}
+	outs.append(remaining);
 	return outs;
 }
 

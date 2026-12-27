@@ -54,10 +54,32 @@ struct AggregateFunctionRowSelection
         /// The row with the largest value of argument `ordering_argument`, or the smallest unless `largest`,
         /// and of several rows with that value the first, as for `argMax`, `argMin`, `max` and `min`.
         BestRow,
+        /// The distinct rows: a row whose arguments have the bytes of a row that the group already has leaves
+        /// the result unchanged, as for `uniq`, `groupUniqArray` and `groupBitOr`.
+        DistinctRows,
     };
 
     Kind kind = Kind::AllRows;
     size_t ordering_argument = 0;
     bool largest = false;
+
+    /// Whether a row whose arguments have the bytes of a row that the group already has leaves the result
+    /// unchanged, so that a caller may skip it. Of such rows a skip keeps the first, which `any` returns and
+    /// the best row prefers on a tie.
+    [[nodiscard]] bool ignoresRepeatedRows() const
+    {
+        return kind == Kind::AnyRow || kind == Kind::BestRow || kind == Kind::DistinctRows;
+    }
+
+    /// The selection of a combinator that hands a row to `nested`'s function or skips it by the row's own
+    /// arguments, as `-If` and `-Null` do. A repeated row passes as the row it repeats did, so the combinator
+    /// ignores repeated rows when the nested function does. It selects no best row, because it changes which
+    /// rows compete.
+    [[nodiscard]] static AggregateFunctionRowSelection ofRowFilter(const AggregateFunctionRowSelection & nested)
+    {
+        if (nested.ignoresRepeatedRows())
+            return {.kind = Kind::DistinctRows};
+        return {};
+    }
 };
 }

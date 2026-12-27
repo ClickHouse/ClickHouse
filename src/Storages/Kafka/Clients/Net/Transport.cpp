@@ -47,15 +47,20 @@ void InterruptionScope::throwIfRequested(std::string_view operation)
 WakeupSource::WakeupSource()
 {
     int fds[2];
+#ifndef OS_DARWIN
+    if (::pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0)
+        throw Exception(ErrorKind::Connection, "Cannot create pipe: {}", errnoToString());
+#else
     if (::pipe(fds) != 0)
         throw Exception(ErrorKind::Connection, "Cannot create pipe: {}", errnoToString());
-    read_fd = fds[0];
-    write_fd = fds[1];
     for (int fd : fds)
     {
         ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL) | O_NONBLOCK);
         ::fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
+#endif
+    read_fd = fds[0];
+    write_fd = fds[1];
 }
 
 WakeupSource::~WakeupSource()

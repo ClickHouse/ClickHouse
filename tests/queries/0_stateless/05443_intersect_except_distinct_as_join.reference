@@ -24,6 +24,9 @@ a	String
 10
 -- The empty probe side stops LEFT ANTI from reading the build side.
 0
+-- A probe side with a few rows starts the build at once, without waiting for the end of the probe side.
+3
+3
 -- A join that spills gives the same result.
 6000	29997000
 6000	29997000

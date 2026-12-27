@@ -22,7 +22,8 @@ class SipHash;
 namespace DB
 {
 
-static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 1024;
+/// Many older models reject values above 4096, which is why it was chosen.
+static constexpr UInt64 DEFAULT_AI_MAX_TOKENS = 4096;
 
 /// Logical type of an AI-function parameter. The parameter map is `Map(String, String)`, so every
 /// value arrives as a `String`; the kind tells the resolver how to parse each one into its real type
@@ -62,7 +63,7 @@ public:
     void checkAccessOnBuild() const override
     {
         access_check.check(access_type);
-        throwIfNotAllowed(context);
+        throwIfNotAllowed(context, getName());
     }
 
     [[nodiscard]] bool isStateful() const override { return true; }
@@ -106,6 +107,8 @@ public:
         SecretString api_key;
         String api_version;
         HTTPHeaderEntries headers;
+        /// The `openai` provider sends the output limit as `max_completion_tokens` instead of `max_tokens`.
+        bool use_max_completion_tokens = false;
 
         /// Adds the fields that decide where a request goes and on whose behalf: provider, endpoint, API version
         /// API key and request headers. The collection name is left out, so collections with the same connection share responses.
@@ -161,7 +164,8 @@ public:
 
     /// Throws if `allow_ai_functions` is disabled, or if the context analyzes expressions that are executed in the
     /// background (mutations, expressions stored in a table definition), where `checkHasUser` throws.
-    static void throwIfNotAllowed(const ContextPtr & context);
+    /// Otherwise records the function as a `DistributedPlanLocalObject`, because a worker task of `make_distributed_plan` has no user.
+    static void throwIfNotAllowed(const ContextPtr & context, std::string_view function_name);
 
     /// Result of `embedTexts`. `embeddings` is aligned 1:1 with the `inputs` argument of `embedTexts`. An
     /// entry is empty when that input was not embedded (quota exceeded, or a failed request with

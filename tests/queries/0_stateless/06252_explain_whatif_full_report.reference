@@ -4,7 +4,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <est_bytes>
 
 (none):
   status:       not_applicable
@@ -16,12 +16,12 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <est_bytes>
 
 With idx_b (minmax, hypothetical):
   status:       applicable
   marks:        1
-  est_bytes:    839.00 B
+  est_bytes:    <est_bytes>
   skip_ratio:   99.0%
 
 Estimation:
@@ -29,7 +29,7 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    100 / 100
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 -- 3. one bloom_filter index that skips nothing
 Baseline (after PK + partition + existing indexes):
@@ -37,12 +37,12 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <est_bytes>
 
 With idx_d (bloom_filter, hypothetical):
   status:       applicable
   marks:        100
-  est_bytes:    81.98 KiB
+  est_bytes:    <est_bytes>
   skip_ratio:   0.0%
 
 Estimation:
@@ -50,7 +50,7 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    100 / 100
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 -- 4. an index estimate from a sample, with marks_span
 Baseline (after PK + partition + existing indexes):
@@ -58,13 +58,13 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <est_bytes>
 
 With idx_b (minmax, hypothetical):
   status:       applicable
   marks:        60
   marks_span:   45 to 75
-  est_bytes:    49.19 KiB
+  est_bytes:    <est_bytes>
   skip_ratio:   40.0%
 
 Estimation:
@@ -72,7 +72,7 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    34 / 100
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 -- 5. two indexes, with the combined row
 Baseline (after PK + partition + existing indexes):
@@ -80,12 +80,12 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <est_bytes>
 
 With idx_b (minmax, hypothetical):
   status:       applicable
   marks:        1
-  est_bytes:    839.00 B
+  est_bytes:    <est_bytes>
   skip_ratio:   99.0%
 
 Estimation:
@@ -93,12 +93,12 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    100 / 100
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 With idx_c (bloom_filter, hypothetical):
   status:       applicable
   marks:        3
-  est_bytes:    2.46 KiB
+  est_bytes:    <est_bytes>
   skip_ratio:   97.0%
 
 Estimation:
@@ -106,12 +106,12 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    100 / 100
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 (combined: idx_b, idx_c):
   status:       applicable
   marks:        0
-  est_bytes:    0.00 B
+  est_bytes:    <est_bytes>
   skip_ratio:   100.0%
 
 Estimation:
@@ -119,7 +119,7 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    100 / 100
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 -- 6. an index that the filter cannot use
 Baseline (after PK + partition + existing indexes):
@@ -127,7 +127,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <est_bytes>
 
 With idx_d (minmax, hypothetical):
   status:       not_applicable
@@ -139,7 +139,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       20
   rows:        2000
-  est_bytes:   9.96 KiB
+  est_bytes:   <est_bytes>
 
 With idx_b (minmax, hypothetical):
   status:       applicable
@@ -155,7 +155,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <est_bytes>
 
 With idx_b (minmax, hypothetical):
   status:       applicable
@@ -170,7 +170,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       200
   rows:        2000
-  est_bytes:   26.04 KiB
+  est_bytes:   <est_bytes>
 
 With p_b (normal projection, hypothetical):
   status:       applicable
@@ -185,7 +185,7 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    200 / 200
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 -- 10. a normal projection, not chosen
 Baseline (after PK + partition + existing indexes):
@@ -193,7 +193,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       10
   rows:        100
-  est_bytes:   1.30 KiB
+  est_bytes:   <est_bytes>
 
 With p_b (normal projection, hypothetical):
   status:       applicable
@@ -208,7 +208,7 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    200 / 200
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 -- 11. a normal projection, too close to call
 Baseline (after PK + partition + existing indexes):
@@ -216,7 +216,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       1
   rows:        10
-  est_bytes:   133.00 B
+  est_bytes:   <est_bytes>
 
 With p_b (normal projection, hypothetical):
   status:       applicable
@@ -232,7 +232,7 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    34 / 200
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 -- 12. an aggregate projection, chosen
 Baseline (after PK + partition + existing indexes):
@@ -240,7 +240,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       100
   rows:        10000
-  est_bytes:   81.98 KiB
+  est_bytes:   <est_bytes>
 
 With p_agg (aggregate projection, hypothetical):
   status:       applicable
@@ -255,7 +255,7 @@ Estimation:
   empirical_status: ok
   sampled_parts:    1 / 1
   sampled_marks:    100 / 100
-  elapsed_us:       <elapsed>
+  elapsed_us:       <elapsed_us>
 
 -- 13. a projection estimate that max_rows_to_read stops
 Baseline (after PK + partition + existing indexes):
@@ -263,7 +263,7 @@ Baseline (after PK + partition + existing indexes):
   parts:       1
   marks:       10
   rows:        100
-  est_bytes:   1.30 KiB
+  est_bytes:   <est_bytes>
 
 With p_b (normal projection, hypothetical):
   status:       applicable
@@ -273,3 +273,5 @@ Estimation:
   empirical_status: unsupported
   empirical_reason: The estimate would read 340 rows, over max_rows_to_read = 200 (a sample keeps at least ~30 granules and one per part)
 
+-- 14. est_bytes is the bytes of a row of the table times the rows read, and an index scales it by its marks
+1

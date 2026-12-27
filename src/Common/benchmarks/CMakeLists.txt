@@ -2,7 +2,6 @@ clickhouse_add_microbenchmark(integer_hash_tables_and_hashes
     SOURCES integer_hash_tables_and_hashes.cpp
     LIBRARIES
         clickhouse_common_io
-        ch_contrib::wyhash
         ch_contrib::farmhash
         ch_contrib::xxHash)
 
