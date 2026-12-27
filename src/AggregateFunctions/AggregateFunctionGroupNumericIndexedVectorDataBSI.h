@@ -252,7 +252,7 @@ public:
         if (integer_bit_num > MAX_INTEGER_BIT_NUM || fraction_bit_num > MAX_FRACTION_BIT_NUM)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "integer_bit_num({}) and fraction_bit_num({}) must <= {} and {} respectly",
+                "integer_bit_num({}) and fraction_bit_num({}) must <= {} and {} respectively",
                 integer_bit_num,
                 fraction_bit_num,
                 MAX_INTEGER_BIT_NUM,

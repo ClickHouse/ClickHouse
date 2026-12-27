@@ -85,7 +85,7 @@ public:
         /// Also covers needles longer than the haystack (the loop body never runs).
         if (haystack_size < needle_size + 8)
         {
-            for (const UInt8 * pos = haystack; pos + needle_size <= haystack_end; ++pos)
+            for (const UInt8 * pos = haystack; static_cast<size_t>(haystack_end - pos) >= needle_size; ++pos)
             {
                 sz_cptr_t c = needle;
                 sz_cptr_t p = reinterpret_cast<sz_cptr_t>(pos);
@@ -204,7 +204,7 @@ public:
             return true;
 
 #if defined(__AVX2__) || CH_SIMD_ARM
-        if (pos + N <= haystack_end)
+        if (static_cast<size_t>(haystack_end - pos) >= N)
         {
             const auto v_haystack = vecLoad(pos);
             const auto v_against_l = vecCmpeq(v_haystack, cachel);
@@ -273,7 +273,7 @@ public:
         /// Also covers needles longer than the haystack (the loop body never runs).
         if (haystack_size < needle_size + 16)
         {
-            for (const UInt8 * pos = haystack; pos + needle_size <= haystack_end; ++pos)
+            for (const UInt8 * pos = haystack; static_cast<size_t>(haystack_end - pos) >= needle_size; ++pos)
             {
                 if (*pos == l || *pos == u)
                 {
@@ -295,7 +295,7 @@ public:
         while (haystack <= last_start)
         {
 #if defined(__AVX2__) || CH_SIMD_ARM
-            if (haystack + N <= haystack_end)
+            if (static_cast<size_t>(haystack_end - haystack) >= N)
             {
                 const auto v_haystack = vecLoad(haystack);
                 const auto v_against_l = vecCmpeq(v_haystack, patl);
@@ -315,7 +315,7 @@ public:
                 if (haystack > last_start)
                     return haystack_end;
 
-                if (haystack + N <= haystack_end)
+                if (static_cast<size_t>(haystack_end - haystack) >= N)
                 {
                     const auto v_haystack_offset = vecLoad(haystack);
                     const auto v_against_l_offset = vecCmpeq(v_haystack_offset, cachel);

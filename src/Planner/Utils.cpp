@@ -10,6 +10,8 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/transformTypesRecursively.h>
 #include <DataTypes/TypeTree.h>
 
 #include <Columns/getLeastSuperColumn.h>
@@ -49,6 +51,7 @@
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 
+#include <Common/DateLUTImpl.h>
 #include <Core/Settings.h>
 
 #include <Planner/CollectSets.h>
@@ -157,6 +160,44 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
 namespace
 {
 
+/// `equals` ignores a `Decimal` precision and a captured time zone, which a CAST between `equals` types only relabels;
+/// a leaf that differs in anything else, `JSON` included (its CAST can re-parse the values), keeps the branch's type
+/// for the whole column.
+DataTypePtr adoptCommonLeaf(const DataTypePtr & left, const DataTypePtr & right)
+{
+    if (WhichDataType(left).isDateTimeOrDateTime64())
+    {
+        const auto * left_zone = dynamic_cast<const TimezoneMixin *>(left.get());
+        const auto * right_zone = dynamic_cast<const TimezoneMixin *>(right.get());
+        if (left->getName() == right->getName() && left_zone && right_zone
+            && left_zone->getTimeZone().getTimeZone() == right_zone->getTimeZone().getTimeZone())
+            return left;
+        return right->equals(*left) ? right : nullptr;
+    }
+    if (isDecimal(left))
+        return left->getName() == right->getName() ? left : (right->equals(*left) ? right : nullptr);
+    return left->getName() == right->getName() ? left : nullptr;
+}
+
+/// A CAST between two `Variant` types matches their alternatives by name.
+bool changesVariant(const DataTypePtr & branch_type, const DataTypePtr & target_type)
+{
+    if (branch_type.get() == target_type.get())
+        return false;
+    if (isVariant(branch_type))
+        return true;
+    for (size_t i = 0; i < branch_type->getNumberOfChildren(); ++i)
+        if (changesVariant(branch_type->getChild(i), target_type->getChild(i)))
+            return true;
+    return false;
+}
+
+DataTypePtr getBranchTargetType(const DataTypePtr & branch_type, const DataTypePtr & common_type)
+{
+    auto target = replaceNestedTypesInPair(branch_type, common_type, adoptCommonLeaf);
+    return target && !changesVariant(branch_type, target) ? target : branch_type;
+}
+
 /// Collect a type together with all its nested types, in pre-order.
 DataTypes flattenTypeTree(const DataTypePtr & type)
 {
@@ -205,28 +246,43 @@ void addConvertingToCommonHeaderActionsIfNeeded(
         auto & query_node_plan = query_plans[i];
         const auto & plan_header = *query_node_plan->getCurrentHeader();
 
-        /// blocksHaveEqualStructure() and makeConvertingActions() do not see the canUnsignedBeSigned flag.
-        bool needs_conversion = !blocksHaveEqualStructure(plan_header, union_common_header);
-        std::vector<size_t> positions_to_force_cast;
-        if (plan_header.columns() == union_common_header.columns())
+        Block target_header = union_common_header;
+        VectorWithMemoryTracking<size_t> positions_to_cast;
+        if (plan_header.columns() == target_header.columns())
         {
-            for (size_t column = 0; column < union_common_header.columns(); ++column)
+            for (size_t position = 0; position < target_header.columns(); ++position)
             {
-                if (convertingToCommonHeaderOnlyStripsSupertypeFlags(
-                        plan_header.getByPosition(column).type, union_common_header.getByPosition(column).type))
+                const auto & branch = plan_header.getByPosition(position);
+                auto & target = target_header.getByPosition(position);
+                if (branch.type.get() == target.type.get() || !branch.type->equals(*target.type))
+                    continue;
+
+                /// `blocksHaveEqualStructure` and `makeConvertingActions` do not see the canUnsignedBeSigned flag.
+                if (convertingToCommonHeaderOnlyStripsSupertypeFlags(branch.type, target.type))
                 {
-                    positions_to_force_cast.push_back(column);
-                    needs_conversion = true;
+                    positions_to_cast.push_back(position);
+                    continue;
+                }
+
+                auto adopted = getBranchTargetType(branch.type, target.type);
+                if (adopted.get() != branch.type.get())
+                {
+                    target.type = adopted;
+                    positions_to_cast.push_back(position);
+                }
+                else
+                {
+                    target.type = branch.type;
                 }
             }
         }
 
-        if (!needs_conversion)
+        if (blocksHaveEqualStructure(plan_header, target_header) && positions_to_cast.empty())
             continue;
 
         auto actions_dag = ActionsDAG::makeConvertingActions(
-            query_node_plan->getCurrentHeader()->getColumnsWithTypeAndName(),
-            union_common_header.getColumnsWithTypeAndName(),
+            plan_header.getColumnsWithTypeAndName(),
+            target_header.getColumnsWithTypeAndName(),
             ActionsDAG::MatchColumnsMode::Position,
             context,
             false /*ignore_constant_values*/,
@@ -234,9 +290,11 @@ void addConvertingToCommonHeaderActionsIfNeeded(
             nullptr /*new_names*/);
 
         auto & outputs = actions_dag.getOutputs();
-        for (size_t position : positions_to_force_cast)
+        for (size_t position : positions_to_cast)
         {
-            const auto & target = union_common_header.getByPosition(position);
+            const auto & target = target_header.getByPosition(position);
+            if (outputs[position]->result_type.get() == target.type.get())
+                continue;
             const auto & cast_node = actions_dag.addCast(*outputs[position], target.type, {}, context);
             outputs[position] = &actions_dag.addAlias(cast_node, target.name);
         }

@@ -2001,6 +2001,7 @@ class JobConfigs:
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
                 "./tests/config/config.d/filesystem_isolation.xml",
+                "./tests/config/config.d/small_caches.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",
@@ -2069,6 +2070,7 @@ class JobConfigs:
                 "./tests/config/config.d/zookeeper.xml",
                 "./tests/config/config.d/macros.xml",
                 "./tests/config/config.d/filesystem_isolation.xml",
+                "./tests/config/config.d/small_caches.xml",
                 # `run-fuzzer.sh` starts the S3 emulator with it
                 "./ci/jobs/scripts/functional_tests/setup_seaweedfs.sh",
                 "./tests/config/config.d/jemalloc_enable_global_profiler.yaml",

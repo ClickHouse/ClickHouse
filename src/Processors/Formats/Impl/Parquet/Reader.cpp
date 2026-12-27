@@ -412,6 +412,9 @@ void Reader::init(const ReadOptions & options_, const Block & sample_block_, For
 
 const parq::FileMetaData Reader::empty_file_metadata{};
 
+/// The largest adaptive footer read, and the most bytes before the footer that `readFileFooter` keeps for the prefetcher.
+static constexpr size_t max_kept_bytes_before_footer = 2ul << 20;
+
 std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher, size_t footer_read_size)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ParquetFooterReadMicroseconds);
@@ -428,7 +431,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     /// A second read of a local file or a locally cached tail is cheap; elsewhere one adaptive-size read usually covers the footer.
     if (footer_read_size == 0)
     {
-        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, 2ul << 20));
+        const size_t adaptive_read_size = std::min(file_size, std::clamp<size_t>(file_size / 100, 128ul << 10, max_kept_bytes_before_footer));
         const bool second_read_is_cheap = prefetcher.isLocalFile()
             || prefetcher.isRangeCachedLocally(file_size - adaptive_read_size, adaptive_read_size);
         footer_read_size = second_read_is_cheap ? 64ul << 10 : adaptive_read_size;
@@ -436,7 +439,7 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
     /// The read must cover at least the 8-byte trailer (metadata size + magic) so the offsets below
     /// don't underflow; an explicit `footer_read_size` smaller than that is bumped up to 8.
     size_t initial_read_size = std::min(file_size, std::max<size_t>(footer_read_size, 8));
-    PODArray<char> buf(initial_read_size);
+    PaddedPODArray<char> buf(initial_read_size);
     prefetcher.readSync(buf.data(), initial_read_size, file_size - initial_read_size);
 
     if (memcmp(buf.data() + initial_read_size - 4, "PAR1", 4) != 0)
@@ -465,6 +468,25 @@ std::shared_ptr<const FileFooter> Reader::readFileFooter(Prefetcher & prefetcher
         footer->metadata, footer->serialized.data(), footer->serialized.size(), footer->column_chunk_offsets);
     checkSchemaElementEnums(footer->metadata);
     checkSchemaTree(footer->metadata);
+
+    /// The bytes before the footer are usually the page index and the last bloom filters.
+    if (metadata_size + 8 < initial_read_size)
+    {
+        size_t bytes_before_footer = initial_read_size - metadata_size - 8;
+        size_t tail_offset = file_size - initial_read_size;
+        if (initial_read_size <= max_kept_bytes_before_footer)
+        {
+            buf.resize(bytes_before_footer);
+            prefetcher.keepTail(tail_offset, std::move(buf));
+        }
+        else
+        {
+            size_t kept_bytes = std::min(bytes_before_footer, max_kept_bytes_before_footer);
+            PaddedPODArray<char> kept(kept_bytes);
+            memcpy(kept.data(), buf.data() + bytes_before_footer - kept_bytes, kept_bytes);
+            prefetcher.keepTail(tail_offset + bytes_before_footer - kept_bytes, std::move(kept));
+        }
+    }
     return footer;
 }
 
@@ -775,8 +797,20 @@ const VectorWithMemoryTracking<std::pair<UInt64, size_t>> * Reader::getRowGroupS
     return getRowGroupStarts(*file_footer, *shared_column_chunks).get();
 }
 
-void Reader::getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle & hyperrectangle, bool only_spatial_bbox) const
+/// Only float statistics can hide a value from their own min/max: per parquet.thrift, NaN is
+/// excluded from min/max, and a reader must assume NaNs are present unless a nan count says otherwise.
+static bool typeMayHoldNaN(const IDataType & type)
 {
+    return WhichDataType(removeLowCardinalityAndNullable(type.getPtr())).isFloat();
+}
+
+void Reader::getHyperrectangleForRowGroup(
+    size_t row_group_idx,
+    Hyperrectangle & hyperrectangle,
+    VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan,
+    bool only_spatial_bbox) const
+{
+    bounds_may_hide_nan.assign(hyperrectangle.size(), 0);
     for (const PrimitiveColumnInfo & column_info : primitive_columns)
     {
         const bool used_by_static_condition
@@ -810,6 +844,10 @@ void Reader::getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle &
             const auto & converter = column_info.decoder.fixed_size_converter;
             if (!(nullable && always_null) && (!has_min || !has_max) && converter && converter->statsNeedBothBounds())
                 continue;
+
+            bounds_may_hide_nan[column_info.idx_in_output_block] = !(nullable && always_null)
+                && typeMayHoldNaN(output_block_type)
+                && !(column_meta.statistics.__isset.nan_count && column_meta.statistics.nan_count == 0);
 
             setRangeFromStatistics(
                 range, column_info, output_block_type,
@@ -1664,6 +1702,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         size_t start_global_row_idx = 0;
         std::pair<size_t, size_t> requested_rows_slice {0, 0};
         Hyperrectangle hyperrectangle;
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan;
         std::optional<Range> top_k_sort_column_range;
     };
     VectorWithMemoryTracking<RowGroupCandidate> candidates;
@@ -1730,6 +1769,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         }
 
         Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan(extended_sample_block.columns(), 0);
         if ((options.format.parquet.filter_push_down && format_filter_info->key_condition)
             || !spatial_key_conditions.empty() || join_runtime_filter_key_condition)
         {
@@ -1737,7 +1777,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             /// escape hatch for malformed non-spatial stats: spatial pruning builds its own
             /// hyperrectangle from the four bbox primitives only.
             bool only_spatial_bbox = !options.format.parquet.filter_push_down || !format_filter_info->key_condition;
-            getHyperrectangleForRowGroup(row_group_idx, hyperrectangle, only_spatial_bbox);
+            getHyperrectangleForRowGroup(row_group_idx, hyperrectangle, bounds_may_hide_nan, only_spatial_bbox);
         }
         /// `canSkipFile` matches ranges kept by different queries by position, which must be the same row group for every
         /// query: no `continue` that depends on the query may come before this push (hence no recording with `rows_to_read`).
@@ -1745,7 +1785,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         {
             for (auto & column : key_condition_column_ranges)
             {
-                const Range & range = hyperrectangle[column.idx];
+                /// The kept ranges cannot say that the bounds hide a NaN, so such a column is kept as unknown.
+                const Range range = bounds_may_hide_nan[column.idx] ? Range::createWholeUniverse() : hyperrectangle[column.idx];
                 const size_t range_bytes = sizeof(Range) + heapBytesOfField(range.left) + heapBytesOfField(range.right);
                 column.ranges.push_back(range);
                 column.bytes += range_bytes;
@@ -1765,12 +1806,13 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         if (options.format.parquet.filter_push_down && format_filter_info->key_condition)
         {
             if (!format_filter_info->key_condition->checkInHyperrectangle(
-                    hyperrectangle, extended_sample_block_data_types).can_be_true)
+                    hyperrectangle, extended_sample_block_data_types, {}, nullptr, &bounds_may_hide_nan).can_be_true)
                 continue;
         }
 
         if (join_runtime_filter_key_condition
-            && !join_runtime_filter_key_condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_true)
+            && !join_runtime_filter_key_condition->checkInHyperrectangle(
+                hyperrectangle, extended_sample_block_data_types, {}, nullptr, &bounds_may_hide_nan).can_be_true)
         {
             ++row_groups_pruned_by_join_runtime_filter;
             continue;
@@ -1789,7 +1831,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             {
                 if (!spatialBboxStatsHaveNoNulls(row_group_idx, sci))
                     continue;
-                if (!spatial_key_conditions[sci]->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_true)
+                if (!spatial_key_conditions[sci]->checkInHyperrectangle(
+                        hyperrectangle, extended_sample_block_data_types, {}, nullptr, &bounds_may_hide_nan).can_be_true)
                 {
                     prune_by_spatial = true;
                     break;
@@ -1810,6 +1853,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             .start_global_row_idx = total_rows - size_t(meta->num_rows),
             .requested_rows_slice = requested_rows_slice,
             .hyperrectangle = std::move(hyperrectangle),
+            .bounds_may_hide_nan = std::move(bounds_may_hide_nan),
             .top_k_sort_column_range = getTopKSortColumnRange(row_group_idx)});
         if (candidates.back().top_k_sort_column_range.has_value()
             && (!row_groups_to_read.has_value() || row_groups_to_read->contains(row_group_idx)))
@@ -1874,6 +1918,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         row_group.start_global_row_idx = candidate.start_global_row_idx;
         row_group.columns.resize(primitive_columns.size());
         row_group.hyperrectangle = std::move(candidate.hyperrectangle);
+        row_group.bounds_may_hide_nan = std::move(candidate.bounds_may_hide_nan);
         row_group.top_k_sort_column_range = std::move(candidate.top_k_sort_column_range);
         row_group.filter_passes_all_rows = filterPassesAllRows(row_group.hyperrectangle);
         if (row_group.filter_passes_all_rows && row_group.need_to_process)
@@ -1976,14 +2021,6 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     }
 }
 
-void Reader::initColumnsCacheAndPrefetches()
-{
-    initColumnsCache();
-    initializePrefetches();
-    cached_column_chunks.clear();
-    shared_column_chunks.reset();
-}
-
 bool Reader::columnIndexCanPruneRows() const
 {
     Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
@@ -2020,6 +2057,14 @@ bool Reader::columnIndexCanPruneRows() const
         }
     }
     return false;
+}
+
+void Reader::initColumnsCacheAndPrefetches()
+{
+    initColumnsCache();
+    initializePrefetches();
+    cached_column_chunks.clear();
+    shared_column_chunks.reset();
 }
 
 static const parq::SchemaElement & getSchemaElement(const parq::FileMetaData & file_metadata, const Reader::PrimitiveColumnInfo & column_info)
@@ -2450,16 +2495,17 @@ bool Reader::addSteps(FileSteps & file_steps)
     ///     Single-column steps could instead run in parallel, as soon as their column is decoded.
 
     /// Convert ActionsDAG to ExpressionActions.
-    std::optional<ExpressionActionsSettings> actions_settings;
+    /// Query settings, so that the steps honor e.g. short_circuit_function_evaluation.
+    ExpressionActionsSettings actions_settings;
+    if (auto context = format_filter_info->context.lock())
+        actions_settings = ExpressionActionsSettings(context);
 
     /// Slots of the intermediates the steps of the current `add_step` call pass to each other.
     UnorderedMapWithMemoryTracking<String, size_t> intermediate_slots;
 
     auto to_actions = [&] (const ActionsDAG & dag)
     {
-        if (!actions_settings.has_value())
-            actions_settings.emplace();
-        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings.value());
+        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings);
     };
 
     auto add_single_step = [&] (ExpressionActionsPtr actions, const String & filter_column_name, bool needs_filter, size_t step_idx)
@@ -2522,9 +2568,6 @@ bool Reader::addSteps(FileSteps & file_steps)
     auto add_step
         = [&](const ActionsDAG & dag, const String & filter_column_name, bool needs_filter, const AdaptivePrewhereStepOrder::Plan * plan)
     {
-        if (!actions_settings.has_value())
-            actions_settings.emplace();
-
         PrewhereExprInfo prewhere_expr_info;
         bool success = false;
         VectorWithMemoryTracking<NameAndTypePair> new_intermediates;
@@ -2545,7 +2588,7 @@ bool Reader::addSteps(FileSteps & file_steps)
 
                 success = tryBuildPrewhereSteps(
                     prewhere_info_patched,
-                    *actions_settings,
+                    actions_settings,
                     prewhere_expr_info,
                     /*force_short_circuit_execution*/ false);
             }
@@ -3445,7 +3488,8 @@ bool Reader::applyBloomFilters(RowGroup & row_group)
         }
     }
     if (!bloom_filter_condition->checkInHyperrectangle(
-            row_group.hyperrectangle, extended_sample_block_data_types, filter_map).can_be_true)
+            row_group.hyperrectangle, extended_sample_block_data_types, filter_map, nullptr,
+            &row_group.bounds_may_hide_nan).can_be_true)
         return false;
 
     /// The row group survives, but some branch of the condition may already be dead: in `a = 1 OR b = 2`
@@ -3500,7 +3544,8 @@ bool Reader::applyBloomAndDictionaryFilters(RowGroup & row_group, PruningMemoryR
     /// `y = 1337` is ruled out by the filter.
     /// (I'm guessing this hardly ever comes up in practice, but it was easy enough to support.)
     return bloom_filter_condition->checkInHyperrectangle(
-        row_group.hyperrectangle, extended_sample_block_data_types, filter_map).can_be_true;
+        row_group.hyperrectangle, extended_sample_block_data_types, filter_map, nullptr,
+        &row_group.bounds_may_hide_nan).can_be_true;
 }
 
 void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & column_info, const RowGroup & row_group)
@@ -3519,8 +3564,9 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         size_t num_pages = column.offset_index.page_locations.size();
         if (column_index.min_values.size() != num_pages || column_index.max_values.size() != num_pages ||
             (column_index.null_pages.size() != num_pages && !column_index.null_pages.empty()) ||
-            (column_index.__isset.null_counts && column_index.null_counts.size() != num_pages))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected number of pages: {} null_pages, {} null_counts, {} min_values, {} max_values, {} pages in offset index", column_index.null_pages.size(), column_index.null_counts.size(), column_index.min_values.size(), column_index.max_values.size(), num_pages);
+            (column_index.__isset.null_counts && column_index.null_counts.size() != num_pages) ||
+            (column_index.__isset.nan_counts && column_index.nan_counts.size() != num_pages))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected number of pages: {} null_pages, {} null_counts, {} nan_counts, {} min_values, {} max_values, {} pages in offset index", column_index.null_pages.size(), column_index.null_counts.size(), column_index.nan_counts.size(), column_index.min_values.size(), column_index.max_values.size(), num_pages);
 
         if (max_read_column_indexes_bytes && !column.kept_column_index)
         {
@@ -3541,6 +3587,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         const IDataType & output_block_type = *extended_sample_block_data_types.at(column_info.idx_in_output_block);
 
         Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan(extended_sample_block.columns(), 0);
         size_t prev_row_idx = 0; // start of the latest range of rows that pass filter
         size_t pruned_pages = 0;
         size_t pruned_pages_by_join_runtime_filter = 0;
@@ -3557,9 +3604,14 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         {
             Range & range = hyperrectangle[column_info.idx_in_output_block];
             range = Range::createWholeUniverse();
+            bounds_may_hide_nan[column_info.idx_in_output_block] = 0;
 
             bool always_null = !column_index.null_pages.empty() && column_index.null_pages[page_idx];
             bool can_be_null = !column_index.__isset.null_counts || column_index.null_counts[page_idx] != 0;
+
+            bounds_may_hide_nan[column_info.idx_in_output_block] = !(nullable_column && always_null)
+                && typeMayHoldNaN(output_block_type)
+                && !(column_index.__isset.nan_counts && column_index.nan_counts[page_idx] == 0);
 
             setRangeFromStatistics(
                 range, column_info, output_block_type,
@@ -3586,7 +3638,8 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
                         && (can_be_null || always_null
                             || !spatialBboxStatsHaveNoNulls(row_group.row_group_idx, c.spatial_key_condition_idx)))
                         return true;
-                    return c.condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_true;
+                    return c.condition->checkInHyperrectangle(
+                        hyperrectangle, extended_sample_block_data_types, {}, nullptr, &bounds_may_hide_nan).can_be_true;
                 });
 
             /// The bounds describe only the non-null values, and the null rows of a page may belong to the top-K.
@@ -4304,6 +4357,34 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
             any_write = true;
     }
 
+    /// A column decoded from the file without a write - the cache did not admit it this time (see `ColumnsCache::shouldAdmit`),
+    /// or it is not written at all - is decoded in the chunks of the written columns all the same. When the cache has no room
+    /// for it either, it is as heavy as a dropped write, see below.
+    if (any_write && !any_dropped && rows_per_subgroup < COLUMNS_CACHE_CHUNK_ROWS)
+    {
+        for (size_t idx = 0; idx < row_group.columns_cache_writes.size() && !any_dropped; ++idx)
+        {
+            const auto & output_idx = sample_block_to_output_columns_idx.at(idx);
+            if (row_group.columns_cache_writes[idx].active || !output_idx.has_value())
+                continue;
+
+            const OutputColumnInfo & info = output_columns.at(*output_idx);
+            double bytes_per_row = 0;
+            bool size_unknown = false;
+            for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
+            {
+                const ColumnChunk & column = row_group.columns.at(i);
+                if (column.served_from_cache || isSkippedWithFilter(row_group, i))
+                    continue;
+                bytes_per_row += estimateColumnMemoryBytesPerRow(column, row_group, primitive_columns.at(i));
+                size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
+            }
+
+            if (!size_unknown && !cache.hasRoomForEntry(static_cast<size_t>(bytes_per_row * static_cast<double>(chunk_rows))))
+                any_dropped = true;
+        }
+    }
+
     /// The column without room is still decoded, together with the columns that are written. Unless the block size
     /// settings ask for whole chunks anyway, it is the heavy one that decides how the row group is read: the other
     /// columns are not written either, as when a whole chunk is too large for the memory of the query.
@@ -4538,8 +4619,12 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
         /// null_map uses standard ClickHouse convention: 1 = NULL, 0 = NOT NULL.
         /// Check if any values are null — those can't be inserted into a non-Nullable column.
         if (memchr(null_map.data(), 1, null_map.size()) != nullptr)
-            throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
-        subchunk.null_map = nullptr;
+        {
+            if (!column_info.output_holds_null)
+                throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
+        }
+        else
+            subchunk.null_map = nullptr;
     }
 
     if (subchunk.null_map && !coalesced_runs)
@@ -5308,6 +5393,7 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
 
     /// Populate null map and find how many encoded values to read.
     size_t encoded_values_to_read = 0;
+    const size_t prev_null_map_size = subchunk.null_map ? subchunk.null_map->size() : 0;
     if (single_array_level)
     {
         auto & offsets = assert_cast<ColumnArray::ColumnOffsets &>(*subchunk.arrays_offsets.at(0)).getData();
@@ -5352,6 +5438,18 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
             else
                 X(false, false, nullptr);
         }
+    }
+
+    /// Inside a requested tuple, the leaf keeps its own NULL (one definition level below the maximum), but a NULL of an
+    /// enclosing struct is still rejected. The null map has an entry per element, `encoded_values_to_read` counts the non-NULL ones.
+    if (column_info.output_holds_null && !column_info.is_requested_column && !options.format.null_as_default && !page.def.empty()
+        && (!subchunk.null_map || encoded_values_to_read != subchunk.null_map->size() - prev_null_map_size))
+    {
+        const UInt8 leaf_null_def = column_info.levels.back().def - 1;
+        if (leaf_null_def > column_info.max_array_def)
+            for (size_t i = prev_value_idx; i < page.value_idx; ++i)
+                if (page.def[i] >= column_info.max_array_def && page.def[i] < leaf_null_def)
+                    throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
     }
 
     /// Decode values.
@@ -5497,7 +5595,7 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
 
         if (output_info.idx_in_output_block.has_value() &&
             *output_info.idx_in_output_block < row_subgroup.block_missing_values.getNumColumns() &&
-            subchunk.null_map)
+            subchunk.null_map && !primitive_columns[primitive_idx].output_holds_null)
         {
             const auto & null_map = assert_cast<const ColumnUInt8 &>(*subchunk.null_map.get()).getData();
             row_subgroup.block_missing_values.setBitsFromNullMap(*output_info.idx_in_output_block, null_map);
@@ -5976,37 +6074,76 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
     }
 }
 
-/// The chunks of the column of the row group in the cache, empty unless all of them are there.
-/// `dictionary_size`, if asked for, is the number of values in the largest of the dictionaries that the chunks are
-/// encoded with in the file, or 0 if a chunk is encoded without one, see `ColumnsCacheEntry::dictionary_size`.
-static VectorWithMemoryTracking<ColumnPtr> getCachedColumnChunks(
-    ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group, size_t * dictionary_size = nullptr)
+/// The entries of the chunks of the column of the row group in the cache, empty unless all of them are there.
+/// `without_access` is for a caller that looks at the entries to decide whether to take them: their priorities in
+/// the cache are not touched, see `ColumnsCache::getManyWithoutAccess`.
+static std::vector<ColumnsCache::MappedPtr> getCachedColumnChunkEntries( // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ColumnsCache::getMany` returns std::vector
+    ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group, bool without_access)
 {
     const size_t num_rows = size_t(row_group.meta->num_rows);
     const size_t num_chunks = (num_rows + Reader::COLUMNS_CACHE_CHUNK_ROWS - 1) / Reader::COLUMNS_CACHE_CHUNK_ROWS;
+    if (num_chunks == 0 || num_chunks > Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP)
+        return {};
     const size_t first_stripe = row_group.row_group_idx * Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP;
-    auto entries = num_chunks <= Reader::COLUMNS_CACHE_MAX_CHUNKS_PER_ROW_GROUP
-        ? cache.getMany(identity, first_stripe, first_stripe + num_chunks)
-        : std::vector<ColumnsCache::MappedPtr>{}; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `ColumnsCache::getMany` returns std::vector
-    bool all_chunks = !entries.empty();
-    for (size_t chunk = 0; chunk < entries.size() && all_chunks; ++chunk)
-        all_chunks = entries[chunk] && entries[chunk]->rows == std::min(Reader::COLUMNS_CACHE_CHUNK_ROWS, num_rows - chunk * Reader::COLUMNS_CACHE_CHUNK_ROWS);
+    const auto get_entries = [&](size_t first_chunk, size_t end_chunk)
+    {
+        return without_access
+            ? cache.getManyWithoutAccess(identity, first_stripe + first_chunk, first_stripe + end_chunk)
+            : cache.getMany(identity, first_stripe + first_chunk, first_stripe + end_chunk);
+    };
+    const auto is_whole_chunk = [&](const ColumnsCache::MappedPtr & entry, size_t chunk)
+    {
+        return entry && entry->rows == std::min(Reader::COLUMNS_CACHE_CHUNK_ROWS, num_rows - chunk * Reader::COLUMNS_CACHE_CHUNK_ROWS);
+    };
 
+    /// The first chunk is looked up alone, and the other ones only if it is there: a column that is not in the cache
+    /// costs one lookup per row group instead of a batch of one lookup per chunk. The reader looks up the columns of
+    /// all the row groups of the file before it reads any of them, including the row groups that the dictionary or
+    /// the bloom filter then skip, and these are never in the cache.
+    auto entries = get_entries(0, 1);
+    if (!is_whole_chunk(entries[0], 0))
+        return {};
+    if (num_chunks == 1)
+        return entries;
+
+    auto next_entries = get_entries(1, num_chunks);
+    entries.reserve(num_chunks);
+    for (size_t i = 0; i < next_entries.size(); ++i)
+    {
+        if (!is_whole_chunk(next_entries[i], i + 1))
+            return {};
+        entries.push_back(std::move(next_entries[i]));
+    }
+    return entries;
+}
+
+/// The chunks of the column of the row group in the cache, empty unless all of them are there.
+static VectorWithMemoryTracking<ColumnPtr> getCachedColumnChunks(ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group)
+{
+    const auto entries = getCachedColumnChunkEntries(cache, identity, row_group, /*without_access=*/ false);
     VectorWithMemoryTracking<ColumnPtr> chunks;
-    if (!all_chunks)
-        return chunks;
     chunks.reserve(entries.size());
+    for (const auto & entry : entries)
+        chunks.push_back(entry->column);
+    return chunks;
+}
+
+/// The number of values in the largest of the dictionaries that the chunks of the column of the row group in the
+/// cache are encoded with in the file, see `ColumnsCacheEntry::dictionary_size`. It is 0 if one of the chunks is
+/// encoded without a dictionary, and nothing if the chunks are not all in the cache. The entries are not touched.
+static std::optional<size_t> getCachedColumnDictionarySize(ColumnsCache & cache, const UInt128 & identity, const Reader::RowGroup & row_group)
+{
+    const auto entries = getCachedColumnChunkEntries(cache, identity, row_group, /*without_access=*/ true);
+    if (entries.empty())
+        return std::nullopt;
     size_t max_dictionary_size = 0;
-    bool all_chunks_have_dictionary = true;
     for (const auto & entry : entries)
     {
-        chunks.push_back(entry->column);
-        all_chunks_have_dictionary = all_chunks_have_dictionary && entry->dictionary_size != 0;
+        if (entry->dictionary_size == 0)
+            return 0;
         max_dictionary_size = std::max(max_dictionary_size, entry->dictionary_size);
     }
-    if (dictionary_size)
-        *dictionary_size = all_chunks_have_dictionary ? max_dictionary_size : 0;
-    return chunks;
+    return max_dictionary_size;
 }
 
 void Reader::serveFromColumnsCache(RowGroup & row_group, size_t idx_in_output_block, VectorWithMemoryTracking<ColumnPtr> chunks)
@@ -6099,11 +6236,11 @@ void Reader::initColumnsCache()
     if (columns_cache_writes_possible)
         columns_cache_generation = cache.getInvalidationGeneration(cache_options.table_uuid);
 
-    /// The output column that the last step of PREWHERE reads as a dictionary and the indexes into it, see
-    /// `chooseColumnDecodedAsReplicated`. Taken from the planned order of the steps: a row subgroup that runs them
-    /// in another order may read another column so, and then the column is only served from the cache as any other.
-    const PrimitiveColumnInfo * dictionary_step_column = planned_file_steps.decode_dictionary_as_replicated;
-    const size_t dictionary_step_column_idx = dictionary_step_column ? dictionary_step_column->idx_in_output_block : SIZE_MAX;
+    /// The output column that the last step of PREWHERE reads as a dictionary and the indexes into it in the planned
+    /// order of the steps, see `chooseColumnDecodedAsReplicated`.
+    const size_t dictionary_step_column_idx = planned_file_steps.decode_dictionary_as_replicated
+        ? planned_file_steps.decode_dictionary_as_replicated->idx_in_output_block
+        : SIZE_MAX;
 
     /// Not taken from `steps`: this must not depend on `preparePrewhere` having been called.
     const std::optional<size_t> top_k_filter_column = topKFilterStepColumn();
@@ -6132,9 +6269,6 @@ void Reader::initColumnsCache()
             /// from the file anyway.
             if (cache_options.enable_reads)
             {
-                size_t dictionary_size = 0;
-                auto chunks = getCachedColumnChunks(cache, identity, row_group, &dictionary_size);
-
                 /// The last step of PREWHERE runs once per value of the dictionary on a chunk decoded from the file as
                 /// the dictionary and the indexes into it, and once per row on an entry of the cache, which holds the
                 /// value of every row. With a small dictionary the former costs less: by times for a step that is not
@@ -6143,18 +6277,31 @@ void Reader::initColumnsCache()
                 /// without the cache, and it is neither a hit nor a miss. With a larger dictionary a cheap step is
                 /// faster over the entries (2 times with 16384 values), and they are taken.
                 /// The step is not run in a row group that its condition passes as a whole.
-                if (!chunks.empty() && dictionary_size != 0 && idx == dictionary_step_column_idx
+                /// The entries are looked at without an access: a query that leaves them in the cache unread must
+                /// neither keep them from eviction nor make them look used.
+                bool is_in_cache = true;
+                if (idx == dictionary_step_column_idx
                     && !(row_group.filter_passes_all_rows && planned_file_steps.steps.back().is_query_filter)
-                    && !row_group.columns[info.primitive_start].need_null_map
-                    && dictionary_size * COLUMNS_CACHE_MIN_ROWS_PER_DICTIONARY_VALUE
-                        <= std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(row_group.meta->num_rows)))
-                    continue;
-
-                if (!chunks.empty())
+                    && !row_group.columns[info.primitive_start].need_null_map)
                 {
-                    serveFromColumnsCache(row_group, idx, std::move(chunks));
-                    ++hits;
-                    continue;
+                    const std::optional<size_t> dictionary_size = getCachedColumnDictionarySize(cache, identity, row_group);
+                    if (dictionary_size && *dictionary_size != 0
+                        && *dictionary_size * COLUMNS_CACHE_MIN_ROWS_PER_DICTIONARY_VALUE
+                            <= std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(row_group.meta->num_rows)))
+                        continue;
+                    /// Not looked up again if it is not there.
+                    is_in_cache = dictionary_size.has_value();
+                }
+
+                if (is_in_cache)
+                {
+                    auto chunks = getCachedColumnChunks(cache, identity, row_group);
+                    if (!chunks.empty())
+                    {
+                        serveFromColumnsCache(row_group, idx, std::move(chunks));
+                        ++hits;
+                        continue;
+                    }
                 }
                 ++misses;
             }

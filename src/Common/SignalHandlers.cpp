@@ -91,9 +91,10 @@ static constexpr int unwind_fault_signals[] = {
 };
 
 
-void call_default_signal_handler([[maybe_unused]] int sig)
+void call_default_signal_handler(int sig)
 {
 #if !defined(OS_HAS_SIGNAL_HANDLERS)
+    UNUSED(sig);
     /// Nothing to restore, and nothing to raise it with.
     return;
 #else

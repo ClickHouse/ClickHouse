@@ -2,6 +2,7 @@
 # Tags: no-fasttest
 # UNIQUE KEY: a power loss after an INSERT has written its part and before it commits; the part fails to load and is removed.
 # Red if it is detached (`detached 1`) or its directory is left.
+# A committed part whose bitmap pack changed at the same size fails to load and is detached. Red if it stays active.
 # no-fasttest: a UNIQUE KEY INSERT writes the dense-index SST, which needs RocksDB.
 # A private `clickhouse-local` database, whose process can be killed.
 
@@ -23,7 +24,7 @@ LOCAL="${CLICKHOUSE_LOCAL} --config-file=${work}/cfg.xml --path ${work}/db --ena
 
 $LOCAL --query "
 CREATE DATABASE uk ENGINE = Atomic;
-CREATE TABLE uk.t (id UInt32, v UInt32) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id);
+CREATE TABLE uk.t (id UInt32, v UInt32) ENGINE = MergeTree ORDER BY id UNIQUE KEY (id) SETTINGS merge_selector_algorithm = 'Manual';
 INSERT INTO uk.t SELECT number, 1 FROM numbers(10);
 INSERT INTO uk.t SELECT 10 + number, 1 FROM numbers(10);
 " < /dev/null
@@ -55,5 +56,14 @@ done
 
 $LOCAL --query "SELECT 'detached', count() FROM system.detached_parts WHERE database = 'uk' AND table = 't'" < /dev/null
 echo "directory $([ -e "${written}" ] && echo left || echo gone)"
+
+$LOCAL --query "INSERT INTO uk.t SELECT 5 + 10 * number, 3 FROM numbers(2)" < /dev/null
+pack=("${work}"/db/store/*/*/all_*/delete_bitmaps.packed)
+part=$(basename "$(dirname "${pack[0]}")")
+# `0_all_1_1_0`, the first name in the index, becomes `0_all_1_2_0`.
+printf '2' | dd of="${pack[0]}" bs=1 seek=18 count=1 conv=notrunc status=none
+$LOCAL --query "
+SELECT 'damaged pack', reason FROM system.detached_parts WHERE database = 'uk' AND table = 't' AND name LIKE '%${part}';
+SELECT 'active', count() FROM system.parts WHERE database = 'uk' AND table = 't' AND active AND name = '${part}'" < /dev/null
 
 rm -rf "${work}"

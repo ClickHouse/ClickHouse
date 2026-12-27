@@ -246,7 +246,10 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
     aggregator = std::make_unique<Aggregator>(aggregator_header, params);
 
-    if (isMaxTTLExpired())
+    /// A `max` of 0 next to a nonzero `min` comes from a zero TTL, which never expires, next to TTLs before 1970,
+    /// or from TTLs all before 1970 written by older versions. Then the part is done once `min` has expired,
+    /// as in `getMinimalNonFinishedGroupByMaxTTL`.
+    if (isTTLExpired(old_ttl_info.max ? old_ttl_info.max : old_ttl_info.min))
         new_ttl_info.ttl_finished = true;
 }
 

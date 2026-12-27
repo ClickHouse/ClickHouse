@@ -6,6 +6,7 @@
 
 #include <Common/CurrentMetrics.h>
 #include <Common/Jemalloc.h>
+#include <Common/JemallocCacheArena.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
@@ -355,6 +356,46 @@ std::vector<ColumnsCache::MappedPtr> ColumnsCache::getMany(const UInt128 & colum
     return result;
 }
 
+std::vector<ColumnsCache::MappedPtr> ColumnsCache::getManyWithoutAccess(
+    const UInt128 & column_identity, size_t first_stripe, size_t end_stripe) const
+{
+    OperationInThread operation;
+
+    const size_t num_keys = end_stripe - first_stripe;
+    std::vector<MappedPtr> result(num_keys);
+
+    /// One stripe: one shard, without grouping the keys by shard, as in `getMany`.
+    if (num_keys == 1)
+    {
+        const Key key{column_identity, first_stripe};
+        result[0] = std::move(shards[shardIndex(key)]->getManyWithoutAccess({key})[0]);
+        return result;
+    }
+
+    /// The keys of a column spread over the shards; each shard is locked once for its keys.
+    std::vector<std::vector<size_t>> positions_by_shard(shards.size());
+    for (size_t i = 0; i < num_keys; ++i)
+        positions_by_shard[shardIndex(Key{column_identity, first_stripe + i})].push_back(i);
+
+    std::vector<Key> keys;
+    for (size_t shard = 0; shard < shards.size(); ++shard)
+    {
+        const auto & positions = positions_by_shard[shard];
+        if (positions.empty())
+            continue;
+
+        keys.clear();
+        for (size_t i : positions)
+            keys.push_back(Key{column_identity, first_stripe + i});
+
+        auto entries = shards[shard]->getManyWithoutAccess(keys);
+        for (size_t j = 0; j < positions.size(); ++j)
+            result[positions[j]] = std::move(entries[j]);
+    }
+
+    return result;
+}
+
 bool ColumnsCache::shouldAdmit()
 {
     if (effective_max_size_in_bytes.load(std::memory_order_relaxed) == 0)
@@ -451,6 +492,9 @@ ColumnsCache::MappedPtr ColumnsCache::mergeEntries(const MappedPtr & existing, c
     if (!existing->column->isSparse() && incoming_column->isSparse())
         incoming_column = incoming_column->convertToFullColumnIfSparse();
 
+    /// The merged column is kept by the cache: see `JemallocCacheArena::getHugePageArenaIndex`.
+    ScopedJemallocThreadArena cache_arena(JemallocCacheArena::getHugePageArenaIndex(
+        existing->column->allocatedBytes() + incoming_column->allocatedBytes()));
     auto column = existing->column->cloneEmpty();
     column->reserve(merged->rows);
     if (incoming->row_begin < existing->row_begin)

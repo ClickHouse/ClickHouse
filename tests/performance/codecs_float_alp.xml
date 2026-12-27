@@ -1,10 +1,7 @@
 <test>
     <settings>
         <use_columns_cache>0</use_columns_cache>
-        <allow_suspicious_codecs>1</allow_suspicious_codecs>
     </settings>
-
-    <!-- TODO: re-enable in a follow-up PR
 
     <substitutions>
         <substitution>
@@ -50,6 +47,5 @@
     <query>SELECT count(n) FROM codec_{seq_type}_{type}_alp_{variant} WHERE ignore(n) == 0 LIMIT {num_rows} SETTINGS max_threads=1</query>
 
     <drop_query>DROP TABLE IF EXISTS codec_{seq_type}_{type}_alp_{variant}</drop_query>
-    -->
 
 </test>

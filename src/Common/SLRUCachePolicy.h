@@ -214,6 +214,12 @@ public:
         return cells.count(key) != 0;
     }
 
+    MappedPtr getWithoutAccess(const Key & key) const override
+    {
+        auto it = cells.find(key);
+        return it == cells.end() ? MappedPtr{} : it->second.value;
+    }
+
     void set(const Key & key, const MappedPtr & mapped) override
     {
         const size_t old_size_in_bytes = current_size_in_bytes;

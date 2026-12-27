@@ -264,8 +264,9 @@ class ElOraculoDeTablas:
     # `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
     # `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
     # `TOO_LARGE_STRING_SIZE` (`repeat`, `MODIFY COLUMN` to a shorter `FixedString`, string sizes)
-    # and `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`, `Nested` offsets)
-    DATA_FUNCTION_ERRORS = "(32, 69, 117, 128, 131, 190)"
+    # and `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`, `Nested` offsets).
+    # Also `ILLEGAL_TYPE_OF_ARGUMENT`: a value in a `Variant` or `Dynamic` column has a type that the function does not take
+    DATA_FUNCTION_ERRORS = "(32, 43, 69, 117, 128, 131, 190)"
     # The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     # `FAULT_INJECTED` (710) comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` (241) with
     # `fault injected` from `memory_tracker_fault_probability`, which the task retries
@@ -306,13 +307,17 @@ class ElOraculoDeTablas:
     # So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
     # of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
     # So does a `RESTORE` that creates a replicated database or table at the Keeper path stored in its backup while the
-    # original still holds it, e.g. after a `RENAME`
+    # original still holds it, e.g. after a `RENAME`. In a `Replicated` database, the internal `CREATE` logs the error first, without
+    # the `RESTORE` context, so it is matched by the query id, which it shares with the `RESTORE`
     EXPECTED_REPLICA_ALREADY_EXISTS = (
         "msg NOT ILIKE '%/digest%already exists and contains unexpected value%' "
         "AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
         "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%') "
-        "OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%'))) "
-        "AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %')"
+        "OR (msg ILIKE '%Refresh failed%' AND position(msg, '(REFRESH_FAILED)') > 0))) "
+        "AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %') "
+        "AND NOT (message ILIKE '%(in query: /* ddl_entry=%' AND query_id IN (SELECT query_id FROM system.text_log "
+        "WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' "
+        "AND splitByString('(in query: ', message)[1] ILIKE '%already exists: While creating table %'))"
     )
 
     HEALTH_CHECKS = [
@@ -328,14 +333,14 @@ class ElOraculoDeTablas:
         "LOGICAL_ERROR(s) in text_log",
         "CORRUPTED_DATA(s) in text_log",
         "CHECKSUM_DOESNT_MATCH error(s) in text_log",
-        "DATA_AFTER_MERGE_DIFF_FROM_EXPECTED error(s) in text_log",
+        "merge(s) or mutation(s) not byte-identical to another replica in text_log",
         "stuck replication queue task(s) (>5 retries)",
     ]
 
     DETAIL_QUERIES = [
         "SELECT database, table, name FROM system.detached_parts WHERE startsWith(name, 'broken') LIMIT 3;",
         "SELECT database, table, lost_part_count FROM system.replicas WHERE lost_part_count > 0 LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'POTENTIALLY', '_BROKEN', '_DATA', '_PART', '%') ORDER BY event_time DESC LIMIT 3;",
+        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('POTENTIALLY', '_BROKEN', '_DATA', '_PART')) > 0 ORDER BY event_time DESC LIMIT 3;",
         "",
         "",
         # A table stuck shutting down is readonly without any error recorded
@@ -344,12 +349,12 @@ class ElOraculoDeTablas:
         "'no error recorded, the table may be stuck shutting down') FROM system.replicas "
         "WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3;",
         f"SELECT database, table, part_name, exception FROM system.part_log WHERE {UNEXPECTED_PART_ERROR} AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3;",
-        f"SELECT message FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE msg ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND {EXPECTED_REPLICA_ALREADY_EXISTS} ORDER BY event_time DESC LIMIT 3;",
+        f"SELECT message FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time, query_id FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE position(msg, concat('REPLICA', '_ALREADY', '_EXISTS')) > 0 AND {EXPECTED_REPLICA_ALREADY_EXISTS} ORDER BY event_time DESC LIMIT 3;",
         f"SELECT database, table, last_exception FROM system.replication_queue WHERE {UNEXPECTED_QUEUE_ERROR} LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'LOGICAL', '_ERROR', '%') ORDER BY event_time DESC LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CORRUPTED', '_DATA', '%') ORDER BY event_time DESC LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CHECKSUM', '_DOESNT', '_MATCH', '%') ORDER BY event_time DESC LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'DATA', '_AFTER', '_MERGE', '_DIFF', '_FROM', '_EXPECTED', '%') ORDER BY event_time DESC LIMIT 3;",
+        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('LOGICAL', '_ERROR'), concat('Logical', ' error'), concat('malicious replica', ' or logical error'), concat('Unexpected logical error', ' while adding block')]) ORDER BY event_time DESC LIMIT 3;",
+        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('CORRUPTED', '_DATA'), concat('Most likely', ' corrupted data')]) ORDER BY event_time DESC LIMIT 3;",
+        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('CHECKSUM', '_DOESNT', '_MATCH')) > 0 ORDER BY event_time DESC LIMIT 3;",
+        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('Data after merge', ' is not byte-identical'), concat('Data after mutation', ' is not byte-identical')]) ORDER BY event_time DESC LIMIT 3;",
         f"SELECT database, table, type, last_exception, num_tries FROM system.replication_queue WHERE {UNEXPECTED_QUEUE_ERROR} AND num_tries > 5 ORDER BY num_tries DESC LIMIT 3;",
     ]
 
@@ -369,19 +374,30 @@ class ElOraculoDeTablas:
                      UNION ALL
                     (SELECT ifNull(sum(lost_part_count), 0), 2 y FROM system.replicas)
                      UNION ALL
-                    -- Single scan of text_log for all pattern-based checks (3, 8, 10, 11, 12)
+                    -- One pass over text_log for all pattern-based checks (3, 8, 10, 11, 12, 13).
+                    -- Check 8 reads text_log a second time, to find the query ids of `RESTORE`
                     (SELECT t.1 x, t.2 y FROM (
                      SELECT arrayJoin(arrayZip(
-                       [countIf(msg ILIKE concat('%','POTENTIALLY','_BROKEN','_DATA','_PART','%')),
-                        countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%') AND {self.EXPECTED_REPLICA_ALREADY_EXISTS}),
-                        countIf(msg ILIKE concat('%','LOGICAL','_ERROR','%')),
-                        countIf(msg ILIKE concat('%','CORRUPTED','_DATA','%')),
-                        countIf(msg ILIKE concat('%','CHECKSUM','_DOESNT','_MATCH','%')),
-                        countIf(msg ILIKE concat('%','DATA','_AFTER','_MERGE','_DIFF','_FROM','_EXPECTED','%'))],
+                       -- The code names only: words such as "logical error" also appear in ProfileEvent descriptions and other messages
+                       [countIf(position(msg, concat('POTENTIALLY','_BROKEN','_DATA','_PART')) > 0),
+                        countIf(position(msg, concat('REPLICA','_ALREADY','_EXISTS')) > 0 AND {self.EXPECTED_REPLICA_ALREADY_EXISTS}),
+                        -- Also the server's own words for a bug under another code or none: "logical error" with a capital L (the descriptions
+                        -- have it in lowercase), `INSECURE_PATH` in a part fetch between our replicas and `UNEXPECTED_ZOOKEEPER_ERROR` in an insert commit
+                        countIf(multiSearchAny(msg, [concat('LOGICAL','_ERROR'), concat('Logical',' error'),
+                                                     concat('malicious replica',' or logical error'), concat('Unexpected logical error',' while adding block')])),
+                        -- A corrupted compressed block header is reported as `TOO_LARGE_SIZE_COMPRESSED`, but so is a block too large to write,
+                        -- which is not corruption, so match the text of the former
+                        countIf(multiSearchAny(msg, [concat('CORRUPTED','_DATA'), concat('Most likely',' corrupted data')])),
+                        countIf(position(msg, concat('CHECKSUM','_DOESNT','_MATCH')) > 0),
+                        -- A merge or mutation result that differs from another replica. Its code is `CHECKSUM_DOESNT_MATCH`, or, when Keeper has the full
+                        -- checksums of an old server, `BAD_SIZE_OF_FILE_IN_DATA_PART`, `NO_FILE_IN_DATA_PART` or `UNEXPECTED_FILE_IN_DATA_PART`.
+                        -- The descriptions of the ProfileEvents have the same words, but with "data" in lowercase
+                        countIf(multiSearchAny(msg, [concat('Data after merge',' is not byte-identical'),
+                                                     concat('Data after mutation',' is not byte-identical')]))],
                        [toUInt64(3), toUInt64(8), toUInt64(10), toUInt64(11), toUInt64(12), toUInt64(13)]
                      )) AS t
                      -- Match the server's own words: it echoes the statement at Debug/Trace and quotes it after `(in query:`
-                     FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message
+                     FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, query_id
                            FROM system.text_log
                            WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information')) tlog)
                      UNION ALL

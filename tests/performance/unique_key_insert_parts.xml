@@ -1,0 +1,30 @@
+<!-- Inserts into a `UNIQUE KEY` table, by the number of active parts: the table has 200000 rows, and every part covers the
+     whole range of keys. Every inserted key exists and the conflict action is `ignore`, so no run changes the parts. -->
+<test iceberg="0">
+    <settings>
+        <enable_unique_key>1</enable_unique_key>
+        <async_insert>0</async_insert>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>parts</name>
+            <values>
+                <value>10</value>
+                <value>100</value>
+                <value>1000</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>CREATE TABLE unique_key_insert_{parts}_parts (id UInt64, value UInt64) ENGINE = MergeTree UNIQUE KEY (id) ORDER BY id SETTINGS unique_key_conflict_action = 'ignore', parts_to_delay_insert = 2000, max_bytes_to_merge_at_max_space_in_pool = 0</create_query>
+
+    <!-- One part per block; part `i` of `N` holds the keys `N * n + i`. -->
+    <fill_query>INSERT INTO unique_key_insert_10_parts SELECT number % 20000 * 10 + intDiv(number, 20000), number FROM numbers(200000) SETTINGS max_block_size = 20000, min_insert_block_size_rows = 20000</fill_query>
+    <fill_query>INSERT INTO unique_key_insert_100_parts SELECT number % 2000 * 100 + intDiv(number, 2000), number FROM numbers(200000) SETTINGS max_block_size = 2000, min_insert_block_size_rows = 2000</fill_query>
+    <fill_query>INSERT INTO unique_key_insert_1000_parts SELECT number % 200 * 1000 + intDiv(number, 200), number FROM numbers(200000) SETTINGS max_block_size = 200, min_insert_block_size_rows = 200</fill_query>
+
+    <query>INSERT INTO unique_key_insert_{parts}_parts SELECT number * 101 % 200000, number FROM numbers(50000)</query>
+
+    <drop_query>DROP TABLE IF EXISTS unique_key_insert_{parts}_parts</drop_query>
+</test>

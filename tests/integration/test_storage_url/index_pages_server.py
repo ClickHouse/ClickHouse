@@ -5,7 +5,7 @@ import re
 import io
 import time
 import zipfile
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 
@@ -20,6 +20,7 @@ def make_zip_file(entries):
 DATA_PARTS = {
     "/data/2025/part1.tsv": "1\n2\n",
     "/data/2025/part2.tsv": "4\n5\n",
+    "/data/no_extension/part1": "1\n2\n",
     "/data/head_fallback/part1.tsv": "3\n",
     "/data/head_fallback/part2.tsv": "4\n",
     "/data/invalid_href_fallback/part1.tsv": "1\n2\n",
@@ -59,6 +60,8 @@ DATA_PARTS = {
     "/data/apache_sort/subdir/part1.tsv": "7\n",
     "/data/apache_sort/subdir/part2.tsv": "11\n",
     "/data/dictionary/data.tsv": "1\tone\n",
+    "/data/hive_glob/date=2025-01-01/part.tsv": "1\n",
+    "/data/hive_glob/date=2025-01-02/part.tsv": "2\n",
 }
 
 SHARD_0_ARCHIVE = make_zip_file([("value.tsv", "101\n")])
@@ -79,8 +82,9 @@ class RequestHandler(BaseHTTPRequestHandler):
         key = f"{method} {path}"
         self.request_counts[key] = self.request_counts.get(key, 0) + 1
         # The requests that carry the header, for the tests of `http_forbid_headers`.
-        if "Authorization" in self.headers:
-            self.request_counts["Authorization"] = self.request_counts.get("Authorization", 0) + 1
+        for header in ("Authorization", "x-amz-request-payer"):
+            if header in self.headers:
+                self.request_counts[header] = self.request_counts.get(header, 0) + 1
 
     def _handle_control(self):
         if self.path == "/__stats__":
@@ -117,6 +121,26 @@ class RequestHandler(BaseHTTPRequestHandler):
         next_level = len(levels)
         return f"<a href=\"{next_level}/\">{next_level}/</a>\n"
 
+    def _list_objects_response(self, parsed_url):
+        # An S3 `ListObjectsV2` of the bucket `data`, for the `S3` tables with a glob.
+        query = parse_qs(parsed_url.query)
+        if parsed_url.path.rstrip("/") != "/data" or query.get("list-type") != ["2"]:
+            return None
+        prefix = query.get("prefix", [""])[0]
+        self.request_counts[f"LIST {prefix}"] = self.request_counts.get(f"LIST {prefix}", 0) + 1
+        keys = [path[len("/data/") :] for path in sorted(DATA_PARTS) if path.startswith("/data/" + prefix)]
+        contents = "".join(
+            f"<Contents><Key>{key}</Key><Size>{len(DATA_PARTS['/data/' + key])}</Size>"
+            '<LastModified>2025-01-01T00:00:00.000Z</LastModified><ETag>"0"</ETag></Contents>'
+            for key in keys
+        )
+        return (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+            f"<Name>data</Name><Prefix>{prefix}</Prefix><KeyCount>{len(keys)}</KeyCount><MaxKeys>1000</MaxKeys>"
+            f"<IsTruncated>false</IsTruncated>{contents}</ListBucketResult>"
+        ).encode("utf-8")
+
     def _archive_data_for_request(self, parsed_url):
         if parsed_url.path != "/data/archive_identity/archive.zip":
             return None
@@ -145,6 +169,9 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         parsed = urlparse(self.path)
         path = parsed.path
+        if path.startswith("/data/hive_glob/"):
+            # An S3 client encodes the `=` of a hive partition.
+            path = unquote(path)
         self._record_request("HEAD", path)
         page_cache_identity_tsv = self._page_cache_identity_tsv_for_request(parsed)
         if page_cache_identity_tsv is not None:
@@ -270,7 +297,18 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         parsed = urlparse(self.path)
         path = parsed.path
+        if path.startswith("/data/hive_glob/"):
+            # An S3 client encodes the `=` of a hive partition.
+            path = unquote(path)
         self._record_request("GET", path)
+        listing = self._list_objects_response(parsed)
+        if listing is not None:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml")
+            self.send_header("Content-Length", str(len(listing)))
+            self.end_headers()
+            self.wfile.write(listing)
+            return
         if path == "/data/retry_503/part.tsv":
             # A retriable status: the read tries again.
             self.send_response(503)

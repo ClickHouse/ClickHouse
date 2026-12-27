@@ -297,7 +297,8 @@ static ReturnType checkColumnStructure(const ColumnWithTypeAndName & actual, con
 
 
 template <typename ReturnType>
-static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std::string_view context_description, bool allow_materialize)
+static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std::string_view context_description, bool allow_materialize,
+    int code = ErrorCodes::LOGICAL_ERROR)
 {
     /// It's common to have common SharedHeaders in the pipeline
     if (&lhs == &rhs)
@@ -305,7 +306,7 @@ static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std:
 
     size_t columns = rhs.columns();
     if (lhs.columns() != columns)
-        return onError<ReturnType>(ErrorCodes::LOGICAL_ERROR, "Block structure mismatch in {} stream: different number of columns:\n{}\n{}",
+        return onError<ReturnType>(code, "Block structure mismatch in {} stream: different number of columns:\n{}\n{}",
                                    context_description, lhs.dumpStructure(), rhs.dumpStructure());
 
     for (size_t i = 0; i < columns; ++i)
@@ -315,11 +316,11 @@ static ReturnType checkBlockStructure(const Block & lhs, const Block & rhs, std:
 
         if constexpr (std::is_same_v<ReturnType, bool>)
         {
-            if (!checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, ErrorCodes::LOGICAL_ERROR))
+            if (!checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, code))
                 return false;
         }
         else
-            checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, ErrorCodes::LOGICAL_ERROR);
+            checkColumnStructure<ReturnType>(actual, expected, context_description, allow_materialize, code);
     }
 
     return ReturnType(true);
@@ -1048,6 +1049,11 @@ void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::s
     checkBlockStructure<void>(lhs, rhs, context_description, false);
 }
 
+void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description, int error_code)
+{
+    checkBlockStructure<void>(lhs, rhs, context_description, false, error_code);
+}
+
 namespace
 {
 
@@ -1081,6 +1087,11 @@ bool isCompatibleHeader(const Block & actual, const Block & desired)
 void assertCompatibleHeader(const Block & actual, const Block & desired, std::string_view context_description)
 {
     checkBlockStructure<void>(actual, desired, context_description, true);
+}
+
+void assertCompatibleHeader(const Block & actual, const Block & desired, std::string_view context_description, int error_code)
+{
+    checkBlockStructure<void>(actual, desired, context_description, true, error_code);
 }
 
 

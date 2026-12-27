@@ -125,8 +125,10 @@ public:
         {
             if (aggregate.aggregation == GPUAggregationKind::Mean)
                 sources.push_back({
-                    .partial = add(GPUAggregationKind::Sum, aggregate.column),
+                    .partial = add(GPUAggregationKind::Sum, summed(aggregate.column)),
                     .count = add(GPUAggregationKind::Count, GPUGroupByAggregate::no_column)});
+            else if (aggregate.aggregation == GPUAggregationKind::Sum)
+                sources.push_back({.partial = add(GPUAggregationKind::Sum, summed(aggregate.column))});
             else
                 sources.push_back({.partial = add(aggregate.aggregation, aggregate.column)});
         }
@@ -135,6 +137,28 @@ public:
     __host__ bool operator==(const Partials & other) const { return num_keys == other.num_keys && partials == other.partials; }
 
     __host__ const std::vector<cudf::size_type> & keyIndices() const { return key_indices; }
+
+    /// Appends to the `columns` of a batch, the keys then the values, a `Float64` copy of each `Float32` value that is summed,
+    /// which the partials take in place of the value. The copies must live until the batch is aggregated.
+    __host__ std::vector<std::unique_ptr<cudf::column>> appendWidened(std::vector<cudf::column_view> & columns) const
+    {
+        if (columns.size() != num_keys + values.size())
+            throwGPUError(
+                ("a batch of " + std::to_string(columns.size()) + " columns, expected " + std::to_string(num_keys + values.size()))
+                    .c_str());
+
+        std::vector<std::unique_ptr<cudf::column>> widened;
+        widened.reserve(widened_values.size());
+        for (const uint32_t value : widened_values)
+        {
+            widened.push_back(guarded("widening a summed `Float32` to a `Float64`", [&]
+            {
+                return cudf::cast(columns[num_keys + value], cudf::data_type{cudf::type_id::FLOAT64}, stream);
+            }));
+            columns.push_back(widened.back()->view());
+        }
+        return widened;
+    }
 
     /// cuDF does not stream `min` or `max` of variable-width values.
     __host__ bool streamable() const
@@ -264,6 +288,21 @@ private:
         std::optional<size_t> count;
     };
 
+    /// The column that a `sum` of the value `column` takes: cuDF sums a `Float32` into a `Float32`, where ClickHouse sums it into
+    /// a `Float64`, so of a `Float32`, its `Float64` copy, after the values, see `appendWidened`.
+    __host__ uint32_t summed(uint32_t column)
+    {
+        if (column >= values.size())
+            throwGPUError(("a sum of value " + std::to_string(column) + " of " + std::to_string(values.size())).c_str());
+        if (values[column] != GPUElementType::Float32)
+            return column;
+        const auto it = std::find(widened_values.begin(), widened_values.end(), column);
+        const size_t position = it - widened_values.begin();
+        if (it == widened_values.end())
+            widened_values.push_back(column);
+        return static_cast<uint32_t>(values.size() + position);
+    }
+
     __host__ size_t add(GPUAggregationKind aggregation, uint32_t column)
     {
         const Partial partial{.aggregation = aggregation, .column = column};
@@ -287,6 +326,8 @@ private:
     std::vector<cudf::size_type> key_indices;
     std::vector<Partial> partials;
     std::vector<Sources> sources;
+    /// The `Float32` values that are summed, of which a batch has `Float64` copies after its values.
+    std::vector<uint32_t> widened_values;
 };
 
 /// Tables of partial results, split into parts by a hash of the keys.
@@ -501,6 +542,7 @@ public:
         std::unique_ptr<cudf::table> compacted;
         if (!kept.keepsAll() && !applyFilter(columns, kept, compacted))
             return;
+        const std::vector<std::unique_ptr<cudf::column>> widened = partials.appendWidened(columns);
 
         if (strategy == Strategy::Undecided)
             chooseStrategy(columns);
@@ -819,6 +861,7 @@ public:
         }
 
         const cudf_group_by::Partials partials(aggregates, values, keys.size(), stream);
+        const std::vector<std::unique_ptr<cudf::column>> widened = partials.appendWidened(columns);
         std::unique_ptr<cudf::table> runs = partials.aggregate(columns, cudf::sorted::YES);
         const cudf::size_type num_runs = runs->num_rows();
 

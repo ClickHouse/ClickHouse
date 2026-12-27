@@ -469,6 +469,7 @@ auto op_num_enum = make_intrusive<DataTypeEnum16>(DataTypeEnum16::Values
     {"CreateIfNotExists", static_cast<Int16>(Coordination::OpNum::CreateIfNotExists)},
     {"RemoveRecursive", static_cast<Int16>(Coordination::OpNum::RemoveRecursive)},
     {"CheckStat", static_cast<Int16>(Coordination::OpNum::CheckStat)},
+    {"Increment", static_cast<Int16>(Coordination::OpNum::Increment)},
 });
 }
 

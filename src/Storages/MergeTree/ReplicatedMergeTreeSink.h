@@ -26,6 +26,7 @@ namespace DB
 {
 
 class StorageReplicatedMergeTree;
+class PartitionBlockNumbersHolder;
 struct BlockWithPartition;
 
 struct StorageSnapshot;
@@ -110,12 +111,14 @@ protected:
     };
 
     /// Rename temporary part and commit to ZooKeeper.
+    /// With `locked_block_numbers`, commits only while the lock in the original partition of the part exists.
     CommitPartResult commitPart(
         const ZooKeeperWithFaultInjectionPtr & zookeeper,
         MergeTreeData::MutableDataPartPtr & part,
         const std::vector<DeduplicationHash> & deduplication_hashes,
         const std::vector<String> & deduplication_block_ids,
-        UInt64 deduplication_cache_min_version = 0);
+        UInt64 deduplication_cache_min_version = 0,
+        const PartitionBlockNumbersHolder * locked_block_numbers = nullptr);
 
     StorageReplicatedMergeTree & storage;
     StorageMetadataPtr metadata_snapshot;
