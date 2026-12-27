@@ -1,4 +1,5 @@
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/parseStringForConversion.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
@@ -1121,6 +1122,56 @@ bool containsBool(const IDataType & type)
     return false;
 }
 
+/// The hint of a composite constant may be wrapped, e.g. `Nullable(Tuple(Enum8(...)))` from `toNullable(tuple(...))`.
+/// Look through the wrappers so that the element hints are still found.
+const IDataType * unwrapNullableAndLowCardinalityHint(const IDataType * hint)
+{
+    while (hint)
+    {
+        if (const auto * nullable_hint = typeid_cast<const DataTypeNullable *>(hint))
+            hint = nullable_hint->getNestedType().get();
+        else if (const auto * low_cardinality_hint = typeid_cast<const DataTypeLowCardinality *>(hint))
+            hint = low_cardinality_hint->getDictionaryType().get();
+        else
+            break;
+    }
+    return hint;
+}
+
+bool hasEnum(const IDataType * type)
+{
+    type = unwrapNullableAndLowCardinalityHint(type);
+    if (!type)
+        return false;
+    if (WhichDataType(*type).isEnum())
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type))
+        return hasEnum(array_type->getNestedType().get());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type))
+    {
+        for (const auto & element : tuple_type->getElements())
+            if (hasEnum(element.get()))
+                return true;
+        return false;
+    }
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type))
+        return hasEnum(map_type->getKeyType().get()) || hasEnum(map_type->getValueType().get());
+    return false;
+}
+
+/// The hint for an element of a composite constant converted by an exact caller, which gets no hint from
+/// `elementSourceHint`. An `Enum` element is stored as its number, so it needs its type to be converted by name
+/// (to a `String`, for example). Other elements keep their hint only if it equals the target type, so an already typed
+/// element stays as it is. `UInt8` equals `Bool`, but its value still needs normalizing.
+const IDataType * elementHint(const IDataType * hint_type, const IDataType & element_type)
+{
+    if (!hint_type)
+        return nullptr;
+    if (hasEnum(hint_type) || (hint_type->equals(element_type) && (hint_type->getName() == "Bool") == (element_type.getName() == "Bool")))
+        return hint_type;
+    return nullptr;
+}
+
 /// Whether a constant of `from_type_hint` is already a value of `type`, so that it is returned as is. A materialization
 /// caller (`convert_inexact_floats`, not `strict`) stores the value, so a type with a `Bool` part is never an identity
 /// for it: the value is normalized to 0 or 1 like `CAST`. This covers a `UInt8` (also as an element of a composite,
@@ -1130,6 +1181,9 @@ bool containsBool(const IDataType & type)
 bool isIdentityConversion(const IDataType * from_type_hint, const IDataType & type, bool strict, bool convert_inexact_floats)
 {
     if (!from_type_hint || !from_type_hint->equals(type))
+        return false;
+    /// A composite hint with an `Enum` inside may equal the target while its elements still need normalizing (`UInt8` to `Bool`).
+    if (!WhichDataType(*from_type_hint).isEnum() && hasEnum(from_type_hint))
         return false;
     if (strict || !convert_inexact_floats)
         return true;
@@ -1903,8 +1957,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                const IDataType * nested_hint = elementSourceHint(
-                    tuple_from_hint ? tuple_from_hint->getElements()[i].get() : element_from_hint, from_type_hint, strict, convert_inexact_floats);
+                const IDataType * element_source_type = tuple_from_hint ? tuple_from_hint->getElements()[i].get() : element_from_hint;
+                const IDataType * nested_hint = elementSourceHint(element_source_type, from_type_hint, strict, convert_inexact_floats);
+                if (!nested_hint)
+                    nested_hint = elementHint(element_source_type, element_type);
                 DataTypePtr inferred_hint;
                 res[i] = convertFieldToType(
                     src_arr[i],
@@ -1949,8 +2005,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                const IDataType * element_hint = elementSourceHint(
-                    tuple_from_hint ? tuple_from_hint->getElements()[i].get() : nullptr, from_type_hint, strict, convert_inexact_floats);
+                const IDataType * element_source_type = tuple_from_hint ? tuple_from_hint->getElements()[i].get() : nullptr;
+                const IDataType * element_hint = elementSourceHint(element_source_type, from_type_hint, strict, convert_inexact_floats);
+                if (!element_hint)
+                    element_hint = elementHint(element_source_type, element_type);
                 DataTypePtr inferred_hint;
                 res[i] = convertFieldToType(
                     src_tuple[i],
@@ -2179,7 +2237,11 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             size_t map_size = map.size();
 
             const IDataType * key_hint = elementSourceHint(key_from_hint, from_type_hint, strict, convert_inexact_floats);
+            if (!key_hint)
+                key_hint = elementHint(key_from_hint, key_type);
             const IDataType * value_hint = elementSourceHint(value_from_hint, from_type_hint, strict, convert_inexact_floats);
+            if (!value_hint)
+                value_hint = elementHint(value_from_hint, value_type);
 
             Map res(map_size);
 
@@ -2360,88 +2422,95 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// TODO: add conversion from Map/Tuple to Object.
     }
 
-    /// Conversion from string by parsing.
+    /// Conversion from string by parsing. The parse step is shared with the column-native `convertColumnToType`.
     if (src.getType() == Field::Types::String)
     {
-        /// Integer text deserialization does not check for overflow: a literal too large wraps into an unrelated value.
-        const auto literal_range = classifyIntegerLiteralRange(src.safeGet<String>(), type);
-        if (literal_range == IntegerLiteralRange::BelowMin || literal_range == IntegerLiteralRange::AboveMax)
+        const auto parsed = parseStringForConversion(src.safeGet<String>(), type, format_settings);
+        if (!parsed)
             return {};
 
-        /// Promote data type to avoid overflows. Note that overflows in the largest data type are still possible.
-        /// But don't promote narrow floats (Float32, BFloat16): parsing the string into Float64 and narrowing back
-        /// would fail the strict equality check inside `accurate::convertNumeric` for any decimal value that is not
-        /// exactly representable in the narrow type, producing a Null Field and silently zero-matching comparisons
-        /// like `WHERE bf16_col = '49.9'`.
-        /// Also don't promote domain types (like bool) because we would otherwise use the serializer of the promoted type (e.g. UInt64 for
-        /// bool, which does not allow 'true' and 'false' as input values)
-        const IDataType * type_to_parse = &type;
-        DataTypePtr holder;
-
-        if (type.canBePromoted() && !which_type.isFloat32() && !which_type.isBFloat16() && !type.getCustomSerialization())
-        {
-            holder = type.promoteNumericType();
-            type_to_parse = holder.get();
-        }
-
-        /// A composite or `Variant` type cannot be promoted, so its integer leaves are parsed at their own width.
-        const bool parse_composite = which_type.isArray() || which_type.isTuple() || which_type.isMap() || which_type.isVariant();
-        std::optional<FormatSettings> composite_settings;
-        if (parse_composite)
-        {
-            composite_settings.emplace(format_settings);
-            composite_settings->check_integer_text_overflow = true;
-        }
-        const FormatSettings & parse_settings = composite_settings ? *composite_settings : format_settings;
-
-        /// Returns false when an integer does not fit a composite type.
-        Field parsed;
-        auto parse = [&](const IDataType & parse_type, const FormatSettings & settings)
-        {
-            const auto column = parse_type.createColumn();
-            ReadBufferFromString in_buffer(src.safeGet<String>());
-            try
-            {
-                parse_type.getDefaultSerialization()->deserializeWholeText(*column, in_buffer, settings);
-            }
-            catch (Exception & e)
-            {
-                /// Another error with this code, such as an out-of-range date, is thrown again by the unchecked validation read below.
-                if (settings.check_integer_text_overflow && e.code() == ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
-                    return false;
-
-                /// A value that ends before the deserializer expected is reported as an attempt to read after eof,
-                /// which says nothing about the query - it reads like a problem with the data. Comparing a numeric
-                /// column with an empty string, `WHERE n <> ''`, is a common mistake and deserves the same message
-                /// as `WHERE n <> 'abc'` already gets.
-                if (e.code() == ErrorCodes::UNEXPECTED_DATA_AFTER_PARSED_VALUE || e.code() == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)
-                    throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot convert string '{}' to type {}", src.safeGet<String>(), type.getName());
-
-                e.addMessage(fmt::format("while converting '{}' to {}", src.safeGet<String>(), type.getName()));
-                throw;
-            }
-            parsed = (*column)[0];
-            return true;
-        };
-
-        if (!parse(*type_to_parse, parse_settings))
-        {
-            /// The checked read stops at the integer that does not fit, so the rest of the literal is validated by an
-            /// unchecked read with signed 256-bit integers, which accepts any sign and any number of digits.
-            const auto signed_type = widenIntegerElements(type.getPtr(), WideIntegerCarrier::Signed);
-            parse(signed_type ? *signed_type : type, format_settings);
-            return {};
-        }
-
-        /// The parsed value is of `type_to_parse`, not of the original source: e.g. a `Dynamic` hint of a string would
+        /// The parsed value is of the parsed type, not of the original source: e.g. a `Dynamic` hint of a string would
         /// make its `UUID2` leaves, already in the layout of `UUID2`, be swapped once more as if they were `UUID`.
-        return convertFieldToType(parsed, type, type_to_parse, format_settings);
+        const IDataType & parsed_type = parsed->promoted_type ? *parsed->promoted_type : type;
+        return convertFieldToType((*parsed->column)[0], type, &parsed_type, format_settings);
     }
 
     throw Exception(ErrorCodes::TYPE_MISMATCH, "Type mismatch in IN or VALUES section. Expected: {}. Got: {}",
         type.getName(), src.getType());
 }
 
+}
+
+std::optional<StringParsedForConversion> parseStringForConversion(
+    std::string_view text, const IDataType & type, const FormatSettings & format_settings)
+{
+    const WhichDataType which_type(type);
+
+    /// Integer text deserialization does not check for overflow: a literal too large wraps into an unrelated value.
+    const auto literal_range = classifyIntegerLiteralRange(text, type);
+    if (literal_range == IntegerLiteralRange::BelowMin || literal_range == IntegerLiteralRange::AboveMax)
+        return {};
+
+    /// Promote data type to avoid overflows. Note that overflows in the largest data type are still possible.
+    /// But don't promote narrow floats (Float32, BFloat16): parsing the string into Float64 and narrowing back
+    /// would fail the strict equality check inside `accurate::convertNumeric` for any decimal value that is not
+    /// exactly representable in the narrow type, producing a Null Field and silently zero-matching comparisons
+    /// like `WHERE bf16_col = '49.9'`.
+    /// Also don't promote domain types (like bool) because we would otherwise use the serializer of the promoted type (e.g. UInt64 for
+    /// bool, which does not allow 'true' and 'false' as input values)
+    DataTypePtr promoted_type;
+    if (type.canBePromoted() && !which_type.isFloat32() && !which_type.isBFloat16() && !type.getCustomSerialization())
+        promoted_type = type.promoteNumericType();
+
+    /// A composite or `Variant` type cannot be promoted, so its integer leaves are parsed at their own width.
+    const bool parse_composite = which_type.isArray() || which_type.isTuple() || which_type.isMap() || which_type.isVariant();
+    std::optional<FormatSettings> composite_settings;
+    if (parse_composite)
+    {
+        composite_settings.emplace(format_settings);
+        composite_settings->check_integer_text_overflow = true;
+    }
+    const FormatSettings & parse_settings = composite_settings ? *composite_settings : format_settings;
+
+    /// Returns nullptr when an integer does not fit a composite type.
+    auto parse = [&](const IDataType & parse_type, const FormatSettings & settings) -> MutableColumnPtr
+    {
+        auto column = parse_type.createColumn();
+        ReadBufferFromString in_buffer(text);
+        try
+        {
+            parse_type.getDefaultSerialization()->deserializeWholeText(*column, in_buffer, settings);
+        }
+        catch (Exception & e)
+        {
+            /// Another error with this code, such as an out-of-range date, is thrown again by the unchecked validation read below.
+            if (settings.check_integer_text_overflow && e.code() == ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE)
+                return nullptr;
+
+            /// A value that ends before the deserializer expected is reported as an attempt to read after eof,
+            /// which says nothing about the query - it reads like a problem with the data. Comparing a numeric
+            /// column with an empty string, `WHERE n <> ''`, is a common mistake and deserves the same message
+            /// as `WHERE n <> 'abc'` already gets.
+            if (e.code() == ErrorCodes::UNEXPECTED_DATA_AFTER_PARSED_VALUE || e.code() == ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF)
+                throw Exception(ErrorCodes::TYPE_MISMATCH, "Cannot convert string '{}' to type {}", text, type.getName());
+
+            e.addMessage(fmt::format("while converting '{}' to {}", text, type.getName()));
+            throw;
+        }
+        return column;
+    };
+
+    auto column = parse(promoted_type ? *promoted_type : type, parse_settings);
+    if (!column)
+    {
+        /// The checked read stops at the integer that does not fit, so the rest of the literal is validated by an
+        /// unchecked read with signed 256-bit integers, which accepts any sign and any number of digits.
+        const auto signed_type = widenIntegerElements(type.getPtr(), WideIntegerCarrier::Signed);
+        parse(signed_type ? *signed_type : type, format_settings);
+        return {};
+    }
+
+    return StringParsedForConversion{std::move(column), std::move(promoted_type)};
 }
 
 IntegerLiteralRange classifyIntegerLiteralRange(std::string_view literal, const IDataType & to_type)

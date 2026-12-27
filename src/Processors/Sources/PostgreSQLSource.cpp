@@ -327,7 +327,8 @@ Chunk PostgreSQLSource<T>::generate()
 
         }
 
-        if (++num_rows == max_block_size)
+        ++num_rows;
+        if (num_rows == max_block_size)
             break;
     }
 

@@ -83,4 +83,8 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
 void materializeUUIDTypeVersionInExpressionSettings(
     SettingsChanges & changes, UInt64 uuid_type_version, const std::function<void(ASTPtr &)> & expand_user_defined_functions);
 
+/// Rewrites the types of a stored TimeSeries definition that are outside its columns list (the inner columns and the
+/// `id_type` setting) as loading the definition reads them, see `getStoredDataType`.
+void rewriteTimeSeriesStoredTypes(ASTCreateQuery & create_query);
+
 }

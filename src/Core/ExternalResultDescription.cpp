@@ -60,6 +60,7 @@ void ExternalResultDescription::init(const Block & sample_block_)
             || dynamic_cast<const DataTypeRingName *>(type->getCustomName())
             || dynamic_cast<const DataTypePolygonName *>(type->getCustomName())
             || dynamic_cast<const DataTypeMultiPolygonName *>(type->getCustomName())
+            || dynamic_cast<const DataTypeGeometryCollectionName *>(type->getCustomName())
             || dynamic_cast<const DataTypeGeometryName *>(type->getCustomName()))
         {
             types.emplace_back(ValueType::vtGeometry, is_nullable);
