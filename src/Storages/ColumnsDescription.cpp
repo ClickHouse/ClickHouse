@@ -39,6 +39,7 @@
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -170,7 +171,16 @@ static String formatASTStateAware(IAST & ast, IAST::FormatState & state)
     WriteBufferFromOwnString buf;
     IAST::FormatSettings settings(true);
     settings.ignore_redundant_parentheses = true;
+
+    /// The parentheses around an expression with an alias, such as `DEFAULT (1 AS x)`, are not redundant:
+    /// the expression of `DEFAULT` or `TTL` is parsed without an alias, so `DEFAULT 1 AS x` cannot be read back.
+    const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&ast);
+    bool wrap_alias = with_alias && !with_alias->alias.empty();
+    if (wrap_alias)
+        writeChar('(', buf);
     ast.format(buf, settings, state, IAST::FormatStateStacked());
+    if (wrap_alias)
+        writeChar(')', buf);
     return buf.str();
 }
 
