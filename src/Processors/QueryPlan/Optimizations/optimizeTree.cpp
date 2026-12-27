@@ -806,12 +806,12 @@ void optimizeTreeSecondPass(
             installTopKDynamicFilter(frame_node, nodes);
         });
 
-    if (optimization_settings.top_k_through_merge_table)
+    if (optimization_settings.top_k_through_merge_table && optimization_settings.optimize_lazy_materialization)
     {
         traverseQueryPlan(stack, root,
             [&](auto & frame_node)
             {
-                pushTopKIntoMergeTable(frame_node, optimization_settings);
+                pushTopKIntoMergeTable(frame_node, optimization_settings.max_limit_for_lazy_materialization);
             });
     }
 

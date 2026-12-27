@@ -19,6 +19,7 @@ class AggregatingStep;
 class JoinStepLogical;
 class QueryFoldedConstantsCache;
 class ReadFromMergeTree;
+class SortingStep;
 
 class FutureSetFromSubquery;
 using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
@@ -412,7 +413,12 @@ bool optimizePrewhere(
 bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 void installTopKDynamicFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes);
 /// Adds the sort and the limit of `ORDER BY ... LIMIT n` over a `Merge` table to the plan of each of its tables.
-void pushTopKIntoMergeTable(QueryPlan::Node & node, const QueryPlanOptimizationSettings & settings);
+/// Does nothing if they could return more than `max_rows_of_all_tables` rows together (0 - no limit).
+void pushTopKIntoMergeTable(QueryPlan::Node & node, size_t max_rows_of_all_tables);
+
+/// Adds a top-n of `max_rows` rows in the order of `sort` above `read_node`, the source of `plan`, if the read is faster with it: it
+/// then reads the columns which are not sort keys lazily. The outputs of `keys` compute the sort columns from the columns of the read.
+bool addTopKToRead(QueryPlan & plan, QueryPlan::Node & read_node, const ActionsDAG & keys, const SortingStep & sort, size_t max_rows);
 void optimizeAggregationInOrder(QueryPlan::Node & node, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &, bool before_projections);
 /// Splits the read of a single `uniqExact` in order (see `optimizeAggregationInOrder`) into layers by its key, or gives up
 /// the order if the read has several streams that would have to be merged into one.

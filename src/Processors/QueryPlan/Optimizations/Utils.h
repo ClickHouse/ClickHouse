@@ -181,6 +181,9 @@ bool isPassthroughExpressionWithRenames(const IQueryPlanStep & step);
 /// needs. Shared by both lazy materialization paths, so that they agree on it.
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 
+/// Whether it is faster to read `lazy_columns` in a second read, only for `max_rows` rows, than for all the rows of `reading`.
+bool isLazyReadWorthwhile(const ReadFromMergeTree & reading, const Names & lazy_columns, size_t max_rows);
+
 /// Merges the chain of `ExpressionStep`s that starts at `node` into one DAG and moves `node` to the step below the chain.
 /// Returns nullopt if an expression cannot be evaluated both below and above a limit with the same result.
 std::optional<ActionsDAG> mergeExpressionsAboveLimit(QueryPlan::Node *& node);

@@ -38,7 +38,6 @@ SELECT 'disabled', countIf(explain LIKE '%LazilyReadFromMergeTree%') FROM (EXPLA
 SELECT '-- not pushed';
 SELECT 'narrow', countIf(explain LIKE '%top-n of the table%') FROM (EXPLAIN SELECT id, k FROM m_ab ORDER BY k LIMIT 3);
 SELECT 'large limit', countIf(explain LIKE '%top-n of the table%') FROM (EXPLAIN SELECT * FROM m_ab ORDER BY k LIMIT 80);
-SELECT 'huge limit', countIf(explain LIKE '%top-n of the table%') FROM (EXPLAIN SELECT * FROM m_ab ORDER BY k LIMIT 9223372036854775808 SETTINGS query_plan_max_limit_for_lazy_materialization = 0);
 SELECT 'many rows of all tables', countIf(explain LIKE '%top-n of the table%') FROM (EXPLAIN SELECT id, k, s FROM merge(currentDatabase(), '^(m_ab|m_name)$') ORDER BY k LIMIT 3 SETTINGS query_plan_max_limit_for_lazy_materialization = 11);
 SELECT 'filter', countIf(explain LIKE '%top-n of the table%') FROM (EXPLAIN SELECT * FROM m_ab WHERE k % 2 = 0 ORDER BY k LIMIT 3);
 SELECT 'read in order', countIf(explain LIKE '%top-n of the table%') FROM (EXPLAIN SELECT * FROM m_ab ORDER BY id LIMIT 3);

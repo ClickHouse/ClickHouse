@@ -4,7 +4,6 @@
 #include <unordered_map>
 
 #include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
@@ -23,6 +22,7 @@ struct QueryPlanResourceHolder;
 struct DistributedPlanLocalObject;
 
 class ReadFromMergeTree;
+class SortingStep;
 
 struct RowPolicyFilter;
 using RowPolicyFilterPtr = std::shared_ptr<const RowPolicyFilter>;
@@ -290,15 +290,11 @@ public:
 
     void addFilter(FilterDAGInfo filter);
 
-    /// Makes the tables that read faster with a top-n return only their first `max_rows` rows by `description`, whose columns
-    /// `expressions` computes from the columns of this step. The caller sorts the rows of all tables again. Does nothing if all
-    /// tables together could return more than `max_rows_of_all_tables` rows (0 - no limit).
-    void pushTopK(
-        const ActionsDAG & expressions,
-        const SortDescription & description,
-        size_t max_rows,
-        const SortingStep::Settings & sort_settings,
-        size_t max_rows_of_all_tables);
+    /// Makes the tables that read faster with a top-n return only their first `max_rows` rows in the order of `sort`. The outputs
+    /// of `keys` compute its columns, in their order, from the columns of this step. The caller sorts the rows of all tables
+    /// again. Does nothing if all tables together could return more than `max_rows_of_all_tables` rows (0 - no limit).
+    /// Returns whether a table got a top-n.
+    bool pushTopK(const ActionsDAG & keys, const SortingStep & sort, size_t max_rows, size_t max_rows_of_all_tables);
 
 private:
     const size_t required_max_block_size;
