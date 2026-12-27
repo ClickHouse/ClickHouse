@@ -133,13 +133,6 @@ html.dark img.ch-usecase-icon {
     filter: none !important;
 }
 
-html .ch-goal-icon {
-    color: #374151;
-}
-html.dark .ch-goal-icon {
-    color: #FAFF69;
-}
-
 .ch-hero-card .ch-card-external-icon {
     color: #2563eb;
     opacity: 0;
