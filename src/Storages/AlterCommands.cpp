@@ -2021,19 +2021,30 @@ bool isTTL(const StoredExpressionID & id)
     return id.first == COLUMN_TTL || id.first == TABLE_TTL;
 }
 
+/// All the columns `n.*` of a `Nested`, in order: an expression can read one of them by its position.
+struct ColumnsOfNested
+{
+    Names names;
+    /// Some analyses leave out the columns of some kinds.
+    std::vector<ColumnDefaultKind> kinds;
+
+    bool operator==(const ColumnsOfNested &) const = default;
+};
+
 /// The columns that a name in a stored expression can mean. More than one if the analyses of the expression can differ.
 struct ColumnsOfName
 {
     std::set<String> columns;
-    /// One of them has exactly this name.
+    /// One of them has exactly this name, and the name does not mean another column if its first part is the table.
     bool is_exact = false;
-    /// All the columns `n.*` of the `Nested` that the last part of the name names.
-    bool is_nested = false;
+    /// Of the `Nested` that the last part of the name names.
+    ColumnsOfNested nested;
     /// The `ALIAS` and `EPHEMERAL` columns among them, only if the name can mean more than one thing. Then the kind decides which one is read:
     /// an index and a projection read an `ALIAS` column, but not an `EPHEMERAL` one.
     std::map<String, ColumnDefaultKind> not_stored;
 
-    [[nodiscard]] bool empty() const { return columns.empty() && !is_nested; }
+    [[nodiscard]] bool isNested() const { return !nested.names.empty(); }
+    [[nodiscard]] bool empty() const { return columns.empty() && !isNested(); }
     bool operator==(const ColumnsOfName &) const = default;
 };
 
@@ -2099,14 +2110,23 @@ NamesInExpression getNamesInExpression(const StoredExpressionID & id, const IAST
     return names;
 }
 
-NameSet getNestedNames(const ColumnsDescription & columns)
+using NestedByName = std::unordered_map<String, ColumnsOfNested>;
+
+NestedByName getNestedByName(const ColumnsDescription & columns)
 {
-    NameSet nested_names;
+    NestedByName nested_by_name;
     for (const auto & column : columns)
-        if (isArray(column.type))
-            for (const auto & [nested_name, _] : Nested::getAllColumnAndSubcolumnPairs(column.name))
-                nested_names.emplace(nested_name);
-    return nested_names;
+    {
+        if (!isArray(column.type))
+            continue;
+        for (const auto & [nested_name, _] : Nested::getAllColumnAndSubcolumnPairs(column.name))
+        {
+            auto & nested = nested_by_name[String(nested_name)];
+            nested.names.push_back(column.name);
+            nested.kinds.push_back(column.default_desc.kind);
+        }
+    }
+    return nested_by_name;
 }
 
 /// Whether the first `size` parts are a name that the analysis of a default, a projection or an index gives to the table.
@@ -2120,7 +2140,7 @@ bool isTableNameInAnalysis(const Strings & name_parts, size_t size)
 
 /// `visible_columns`: the kinds of columns that every analysis of the expression finds by a name without dots.
 ColumnsOfName getColumnsOfName(
-    const Strings & name_parts, GetColumnsOptions::Kind visible_columns, const ColumnsDescription & columns, const NameSet & nested_names)
+    const Strings & name_parts, GetColumnsOptions::Kind visible_columns, const ColumnsDescription & columns, const NestedByName & nested_by_name)
 {
     ColumnsOfName result;
     bool is_found = false;
@@ -2130,12 +2150,13 @@ ColumnsOfName getColumnsOfName(
         if (!result.columns.empty() && !isTableNameInAnalysis(name_parts, qualifier))
             continue;
 
+        is_found = false;
         const String name = fmt::format("{}", fmt::join(name_parts.begin() + qualifier, name_parts.end(), "."));
 
         if (const auto * column = columns.tryGet(name))
         {
             result.columns.insert(name);
-            result.is_exact |= qualifier == 0;
+            result.is_exact = qualifier == 0;
             if (columns.tryGetColumn(name_parts.size() == 1 ? visible_columns : GetColumnsOptions::AllPhysical, name))
             {
                 is_found = true;
@@ -2150,6 +2171,7 @@ ColumnsOfName getColumnsOfName(
             if (column && column->type->tryGetSubcolumnType(subcolumn_name))
             {
                 result.columns.emplace(column_name);
+                result.is_exact &= qualifier == 0;
                 if (columns.hasPhysical(column->name))
                     is_found = true;
                 else
@@ -2157,8 +2179,9 @@ ColumnsOfName getColumnsOfName(
             }
         }
     }
-    result.is_nested = !is_found && nested_names.contains(name_parts.back());
-    if (result.columns.size() == 1 && !result.is_nested)
+    if (const auto nested = nested_by_name.find(name_parts.back()); nested != nested_by_name.end() && !is_found)
+        result.nested = nested->second;
+    if (result.columns.size() == 1 && !result.isNested())
         result.not_stored.clear();
     return result;
 }
@@ -2180,8 +2203,16 @@ bool hasNode(const IAST & ast, const Predicate & predicate)
     return predicate(ast) || std::ranges::any_of(ast.children, [&](const auto & child) { return hasNode(*child, predicate); });
 }
 
-/// `*`, `COLUMNS(...)`. In the order of the traversal, like `NamesInExpression`.
-using MatchersInExpression = std::vector<const IAST *>;
+/// `*`, `COLUMNS(...)`.
+struct MatcherInExpression
+{
+    const IAST * ast;
+    /// An element of the `SELECT` of a projection: each of the columns is computed on its own.
+    bool is_select_element = false;
+};
+
+/// In the order of the traversal, like `NamesInExpression`.
+using MatchersInExpression = std::vector<MatcherInExpression>;
 
 void collectMatchers(const IAST & ast, MatchersInExpression & matchers)
 {
@@ -2192,7 +2223,7 @@ void collectMatchers(const IAST & ast, MatchersInExpression & matchers)
         return;
 
     if (isColumnMatcher(ast))
-        matchers.push_back(&ast);
+        matchers.push_back({.ast = &ast});
 
     const auto * projection = ast.as<ASTProjectionSelectQuery>();
     for (const auto & child : ast.children)
@@ -2205,14 +2236,17 @@ void collectMatchers(const IAST & ast, MatchersInExpression & matchers)
 
         for (const auto & element : child->children)
         {
-            /// `SELECT *` only copies the columns, nothing is computed from their values.
-            if (isColumnMatcher(*element) && !hasNode(*element, [](const IAST & node) { return node.as<ASTColumnsApplyTransformer>() != nullptr; }))
+            if (!isColumnMatcher(*element))
             {
-                for (const auto & child_of_matcher : element->children)
-                    collectMatchers(*child_of_matcher, matchers);
-            }
-            else
                 collectMatchers(*element, matchers);
+                continue;
+            }
+
+            /// Without `APPLY` it only copies the columns, nothing is computed from their values.
+            if (hasNode(*element, [](const IAST & node) { return node.as<ASTColumnsApplyTransformer>() != nullptr; }))
+                matchers.push_back({.ast = element.get(), .is_select_element = true});
+            for (const auto & child_of_matcher : element->children)
+                collectMatchers(*child_of_matcher, matchers);
         }
     }
 }
@@ -2317,9 +2351,9 @@ const ASTIdentifier * findNameThatDependsOnTypes(
         if (names[i]->name_parts.size() > 1 && !columns_of_names[i].empty() && startsWithAlias(expression, *names[i]))
             return names[i];
 
-    for (const auto * matcher : matchers)
+    for (const auto & matcher : matchers)
     {
-        for (const auto & child : matcher->children)
+        for (const auto & child : matcher.ast->children)
         {
             const auto * qualifier = child->as<ASTIdentifier>();
             if (!qualifier || !isTableNameInAnalysis(qualifier->name_parts, qualifier->name_parts.size()))
@@ -2353,7 +2387,7 @@ TypesOfNames getTypesOfNames(const NamesInExpression & names, const std::vector<
         {
             if (columns_of_names[i].columns.contains(column.name))
                 result[i].insert(getKindAndType(column));
-            else if (columns_of_names[i].is_nested && column.name.starts_with(nested_prefix))
+            else if (columns_of_names[i].isNested() && column.name.starts_with(nested_prefix))
                 result[i].insert(fmt::format("{} {}", column.name.substr(nested_prefix.size()), getKindAndType(column)));
         }
     }
@@ -2362,17 +2396,16 @@ TypesOfNames getTypesOfNames(const NamesInExpression & names, const std::vector<
 
 /// A stored expression keeps its text, so after a change of columns it can read a field of another column (`a.b` of the `Tuple` `a`) or
 /// a whole `Nested`. The access check of the query does not see it, because such an `ALTER` contains no expression.
-/// A matcher can read a column that is added later, but not one that the table has already and that gets into it by its new name or kind.
 class ColumnsOfStoredExpressions
 {
 public:
     ColumnsOfStoredExpressions(const StorageInMemoryMetadata & metadata, ContextPtr context_)
         : context(std::move(context_))
     {
-        const NameSet nested_names = getNestedNames(metadata.columns);
+        const auto nested_by_name = getNestedByName(metadata.columns);
         forEachStoredExpression(metadata, [&](const StoredExpressionID & id, const IAST & expression, GetColumnsOptions::Kind visible_columns)
         {
-            columns_by_expression.emplace(id, getStoredNames(id, expression, visible_columns, metadata.columns, nested_names, /* is_new = */ false));
+            columns_by_expression.emplace(id, getStoredNames(id, expression, visible_columns, metadata.columns, nested_by_name, /* is_new = */ false));
         });
     }
 
@@ -2388,11 +2421,12 @@ public:
 
         for (auto & [_, stored] : previous)
         {
-            for (auto & columns : stored.columns_outside_matchers)
+            for (auto & name : stored.columns)
+                followColumns(name.nested.names, command, metadata.columns);
+            for (auto & matcher : stored.matchers)
             {
-                if (command.type == AlterCommand::RENAME_COLUMN && columns.erase(command.column_name))
-                    columns.insert(command.rename_to);
-                std::erase_if(columns, [&](const auto & column) { return !metadata.columns.has(column); });
+                followColumns(matcher.selected, command, metadata.columns);
+                followColumns(matcher.not_selected, command, metadata.columns);
             }
         }
 
@@ -2401,7 +2435,7 @@ public:
             std::ignore = previous.extract({CONSTRAINT, command.constraint_name});
 
         auto written_expressions = getExpressionsWrittenBy(command);
-        const NameSet nested_names = getNestedNames(metadata.columns);
+        const auto nested_by_name = getNestedByName(metadata.columns);
         forEachStoredExpression(metadata, [&](const StoredExpressionID & id, const IAST & expression, GetColumnsOptions::Kind visible_columns)
         {
             const bool is_written = written_expressions.erase(id) > 0;
@@ -2409,20 +2443,20 @@ public:
                 columns_by_expression.insert(std::move(entry));
             else
                 columns_by_expression.emplace(
-                    id, getStoredNames(id, expression, visible_columns, metadata.columns, nested_names, /* is_new = */ true));
+                    id, getStoredNames(id, expression, visible_columns, metadata.columns, nested_by_name, /* is_new = */ true));
         });
     }
 
     void check(const StorageInMemoryMetadata & metadata)
     {
-        const NameSet nested_names = getNestedNames(metadata.columns);
+        const auto nested_by_name = getNestedByName(metadata.columns);
         forEachStoredExpression(metadata, [&](const StoredExpressionID & id, const IAST & expression, GetColumnsOptions::Kind visible_columns)
         {
             const auto entry = columns_by_expression.extract(id);
             const auto names = getNamesInExpression(id, expression);
             const auto matchers = getMatchersInExpression(expression);
-            const auto current = getStoredNames(id, expression, visible_columns, metadata.columns, nested_names, /* is_new = */ false);
-            if (!entry || names.size() != entry.mapped().columns.size() || matchers.size() != entry.mapped().columns_outside_matchers.size())
+            const auto current = getStoredNames(id, expression, visible_columns, metadata.columns, nested_by_name, /* is_new = */ false);
+            if (!entry || names.size() != entry.mapped().columns.size() || matchers.size() != entry.mapped().matchers.size())
                 throw Exception(
                     ErrorCodes::LOGICAL_ERROR, "Cannot compare the names in {} {} before and after the ALTER", id.first, backQuote(id.second));
 
@@ -2432,8 +2466,8 @@ public:
                 const auto & after = current.columns[i];
 
                 /// A `RENAME` changes the name in the text too.
-                const bool is_column_itself = before.is_exact && after.is_exact && after.columns.size() == 1 && !after.is_nested;
-                const bool is_new_name = before.empty() && !after.is_nested && mayGetColumn(id, expression, *names[i], entry.mapped().is_new);
+                const bool is_column_itself = before.is_exact && after.is_exact && after.columns.size() == 1 && !after.isNested();
+                const bool is_new_name = before.empty() && !after.isNested() && mayGetColumn(id, expression, *names[i], entry.mapped().is_new);
                 if (before == after || is_column_itself || is_new_name)
                     continue;
 
@@ -2444,7 +2478,9 @@ public:
                 String consequence;
                 if (after.empty())
                     consequence = "not be a column";
-                else if (after.is_nested)
+                else if (before.isNested() && after.isNested())
+                    consequence = fmt::format("read other columns of the Nested {}, or in another order", backQuote(names[i]->shortName()));
+                else if (after.isNested())
                     consequence = fmt::format("read the whole Nested {}", backQuote(names[i]->shortName()));
                 else
                     consequence = fmt::format(
@@ -2462,23 +2498,50 @@ public:
                         "depend on another type, and can mean a column instead of a field");
 
             for (size_t i = 0; i < matchers.size(); ++i)
-                for (const auto & column : entry.mapped().columns_outside_matchers[i])
-                    if (!current.columns_outside_matchers[i].contains(column))
-                        refuse(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, id, matchers[i]->formatForErrorMessage(), fmt::format("also read column {}", backQuote(column)));
+            {
+                const auto & before = entry.mapped().matchers[i];
+                const auto & after = current.matchers[i];
+
+                /// An element of `SELECT` can get a new column, but not one that the table has already.
+                const bool is_changed = matchers[i].is_select_element
+                    ? std::ranges::any_of(after.selected, [&](const auto & column) { return std::ranges::contains(before.not_selected, column); })
+                    : before.selected != after.selected;
+                if (is_changed)
+                    refuse(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, id, matchers[i].ast->formatForErrorMessage(), "read other columns, or in another order");
+            }
         });
     }
 
 private:
+    struct ColumnsOfMatcher
+    {
+        /// In order, like `ColumnsOfNested`.
+        Names selected;
+        /// The other columns of the table, only for an element of `SELECT`.
+        Names not_selected;
+    };
+
     struct StoredNames
     {
         std::vector<ColumnsOfName> columns;
-        /// For each matcher: the columns that it does not select, by their current names.
-        std::vector<NameSet> columns_outside_matchers;
+        std::vector<ColumnsOfMatcher> matchers;
         /// Of the names, then of each column that a matcher selects. Empty if no name depends on them.
         TypesOfNames types;
         /// The text is a part of this `ALTER`. A later command of it can add the column that the text names.
         bool is_new = false;
     };
+
+    static void followColumns(Names & names, const AlterCommand & command, const ColumnsDescription & columns)
+    {
+        for (auto & name : names)
+        {
+            if (command.type == AlterCommand::RENAME_COLUMN && name == command.column_name)
+                name = command.rename_to;
+            /// A column that is added with this name later is another one.
+            if (!columns.has(name))
+                name.clear();
+        }
+    }
 
     [[noreturn]] static void refuse(int code, const StoredExpressionID & id, const String & name, const String & consequence)
     {
@@ -2494,7 +2557,7 @@ private:
         const IAST & expression,
         GetColumnsOptions::Kind visible_columns,
         const ColumnsDescription & columns,
-        const NameSet & nested_names,
+        const NestedByName & nested_by_name,
         bool is_new) const
     {
         StoredNames result;
@@ -2502,21 +2565,21 @@ private:
         const auto names = getNamesInExpression(id, expression);
         const auto matchers = getMatchersInExpression(expression);
         for (const auto * name : names)
-            result.columns.push_back(getColumnsOfName(name->name_parts, visible_columns, columns, nested_names));
+            result.columns.push_back(getColumnsOfName(name->name_parts, visible_columns, columns, nested_by_name));
         const bool depends_on_types = findNameThatDependsOnTypes(expression, names, result.columns, matchers) != nullptr;
         if (depends_on_types)
             result.types = getTypesOfNames(names, result.columns, columns);
-        for (const auto * matcher : matchers)
+        for (const auto & matcher : matchers)
         {
-            auto & outside = result.columns_outside_matchers.emplace_back();
-            for (const auto & column : columns)
-                outside.insert(column.name);
-            for (const auto & column : getColumnsOfMatcher(id, *matcher, visible_columns, columns, context))
-            {
-                outside.erase(column);
-                if (depends_on_types)
+            auto & [selected, not_selected] = result.matchers.emplace_back();
+            selected = getColumnsOfMatcher(id, *matcher.ast, visible_columns, columns, context);
+            if (depends_on_types)
+                for (const auto & column : selected)
                     result.types.push_back({getKindAndType(columns.get(column))});
-            }
+            if (matcher.is_select_element)
+                for (const auto & column : columns)
+                    if (!std::ranges::contains(selected, column.name))
+                        not_selected.push_back(column.name);
         }
         return result;
     }

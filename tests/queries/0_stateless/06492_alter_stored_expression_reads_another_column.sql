@@ -1,7 +1,7 @@
 -- A skip index, a projection, a default, a constraint and a TTL keep their text. An `ALTER` is refused when a name in such a text would
--- then read another column than the one that it was written for: a field of a column, or a whole `Nested` with all the columns that are
--- added to it later. A name may not lose its column either, because it would read the next column with this name. For the same reason a
--- name that means nothing, or that is an alias, may not get a column. `*` and `COLUMNS` may get a new column, but not one that the table has already.
+-- then read another column than the one that it was written for: a field of a column, or a whole `Nested`. A name may not lose its column
+-- either, because it would read the next column with this name. For the same reason a name that means nothing, or that is an alias, may not
+-- get a column. A `Nested`, `*` and `COLUMNS` keep the same columns in the same order.
 
 SELECT 'a column becomes a Nested';
 
@@ -204,8 +204,8 @@ ALTER TABLE t_matcher_in_matcher RENAME COLUMN secret TO open_secret; -- { serve
 
 CREATE TABLE t_matcher_kind (id UInt64, open String, m String MATERIALIZED open, PROJECTION p (SELECT id, length(toString(tuple(one.*))) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_matcher_kind MODIFY COLUMN m REMOVE MATERIALIZED; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
--- This is a new column with the same name.
-ALTER TABLE t_matcher_kind DROP COLUMN m, ADD COLUMN m String;
+ALTER TABLE t_matcher_kind DROP COLUMN m, ADD COLUMN m String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_matcher_kind DROP COLUMN m;
 
 CREATE TABLE t_matcher_projection_index (id UInt64, open UInt64, secret UInt64, PROJECTION p INDEX COLUMNS('^open') TYPE basic) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_matcher_projection_index RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
@@ -213,6 +213,50 @@ ALTER TABLE t_matcher_projection_index RENAME COLUMN secret TO open_secret; -- {
 CREATE TABLE t_matcher_check (id UInt64, open String, secret String, open_alias String ALIAS open, CONSTRAINT r CHECK length(toString(tuple(COLUMNS('^open')))) < 100) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_matcher_check RENAME COLUMN secret TO open_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 ALTER TABLE t_matcher_check MODIFY COLUMN open_alias String DEFAULT 'x'; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+SELECT 'a position in a matcher or in a Nested becomes another column';
+
+CREATE TABLE t_position_matcher (id UInt64, open String, open2 String, secret String, PROJECTION p (SELECT id, tuple(COLUMNS('^open')).1 AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_position_matcher MODIFY COLUMN open2 String FIRST; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_matcher ADD COLUMN open3 String FIRST; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+-- The position can be counted from the end.
+ALTER TABLE t_position_matcher ADD COLUMN open3 String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_matcher DROP COLUMN open; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_matcher DROP COLUMN open2, ADD COLUMN open2 String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_matcher MODIFY COLUMN secret String FIRST, ADD COLUMN later String FIRST;
+
+CREATE TABLE t_position_matcher_check (id UInt64, open String, open2 String, CONSTRAINT r CHECK tuple(COLUMNS('^open')).1 != 'x') ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_position_matcher_check MODIFY COLUMN open2 String FIRST; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_matcher_check RENAME COLUMN open TO open9, RENAME COLUMN open2 TO open1;
+ALTER TABLE t_position_matcher_check MODIFY COLUMN open9 String MATERIALIZED 'x';
+ALTER TABLE t_position_matcher_check MODIFY COLUMN open1 String FIRST; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+CREATE TABLE t_position_index (id UInt64, `nw.a` Array(String), `nw.b` Array(String), `nw.c` Array(String) ALIAS `nw.b`,
+    INDEX i arrayMap(q -> q.a, nw) TYPE bloom_filter) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_position_index DROP COLUMN `nw.a`, RENAME COLUMN `nw.b` TO `nw.a`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_index MODIFY COLUMN `nw.b` Array(String) FIRST; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+-- The index does not read an `ALIAS` column of the `Nested`.
+ALTER TABLE t_position_index MODIFY COLUMN `nw.c` Array(String) DEFAULT []; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_index RENAME COLUMN `nw.b` TO `nw.x`;
+
+CREATE TABLE t_position_default (id UInt64, `nw.a` Array(String), `nw.b` Array(String), c String DEFAULT toString(arrayMap(q -> q.1, nw))) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_position_default MODIFY COLUMN `nw.b` Array(String) FIRST; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_default ADD COLUMN `nw.d` Array(String) FIRST; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_default ADD COLUMN `nw.d` Array(String) FIRST, MODIFY COLUMN c DEFAULT toString(arrayMap(q -> q.2, nw));
+
+CREATE TABLE t_position_projection (id UInt64, `nw.a` Array(String), `nw.b` Array(String), PROJECTION p (SELECT id, arrayMap(q -> q.1, nw) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_position_projection DROP COLUMN `nw.a`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_position_projection ADD COLUMN `nw.d` Array(String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+SELECT 'a name with and without the table is one of two columns';
+
+CREATE TABLE t_exact_or_qualified (id UInt64, secret String, `dummy.secret` String, c String DEFAULT dummy.secret) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_exact_or_qualified RENAME COLUMN secret TO old_secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_exact_or_qualified DROP COLUMN secret; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE t_exact_or_field (id UInt64, tup Tuple(p String), `dummy.tup.p` String, c String DEFAULT dummy.tup.p) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_exact_or_field DROP COLUMN tup; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE t_exact_or_nested (id UInt64, `dummy.nw` String, c String DEFAULT toTypeName(dummy.nw)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_exact_or_nested ADD COLUMN `nw.a` Array(String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 SELECT 'a field becomes a column of the same name';
 
@@ -420,14 +464,15 @@ ALTER TABLE t_column_later ADD COLUMN d String DEFAULT x3, RENAME COLUMN d TO e,
 INSERT INTO t_column_later (id, x2, x3) VALUES (1, 'x2', 'x3');
 SELECT id, c, e FROM t_column_later;
 
-SELECT 'accepted: the definition already reads the whole Nested';
-ALTER TABLE t_again DROP COLUMN `nw.b`, ADD COLUMN `nw.c` Array(String);
+SELECT 'accepted: the definition reads the whole Nested before and after';
+ALTER TABLE t_again DROP COLUMN `nw.b`, ADD COLUMN `nw.c` Array(String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_again DROP COLUMN `nw.b`, ADD COLUMN `nw.c` Array(String), DROP INDEX i, DROP PROJECTION p, ADD INDEX i length(toString(nw)) TYPE minmax;
 INSERT INTO t_again (id, `nw.a`, `nw.c`) VALUES (1, ['a'], ['c']);
 SELECT * FROM t_again;
 SELECT name, expr FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_again' AND creation = 'Explicit';
 
 CREATE TABLE t_nested_default (id UInt64, `nw.a` Array(String), b String DEFAULT toString(nw), z String DEFAULT '') ENGINE = MergeTree ORDER BY id;
-ALTER TABLE t_nested_default RENAME COLUMN b TO bb, ADD COLUMN `nw.c` Array(String);
+ALTER TABLE t_nested_default RENAME COLUMN b TO bb, RENAME COLUMN `nw.a` TO `nw.c`;
 ALTER TABLE t_nested_default MODIFY COLUMN z DEFAULT toString(nw);
 ALTER TABLE t_nested_default ADD COLUMN m Nested(a String) DEFAULT nw;
 ALTER TABLE t_nested_default ADD COLUMN k Nested(a String), MODIFY COLUMN `k.a` DEFAULT arrayMap(q -> q.1, nw);
@@ -528,11 +573,12 @@ ALTER TABLE t_field_renamed RENAME COLUMN q TO `tup.p`;
 ALTER TABLE t_field_renamed DROP INDEX i, DROP COLUMN `tup.p`, ADD INDEX i length(tup.p) TYPE minmax;
 SELECT name, expr FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_field_renamed' AND creation = 'Explicit';
 
-SELECT 'accepted: a matcher gets a new column, or the definition is written again';
+SELECT 'accepted: APPLY gets a new column, or the definition is written again';
 
-CREATE TABLE t_matcher_add (id UInt64, open String, secret String, PROJECTION p (SELECT id, length(toString(tuple(COLUMNS('^open')))) AS x ORDER BY x),
+CREATE TABLE t_matcher_add (id UInt64, open String, secret String, PROJECTION p (SELECT id, COLUMNS('^open') APPLY (length) ORDER BY id),
     CONSTRAINT r CHECK length(toString(tuple(COLUMNS('^open')))) < 20) ENGINE = MergeTree ORDER BY id;
-ALTER TABLE t_matcher_add ADD COLUMN open2 String;
+ALTER TABLE t_matcher_add ADD COLUMN open2 String; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_matcher_add ADD COLUMN open2 String, MODIFY CONSTRAINT r CHECK length(toString(tuple(COLUMNS('^open')))) < 20;
 ALTER TABLE t_matcher_add RENAME COLUMN secret TO s;
 INSERT INTO t_matcher_add VALUES (1, 'a', 'this value is too long for the constraint', 'b');
 INSERT INTO t_matcher_add VALUES (2, 'a', '', 'this value is too long for the constraint'); -- { serverError VIOLATED_CONSTRAINT }
@@ -581,4 +627,5 @@ DROP TABLE t_index, t_projection, t_projection_index, t_default, t_member, t_ren
     t_table_name_index, t_table_name_default, t_table_name_projection, t_matcher_rename, t_matcher_except, t_matcher_replace, t_matcher_apply, t_matcher_in_matcher, t_matcher_kind,
     t_matcher_projection_index, t_matcher_check, t_matcher_add, t_matcher_copy,
     t_alias_same_alter, t_type_of_alias, t_type_of_alias_default, t_type_of_alias_nested, t_type_in_matcher, t_type_in_matcher_alias, t_type_in_matcher_lambda,
-    t_type_from_matcher, t_type_from_matcher_lambda, t_type_from_matcher_apply, t_except, t_subquery_table;
+    t_type_from_matcher, t_type_from_matcher_lambda, t_type_from_matcher_apply, t_except, t_subquery_table,
+    t_position_matcher, t_position_matcher_check, t_position_index, t_position_default, t_position_projection, t_exact_or_qualified, t_exact_or_field, t_exact_or_nested;
