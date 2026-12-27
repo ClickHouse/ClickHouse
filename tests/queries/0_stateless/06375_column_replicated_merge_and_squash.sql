@@ -8,12 +8,21 @@ SELECT k FROM pairs ARRAY JOIN range(3) AS r ORDER BY k SETTINGS compile_sort_de
 
 -- The inserts squash whole blocks, a block with an unused value, and slices that split a run.
 CREATE TABLE sink (k String, v String, r UInt64) ENGINE = Memory;
-SET min_insert_block_size_rows = 18, min_insert_block_size_bytes = 0, use_strict_insert_block_limits = 0;
+SET use_strict_insert_block_limits = 0;
 INSERT INTO sink SELECT k, v, r FROM pairs ARRAY JOIN range(3) AS r;
 INSERT INTO sink SELECT k, v, r FROM pairs ARRAY JOIN range(3) AS r WHERE k != 'e';
 INSERT INTO sink SELECT k, v, r FROM pairs ARRAY JOIN range(3) AS r
-SETTINGS use_strict_insert_block_limits = 1, min_insert_block_size_rows = 5, max_insert_block_size_rows = 5;
+SETTINGS use_strict_insert_block_limits = 1, max_insert_block_size_rows = 5;
 SELECT k, v, arraySort(groupArray(r)) FROM sink GROUP BY k, v ORDER BY k, v;
+
+-- A single replicated row completes the first block after two ordinary rows.
+TRUNCATE TABLE sink;
+TRUNCATE TABLE pairs;
+INSERT INTO pairs VALUES ('a', 'A'), ('b', 'B');
+INSERT INTO pairs VALUES ('c', 'C'), ('d', 'D');
+INSERT INTO sink SELECT k, v, r FROM pairs ARRAY JOIN range(if(k < 'c', 1, 3)) AS r
+SETTINGS use_strict_insert_block_limits = 1, max_insert_block_size_rows = 3;
+SELECT k, v, arraySort(groupArray(r)) FROM sink GROUP BY k, v ORDER BY k;
 
 DROP TABLE sink;
 DROP TABLE pairs;

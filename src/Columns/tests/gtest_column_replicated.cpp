@@ -243,6 +243,22 @@ TEST(ColumnReplicated, SquashingCountsExpandedValues)
     EXPECT_EQ(input.output_bytes, expanded + 4 * sizeof(UInt64));
 }
 
+TEST(ColumnReplicated, SquashingDropsLargeUnusedValues)
+{
+    const auto make_column = [] { return createColumn({"a", String(1024, 'b')}, {0, 0}); };
+
+    /// The queue must release the unused value before buffering more chunks.
+    Squashing::Input input(Chunk(Columns{make_column()}, 2));
+    checkColumn(*input.chunk.getColumns().front(), {"a"}, {0, 0});
+
+    /// Callers that already own their chunks can also concatenate them directly.
+    Chunks chunks;
+    chunks.emplace_back(Columns{make_column()}, 2);
+    chunks.emplace_back(Columns{make_column()}, 2);
+    auto result = Squashing::squashWithoutChunkInfo(std::move(chunks));
+    checkColumn(*result.getColumns().front(), {"a", "a"}, {0, 0, 1, 1});
+}
+
 TEST(ColumnReplicated, ConcatenateSharedAndIndependentValues)
 {
     const ColumnPtr cities = createNestedColumn({"Paris", "Rome", "London"});

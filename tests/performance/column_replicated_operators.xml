@@ -74,5 +74,15 @@
     <query>INSERT INTO replicated_insert_sink SELECT URL, Title, r FROM hits_10m_single ARRAY JOIN range(4) AS r</query>
     <query>INSERT INTO replicated_insert_sink SELECT URL, Title, r FROM hits_10m_single ARRAY JOIN range(4) AS r SETTINGS use_strict_insert_block_limits = 1, max_insert_block_size_rows = 10000, min_insert_block_size_rows = 10000, min_insert_block_size_bytes = 0</query>
 
+    <!-- The first 256 rows have one copy each. Just one of the 8192 copies of the long
+         string completes the first insert block. -->
+    <query>
+        INSERT INTO replicated_insert_sink
+        SELECT s, toString(r), r
+        FROM (SELECT if(number = 256, repeat('x', 4096), toString(number)) AS s, number FROM numbers(257))
+        ARRAY JOIN range(if(number = 256, 8192, 1)) AS r
+        SETTINGS max_threads = 1, max_block_size = 256, use_strict_insert_block_limits = 1, max_insert_block_size_rows = 257
+    </query>
+
     <drop_query>DROP TABLE IF EXISTS replicated_insert_sink</drop_query>
 </test>

@@ -168,14 +168,51 @@ ReplicatedGroups findReplicatedGroups(std::span<const ColumnBatch::Slice> slices
     return groups;
 }
 
+const ColumnReplicated & replicated(const ColumnBatch::Slice & slice, size_t position)
+{
+    return assert_cast<const ColumnReplicated &>(*slice.columns[position]);
+}
+
+/// Filtering copies each selected value twice, first into a temporary column and then
+/// into the result. Copying all values once can be cheaper when most are used.
+bool canKeepValues(const ColumnBatch::Slice & slice, std::span<const size_t> positions)
+{
+    const auto & first = replicated(slice, positions.front());
+    const size_t values = first.getNestedColumn()->size();
+    if (slice.length != first.size() || values / 2 > slice.length)
+        return false;
+
+    const auto used = first.getIndexes().getUsedRows(values);
+    if (!used.filter)
+        return true;
+    if (used.count < values - used.count)
+        return false;
+
+    /// With values ['a', 1 MiB string] and indexes [0, 0], half the positions account
+    /// for almost none of the bytes. All columns sharing this mapping must agree to keep it.
+    for (size_t position : positions)
+    {
+        const auto & data = replicated(slice, position).getNestedColumn();
+        if (data->isFixedAndContiguous())
+            continue;
+
+        size_t unused_bytes = 0;
+        const size_t budget = data->byteSize() / 2;
+        for (size_t i = 0; i < values; ++i)
+        {
+            if ((*used.filter)[i])
+                continue;
+            unused_bytes += data->byteSizeAt(i);
+            if (unused_bytes > budget)
+                return false;
+        }
+    }
+    return true;
+}
+
 void concatenateReplicatedGroup(
     std::span<ColumnBatch::Slice> slices, std::span<const size_t> positions, bool shared_values, Columns & result)
 {
-    auto replicated = [](const ColumnBatch::Slice & slice, size_t position) -> const ColumnReplicated &
-    {
-        return assert_cast<const ColumnReplicated &>(*slice.columns[position]);
-    };
-
     if (shared_values)
     {
         ColumnIndex indexes;
@@ -186,15 +223,7 @@ void concatenateReplicatedGroup(
         return;
     }
 
-    /// Filtering copies each selected value twice, first into a temporary column and
-    /// then into the result. For whole columns with at least half the positions in use,
-    /// copying all values once also avoids remapping the indexes.
-    const bool keep_values = std::ranges::all_of(slices, [&](const ColumnBatch::Slice & slice)
-    {
-        const auto & first = replicated(slice, positions.front());
-        const size_t values = first.getNestedColumn()->size();
-        return slice.length == first.size() && (!values || !first.referencesAtMost((values - 1) / 2));
-    });
+    const bool keep_values = std::ranges::all_of(slices, [&](const auto & slice) { return canKeepValues(slice, positions); });
     const auto select = [&](const ColumnBatch::Slice & slice)
     {
         const auto & first = replicated(slice, positions.front());
@@ -282,8 +311,15 @@ Columns ColumnBatch::concatenate(VectorWithMemoryTracking<Slice> slices)
         for (size_t slice_index = 1; slice_index < slices.size(); ++slice_index)
         {
             /// A tuple can have sparse fields even when `isSparse` is false for the tuple.
-            same_structure &= slices[slice_index].columns[position]->structureEquals(*first_part);
-            source_columns.emplace_back(std::move(slices[slice_index].columns[position]));
+            auto & slice = slices[slice_index];
+            auto & source = slice.columns[position];
+            same_structure &= source->structureEquals(*first_part);
+
+            /// A single row can complete an insert block. Cut before expanding a replicated
+            /// source so both conversion and `prepareForSquashing` see just the requested rows.
+            if (slice.length != source->size())
+                source = source->cut(slice.offset, slice.length);
+            source_columns.emplace_back(std::move(source));
         }
 
         if (!same_structure)
@@ -303,10 +339,10 @@ Columns ColumnBatch::concatenate(VectorWithMemoryTracking<Slice> slices)
 
         MutableColumnPtr column = IColumn::mutate(std::move(first_part));
         column->prepareForSquashing(source_columns, /* factor */ 1);
-        for (size_t slice_index = 1; slice_index < slices.size(); ++slice_index)
+        for (auto & source : source_columns)
         {
-            auto source = std::move(source_columns[slice_index - 1]);
-            column->insertRangeFrom(*source, slices[slice_index].offset, slices[slice_index].length);
+            column->insertRangeFrom(*source, 0, source->size());
+            source.reset();
         }
         result[position] = std::move(column);
     }

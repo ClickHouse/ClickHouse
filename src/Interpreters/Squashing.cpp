@@ -5,6 +5,7 @@
 #include <Core/Block.h>
 #include <Columns/ColumnBatch.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnReplicated.h>
 #include <Common/CurrentThread.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/Logger.h>
@@ -46,9 +47,13 @@ Squashing::Input::Input(Chunk && chunk_, Sizing sizing) : chunk(std::move(chunk_
         return;
     }
 
+    bool compact = false;
     for (const auto & column : chunk.getColumns())
     {
         const auto expanded_size = column->estimateByteSizeOfFull();
+        if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get()); replicated && !sizing.count_stored_bytes)
+            compact |= replicated->getNestedColumn()->byteSize() > expanded_size;
+
         const auto size = sizing.count_stored_bytes ? column->byteSize() : expanded_size;
         if (common::addOverflow(bytes, size, bytes))
             bytes = std::numeric_limits<size_t>::max();
@@ -63,6 +68,11 @@ Squashing::Input::Input(Chunk && chunk_, Sizing sizing) : chunk(std::move(chunk_
             || common::addOverflow(output_bytes, output_size, output_bytes))
             output_bytes = std::numeric_limits<size_t>::max();
     }
+
+    /// A filter can leave two short rows holding a large dictionary alive. The queue budgets
+    /// their expanded bytes, so release unused values before accumulating more such chunks.
+    if (compact)
+        chunk.compactReplicatedColumns();
 }
 
 Chunk Squashing::flush()
