@@ -2790,8 +2790,22 @@ std::vector<std::string> canonicalizeOptions(const std::vector<std::string> & ar
                     break;
                 }
             }
-            if (option && name_and_value.size() > option->shortName().size())
-                value = name_and_value.substr(option->shortName().size());
+            /// Take the value the same way as `Poco::Util::Option::process`: if the argument up to the first
+            /// `:` or `=` is a case-insensitive prefix of the full name (e.g. `-C=/path` for `config-file`),
+            /// the separator is stripped, otherwise the value is the rest of the argument after the short
+            /// name (`-C/path`).
+            if (option)
+            {
+                size_t separator_position = name_and_value.find_first_of(":=");
+                size_t name_length = separator_position == std::string::npos ? name_and_value.size() : separator_position;
+                if (Poco::icompare(name_and_value, 0, name_length, option->fullName(), 0, name_length) == 0)
+                {
+                    if (separator_position != std::string::npos)
+                        value = name_and_value.substr(separator_position + 1);
+                }
+                else if (name_and_value.size() > option->shortName().size())
+                    value = name_and_value.substr(option->shortName().size());
+            }
         }
 
         if (!option)

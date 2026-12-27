@@ -86,8 +86,9 @@ function stop_server()
 # - A built-in option that binds the config key of a path-backed setting is another spelling of that setting:
 #   `--log-file` binds `logger.log` (the key of `logger_log`) and `-E` (`--errorlog-file`) binds
 #   `logger.errorlog` (the key of `logger_errorlog`). The last occurrence must win across the spellings: the
-#   built-in `--log-file` after `--logger_log`, and `--LOGGER_ERRORLOG:...` after `-E` - which also checks that
-#   an option spelled in a different case and with the `:` separator, both accepted by `Poco`, is recognized.
+#   built-in `-L=...` (`--log-file`) after `--logger_log`, and `--LOGGER_ERRORLOG:...` after `-E` - which also
+#   checks that an option spelled in a different case and with the `:` separator, both accepted by `Poco`, is
+#   recognized, and that the `=` after a short option is a separator, as for `Poco`, not a part of the value.
 # - A setting backed by a key in a section whose presence enables a component behaves exactly like the same key
 #   given after the `--` separator: a section that only has keys on the command line counts as present, so
 #   `--prometheus_keeper_metrics_only 1` (bound to `prometheus.keeper_metrics_only`) makes the HTTP port serve
@@ -118,7 +119,7 @@ $CLICKHOUSE_BINARY server \
     --os_threads_nice_value_merge_mutate -5 \
     --default_replica_name -replica \
     --default_replica_path --co \
-    --logger_log "$srv_dir1/loser.log" --log-file "$srv_dir1/winner.log" \
+    --logger_log "$srv_dir1/loser.log" -L="$srv_dir1/winner.log" \
     -E "$srv_dir1/loser.err" --LOGGER_ERRORLOG:"$srv_dir1/winner.err" \
     -- --tcp_port "$CLICKHOUSE_PORT_TCP" --http_port "$SRV1_HTTP_PORT" --path "$srv_dir1/" \
     --max_connections 50 \
