@@ -228,7 +228,7 @@ void replaceIdentifier(ASTPtr & ast, std::vector<String> && name_parts)
 }
 
 /// As in a SELECT, `a.b` is the column `a.b` if the table has one, not a subcolumn of `a`, unless the expression binds this name.
-/// Collects the names of one part: only they can still mean a column of the table.
+/// Collects the names that are not compound afterwards: only they can mean a column of the table.
 void bindCompoundNamesToColumns(ASTPtr & ast, const ColumnsDescription & columns, const NameSet & bound_names, NameSet & short_names)
 {
     checkStackSize();
@@ -253,6 +253,15 @@ void bindCompoundNamesToColumns(ASTPtr & ast, const ColumnsDescription & columns
 
     for (auto & child : ast->children)
         bindCompoundNamesToColumns(child, columns, bound_names, short_names);
+}
+
+NameSet bindCompoundNamesToColumns(ASTPtr & default_expression, const ColumnsDescription & columns)
+{
+    NameSet bound_names;
+    collectLambdaBodyAliases(default_expression, bound_names);
+    NameSet short_names;
+    bindCompoundNamesToColumns(default_expression, columns, bound_names, short_names);
+    return short_names;
 }
 
 bool hasFreeReference(const ASTPtr & ast, const String & name, const NameSet & lambda_parameters)
@@ -522,10 +531,7 @@ void addDefaultRequiredExpressionsRecursively(
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
 
-        NameSet bound_names;
-        collectLambdaBodyAliases(column_default_expr, bound_names);
-        NameSet short_names;
-        bindCompoundNamesToColumns(column_default_expr, columns, bound_names, short_names);
+        NameSet short_names = bindCompoundNamesToColumns(column_default_expr, columns);
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
@@ -868,6 +874,21 @@ static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Blo
             return String(column_name);
     }
     return name;
+}
+
+NameOrderedSet getNamesReadByDefault(const ASTPtr & default_expression, const ColumnsDescription & columns)
+{
+    auto expression = default_expression->clone();
+    NameSet short_names = bindCompoundNamesToColumns(expression, columns);
+
+    RequiredSourceColumnsVisitor::Data data;
+    RequiredSourceColumnsVisitor(data).visit(expression);
+
+    NameOrderedSet result;
+    for (const auto & [name, _] : data.required_names)
+        if (short_names.contains(name) || !columns.hasAlias(name))
+            result.insert(name);
+    return result;
 }
 
 NameSet getColumnsReadByDefault(

@@ -45,9 +45,10 @@ alias	1	50	50
 alias	2	50	50
 alias in a lambda	1	2
 alias in a lambda	2	4
--- the inputs of an ALIAS are not read for a lambda parameter with its name
+-- the inputs of an ALIAS are not read for a name that the expression itself binds
 499500
 499500
+50000
 1499500
 -- a filter is not moved to PREWHERE if a default depends on a stateful ALIAS
-0	0	1	1	1
+0	0	1	1	1	1

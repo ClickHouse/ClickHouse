@@ -20,7 +20,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Interpreters/inplaceBlockConversions.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -193,12 +193,9 @@ bool injectRequiredColumnsRecursively(
         return false;
     }
 
-    /// collect identifiers required for evaluation, without the parameters of lambdas
-    RequiredSourceColumnsVisitor::Data identifiers;
-    RequiredSourceColumnsVisitor(identifiers).visit(default_expression);
-
+    /// collect identifiers required for evaluation
     bool result = false;
-    for (const auto & [identifier, _] : identifiers.required_names)
+    for (const auto & identifier : getNamesReadByDefault(default_expression, storage_snapshot->metadata->getColumns()))
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
             options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);
