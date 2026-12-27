@@ -121,7 +121,7 @@ private:
     struct Component
     {
         ColumnIndexView indexes;
-        size_t stride;
+        size_t stride = 1;
     };
 
     struct Slot

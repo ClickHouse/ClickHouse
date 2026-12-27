@@ -24,7 +24,7 @@ struct FindValuesArgs
     const ColumnRawPtrs & columns;
     std::optional<NullMapView> null_map;
     ProbeRows rows;
-    bool enable_prefetch;
+    bool enable_prefetch = false;
 };
 
 inline const UInt8 * skipBytesOf(const FindValuesArgs & args)

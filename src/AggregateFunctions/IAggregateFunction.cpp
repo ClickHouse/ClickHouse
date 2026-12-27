@@ -333,7 +333,7 @@ void IAggregateFunction::addBatchIndexed(
         {
             for (size_t i = row_begin; i < row_end; ++i)
             {
-                const auto place = places[i];
+                auto * const place = places[i];
                 if (!place)
                     continue;
                 const size_t position = indexes[i];
