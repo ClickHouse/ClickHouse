@@ -43,3 +43,17 @@ OPTIMIZE TABLE t_lazy_final_sample FINAL;
 SELECT 'non-intersecting', count(), sum(_sample_factor) FROM t_lazy_final_sample FINAL SAMPLE 1 / 2 WHERE s = '7';
 
 DROP TABLE t_lazy_final_sample;
+
+-- An absolute sample size on a merged part must be normalized against all rows, not the already sampled ranges.
+DROP TABLE IF EXISTS t_lazy_final_absolute_sample;
+CREATE TABLE t_lazy_final_absolute_sample (id UInt64, s String)
+ENGINE = ReplacingMergeTree
+ORDER BY intHash32(id) SAMPLE BY intHash32(id)
+SETTINGS index_granularity = 16;
+INSERT INTO t_lazy_final_absolute_sample SELECT number, 'x' FROM numbers(1000);
+OPTIMIZE TABLE t_lazy_final_absolute_sample FINAL;
+
+SELECT 'absolute', count() = (SELECT count() FROM t_lazy_final_absolute_sample FINAL SAMPLE 100 WHERE s = 'x' SETTINGS query_plan_optimize_lazy_final = 0),
+    any(_sample_factor) FROM t_lazy_final_absolute_sample FINAL SAMPLE 100 WHERE s = 'x';
+
+DROP TABLE t_lazy_final_absolute_sample;
