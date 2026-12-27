@@ -434,8 +434,9 @@ void MergeTreeReaderCompact::initSubcolumnsDeserializationOrder()
     {
         auto pos = data_part_info_for_read->getColumnPosition(column);
         auto & deserialization_order = subcolumns_deserialization_order[column];
-        /// If there is no such column in the part, the subcolumns order doesn't matter.
-        if (!pos)
+        /// If there is no such column in the part, the subcolumns order doesn't matter. The same goes for a column dropped by a
+        /// pending mutation: it is read as missing (a re-added `Nested` leaf takes only the sizes of a sibling).
+        if (!pos || isColumnDroppedByPendingMutation(column))
         {
             deserialization_order = subcolumns_indexes;
             continue;
@@ -766,7 +767,10 @@ size_t MergeTreeReaderCompact::readGranulesWithColumnsCache(
     size_t end_mark = from_mark;
     size_t read_rows = 0;
     while (read_rows < max_rows_to_read)
-        read_rows += index_granularity.getMarkRows(end_mark++);
+    {
+        read_rows += index_granularity.getMarkRows(end_mark);
+        ++end_mark;
+    }
 
     next_mark = end_mark;
     if (end_mark == from_mark)

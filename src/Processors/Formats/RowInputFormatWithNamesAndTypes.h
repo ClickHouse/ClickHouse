@@ -82,6 +82,8 @@ private:
     std::optional<char> findDelimiterSplittingIntoKnownColumns(std::string_view name) const;
 
 protected:
+    void setReadBufferWithoutBOMWrapping(ReadBuffer & in_);
+
     bool with_names;
     bool with_types;
 

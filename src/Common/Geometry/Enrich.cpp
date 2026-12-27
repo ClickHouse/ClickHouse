@@ -991,7 +991,10 @@ private:
             {
                 const auto [first, last] = slabs_of_segment(points[i - 1], points[i]);
                 for (size_t slab = first; slab <= last; ++slab)
-                    segments[slab_position[slab]++] = SegmentInSlab{static_cast<UInt32>(ring), static_cast<UInt32>(i - 1)};
+                {
+                    segments[slab_position[slab]] = SegmentInSlab{static_cast<UInt32>(ring), static_cast<UInt32>(i - 1)};
+                    ++slab_position[slab];
+                }
             }
         }
     }
@@ -1314,7 +1317,11 @@ void sortOperations(RingOperation * operations, size_t size, Vector<RingOperatio
         for (size_t & value : positions)
             position += std::exchange(value, position);
         for (size_t i = 0; i < size; ++i)
-            to[positions[(from[i].segment_key >> shift) & 0xFF]++] = from[i];
+        {
+            size_t & to_position = positions[(from[i].segment_key >> shift) & 0xFF];
+            to[to_position] = from[i];
+            ++to_position;
+        }
         std::swap(from, to);
     }
     if (from != operations)
@@ -1690,11 +1697,18 @@ void assignClusterCounts(const Sources & sources, Turns & turns, TurnCluster & c
         const Connection & previous = connections[i];
         Connection & item = connections[i + 1];
         if (item.position_code != previous.position_code)
-            item.rank = ++rank;
+        {
+            ++rank;
+            item.rank = rank;
+        }
         else if (item.position_code == 1 || item.position_code == 3)
             item.rank = rank;
         else
-            item.rank = Side<CS>::apply(point_turn, previous.point, item.point) == 0 ? rank : ++rank;
+        {
+            if (Side<CS>::apply(point_turn, previous.point, item.point) != 0)
+                ++rank;
+            item.rank = rank;
+        }
     }
     const size_t rank_size = rank + 1;
 
