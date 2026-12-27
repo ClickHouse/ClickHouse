@@ -14,7 +14,6 @@
 #include <Common/logger_useful.h>
 #include <base/defines.h>
 #include <base/getFQDNOrHostName.h>
-#include <base/scope_guard.h>
 
 #if USE_SILK
 #    include <Common/Silk/FiberScheduler.h>
@@ -71,6 +70,8 @@ struct State
     std::unordered_map<UInt64, size_t> foreign_fiber_scope_depths TSA_GUARDED_BY(foreign_fiber_scopes_mutex);
     /// The number of such scopes, to skip the lookup when there are none.
     std::atomic<size_t> foreign_fiber_scope_count = 0;
+    /// The fibers of the same kind that are running the filter, see `inside_filter`.
+    std::unordered_set<UInt64> foreign_fibers_inside_filter TSA_GUARDED_BY(foreign_fiber_scopes_mutex);
 
     std::mutex config_mutex;
     /// `remote_url_allow_hosts` as of the last `setValuesFromConfig` that enabled the filter, empty otherwise.
@@ -91,8 +92,59 @@ State & state()
 constinit FiberLocal<size_t, FiberLocalSlot::NAME_RESOLUTION_INTERNAL_SCOPE_DEPTH> internal_scope_depth;
 
 /// Set while the filter itself runs: logging a rejection must not recurse into the filter if a log channel
-/// resolves a name.
+/// resolves a name. The filter waits for mutexes, which may suspend a fiber, so the flag follows the fiber, as
+/// `internal_scope_depth` does: for the fibers that `FiberLocal` does not follow, it is
+/// `State::foreign_fibers_inside_filter`. Otherwise another fiber that runs on the thread meanwhile would skip
+/// the filter, and the fiber resuming on another thread would leave the flag set on the first one.
 constinit FiberLocal<bool, FiberLocalSlot::NAME_RESOLUTION_INSIDE_FILTER> inside_filter;
+
+/// Marks the current thread or fiber as running the filter while it exists, unless it already is.
+class InsideFilterGuard : private boost::noncopyable
+{
+public:
+    InsideFilterGuard()
+    {
+#if USE_SILK
+        if (const auto fiber_id = Silk::getCurrentForeignFiberId())
+        {
+            auto & s = state();
+            std::lock_guard lock(s.foreign_fiber_scopes_mutex);
+            if (s.foreign_fibers_inside_filter.insert(*fiber_id).second)
+                foreign_fiber_id = *fiber_id;
+            else
+                already_inside = true;
+            return;
+        }
+#endif
+        if (inside_filter)
+        {
+            already_inside = true;
+            return;
+        }
+        inside_filter = true;
+    }
+
+    ~InsideFilterGuard()
+    {
+        if (already_inside)
+            return;
+        if (foreign_fiber_id)
+        {
+            auto & s = state();
+            std::lock_guard lock(s.foreign_fiber_scopes_mutex);
+            s.foreign_fibers_inside_filter.erase(foreign_fiber_id);
+            return;
+        }
+        inside_filter = false;
+    }
+
+    /// The filter was already running in this thread or fiber: this is a recursive call.
+    bool alreadyInside() const { return already_inside; }
+
+private:
+    bool already_inside = false;
+    UInt64 foreign_fiber_id = 0;
+};
 
 /// `[::1]` is `::1`; host names are case-insensitive.
 std::string normalizeHost(std::string_view host)
@@ -174,11 +226,12 @@ bool isInsideInternalScope()
 bool isAllowedImpl(std::string_view host, std::string_view service, Caller caller, std::optional<UInt16> port = {})
 {
     auto & s = state();
-    if (!s.enabled.load(std::memory_order_relaxed) || inside_filter || isInsideInternalScope())
+    if (!s.enabled.load(std::memory_order_relaxed))
         return true;
 
-    inside_filter = true;
-    SCOPE_EXIT({ inside_filter = false; });
+    InsideFilterGuard inside_filter_guard;
+    if (inside_filter_guard.alreadyInside() || isInsideInternalScope())
+        return true;
 
     /// The entries of `remote_url_allow_hosts` are compared as they are written, as in `RemoteHostFilter`,
     /// and also with the lower-cased host.
@@ -317,8 +370,7 @@ bool NameResolutionFilter::isAllowed(std::string_view host, std::string_view ser
 
     ProfileEvents::increment(ProfileEvents::DNSRequestNotAllowed);
 
-    inside_filter = true;
-    SCOPE_EXIT({ inside_filter = false; });
+    InsideFilterGuard inside_filter_guard;
     if (service.empty())
         LOG_WARNING(LogFrequencyLimiter(getLogger("NameResolutionFilter"), 10),
             "Resolution of the host name '{}' is not allowed, see <remote_url_allow_hosts>", host);
