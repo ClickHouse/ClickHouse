@@ -42,11 +42,13 @@ ALTER TABLE t_version CLEAR COLUMN x; -- { serverError ALTER_OF_COLUMN_IS_FORBID
 SELECT 'version', groupArray((id, x, v)) FROM t_version;
 
 -- Sorting key column that older parts do not store.
+DROP TABLE IF EXISTS t_absent_src;
 DROP TABLE IF EXISTS t_absent;
-CREATE TABLE t_absent (a UInt32, x UInt32, y UInt32) ENGINE = MergeTree ORDER BY a;
-INSERT INTO t_absent VALUES (1, 10, 10), (1, 30, 1);
-ALTER TABLE t_absent ADD COLUMN k UInt32, MODIFY ORDER BY (a, k);
-ALTER TABLE t_absent MODIFY COLUMN k UInt32 MATERIALIZED x + y;
+CREATE TABLE t_absent_src (a UInt32, x UInt32, y UInt32) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_absent_src VALUES (1, 10, 10), (1, 30, 1);
+ALTER TABLE t_absent_src ADD COLUMN k UInt32, MODIFY ORDER BY (a, k);
+CREATE TABLE t_absent (a UInt32, x UInt32, y UInt32, k UInt32 MATERIALIZED x + y) ENGINE = MergeTree PRIMARY KEY a ORDER BY (a, k);
+ALTER TABLE t_absent ATTACH PARTITION tuple() FROM t_absent_src;
 INSERT INTO t_absent (a, x, y) VALUES (2, 5, 5);
 ALTER TABLE t_absent CLEAR COLUMN x; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 SELECT 'absent', groupArray((a, x, y, k)) FROM (SELECT a, x, y, k FROM t_absent ORDER BY a, k);
@@ -82,5 +84,6 @@ DROP TABLE t_subcolumn;
 DROP TABLE t_chain;
 DROP TABLE t_version;
 DROP TABLE t_absent;
+DROP TABLE t_absent_src;
 DROP TABLE t_late;
 DROP TABLE t_nonkey;
