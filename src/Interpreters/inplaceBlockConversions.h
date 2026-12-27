@@ -77,8 +77,8 @@ std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(
 
 /// The references of the default expression of the column `defined_column` to subcolumns of the columns of `columns`,
 /// as pairs of the referenced name and the column that owns it (see `tryGetColumnOwningSubcolumn`). Identifiers bound to
-/// aliases or lambda parameters of the expression itself, and identifiers naming a column exactly, are not references
-/// to subcolumns.
+/// aliases or lambda parameters of the expression itself, to aliases of the defaults of the other columns (the defaults
+/// share one scope of aliases), and identifiers naming a column exactly, are not references to subcolumns.
 std::vector<std::pair<String, String>> getReferencesToSubcolumns(
     const ASTPtr & expression, const ColumnsDescription & columns, const String & defined_column);
 

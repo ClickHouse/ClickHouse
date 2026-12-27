@@ -275,7 +275,16 @@ std::vector<std::pair<String, String>> getReferencesToSubcolumns(
 {
     std::vector<std::pair<String, String>> references;
     auto ast = expression->clone();
-    forEachUnboundIdentifier(ast, [&](ASTPtr &, const ASTIdentifier & identifier)
+
+    /// The defaults of the columns are calculated together and share one scope of aliases (see `OtherDefaultsScope`),
+    /// so an alias defined in the default of another column may bind the identifier as well.
+    BoundNames aliases;
+    collectExpressionAliases(ast, aliases);
+    for (const auto & column : columns)
+        if (column.name != defined_column && column.default_desc.expression)
+            collectExpressionAliases(column.default_desc.expression, aliases);
+
+    forEachUnboundIdentifier(ast, aliases, [&](ASTPtr &, const ASTIdentifier & identifier)
     {
         /// An exact column name takes precedence over a subcolumn.
         const String & name = identifier.name();
