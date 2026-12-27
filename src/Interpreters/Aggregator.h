@@ -111,6 +111,22 @@ struct UntruncatedAggregationKeys
 
 /** Aggregates the source of the blocks.
   */
+/// The version of the hashes of the aggregation methods. The hash of a key numbers the two-level buckets, so all
+/// processes of a distributed query must use the same version. A serialized `Aggregating` or `MergingAggregated` step
+/// carries it (see `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION`). A new version is a
+/// change of a method choice, of a hash function or of the bits that make the bucket number. The values are written
+/// in serialized query plans: never change them.
+enum class AggregationHashVersion : UInt8
+{
+    /// The methods of fixed-width keys and one `String` key do not take nullable keys. A nullable key uses a serialized
+    /// method (see `AggregatedDataVariants::serializedMethodOfKeysAndPackedString`).
+    Initial = 0,
+    /// These methods take nullable keys, with a byte of null flags.
+    NullableKeysAndPackedString = 1,
+
+    Latest = NullableKeysAndPackedString,
+};
+
 class Aggregator final
 {
 public:
@@ -196,6 +212,7 @@ public:
         size_t bucket_top_k_rank_index = 0;
         /// The rank of `bucket_top_k` is a `max` descending or a `min` ascending, read as an order-preserving `UInt64` key of
         /// its value, inverted for `min` so that the top-K is descending either way (`bucket_top_k_ascending` is false).
+        /// The argument may be `Nullable`, ordered `NULLS LAST`: a NULL result has the key 0, the worst.
         /// Without the threshold of the adaptive merge, only the buckets where `valueSelectionPays` are selected.
         enum class BucketTopKExtremum : UInt8
         {
@@ -226,6 +243,23 @@ public:
         {
             return groups > n
                 && (n <= result_bucket_top_k_any_bucket_limit || groups >= result_bucket_top_k_min_groups_per_row * n);
+        }
+
+        /// Whether the final conversion of a two-level bucket with `groups` groups writes only the best of them.
+        [[nodiscard]] bool selectsBestGroups(size_t groups) const
+        {
+            if (bucket_top_k)
+                return groups != 0 && (bucket_top_k_extremum == BucketTopKExtremum::None || valueSelectionPays(groups, bucket_top_k));
+            return result_bucket_top_k && having_prefilter_op == HavingPrefilterOp::Disabled
+                && valueSelectionPays(groups, result_bucket_top_k);
+        }
+
+        /// Whether a hash table of this size becomes a two-level one. Both thresholds are zero when the aggregation has
+        /// only one thread (see `AggregatingStep::transformPipeline`).
+        [[nodiscard]] bool reachesTwoLevelThreshold(size_t groups, size_t bytes) const
+        {
+            return (group_by_two_level_threshold && groups >= group_by_two_level_threshold)
+                || (group_by_two_level_threshold_bytes && bytes >= group_by_two_level_threshold_bytes);
         }
 
         /// The bins bound ranks from above, so the merge can prune only when larger ranks win (see
@@ -322,10 +356,8 @@ public:
         /// distributed query must agree on this value.
         bool enable_fixed_and_packed_string_keys = true;
 
-        /// Whether these methods take nullable keys; nullable keys that they do not take fall back as above.
-        /// False only for a deserialized step whose plan lacks
-        /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
-        bool enable_nullable_fixed_and_packed_string_keys = true;
+        /// See `AggregationHashVersion`.
+        AggregationHashVersion hash_version = AggregationHashVersion::Latest;
 
         /// Set for aggregation in order (`AggregatingInOrderTransform`). In that mode a fresh
         /// aggregation-method state is constructed for every contiguous run of equal order-key
@@ -973,6 +1005,7 @@ private:
 
     TypeIndex bucket_top_k_extremum_type = TypeIndex::Nothing;
     bool bucket_top_k_extremum_inverted = false;
+    bool bucket_top_k_extremum_nullable = false;
 
     /// The `Extremum` key of a value with the ordered image `image` (see `fillOrderedImages`): larger for a better group.
     ALWAYS_INLINE UInt64 extremumRankKey(Int64 image) const
@@ -980,6 +1013,9 @@ private:
         const UInt64 key = static_cast<UInt64>(image) ^ (1ULL << 63);
         return bucket_top_k_extremum_inverted ? ~key : key;
     }
+
+    /// Fills `keys[i]` with the `Extremum` key of `column` at `rows[i]`, or at `i` when `rows` is null. A NULL has the key 0.
+    void fillExtremumRankKeys(const IColumn & column, const UInt32 * rows, size_t size, UInt64 * keys) const;
 
     bool bucketTopKRankNeedsFinalization() const
     {
@@ -2090,15 +2126,20 @@ private:
     /// `insertResultInto` leaves the state valid for the merge and the conversion that follow.
     UInt64 finalizeBucketTopKRank(AggregateDataPtr place, IColumn & scratch, Arena * arena) const;
 
+    /// The ranks of the groups with states `places`, as `finalizeBucketTopKRank` reads them, mapped like `bucketTopKRanks`:
+    /// the results are finalized into `scratch`, emptied first, whose row `i` is the result of `places[i]`.
+    [[nodiscard]] std::span<const UInt64> finalizeBucketTopKRanks(
+        const PaddedPODArray<AggregateDataPtr> & places, IColumn & scratch, PaddedPODArray<UInt64> & keys, Arena * arena) const;
+
     /// The rank of the group with the aggregate states at `mapped` when `Params::bucket_top_k` is set: its
     /// count, kept in the cell for a lone `count`, or the distinct count of its `uniqExact` or `uniqExactIf`
     /// rank or the rank key of its `max` or `min`, finalized into `scratch`.
     UInt64 bucketTopKRank(AggregateDataPtr & mapped, IColumn * scratch, Arena * arena) const;
 
-    /// The ranks of the groups in a chunk of the final conversion when `Params::bucket_top_k` is set: the
-    /// result column of the aggregate `Params::bucket_top_k_rank_index`, which is `UInt64` for a count rank. An
-    /// `Extremum` rank is mapped to its keys in `keys`, which the span then refers to.
-    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const Chunk & chunk, PaddedPODArray<UInt64> & keys) const;
+    /// The ranks in `column`, a result column of the aggregate `Params::bucket_top_k_rank_index` when `Params::bucket_top_k`
+    /// is set, which is `UInt64` for a count rank. An `Extremum` rank is mapped to its keys in `keys`, which the span then
+    /// refers to.
+    [[nodiscard]] std::span<const UInt64> bucketTopKRanks(const IColumn & column, PaddedPODArray<UInt64> & keys) const;
 
     /// `merged_group_count`, when non-null, receives the number of groups merged for the bucket:
     /// every group of the bucket (see `convertOneBucketToChunk`), or, with the top-K threshold
@@ -2382,6 +2423,7 @@ inline ALWAYS_INLINE UInt64 Aggregator::bucketTopKRank(AggregateDataPtr & mapped
             return getCountState(mapped + offsets_of_aggregate_states[params.bucket_top_k_rank_index]);
         case BucketTopKRank::FinalizedResult:
         case BucketTopKRank::Extremum:
+            chassert(scratch);
             return finalizeBucketTopKRank(mapped, *scratch, arena);
     }
 }
