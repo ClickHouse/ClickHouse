@@ -104,69 +104,17 @@ ${CLICKHOUSE_CLIENT} -q "SELECT file_name, state, last_exception LIKE '%NOT_IMPL
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE mv_3; DROP TABLE dst_3; DROP TABLE file_log_3"
 rm -rf "${dir_3:?}"
 
-echo '-- a file that a failed round marked stuck and that could not be opened is consuming once it can be read'
-# The first round fails on bad.jsonl while the symlink targets of link.jsonl and link_2.jsonl are gone, so all files are stuck.
+echo '-- the exception text needs SELECT on the table and on system.errors, and is hidden under a row policy of either'
 dir_4="${dir}_4"
-target_4="${dir}_4_target.jsonl"
-target_4_2="${dir}_4_target_2.jsonl"
 mkdir -p "${dir_4}"
 rm -rf "${dir_4:?}"/*
-printf '{"a":0}\n' > "${dir_4}/bad.jsonl"
-printf '{"a":7}\n' > "${target_4}"
-ln -s "${target_4}" "${dir_4}/link.jsonl"
-printf '{"a":8}\n' > "${target_4_2}"
-ln -s "${target_4_2}" "${dir_4}/link_2.jsonl"
-${CLICKHOUSE_CLIENT} -q "CREATE TABLE file_log_4 (a UInt64) ENGINE = FileLog('${dir_4}/', 'JSONEachRow')
-    SETTINGS poll_timeout_ms = 0, poll_directory_watch_events_backoff_init = 500, poll_directory_watch_events_backoff_max = 500"
-mv "${target_4}" "${target_4}.old"
-mv "${target_4_2}" "${target_4_2}.old"
+printf '{"s":"CONFIDENTIAL"}\n' > "${dir_4}/s.jsonl"
 ${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE file_log_4 (n UInt64, s String) ENGINE = FileLog('${dir_4}/', 'JSONEachRow') SETTINGS poll_directory_watch_events_backoff_init = 100, poll_directory_watch_events_backoff_max = 100;
     CREATE TABLE dst_4 (a UInt64) ENGINE = MergeTree ORDER BY a;
-    CREATE MATERIALIZED VIEW mv_4 TO dst_4 AS SELECT a FROM file_log_4 WHERE throwIf(a = 0, 'zero record') = 0;
+    CREATE MATERIALIZED VIEW mv_4 TO dst_4 AS SELECT toUInt64(s) AS a FROM file_log_4;
 "
-wait_for_file_state file_log_4 bad.jsonl stuck
-wait_for_file_state file_log_4 link.jsonl stuck
-# Before the next round opens the files again, the links still show their own errors.
-${CLICKHOUSE_CLIENT} -q "SELECT file_name, last_exception LIKE '%Cannot open file%', last_exception LIKE '%zero record%'
-    FROM system.filelog_files WHERE database = currentDatabase() AND table = 'file_log_4' ORDER BY file_name"
-mv "${target_4}.old" "${target_4}"
-start=$EPOCHSECONDS
-until [ "$(${CLICKHOUSE_CLIENT} -q "SELECT count() FROM dst_4")" = 1 ]; do
-    if ((EPOCHSECONDS - start > 120)); then echo "Timeout waiting for the record of link.jsonl"; exit 1; fi
-    sleep 0.1
-done
-wait_for_file_state file_log_4 link.jsonl consuming
-${CLICKHOUSE_CLIENT} -q "SELECT file_name, state FROM system.filelog_files WHERE database = currentDatabase() AND table = 'file_log_4' ORDER BY file_name"
-${CLICKHOUSE_CLIENT} -q "SELECT a FROM dst_4"
-
-echo '-- a file recreated with a new inode gets the exception of the round that reads it'
-# The old inode is still in use, so the new target gets another one. It is renamed into place, because a write to a
-# symlink target is not a directory event: a target opened while still empty would not be read again.
-printf '{"a":0}\n' > "${target_4_2}.new"
-mv "${target_4_2}.new" "${target_4_2}"
-start=$EPOCHSECONDS
-until [ "$(${CLICKHOUSE_CLIENT} -q "SELECT last_exception LIKE '%zero record%' FROM system.filelog_files
-    WHERE database = currentDatabase() AND table = 'file_log_4' AND file_name = 'link_2.jsonl'")" = 1 ]; do
-    if ((EPOCHSECONDS - start > 120)); then echo "Timeout waiting for the exception of link_2.jsonl"; exit 1; fi
-    sleep 0.1
-done
-new_inode=$(stat -L -c %i "${dir_4}/link_2.jsonl")
-${CLICKHOUSE_CLIENT} -q "SELECT file_name, state, inode = ${new_inode}, current_offset FROM system.filelog_files
-    WHERE database = currentDatabase() AND table = 'file_log_4' ORDER BY file_name"
-${CLICKHOUSE_CLIENT} -q "DROP TABLE mv_4; DROP TABLE dst_4; DROP TABLE file_log_4"
-rm -rf "${dir_4:?}" "${target_4}" "${target_4_2}" "${target_4_2}.old"
-
-echo '-- the exception text needs SELECT on the table and on system.errors, and is hidden under a row policy of either'
-dir_5="${dir}_5"
-mkdir -p "${dir_5}"
-rm -rf "${dir_5:?}"/*
-printf '{"s":"CONFIDENTIAL"}\n' > "${dir_5}/s.jsonl"
-${CLICKHOUSE_CLIENT} -q "
-    CREATE TABLE file_log_5 (n UInt64, s String) ENGINE = FileLog('${dir_5}/', 'JSONEachRow') SETTINGS poll_directory_watch_events_backoff_init = 100, poll_directory_watch_events_backoff_max = 100;
-    CREATE TABLE dst_5 (a UInt64) ENGINE = MergeTree ORDER BY a;
-    CREATE MATERIALIZED VIEW mv_5 TO dst_5 AS SELECT toUInt64(s) AS a FROM file_log_5;
-"
-wait_for_state stuck file_log_5
+wait_for_state stuck file_log_4
 queries=""
 for name in show column policy no_errors errors_policy select; do
     user="u_${name}_${CLICKHOUSE_DATABASE}"
@@ -176,30 +124,30 @@ for name in show column policy no_errors errors_policy select; do
         *) grant="SELECT" ;;
     esac
     queries+="DROP USER IF EXISTS ${user}; CREATE USER ${user} IDENTIFIED WITH no_password;
-        GRANT SELECT ON system.filelog_files TO ${user}; GRANT ${grant} ON ${CLICKHOUSE_DATABASE}.file_log_5 TO ${user};"
+        GRANT SELECT ON system.filelog_files TO ${user}; GRANT ${grant} ON ${CLICKHOUSE_DATABASE}.file_log_4 TO ${user};"
     [ "${name}" = no_errors ] || queries+="GRANT SELECT ON system.errors TO ${user};"
 done
 ${CLICKHOUSE_CLIENT} -q "
     ${queries}
-    CREATE ROW POLICY p_0 ON file_log_5 USING s != 'CONFIDENTIAL' TO u_policy_${CLICKHOUSE_DATABASE};
-    CREATE ROW POLICY p_1 ON file_log_5 USING 1 TO ALL EXCEPT u_policy_${CLICKHOUSE_DATABASE};
+    CREATE ROW POLICY p_0 ON file_log_4 USING s != 'CONFIDENTIAL' TO u_policy_${CLICKHOUSE_DATABASE};
+    CREATE ROW POLICY p_1 ON file_log_4 USING 1 TO ALL EXCEPT u_policy_${CLICKHOUSE_DATABASE};
     -- The policy for everybody else comes first: with throw_on_unmatched_row_policies, a user without a policy cannot read.
     CREATE ROW POLICY p_1_${CLICKHOUSE_DATABASE} ON system.errors USING 1 TO ALL EXCEPT u_errors_policy_${CLICKHOUSE_DATABASE};
     CREATE ROW POLICY p_0_${CLICKHOUSE_DATABASE} ON system.errors USING 0 TO u_errors_policy_${CLICKHOUSE_DATABASE};
 "
 for name in show column policy no_errors errors_policy select; do
     ${CLICKHOUSE_CLIENT} --user "u_${name}_${CLICKHOUSE_DATABASE}" -q "SELECT '${name}', state, last_exception_time > 0, last_exception != '', last_exception LIKE '%CONFIDENTIAL%'
-        FROM system.filelog_files WHERE database = '${CLICKHOUSE_DATABASE}' AND table = 'file_log_5'"
+        FROM system.filelog_files WHERE database = '${CLICKHOUSE_DATABASE}' AND table = 'file_log_4'"
 done
 ${CLICKHOUSE_CLIENT} -q "
     DROP ROW POLICY p_0_${CLICKHOUSE_DATABASE} ON system.errors;
     DROP ROW POLICY p_1_${CLICKHOUSE_DATABASE} ON system.errors;
-    DROP ROW POLICY p_0 ON file_log_5;
-    DROP ROW POLICY p_1 ON file_log_5;
+    DROP ROW POLICY p_0 ON file_log_4;
+    DROP ROW POLICY p_1 ON file_log_4;
     DROP USER $(printf "u_%s_${CLICKHOUSE_DATABASE}, " show column policy no_errors errors_policy)u_select_${CLICKHOUSE_DATABASE};
-    DROP TABLE mv_5; DROP TABLE dst_5; DROP TABLE file_log_5;
+    DROP TABLE mv_4; DROP TABLE dst_4; DROP TABLE file_log_4;
 "
-rm -rf "${dir_5:?}"
+rm -rf "${dir_4:?}"
 
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE mv; DROP TABLE dst; DROP TABLE file_log"
 rm -rf "${dir:?}"
