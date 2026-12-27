@@ -38,13 +38,18 @@ ALTER TABLE t_wide_full_on UPDATE a = concat(a, ' updated') WHERE 1;
 
 SYSTEM FLUSH LOGS part_log;
 
+-- The reads of the columns use the same counters, so the setting must decide about all missed bytes, not about some of them.
 -- ClickHouse Cloud always stores the ranges that merges miss.
 WITH (SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD') = '1' AS is_cloud
 SELECT
     table,
     event_type,
     sum(ProfileEvents[if(event_type = 'MergeParts', 'MergedTextIndexes', 'TextIndexTemporarySegmentsWritten')]) > 0 AS has_text_index,
-    sum(ProfileEvents['CachedReadBufferCacheWriteBytes']) > 0 AND NOT (is_cloud AND endsWith(table, '_off')) AS stored
+    multiIf(
+        sum(ProfileEvents['CachedReadBufferReadFromSourceBytes']) = 0, 'no misses',
+        (is_cloud AND endsWith(table, '_off')) OR sum(ProfileEvents['CachedReadBufferCacheWriteBytes']) = 0, 'none',
+        sum(ProfileEvents['CachedReadBufferCacheWriteBytes']) = sum(ProfileEvents['CachedReadBufferReadFromSourceBytes']), 'all',
+        'some') AS stored
 FROM system.part_log
 WHERE database = currentDatabase() AND event_type IN ('MergeParts', 'MutatePart') AND event_date >= yesterday()
 GROUP BY table, event_type
