@@ -62,3 +62,7 @@ WHERE (__table1.d != _CAST(1325239200, \'DateTime(\\\'Pacific/Apia\\\')\')) OR (
 -- the values are the same with and without the optimization
 600	551	600	950	1000	500	50	450	450	0	1000	1000	1000	1000	0	0	888	622	800	950	['UInt8']	['UInt8']	['UInt8']
 600	551	600	950	1000	500	50	450	450	0	1000	1000	1000	1000	0	0	888	622	800	950	['UInt8']	['UInt8']	['UInt8']
+-- a DateTime constant and a Date constant converted to the same instant are one value in the negated chain
+2	2	2	2	2	2	2	2
+2
+2

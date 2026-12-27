@@ -98,3 +98,22 @@ FROM t_or_chain
 SETTINGS optimize_redundant_comparisons = 0;
 
 DROP TABLE t_or_chain;
+
+SELECT '-- a DateTime constant and a Date constant converted to the same instant are one value in the negated chain';
+DROP TABLE IF EXISTS t_or_chain_datetime;
+CREATE TABLE t_or_chain_datetime (x DateTime('UTC'), lc LowCardinality(DateTime('UTC'))) ENGINE = Memory SETTINGS allow_suspicious_low_cardinality_types = 1;
+INSERT INTO t_or_chain_datetime VALUES ('2024-01-01 00:00:00', '2024-01-01 00:00:00'), ('2024-01-01 00:00:01', '2024-01-01 00:00:01');
+SELECT
+    countIf(x = toDateTime('2024-01-01 00:00:00', 'UTC') OR x != toDate('2024-01-01')),
+    countIf(x != toDate('2024-01-01') OR x = toDateTime('2024-01-01 00:00:00', 'UTC')),
+    countIf(x = toDate('2024-01-01') OR x != toDateTime('2024-01-01 00:00:00', 'UTC')),
+    countIf(x != toDateTime('2024-01-01 00:00:00', 'UTC') OR x = toDate('2024-01-01')),
+    countIf(x = toDateTime('2024-01-01 00:00:00', 'UTC') OR x != toDate32('2024-01-01')),
+    countIf(x != toDate32('2024-01-01') OR x = toDateTime('2024-01-01 00:00:00', 'UTC')),
+    countIf(lc = toDateTime('2024-01-01 00:00:00', 'UTC') OR lc != toDate('2024-01-01')),
+    countIf(lc != toDate32('2024-01-01') OR lc = toDateTime('2024-01-01 00:00:00', 'UTC'))
+FROM t_or_chain_datetime
+SETTINGS optimize_redundant_comparisons = 1;
+SELECT count() FROM t_or_chain_datetime WHERE x = toDateTime('2024-01-01 00:00:00', 'UTC') OR x != toDate('2024-01-01') SETTINGS optimize_redundant_comparisons = 1;
+SELECT count() FROM t_or_chain_datetime WHERE lc != toDate32('2024-01-01') OR lc = toDateTime('2024-01-01 00:00:00', 'UTC') SETTINGS optimize_redundant_comparisons = 1;
+DROP TABLE t_or_chain_datetime;
