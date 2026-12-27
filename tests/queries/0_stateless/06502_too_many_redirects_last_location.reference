@@ -5,5 +5,7 @@ Too many redirects while trying to access 'http://127.0.0.1:PORT/unusual'. The l
 Too many redirects while trying to access 'http://127.0.0.1:PORT/second/echo?sig=[HIDDEN]'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third/[HIDDEN]/[HIDDEN]'.
 --- s3
 Too many redirects while trying to access 'http://127.0.0.1:PORT/unusual/key.csv'. The last redirect, which was not followed, is to 'http://[HIDDEN]@127.0.0.1:PORT/third?a=\'b\\c\x1B[31m\xFF\xE2\x80\xAE\n&sig=[HIDDEN]'
+Too many redirects while trying to access 'http://127.0.0.1:PORT/second/echo'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third/[HIDDEN]/'
 --- azureBlobStorage
 Too many redirects while trying to access 'http://127.0.0.1:PORT/second/unusual'. The last redirect, which was not followed, is to 'http://[HIDDEN]@127.0.0.1:PORT/third?a=\'b\\c\x1B[31m\xFF\xE2\x80\xAE\n&sig=[HIDDEN]'
+Too many redirects while trying to access 'http://127.0.0.1:PORT/second/echo/key.csv?sig=[HIDDEN]'. The last redirect, which was not followed, is to 'http://127.0.0.1:PORT/third//[HIDDEN]'

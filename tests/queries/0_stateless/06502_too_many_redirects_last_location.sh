@@ -72,6 +72,13 @@ show_error "SELECT * FROM url('http://127.0.0.1:${PORT}/second/echo?sig=NotShown
 
 echo "--- s3"
 show_error "SELECT * FROM s3('http://127.0.0.1:${PORT}/unusual/key.csv', NOSIGN, 'LineAsString', 's String') SETTINGS s3_max_redirects = 1"
+show_error "SELECT * FROM s3('http://127.0.0.1:${PORT}/second/echo', NOSIGN, 'LineAsString', 's String', headers('Authorization' = 'Bearer NotShownToken')) SETTINGS s3_max_redirects = 0"
 
 echo "--- azureBlobStorage"
 show_error "SELECT * FROM azureBlobStorage('http://127.0.0.1:${PORT}/unusual', 'cont', 'key.csv', 'account', 'a2V5', 'LineAsString', 'auto', 's String') SETTINGS azure_max_redirects = 1, azure_sdk_max_retries = 0"
+
+# A named collection: the values that are hidden in the text of a query are hidden in its error anyway.
+COLLECTION="${CLICKHOUSE_DATABASE}_too_many_redirects"
+${CLICKHOUSE_CLIENT} -q "CREATE NAMED COLLECTION ${COLLECTION} AS connection_string = 'http://127.0.0.1:${PORT}/second?sig=NotShownSignature', container = 'echo', blob_path = 'key.csv', format = 'LineAsString', structure = 's String'"
+show_error "SELECT * FROM azureBlobStorage(${COLLECTION}) SETTINGS azure_max_redirects = 0, azure_sdk_max_retries = 0"
+${CLICKHOUSE_CLIENT} -q "DROP NAMED COLLECTION ${COLLECTION}"
