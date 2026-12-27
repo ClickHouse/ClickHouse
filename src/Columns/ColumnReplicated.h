@@ -170,6 +170,10 @@ public:
 
     size_t byteSize() const override;
     size_t byteSizeAt(size_t n) const override;
+
+    /// Sums `byteSizeAt` over the rows. For IDs [0, 1, 0] the first value counts twice.
+    /// Granularity and string statistics need this size even when a dictionary is shared.
+    [[nodiscard]] size_t byteSizeOfRows() const;
     size_t allocatedBytes() const override;
     void protect() override;
     ColumnPtr replicate(OffsetsView offsets) const override;

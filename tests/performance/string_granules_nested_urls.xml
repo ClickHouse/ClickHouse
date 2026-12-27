@@ -1,0 +1,62 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>part</name>
+            <values>
+                <value>wide</value>
+                <value>compact</value>
+            </values>
+        </substitution>
+    </substitutions>
+    <settings>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <!-- Requests reference the same 2,048 asset URLs in different orders. A `Wide` part can reuse
+         the keys across granules. Each `Compact` granule must carry its own copy of the keys. -->
+    <create_query>
+        CREATE TABLE string_urls_wide
+        (
+            i UInt64, ref Nullable(String), links Array(String),
+            event Tuple(path String, code UInt16), tags Map(String, String)
+        )
+        ENGINE = MergeTree ORDER BY i
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0
+    </create_query>
+    <create_query>
+        CREATE TABLE string_urls_compact AS string_urls_wide
+        ENGINE = MergeTree ORDER BY i
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 10485760,
+                 min_rows_for_wide_part = 10000000, min_bytes_for_wide_part = 10000000000
+    </create_query>
+    <fill_query>
+        INSERT INTO string_urls_{part}
+        WITH intHash32(number) % 2048 AS id,
+             concat('https://store.example/tenant/', toString(id % 113), '/assets/',
+                    hex(cityHash64(id)), '/', hex(intHash64(id)), '/', hex(cityHash64(id + 1)),
+                    '/download?version=', toString(id)) AS path
+        SELECT number, if(number % 16, path, NULL), [path], tuple(path, toUInt16(id)), map('path', path)
+        FROM numbers(2097152)
+        SETTINGS min_insert_block_size_rows = 2097152, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <query>SELECT sum(cityHash64(ref)) FROM string_urls_{part}</query>
+    <query>SELECT sum(cityHash64(links)) FROM string_urls_{part}</query>
+    <query>SELECT sum(cityHash64(event)) FROM string_urls_{part}</query>
+    <query>SELECT sum(cityHash64(tags)) FROM string_urls_{part}</query>
+
+    <!-- Compare a missing value and read individual fields without hashing their containers. -->
+    <query>SELECT countIf(ref = 'missing') FROM string_urls_wide</query>
+    <query>SELECT sum(length(links[1])) FROM string_urls_wide</query>
+    <query>SELECT countIf(event.path = 'missing') FROM string_urls_wide</query>
+    <query>SELECT sum(length(event.path)) FROM string_urls_wide</query>
+    <query>SELECT min(event.path), max(event.path) FROM string_urls_wide</query>
+    <query>SELECT sum(length(tags['path'])) FROM string_urls_wide</query>
+
+    <drop_query>DROP TABLE IF EXISTS string_urls_compact</drop_query>
+    <drop_query>DROP TABLE IF EXISTS string_urls_wide</drop_query>
+</test>

@@ -1,6 +1,7 @@
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
+#include <DataTypes/Serializations/SerializationString.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -16,7 +17,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
-#include <Columns/ColumnConst.h>
+#include <Columns/ColumnString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
@@ -310,10 +311,12 @@ MergeTreeBlockSizePredictor::MergeTreeBlockSizePredictor(
     const Names & columns,
     const Block & sample_block,
     const StorageMetadataPtr & metadata_snapshot_,
-    bool allow_subcolumns_sizes_calculation_)
+    bool allow_subcolumns_sizes_calculation_,
+    bool can_read_encoded_strings_)
     : data_part(data_part_)
     , metadata_snapshot(metadata_snapshot_)
     , allow_subcolumns_sizes_calculation(allow_subcolumns_sizes_calculation_)
+    , can_read_encoded_strings(can_read_encoded_strings_)
 {
     number_of_rows_in_part = data_part->getRowCount();
 
@@ -360,8 +363,9 @@ void MergeTreeBlockSizePredictor::initialize(const Block & sample_block, const C
         if (!from_update && !names_set.contains(column_name))
             continue;
 
-        /// At least PREWHERE filter column might be const.
-        if (typeid_cast<const ColumnConst *>(column_data.get()))
+        /// Only the header identifies constants that span the whole read, such as a `PREWHERE` filter.
+        /// A physical `String` can be constant in the first granule and hold distinct values in the next.
+        if (column_with_type_and_name.column->isConst())
             continue;
 
         auto column_from_part = data_part->tryGetColumnForTable(column_name, metadata_snapshot->getColumns());
@@ -390,6 +394,27 @@ void MergeTreeBlockSizePredictor::initialize(const Block & sample_block, const C
                 ? static_cast<double>(column_size.data_uncompressed) / static_cast<double>(number_of_rows_in_part)
                 : static_cast<double>(column_data->byteSize()) / static_cast<double>(std::max<size_t>(1, column_data->size()));
 
+            /// One repeated 1 KiB string takes 8 MiB to decode into 8192 rows of `ColumnString`.
+            /// If the stream is smaller than the offsets alone, measure one granule before sizing
+            /// the block. Only a top-level `String` read without conversion can stay encoded.
+            if (!from_update && column_from_part && info.bytes_per_row_global < sizeof(ColumnString::Offset)
+                && data_part->getSerializationInfos().getSettings().hasAdaptiveStrings(*column_from_part->type))
+            {
+                if (info.is_subcolumn || !isString(column_from_part->type) || !can_read_encoded_strings)
+                    needs_initial_sample = true;
+                else if (auto requested = metadata_snapshot->getColumns().tryGetPhysical(column_name);
+                         requested && !column_from_part->type->equals(*requested->type))
+                    needs_initial_sample = true;
+            }
+
+            /// When a block spans dictionaries the reader holds the source values and the
+            /// combined result at once. Budget for both until we see the actual representation.
+            if (column_from_part && !info.is_subcolumn && isString(column_from_part->type))
+            {
+                const auto serialization = data_part->tryGetSerialization(column_from_part->getNameInStorage());
+                if (const auto * strings = typeid_cast<const SerializationString *>(serialization.get()); strings && strings->usesAdaptiveSerialization())
+                    info.bytes_per_row_global *= 2;
+            }
             dynamic_columns_infos.emplace_back(info);
         }
     }
@@ -449,10 +474,10 @@ void MergeTreeBlockSizePredictor::update(const Block & sample_block, const Colum
     for (auto & info : dynamic_columns_infos)
     {
         auto position = sample_block.findPositionByName(info.name);
-        if (!position)
+        if (!position || columns[*position]->isConst())
         {
-            /// The column is read only by `PREWHERE` steps, its actual size in the block is unknown.
-            /// Keep the current estimation of bytes per row and account the estimated size of the column.
+            /// Keep the previous estimate when `PREWHERE` removed the column or the block stores
+            /// just one value. In both cases we lack a representative measurement per row.
             info.size_bytes = static_cast<size_t>(info.bytes_per_row * static_cast<double>(num_rows));
             block_size_bytes += info.size_bytes;
             bytes_per_row_current += info.bytes_per_row;
@@ -460,8 +485,10 @@ void MergeTreeBlockSizePredictor::update(const Block & sample_block, const Colum
             continue;
         }
 
-        size_t new_size = columns[*position]->byteSize();
-        size_t diff_size = new_size - info.size_bytes;
+        const auto & column = *columns[*position];
+        const bool indexed_string = column.isReplicated() && column.getDataType() == TypeIndex::String;
+        size_t new_size = indexed_string ? column.allocatedBytes() : column.byteSize();
+        size_t diff_size = new_size - std::min(new_size, info.size_bytes);
 
         double local_bytes_per_row = static_cast<double>(diff_size) / static_cast<double>(diff_rows);
         info.bytes_per_row = alpha * info.bytes_per_row + (1. - alpha) * local_bytes_per_row;
@@ -470,7 +497,7 @@ void MergeTreeBlockSizePredictor::update(const Block & sample_block, const Colum
         /// actually read from disk (e.g. a Map subcolumn reads the entire Map but
         /// only extracts one key's values). Prevent the estimate from dropping below
         /// the global average so that chunk sizes stay appropriate for the real I/O cost.
-        if (info.is_subcolumn)
+        if (info.is_subcolumn || indexed_string)
             info.bytes_per_row = std::max(info.bytes_per_row, info.bytes_per_row_global);
 
         info.size_bytes = new_size;

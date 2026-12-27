@@ -2,6 +2,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Core/Field.h>
@@ -368,12 +369,26 @@ void ColumnStatistics::build(const ColumnPtr & column)
         type_defaults = std::move(sparse);
     }
 
-    for (const auto & stat : stats)
+    const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get());
+    ColumnPtr used;
+    for (const auto & [type, stat] : stats)
     {
-        if (type_defaults && (stat.first == StatisticsType::Basic || stat.first == StatisticsType::UniqV2))
-            stat.second->build(type_defaults);
+        if (type_defaults && (type == StatisticsType::Basic || type == StatisticsType::UniqV2))
+        {
+            stat->build(type_defaults);
+            continue;
+        }
+
+        /// Only distinct counts can ignore repeated rows. A shared dictionary can also contain
+        /// keys from other granules, so count just the keys referenced by this block.
+        if (replicated && replicated->getDataType() == TypeIndex::String && (type == StatisticsType::Uniq || type == StatisticsType::UniqV2))
+        {
+            if (!used)
+                used = replicated->getUsedValues(0, column->size());
+            stat->build(used);
+        }
         else
-            stat.second->build(column);
+            stat->build(column);
     }
 }
 
@@ -663,13 +678,19 @@ Float64 ColumnStatistics::estimateIsNotNull() const
     return 1.0 - ConditionSelectivityEstimator::default_cond_equal_factor;
 }
 
+UInt64 ColumnStatistics::getTypesMask() const
+{
+    UInt64 mask = 0;
+    for (const auto & [type, _] : stats)
+        mask |= 1ULL << static_cast<UInt8>(type);
+    return mask;
+}
+
 Estimate ColumnStatistics::getEstimate() const
 {
     Estimate info;
     info.rows_count = rows;
-
-    for (const auto & [type, _] : stats)
-        info.types.insert(type);
+    info.types_mask = getTypesMask();
 
     if (const IStatistics * uniq_stats = findUniqStats(stats))
         info.estimated_cardinality = uniq_stats->estimateCardinality();
@@ -694,6 +715,15 @@ Estimate ColumnStatistics::getEstimate() const
             info.estimated_default_count = basic_stats.getDefaultCount();
         if (basic_stats.hasSum())
             info.estimated_sum = basic_stats.getSum();
+        if (basic_stats.hasStringLengthAvg() && isString(removeNullable(stats_desc.data_type)))
+        {
+            info.string_bytes = basic_stats.getStringTotalBytes();
+
+            /// Basic statistics count non-null rows. A dense nullable column also needs a null
+            /// map and an offset for every null string.
+            if (stats_desc.data_type->isNullable())
+                info.string_bytes += rows * sizeof(UInt8) + basic_stats.getNullCount() * sizeof(ColumnString::Offset);
+        }
     }
     else if (auto minmax_it = stats.find(StatisticsType::MinMax); minmax_it != stats.end())
     {
@@ -747,11 +777,7 @@ void ColumnStatistics::serialize(WriteBuffer & buf, StatisticsFileVersion versio
     /// The per-stat size prefix lets a reader skip statistics types it doesn't recognize.
     writeIntBinary(version, buf);
 
-    UInt64 stat_types_mask = 0;
-    for (const auto & [type, _] : stats)
-        stat_types_mask |= 1ULL << static_cast<UInt8>(type);
-
-    writeIntBinary(stat_types_mask, buf);
+    writeIntBinary(getTypesMask(), buf);
     writeStringBinary(stats_desc.data_type->getName(), buf);
 
     /// As the column row count is always useful, save it in any case

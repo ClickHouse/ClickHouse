@@ -1,5 +1,6 @@
 #include <Common/SipHash.h>
 #include <DataTypes/Serializations/SerializationStringSize.h>
+#include <DataTypes/Serializations/SerializationStringGranule.h>
 
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
@@ -37,6 +38,12 @@ void SerializationStringSize::enumerateStreams(
         case MergeTreeStringSerializationVersion::SINGLE_STREAM:
             settings.path.push_back(Substream::Regular);
             break;
+        case MergeTreeStringSerializationVersion::ADAPTIVE:
+            settings.path.push_back(Substream::StringLayout);
+            settings.path.back().data = data;
+            callback(settings.path);
+            settings.path.pop_back();
+            [[fallthrough]];
         case MergeTreeStringSerializationVersion::WITH_SIZE_STREAM:
             settings.path.push_back(Substream::StringSizes);
             break;
@@ -62,12 +69,20 @@ void SerializationStringSize::deserializeBinaryBulkWithMultipleStreams(
         case MergeTreeStringSerializationVersion::WITH_SIZE_STREAM:
             deserializeBinaryBulkWithSizeStream(column, limit, settings, state, cache);
             break;
+        case MergeTreeStringSerializationVersion::ADAPTIVE:
+            StringGranules::read(column, limit, settings, state, cache, true);
+            break;
     }
 }
 
 void SerializationStringSize::deserializeBinaryBulkStatePrefix(
     DeserializeBinaryBulkSettings & settings, DeserializeBinaryBulkStatePtr & state, SubstreamsDeserializeStatesCache * cache) const
 {
+    if (version == MergeTreeStringSerializationVersion::ADAPTIVE)
+    {
+        StringGranules::readPrefix(settings, state, cache, true);
+        return;
+    }
     if (version == MergeTreeStringSerializationVersion::SINGLE_STREAM)
     {
         settings.path.push_back(Substream::Regular);

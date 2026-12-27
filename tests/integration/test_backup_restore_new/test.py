@@ -526,19 +526,20 @@ def test_incremental_backup_overflow():
     backup_name = new_backup_name()
     incremental_backup_name = new_backup_name()
 
+    # With `CODEC(NONE)`, even identical fixed-width rows fill more than 4 GiB in one data file.
+    row_size = 256
+    rows = 2**32 // row_size + 1
     instance.query("CREATE DATABASE test")
     instance.query(
-        "CREATE TABLE test.table(y String CODEC(NONE)) ENGINE=MergeTree ORDER BY tuple()"
+        f"CREATE TABLE test.table(y FixedString({row_size}) CODEC(NONE)) ENGINE=MergeTree ORDER BY tuple()"
     )
-    # Create a column of 4GB+10K
     instance.query(
-        "INSERT INTO test.table SELECT toString(repeat('A', 1024)) FROM numbers((4*1024*1024)+10)",
+        f"INSERT INTO test.table SELECT repeat('A', {row_size}) FROM numbers({rows})",
         timeout=600,
     )
     # Force one part
     instance.query("OPTIMIZE TABLE test.table FINAL", timeout=600)
 
-    # ensure that the column's size on disk is indeed greater then 4GB
     assert (
         int(
             instance.query(

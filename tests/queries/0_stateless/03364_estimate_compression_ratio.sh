@@ -27,15 +27,17 @@ create_table() {
         sparse_col Int64,
         tuple_col Tuple(Int64, Tuple(Int64, Int64)),
     ) ENGINE = MergeTree ORDER BY number_col
-    SETTINGS min_bytes_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization=1, index_granularity=8128"
+    SETTINGS min_bytes_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization=1, index_granularity=8128,
+             serialization_info_version = 'with_types', string_serialization_version = '$version',
+             propagate_types_serialization_versions_to_nested_types = 1"
 
     $CLICKHOUSE_CLIENT -q "$query"
 
     query="INSERT INTO $table_name
     SELECT
         number as number_col,
-        toString(rand64()) as str_col,
-        [toString(rand64()), toString(rand64())] as array_col,
+        toString(sipHash64(number)) as str_col,
+        [toString(sipHash64(number, 1)), toString(sipHash64(number, 2))] as array_col,
         if(number % 20 = 0, number, NULL) as nullable_col,
         if(number % 3 = 0, number, 0) as sparse_col,
         (number, (0, 0)) as tuple_col
@@ -121,12 +123,15 @@ test_compression_ratio() {
     echo "OK - For codec=$codec block_size=$block_size num_rows=$num_rows: Estimated compression ratios are within $formatted_tolerance of actual ratios"
 }
 
-for num_rows in "${num_rows_list[@]}"; do
-    create_table "$num_rows"
-    for codec in "${codecs[@]}"; do
-        for block_size in "${block_sizes[@]}"; do
-            apply_codec "$codec" "$block_size"
-            test_compression_ratio
+for version in with_size_stream adaptive; do
+    echo "$version"
+    for num_rows in "${num_rows_list[@]}"; do
+        create_table "$num_rows"
+        for codec in "${codecs[@]}"; do
+            for block_size in "${block_sizes[@]}"; do
+                apply_codec "$codec" "$block_size"
+                test_compression_ratio
+            done
         done
     done
 done

@@ -15,6 +15,8 @@ enum MergeTreeSequentialSourceType
 {
     Mutation,
     Merge,
+    /// The merge moves rows and its writer accepts dictionary indexes.
+    MergeWithReplicatedStrings,
 };
 
 /// Create stream for reading single part from MergeTree.

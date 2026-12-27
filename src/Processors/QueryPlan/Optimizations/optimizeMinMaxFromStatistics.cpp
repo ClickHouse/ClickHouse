@@ -3,12 +3,13 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 
 namespace DB::QueryPlanOptimizations
 {
 
-size_t tryMinMaxFromFormatStatistics(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes*/, const Optimization::ExtraSettings & /*settings*/)
+size_t tryAggregateFromFormatStatistics(QueryPlan::Node * parent_node, QueryPlan::Nodes & /*nodes*/, const Optimization::ExtraSettings & /*settings*/)
 {
     const auto * aggregating = typeid_cast<const AggregatingStep *>(parent_node->step.get());
     if (!aggregating || parent_node->children.size() != 1 || aggregating->isGroupingSets())
@@ -18,14 +19,27 @@ size_t tryMinMaxFromFormatStatistics(QueryPlan::Node * parent_node, QueryPlan::N
     if (!params.keys.empty() || params.aggregates.empty())
         return 0;
 
+    bool needs_min = false;
+    bool needs_max = false;
+    bool total_bytes = false;
     NameSet arguments;
     for (const auto & aggregate : params.aggregates)
     {
+        if (aggregate.argument_names.size() != 1 || !aggregate.parameters.empty())
+            return 0;
         const String function_name = aggregate.function->getName();
-        if ((function_name != "min" && function_name != "max") || aggregate.argument_names.size() != 1 || !aggregate.parameters.empty())
+        if (function_name == "min")
+            needs_min = true;
+        else if (function_name == "max")
+            needs_max = true;
+        else if (function_name == "sum" || function_name == "avg")
+            total_bytes = true;
+        else
             return 0;
         arguments.insert(aggregate.argument_names.front());
     }
+    if (total_bytes && (needs_min || needs_max))
+        return 0;
 
     QueryPlan::Node * node = parent_node->children.front();
     while (const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get()))
@@ -59,12 +73,23 @@ size_t tryMinMaxFromFormatStatistics(QueryPlan::Node * parent_node, QueryPlan::N
     if (!source)
         return 0;
 
-    /// The source replaces all of its rows, so all of its columns must be arguments of `min` / `max`.
+    /// The source can substitute statistics only when every consumer needs the same information.
+    /// In particular, a total byte count cannot answer a filter or a per-row expression on `s.size`.
     for (const auto & column : *node->step->getOutputHeader())
-        if (!arguments.contains(column.name))
+        if (!arguments.contains(column.name) || (total_bytes && !column.name.ends_with(".size")))
             return 0;
 
-    if (source->supportsMinMaxFromStatistics())
+    if (auto * read = dynamic_cast<ReadFromMergeTree *>(source))
+    {
+        using Mode = MergeTreeReaderSettings::StringAggregation;
+        if (total_bytes)
+            read->setStringAggregation(Mode::TotalBytes);
+        else if (needs_min && needs_max)
+            read->setStringAggregation(Mode::MinMax);
+        else
+            read->setStringAggregation(needs_min ? Mode::Min : Mode::Max);
+    }
+    else if (!total_bytes && source->supportsMinMaxFromStatistics())
         source->setMinMaxFromStatistics();
 
     return 0;

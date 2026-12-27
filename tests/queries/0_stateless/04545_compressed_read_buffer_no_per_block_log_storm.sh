@@ -16,7 +16,7 @@ $CLICKHOUSE_CLIENT -q "
     SETTINGS max_compress_block_size = 128, marks_compress_block_size = 128,
              min_rows_for_wide_part = 1, min_bytes_for_wide_part = 1,
              default_compression_codec = 'LZ4';
-    INSERT INTO t_read_buffer_log SELECT repeat('a', 5000) FROM numbers(300);
+    INSERT INTO t_read_buffer_log SELECT leftPad(toString(number), 5000, 'a') FROM numbers(300);
 "
 
 query_id="read_buffer_log_${CLICKHOUSE_DATABASE}_$$"

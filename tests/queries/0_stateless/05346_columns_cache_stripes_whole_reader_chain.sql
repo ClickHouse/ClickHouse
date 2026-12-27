@@ -27,7 +27,7 @@ DROP TABLE t_skip_index;
 DROP TABLE IF EXISTS t_prewhere;
 CREATE TABLE t_prewhere (k UInt64, s String) ENGINE = MergeTree ORDER BY k
 SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0;
-INSERT INTO t_prewhere SELECT number, repeat('x', 1000) FROM numbers(262144);
+INSERT INTO t_prewhere SELECT number, leftPad(toString(number), 1000, 'x') FROM numbers(262144);
 
 -- `k` is cached, `s` is not and is not written to the cache: a block of `s` keeps to `preferred_block_size_bytes`,
 -- up to the end of the stripe at twice the size.

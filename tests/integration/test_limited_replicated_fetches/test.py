@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 
 import os
-import random
-import string
 import time
 
 import pytest
@@ -33,18 +31,12 @@ def started_cluster():
         cluster.shutdown()
 
 
-def get_random_string(length):
-    return "".join(
-        random.choice(string.ascii_uppercase + string.digits) for _ in range(length)
-    )
-
-
 def test_limited_fetches(started_cluster):
     """
     Test checks that that we utilize all available threads for fetches
     """
-    # The repeated string is longer than the LZ4 window, so the parts stay large and every fetch
-    # lasts long enough to be observed in system.replicated_fetches.
+    # Each row needs its own random bytes so the transfer lasts long enough to observe concurrent
+    # fetches in `system.replicated_fetches`. A repeated string would be stored once per granule.
     node1.query(
         "CREATE TABLE t (key UInt64, data String CODEC(LZ4)) ENGINE = ReplicatedMergeTree('/clickhouse/test/t', '1') ORDER BY tuple() PARTITION BY key"
     )
@@ -54,36 +46,10 @@ def test_limited_fetches(started_cluster):
 
     with PartitionManager() as pm:
         node2.query("SYSTEM STOP FETCHES t")
-        node1.query(
-            "INSERT INTO t SELECT 1, '{}' FROM numbers(5000)".format(
-                get_random_string(104857)
+        for key in range(1, 7):
+            node1.query(
+                f"INSERT INTO t SELECT {key}, randomString(104857) FROM numbers(5000)"
             )
-        )
-        node1.query(
-            "INSERT INTO t SELECT 2, '{}' FROM numbers(5000)".format(
-                get_random_string(104857)
-            )
-        )
-        node1.query(
-            "INSERT INTO t SELECT 3, '{}' FROM numbers(5000)".format(
-                get_random_string(104857)
-            )
-        )
-        node1.query(
-            "INSERT INTO t SELECT 4, '{}' FROM numbers(5000)".format(
-                get_random_string(104857)
-            )
-        )
-        node1.query(
-            "INSERT INTO t SELECT 5, '{}' FROM numbers(5000)".format(
-                get_random_string(104857)
-            )
-        )
-        node1.query(
-            "INSERT INTO t SELECT 6, '{}' FROM numbers(5000)".format(
-                get_random_string(104857)
-            )
-        )
         pm.add_network_delay(node1, 80)
         node2.query("SYSTEM START FETCHES t")
         fetches_result = []

@@ -1,3 +1,4 @@
+#include <Columns/shrinkColumnToFit.h>
 #include <IO/Operators.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
@@ -444,7 +445,7 @@ UInt64 MergeTreeReadTask::estimateNumRows() const
     const size_t read_rows_in_current_granule = starting_new_range ? 0 : readers_chain.numReadRowsInCurrentGranule();
     const size_t total_row_in_current_granule
         = starting_new_range ? index_granularity.getMarkRows(current_mark) : readers_chain.numRowsInCurrentGranule();
-    rows_to_read = std::max(total_row_in_current_granule, rows_to_read);
+    rows_to_read = size_predictor->needsInitialSample() ? total_row_in_current_granule : std::max(total_row_in_current_granule, rows_to_read);
 
     if (block_size_params.preferred_max_column_in_block_size_bytes)
     {
@@ -511,7 +512,7 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
 
     if (size_predictor)
     {
-        size_predictor->updateFilteredRowsRation(read_result.numReadRows(), num_filtered_rows);
+        size_predictor->updateReadStatistics(num_read_rows, num_read_bytes, num_filtered_rows);
         if (!read_result.columns.empty())
             size_predictor->update(sample_block, read_result.columns, read_result.num_rows);
     }
@@ -521,19 +522,10 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
     {
         for (auto & column : read_result.columns)
         {
-            /// We may have columns that have other references, usually it is a constant column that has been created during analysis
-            /// (that will not be const here anymore, i.e. after materialize()). The contract is - not to shrink if column is shared.
-            /// But if some subcolumns are shared, we'll clone them via IColumn::mutate() and then safely shrink.
-            /// Shrinking reallocates the column, so don't do it if only a little memory would be freed (e.g. for small blocks).
-            /// A constant is skipped: `shrinkToFit` does nothing for it, and `mutate` would copy its value if it is shared.
+            /// Avoid copying a shared column or reallocating one to save less than 4 KiB.
             static constexpr size_t min_bytes_to_free_by_shrinking = 4096;
-            if (!isColumnConst(*column) && column->use_count() == 1
-                && column->allocatedBytes() >= column->byteSize() + min_bytes_to_free_by_shrinking)
-            {
-                auto mutable_column = IColumn::mutate(std::move(column));
-                mutable_column->shrinkToFit();
-                column = std::move(mutable_column);
-            }
+            if (column->use_count() == 1)
+                shrinkColumnToFit(column, min_bytes_to_free_by_shrinking);
         }
         block = sample_block.cloneWithColumns(read_result.columns);
     }

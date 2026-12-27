@@ -16,6 +16,8 @@ enum class MergeTreeStringSerializationVersion : uint8_t
 {
     SINGLE_STREAM = 0,
     WITH_SIZE_STREAM = 1,
+    /// Versions 2 through 4 were used by incompatible experimental layouts.
+    ADAPTIVE = 5,
 };
 
 enum class MergeTreeNullableSerializationVersion : uint8_t

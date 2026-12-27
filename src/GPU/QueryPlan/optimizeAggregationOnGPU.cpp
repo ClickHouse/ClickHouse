@@ -316,11 +316,13 @@ std::optional<RangesInDataParts> matchParts(
             if (compact && isString(*column.type))
                 GPU_AGGREGATION_REFUSE("a string column of a compact part");
 
-            /// The device reads a string's bytes from its own file and their sizes from the `.size` stream beside it,
-            /// which parts written before `string_serialization_version` was `with_size_stream` do not have: their sizes
-            /// are inline, a varint before each string.
+            /// The device needs one `UInt64` length per row. Dictionary granules also have a `.size`
+            /// stream, but it can contain one length per key or no lengths at all.
             if (isString(*column.type))
             {
+                if (part->getSerializationInfos().getSettings().string_serialization_version != MergeTreeStringSerializationVersion::WITH_SIZE_STREAM)
+                    GPU_AGGREGATION_REFUSE("a string column without one stored length per row");
+
                 if (!IMergeTreeDataPart::getStreamNameForColumn(
                         column, MergeTreeCompressedColumnsReader::stringSizesPath(), ".bin", part->checksums, part->storage.getSettings()))
                     GPU_AGGREGATION_REFUSE("a part that keeps the sizes of a string read inline rather than in a stream of their own");

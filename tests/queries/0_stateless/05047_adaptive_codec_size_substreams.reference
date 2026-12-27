@@ -1,5 +1,12 @@
+with_size_stream
 sizes	e.size	['ZSTD']
 sizes	s.size	['T64']
+roundtrip	300000	8848486	1688890
+adaptive
+sizes	e.layout	['ZSTD']
+sizes	e.size	['ZSTD']
+sizes	s.layout	['LZ4']
+sizes	s.size	['NONE']
 roundtrip	300000	8848486	1688890
 nested_merge_algorithm	Vertical
 nested	n.size0	['T64']

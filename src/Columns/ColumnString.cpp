@@ -382,6 +382,7 @@ ColumnPtr ColumnString::filter(FilterView filt, ssize_t result_size_hint) const
 
 void ColumnString::filter(FilterView filt)
 {
+    direct_encoding.reset();
     if (offsets.empty())
         return;
 
@@ -439,6 +440,7 @@ void ColumnString::updateCheckpoint(ColumnCheckpoint & checkpoint) const
 
 void ColumnString::rollback(const ColumnCheckpoint & checkpoint)
 {
+    direct_encoding.reset();
     offsets.resize_assume_reserved(checkpoint.size);
     chars.resize_assume_reserved(assert_cast<const ColumnCheckpointWithNested &>(checkpoint).nested->size);
 }

@@ -1,0 +1,38 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <!-- A key occupies 1016 character bytes plus an eight-byte offset in memory.
+         With 4096 keys the dictionary fits exactly in 4 MiB. Adding one byte to
+         just the first key makes the next column exceed the limit. -->
+    <create_query>
+        CREATE TABLE string_limits (at_limit String, over_limit String, small_window String, codes String)
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0
+    </create_query>
+    <!-- A small working set after a large dictionary favors starting a new one.
+         The code windows contain 6000 keys each. The first two share 2000 keys,
+         reaching 10000 together. The third would exceed the key limit. -->
+    <fill_query>
+        INSERT INTO string_limits
+        WITH number DIV 8192 AS granule, number % 8192 AS row_in_granule, row_in_granule DIV 2 AS key,
+             rightPad(toString(key), 1016, '.') AS value,
+             if(row_in_granule % 4 = 0, 0, (row_in_granule - row_in_granule DIV 4) % 6000)
+                 + (granule % 3) * 4000 AS code
+        SELECT value, if(key = 0, concat(value, '.'), value),
+               rightPad(toString(if(granule % 3 = 0, key, key % 4)), 32, '.'),
+               if(code % 4000 = 0, char(code DIV 4000), char(code % 256, 1 + code DIV 256))
+        FROM numbers(196608)
+        SETTINGS min_insert_block_size_rows = 196608, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <query>SELECT sum(cityHash64(at_limit)) FROM string_limits</query>
+    <query>SELECT sum(cityHash64(over_limit)) FROM string_limits</query>
+    <query>SELECT sum(cityHash64(small_window)) FROM string_limits</query>
+    <query>SELECT sum(cityHash64(codes)) FROM string_limits</query>
+    <query>SELECT sum(at_limit.size = 1016), sum(over_limit.size > 1016) FROM string_limits</query>
+    <drop_query>DROP TABLE IF EXISTS string_limits</drop_query>
+</test>

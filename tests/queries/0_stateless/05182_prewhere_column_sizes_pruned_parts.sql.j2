@@ -38,18 +38,22 @@ SET enable_multiple_prewhere_read_steps = 1, allow_reorder_prewhere_conditions =
 SET optimize_functions_to_subcolumns = 0, enable_parallel_replicas = 0;
 SET use_statistics = 0, allow_calculating_subcolumns_sizes_for_merge_tree_reading = 1, use_partition_pruning = 1;
 
+{% for version in ['with_size_stream', 'adaptive'] %}
+SELECT '{{ version }}';
+
 CREATE TABLE prewhere_sizes_pruned_plan
 (
     p UInt64, k UInt64, j JSON(a UInt64, b String) CODEC(NONE), c String CODEC(NONE), payload String CODEC(NONE)
 )
 ENGINE = MergeTree PARTITION BY p ORDER BY k
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+         serialization_info_version = 'with_types', string_serialization_version = '{{ version }}';
 
 INSERT INTO prewhere_sizes_pruned_plan
 SELECT number % 4, number,
-    concat('{"a":', toString(number % 11), ',"b":"', repeat(toString(number % 7), if(number % 4 = 3, 1, 4096)), '"}'),
-    repeat('c', 16),
-    repeat('x', if(number % 4 = 3, 1024, 8))
+    concat('{"a":', toString(number % 11), ',"b":"', if(number % 4 = 3, 'b', leftPad(toString(number), 4096, 'b')), '"}'),
+    leftPad(toString(number), 16, 'c'),
+    leftPad(toString(number), if(number % 4 = 3, 1024, 8), 'x')
 FROM numbers(4000);
 
 SELECT 'pruned to partition 3';
@@ -66,3 +70,4 @@ WHERE explain LIKE '%Prewhere filter column%' OR explain LIKE '%Filter column%';
 SELECT sum(length(payload)) FROM prewhere_sizes_pruned_plan WHERE p = 3 AND notEmpty(j.b) AND notEmpty(c);
 
 DROP TABLE prewhere_sizes_pruned_plan;
+{% endfor %}

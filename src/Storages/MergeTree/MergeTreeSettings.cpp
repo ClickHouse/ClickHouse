@@ -385,7 +385,7 @@ switch to `with_types` (or `with_missing_columns`) to enable the corresponding f
 )", 0, \
         {"25.11", "basic", "with_types", "Change to the newer format allowing custom string serialization"}, \
         {"25.10", "basic", "basic", "New setting"}) \
-    DECLARE(MergeTreeStringSerializationVersion, string_serialization_version, "with_size_stream", R"(
+    DECLARE(MergeTreeStringSerializationVersion, string_serialization_version, "adaptive", R"(
 Controls the serialization format for `String` columns.
 
 This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
@@ -407,7 +407,21 @@ Possible values:
 
 - `single_stream` — Use the standard serialization format with inline sizes.
 - `with_size_stream` — Use a separate size stream for `String` columns.
+- `adaptive` chooses how to store each granule of a `String` column,
+  including strings inside `Tuple`, `Nullable`, `Array`, and `Map`.
+  It can store ordinary strings, constants, fixed-width strings, sparse values or dictionary IDs.
+  Each dictionary holds at most 10,000 keys and 4 MiB of strings and offsets.
+  Consecutive granules can share a dictionary in a `Wide` part. Each granule in a `Compact` part
+  stores its own payload to keep it independently readable.
+  For top-level strings the reader can use empty counts and up to 64 bytes of each bound
+  to skip granules that cannot match in a `Wide` part. Sparse column wrappers and other
+  nested types use `with_size_stream` wherever the type version applies.
+
+Older releases cannot read parts written with `adaptive`. Keep `with_size_stream` until all
+readers have been upgraded. Changing this setting affects new parts. Before downgrading, rewrite
+all parts written with `adaptive` using `with_size_stream`, even if they contain no dictionaries.
 )", 0, \
+        {"27.1", "with_size_stream", "adaptive", "Choose the string encoding per granule"}, \
         {"25.11", "single_stream", "with_size_stream", "Change to the newer format with separate sizes"}, \
         {"25.10", "single_stream", "single_stream", "New setting"}) \
     DECLARE(MergeTreeNullableSerializationVersion, nullable_serialization_version, "basic", R"(
@@ -1420,13 +1434,14 @@ This is beneficial for workloads that always read all columns (e.g. projections)
 )", 0, \
         {"26.4", true, true, "New setting"}) \
     DECLARE(Bool, compress_per_substream_in_compact_parts, true, R"(
-Controls the physical layout of Compact parts. If true (default), a column substream in a granule starts
-a new compressed block once the current block reached `min_compress_block_size`, so reading a single
-subcolumn (e.g. an `Array` size, a `Tuple` element, or a JSON path) decompresses only that substream,
-while small substreams still share a block. If false, all substreams of a column in a granule are packed
-into the same compressed block, improving compression ratio but requiring more data to be decompressed
-when reading a subcolumn. Has an effect only when `write_marks_for_substreams_in_compact_parts` and
-`compress_per_column_in_compact_parts` are enabled.
+Controls how substreams share compressed blocks in `Compact` parts. If true (default), the writer starts
+a new block before a substream when the buffered data reaches `min_compress_block_size` or the serializer
+reports that the incoming substream has at least that many uncompressed bytes. Small substreams can share
+a block, while reading an `Array` size, a `Tuple` element or a JSON path can skip large substreams.
+
+If false, the writer packs substreams of the same column together. This can improve compression but may
+require decompressing more data to read a subcolumn. This setting takes effect only when both
+`write_marks_for_substreams_in_compact_parts` and `compress_per_column_in_compact_parts` are enabled.
 )", 0, \
         {"26.12", false, true, "New setting: start a new compressed block at column substream boundaries in Compact parts for faster subcolumn reads"}) \
     /** Inserts settings. */ \
