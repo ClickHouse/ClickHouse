@@ -56,6 +56,14 @@ ALLOWED = (
     "antlr4_grammars/",
 )
 
+# Directories of a dialect library (`clickhouse_parsers_<dialect>`, see `src/Parsers/CMakeLists.txt`)
+# that links a third-party library itself, and the headers of that library they may include in addition
+# to `ALLOWED`. `clickhouse_parsers` does not link them, so the rest of `src/Parsers` may not include them.
+DIALECT_ALLOWED = {
+    # `clickhouse_parsers_mongo` links rapidjson: the Mongo commands are JSON documents.
+    "src/Parsers/Mongo/": ("rapidjson/",),
+}
+
 # Do not add entries. To remove one, move the code that needs the header to the layer that owns it,
 # or move the plain declaration it needs (an enum, a plain struct) to where the parser may see it.
 # Groups are separated by an empty line so that two changes removing different groups do not conflict.
@@ -97,7 +105,10 @@ def foreign_includes(path):
             # A header without a directory is a system header or the only header of a library.
             if "/" not in header:
                 continue
-            if not any(header == a or (a.endswith("/") and header.startswith(a)) for a in ALLOWED):
+            allowed = ALLOWED + tuple(
+                h for directory, headers in DIALECT_ALLOWED.items() if path.startswith(directory) for h in headers
+            )
+            if not any(header == a or (a.endswith("/") and header.startswith(a)) for a in allowed):
                 yield number, header
 
 
