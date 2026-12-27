@@ -1,0 +1,12 @@
+FLAT	('','null','NULL','x',NULL,NULL,NULL,NULL,'null')
+HASHED	('','null','NULL','x',NULL,NULL,NULL,NULL,'null')
+HASHED_ARRAY	('','null','NULL','x',NULL,NULL,NULL,NULL,'null')
+CACHE	('','null','NULL','x',NULL,NULL,NULL,NULL,'null')
+DIRECT	('','null','NULL','x',NULL,NULL,NULL,NULL,'null')
+COMPLEX_KEY_HASHED	('','null','NULL','x',NULL,NULL,NULL,NULL,'null')
+RANGE_HASHED	('','null','NULL','x',NULL,NULL,NULL,NULL,'null')
+existing keys
+1	(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,'')
+2	('a','b','c','d','e','f',7,8,'g')
+dictGetOrNull	(NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)
+dictGetOrDefault	('q','q')
