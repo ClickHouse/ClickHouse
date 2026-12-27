@@ -1172,6 +1172,7 @@ void registerStorageMSSQL(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::MSSQL,
         .named_collection_argument = true,
         .has_builtin_setting_fn = MSSQLSettings::hasBuiltin,
+        .enumerate_engine_settings_fn = enumerateCompiledDefaults<MSSQLSettings>,
     },
     Documentation{
         .description = R"DOCS_MD(

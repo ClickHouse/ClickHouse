@@ -5,6 +5,7 @@
 #include <Core/SettingsEnums.h>
 #include <Core/SettingsFields.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Storages/SettingDescription.h>
 namespace Poco::Util
 {
     class AbstractConfiguration;
@@ -44,6 +45,10 @@ struct YTsaurusSettings
     void set(const std::string & name, const std::string & value);
 
     static bool hasBuiltin(std::string_view name);
+    /// Whether the setting applies only to YTsaurus dictionary sources: the table engine and the `ytsaurus` table function
+    /// reject it.
+    static bool isDictionaryOnlySetting(std::string_view name);
+    [[nodiscard]] SettingDescriptions enumerateSettings(const SettingsChanges & changes) const;
 
 private:
     std::unique_ptr<YTsaurusSettingsImpl> impl;
