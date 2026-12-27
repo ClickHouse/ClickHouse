@@ -80,6 +80,7 @@ namespace FailPoints
     extern const char replicated_merge_tree_restore_attach_retry[];
     extern const char rmt_commit_part_pause_before_multi[];
     extern const char rmt_delay_commit_part[];
+    extern const char rmt_insert_pause_before_commit[];
     extern const char rmt_delay_dedup_conflict_resolution[];
     extern const char rmt_dedup_cache_keeps_vanished_hash[];
     extern const char rmt_dedup_conflict_node_missing[];
@@ -1117,6 +1118,9 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         fiu_do_on(FailPoints::replicated_merge_tree_commit_zk_fail_after_op, { zookeeper->forceFailureAfterOperation(); });
 
         fiu_do_on(FailPoints::rmt_delay_commit_part, { sleepForSeconds(5); });
+
+        /// The block number is reserved and not published yet: an INSERT paused here is still committing.
+        FailPointInjection::pauseFailPoint(FailPoints::rmt_insert_pause_before_commit);
 
         FailPointInjection::pauseFailPoint(FailPoints::rmt_commit_part_pause_before_multi);
 
