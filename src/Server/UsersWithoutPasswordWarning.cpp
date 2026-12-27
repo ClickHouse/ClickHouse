@@ -137,8 +137,8 @@ void UsersWithoutPasswordWarning::State::recheck(bool changed)
                         checked.user = user;
                         checked.allow_no_password = allow_no_password;
                         checked.allow_plaintext_password = allow_plaintext_password;
-                        /// A `bcrypt_password` is not probed: each one costs a full verification of its hash, and the check runs
-                        /// for all users before the server is ready for connections. An empty one is a deliberate setup anyway.
+                        /// A `bcrypt_password` is not probed: each one costs a full verification of its hash.
+                        /// An empty one is a deliberate setup anyway.
                         checked.accepts_empty_password = IAccessStorage::acceptsEmptyPassword(
                             *user, allow_no_password, allow_plaintext_password, now, &checked.valid_until, /* skip_bcrypt = */ true);
                     }
@@ -290,7 +290,9 @@ void UsersWithoutPasswordWarning::setListeners(const std::vector<Listener> & lis
 
         std::lock_guard lock(state->mutex);
         state->listeners = std::move(non_loopback_listeners);
-        state->recheck(/* changed = */ true);
+        /// A check can read every user and verify expensive password hashes. Use the same
+        /// background task as access changes so opening listeners does not wait for the scan.
+        state->recheck_task->schedule();
     }
     catch (...)
     {
