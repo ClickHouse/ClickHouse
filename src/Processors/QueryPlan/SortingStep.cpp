@@ -480,7 +480,8 @@ void SortingStep::finishSorting(
             if (stream_type != QueryPipelineBuilder::StreamType::Main)
                 return nullptr;
 
-            return std::make_shared<PartialSortingTransform>(header, result_sort_desc, limit_, threshold_tracker, threshold_collector);
+            return std::make_shared<PartialSortingTransform>(
+                header, result_sort_desc, limit_, threshold_tracker, threshold_collector, /*with_ties=*/ false, input_sort_desc.size());
         });
 
     bool increase_sort_description_compile_attempts = true;
@@ -555,8 +556,10 @@ void SortingStep::mergingSorted(
                     return std::make_shared<BufferChunksTransform>(header, sort_settings.max_block_size, sort_settings.max_block_bytes, limit_);
 
                 chassert(next_input_index < num_streams);
+                const size_t input_index = next_input_index;
+                ++next_input_index;
                 return std::make_shared<BufferChunksTransform>(
-                    header, sort_settings.max_block_size, sort_settings.max_block_bytes, limit_, read_ahead_tracker, next_input_index++);
+                    header, sort_settings.max_block_size, sort_settings.max_block_bytes, limit_, read_ahead_tracker, input_index);
             });
         }
 
