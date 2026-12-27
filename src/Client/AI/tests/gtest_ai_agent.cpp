@@ -286,7 +286,12 @@ TEST(AIAgent, SessionRestrictionsAreAppendedToEverySystemPrompt)
     /// in one step can change them (`SET readonly = 1`), and the model must see that right away.
     size_t calls = 0;
     AIAgentHooks hooks;
-    hooks.session_restrictions = [&calls] { return calls++ == 0 ? "NOTHING IS FORBIDDEN" : "THE SESSION IS READ-ONLY"; };
+    hooks.session_restrictions = [&calls]
+    {
+        const size_t call = calls;
+        ++calls;
+        return call == 0 ? "NOTHING IS FORBIDDEN" : "THE SESSION IS READ-ONLY";
+    };
 
     AgentWithMock harness({toolCallStep("list_databases"), textStep("done")}, hooks);
     harness.agent->chat("question");

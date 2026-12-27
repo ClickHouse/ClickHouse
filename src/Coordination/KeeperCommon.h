@@ -236,6 +236,8 @@ struct KeeperNodeStats
     void makeTTL(int64_t ttl);
     void makeContainer();
     void setNumChildren(uint32_t new_num_children);
+    /// Whether `ctime` fits in the bits of `ctime_and_flags` that are not flags.
+    [[nodiscard]] static constexpr bool isValidCTime(int64_t ctime) { return (int64_t(uint64_t(ctime) << NUM_FLAGS) >> NUM_FLAGS) == ctime; }
     void setCTime(int64_t ctime);
 
     void increaseNumChildren();

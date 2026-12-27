@@ -11,6 +11,7 @@
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/IStorage.h>
+#include <Storages/RowsToReadTotal.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Common/FileRenamer.h>
 #include <Common/Logger.h>
@@ -404,7 +405,8 @@ private:
         LazyFileRegistryPtr lazy_row_index_registry_ = nullptr,
         TopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_ = nullptr,
         const UUID & query_condition_cache_table_id_ = UUIDHelpers::Nil,
-        SplitFilePtr split_file_ = nullptr);
+        SplitFilePtr split_file_ = nullptr,
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
 
     /**
       * If specified option --rename_files_after_processing and files created by TableFunctionFile
@@ -497,6 +499,9 @@ private:
     /// If set, this source reads the buckets of `split_file` it takes; `split_file_bucket` is the current one.
     SplitFilePtr split_file;
     size_t split_file_bucket = 0;
+
+    /// Counts each file, or bucket of a split file, for the total of the progress bar.
+    RowsToReadCounter rows_to_read_counter;
 
     std::shared_ptr<IArchiveReader> archive_reader;
     std::unique_ptr<IArchiveReader::FileEnumerator> file_enumerator;
