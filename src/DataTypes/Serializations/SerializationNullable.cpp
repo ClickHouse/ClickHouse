@@ -10,6 +10,7 @@
 
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Field.h>
@@ -1187,6 +1188,10 @@ namespace
 bool nullShouldBeReadAsNaN(const IColumn & column)
 {
     const IColumn * col = &column;
+    /// A destination-table serialization hint (`enable_parsing_to_custom_serialization`) may create
+    /// the element as `ColumnSparse`, whose values column holds the actual floats.
+    if (const auto * sparse = typeid_cast<const ColumnSparse *>(col))
+        col = &sparse->getValuesColumn();
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(col))
         col = low_cardinality->getDictionary().getNestedColumn().get();
 
