@@ -216,7 +216,13 @@ def isolated_test(start_cluster, request):
             left_behind.append(f"failpoint {failpoint} armed: {e}")
     for query_id in sorted(_query_ids):
         try:
-            q(f"KILL QUERY WHERE query_id = '{query_id}' SYNC FORMAT Null", timeout=60)
+            # Most tracked requests have finished or were already cancelled by the test, and
+            # killing nothing is the expected outcome then, not a sign of contamination.
+            q(
+                f"KILL QUERY WHERE query_id = '{query_id}' SYNC FORMAT Null",
+                timeout=60,
+                settings={"kill_throw_if_noop": 0},
+            )
         except Exception as e:
             left_behind.append(f"query {query_id} still running: {e}")
     # A transaction left open by a failed assertion would hold a snapshot and pin part cleanup.
@@ -572,7 +578,12 @@ def require_cancelled(future, what):
 
 
 def kill_query(query_id):
-    q(f"KILL QUERY WHERE query_id = '{query_id}' SYNC FORMAT Null")
+    # A statement that finished before the kill is reported by `require_cancelled`, which says why
+    # that matters, rather than by `NOTHING_TO_KILL` here.
+    q(
+        f"KILL QUERY WHERE query_id = '{query_id}' SYNC FORMAT Null",
+        settings={"kill_throw_if_noop": 0},
+    )
 
 
 def wait_for_no_merges(timeout=60):
