@@ -196,17 +196,17 @@ namespace Classes
 
 /// The classes of the bytes of `v` as the first byte of a pair.
 template <size_t N>
-ALWAYS_INLINE void firstByteClasses(const U8<N> & v, U8<N> & out)
+ALWAYS_INLINE void firstByteClasses(const UInt8VectorType<N> & v, UInt8VectorType<N> & out)
 {
     using namespace Classes;
-    static constexpr U8<16> first_high = {
+    static constexpr UInt8VectorType<16> first_high = {
         too_long, too_long, too_long, too_long, too_long, too_long, too_long, too_long,
         two_continuations, two_continuations, two_continuations, two_continuations,
         too_short | overlong_2,
         too_short,
         too_short | overlong_3 | surrogate,
         too_short | too_large | too_large_1000 | overlong_4};
-    static constexpr U8<16> first_low = {
+    static constexpr UInt8VectorType<16> first_low = {
         carry | overlong_3 | overlong_2 | overlong_4,
         carry | overlong_2,
         carry,
@@ -223,8 +223,8 @@ ALWAYS_INLINE void firstByteClasses(const U8<N> & v, U8<N> & out)
         carry | too_large | too_large_1000 | surrogate,
         carry | too_large | too_large_1000,
         carry | too_large | too_large_1000};
-    U8<N> high;
-    U8<N> low;
+    UInt8VectorType<N> high;
+    UInt8VectorType<N> low;
     lookup16<N>(first_high, v >> 4, high);
     lookup16<N>(first_low, v & 15, low);
     out = high & low;
@@ -236,19 +236,19 @@ ALWAYS_INLINE void firstByteClasses(const U8<N> & v, U8<N> & out)
 template <size_t N>
 struct Window
 {
-    U8<N> cur;
-    U8<N> p1;
-    U8<N> p2;
-    U8<N> p3;
+    UInt8VectorType<N> cur;
+    UInt8VectorType<N> p1;
+    UInt8VectorType<N> p2;
+    UInt8VectorType<N> p3;
 };
 
 template <size_t N>
 ALWAYS_INLINE void loadWindow(const UInt8 * p, Window<N> & w)
 {
-    load<N>(w.cur, p);
-    load<N>(w.p1, p - 1);
-    load<N>(w.p2, p - 2);
-    load<N>(w.p3, p - 3);
+    SIMD::load(w.cur, p);
+    SIMD::load(w.p1, p - 1);
+    SIMD::load(w.p2, p - 2);
+    SIMD::load(w.p3, p - 3);
 }
 
 /// The window at `data + pos` with the bytes outside `[data, data + len)` read as zeros, which are ASCII.
@@ -262,22 +262,22 @@ ALWAYS_INLINE void loadWindowMasked(const UInt8 * data, size_t pos, size_t len, 
     {
         const UInt64 below_end = size + k >= 64 ? ~0ULL : (1ULL << (size + k)) - 1;
         const UInt64 after_begin = pos >= k ? ~0ULL : ~0ULL << (k - pos);
-        return __builtin_bit_cast(Mask<N>, static_cast<Bits>(below_end & after_begin));
+        return __builtin_bit_cast(BoolVectorType<N>, static_cast<Bits>(below_end & after_begin));
     };
     /// The addresses before `data` are computed as integers, since pointers there would be out of bounds.
     auto at = [&](size_t k) ALWAYS_INLINE { return reinterpret_cast<const UInt8 *>(reinterpret_cast<uintptr_t>(data) + pos - k); };
-    w.cur = __builtin_masked_load(lanes(0), at(0), U8<N>{});
-    w.p1 = __builtin_masked_load(lanes(1), at(1), U8<N>{});
-    w.p2 = __builtin_masked_load(lanes(2), at(2), U8<N>{});
-    w.p3 = __builtin_masked_load(lanes(3), at(3), U8<N>{});
+    w.cur = __builtin_masked_load(lanes(0), at(0), UInt8VectorType<N>{});
+    w.p1 = __builtin_masked_load(lanes(1), at(1), UInt8VectorType<N>{});
+    w.p2 = __builtin_masked_load(lanes(2), at(2), UInt8VectorType<N>{});
+    w.p3 = __builtin_masked_load(lanes(3), at(3), UInt8VectorType<N>{});
 }
 
 /// Lanes of `w.cur` that break UTF-8.
 template <size_t N>
-ALWAYS_INLINE void errors(const Window<N> & w, U8<N> & err)
+ALWAYS_INLINE void errors(const Window<N> & w, UInt8VectorType<N> & err)
 {
     using namespace Classes;
-    static constexpr U8<16> second_high = {
+    static constexpr UInt8VectorType<16> second_high = {
         too_short, too_short, too_short, too_short, too_short, too_short, too_short, too_short,
         too_long | overlong_2 | two_continuations | overlong_3 | too_large_1000 | overlong_4,
         too_long | overlong_2 | two_continuations | overlong_3 | too_large,
@@ -285,32 +285,32 @@ ALWAYS_INLINE void errors(const Window<N> & w, U8<N> & err)
         too_long | overlong_2 | two_continuations | surrogate | too_large,
         too_short, too_short, too_short, too_short};
 
-    U8<N> first;
+    UInt8VectorType<N> first;
     firstByteClasses<N>(w.p1, first);
-    U8<N> second;
+    UInt8VectorType<N> second;
     lookup16<N>(second_high, w.cur >> 4, second);
-    const U8<N> special = first & second;
+    const UInt8VectorType<N> special = first & second;
 
     /// A byte must be a continuation byte iff it is the third or the fourth one of a sequence, which only the
     /// `two_continuations` bit (0x80) of `special` cannot tell from a second byte.
-    U8<N> third;
-    U8<N> fourth;
-    subSaturated<N>(w.p2, U8<N>{} + (0xE0 - 0x80), third);
-    subSaturated<N>(w.p3, U8<N>{} + (0xF0 - 0x80), fourth);
+    UInt8VectorType<N> third;
+    UInt8VectorType<N> fourth;
+    subSaturated<N>(w.p2, UInt8VectorType<N>{} + (0xE0 - 0x80), third);
+    subSaturated<N>(w.p3, UInt8VectorType<N>{} + (0xF0 - 0x80), fourth);
     err = ((third | fourth) & 0x80) ^ special;
 }
 
 template <size_t N, size_t... I>
-constexpr U8<N> makeIncompleteLimits(std::index_sequence<I...>)
+constexpr UInt8VectorType<N> makeIncompleteLimits(std::index_sequence<I...>)
 {
-    return U8<N>{UInt8(I == N - 1 ? 0xBF : (I == N - 2 ? 0xDF : (I == N - 3 ? 0xEF : 0xFF)))...};
+    return UInt8VectorType<N>{UInt8(I == N - 1 ? 0xBF : (I == N - 2 ? 0xDF : (I == N - 3 ? 0xEF : 0xFF)))...};
 }
 
 /// Non-zero iff the last bytes of `v` start a sequence that continues past it.
 template <size_t N>
-ALWAYS_INLINE void incompleteAtEnd(const U8<N> & v, U8<N> & out)
+ALWAYS_INLINE void incompleteAtEnd(const UInt8VectorType<N> & v, UInt8VectorType<N> & out)
 {
-    static constexpr U8<N> limits = makeIncompleteLimits<N>(std::make_index_sequence<N>{});
+    static constexpr UInt8VectorType<N> limits = makeIncompleteLimits<N>(std::make_index_sequence<N>{});
     subSaturated<N>(v, limits, out);
 }
 
@@ -337,26 +337,26 @@ constexpr auto short_indices_8 = makeShortIndices<8>();
 constexpr auto short_indices_4 = makeShortIndices<4>();
 
 template <size_t k, size_t... I>
-ALWAYS_INLINE void shiftLanes(const U8<16> & v, U8<16> & out, std::index_sequence<I...>)
+ALWAYS_INLINE void shiftLanes(const UInt8VectorType<16> & v, UInt8VectorType<16> & out, std::index_sequence<I...>)
 {
-    out = __builtin_shufflevector(U8<16>{}, v, (I < k ? 0 : int(16 + I - k))...);
+    out = __builtin_shufflevector(UInt8VectorType<16>{}, v, (I < k ? 0 : int(16 + I - k))...);
 }
 
 /// For inputs of at most 16 bytes: all of them in one vector, from loads within them, and one window of it, which has
 /// zeros before and after them.
 inline bool isValidUTF8Short(const UInt8 * data, size_t len)
 {
-    U8<16> v{};
+    UInt8VectorType<16> v{};
     if (len >= 8)
     {
         const UInt64 head = unalignedLoad<UInt64>(data);
         const UInt64 tail = unalignedLoad<UInt64>(data + len - 8);
         if (((head | tail) & 0x8080808080808080ULL) == 0)
             return true;
-        U8<16> parts;
+        UInt8VectorType<16> parts;
         memcpy(&parts, &head, 8);
         memcpy(reinterpret_cast<char *>(&parts) + 8, &tail, 8);
-        U8<16> indices;
+        UInt8VectorType<16> indices;
         memcpy(&indices, short_indices_8[len].data(), 16);
         v = __builtin_shufflevector(parts, indices);
     }
@@ -366,10 +366,10 @@ inline bool isValidUTF8Short(const UInt8 * data, size_t len)
         const UInt32 tail = unalignedLoad<UInt32>(data + len - 4);
         if (((head | tail) & 0x80808080U) == 0)
             return true;
-        U8<16> parts{};
+        UInt8VectorType<16> parts{};
         memcpy(&parts, &head, 4);
         memcpy(reinterpret_cast<char *>(&parts) + 4, &tail, 4);
-        U8<16> indices;
+        UInt8VectorType<16> indices;
         memcpy(&indices, short_indices_4[len].data(), 16);
         v = __builtin_shufflevector(parts, indices);
     }
@@ -379,21 +379,21 @@ inline bool isValidUTF8Short(const UInt8 * data, size_t len)
         v[1] = data[len >> 1];
         v[2] = data[len - 1];
     }
-    U8<16> mask;
+    UInt8VectorType<16> mask;
     lanesBelow<16>(len, mask);
     Window<16> w{};
     w.cur = v & mask;
     shiftLanes<1>(w.cur, w.p1, std::make_index_sequence<16>{});
     shiftLanes<2>(w.cur, w.p2, std::make_index_sequence<16>{});
     shiftLanes<3>(w.cur, w.p3, std::make_index_sequence<16>{});
-    U8<16> err;
+    UInt8VectorType<16> err;
     errors<16>(w, err);
     /// A sequence that runs past the end shows as an error at the zero after it, of which there is none at 16 bytes.
-    U8<16> incomplete;
+    UInt8VectorType<16> incomplete;
     incompleteAtEnd<16>(w.cur, incomplete);
     if (len == 16)
         err |= incomplete;
-    return !anyNonZero<16>(err);
+    return !SIMD::anyNonZero(err);
 }
 
 /// For inputs of at most `N` bytes, with masked loads: one window of all of them, with zeros before and after them.
@@ -402,19 +402,19 @@ ALWAYS_INLINE bool isValidUTF8OneWindow(const UInt8 * data, size_t len)
 {
     /// ASCII needs only this load.
     using Bits = std::conditional_t<N == 64, UInt64, std::conditional_t<N == 32, UInt32, UInt16>>;
-    const auto lanes = __builtin_bit_cast(Mask<N>, static_cast<Bits>(len >= 64 ? ~0ULL : (1ULL << len) - 1));
-    if (!anyHighBit<N>(__builtin_masked_load(lanes, data, U8<N>{})))
+    const auto lanes = __builtin_bit_cast(BoolVectorType<N>, static_cast<Bits>(len >= 64 ? ~0ULL : (1ULL << len) - 1));
+    if (!SIMD::anyHighBit(__builtin_masked_load(lanes, data, UInt8VectorType<N>{})))
         return true;
     Window<N> w;
     loadWindowMasked<N>(data, 0, len, w);
-    U8<N> err;
+    UInt8VectorType<N> err;
     errors<N>(w, err);
     /// A sequence that runs past the end shows as an error at the zero after it, of which there is none at `N` bytes.
-    U8<N> incomplete;
+    UInt8VectorType<N> incomplete;
     incompleteAtEnd<N>(w.cur, incomplete);
     if (len == N)
         err |= incomplete;
-    return !anyNonZero<N>(err);
+    return !SIMD::anyNonZero(err);
 }
 
 /// The start of the last sequence that begins before `pos`, or `pos` if none of the 3 bytes before it is a leading
@@ -454,9 +454,9 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
     {
         if constexpr (copy)
         {
-            U8<N> v;
-            load<N>(v, data + at);
-            store<N>(dst + at, v);
+            UInt8VectorType<N> v;
+            SIMD::load(v, data + at);
+            SIMD::store(dst + at, v);
         }
     };
     /// A window would read `N` bytes, but an empty row at the end of a column has only `N - 1` after it.
@@ -498,16 +498,19 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
             {
                 /// The bytes before the input become ASCII. Clearing them would let LLVM know their values and turn
                 /// the lookups of `w.p1` into one per lane on AArch64, while clearing only their high bit does not.
-                static constexpr U8<N> indices = Impl::laneIndices<N>(std::make_index_sequence<N>{});
-                w.p1 &= __builtin_bit_cast(U8<N>, indices >= 1) | 0x7F;
-                w.p2 &= __builtin_bit_cast(U8<N>, indices >= 2) | 0x7F;
-                w.p3 &= __builtin_bit_cast(U8<N>, indices >= 3) | 0x7F;
+                UInt8VectorType<N> before;
+                lanesBelow<N>(1, before);
+                w.p1 &= ~before | 0x7F;
+                lanesBelow<N>(2, before);
+                w.p2 &= ~before | 0x7F;
+                lanesBelow<N>(3, before);
+                w.p3 &= ~before | 0x7F;
             }
             if constexpr (tail)
             {
                 /// The padding after the input becomes zeros, which may be uninitialized memory. Lane `j` of `p_k`
                 /// holds the byte at `at + j - k`.
-                U8<N> mask;
+                UInt8VectorType<N> mask;
                 lanesBelow<N>(len - at, mask);
                 w.cur &= mask;
                 lanesBelow<N>(len - at + 1, mask);
@@ -518,11 +521,11 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
                 w.p3 &= mask;
             }
         }
-        if (!anyHighBit<N>(w.cur | w.p3))
+        if (!SIMD::anyHighBit(w.cur | w.p3))
             return true;
-        U8<N> err;
+        UInt8VectorType<N> err;
         errors<N>(w, err);
-        return !anyNonZero<N>(err);
+        return !SIMD::anyNonZero(err);
     };
 
     size_t pos = N;
@@ -542,13 +545,13 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
         auto shifted = [&](size_t k) ALWAYS_INLINE
         {
             const UInt64 bytes = std::endian::native == std::endian::little ? word << (8 * k) : word >> (8 * k);
-            return __builtin_bit_cast(U8<16>, U64<16>{bytes, 0});
+            return __builtin_bit_cast(UInt8VectorType<16>, UInt64VectorType<2>{bytes, 0});
         };
         Window<16> w{shifted(0), shifted(1), shifted(2), shifted(3)};
         /// Lanes 3 to 7 have the bytes before them too, and lanes 8 to 15 are zeros in every vector, which are ASCII.
-        U8<16> err;
+        UInt8VectorType<16> err;
         errors<16>(w, err);
-        if (anyNonZero<16>(err))
+        if (SIMD::anyNonZero(err))
             return fail(0);
 #endif
         pos = 3;
@@ -570,30 +573,30 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
     for (; pos + block <= len; pos += block)
     {
         /// The bytes before the block matter only if they start a sequence.
-        U8<N> any;
-        load<N>(any, data + pos - 3);
+        UInt8VectorType<N> any;
+        SIMD::load(any, data + pos - 3);
 #pragma clang loop unroll(full)
         for (size_t i = 0; i < unroll; ++i)
         {
-            U8<N> cur;
-            load<N>(cur, data + pos + i * N);
+            UInt8VectorType<N> cur;
+            SIMD::load(cur, data + pos + i * N);
             if constexpr (copy)
-                store<N>(dst + pos + i * N, cur);
+                SIMD::store(dst + pos + i * N, cur);
             any |= cur;
         }
-        if (!anyHighBit<N>(any))
+        if (!SIMD::anyHighBit(any))
             continue;
-        U8<N> err = {};
+        UInt8VectorType<N> err = {};
 #pragma clang loop unroll(full)
         for (size_t i = 0; i < unroll; ++i)
         {
             Window<N> w{};
             loadWindow<N>(data + pos + i * N, w);
-            U8<N> e;
+            UInt8VectorType<N> e;
             errors<N>(w, e);
             err |= e;
         }
-        if (anyNonZero<N>(err))
+        if (SIMD::anyNonZero(err))
         {
 #pragma clang loop unroll(full)
             for (size_t i = 0; i + 1 < unroll; ++i)
@@ -618,11 +621,11 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
         const size_t last = len - N;
         if (pos < len && !window.template operator()<false, false>(last))
             return fail(last);
-        U8<N> cur;
-        load<N>(cur, data + last);
-        U8<N> incomplete;
+        UInt8VectorType<N> cur;
+        SIMD::load(cur, data + last);
+        UInt8VectorType<N> incomplete;
         incompleteAtEnd<N>(cur, incomplete);
-        if (anyNonZero<N>(incomplete))
+        if (SIMD::anyNonZero(incomplete))
             return fail(len);
         return len;
     }
@@ -634,11 +637,11 @@ ALWAYS_INLINE size_t findInvalidImpl(const UInt8 * data, size_t len, UInt8 * dst
             return window.template operator()<false, true>(pos) ? len : fail(pos);
         }
         /// Cheaper than a window of nothing but the end.
-        U8<N> cur;
-        load<N>(cur, data + len - N);
-        U8<N> incomplete;
+        UInt8VectorType<N> cur;
+        SIMD::load(cur, data + len - N);
+        UInt8VectorType<N> incomplete;
         incompleteAtEnd<N>(cur, incomplete);
-        return anyNonZero<N>(incomplete) ? fail(len) : len;
+        return SIMD::anyNonZero(incomplete) ? fail(len) : len;
     }
 }
 
@@ -649,20 +652,20 @@ template <size_t N, size_t unroll, Memory memory, bool copy = false, bool align 
 ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len, UInt8 * dst = nullptr)
 {
     static_assert(!copy || memory == Memory::Padded);
-    auto copy_vector = [&](const U8<N> & v, size_t at) ALWAYS_INLINE
+    auto copy_vector = [&](const UInt8VectorType<N> & v, size_t at) ALWAYS_INLINE
     {
         if constexpr (copy)
-            store<N>(dst + at, v);
+            SIMD::store(dst + at, v);
     };
     constexpr size_t block = N * unroll;
-    U8<N> any{};
+    UInt8VectorType<N> any{};
     size_t pos = 0;
     if (len >= block)
     {
         /// A long row that is not ASCII is usually so from its start, which one vector, in fewer cache lines, tells.
-        load<N>(any, data);
+        SIMD::load(any, data);
         copy_vector(any, 0);
-        if (anyHighBit<N>(any))
+        if (SIMD::anyHighBit(any))
             return false;
         pos = align ? N - reinterpret_cast<uintptr_t>(data) % N : N;
         for (; pos + block <= len; pos += block)
@@ -670,29 +673,29 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len, UInt8 * dst = nul
 #pragma clang loop unroll(full)
             for (size_t i = 0; i < unroll; ++i)
             {
-                U8<N> v;
-                load<N>(v, data + pos + i * N);
+                UInt8VectorType<N> v;
+                SIMD::load(v, data + pos + i * N);
                 copy_vector(v, pos + i * N);
                 any |= v;
             }
-            if (anyHighBit<N>(any))
+            if (SIMD::anyHighBit(any))
                 return false;
         }
         /// The last block, which overlaps the bytes checked before.
 #pragma clang loop unroll(full)
         for (size_t i = 0; i < unroll; ++i)
         {
-            U8<N> v;
-            load<N>(v, data + len - block + i * N);
+            UInt8VectorType<N> v;
+            SIMD::load(v, data + len - block + i * N);
             copy_vector(v, len - block + i * N);
             any |= v;
         }
-        return !anyHighBit<N>(any);
+        return !SIMD::anyHighBit(any);
     }
     for (; pos + N <= len; pos += N)
     {
-        U8<N> v;
-        load<N>(v, data + pos);
+        UInt8VectorType<N> v;
+        SIMD::load(v, data + pos);
         copy_vector(v, pos);
         any |= v;
     }
@@ -702,8 +705,8 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len, UInt8 * dst = nul
         {
             if (len >= N)
             {
-                U8<N> v;
-                load<N>(v, data + len - N);
+                UInt8VectorType<N> v;
+                SIMD::load(v, data + len - N);
                 copy_vector(v, len - N);
             }
             else
@@ -714,21 +717,21 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len, UInt8 * dst = nul
     }
     if (pos < len)
     {
-        U8<N> v{};
+        UInt8VectorType<N> v{};
         if constexpr (memory == Memory::Masked)
         {
             v = __builtin_masked_load(lowLanes64(len - pos), data + pos, v);
         }
         else if constexpr (memory == Memory::Padded)
         {
-            load<N>(v, data + pos);
-            U8<N> mask;
+            SIMD::load(v, data + pos);
+            UInt8VectorType<N> mask;
             lanesBelow<N>(len - pos, mask);
             v &= mask;
         }
         else if (len >= N)
         {
-            load<N>(v, data + len - N);
+            SIMD::load(v, data + len - N);
         }
         else
         {
@@ -736,7 +739,7 @@ ALWAYS_INLINE bool isASCIIImpl(const UInt8 * data, size_t len, UInt8 * dst = nul
         }
         any |= v;
     }
-    return !anyHighBit<N>(any);
+    return !SIMD::anyHighBit(any);
 }
 
 /// Rows checked at once: their bytes are contiguous, so one check of all of them answers for each if it passes.

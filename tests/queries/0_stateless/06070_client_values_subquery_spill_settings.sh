@@ -7,6 +7,9 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+# Under `make_distributed_plan = 1` the client logs its fallback to local execution at Information on stderr.
+CLICKHOUSE_CLIENT="$CLICKHOUSE_CLIENT --log-level warning"
+
 $CLICKHOUSE_CLIENT <<'EOF'
 SET async_insert = 0;
 SET send_table_structure_on_insert_with_inline_data = 1;

@@ -1,0 +1,6 @@
+-- denied: a revoked Nested column or subcolumn, a revoked column named like the table or the database
+-- denied: a column named like the table or the database, read as a subcolumn, with grants on columns only
+-- denied: UPDATE and DELETE FROM reading a column without SELECT
+-- allowed: a subcolumn of a granted column, a granted column
+tup_p1
+secret_1

@@ -1,0 +1,7 @@
+merge()	100	4950
+direct	101	5950
+reader is running	1
+TableProxy
+not loaded, renamed column	11	145
+TableProxy
+not loaded, wider type	Int64	10000000145

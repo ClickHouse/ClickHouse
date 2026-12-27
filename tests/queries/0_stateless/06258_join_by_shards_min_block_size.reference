@@ -1,0 +1,11 @@
+a shard of four build streams
+Streams of shards: [4, 4]
+squashing under the FillingRightJoinSide of a shard
+0
+1
+1
+the rows of the join do not depend on the squashing
+5800	50451300	7837369825438425097
+5800	50451300	7837369825438425097
+6000	53991000	7844967713462132161
+6000	53991000	7844967713462132161

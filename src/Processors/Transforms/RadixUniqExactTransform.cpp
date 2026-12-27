@@ -26,6 +26,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <base/getL2CacheSize.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <Interpreters/AggregationCommon.h>
 #include <Interpreters/HashTablesStatistics.h>
@@ -41,6 +42,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <limits>
 #include <optional>
 
 
@@ -340,7 +342,7 @@ constexpr size_t DUPLICATES_BLOCK_BYTES = 16; /// SSE2, NEON
 /// The size of the cache of the recent keys (see `routeValues`): a few frequent keys fit, and it stays in L1.
 constexpr size_t RECENT_KEYS_BITS = 6;
 
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
 /// Appends to `keys` the values (zero-extended to `Key`) of the rows from `row` (> 0) that differ from their previous rows,
 /// four vectors at a time, and advances `row` past them. Stores whole vectors, so `keys` needs room for all the rows.
 template <typename T, typename Key>
@@ -352,13 +354,12 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
     constexpr size_t lanes = COMPRESS_ROWS<sizeof(Key)>;
     constexpr size_t vector_bytes = lanes * sizeof(Key);
     using Unit = std::conditional_t<COMPRESS_DWORDS<sizeof(Key)>, UInt32, UInt8>;
-    using Units = Unit __attribute__((vector_size(vector_bytes)));
-    using Control = UInt8 __attribute__((vector_size(vector_bytes / sizeof(Unit))));
+    using Units = VectorType<Unit, vector_bytes / sizeof(Unit)>;
+    using Control = UInt8VectorType<vector_bytes / sizeof(Unit)>;
     constexpr size_t vectors = 4;
     constexpr size_t rows_per_step = vectors * lanes;
-    using Values = T __attribute__((ext_vector_type(lanes)));
-    using Keys = Key __attribute__((ext_vector_type(lanes)));
-    using Lanes = bool __attribute__((ext_vector_type(lanes)));
+    using Values = VectorType<T, lanes>;
+    using Keys = VectorType<Key, lanes>;
 
     for (; row + rows_per_step <= end; row += rows_per_step)
     {
@@ -367,15 +368,12 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
         UInt32 any = 0;
         if constexpr (sizeof(T) < 4)
         {
-            using StepValues = T __attribute__((ext_vector_type(rows_per_step)));
-            using StepRows = bool __attribute__((ext_vector_type(rows_per_step)));
-            using StepMask = std::conditional_t<rows_per_step <= 16, UInt16, UInt32>;
-            static_assert(sizeof(StepRows) == sizeof(StepMask));
+            using StepValues = VectorType<T, rows_per_step>;
             StepValues current;
             StepValues previous;
-            memcpy(&current, position, sizeof(current));
-            memcpy(&previous, position - sizeof(T), sizeof(previous));
-            any = __builtin_bit_cast(StepMask, __builtin_convertvector(current != previous, StepRows));
+            SIMD::load(current, position);
+            SIMD::load(previous, position - sizeof(T));
+            any = SIMD::bitMask<rows_per_step>(SIMD::notEqual(current, previous));
             for (size_t i = 0; i < vectors; ++i)
                 masks[i] = (any >> (i * lanes)) & ((1U << lanes) - 1);
         }
@@ -385,9 +383,9 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
             {
                 Values current;
                 Values previous;
-                memcpy(&current, position + i * sizeof(Values), sizeof(current));
-                memcpy(&previous, position + i * sizeof(Values) - sizeof(T), sizeof(previous));
-                masks[i] = __builtin_bit_cast(UInt8, __builtin_convertvector(current != previous, Lanes)) & ((1U << lanes) - 1);
+                SIMD::load(current, position + i * sizeof(Values));
+                SIMD::load(previous, position + i * sizeof(Values) - sizeof(T));
+                masks[i] = SIMD::bitMaskOfNonZero(Values(current ^ previous));
                 any |= masks[i];
             }
         }
@@ -398,12 +396,12 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
         for (size_t i = 0; i < vectors; ++i)
         {
             Values values;
-            memcpy(&values, position + i * sizeof(Values), sizeof(values));
+            SIMD::load(values, position + i * sizeof(Values));
             Control control;
-            memcpy(&control, compress_table<sizeof(Key)>[masks[i]].data(), sizeof(control));
+            SIMD::load(control, compress_table<sizeof(Key)>[masks[i]].data());
             const Units compacted
                 = permute(__builtin_bit_cast(Units, __builtin_convertvector(values, Keys)), __builtin_convertvector(control, Units));
-            memcpy(keys + num_keys, &compacted, sizeof(compacted));
+            SIMD::store(keys + num_keys, compacted);
             num_keys += std::popcount(masks[i]);
         }
     }
@@ -467,6 +465,7 @@ public:
         size_t bucket_bits_,
         const StatsCollectingParams & stats_collecting_params_,
         std::optional<RadixUniqExactEntry> hint_,
+        size_t max_hint_bytes,
         const RadixUniqExactSpillParams & spill_params,
         bool pack_tuples_)
         : pack_tuples(pack_tuples_)
@@ -478,9 +477,10 @@ public:
         , max_bytes_before_spill(spill_params.max_bytes)
         , min_bytes_before_spill(std::max(spill_params.min_bytes, spill_params.max_bytes / (2 * num_streams_)))
         , min_free_disk_space(spill_params.min_free_disk_space)
+        , spill_on_request(spill_params.spill_on_request)
     {
         /// Not compressed, so that the builds read their frames at their positions, as the set of `IN` on disk does.
-        if (spill_params.max_bytes && spill_params.tmp_data_scope && getMemoryTracker())
+        if ((spill_params.max_bytes || spill_on_request) && spill_params.tmp_data_scope && getMemoryTracker())
         {
             spill_scope = spill_params.tmp_data_scope->childScope(
                 {.current_metric = CurrentMetrics::TemporaryFilesForAggregation,
@@ -498,7 +498,7 @@ public:
         {
             stream.local_set.reset(INITIAL_LOCAL_SET_CAPACITY);
             if (hint)
-                startFromHint(stream);
+                startFromHint(stream, max_hint_bytes);
         }
     }
 
@@ -665,7 +665,7 @@ public:
             }
             else if (skip_duplicates)
             {
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
                 if constexpr ((std::is_same_v<Key, UInt32> && sizeof(T) <= 4) || (std::is_same_v<Key, UInt64> && sizeof(T) == 8))
                 {
                     size_t row = begin;
@@ -814,6 +814,7 @@ public:
             stream.estimated_distinct = sampled_distinct * num_buckets / std::max<size_t>(num_sampled, 1);
         }
 
+        stream.finished = true;
         /// The keys moved from the local set may exceed the threshold.
         checkSpill(stream);
         if (stream.spill_file)
@@ -979,6 +980,63 @@ public:
         set.forEach([&](Key key) { part.push_back(key); });
     }
 
+    bool canSpillOnRequest() const override { return spill_scope && spill_on_request; }
+
+    ProcessorMemoryStats getStreamMemoryStats(size_t stream_index) const override
+    {
+        const auto & stream = streams[stream_index];
+        if (!canSpillOnRequest() || stream.finished)
+            return {};
+
+        /// Without keys a spill frees nothing: it creates the same empty arena and set again.
+        const size_t moved_keys = stream.mode == Mode::Routing ? 0 : stream.local_set.size();
+        if (stream.num_buffered == 0 && moved_keys == 0)
+            return {};
+
+        ProcessorMemoryStats res;
+        res.spillable_memory_bytes = static_cast<Int64>(streamBytes(stream));
+        /// A spill moves the keys of the local set to the buffers, deduplicates each buffer in a scratch set, which grows
+        /// with the largest one, and writes through the buffers of the temporary file.
+        size_t largest_bucket = 0;
+        for (size_t bucket = 0; bucket < stream.local_buffers.size(); ++bucket)
+        {
+            /// The keys of the head block are counted in `size` only by `syncBuffer`.
+            const auto & buffer = stream.local_buffers[bucket];
+            const size_t head_keys = buffer.head ? static_cast<size_t>(stream.local_cursors[bucket].pos - buffer.head->keys()) : 0;
+            largest_bucket = std::max(largest_bucket, buffer.size + head_keys);
+        }
+        size_t moved_bytes = 0;
+        if (moved_keys)
+        {
+            /// The last block of a bucket may be almost empty, and so may the last chunk of the arena.
+            const size_t bucket_keys = moved_keys / num_buckets + 1;
+            const size_t bucket_capacity = std::min(2 * bucket_keys + MIN_BLOCK_SIZE, bucket_keys + (MIN_BLOCK_SIZE << MAX_BLOCK_CLASS));
+            moved_bytes = num_buckets * bucket_capacity * sizeof(Key);
+            moved_bytes += std::min(moved_bytes, ARENA_LINEAR_GROWTH_THRESHOLD);
+            largest_bucket += bucket_keys;
+        }
+        const size_t scratch_set_bytes = std::bit_ceil(2 * largest_bucket) * sizeof(Key);
+        res.need_reserved_memory_bytes = static_cast<Int64>(
+            moved_bytes + scratch_set_bytes + getTemporaryFileWriteBuffersSize(spill_scope->getSettings().buffer_size));
+        return res;
+    }
+
+    size_t spillStream(size_t stream_index) override
+    {
+        auto & stream = streams[stream_index];
+        if (!canSpillOnRequest() || stream.finished)
+            return 0;
+
+        /// Measured on the stream: the tracker is shared by all the streams, and its frees may not have reached it yet.
+        RADIX_UNIQ_EXACT_TRACK_MEMORY(this);
+        const size_t bytes_before = streamBytes(stream);
+        spill(stream, /*on_request=*/ true);
+        const size_t bytes_after = streamBytes(stream);
+        return bytes_before > bytes_after ? bytes_before - bytes_after : 0;
+    }
+
+    const TemporaryDataOnDiskScope * getSpillScope() const override { return spill_scope.get(); }
+
     void recordStatistics(size_t num_distinct) override
     {
         /// A run without keys tells nothing about the next one: it would start every stream in an unbounded set. A stream that
@@ -1123,11 +1181,14 @@ private:
         /// keys of the stream when it is finished.
         size_t num_routed = 0;
         size_t estimated_distinct = 0;
+
+        /// The builds read the buffers of a finished stream, so it is not spilled on request any more.
+        bool finished = false;
     };
 
     /// Starts the stream in the mode and with the budget that the statistics of a previous run tell (see the statistics in
     /// `RadixUniqExactTransform.h`).
-    void startFromHint(Stream & stream)
+    void startFromHint(Stream & stream, size_t max_hint_bytes)
     {
         /// Whether a stream ended in a set does not tell whether a set pays: a stream that started in it ends in it. With
         /// many streams, each one has few distinct keys, and a set from the start costs inserts that miss the cache, which
@@ -1145,12 +1206,14 @@ private:
         if (stream_distinct * 2 * sizeof(Key) <= MAX_LOCAL_SET_BYTES)
             return;
 
+        /// Keys with many repeats, or without the memory for all of them, are deduplicated as without the statistics.
+        if (hint->stream_keys > stream_distinct * DEDUPLICATION_BUDGET_FACTOR * 2
+            || hint->stream_keys * streams.size() * sizeof(Key) > max_hint_bytes)
+            return;
+
+        /// The other keys are not deduplicated until the stream grows to twice its previous size.
         switchToRouting(stream);
-        /// Mostly unique keys are not deduplicated until the stream grows to twice its previous size.
-        if (hint->stream_keys <= stream_distinct * DEDUPLICATION_BUDGET_FACTOR * 2)
-            stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, hint->stream_keys * 2);
-        else
-            stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, stream_distinct * DEDUPLICATION_BUDGET_FACTOR);
+        stream.deduplication_budget = std::max(INITIAL_DEDUPLICATION_BUDGET, hint->stream_keys * 2);
     }
 
     ALWAYS_INLINE void insert(Stream & stream, Key key)
@@ -1453,15 +1516,18 @@ private:
     /// A set over the spill threshold would be spilled right away, and allocated again by the next switch to it.
     bool setWouldSpill(size_t set_bytes) const
     {
-        return spill_scope && queryMemoryUsage() + static_cast<Int64>(set_bytes) > static_cast<Int64>(max_bytes_before_spill);
+        return spill_scope && max_bytes_before_spill
+            && queryMemoryUsage() + static_cast<Int64>(set_bytes) > static_cast<Int64>(max_bytes_before_spill);
     }
+
+    static size_t streamBytes(const Stream & stream) { return stream.arena->allocatedBytes() + stream.local_set.capacity() * sizeof(Key); }
 
     static size_t keysBytes(const Stream & stream) { return (stream.num_buffered + stream.local_set.capacity()) * sizeof(Key); }
 
     /// Spills the stream if the state uses more memory than the threshold.
     void checkSpill(Stream & stream)
     {
-        if (!spill_scope)
+        if (!spill_scope || !max_bytes_before_spill)
             return;
 
         /// The growth follows the keys, not the arena: the arena doubles, so it is half free right after it grows, and `spill`
@@ -1478,7 +1544,9 @@ private:
         spill(stream);
     }
 
-    void spill(Stream & stream)
+    /// `on_request`: the workload scheduler asks for memory, so the keys are written, not compacted (the compaction is judged
+    /// only against the static threshold).
+    void spill(Stream & stream, bool on_request = false)
     {
         /// The keys moved from a set fill the arena, so its free space does not keep the memory from growing.
         const bool from_set = stream.mode != Mode::Routing;
@@ -1507,7 +1575,7 @@ private:
         /// With half of the arena free, the keys are moved to a new arena instead of written, if that brings the state under
         /// the threshold: the free blocks are of the classes that the buffers outgrew, and they would hold the memory.
         const size_t arena_bytes = stream.arena->allocatedBytes();
-        if (!from_set && stream.num_buffered * sizeof(Key) * 2 <= arena_bytes
+        if (!on_request && !from_set && max_bytes_before_spill && stream.num_buffered * sizeof(Key) * 2 <= arena_bytes
             && queryMemoryUsage() - static_cast<Int64>(arena_bytes / 2) <= static_cast<Int64>(max_bytes_before_spill))
         {
             compact(stream);
@@ -1679,6 +1747,7 @@ private:
     /// A trickle of small spills would cost more than the memory it frees.
     const size_t min_bytes_before_spill;
     const size_t min_free_disk_space;
+    const bool spill_on_request;
     /// The scope of the files of the streams. Null if the keys are not spilled.
     TemporaryDataOnDiskScopePtr spill_scope;
     std::atomic<bool> has_spilled{false};
@@ -1870,6 +1939,17 @@ size_t bucketBits(size_t num_streams, size_t key_size, const std::optional<Radix
     return std::clamp<size_t>(bits, MIN_BUCKET_BITS, MAX_BUCKET_BITS);
 }
 
+/// The memory that a state may take because of the statistics: half of what is available, as for the default spill threshold.
+size_t maxHintBytes(const RadixUniqExactSpillParams & spill_params)
+{
+    size_t max_bytes = std::numeric_limits<size_t>::max();
+    if (const auto available = getAvailableMemoryForSpilling())
+        max_bytes = *available / 2;
+    if (spill_params.max_bytes)
+        max_bytes = std::min(max_bytes, spill_params.max_bytes);
+    return max_bytes;
+}
+
 template <typename Key>
 RadixUniqExactStatePtr createState(
     size_t num_streams,
@@ -1878,6 +1958,7 @@ RadixUniqExactStatePtr createState(
     bool pack_tuples)
 {
     std::optional<RadixUniqExactEntry> hint;
+    const size_t max_hint_bytes = maxHintBytes(spill_params);
     if (stats_collecting_params.isCollectionAndUseEnabled())
     {
         hint = getHashTablesStatistics<RadixUniqExactEntry>().getSizeHint(stats_collecting_params);
@@ -1907,14 +1988,14 @@ RadixUniqExactStatePtr createState(
             hint.reset();
         }
 
-        /// The sets of the streams preallocated from the hint are allocated before a spill can free memory, so a query that
-        /// has to spill does not take them.
-        if (hint && spill_params.max_bytes && RadixUniqExactState<Key>::startSetBytes(*hint, num_streams) > spill_params.max_bytes)
+        /// The sets of the streams preallocated from the hint are allocated before a spill can free memory, so a query without
+        /// the memory for them does not take them.
+        if (hint && RadixUniqExactState<Key>::startSetBytes(*hint, num_streams) > max_hint_bytes)
             hint.reset();
     }
 
     return std::make_shared<RadixUniqExactState<Key>>(
-        num_streams, bucketBits(num_streams, sizeof(Key), hint), stats_collecting_params, hint, spill_params, pack_tuples);
+        num_streams, bucketBits(num_streams, sizeof(Key), hint), stats_collecting_params, hint, max_hint_bytes, spill_params, pack_tuples);
 }
 
 }
@@ -2048,6 +2129,18 @@ IProcessor::Status RadixUniqExactRouteTransform::prepare()
     current_chunk = input.pull();
     has_chunk = true;
     return Status::Ready;
+}
+
+std::span<ISpillable * const> RadixUniqExactRouteTransform::getSpillables()
+{
+    if (!state->canSpillOnRequest())
+        return {};
+    return {&spillable_ptr, 1};
+}
+
+size_t RadixUniqExactRouteTransform::spill(size_t /*at_least_bytes*/)
+{
+    return state->spillStream(stream);
 }
 
 void RadixUniqExactRouteTransform::work()

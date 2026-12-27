@@ -10,7 +10,7 @@ real: 475 marks
 Baseline (after PK + partition + existing indexes):
 marks: 475
 With p_u (aggregate projection, hypothetical):
-marks: 100
+marks: 84
 verdict: chosen
-real projection part: 100 marks
-real: 100 marks
+real projection part: 84 marks
+real: 84 marks

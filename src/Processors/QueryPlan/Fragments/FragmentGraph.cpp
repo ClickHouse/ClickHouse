@@ -1,13 +1,7 @@
 #include <Processors/QueryPlan/Fragments/FragmentGraph.h>
 
-#include <Processors/QueryPlan/BroadcastReceiveStep.h>
-#include <Processors/QueryPlan/BroadcastSendStep.h>
-#include <Processors/QueryPlan/GatherReceiveStep.h>
-#include <Processors/QueryPlan/GatherSendStep.h>
-#include <Processors/QueryPlan/ShuffleReceiveStep.h>
-#include <Processors/QueryPlan/ShuffleSendStep.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/Exception.h>
-#include <Common/typeid_cast.h>
 
 #include <algorithm>
 #include <cmath>
@@ -42,13 +36,6 @@ const ExchangeDescription & findDescription(const DistributedQueryPlan & distrib
     return it->second;
 }
 
-bool isExchangeEndpointStep(const IQueryPlanStep & step)
-{
-    return typeid_cast<const ShuffleSendStep *>(&step) || typeid_cast<const GatherSendStep *>(&step)
-        || typeid_cast<const BroadcastSendStep *>(&step) || typeid_cast<const ShuffleReceiveStep *>(&step)
-        || typeid_cast<const GatherReceiveStep *>(&step) || typeid_cast<const BroadcastReceiveStep *>(&step);
-}
-
 /// A fragment is a stage of the executor, so it always has a plan.
 void checkNotEmpty(const QueryPlan & plan, const String & stage_name)
 {
@@ -63,7 +50,7 @@ std::optional<UInt64> getEstimatedRows(const QueryPlan & plan)
     const auto * node = plan.getRootNode();
     if (!node)
         return std::nullopt;
-    if (!node->cost_estimation && isExchangeEndpointStep(*node->step) && node->children.size() == 1)
+    if (!node->cost_estimation && QueryPlanOptimizations::isExchangeEndpointStep(*node->step) && node->children.size() == 1)
         node = node->children.front();
     if (!node->cost_estimation)
         return std::nullopt;

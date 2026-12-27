@@ -1,0 +1,108 @@
+the data
+0	{"a":0,"b":{"c":[],"d":null},"e":"e0","f":0}
+1	{"a":10,"b":{"c":["s0"],"d":"d1"},"e":"e1","f":1}
+2	{"a":20,"b":{"c":["s0","s1"],"d":"d2"},"e":"e2","f":2}
+3	{"a":30,"b":{"c":["s0","s1","s2"],"d":null},"e":"e3","f":3}
+4	{"a":40,"b":{"c":[],"d":"d4"},"e":"e4","f":4}
+5	{"a":50,"b":{"c":["s0"],"d":"d5"},"e":"e5","f":0}
+6	{"a":60,"b":{"c":["s0","s1"],"d":null},"e":"e6","f":1}
+7	{"a":70,"b":{"c":["s0","s1","s2"],"d":"d7"},"e":"e7","f":2}
+8	{"a":80,"b":{"c":[],"d":"d8"},"e":"e8","f":3}
+9	{"a":90,"b":{"c":["s0"],"d":null},"e":"e9","f":4}
+the layout of each part
+t_plain_above	Compact	['header','paths_data','paths_marks']	[]
+t_plain_zero	Compact	['header','paths_data','paths_marks']	[]
+t_separate	Compact	['header','paths']	['a','b%2Ec','b%2Ed']
+t_separate_below	Compact	['header','paths']	['a','b%2Ec','b%2Ed']
+the layout disabled or above the threshold writes the same part
+1
+paths and their subcolumns
+0	0	[]	0	\N	1	e0	0
+1	10	['s0']	1	d1	0	e1	1
+2	20	['s0','s1']	2	d2	0	e2	2
+3	30	['s0','s1','s2']	3	\N	1	e3	3
+4	40	[]	0	d4	0	e4	4
+5	50	['s0']	1	d5	0	e5	0
+6	60	['s0','s1']	2	\N	1	e6	1
+7	70	['s0','s1','s2']	3	d7	0	e7	2
+8	80	[]	0	d8	0	e8	3
+9	90	['s0']	1	\N	1	e9	4
+one path
+\N
+d1
+d2
+\N
+d4
+d5
+\N
+d7
+d8
+\N
+a sub-object
+0	{"c":[],"d":null}
+1	{"c":["s0"],"d":"d1"}
+2	{"c":["s0","s1"],"d":"d2"}
+3	{"c":["s0","s1","s2"],"d":null}
+4	{"c":[],"d":"d4"}
+5	{"c":["s0"],"d":"d5"}
+6	{"c":["s0","s1"],"d":null}
+7	{"c":["s0","s1","s2"],"d":"d7"}
+8	{"c":[],"d":"d8"}
+9	{"c":["s0"],"d":null}
+paths, a sub-object and the whole column in one query
+0	0	{"c":[],"d":null}	0	{"a":0,"b":{"c":[],"d":null},"e":"e0","f":0}
+1	10	{"c":["s0"],"d":"d1"}	1	{"a":10,"b":{"c":["s0"],"d":"d1"},"e":"e1","f":1}
+2	20	{"c":["s0","s1"],"d":"d2"}	2	{"a":20,"b":{"c":["s0","s1"],"d":"d2"},"e":"e2","f":2}
+3	30	{"c":["s0","s1","s2"],"d":null}	3	{"a":30,"b":{"c":["s0","s1","s2"],"d":null},"e":"e3","f":3}
+4	40	{"c":[],"d":"d4"}	0	{"a":40,"b":{"c":[],"d":"d4"},"e":"e4","f":4}
+5	50	{"c":["s0"],"d":"d5"}	1	{"a":50,"b":{"c":["s0"],"d":"d5"},"e":"e5","f":0}
+6	60	{"c":["s0","s1"],"d":null}	2	{"a":60,"b":{"c":["s0","s1"],"d":null},"e":"e6","f":1}
+7	70	{"c":["s0","s1","s2"],"d":"d7"}	3	{"a":70,"b":{"c":["s0","s1","s2"],"d":"d7"},"e":"e7","f":2}
+8	80	{"c":[],"d":"d8"}	0	{"a":80,"b":{"c":[],"d":"d8"},"e":"e8","f":3}
+9	90	{"c":["s0"],"d":null}	1	{"a":90,"b":{"c":["s0"],"d":null},"e":"e9","f":4}
+granules cut by the blocks of the read
+0	0	[]	{"c":[],"d":null}
+1	10	['s0']	{"c":["s0"],"d":"d1"}
+2	20	['s0','s1']	{"c":["s0","s1"],"d":"d2"}
+3	30	['s0','s1','s2']	{"c":["s0","s1","s2"],"d":null}
+4	40	[]	{"c":[],"d":"d4"}
+5	50	['s0']	{"c":["s0"],"d":"d5"}
+6	60	['s0','s1']	{"c":["s0","s1"],"d":null}
+7	70	['s0','s1','s2']	{"c":["s0","s1","s2"],"d":"d7"}
+8	80	[]	{"c":[],"d":"d8"}
+9	90	['s0']	{"c":["s0"],"d":null}
+a filter on a path
+5	d5
+6	\N
+7	d7
+8	d8
+9	\N
+the same reads of every table, compared with the table without SHARED paths
+t_separate	1
+t_separate_below	1
+t_separate_no_marks	1
+t_plain_above	1
+t_plain_zero	1
+CHECK TABLE
+1
+1
+parts of both layouts in one table, merged into a Compact part
+all_1_1_0	1
+all_2_2_0	0
+20	900	26	8	e0
+Compact	0
+20	900	26	8	e0
+a Compact part with the layout merged into a Wide part
+Wide	['json.object_typed_shared_data.header','json.object_typed_shared_data.paths_data','json.object_typed_shared_data.paths_marks']
+1
+1
+JSON with SHARED paths nested in a SHARED path, in Compact and Wide parts
+0	{"m":0,"n":{"x":0,"y":"y0","z":0}}	0	y0	0
+1	{"m":1,"n":{"x":1,"y":"y1","z":1}}	1	y1	1
+2	{"m":2,"n":{"x":2,"y":"y2","z":0}}	2	y2	2
+3	{"m":0,"n":{"x":3,"y":"y3","z":1}}	3	y3	0
+4	{"m":1,"n":{"x":4,"y":"y4","z":0}}	4	y4	1
+5	{"m":2,"n":{"x":5,"y":"y5","z":1}}	5	y5	2
+6	{"m":0,"n":{"x":6,"y":"y6","z":0}}	6	y6	0
+1
+1

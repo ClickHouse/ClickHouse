@@ -1,0 +1,7 @@
+--- schema inference
+mixed	Nullable(String)					
+date	Nullable(Int64)					
+date_time	Nullable(Float64)					
+--- data
+2023-03-15	-3	-0.5
+-3	2958466	2958466.5

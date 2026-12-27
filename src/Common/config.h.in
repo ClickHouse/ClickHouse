@@ -21,7 +21,6 @@
 #cmakedefine01 USE_RAPIDJSON
 #cmakedefine01 USE_DATASKETCHES
 #cmakedefine01 USE_YAML_CPP
-#cmakedefine01 USE_BZIP2
 #cmakedefine01 USE_SNAPPY
 #cmakedefine01 USE_HIVE
 #cmakedefine01 USE_JEMALLOC
@@ -70,7 +69,6 @@
 #cmakedefine01 USE_VORTEX
 #cmakedefine01 USE_PCO
 #cmakedefine01 USE_MISA77
-#cmakedefine01 USE_ULID
 #cmakedefine01 USE_LIBFIU
 #cmakedefine01 USE_LIBARCHIVE
 #cmakedefine01 USE_POCKETFFT

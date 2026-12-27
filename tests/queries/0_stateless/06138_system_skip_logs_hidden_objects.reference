@@ -1,0 +1,13 @@
+-- no privileges: the database and the tables are hidden and not named
+0
+ok, named:
+ok, named:
+-- SHOW DATABASES on the database: the database is named, the tables are hidden and not named
+ok, named:
+ok, named: db
+-- SHOW TABLES on one table: only this table is named, the database is named without SHOW TABLES on all of it
+ok, named: rmt
+ok, named: db
+-- SHOW TABLES on the database: the tables are named
+ok, named: mt rmt
+ok, named: rmt
