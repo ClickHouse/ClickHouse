@@ -198,8 +198,13 @@ BoundSplit bindSplit(
     VectorWithMemoryTracking<size_t> position_after_first(header_columns, 0);
     size_t passing_columns = 0;
     for (size_t position = 0; position < header_columns; ++position)
+    {
         if (!is_read_by_first[position])
-            position_after_first[position] = first_output_count + passing_columns++;
+        {
+            position_after_first[position] = first_output_count + passing_columns;
+            ++passing_columns;
+        }
+    }
 
     InputPositions second_positions;
     for (const auto & origin : split.second_input_origins)

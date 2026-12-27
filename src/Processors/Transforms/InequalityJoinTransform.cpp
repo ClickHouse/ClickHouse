@@ -570,7 +570,8 @@ void InequalityJoinAlgorithm::buildL1(const std::array<SideValidity, 2> & validi
         size_t out = 0;
         auto take = [&](size_t side)
         {
-            l1_entries[out++] = (side ? num_side_rows[0] : 0) + cursor[side];
+            l1_entries[out] = (side ? num_side_rows[0] : 0) + cursor[side];
+            ++out;
             cursor[side] += step;
             skip_invalid(side);
         };
@@ -614,7 +615,10 @@ void InequalityJoinAlgorithm::buildL1(const std::array<SideValidity, 2> & validi
             const auto & mask = validity[side].mask;
             for (size_t row = 0; row < num_side_rows[side]; ++row)
                 if (mask.empty() || mask[row])
-                    l1_entries[out++] = offset + row;
+                {
+                    l1_entries[out] = offset + row;
+                    ++out;
+                }
         }
         chassert(out == num_union_entries);
         if (!encoded_keys.empty())
@@ -695,7 +699,10 @@ void InequalityJoinAlgorithm::buildL2(const std::array<SideValidity, 2> & validi
             for (size_t pos = 0; pos < num_union_entries; ++pos)
             {
                 if (entryIsLeft(l1_entries[pos]) == in_order_from_left)
-                    permutation[num_in_order++] = pos;
+                {
+                    permutation[num_in_order] = pos;
+                    ++num_in_order;
+                }
                 else
                     sorted_positions.push_back(pos);
             }
@@ -710,12 +717,24 @@ void InequalityJoinAlgorithm::buildL2(const std::array<SideValidity, 2> & validi
             while (in_order_remaining > 0 && sorted_remaining > 0)
             {
                 if (less(permutation[in_order_remaining - 1], sorted_positions[sorted_remaining - 1]))
-                    permutation[--write] = sorted_positions[--sorted_remaining];
+                {
+                    --write;
+                    --sorted_remaining;
+                    permutation[write] = sorted_positions[sorted_remaining];
+                }
                 else
-                    permutation[--write] = permutation[--in_order_remaining];
+                {
+                    --write;
+                    --in_order_remaining;
+                    permutation[write] = permutation[in_order_remaining];
+                }
             }
             while (sorted_remaining > 0)
-                permutation[--write] = sorted_positions[--sorted_remaining];
+            {
+                --write;
+                --sorted_remaining;
+                permutation[write] = sorted_positions[sorted_remaining];
+            }
             chassert(write == in_order_remaining);
         }
         else

@@ -794,7 +794,15 @@ static VectorWithMemoryTracking<size_t> getLeafPositions(const QueryPlan::Node &
     const auto header_columns = expression_step->getBoundExpression().headerColumns(leaf_header.columns());
     size_t next_passing_position = inputs.size();
     for (size_t position = 0; position < leaf_header.columns(); ++position)
-        positions[header_columns.passesThrough(position) ? next_passing_position++ : header_columns.read_by[position]] = position;
+    {
+        if (header_columns.passesThrough(position))
+        {
+            positions[next_passing_position] = position;
+            ++next_passing_position;
+        }
+        else
+            positions[header_columns.read_by[position]] = position;
+    }
 
     return positions;
 }
@@ -1172,6 +1180,26 @@ static bool isReadColumn(const QueryPlan::Node & node, const QueryPlan::Node & r
     return findColumnThroughRenames(node, name) == &reading && name == column;
 }
 
+/// Whether `columns` of `node` include all the columns of the sorting key of the `MergeTree` table it reads.
+static bool coversSortingKey(const QueryPlan::Node & node, const NameSet & columns)
+{
+    const QueryPlan::Node * reading_node = nullptr;
+    NameSet read_columns;
+    for (String name : columns)
+    {
+        const auto * current = findColumnThroughRenames(node, name);
+        if (!current || !typeid_cast<const ReadFromMergeTree *>(current->step.get()))
+            continue;
+        reading_node = current;
+        read_columns.insert(name);
+    }
+    if (!reading_node)
+        return false;
+    const auto & sorting_key = typeid_cast<const ReadFromMergeTree &>(*reading_node->step).getStorageMetadata()->getSortingKey();
+    return !sorting_key.column_names.empty()
+        && std::ranges::all_of(sorting_key.column_names, [&](const auto & name) { return read_columns.contains(name); });
+}
+
 /// For each input, the longest sequence of its `candidates` columns that `optimizeReadInOrder` could read it in order of.
 static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes(
     const VectorWithMemoryTracking<QueryPlan::Node *> & inputs, const SortingStep::Settings & sorting_settings, const VectorWithMemoryTracking<NameSet> & candidates)
@@ -1285,6 +1313,11 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             query_graph.prepared_storage_relations.set(i);
     }
 
+    query_graph.covers_sorting_key = [inputs = query_graph_builder.inputs](size_t relation, const NameSet & columns)
+    {
+        return relation < inputs.size() && coversSortingKey(*inputs[relation], columns);
+    };
+
     /// The joins of this graph may become sort-merge joins unless their own `join_algorithm` is explicit without it.
     if (const auto & context = *query_graph_builder.context; context.optimization_settings.query_plan_join_order_use_interesting_orders)
     {
@@ -1303,10 +1336,12 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     Strings relations_without_statistics;
     Strings relations_estimated_from_data_lake_metadata;
     VectorWithMemoryTracking<UInt8> leaf_imprecise(query_graph.relation_stats.size());
+    VectorWithMemoryTracking<UInt8> leaf_without_statistics(query_graph.relation_stats.size());
     for (size_t i = 0; i < query_graph.relation_stats.size(); ++i)
     {
         const auto & rel = query_graph.relation_stats[i];
         leaf_imprecise[i] = rel.imprecise_estimate;
+        leaf_without_statistics[i] = isMissingStatisticsSource(rel.source);
 
         relation_infos[BitSet().set(i)] = RelationEstimateInfo{
             .name = rel.table_name.empty() ? fmt::format("R{}", i) : rel.table_name,
@@ -1359,7 +1394,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 #endif
 
     const auto & optimization_settings = query_graph_builder.context->optimization_settings;
-    const UInt64 cluster_id = ++optimization_settings.join_reorder_next_cluster_id;
+    ++optimization_settings.join_reorder_next_cluster_id;
+    const UInt64 cluster_id = optimization_settings.join_reorder_next_cluster_id;
 
     std::optional<bool> join_swap_table = optimization_settings.join_swap_table;
     if (!join_swap_table && query_graph.relation_stats.size() == 2
@@ -1621,7 +1657,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
             /// Each input of the folded DAG reads one of `current_inputs`, so it gets the slot of that node.
             ActionsDAG::NodeMapping folded_inputs;
-            auto folded_dag = ActionsDAG::foldActionsByProjection(current_inputs, required_output_nodes, &folded_inputs);
+            auto folded_dag = ActionsDAG::foldActionsByProjection(current_inputs, required_output_nodes, /*substitutions=*/ {}, &folded_inputs);
             JoinExpressionActions::InputSlots folded_input_slots;
             for (const auto & [folded_input, current_input] : folded_inputs)
                 folded_input_slots.emplace(folded_input, current_input_slots.at(current_input));
@@ -1739,9 +1775,15 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
             /// Diagnostic only: a join is imprecise if any of its leaves was (see `leaf_imprecise` above).
             bool imprecise_estimate = false;
+            bool estimated_without_statistics = false;
             for (size_t i = 0; i < leaf_imprecise.size(); ++i)
+            {
                 if (entry->relations.test(i))
+                {
                     imprecise_estimate |= leaf_imprecise[i];
+                    estimated_without_statistics |= leaf_without_statistics[i];
+                }
+            }
 
             join_step->setInputRelations(relation_infos[left_rels], relation_infos[right_rels]);
             relation_infos[entry->relations] = RelationEstimateInfo{
@@ -1755,6 +1797,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             join_step->setOptimized(
                 entry->estimated_rows, entry->column_stats, imprecise_estimate, entry->cost, entry->selectivity, cluster_id,
                 estimate_assumes_unique_key);
+            join_step->setEstimatedWithoutStatistics(estimated_without_statistics);
 
             auto & new_node = nodes.emplace_back();
             if (!is_last_step)

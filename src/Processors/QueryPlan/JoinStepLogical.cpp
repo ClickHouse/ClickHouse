@@ -2017,8 +2017,13 @@ static void constructPhysicalStep(
             correction_positions.emplace_back(get_join_position(source));
         size_t columns_after_corrections = right_type_corrections.getOutputs().size();
         for (size_t position = 0; position < join_header.columns(); ++position)
+        {
             if (!std::ranges::contains(correction_positions, position))
-                position_after_corrections[position] = columns_after_corrections++;
+            {
+                position_after_corrections[position] = columns_after_corrections;
+                ++columns_after_corrections;
+            }
+        }
 
         for (const auto & input : post_join_inputs)
         {
@@ -3196,9 +3201,15 @@ static QueryPlanNode buildPhysicalJoinImpl(
         for (const auto & expression : used_expressions)
         {
             if (is_left_expression(expression))
-                pre_join_columns[expression.getNode()] = {JoinTableSide::Left, left_position++};
+            {
+                pre_join_columns[expression.getNode()] = {JoinTableSide::Left, left_position};
+                ++left_position;
+            }
             else if (is_right_expression(expression))
-                pre_join_columns[expression.getNode()] = {JoinTableSide::Right, right_position++};
+            {
+                pre_join_columns[expression.getNode()] = {JoinTableSide::Right, right_position};
+                ++right_position;
+            }
         }
     }
 
@@ -3250,7 +3261,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     }
 
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, const ActionsDAG::Node *> residual_dag_inputs;
-    ActionsDAG residual_dag = ActionsDAG::foldActionsByProjection(actions_after_join_fold, required_output_nodes, &residual_dag_inputs);
+    ActionsDAG residual_dag = ActionsDAG::foldActionsByProjection(actions_after_join_fold, required_output_nodes, /*substitutions=*/ {}, &residual_dag_inputs);
 
     /// Output `i` of the post-join actions computes `required_output_nodes[i]`.
     String residual_filter_condition_name;
@@ -3813,7 +3824,9 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
     const auto add_key_input = [&](const JoinActionRef & key)
     {
         const size_t side = key.fromLeft() ? 0 : 1;
-        return expression_actions.addInput(key.getColumnName(), key.getType(), {side, next_key_position[side]++});
+        const size_t position = next_key_position[side];
+        ++next_key_position[side];
+        return expression_actions.addInput(key.getColumnName(), key.getType(), {side, position});
     };
 
     for (auto & expr : join_expression)
@@ -4350,6 +4363,7 @@ QueryPlanStepPtr JoinStepLogical::clone() const
     result_step->cluster_id = cluster_id;
     result_step->imprecise_estimate = imprecise_estimate;
     result_step->estimate_assumes_unique_key = estimate_assumes_unique_key;
+    result_step->estimated_without_statistics = estimated_without_statistics;
     result_step->result_column_stats = result_column_stats;
     result_step->right_hash_table_cache_key = right_hash_table_cache_key;
     result_step->join_output_cache_key = join_output_cache_key;

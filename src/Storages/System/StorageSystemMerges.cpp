@@ -88,45 +88,78 @@ void StorageSystemMerges::fillData(MutableColumns & res_columns, ContextPtr cont
             continue;
 
         size_t i = 0;
-        res_columns[i++]->insert(merge.database);
-        res_columns[i++]->insert(merge.table);
-        res_columns[i++]->insert(merge.elapsed);
-        res_columns[i++]->insert(merge.progress);
-        res_columns[i++]->insert(merge.num_parts);
-        res_columns[i++]->insert(merge.source_part_names);
-        res_columns[i++]->insert(merge.result_part_name);
-        res_columns[i++]->insert(merge.source_part_paths);
-        res_columns[i++]->insert(merge.result_part_path);
-        res_columns[i++]->insert(merge.partition_id);
-        res_columns[i++]->insert(merge.partition);
-        res_columns[i++]->insert(merge.is_mutation);
-        res_columns[i++]->insert(merge.total_size_bytes_compressed);
-        res_columns[i++]->insert(merge.total_size_bytes_uncompressed);
-        res_columns[i++]->insert(merge.total_size_marks);
-        res_columns[i++]->insert(merge.bytes_read_uncompressed);
-        res_columns[i++]->insert(merge.rows_read);
-        res_columns[i++]->insert(merge.bytes_written_uncompressed);
-        res_columns[i++]->insert(merge.rows_written);
-        res_columns[i++]->insert(merge.columns_written);
-        res_columns[i++]->insert(merge.memory_usage);
-        res_columns[i++]->insert(merge.thread_id);
+        res_columns[i]->insert(merge.database);
+        ++i;
+        res_columns[i]->insert(merge.table);
+        ++i;
+        res_columns[i]->insert(merge.elapsed);
+        ++i;
+        res_columns[i]->insert(merge.progress);
+        ++i;
+        res_columns[i]->insert(merge.num_parts);
+        ++i;
+        res_columns[i]->insert(merge.source_part_names);
+        ++i;
+        res_columns[i]->insert(merge.result_part_name);
+        ++i;
+        res_columns[i]->insert(merge.source_part_paths);
+        ++i;
+        res_columns[i]->insert(merge.result_part_path);
+        ++i;
+        res_columns[i]->insert(merge.partition_id);
+        ++i;
+        res_columns[i]->insert(merge.partition);
+        ++i;
+        res_columns[i]->insert(merge.is_mutation);
+        ++i;
+        res_columns[i]->insert(merge.total_size_bytes_compressed);
+        ++i;
+        res_columns[i]->insert(merge.total_size_bytes_uncompressed);
+        ++i;
+        res_columns[i]->insert(merge.total_size_marks);
+        ++i;
+        res_columns[i]->insert(merge.bytes_read_uncompressed);
+        ++i;
+        res_columns[i]->insert(merge.rows_read);
+        ++i;
+        res_columns[i]->insert(merge.bytes_written_uncompressed);
+        ++i;
+        res_columns[i]->insert(merge.rows_written);
+        ++i;
+        res_columns[i]->insert(merge.columns_written);
+        ++i;
+        res_columns[i]->insert(merge.memory_usage);
+        ++i;
+        res_columns[i]->insert(merge.thread_id);
+        ++i;
         if (!merge.is_mutation)
         {
-            res_columns[i++]->insert(merge.merge_type);
-            res_columns[i++]->insert(merge.merge_algorithm);
+            res_columns[i]->insert(merge.merge_type);
+            ++i;
+            res_columns[i]->insert(merge.merge_algorithm);
+            ++i;
         }
         else
         {
-            res_columns[i++]->insertDefault();
-            res_columns[i++]->insertDefault();
+            res_columns[i]->insertDefault();
+            ++i;
+            res_columns[i]->insertDefault();
+            ++i;
         }
-        res_columns[i++]->insert(merge.current_projection);
-        res_columns[i++]->insert(merge.current_projection_progress);
-        res_columns[i++]->insert(merge.current_projection_parts_merging);
-        res_columns[i++]->insert(merge.current_projection_parts_remaining);
-        res_columns[i++]->insert(merge.projections_completed);
-        res_columns[i++]->insert(merge.projections_remaining);
-        res_columns[i++]->insert(static_cast<Int8>(merge.is_waiting_for_pool_slot ? MergeState::WaitingForPoolSlot : MergeState::Running));
+        res_columns[i]->insert(merge.current_projection);
+        ++i;
+        res_columns[i]->insert(merge.current_projection_progress);
+        ++i;
+        res_columns[i]->insert(merge.current_projection_parts_merging);
+        ++i;
+        res_columns[i]->insert(merge.current_projection_parts_remaining);
+        ++i;
+        res_columns[i]->insert(merge.projections_completed);
+        ++i;
+        res_columns[i]->insert(merge.projections_remaining);
+        ++i;
+        res_columns[i]->insert(static_cast<Int8>(merge.is_waiting_for_pool_slot ? MergeState::WaitingForPoolSlot : MergeState::Running));
+        ++i;
     }
 }
 

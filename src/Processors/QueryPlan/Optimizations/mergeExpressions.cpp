@@ -21,12 +21,6 @@ static String mergeStepDescriptions(std::string_view parent, std::string_view ch
     return fmt::format("({} + {})", parent, child);
 }
 
-/// `removeUnusedActions` after the merge turns a node with a known constant result into a constant, while evaluating that node can give a full column.
-static bool hasNodesToFold(const ActionsDAG & dag)
-{
-    return std::ranges::any_of(dag.getNodes(), [](const auto & node) { return node.column && !node.children.empty(); });
-}
-
 size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings)
 {
     if (parent_node->children.size() != 1)
@@ -65,7 +59,7 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
         /// Only the DAGs before the merge show the latter: the merge can remove the nodes that make a header stale.
         const bool reuse_parent_header = parent_expr->getInputHeaders().front() == child_expr->getOutputHeader()
             && !ExpressionStep::headerCanChange(child_actions) && !ExpressionStep::headerCanChange(parent_actions)
-            && !hasNodesToFold(child_actions) && !hasNodesToFold(parent_actions);
+            && !child_actions.hasNodesToFold() && !parent_actions.hasNodesToFold();
         auto parent_output_header = parent_expr->getOutputHeader();
 
         auto merged = mergeBoundActions(child_expr->takeExpression(), *input_header, parent_expr->takeExpression());

@@ -126,7 +126,9 @@ bool IQueryPlanStep::alignInputsWithPrunedChild(
     for (size_t position = new_position; position < pruned.header->columns(); ++position)
         consume(position, pruned.header->getByPosition(position));
 
-    bool changed = dag.removeUnusedActions(kept_inputs);
+    /// `removeUnusedActions` folds constants too, but reports only the removed nodes.
+    bool changed = dag.hasNodesToFold();
+    changed |= dag.removeUnusedActions(kept_inputs);
 
     InputPositions input_positions;
     input_positions.reserve(dag.getInputs().size() + to_consume.size());
@@ -221,7 +223,8 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const BoundActions & actions, const 
     {
         if (header_columns.passesThrough(position))
         {
-            const auto it = needed.find(output_position++);
+            const auto it = needed.find(output_position);
+            ++output_position;
             if (it != needed.end() && has_free_names(input_header.getByPosition(position).name, it->second))
                 result.emplace(position, it->second);
             continue;
@@ -276,7 +279,8 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         size_t & occurrence = columns_that_stay[name];
         if (it == new_positions_by_name.end() || occurrence >= it->second.size())
             throw_unexpected_header();
-        new_position[position] = it->second[occurrence++];
+        new_position[position] = it->second[occurrence];
+        ++occurrence;
     }
 
     for (const auto & [name, positions] : new_positions_by_name)
@@ -337,7 +341,8 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         if (passes_by)
         {
             input = &dag.addInput(column.name, column.type);
-            outputs.emplace_back(input, output_position++);
+            outputs.emplace_back(input, output_position);
+            ++output_position;
         }
 
         for (const auto & [subcolumn, name] : it->second)

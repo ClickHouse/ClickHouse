@@ -81,7 +81,6 @@
             <allow_suspicious_types_in_group_by>1</allow_suspicious_types_in_group_by>
             <allow_suspicious_types_in_order_by>1</allow_suspicious_types_in_order_by>
             <allow_suspicious_variant_types>1</allow_suspicious_variant_types>
-            <allow_url_wildcard_from_index_pages>1</allow_url_wildcard_from_index_pages>
             <enable_cleanup_old_data_files_compaction>1</enable_cleanup_old_data_files_compaction>
             <enable_database_hms_catalog>1</enable_database_hms_catalog>
             <enable_database_materialized_postgresql>1</enable_database_materialized_postgresql>

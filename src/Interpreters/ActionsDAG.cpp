@@ -2339,6 +2339,7 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
 ActionsDAG ActionsDAG::foldActionsByProjection(
     const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
     const NodeRawConstPtrs & required_outputs,
+    const UnorderedMapWithMemoryTracking<const Node *, const Node *> & substitutions,
     UnorderedMapWithMemoryTracking<const Node *, const Node *> * folded_inputs)
 {
     ActionsDAG dag;
@@ -2397,6 +2398,23 @@ ActionsDAG ActionsDAG::foldActionsByProjection(
                         node = mapped_input;
                     }
 
+                    stack.pop_back();
+                    continue;
+                }
+
+                if (auto substitution = substitutions.find(frame.node); substitution != substitutions.end())
+                {
+                    /// The node is computed as its substitute: fold the substitute first, then take its result.
+                    const auto * substitute = substitution->second;
+                    auto [folded_substitute, is_new] = mapping.emplace(substitute, nullptr);
+                    if (is_new)
+                    {
+                        stack.push_back({.node = substitute});
+                        continue;
+                    }
+
+                    const auto * folded = folded_substitute->second;
+                    mapping[frame.node] = folded;
                     stack.pop_back();
                     continue;
                 }
@@ -2849,6 +2867,11 @@ bool ActionsDAG::hasNonDeterministic() const
         if (!node.isDeterministic())
             return true;
     return false;
+}
+
+bool ActionsDAG::hasNodesToFold() const
+{
+    return std::ranges::any_of(nodes, [](const Node & node) { return node.column && !node.children.empty(); });
 }
 
 namespace
