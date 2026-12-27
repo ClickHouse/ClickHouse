@@ -99,7 +99,7 @@ private:
 MergeSorter::ColumnWriter::ColumnWriter(const Chunks & inputs_, size_t total_rows, size_t max_block_rows)
     : inputs(inputs_), prototypes(inputs.front().getNumColumns())
 {
-    const double block_fraction = static_cast<double>(std::min(max_block_rows, total_rows)) / static_cast<double>(total_rows);
+    const double block_fraction = static_cast<double>(max_block_rows) / static_cast<double>(total_rows);
     MapWithMemoryTracking<Sources, size_t> shared_mappings;
     for (size_t position = 0; position < prototypes.size(); ++position)
     {
@@ -396,8 +396,7 @@ MergeSorter::MergeSorter(
     const bool has_replicated_keys = prepareSortKeys(*header, description);
     queue_variants = SortQueueVariants(*header, description, has_replicated_keys);
 
-    const size_t max_output_rows = limit && mode != Mode::WithTies ? std::min<size_t>(limit, max_merged_block_size) : max_merged_block_size;
-    writer = std::make_unique<ColumnWriter>(chunks, total_input_rows, max_output_rows);
+    writer = std::make_unique<ColumnWriter>(chunks, total_input_rows, nextBlockCapacity());
     if (preferred_block_bytes)
         max_merged_block_size = calculateMaxMergedBlockSize(
             max_merged_block_size, preferred_block_bytes, total_input_rows, writer->estimateOutputBytes());
@@ -494,7 +493,21 @@ size_t MergeSorter::calculateMaxMergedBlockSize(
     return std::min(max_block_rows, std::max(MIN_BYTE_SIZED_BLOCK_ROWS, preferred_block_bytes / average_row_bytes));
 }
 
-Chunk MergeSorter::read(Reservation reservation)
+size_t MergeSorter::nextBlockCapacity() const
+{
+    /// With 8192 rows per block and `LIMIT 8193`, the second block needs just one
+    /// slot per column. `WITH TIES` can still return all remaining input rows.
+    chassert(total_merged_rows <= total_input_rows);
+    size_t capacity = std::min(max_merged_block_size, total_input_rows - total_merged_rows);
+    if (limit && mode != Mode::WithTies)
+    {
+        chassert(total_merged_rows <= limit);
+        capacity = std::min<size_t>(capacity, limit - total_merged_rows);
+    }
+    return capacity;
+}
+
+Chunk MergeSorter::read()
 {
     /// Poll before merging another block. The processor can also be cancelled for a partial result
     /// or a timeout with `timeout_overflow_mode = 'break'`, when it must still return rows.
@@ -513,10 +526,7 @@ Chunk MergeSorter::read(Reservation reservation)
         return res;
     }
 
-    size_t capacity = std::min(total_input_rows, max_merged_block_size);
-    if (limit && mode != Mode::WithTies)
-        capacity = std::min<size_t>(capacity, reservation == Reservation::FullBlock ? limit : limit - total_merged_rows);
-    writer->beginBlock(capacity);
+    writer->beginBlock(nextBlockCapacity());
 
     return queue_variants.callOnBatchVariant([&](auto & queue)
     {

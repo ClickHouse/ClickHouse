@@ -262,6 +262,27 @@ TEST(MergeSorter, EmptyAndSingleChunkRespectBounds)
     }
 }
 
+TEST(MergeSorter, ShortTailReservesOnlyRemainingRows)
+{
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
+    constexpr size_t block_size = 4096;
+
+    /// The last row can come from the end of the input or from a limit inside the input.
+    for (const size_t limit : {size_t{0}, block_size + 1})
+    {
+        const size_t rows = limit ? 2 * block_size : block_size + 1;
+        Chunks chunks;
+        chunks.emplace_back(Columns{ColumnUInt64::create(rows, 1), ColumnUInt64::create(rows, 2)}, rows);
+        MergeSorter sorter(header, std::move(chunks), ascending(), block_size, limit);
+        const auto full = sorter.read();
+        const auto tail = sorter.read();
+        ASSERT_EQ(full.getNumRows(), block_size);
+        ASSERT_EQ(tail.getNumRows(), 1);
+        EXPECT_LT(tail.allocatedBytes(), full.allocatedBytes());
+        EXPECT_FALSE(sorter.read());
+    }
+}
+
 TEST(MergeSorter, PreserveRowsKeepsDuplicates)
 {
     const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());

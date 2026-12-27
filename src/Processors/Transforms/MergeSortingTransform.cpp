@@ -426,9 +426,7 @@ void MergeSortingTransform::remerge()
         FailPointInjection::pauseFailPoint(FailPoints::merge_sorting_transform_remerge_pause);
         CurrentThread::checkIfNotCancelled();
 
-        /// The decision to merge again uses allocated bytes. Reserve the same capacity for each block
-        /// so a short final block alone cannot make another merge look worthwhile.
-        auto chunk = remerge_sorter.read(MergeSorter::Reservation::FullBlock);
+        auto chunk = remerge_sorter.read();
         if (!chunk)
             break;
 
