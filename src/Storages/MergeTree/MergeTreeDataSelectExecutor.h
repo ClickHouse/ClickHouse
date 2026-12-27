@@ -350,6 +350,7 @@ public:
 
     struct IndexAnalysisContext
     {
+        const MergeTreeData & data;
         StorageMetadataPtr metadata_snapshot;
         MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
         const SelectQueryInfo & query_info;
@@ -395,6 +396,7 @@ public:
         std::atomic<size_t> marks_after_primary_key = 0;
         std::atomic<size_t> parts_after_primary_key = 0;
         std::atomic<size_t> marks_after_disjunctions = 0;
+        std::atomic<size_t> parts_after_disjunctions = 0;
         /// By position in `UsefulSkipIndexes::useful_indices`: the index excluded granules in a part.
         std::vector<std::atomic<bool>> used_skip_indexes;
     };
@@ -465,7 +467,7 @@ public:
     static RangesInDataParts filterPartsByPrimaryKeyAndSkipIndexes(IndexAnalysisContext & filter_context, RangesInDataParts parts_with_ranges, ReadFromMergeTree::IndexStats & index_stats);
 
     /// Throws if an index in `force_data_skipping_indices` is not among the useful ones.
-    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const Settings & settings);
+    static void checkForcedSkipIndexes(const UsefulSkipIndexes & skip_indexes, const MergeTreeData & data, const ContextPtr & context);
 
     /// Filter parts using query condition cache.
     static void filterPartsByQueryConditionCache(
