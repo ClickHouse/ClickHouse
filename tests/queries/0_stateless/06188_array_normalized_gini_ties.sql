@@ -44,3 +44,11 @@ SELECT round(gini.1, 9), round(gini.2, 9), round(gini.3, 9);
 
 -- Without ties, the sum of the labels must not lose a small term that remains after cancellation.
 SELECT round(arrayNormalizedGini([0, 1, 2], [1., -1e16, 1e16]).3, 12), round(arrayNormalizedGini([2, 1, 0], [1e16, -1e16, 1.]).3, 12);
+
+-- Signed labels that cancel at more than one magnitude must keep the small remaining sum of the labels.
+WITH arrayNormalizedGini([0, 0, 0, 1, 1], [-1e100, -1e50, 1., 1e50, 1e100]) AS gini
+SELECT round(gini.1 / 1e99, 9), round(gini.2 / 1e99, 9), round(gini.3, 9);
+
+-- Tiny labels must not underflow when the weighted terms are formed.
+SELECT arrayNormalizedGini([0, 1], [0., 1e-323]);
+SELECT arrayNormalizedGini([0, 1], [0., 1e-300]);

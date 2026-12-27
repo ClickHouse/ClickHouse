@@ -16,6 +16,7 @@
 #include <Common/assert_cast.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <pdqsort.h>
 #include <Common/iota.h>
@@ -137,20 +138,70 @@ struct Impl
     }
 
 private:
-    /// Neumaier summation retains small terms when larger terms later cancel.
-    struct CompensatedSum
+    /// Exact summation of finite values (Shewchuk's algorithm, as in Python's `math.fsum`): the sum is kept as a list of
+    /// non-overlapping partials, so no term is lost when larger terms cancel, at any number of different magnitudes.
+    /// The result is the correctly rounded sum. Non-finite values are summed separately and take precedence.
+    class ExactSum
     {
+    public:
         void add(Float64 value)
         {
-            const Float64 next = sum + value;
-            correction += std::abs(sum) >= std::abs(value) ? (sum - next) + value : (value - next) + sum;
-            sum = next;
+            if (!std::isfinite(value))
+            {
+                non_finite += value;
+                return;
+            }
+
+            size_t count = 0;
+            for (Float64 partial : partials)
+            {
+                if (std::abs(value) < std::abs(partial))
+                    std::swap(value, partial);
+                const Float64 high = value + partial;
+                const Float64 low = partial - (high - value);
+                if (low != 0)
+                    partials[count++] = low;
+                value = high;
+            }
+            partials.resize(count);
+            partials.push_back(value);
         }
 
-        [[nodiscard]] Float64 get() const { return sum + correction; }
+        [[nodiscard]] Float64 get() const
+        {
+            if (non_finite != 0 || std::isnan(non_finite))
+                return non_finite;
 
-        Float64 sum = 0;
-        Float64 correction = 0;
+            size_t count = partials.size();
+            if (count == 0)
+                return 0;
+
+            Float64 high = partials[--count];
+            Float64 low = 0;
+            while (count > 0)
+            {
+                const Float64 value = high;
+                const Float64 partial = partials[--count];
+                high = value + partial;
+                low = partial - (high - value);
+                if (low != 0)
+                    break;
+            }
+
+            /// Round half to even correctly when the remaining partials are on the same side as `low`.
+            if (count > 0 && ((low < 0 && partials[count - 1] < 0) || (low > 0 && partials[count - 1] > 0)))
+            {
+                const Float64 doubled_low = low * 2;
+                const Float64 rounded = high + doubled_low;
+                if (doubled_low == rounded - high)
+                    high = rounded;
+            }
+            return high;
+        }
+
+    private:
+        PODArrayWithStackMemory<Float64, 64 * sizeof(Float64)> partials;
+        Float64 non_finite = 0;
     };
 
     /// Tied predictions get the average rank of their group, so the result does not depend on the order of the records.
@@ -160,7 +211,7 @@ private:
     /// `sum((w_mean - w_j) * label_j) / (n T)` with `w_mean = (n + 1) / 2`, and `w_mean - w_j` is `(begin + end - n) / 2`
     /// for a group of records `[begin, end)` in the sort order. Every term of this sum is bounded by the label itself,
     /// and the sum is divided by `T` only once, so large signed labels that cancel each other in `T` or in a cumulative
-    /// gain do not overflow intermediate values. Compensated summation keeps small terms that remain after cancellation.
+    /// gain do not overflow intermediate values. Exact summation keeps small terms that remain after cancellation.
     template <typename T1, typename T2>
     static std::tuple<Float64, Float64, Float64> calculateNormalizedGini(
         PaddedSpan<const T1> array1, size_t offset,
@@ -180,15 +231,25 @@ private:
         for (T2 label : array2)
             max_abs_label = std::max(max_abs_label, std::abs(static_cast<Float64>(label)));
 
-        /// Scaling all labels by the same power of two preserves the result and leaves room for the sum of the labels.
-        constexpr Float64 scale = 0.5 / MAX_ARRAY_SIZE;
-        const Float64 label_scale = max_abs_label > std::numeric_limits<Float64>::max() * scale ? scale : 1.0;
-        const auto label_at = [&](size_t index) { return static_cast<Float64>(array2[index]) * label_scale; };
+        /// Scaling all labels by the same power of two preserves the result. Large labels are scaled down to leave room for
+        /// the sums of the labels, and small labels are scaled up, so that dividing them by `2 n` below does not underflow.
+        int label_shift = 0;
+        if (max_abs_label > std::numeric_limits<Float64>::max() * (0.5 / MAX_ARRAY_SIZE))
+        {
+            label_shift = -std::countr_zero(MAX_ARRAY_SIZE) - 1;
+        }
+        else if (max_abs_label > 0 && max_abs_label < 1)
+        {
+            int exponent = 0;
+            std::frexp(max_abs_label, &exponent);
+            label_shift = -exponent;
+        }
+        const auto label_at = [&](size_t index) { return std::ldexp(static_cast<Float64>(array2[index]), label_shift); };
 
         const auto n = static_cast<Float64>(array_size);
         const auto signed_size = static_cast<ssize_t>(array_size);
 
-        CompensatedSum pred_weighted_sum;
+        ExactSum pred_weighted_sum;
         if (!has_nan_prediction)
         {
             auto sort_idx = sortIndexes(array1, offset, array2, array_size);
@@ -209,8 +270,8 @@ private:
         pdqsort(array2.begin(), array2.end());
 
         /// The sum is taken in the sort order, which is the same for every permutation of the records.
-        CompensatedSum total;
-        CompensatedSum labels_weighted_sum;
+        ExactSum total;
+        ExactSum labels_weighted_sum;
         for (size_t i = 0; i < array_size; ++i)
         {
             total.add(label_at(i));
@@ -220,7 +281,7 @@ private:
         const Float64 total_sum = total.get();
 
         /// Avoid a negative zero for a negative sum of the labels.
-        const auto finalize = [&](const CompensatedSum & weighted_sum)
+        const auto finalize = [&](const ExactSum & weighted_sum)
         {
             const Float64 gini = weighted_sum.get() / total_sum;
             return gini == 0 ? 0.0 : gini;
