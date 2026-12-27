@@ -104,6 +104,7 @@ struct DeferredObjectSplit : public IObjectIterator
     ContextPtr context;
     size_t num_sources = 0;
     FormatParserSharedResourcesPtr parser_shared_resources;
+    RowsToReadTotalPtr rows_to_read_total;
 
     ObjectInfoPtr next(size_t id) override
     {
@@ -530,6 +531,17 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
     /// The sources take the files of one iterator.
     auto readers_ahead = std::make_shared<StorageObjectStorageSource::ReadersAhead>();
 
+    /// Not if other replicas read a part of the objects. The totals of a data lake come from its metadata.
+    bool reads_all_objects = !distributed_processing;
+#if CLICKHOUSE_CLOUD
+    reads_all_objects = reads_all_objects && !distributed_read_bucket_count;
+#endif
+    RowsToReadTotalPtr rows_to_read_total;
+    if (reads_all_objects && !configuration->isDataLakeConfiguration())
+        rows_to_read_total = std::make_shared<RowsToReadTotal>(/*num_files_=*/ std::nullopt, query_info.trivial_limit);
+    if (deferred_object_split)
+        deferred_object_split->rows_to_read_total = rows_to_read_total;
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         ObjectIterator source_file_iterator = deferred_object_split ? deferred_object_split : file_iterator;
@@ -552,7 +564,8 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             lazy_row_index_registry,
             top_k_query_condition_cache_key,
             /*shared_create_reader_pool_=*/ nullptr,
-            readers_ahead);
+            readers_ahead,
+            rows_to_read_total);
 
         pipes.emplace_back(std::move(source));
     }
@@ -779,6 +792,12 @@ ObjectInfos DeferredObjectSplit::splitObject(const ObjectInfoPtr & object_info)
 
     LOG_DEBUG(getLogger("ReadFromObjectStorageStep"), "Object {} is split into {} parts read by {} sources",
         object_info->getPath(), object_buckets.size(), num_sources);
+
+    /// The buckets have the footer of the object, so the total is known before reading. Not with a filter, which may prune
+    /// some of their row groups once they are opened.
+    if (rows_to_read_total && !format_filter_info->hasFilter() && !format_filter_info->join_runtime_filter_predicate)
+        if (const auto rows = getNumRowsOfBuckets(object_buckets))
+            rows_to_read_total->setTotal(*rows);
 
     auto split_object_read_state = std::make_shared<SplitObjectReadState>(object_buckets.size());
     ObjectInfos objects;
