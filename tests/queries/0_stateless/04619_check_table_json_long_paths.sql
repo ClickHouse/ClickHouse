@@ -14,3 +14,17 @@ select 'check result';
 check table t_04619 settings check_query_single_value_result = 1;
 
 drop table t_04619;
+
+-- A packed part stores substreams as virtual files inside one archive, so a long raw name
+-- without hashing is valid there even on a local disk.
+drop table if exists t_04619_packed;
+create table t_04619_packed (j JSON) engine = MergeTree order by tuple()
+    settings min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    min_bytes_for_full_part_storage = 1073741824, replace_long_file_name_to_hash = 0;
+
+insert into t_04619_packed select toJSONString(map(repeat('a', 300), 42));
+
+select 'check result packed';
+check table t_04619_packed settings check_query_single_value_result = 1;
+
+drop table t_04619_packed;
