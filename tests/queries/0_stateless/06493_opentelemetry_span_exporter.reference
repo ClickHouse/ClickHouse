@@ -1,0 +1,8 @@
+1
+2
+5
+the query failed as expected
+3
+server exit code: 0
+retry warnings in the server log: 2
+requests: 4 or more; the 503'd request is sent again; the traces with both flags are exported

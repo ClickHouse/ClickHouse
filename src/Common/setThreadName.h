@@ -126,6 +126,7 @@ namespace DB
     M(MYSQL_DATABASE_CLEANUP, "MySQLDBCleaner") \
     M(MYSQL_HANDLER, "MySQLHandler") \
     M(OBJECT_STORAGE_SHUTDOWN, "ObjStorShutdwn") \
+    M(OPENTELEMETRY_SPAN_EXPORTER, "OtelSpanExport") \
     M(ORC_FILE, "ORCFile") \
     M(PARALLEL_COMPRESSORS_POOL, "ParallelCompres") \
     M(PARALLEL_FORMATER, "Formatter") \
