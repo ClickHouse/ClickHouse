@@ -81,7 +81,6 @@ ${CLICKHOUSE_CLIENT} -q "
     )
     ENGINE = MergeTree()
     ORDER BY id
-    TTL event_time + INTERVAL 1 DAY
     SETTINGS
         ttl_only_drop_parts = 0,
         max_number_of_merges_with_ttl_in_pool = 0,
@@ -99,6 +98,10 @@ ${CLICKHOUSE_CLIENT} -q "
     -- A lightweight update expires 10 of them.
     UPDATE t_ttl_patch_min SET event_time = now() - INTERVAL 10 DAY WHERE id < 10
     SETTINGS enable_lightweight_update = 1, mutations_sync = 2;
+
+    -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
+    -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    ALTER TABLE t_ttl_patch_min MODIFY TTL event_time + INTERVAL 1 DAY;
 
     SYSTEM STOP TTL MERGES t_ttl_patch_min;
     SYSTEM START MERGES t_ttl_patch_min;
@@ -138,7 +141,6 @@ ${CLICKHOUSE_CLIENT} -q "
     )
     ENGINE = MergeTree()
     ORDER BY id
-    TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value)
     SETTINGS
         max_number_of_merges_with_ttl_in_pool = 0,
         merge_with_ttl_timeout = 0,
@@ -155,6 +157,10 @@ ${CLICKHOUSE_CLIENT} -q "
     -- A lightweight update moves 10 of them well into the future.
     UPDATE t_ttl_patch_group_by SET event_time = now() + INTERVAL 5 DAY WHERE id < 10
     SETTINGS enable_lightweight_update = 1, mutations_sync = 2;
+
+    -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
+    -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    ALTER TABLE t_ttl_patch_group_by MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
 
     SYSTEM STOP TTL MERGES t_ttl_patch_group_by;
     SYSTEM START MERGES t_ttl_patch_group_by;
@@ -196,7 +202,6 @@ ${CLICKHOUSE_CLIENT} -q "
     )
     ENGINE = MergeTree()
     ORDER BY id
-    TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value)
     SETTINGS
         -- Compared against the SERVER-wide running TTL-merge count (StorageMergeTree), so a
         -- low budget starves this table whenever sibling tests hold the slot; the gate under
@@ -215,6 +220,10 @@ ${CLICKHOUSE_CLIENT} -q "
 
     UPDATE t_ttl_patch_group_by_sched SET event_time = now() + INTERVAL 5 DAY WHERE id < 2
     SETTINGS enable_lightweight_update = 1, mutations_sync = 2;
+
+    -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
+    -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    ALTER TABLE t_ttl_patch_group_by_sched MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
 
     SYSTEM STOP TTL MERGES t_ttl_patch_group_by_sched;
     SYSTEM START MERGES t_ttl_patch_group_by_sched;
@@ -256,7 +265,6 @@ ${CLICKHOUSE_CLIENT} -q "
     )
     ENGINE = MergeTree()
     ORDER BY id
-    TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value)
     SETTINGS
         max_number_of_merges_with_ttl_in_pool = 0,
         merge_with_ttl_timeout = 0,
@@ -272,6 +280,10 @@ ${CLICKHOUSE_CLIENT} -q "
     -- Every row, not just some of them.
     UPDATE t_ttl_patch_group_by_future SET event_time = now() + INTERVAL 5 DAY WHERE TRUE
     SETTINGS enable_lightweight_update = 1, mutations_sync = 2;
+
+    -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
+    -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    ALTER TABLE t_ttl_patch_group_by_future MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
 
     SYSTEM STOP TTL MERGES t_ttl_patch_group_by_future;
     SYSTEM START MERGES t_ttl_patch_group_by_future;
@@ -295,7 +307,7 @@ ${CLICKHOUSE_CLIENT} -q "DROP TABLE t_ttl_patch_group_by_future;"
 # must leave the GROUP BY rule unfinished and the next TTL merge must roll them up.
 echo "-- Case 22: a blocked patched merge of two rolled-up parts stays schedulable"
 
-for t in t_ttl_patch_group_by_src1 t_ttl_patch_group_by_src2 t_ttl_patch_group_by_two; do
+for t in t_ttl_patch_group_by_src1 t_ttl_patch_group_by_src2; do
     ${CLICKHOUSE_CLIENT} -q "
         CREATE TABLE $t
         (
@@ -317,6 +329,24 @@ for t in t_ttl_patch_group_by_src1 t_ttl_patch_group_by_src2 t_ttl_patch_group_b
 done
 
 ${CLICKHOUSE_CLIENT} -q "
+    CREATE TABLE t_ttl_patch_group_by_two
+    (
+        id UInt64,
+        event_time DateTime,
+        value UInt64
+    )
+    ENGINE = MergeTree()
+    ORDER BY id
+    SETTINGS
+        max_number_of_merges_with_ttl_in_pool = 100,
+        merge_with_ttl_timeout = 0,
+        apply_patches_on_merge = 1,
+        enable_block_number_column = 1,
+        enable_block_offset_column = 1,
+        min_bytes_for_wide_part = 1;
+"
+
+${CLICKHOUSE_CLIENT} -q "
     INSERT INTO t_ttl_patch_group_by_src1 SELECT number % 10, now() - INTERVAL 2 DAY, number FROM numbers(100);
     INSERT INTO t_ttl_patch_group_by_src2 SELECT number % 10, now() - INTERVAL 2 DAY, number FROM numbers(100);
     OPTIMIZE TABLE t_ttl_patch_group_by_src1 FINAL;
@@ -328,6 +358,10 @@ ${CLICKHOUSE_CLIENT} -q "
 
     UPDATE t_ttl_patch_group_by_two SET event_time = now() + INTERVAL 5 DAY WHERE id < 2
     SETTINGS enable_lightweight_update = 1, mutations_sync = 2;
+
+    -- A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
+    -- added after the patch: the merge still carries a patch part and must recalculate the infos.
+    ALTER TABLE t_ttl_patch_group_by_two MODIFY TTL event_time + INTERVAL 1 DAY GROUP BY id SET value = max(value);
 
     SYSTEM STOP TTL MERGES t_ttl_patch_group_by_two;
     SYSTEM START MERGES t_ttl_patch_group_by_two;
@@ -358,7 +392,7 @@ ${CLICKHOUSE_CLIENT} -q "
 # -------------------------------------------------------------------
 echo "-- Case 23: a zero TTL set by a blocked patched merge survives the resumed TTL"
 
-# $1: table name, $2: columns, engine and TTL
+# $1: table name, $2: columns and engine (no TTL), $3: rows | column
 run_zero_ttl_case()
 {
     ${CLICKHOUSE_CLIENT} -q "
@@ -375,7 +409,15 @@ run_zero_ttl_case()
 
         UPDATE $1 SET ts = toDateTime(0) WHERE id = 1
         SETTINGS enable_lightweight_update = 1, mutations_sync = 2;
-
+    "
+    # A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
+    # added after the patch: the merge still carries a patch part and must recalculate the infos.
+    if [[ "$3" == rows ]]; then
+        ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $1 MODIFY TTL ts;"
+    else
+        ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $1 MODIFY COLUMN x UInt64 TTL ts;"
+    fi
+    ${CLICKHOUSE_CLIENT} -q "
         SYSTEM STOP TTL MERGES $1;
         SYSTEM START MERGES $1;
         OPTIMIZE TABLE $1 FINAL;
@@ -387,8 +429,8 @@ run_zero_ttl_case()
     ${CLICKHOUSE_CLIENT} -q "DROP TABLE $1;"
 }
 
-run_zero_ttl_case t_ttl_patch_zero_rows "(id UInt64, ts DateTime, x UInt64) ENGINE = MergeTree ORDER BY id TTL ts"
-run_zero_ttl_case t_ttl_patch_zero_column "(id UInt64, ts DateTime, x UInt64 TTL ts) ENGINE = MergeTree ORDER BY id"
+run_zero_ttl_case t_ttl_patch_zero_rows "(id UInt64, ts DateTime, x UInt64) ENGINE = MergeTree ORDER BY id" rows
+run_zero_ttl_case t_ttl_patch_zero_column "(id UInt64, ts DateTime, x UInt64) ENGINE = MergeTree ORDER BY id" column
 
 # Case 24: a zero TTL row survives a later TTL merge once a future-dated neighbour ages out
 #
@@ -399,7 +441,7 @@ run_zero_ttl_case t_ttl_patch_zero_column "(id UInt64, ts DateTime, x UInt64 TTL
 # -------------------------------------------------------------------
 echo "-- Case 24: a zero TTL row survives a TTL merge after a future-dated neighbour expires"
 
-# $1: table name, $2: columns, engine and TTL
+# $1: table name, $2: columns and engine (no TTL), $3: rows | column
 run_zero_ttl_future_case()
 {
     ${CLICKHOUSE_CLIENT} -q "
@@ -416,7 +458,15 @@ run_zero_ttl_future_case()
 
         UPDATE $1 SET ts = if(id = 0, toDateTime(0), now() + INTERVAL 5 SECOND) WHERE id < 2
         SETTINGS enable_lightweight_update = 1, mutations_sync = 2;
-
+    "
+    # A lightweight update of a TTL input is refused once a TTL depends on it, so the TTL is
+    # added after the patch: the merge still carries a patch part and must recalculate the infos.
+    if [[ "$3" == rows ]]; then
+        ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $1 MODIFY TTL ts;"
+    else
+        ${CLICKHOUSE_CLIENT} -q "ALTER TABLE $1 MODIFY COLUMN x UInt64 TTL ts;"
+    fi
+    ${CLICKHOUSE_CLIENT} -q "
         SYSTEM STOP TTL MERGES $1;
         SYSTEM START MERGES $1;
         OPTIMIZE TABLE $1 FINAL;
@@ -434,5 +484,5 @@ run_zero_ttl_future_case()
     ${CLICKHOUSE_CLIENT} -q "DROP TABLE $1;"
 }
 
-run_zero_ttl_future_case t_ttl_zero_future_rows "(id UInt64, ts DateTime, x UInt64) ENGINE = MergeTree ORDER BY id TTL ts"
-run_zero_ttl_future_case t_ttl_zero_future_column "(id UInt64, ts DateTime, x UInt64 TTL ts) ENGINE = MergeTree ORDER BY id"
+run_zero_ttl_future_case t_ttl_zero_future_rows "(id UInt64, ts DateTime, x UInt64) ENGINE = MergeTree ORDER BY id" rows
+run_zero_ttl_future_case t_ttl_zero_future_column "(id UInt64, ts DateTime, x UInt64) ENGINE = MergeTree ORDER BY id" column
