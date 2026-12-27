@@ -366,15 +366,17 @@ Expression (Project names)
         ReadFromMergeTree (default.test_strings)
         Indexes:
           Min-Max
-            Condition: true
-            Parts: 6/6
-            Granules: 6/6
+            Keys:
+              p
+            Condition: (p in [\'abc\', \'abc\'])
+            Parts: 1/6
+            Granules: 1/6
           Partition
             Keys:
               p
-            Condition: (reverse(p) in [\'cba\', \'cba\'])
-            Parts: 1/6
-            Granules: 1/6
+            Condition: and((p in [\'abc\', \'abc\']), (reverse(p) in [\'cba\', \'cba\']))
+            Parts: 1/1
+            Granules: 1/1
           Ranges: 1
 EXPLAIN indexes = 1
 SELECT p FROM test_strings WHERE hex(p) > '646566' ORDER BY p;
