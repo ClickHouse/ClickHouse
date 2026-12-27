@@ -4,7 +4,6 @@
 #include <limits>
 #include <optional>
 #include <utility>
-#include <variant>
 
 #include <Columns/IColumn.h>
 #include <Columns/ColumnsNumber.h>
@@ -61,6 +60,9 @@ public:
     void attachIndexes(MutableColumnPtr indexes_);
 
     [[nodiscard]] bool containsDefault() const;
+
+    /// The number of runs of equal consecutive indexes, counted up to `max_runs`.
+    [[nodiscard]] size_t countRuns(size_t max_runs) const;
 
     /// Per-row hash of indexed data: gathers the precomputed per-dictionary-row hashes
     /// `dict_hash` by index and writes (or combines, when initial == false) into `hash_out`.
@@ -120,7 +122,7 @@ public:
     /// The 4 in `buildCompaction(4)` is the size of `values`. The six rows use only
     /// positions 0 and 2, so `compact_size` is 2.
     ///
-    ///     selection       = [1, 0, 1, 0]
+    ///     selection       = [0, 2]
     ///     apply(values)   = [Paris, Rome]
     ///     compact_indexes = [1, 0, 1, 0, 0, 1]
     ///
@@ -130,12 +132,11 @@ public:
         ColumnPtr compact_indexes;
         size_t compact_size = 0;
 
-        /// `std::monostate` keeps all values. `IColumn::Filter` uses one byte per value (1 means keep).
-        /// When only a few logical rows reference a large dictionary, `ColumnPtr` stores just the
-        /// positions to keep (e.g. `[0, 2]`), avoiding a filter that spans the entire dictionary.
-        std::variant<std::monostate, IColumn::Filter, ColumnPtr> selection;
+        /// A null selection keeps all values. Otherwise gather these positions with `index` so
+        /// strings allocate exactly the bytes they need, even when the omitted strings are long.
+        ColumnPtr selection;
 
-        [[nodiscard]] bool keepsAllRows() const { return std::holds_alternative<std::monostate>(selection); }
+        [[nodiscard]] bool keepsAllRows() const { return !selection; }
         [[nodiscard]] ColumnPtr apply(const ColumnPtr & indexed_data) const;
     };
 
@@ -146,7 +147,7 @@ public:
     /// Reuse the indexes unchanged, including when some stored values are unreferenced.
     [[nodiscard]] Compaction keepAllValues(size_t indexed_data_size) const
     {
-        return {.compact_indexes = getIndexes(), .compact_size = indexed_data_size, .selection = std::monostate{}};
+        return {.compact_indexes = getIndexes(), .compact_size = indexed_data_size, .selection = nullptr};
     }
 
     /// Visit each stored position at its first use in `[row_begin, row_end)`. The `seen` array
@@ -231,6 +232,7 @@ private:
     void convertIndexes();
 
     [[nodiscard]] std::optional<IColumn::Filter> buildUsedRowsFilter(size_t indexed_data_size) const;
+    [[nodiscard]] ColumnPtr buildUsedRowsSelector(const IColumn::Filter & filter, size_t used_rows) const;
     size_t compactIndexes(IColumn::FilterView filter, size_t indexed_data_size);
 
     IColumn::WrappedPtr indexes;

@@ -129,7 +129,11 @@ TEST(LimitByGroupFilter, CheckedReplicatedPrefix)
     Chunk chunk(Columns{ColumnReplicated::create(dictionary, std::move(indexes)), ColumnUInt64::create(5, 0)}, 5);
     filter.prepareForInsert(chunk);
     size_t checks = 0;
-    auto result = filter.filterWithInsertionCheck(std::move(chunk), [&](size_t) { return ++checks == 1; });
+    auto result = filter.filterWithInsertionCheck(std::move(chunk), [&](size_t)
+    {
+        ++checks;
+        return checks == 1;
+    });
     EXPECT_EQ(result.processed_rows, 3);
     ASSERT_EQ(result.chunk.getNumRows(), 2);
     EXPECT_EQ(result.chunk.getColumns()[0]->getUInt(1), 11);

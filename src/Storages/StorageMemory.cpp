@@ -900,7 +900,9 @@ void registerStorageMemory(StorageFactory & factory)
         .supports_settings = true,
         .supports_parallel_insert = true,
         .has_builtin_setting_fn = MemorySettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_temporary = true,
+        .supports_drop_without_loading = true,
     },
     Documentation{
         .description = R"DOCS_MD(

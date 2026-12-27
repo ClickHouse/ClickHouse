@@ -737,7 +737,10 @@ void ColumnReplicated::compareColumn(
         {
             compare_results[row] = result_at(row);
             if (compare_results[row] == 0)
-                *next_index++ = row;
+            {
+                *next_index = row;
+                ++next_index;
+            }
         }
         row_indexes->resize(next_index - row_indexes->data());
     });
@@ -884,7 +887,11 @@ void ColumnReplicated::getPermutationByRanks(const NestedRanks & ranks, Permutat
 
         res.resize(data.size());
         for (size_t row = 0; row < data.size(); ++row)
-            res[starts[ranks.by_position[data[row]]]++] = row;
+        {
+            auto & slot = starts[ranks.by_position[data[row]]];
+            res[slot] = row;
+            ++slot;
+        }
 
         /// After filling, each cursor is the end of its range, including ties across a limit.
         if (equal_ranges)
@@ -948,8 +955,10 @@ void ColumnReplicated::getPartialPermutation(
             auto & slot = starts[data[row]];
             if (slot < limit)
             {
-                res[slot++] = row;
-                if (++written == limit)
+                res[slot] = row;
+                ++slot;
+                ++written;
+                if (written == limit)
                     break;
             }
         }
@@ -1365,7 +1374,7 @@ void ColumnReplicated::takeExactDynamicStructureFrom(const IColumn & source)
 }
 
 
-void ColumnReplicated::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns)
+void ColumnReplicated::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<ColumnPtr> & source_columns, const CalculateStatisticsSettings & settings)
 {
     VectorWithMemoryTracking<ColumnPtr> nested_source_columns;
     nested_source_columns.reserve(source_columns.size());
@@ -1376,7 +1385,7 @@ void ColumnReplicated::takeOrCalculateStatisticsFrom(const VectorWithMemoryTrack
         else
             nested_source_columns.push_back(source_column);
     }
-    nested_column->takeOrCalculateStatisticsFrom(nested_source_columns);
+    nested_column->takeOrCalculateStatisticsFrom(nested_source_columns, settings);
 }
 
 bool ColumnReplicated::isUsefulFor(const IColumn & column)
@@ -1405,7 +1414,8 @@ bool ColumnReplicated::referencesAtMost(size_t limit) const
             {
                 if (!seen[position])
                 {
-                    if (++count > limit)
+                    ++count;
+                    if (count > limit)
                         return false;
                     seen[position] = true;
                 }
@@ -1423,13 +1433,7 @@ bool ColumnReplicated::referencesAtMost(size_t limit) const
 
     /// Each run adds at most one new position. The count is exact for sorted indexes,
     /// as after a filtered `ARRAY JOIN`, but can overestimate when a position reappears.
-    size_t runs = 1;
-    indexes.visitIndexes([&](const auto & positions)
-    {
-        for (size_t row = 1; row < positions.size() && runs <= limit; ++row)
-            runs += positions[row] != positions[row - 1];
-    });
-    return runs <= limit;
+    return indexes.countRuns(limit + 1) <= limit;
 }
 
 bool ColumnReplicated::hasSameIndexesAs(const ColumnReplicated & other) const

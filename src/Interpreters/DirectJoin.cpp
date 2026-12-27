@@ -1,6 +1,7 @@
 #include <Interpreters/DirectJoin.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnBatch.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IndexedBlockView.h>
@@ -45,6 +46,9 @@ static Columns convertBlockStructure(
 
         if (column->isNullable())
             assert_cast<ColumnNullable &>(*column).applyNegatedNullMap(matched);
+        else if (auto * low_cardinality = typeid_cast<ColumnLowCardinality *>(column.get());
+                 low_cardinality && low_cardinality->nestedIsNullable())
+            low_cardinality->applyNegatedNullMap(matched);
         result_columns.push_back(std::move(column));
     }
     return result_columns;

@@ -14,6 +14,8 @@
 #include <Columns/copyPaddedRange.h>
 #include <Core/SortDescription.h>
 #include <Core/SortCursor.h>
+#include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <base/arithmeticOverflow.h>
@@ -21,6 +23,11 @@
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char merge_sorter_cancel_pause[];
+}
 
 /// Copy runs selected by the merge. The cursors always see logical columns. Here
 /// we can copy indexes instead of values, or gather selected values directly.
@@ -246,7 +253,8 @@ ALWAYS_INLINE inline void MergeSorter::ColumnWriter::appendRange(size_t source, 
 
     if (!deferred_columns.empty())
     {
-        runs[num_runs++] = {source, start, length};
+        runs[num_runs] = {source, start, length};
+        ++num_runs;
         if (num_runs == max_runs)
             flushRuns();
     }
@@ -273,7 +281,8 @@ void MergeSorter::ColumnWriter::flushRuns()
         size_t count = 0;
         auto append = [&](const IColumn * source, size_t start, size_t length)
         {
-            ranges[count++] = {source, start, length};
+            ranges[count] = {source, start, length};
+            ++count;
             if (count == max_runs)
             {
                 output.insertRangesFrom({ranges.data(), count});
@@ -338,6 +347,8 @@ MergeSorter::MergeSorter(
 
     for (auto & chunk : chunks)
     {
+        CurrentThread::checkIfNotCancelled();
+
         /// Merge cursors expect non-constant columns. Remove sparse wrappers before comparing the nested columns.
         convertToFullIfConst(chunk);
         convertToFullIfSparse(chunk);
@@ -411,6 +422,7 @@ bool MergeSorter::prepareSortKeys(const Block & header, const SortDescription & 
 
         for (auto & chunk : chunks)
         {
+            CurrentThread::checkIfNotCancelled();
             const auto & source = chunk.getColumns()[position];
             auto prepared = keep_replicated
                 ? tryOrderReplicatedStrings(assert_cast<const ColumnReplicated &>(*source))
@@ -445,6 +457,11 @@ size_t MergeSorter::calculateMaxMergedBlockSize(
 
 Chunk MergeSorter::read(Reservation reservation)
 {
+    /// Poll before merging another block. The processor can also be cancelled for a partial result
+    /// or a timeout with `timeout_overflow_mode = 'break'`, when it must still return rows.
+    FailPointInjection::pauseFailPoint(FailPoints::merge_sorter_cancel_pause);
+    CurrentThread::checkIfNotCancelled();
+
     if (chunks.empty())
         return Chunk();
 

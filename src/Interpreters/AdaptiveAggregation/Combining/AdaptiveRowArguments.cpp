@@ -50,7 +50,8 @@ void AdaptiveRowArguments::addColumn(const IColumn & column, const ColumnIndex *
     chassert(!sparse || !indexes);
     if (used_indirect_rows == indirect_rows.size())
         indirect_rows.emplace_back();
-    IndirectRows & rows = indirect_rows[used_indirect_rows++];
+    IndirectRows & rows = indirect_rows[used_indirect_rows];
+    ++used_indirect_rows;
     rows.column = sparse;
     rows.indexes = indexes;
     /// The indexes take their final place now, so that the parts may point to them through the block.

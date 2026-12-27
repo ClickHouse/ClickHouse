@@ -1,4 +1,5 @@
 #include <Columns/ColumnIndex.h>
+#include <Columns/ColumnsCommon.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/NumberTraits.h>
@@ -391,7 +392,8 @@ std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_d
             if (!filter[data[i]])
             {
                 filter[data[i]] = 1;
-                if (++used_rows == indexed_data_size)
+                ++used_rows;
+                if (used_rows == indexed_data_size)
                     return;
             }
     };
@@ -404,6 +406,35 @@ std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_d
     return filter;
 }
 
+/// A selector for `index`, which sizes `String` data exactly, unlike the average-length reserve of `filter`.
+ColumnPtr ColumnIndex::buildUsedRowsSelector(const IColumn::Filter & filter, size_t used_rows) const
+{
+    ColumnPtr selector;
+    auto create_selector = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    {
+        auto column = ColumnVector<CurIndexType>::create();
+        auto & data = column->getData();
+        data.reserve_exact(used_rows);
+
+        static constexpr size_t SIMD_BYTES = 64;
+        const size_t size = filter.size();
+        const size_t size_aligned = size / SIMD_BYTES * SIMD_BYTES;
+        size_t i = 0;
+        for (; i < size_aligned; i += SIMD_BYTES)
+            for (UInt64 mask = bytes64MaskToBits64Mask(filter.data() + i); mask; mask &= mask - 1)
+                data.push_back(static_cast<CurIndexType>(i + std::countr_zero(mask)));
+        for (; i < size; ++i)
+            if (filter[i])
+                data.push_back(static_cast<CurIndexType>(i));
+
+        selector = std::move(column);
+    };
+
+    callForType(std::move(create_selector), size_of_type);
+
+    return selector;
+}
+
 size_t ColumnIndex::compactIndexes(IColumn::FilterView filter, size_t indexed_data_size)
 {
     size_t result_size = 0;
@@ -414,7 +445,10 @@ size_t ColumnIndex::compactIndexes(IColumn::FilterView filter, size_t indexed_da
         for (size_t i = 0; i != filter.size(); ++i)
         {
             if (filter[i])
-                indexes_remapping[i] = static_cast<CurIndexType>(new_index++);
+            {
+                indexes_remapping[i] = static_cast<CurIndexType>(new_index);
+                ++new_index;
+            }
         }
         auto & data = getIndexesData<CurIndexType>();
         for (size_t i = 0; i != data.size(); ++i)
@@ -439,9 +473,9 @@ ColumnPtr ColumnIndex::removeUnusedRowsInIndexedData(const ColumnPtr & indexed_d
     IColumn::Filter & filter = filter_opt.value();
 
     /// Second, adjust indexes.
-    size_t result_size_hint = compactIndexes(filter, indexed_data_size);
+    size_t used_rows = compactIndexes(filter, indexed_data_size);
 
-    return indexed_data->filter(filter, result_size_hint);
+    return indexed_data->index(*buildUsedRowsSelector(filter, used_rows), 0);
 }
 
 ColumnIndex::Compaction ColumnIndex::buildCompaction(size_t indexed_data_size) const
@@ -477,16 +511,15 @@ ColumnIndex::Compaction ColumnIndex::buildCompaction(size_t indexed_data_size) c
 
     ColumnIndex compact_column_index(IColumn::mutate(getIndexes()));
     const size_t compact_size = compact_column_index.compactIndexes(*filter, indexed_data_size);
-    return {.compact_indexes = compact_column_index.getIndexes(), .compact_size = compact_size, .selection = std::move(*filter)};
+    return {
+        .compact_indexes = compact_column_index.getIndexes(),
+        .compact_size = compact_size,
+        .selection = buildUsedRowsSelector(*filter, compact_size)};
 }
 
 ColumnPtr ColumnIndex::Compaction::apply(const ColumnPtr & indexed_data) const
 {
-    if (const auto * filter = std::get_if<IColumn::Filter>(&selection))
-        return indexed_data->filter(*filter, compact_size);
-    if (const auto * positions = std::get_if<ColumnPtr>(&selection))
-        return indexed_data->index(**positions, 0);
-    return indexed_data;
+    return selection ? indexed_data->index(*selection, 0) : indexed_data;
 }
 
 void ColumnIndex::getIndexesByMask(IColumn::Offsets & result_indexes, PaddedSpan<const UInt8> mask, size_t start, size_t end) const
@@ -567,6 +600,24 @@ bool ColumnIndex::containsDefault() const
 
     callForType(std::move(check_contains_default), size_of_type);
     return contains;
+}
+
+size_t ColumnIndex::countRuns(size_t max_runs) const
+{
+    size_t runs = 0;
+
+    auto count_runs = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    {
+        const auto & data = getIndexesData<CurIndexType>();
+        if (data.empty() || max_runs == 0)
+            return;
+        runs = 1;
+        for (size_t row = 1; row < data.size() && runs < max_runs; ++row)
+            runs += data[row] != data[row - 1];
+    };
+
+    callForType(std::move(count_runs), size_of_type);
+    return runs;
 }
 
 void ColumnIndex::computeHashInto(
