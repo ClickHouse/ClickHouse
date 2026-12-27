@@ -1,11 +1,20 @@
+#include "config.h"
+
 #include <gtest/gtest.h>
 
 #include <Core/ServerUUID.h>
 #include <IO/ReadPipeline.h>
 #include <IO/ReadBufferFromFileBase.h>
+#include <IO/ReadBufferFromFileView.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#if USE_SSL
+#include <IO/FileEncryptionCommon.h>
+#include <IO/WriteBufferFromEncryptedFile.h>
+#include <IO/WriteBufferFromFileDecorator.h>
+#endif
 #include <IO/AsynchronousReadBufferFromFileDescriptor.h>
 #include <IO/AsynchronousReader.h>
 #include <IO/MMapReadBufferFromFileWithCache.h>
@@ -77,17 +86,24 @@ public:
             *bound_out = position;
     }
 
+    void setReadUntilEnd() override
+    {
+        read_until_position.reset();
+        if (bound_out)
+            (*bound_out).reset();
+    }
+
     off_t seek(off_t off, int whence) override
     {
         if (whence == SEEK_SET)
             file_offset = off;
         else if (whence == SEEK_CUR)
-            file_offset += off;
+            file_offset = getPosition() + off;
         resetWorkingBuffer();
         return file_offset;
     }
 
-    off_t getPosition() override { return file_offset; }
+    off_t getPosition() override { return static_cast<off_t>(file_offset) - available(); }
     size_t getFileOffsetOfBufferEnd() const override { return file_offset; }
 
 private:
@@ -1075,3 +1091,168 @@ catch (...)
 {
     FAIL() << getCurrentExceptionMessage(true);
 }
+
+
+#if USE_SSL
+namespace
+{
+
+String encryptPayload(const String & plaintext, const SecretString & key)
+{
+    FileEncryption::Header header;
+    header.algorithm = FileEncryption::Algorithm::AES_128_CTR;
+    header.key_fingerprint = FileEncryption::calculateKeyFingerprint(key);
+    header.init_vector = FileEncryption::InitVector::random();
+
+    String out;
+    {
+        auto raw_out = std::make_unique<WriteBufferFromString>(out);
+        auto decorated = std::make_unique<WriteBufferFromFileDecorator>(std::move(raw_out));
+        WriteBufferFromEncryptedFile enc_out(
+            /* buffer_size_= */ 4096,
+            std::move(decorated),
+            key,
+            header,
+            /* old_file_size= */ 0,
+            /* use_adaptive_buffer_size= */ false,
+            /* adaptive_buffer_initial_size= */ 4096);
+        enc_out.write(plaintext.data(), plaintext.size());
+        enc_out.finalize();
+    }
+    return out;
+}
+
+}
+
+
+TEST(ReadPipeline, DecryptionSetReadUntilEndClearsInitialBoundAcrossLayers)
+try
+{
+    const SecretString inner_key("0123456789abcdef");
+    const SecretString outer_key("fedcba9876543210");
+    String plaintext(256, '\0');
+    for (size_t i = 0; i < plaintext.size(); ++i)
+        plaintext[i] = static_cast<char>('A' + (i % 26));
+
+    const String single_encrypted = encryptPayload(plaintext, inner_key);
+    const String double_encrypted = encryptPayload(single_encrypted, outer_key);
+
+    auto run_case = [&](const String & encrypted_blob, const std::vector<SecretString> & keys)
+    {
+        auto bound = std::make_shared<std::optional<size_t>>();
+
+        ReadPipeline pipeline;
+        pipeline.setSource(
+            boundRecordingCreator(encrypted_blob, bound),
+            StoredObjects{testObject("enc.bin", encrypted_blob.size())},
+            ReadSettings{});
+        for (const auto & key : keys)
+        {
+            pipeline.needDecryption(
+                "enc.bin",
+                64,
+                [key](UInt128, const String &) { return SecretString(key); });
+        }
+        pipeline.setInitialReadUntilPosition(32);
+
+        auto buf = pipeline.build();
+        ASSERT_TRUE(buf != nullptr);
+        ASSERT_TRUE(bound->has_value());
+        EXPECT_EQ(**bound, 32u + keys.size() * FileEncryption::Header::kSize);
+
+        /// Read within the initial 32-byte bound first.
+        String head(32, '\0');
+        buf->readStrict(head.data(), head.size());
+        EXPECT_EQ(head, plaintext.substr(0, 32));
+        EXPECT_TRUE(buf->eof());
+
+        /// Clearing the bound must propagate through every `ReadBufferFromEncryptedFile` layer
+        /// down to the underlying source instead of short-circuiting as a no-op.
+        buf->setReadUntilEnd();
+        buf->seek(0, SEEK_SET);
+        String full;
+        readStringUntilEOF(full, *buf);
+        EXPECT_EQ(full, plaintext);
+        EXPECT_FALSE(bound->has_value());
+    };
+
+    run_case(single_encrypted, {inner_key});
+    run_case(double_encrypted, {outer_key, inner_key});
+}
+catch (...)
+{
+    FAIL() << getCurrentExceptionMessage(true);
+}
+
+
+TEST(ReadPipeline, DecryptionBoundHeaderReadWithCacheLiftsHeaderBound)
+try
+{
+    const SecretString inner_key("0123456789abcdef");
+    const SecretString outer_key("fedcba9876543210");
+    String plaintext(192, '\0');
+    for (size_t i = 0; i < plaintext.size(); ++i)
+        plaintext[i] = static_cast<char>('a' + (i % 26));
+
+    const String double_encrypted = encryptPayload(encryptPayload(plaintext, inner_key), outer_key);
+
+    auto previous_uuid = ServerUUID::tryGet();
+    if (previous_uuid == UUIDHelpers::Nil)
+        ServerUUID::setRandomForUnitTests();
+    SCOPE_EXIT({ ServerUUID::set(previous_uuid); });
+
+    const String cache_name = "read_pipeline_decrypt_header_bound";
+    const auto cache_path = fs::current_path() / (cache_name + "_cache");
+    /// Register cleanup before creating `cache`: in debug/sanitizer builds `~FileCache` checks
+    /// that cached segment files still exist on disk, so `cache` must be destroyed first, then
+    /// `FileCacheFactory::clear` drops the final reference, and only then may `cache_path` be removed.
+    SCOPE_EXIT({
+        FileCacheFactory::instance().clear();
+        fs::remove_all(cache_path);
+    });
+    auto cache = createTestFileCache(cache_name);
+
+    ReadPipeline pipeline;
+    pipeline.setSource(
+        memoryCreator(double_encrypted),
+        StoredObjects{testObject("enc_cached.bin", double_encrypted.size())},
+        ReadSettings{});
+    pipeline.needFilesystemCache(cache, FilesystemCacheSettings{});
+    pipeline.needDecryption(
+        "enc_cached.bin",
+        64,
+        [outer_key](UInt128, const String &) { return SecretString(outer_key); });
+    pipeline.needDecryption(
+        "enc_cached.bin",
+        64,
+        [inner_key](UInt128, const String &) { return SecretString(inner_key); });
+    pipeline.boundEncryptionHeaderRead();
+
+    /// Both `read_bounds` and `read_until_position` set for reading the headers must be lifted
+    /// once `build` returns, so the caller can read immediately without calling `setReadUntilEnd`.
+    {
+        auto buf = pipeline.build();
+        ASSERT_TRUE(buf != nullptr);
+
+        String full;
+        readStringUntilEOF(full, *buf);
+        EXPECT_EQ(full, plaintext);
+    }
+
+    /// An empty `ReadBufferFromFileView` slice at a non-zero offset does not call
+    /// `setReadUntilPosition` on the wrapped buffer before seeking to `left_bound`.
+    /// Lifting the header-only right bound ensures that seek is not clamped to 0.
+    {
+        auto buf = pipeline.build();
+        ASSERT_TRUE(buf != nullptr);
+
+        ReadBufferFromFileView empty_view(std::move(buf), "empty_member", 100, 100);
+        EXPECT_EQ(empty_view.seek(0, SEEK_SET), 0);
+        EXPECT_TRUE(empty_view.eof());
+    }
+}
+catch (...)
+{
+    FAIL() << getCurrentExceptionMessage(true);
+}
+#endif
