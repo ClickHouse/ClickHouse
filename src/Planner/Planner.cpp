@@ -637,7 +637,7 @@ static bool tryAddReadFromQueryResultCacheStep(
 
     if (!probe())
     {
-        if (options.only_analyze || options.is_explain
+        if (options.only_analyze || query_context->isExplain()
             || !query_result_cache->waitForInsert(key, ast, query_context, query_result_cache_on_disk, insert_token)
             || !probe())
         {

@@ -1029,15 +1029,13 @@ TEST(TransformQueryForExternalDatabase, FormFeedForMySQL)
     ASSERT_TRUE(mysql.has_value());
 
     /// MySQL reads `\f` as the letter `f`, so a form feed is sent as is in a pushed-down predicate ...
-    check(state, 1, {"field"},
+    check(state, {"field"},
           R"(SELECT field FROM test.table WHERE field = 'a\fb')",
           "SELECT \"field\" FROM \"test\".\"table\" WHERE \"field\" = 'a\fb'",
-          "",
           *mysql);
-    check(state, 1, {"field"},
+    check(state, {"field"},
           R"(SELECT field FROM test.table WHERE field IN ('\f', 'plain'))",
           "SELECT \"field\" FROM \"test\".\"table\" WHERE \"field\" IN ('\f', 'plain')",
-          "",
           *mysql);
     /// ... and in a query passed as the table argument.
     EXPECT_EQ(
@@ -1048,10 +1046,9 @@ TEST(TransformQueryForExternalDatabase, FormFeedForMySQL)
 
     /// The other escape sequences are the ones MySQL reads back, a NUL byte included: such a predicate is
     /// still pushed down, unlike for PostgreSQL and SQLite.
-    check(state, 1, {"field"},
+    check(state, {"field"},
           R"(SELECT field FROM test.table WHERE field = 'it\'s\0a\\b\n')",
           R"(SELECT "field" FROM "test"."table" WHERE "field" = 'it\'s\0a\\b\n')",
-          "",
           *mysql);
 
     /// A literal with no MySQL text form is rejected in a query passed as the table argument, as before.
