@@ -1502,8 +1502,20 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
         auto nested_name = result_aggregate_function_name.substr(0, result_aggregate_function_name.size() - suffix.size());
         return isStateOf(argument_types, nested_name, action, parameters);
     };
+    /// The same for -If over -Merge/-MergeState of -OrNull states: `sumOrNullMergeIf` is the rewritten `sumMergeIf`
+    /// (see below), it must not become `sumOrNullMergeOrNullIf` when resolved again.
+    auto is_already_rewritten_merge_if = [&](std::string_view merge_suffix)
+    {
+        String suffix = String(merge_suffix) + "If";
+        if (argument_types.empty() || !typeid_cast<const DataTypeAggregateFunction *>(argument_types[0].get())
+            || !result_aggregate_function_name.ends_with("OrNull" + suffix))
+            return false;
+        auto nested_name = result_aggregate_function_name.substr(0, result_aggregate_function_name.size() - suffix.size());
+        return isStateOf({argument_types[0]}, nested_name, action, parameters);
+    };
     bool need_add_or_null = settings[Setting::aggregate_functions_null_for_empty] && !result_aggregate_function_name.ends_with("OrNull")
-        && std::ranges::none_of(suffixes_to_replace, is_already_rewritten);
+        && std::ranges::none_of(suffixes_to_replace, is_already_rewritten)
+        && !is_already_rewritten_merge_if("MergeState") && !is_already_rewritten_merge_if("Merge");
     if (need_add_or_null)
     {
         /// The properties depend on the arguments for the function `merge`: `merge(state)` is rewritten as `countMerge(state)`
