@@ -86,3 +86,12 @@ ${CLICKHOUSE_LOCAL} -q "
     CREATE TABLE e AS t ENGINE = Memory;
     INSERT INTO e SELECT * FROM file('$CORPUS/expected/deb4df4c21b50dfc.jsonl.zst', JSONEachRow);
     SELECT 'arrow-go small pages', (SELECT count(), sum(cityHash64(tuple(*))) FROM t) = (SELECT count(), sum(cityHash64(tuple(*))) FROM e)"
+
+# Required x Int32 = 0, 1, 4, 5, 6, 7 in four pages with 2, 0, 2, 2 values, offset index first rows 0, 2, 2, 4:
+# the column index gives the empty page `null_pages` and empty min/max, which must not be decoded.
+REQUIRED='UEFSMRUAFRAVECwVBBUAFQYVBgAAAAAAAAEAAAAVABUAFQAsFQAVABUGFQYAABUAFRAVECwVBBUAFQYVBgAABAAAAAUAAAAVABUQFRAsFQQVABUGFQYAAAYAAAAHAAAAGUECAQICGUgEAAAAAAAEBAAAAAQGAAAAGUgEAQAAAAAEBQAAAAQHAAAAFQIZRgAAAAAAGUwWCBUyFgAAFjoVIhYEABZcFTIWBAAWjgEVMhYIAAAVBBksNQAYBnNjaGVtYRUCABUCJQAYAXgAFgwZHBkcJgAcFQIZJQYAGRgBeBUAFgwWuAEWuAEmCDwYBAcAAAAYBAAAAAAWACgEBwAAABgEAAAAABERABkcFQAVABUIAAAWpgIVQBbAARVmABa4ARYMJggWuAEAKCBwYXJxdWV0LWNwcC1hcnJvdyB2ZXJzaW9uIDI0LjAuMBkcHAAAAJ4AAABQQVIx'
+echo "$REQUIRED" | base64 --decode > "$D/required.parquet"
+for x in 0 5 6; do
+    ${CLICKHOUSE_LOCAL} -q "SELECT 'required x = $x', groupArray(x) FROM (SELECT x FROM file('$D/required.parquet') WHERE x = $x)
+        SETTINGS input_format_parquet_page_filter_push_down = 1, input_format_parquet_use_offset_index = 1"
+done

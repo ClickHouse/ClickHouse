@@ -30,3 +30,6 @@ continued_v2	1	1	[[1,2],[3]]
 continued_v2	0	1000	[[1,2],[3]]
 continued_v2	0	1	[[1,2],[3]]
 arrow-go small pages	1
+required x = 0	[0]
+required x = 5	[5]
+required x = 6	[6]

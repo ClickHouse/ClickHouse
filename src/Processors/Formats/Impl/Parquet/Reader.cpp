@@ -3579,6 +3579,14 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
 
         for (size_t page_idx = 0; page_idx < num_pages; ++page_idx)
         {
+            size_t start_row = column.offset_index.page_locations[page_idx].first_row_index;
+            size_t end_row = page_idx + 1 < num_pages ? column.offset_index.page_locations[page_idx + 1].first_row_index : row_group.meta->num_rows;
+            /// A page without rows is only kept by `decodeOffsetIndex` for non-repeated columns, where it holds no values.
+            /// Its statistics may be empty (e.g. `null_pages` set with empty min/max even for a required column), so don't interpret them.
+            if (end_row == start_row)
+                continue;
+            chassert(end_row > start_row); // validated in decodeOffsetIndex
+
             Range & range = hyperrectangle[column_info.idx_in_output_block];
             range = Range::createWholeUniverse();
             bounds_may_hide_nan[column_info.idx_in_output_block] = 0;
@@ -3636,11 +3644,6 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
 
             if (first_failed != column_info.column_index_conditions.end() || pruned_by_top_k)
             {
-                size_t start_row = column.offset_index.page_locations[page_idx].first_row_index;
-                size_t end_row = page_idx + 1 < num_pages ? column.offset_index.page_locations[page_idx + 1].first_row_index : row_group.meta->num_rows;
-                if (end_row == start_row)
-                    continue; // page without rows (only kept by decodeOffsetIndex for non-repeated columns)
-                chassert(end_row > start_row); // validated in decodeOffsetIndex
                 if (start_row > prev_row_idx)
                     column.row_ranges_after_column_index.emplace_back(prev_row_idx, start_row);
                 prev_row_idx = end_row;
