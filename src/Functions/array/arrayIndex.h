@@ -15,6 +15,8 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Columns/ColumnArray.h>
@@ -825,10 +827,89 @@ private:
         return executeInCommonType(arguments, result_type);
     }
 
+    static bool isDateTime64OfDifferentScales(const DataTypePtr & left, const DataTypePtr & right)
+    {
+        return isDateTime64(left) && isDateTime64(right) && getDecimalScale(*left) != getDecimalScale(*right);
+    }
+
+    /// The common type of two `DateTime64` of different scales is the finer one, and the cast to it saturates a value
+    /// that the finer scale cannot hold: `2299-12-31` becomes the largest `DateTime64(9)`, which may be the value searched
+    /// for, although `equals` tells them apart. So replace each such pair, also inside `Nullable`, `Array`, `Tuple` and
+    /// `Map`, by `Decimal128` of the same scales: their common type `Decimal128(38, s)` holds every `DateTime64` tick
+    /// exactly, and an equal instant is an equal decimal. Everything else is left to the common type as it was.
+    static std::pair<DataTypePtr, DataTypePtr> replaceDateTime64OfDifferentScales(const DataTypePtr & left, const DataTypePtr & right)
+    {
+        if (const auto * left_nullable = typeid_cast<const DataTypeNullable *>(left.get()))
+        {
+            auto [nested, other] = replaceDateTime64OfDifferentScales(left_nullable->getNestedType(), right);
+            return {makeNullable(nested), other};
+        }
+        if (const auto * right_nullable = typeid_cast<const DataTypeNullable *>(right.get()))
+        {
+            auto [other, nested] = replaceDateTime64OfDifferentScales(left, right_nullable->getNestedType());
+            return {other, makeNullable(nested)};
+        }
+
+        if (isDateTime64OfDifferentScales(left, right))
+        {
+            const auto to_decimal = [](const DataTypePtr & type) -> DataTypePtr
+            { return make_intrusive<DataTypeDecimal128>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), getDecimalScale(*type)); };
+            return {to_decimal(left), to_decimal(right)};
+        }
+
+        const auto * left_array = typeid_cast<const DataTypeArray *>(left.get());
+        const auto * right_array = typeid_cast<const DataTypeArray *>(right.get());
+        if (left_array && right_array)
+        {
+            auto [left_nested, right_nested] = replaceDateTime64OfDifferentScales(left_array->getNestedType(), right_array->getNestedType());
+            return {make_intrusive<DataTypeArray>(left_nested), make_intrusive<DataTypeArray>(right_nested)};
+        }
+
+        const auto * left_map = typeid_cast<const DataTypeMap *>(left.get());
+        const auto * right_map = typeid_cast<const DataTypeMap *>(right.get());
+        if (left_map && right_map)
+        {
+            auto [left_key, right_key] = replaceDateTime64OfDifferentScales(left_map->getKeyType(), right_map->getKeyType());
+            auto [left_value, right_value] = replaceDateTime64OfDifferentScales(left_map->getValueType(), right_map->getValueType());
+            return {make_intrusive<DataTypeMap>(left_key, left_value), make_intrusive<DataTypeMap>(right_key, right_value)};
+        }
+
+        /// Positionally, as `getLeastSupertype` pairs the elements of tuples.
+        const auto * left_tuple = typeid_cast<const DataTypeTuple *>(left.get());
+        const auto * right_tuple = typeid_cast<const DataTypeTuple *>(right.get());
+        if (left_tuple && right_tuple && left_tuple->getElements().size() == right_tuple->getElements().size())
+        {
+            DataTypes left_elements;
+            DataTypes right_elements;
+            for (size_t i = 0; i < left_tuple->getElements().size(); ++i)
+            {
+                auto [left_element, right_element] = replaceDateTime64OfDifferentScales(left_tuple->getElement(i), right_tuple->getElement(i));
+                left_elements.push_back(left_element);
+                right_elements.push_back(right_element);
+            }
+            const auto make_tuple = [](const DataTypeTuple & tuple, const DataTypes & elements) -> DataTypePtr
+            {
+                if (tuple.hasExplicitNames())
+                    return make_intrusive<DataTypeTuple>(elements, tuple.getElementNames());
+                return make_intrusive<DataTypeTuple>(elements);
+            };
+            return {make_tuple(*left_tuple, left_elements), make_tuple(*right_tuple, right_elements)};
+        }
+
+        return {left, right};
+    }
+
+    /// The type that the elements and the needle are cast to before they are compared.
+    static DataTypePtr getCommonTypeToCompare(const DataTypePtr & element_type, const DataTypePtr & needle_type)
+    {
+        auto [element, needle] = replaceDateTime64OfDifferentScales(element_type, needle_type);
+        return getLeastSupertype(DataTypes{element, needle});
+    }
+
     [[nodiscard]] ColumnPtr executeInCommonType(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
     {
         const auto & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
-        const auto common_type = getLeastSupertype(DataTypes{element_type, arguments[1].type});
+        const auto common_type = getCommonTypeToCompare(element_type, arguments[1].type);
         const auto common_array_type = make_intrusive<DataTypeArray>(common_type);
 
         ColumnsWithTypeAndName new_arguments = arguments;
@@ -1657,6 +1738,7 @@ private:
 
     /// The cast of two decimals to their common type rescales one side and can overflow: `Decimal(38, 0)` and
     /// `Decimal(38, 30)` meet in `Decimal(38, 30)`. Compare such a pair as `equals` does instead.
+    /// So for two `DateTime64` of different scales, whose cast saturates (see `replaceDateTime64OfDifferentScales`).
     static ColumnPtr executeDecimals(const ColumnsWithTypeAndName & arguments)
     {
         const auto * col_array = checkAndGetColumn<ColumnArray>(arguments[0].column.get());
@@ -1665,13 +1747,18 @@ private:
 
         const DataTypePtr & element_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
         const DataTypePtr & needle_type = arguments[1].type;
-        if (!isDecimal(element_type) || !isDecimal(needle_type) || element_type->equals(*needle_type))
+        if (!isDateTime64OfDifferentScales(element_type, needle_type)
+            && (!isDecimal(element_type) || !isDecimal(needle_type) || element_type->equals(*needle_type)))
             return nullptr;
 
         /// Exact: `Decimal256` holds every narrower decimal at the same scale, and `Decimal512` holds every decimal.
         const bool is_512_bit = WhichDataType(element_type).isDecimal512() || WhichDataType(needle_type).isDecimal512();
         auto widen = [is_512_bit](const ColumnPtr & column, const DataTypePtr & type)
         {
+            /// `compareDecimalColumns` takes a `DateTime64` as it is, as `equals` passes it.
+            if (!isDecimal(type))
+                return ColumnWithTypeAndName{column, type, ""};
+
             DataTypePtr wide_type;
             if (is_512_bit)
                 wide_type = make_intrusive<DataTypeDecimal512>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), getDecimalScale(*type));
@@ -1707,7 +1794,7 @@ private:
         DataTypePtr array_elements_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
         const DataTypePtr & index_type = arguments[1].type;
 
-        DataTypePtr common_type = getLeastSupertype(DataTypes{array_elements_type, arguments[1].type});
+        DataTypePtr common_type = getCommonTypeToCompare(array_elements_type, arguments[1].type);
         auto [null_map_data, null_map_item] = getNullMaps(arguments);
         ColumnPtr col_nested = castColumn({ getColumnWithDefaultsUnderNulls(col_array->getDataPtr(), null_map_data, array_elements_type), array_elements_type, "" }, common_type);
         ColumnPtr item_arg = castColumn({ getColumnWithDefaultsUnderNulls(arguments[1].column, null_map_item, index_type), removeLowCardinality(index_type), "" }, common_type);
