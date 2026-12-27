@@ -39,9 +39,17 @@ private:
     Geo::PreparedGeographyDistance search;
 };
 
-std::optional<Float64> distanceOnSpheroid(const GeometryView & a, const GeometryView & b, GeographyDistanceState & state)
+/// The distance on the spheroid is the one between the nearest points, which are found on the sphere. So for collections
+/// it is the distance of the members that are the nearest on the sphere, as for the lines of a `MultiLineString`,
+/// and not the least of the distances of the members on the spheroid, which can be another pair.
+std::optional<Float64> distanceOnSpheroid(const Geo::CollectionView & a, const Geo::CollectionView & b, GeographyDistanceState & state)
 {
-    return state.getSearch().distanceSpheroid(a, b);
+    GeometryView nearest_a;
+    GeometryView nearest_b;
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceSphere(x, y); };
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, nearest_a, nearest_b))
+        return std::nullopt;
+    return state.getSearch().distanceSpheroid(nearest_a, nearest_b);
 }
 
 std::optional<Float64> distanceOnSphere(const GeometryView & a, const GeometryView & b, GeographyDistanceState & state)
@@ -55,9 +63,15 @@ distanceOnSphereOfRadius(const GeometryView & a, const GeometryView & b, Float64
     return state.getSearch().distanceSphereWithRadius(a, b, radius);
 }
 
-bool isWithinDistanceOnSpheroid(const GeometryView & a, const GeometryView & b, Float64 distance, GeographyDistanceState & state)
+bool isWithinDistanceOnSpheroid(
+    const Geo::CollectionView & a, const Geo::CollectionView & b, Float64 distance, GeographyDistanceState & state)
 {
-    return state.getSearch().isWithinDistanceSpheroid(a, b, distance);
+    /// The same members as for the distance. If there are none, the distance is checked with empty geometries.
+    GeometryView nearest_a{Geo::Dimension::Pointlike, {}, Geo::GeometryType::Point};
+    GeometryView nearest_b = nearest_a;
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceSphere(x, y); };
+    GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, nearest_a, nearest_b);
+    return state.getSearch().isWithinDistanceSpheroid(nearest_a, nearest_b, distance);
 }
 
 bool isWithinDistanceOnSphere(const GeometryView & a, const GeometryView & b, Float64 distance, GeographyDistanceState & state)
@@ -199,8 +213,7 @@ The alias `ST_DistanceSpheroid` is this function of two geometries: the spheroid
              {"A polygon and points outside and inside of it",
               "SELECT round(distanceSpheroid('POLYGON((0 0,10 0,10 10,0 10,0 0))', 'POINT(15 5)'), 3) AS outside, "
               "round(distanceSpheroid('POLYGON((0 0,10 0,10 10,0 10,0 0))', 'POINT(5 5)'), 3) AS inside",
-              "554488.169\t0"}}),
-        withCollections({}, GeometryCollectionPolicy::Min));
+              "554488.169\t0"}}));
     registerPostGISAliases(factory, "distanceSpheroid", {"ST_DistanceSpheroid"});
 
     registerGeometryFunction<&distanceOnSphere, &distanceOnSphereOfRadius>(
@@ -247,8 +260,7 @@ The result is false if one of the geometries is empty, and if `distance` is nega
             {{"Paris and London are 343.9 km apart",
               "SELECT dWithinSpheroid('POINT(2.3522 48.8566)', 'POINT(-0.1276 51.5072)', 350000) AS within_350_km, "
               "dWithinSpheroid('POINT(2.3522 48.8566)', 'POINT(-0.1276 51.5072)', 340000) AS within_340_km",
-              "1\t0"}}),
-        withCollections({}, GeometryCollectionPolicy::Any));
+              "1\t0"}}));
 
     registerGeometryFunction<&isWithinDistanceOnSphere>(
         factory,

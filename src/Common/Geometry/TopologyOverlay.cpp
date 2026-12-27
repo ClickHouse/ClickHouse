@@ -1655,6 +1655,23 @@ void OverlayEngine::Impl::classify(const CollectionView & collection, Float64 sc
                 continue;
             result.views[dimension] = result.geometries[dimension].view(result.parts[dimension]);
         }
+
+        if (dimension == 2 && scale != 0)
+        {
+            /// The area is put on the precision grid here, as `reducePrecision` does it: what collapses disappears.
+            /// An area can be the result as it is (the other argument has none), and the union of the polygons
+            /// of a collection leaves a single polygon as it is, so no operation would do it later.
+            if (!edgeOverlay(result.views[2], nullptr, OperationUnion, fixedAttempt(scale), true, stage))
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "Cannot put the polygons of a geometry on a precision grid, the input is probably not valid: {}",
+                    failure);
+            std::swap(result.geometries[2], stage);
+            if (result.geometries[2].empty())
+                continue;
+            result.views[2] = result.geometries[2].view(result.parts[2]);
+        }
+
         result.has[dimension] = true;
         result.dimension = dimension;
     }
