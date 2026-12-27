@@ -697,12 +697,16 @@ namespace
     }
 
     /// If we have both JSON and named Tuples, change the Tuples to JSON, because it can hold any object.
+    /// It is not so for a JSON type with parameters, like JSON(a Int64), that a file can declare.
     void transformJSONAndNamedTuplesToJSON(DataTypes & data_types, TypeIndexesSet & type_indexes)
     {
         if (!type_indexes.contains(TypeIndex::Object) || !type_indexes.contains(TypeIndex::Tuple))
             return;
 
-        auto json_type = *std::ranges::find_if(data_types, [](const auto & type) { return isObject(type); });
+        DataTypePtr json_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+        if (std::ranges::none_of(data_types, [&](const auto & type) { return type->equals(*json_type); }))
+            return;
+
         for (auto & type : data_types)
         {
             const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());

@@ -39,6 +39,8 @@ d	Nullable(JSON)
 \N
 {"":2}
 {"a":1}
+([1])
+{"a":1}
 -- Variant
 d	Array(Variant(Int64, JSON))					
 ['{"":0}',1]

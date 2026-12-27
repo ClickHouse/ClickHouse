@@ -48,6 +48,10 @@ SELECT d FROM file(currentDatabase() || '_06493_{1,2}.jsonl', JSONEachRow) ORDER
 INSERT INTO FUNCTION file(currentDatabase() || '_06493_3.json', TSVRaw, 's String') SELECT '{"r":{"d":{"a":1}}}' SETTINGS engine_file_truncate_on_insert = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_06493_4.json', TSVRaw, 's String') SELECT '{"r":{"d":{"":2}}}' SETTINGS engine_file_truncate_on_insert = 1;
 SELECT d FROM file(currentDatabase() || '_06493_{3,4}.json', JSONObjectEachRow) ORDER BY toString(d) SETTINGS schema_inference_mode = 'union';
+-- A JSON type with parameters is not joined with a Tuple.
+INSERT INTO FUNCTION file(currentDatabase() || '_06493_5.jsonl', TSVRaw, 's String') SELECT '["d"]\n["JSON(a Int64)"]\n[{"a":1}]' SETTINGS engine_file_truncate_on_insert = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_06493_6.jsonl', TSVRaw, 's String') SELECT '["d"]\n["Tuple(a Array(Int64))"]\n[{"a":[1]}]' SETTINGS engine_file_truncate_on_insert = 1;
+SELECT d FROM file(currentDatabase() || '_06493_{5,6}.jsonl', JSONCompactEachRowWithNamesAndTypes) ORDER BY toString(d) SETTINGS schema_inference_mode = 'union', input_format_try_infer_variants = 1, input_format_with_types_use_header = 0;
 
 SELECT '-- Variant';
 DESC format(JSONEachRow, '{"d":[{"":0}, 1]}') SETTINGS input_format_try_infer_variants = 1;
