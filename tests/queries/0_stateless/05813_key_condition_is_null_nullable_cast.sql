@@ -146,7 +146,8 @@ SELECT count() FROM i64_kc_null WHERE CAST(intDiv(k, 0) AS Nullable(Int64)) IS N
 SELECT count() FROM i64_kc_null WHERE CAST(intDiv(k, 0) AS Nullable(Int64)) IS NOT DISTINCT FROM NULL; -- { serverError ILLEGAL_DIVISION }
 SELECT count() FROM i64n_kc_null WHERE CAST(intDiv(k, 0) AS Nullable(Int64)) IS NULL; -- { serverError ILLEGAL_DIVISION }
 -- A nullability-dropping inner cast under an outer Nullable cast raises on the NULL row.
-SELECT count() FROM i64n_kc_null WHERE CAST(CAST(k, 'Int64') AS Nullable(Int64)) IS NULL; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+-- Before #119079 the JIT drops the null flag in this cast. Use the interpreter to test that key pruning preserves the exception.
+SELECT count() FROM i64n_kc_null WHERE CAST(CAST(k, 'Int64') AS Nullable(Int64)) IS NULL SETTINGS compile_expressions = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
 
 -- ALWAYS_TRUE is exact: the implicit-projection / exact-count path must return the full row count.
 SELECT 'isNotNull(cast) exact count, implicit projections', count() FROM t_kc_null
