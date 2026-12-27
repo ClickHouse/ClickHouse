@@ -18,3 +18,8 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05507_p2.parquet', 'Parquet', '
 
 DESC file(currentDatabase() || '_05507_p{1,2}.parquet') SETTINGS schema_inference_mode = 'union', schema_inference_make_columns_nullable = 0;
 SELECT id, toTypeName(g), g FROM file(currentDatabase() || '_05507_p{1,2}.parquet') ORDER BY id SETTINGS schema_inference_mode = 'union', schema_inference_make_columns_nullable = 0;
+
+-- Distinct Geo types with the same storage layout in different files.
+INSERT INTO FUNCTION file(currentDatabase() || '_05507_ls.parquet', 'Parquet', 'id UInt32, g LineString') SELECT 1, [(0., 0.), (1., 1.)] SETTINGS engine_file_truncate_on_insert = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '_05507_mp.parquet', 'Parquet', 'id UInt32, g MultiPoint') SELECT 2, [(0., 0.), (1., 0.)] SETTINGS engine_file_truncate_on_insert = 1;
+SELECT id, toTypeName(g), wkt(g) FROM file(currentDatabase() || '_05507_{ls,mp}.parquet') ORDER BY id SETTINGS schema_inference_mode = 'union', schema_inference_make_columns_nullable = 0;

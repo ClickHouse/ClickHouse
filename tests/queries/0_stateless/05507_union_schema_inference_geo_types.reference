@@ -10,3 +10,5 @@ id	UInt32
 g	Geometry					
 1	Geometry	(1,2)
 2	Geometry	[[(0,0),(1,0),(1,1),(0,0)]]
+1	Geometry	LINESTRING(0 0,1 1)
+2	Geometry	MULTIPOINT((0 0),(1 0))

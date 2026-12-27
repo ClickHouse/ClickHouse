@@ -159,6 +159,9 @@ INSTANTIATE_TEST_SUITE_P(data_type,
             {"Nullable(Point) Point", "Nullable(Point)"},
             {"Nullable(Point) Polygon", "Geometry"},
             {"Array(Point) Array(Polygon)", "Array(Geometry)"},
+            {"LineString Ring", "Geometry"},
+            {"Polygon MultiLineString", "Geometry"},
+            {"Array(LineString) Array(Ring)", "Array(Geometry)"},
             {"Point Int32", nullptr},
         }
     )

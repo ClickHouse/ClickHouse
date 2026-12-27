@@ -1,6 +1,7 @@
 #include <Core/Block.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomGeo.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <IO/EmptyReadBuffer.h>
@@ -627,8 +628,9 @@ try
                     else
                     {
                         /// We already have column with such name.
-                        /// Check if types are the same.
-                        if (!type->equals(*it->second))
+                        /// Check if types are the same. Distinct Geo types with the same structure
+                        /// (e.g. `LineString` and `Ring`) are not the same.
+                        if (!type->equals(*it->second) || haveDistinctGeoTypesAtSamePosition(*type, *it->second))
                         {
                             /// If types are not the same, try to transform them according
                             /// to the format to find common type.
@@ -636,7 +638,7 @@ try
                             stateless_schema_reader->transformTypesFromDifferentFilesIfNeeded(it->second, new_type_copy);
 
                             /// If types are not the same after transform, we cannot do anything, throw an exception.
-                            if (!it->second->equals(*new_type_copy))
+                            if (!it->second->equals(*new_type_copy) || haveDistinctGeoTypesAtSamePosition(*it->second, *new_type_copy))
                                 throw Exception(
                                     ErrorCodes::TYPE_MISMATCH,
                                     "Automatically inferred type {} for column '{}'{} differs from type inferred from previous files: {}",

@@ -178,7 +178,8 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
                             continue;
 
                         /// Distinct Geo types have the common supertype `Geometry`, but they are not ambiguous.
-                        if (isGeoDataType(*variants[i]) && isGeoDataType(*variants[j]))
+                        /// The same for compound types with distinct Geo types inside, like `Array(Polygon)` and `Array(MultiPolygon)`.
+                        if (haveDistinctGeoTypesAtSamePosition(*variants[i], *variants[j]))
                             continue;
 
                         if (auto supertype = tryGetLeastSupertype(DataTypes{variants[i], variants[j]}))

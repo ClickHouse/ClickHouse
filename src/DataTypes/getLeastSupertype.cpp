@@ -395,7 +395,9 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
         bool all_equal = true;
         for (size_t i = 1, size = types.size(); i < size; ++i)
         {
-            if (!types[i]->equals(*types[0]))
+            /// Distinct Geo types with the same structure (e.g. `LineString` and `Ring`) are equal,
+            /// but they hold different kinds of geometries.
+            if (!types[i]->equals(*types[0]) || haveDistinctGeoTypesAtSamePosition(*types[i], *types[0]))
             {
                 all_equal = false;
                 break;
@@ -439,17 +441,25 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             return getLeastSupertype<on_error>(non_nothing_types);
     }
 
-    /// For Geo types (Point, MultiPoint, LineString, MultiLineString, Ring, Polygon, MultiPolygon, Geometry).
-    /// The common supertype of distinct Geo types is `Geometry`. If any of the types is not a Geo type,
-    /// or all of them are the same Geo type (possibly Nullable), the generic rules below apply.
+    /// For Geo types (Point, MultiPoint, LineString, MultiLineString, Ring, Polygon, MultiPolygon, GeometryCollection, Geometry).
+    /// The common supertype of distinct Geo types is `Geometry`. The common supertype of the same Geo type
+    /// with different nullability is this Geo type, `Nullable` if possible.
+    /// If any of the types is not a Geo type, the generic rules below apply.
     {
         bool all_geo = true;
+        bool have_nullable = false;
         DataTypePtr first_geo;
         bool all_same_geo = true;
 
         for (const auto & type : types)
         {
             DataTypePtr unwrapped = removeNullable(type);
+            have_nullable |= unwrapped.get() != type.get();
+
+            /// NULL value (i.e. Nullable(Nothing)).
+            if (typeid_cast<const DataTypeNothing *>(unwrapped.get()))
+                continue;
+
             if (!isGeoDataType(*unwrapped))
             {
                 all_geo = false;
@@ -458,12 +468,19 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
 
             if (!first_geo)
                 first_geo = unwrapped;
-            else if (!unwrapped->equals(*first_geo))
+            else if (unwrapped->getCustomName()->getName() != first_geo->getCustomName()->getName())
                 all_same_geo = false;
         }
 
-        if (all_geo && !all_same_geo)
-            return DataTypeFactory::instance().get("Geometry");
+        if (all_geo && first_geo)
+        {
+            if (!all_same_geo)
+                return DataTypeFactory::instance().get("Geometry");
+            if (!have_nullable)
+                return first_geo;
+            if (first_geo->canBeInsideNullable())
+                return makeNullable(first_geo);
+        }
     }
 
     /// For Arrays
