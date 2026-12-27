@@ -16,7 +16,7 @@ F="f_${DB}"
 POLICY="rp_${DB}"
 VB="${DB}_vb.allowed_vb"
 
-FORMS="sub tbl cte udf scalar ifscalar jg jgid glob tv tr ts mcte pvj pvt mcte2 tvs vb vbq vbs vr"
+FORMS="sub tbl cte udf scalar ifscalar jg jgid alias valias glob tv tr ts mcte pvj pvt mcte2 tvs vb vbq vbs vr"
 
 function cleanup()
 {
@@ -42,6 +42,8 @@ INSERT INTO allowed VALUES (1);
 CREATE TABLE allowed_dist AS allowed ENGINE = Distributed(test_cluster_two_shards, ${DB}, allowed);
 CREATE TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
 INSERT INTO allowed_join VALUES (1, 1);
+CREATE TABLE allowed_wide (tenant UInt8, ok UInt16) ENGINE = Join(ANY, LEFT, tenant);
+INSERT INTO allowed_wide VALUES (1, 2), (2, 257), (3, 1);
 CREATE VIEW pvj AS SELECT joinGet('allowed_join', 'ok', toUInt8({p:UInt8})) AS tenant;
 CREATE TABLE allowed_ts ENGINE = TimeSeries SETTINGS allow_experimental_time_series_table = 1;
 -- CREATE VIEW does not qualify the name of a temporary table: the query of allowed_vb names a bare allowed.
@@ -72,7 +74,7 @@ CREATE FUNCTION ${F} AS (t) -> t IN (SELECT tenant FROM allowed);
 -- The servers that a remote read reaches resolve a table name without a database in the default database of the user.
 CREATE USER ${U} NOT IDENTIFIED DEFAULT DATABASE ${DB};
 CREATE USER ${RO} NOT IDENTIFIED DEFAULT DATABASE ${DB} SETTINGS readonly = 1;
-GRANT SELECT ON ${DB}.allowed, SELECT ON ${DB}.allowed_dist, SELECT ON ${DB}.allowed_join, SELECT ON ${DB}.allowed_ts,
+GRANT SELECT ON ${DB}.allowed, SELECT ON ${DB}.allowed_dist, SELECT ON ${DB}.allowed_join, SELECT ON ${DB}.allowed_wide, SELECT ON ${DB}.allowed_ts,
     SELECT ON ${DB}.pvj, SELECT ON ${VB}, SELECT ON ${DB}.allowed_vr, SELECT ON ${DB}_other.allowed, SELECT ON ${DB}_star.* TO ${U}, ${RO};
 GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U};
 GRANT CREATE ARBITRARY TEMPORARY TABLE ON *.* TO ${U};
@@ -90,6 +92,9 @@ done
 ${CLICKHOUSE_CLIENT} --multiquery --query "${SETUP}
 ALTER TABLE protected_scalar ADD PROJECTION p (SELECT tenant, secret ORDER BY secret);
 ALTER TABLE protected_scalar MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
+ALTER TABLE protected_alias ADD COLUMN ok UInt8 ALIAS joinGet('allowed_wide', 'ok', tenant);
+-- A read through Merge computes an ALIAS column over a virtual column before the policy instead of expanding it there.
+ALTER TABLE protected_valias ADD COLUMN ok UInt8 ALIAS if(_table = '', 0, joinGet('allowed_wide', 'ok', tenant));
 CREATE VIEW v AS SELECT tenant, secret FROM protected_src;
 GRANT ${GRANTS} TO ${U}, ${RO};
 "
@@ -109,6 +114,9 @@ create_policy "${DB}.protected_scalar" "has((SELECT groupArray(tenant) FROM allo
 create_policy "${DB}.protected_ifscalar" "if(tenant > 0, has((SELECT groupArray(tenant) FROM allowed), tenant), 0)"
 create_policy "${DB}.protected_jg" "joinGet('allowed_join', 'ok', tenant) = 1"
 create_policy "${DB}.protected_jgid" "joinGet(allowed_join, 'ok', tenant) = 1"
+# The type of `ok` in `allowed_wide` decides whether the value of the column is cast to UInt8: 257 becomes 1.
+create_policy "${DB}.protected_alias" "ok != 1"
+create_policy "${DB}.protected_valias" "ok != 1"
 create_policy "${DB}.protected_glob" "tenant IN (SELECT tenant FROM allowed_dist WHERE tenant GLOBAL IN (SELECT tenant FROM allowed))"
 create_policy "${DB}.protected_tv" "tenant IN (SELECT tenant FROM view(SELECT tenant FROM allowed))"
 create_policy "${DB}.protected_tr" "tenant IN (SELECT tenant FROM remote('127.0.0.2', view(SELECT tenant FROM allowed), '${U}'))"
@@ -200,6 +208,15 @@ echo -n "D1b merge joinGet: "; session "
 CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
 INSERT INTO allowed_join VALUES (2, 1);
 SELECT secret FROM merge('${DB}', '^protected_jg\$') ORDER BY secret"
+# The reader's own read of the column still uses the temporary table (0).
+for form in alias valias; do
+    echo -n "D1c merge ${form}: "; session "
+CREATE TEMPORARY TABLE allowed_wide (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
+SELECT secret FROM merge('${DB}', '^protected_${form}\$') ORDER BY secret"
+    echo -n "D1d merge ${form}, the column in the reader's query: "; session "
+CREATE TEMPORARY TABLE allowed_wide (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
+SELECT arrayJoin([secret, toString(ok)]) FROM merge('${DB}', '^protected_${form}\$') ORDER BY ALL DESC"
+done
 for inline in 1 0; do
     echo -n "D2 view, analyzer_inline_views = ${inline}: "
     native "${U}" allowed "SELECT secret FROM v ORDER BY secret SETTINGS analyzer_inline_views = ${inline}" 2
@@ -215,8 +232,19 @@ PR_SETTINGS="enable_parallel_replicas = 1, parallel_replicas_for_non_replicated_
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost', automatic_parallel_replicas_mode = 0"
 for plan_based in 0 1; do
     echo -n "D5 parallel replicas, parallel_replicas_plan_based = ${plan_based}: "
-    native "${U}" allowed "SELECT secret FROM protected_sub ORDER BY secret SETTINGS ${PR_SETTINGS}, parallel_replicas_plan_based = ${plan_based}" 2
+    native "${U}" allowed "SELECT secret FROM protected_sub ORDER BY secret SETTINGS ${PR_SETTINGS}, parallel_replicas_plan_based = ${plan_based}, log_comment = 'D5'" 2
 done
+echo -n "D5 reads that used parallel replicas (2): "
+for _ in $(seq 1 60); do
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+    used=$(${CLICKHOUSE_CLIENT} --query "
+        SELECT count() FROM system.query_log
+        WHERE current_database = currentDatabase() AND log_comment = 'D5' AND type = 'QueryFinish' AND is_initial_query
+            AND event_date >= yesterday() AND ProfileEvents['ParallelReplicasUsedCount'] > 0")
+    [ "${used}" -ge 2 ] && break
+    sleep 0.5
+done
+echo "${used}"
 
 echo "-- N: what the server and the reader's own query read is unchanged"
 echo -n "N1 the reader's external table (2 3): "; native "${U}" allowed "SELECT tenant FROM allowed ORDER BY tenant" "2

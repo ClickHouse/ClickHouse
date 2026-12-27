@@ -1842,7 +1842,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                         is_smallest_column_requested,
                         aliases,
                         cast_drifted_columns,
-                        child_dependency_names);
+                        child_dependency_names,
+                        row_policy_data_opt ? row_policy_data_opt->getContext() : nullptr);
 
                 if (can_cache && !is_smallest_column_requested)
                 {
@@ -2186,7 +2187,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     bool & is_smallest_column_requested,
     Aliases & aliases,
     bool cast_drifted_columns,
-    const NameSet & child_dependency_names) const
+    const NameSet & child_dependency_names,
+    const ContextPtr & policy_context) const
 {
     const auto & [database_name, storage, storage_lock, table_name, _] = storage_with_lock_and_name;
     const StorageID current_storage_id = storage->getStorageID();
@@ -2404,8 +2406,10 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 {
                     QueryTreeNodePtr fake_node = std::make_shared<IdentifierNode>(Identifier{column});
 
+                    ContextPtr column_policy_context = child_dependency_names.contains(column) ? policy_context : nullptr;
+
                     QueryAnalysisPass query_analysis_pass(modified_query_info.table_expression);
-                    query_analysis_pass.run(fake_node, modified_context);
+                    query_analysis_pass.run(fake_node, column_policy_context ? column_policy_context : modified_context);
 
                     /// An ALIAS column resolves to a ColumnNode carrying its expression, a subcolumn
                     /// of one to a FunctionNode that owns no expression of its own.
@@ -2420,7 +2424,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                     visitor.visit(column_node);
 
                     column_name_to_node.emplace(column, column_node);
-                    aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST() });
+                    aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST(), .policy_context = column_policy_context });
                     add_subcolumn_of_owning_alias();
                 }
                 else
@@ -2830,7 +2834,7 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
 
         ASTPtr expanded_expr = expr->clone();
         replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(expanded_expr, storage_columns, {});
-        replaceAliasColumnsInQuery(expanded_expr, columns_with_virtuals, {}, local_context);
+        replaceAliasColumnsInQuery(expanded_expr, columns_with_virtuals, {}, policy_context);
 
         RequiredSourceColumnsVisitor::Data required_columns_data;
         RequiredSourceColumnsVisitor(required_columns_data).visit(expanded_expr);
@@ -3299,8 +3303,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
         for (const auto & alias : aliases)
         {
             ActionsDAG actions_dag(pipe_columns);
+            const auto & alias_context = alias.policy_context ? alias.policy_context : local_context;
 
-            QueryTreeNodePtr query_tree = buildQueryTree(alias.expression, local_context);
+            QueryTreeNodePtr query_tree = buildQueryTree(alias.expression, alias_context);
             query_tree->setAlias(alias.name);
 
             /// `ALIAS` expressions are stored SQL: read table names in them as written.
@@ -3310,7 +3315,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 /*replaced_storage_=*/ nullptr,
                 /*view_source_in_subqueries_=*/ false,
                 /*allow_compound_table_identifier_qualification_=*/ false);
-            query_analysis_pass.run(query_tree, local_context);
+            query_analysis_pass.run(query_tree, alias_context);
 
             /// On the query info cache path nothing registered this expression's sets.
             collectSets(query_tree, *modified_query_info.planner_context);

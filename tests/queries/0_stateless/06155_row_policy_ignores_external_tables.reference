@@ -7,6 +7,8 @@ A1 scalar: t1
 A1 ifscalar: t1
 A1 jg: t1
 A1 jgid: t1
+A1 alias: t1
+A1 valias: t1
 A1 glob: t1
 A1 tv: t1
 A1 tr: t1
@@ -41,6 +43,10 @@ C own external table: 2
 -- D: every consumer of the policy ignores the external table (t1)
 D1 merge: t1
 D1b merge joinGet: t1
+D1c merge alias: t1
+D1d merge alias, the column in the reader's query: t1 0
+D1c merge valias: t1
+D1d merge valias, the column in the reader's query: t1 0
 D2 view, analyzer_inline_views = 1: t1
 D2 view, analyzer_inline_views = 0: t1
 D3 mergeTreeProjection: t1
@@ -48,6 +54,7 @@ D4 remote, prefer_localhost_replica = 0: t1
 D4 remote, prefer_localhost_replica = 1: t1
 D5 parallel replicas, parallel_replicas_plan_based = 0: t1
 D5 parallel replicas, parallel_replicas_plan_based = 1: t1
+D5 reads that used parallel replicas (2): 2
 -- N: what the server and the reader's own query read is unchanged
 N1 the reader's external table (2 3): 2 3
 N2 the reader's own IN reads it, the policy does not (0): 0
