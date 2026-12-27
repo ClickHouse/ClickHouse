@@ -4,6 +4,7 @@
 #include <Common/Exception.h>
 #include <Common/Logger.h>
 
+#include <cstdio>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -64,11 +65,22 @@ UInt64 getBlockDeviceReadAheadBytes([[maybe_unused]] const String & device_id);
 /// Returns mount point of filesystem where absolute_path (must exist) is located
 std::filesystem::path getMountPoint(std::filesystem::path absolute_path);
 
+/// Reads the next mount-table entry from `file` (any option length), decoding the kernel's field
+/// escapes; false at end of file, skipping blank, comment and malformed lines.
+bool readMountTableEntry(FILE * file, String & device, String & mount_point, String & fs_type);
+
 /// Returns name of filesystem mounted to mount_point
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
 String getFilesystemName([[maybe_unused]] const String & mount_point);
+
+/// Tells the filesystem type the given directory resides on - e.g. "ext4" or "xfs" - by picking
+/// the longest matching mount point from /proc/self/mounts. Returns an empty string when no
+/// mount point covers `directory`, and always on platforms without /proc.
+String getDirectoryFilesystemType([[maybe_unused]] const std::string & directory);
+/// The same, reading the mount table from `mounts_file_path` (in the format of `/proc/self/mounts`).
+String getDirectoryFilesystemType(const std::string & directory, const std::string & mounts_file_path);
 
 struct statvfs getStatVFS(String path);
 
