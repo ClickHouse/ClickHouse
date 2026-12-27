@@ -97,7 +97,8 @@ StoragePrometheusQuery::parseArgumentsOnly(ASTs & args, const ContextPtr & conte
         if (args.size() == min_num_args)
         {
             /// prometheusQuery( '[my_db.]my_time_series_table', ... )
-            auto table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            auto table_name = getStringConstArgument(args[argument_index], context, "table_name");
+            ++argument_index;
             auto qualified_name = QualifiedTableName::tryParseFromString(table_name).value_or(QualifiedTableName{.database = {}, .table = table_name});
             time_series_storage_id.database_name = qualified_name.database;
             time_series_storage_id.table_name = qualified_name.table;
@@ -105,26 +106,33 @@ StoragePrometheusQuery::parseArgumentsOnly(ASTs & args, const ContextPtr & conte
         else
         {
             /// prometheusQuery( 'mydb', 'my_time_series_table', ... )
-            time_series_storage_id.database_name = getStringConstArgument(args[argument_index++], context, "database_name");
-            time_series_storage_id.table_name = getStringConstArgument(args[argument_index++], context, "table_name");
+            time_series_storage_id.database_name = getStringConstArgument(args[argument_index], context, "database_name");
+            ++argument_index;
+            time_series_storage_id.table_name = getStringConstArgument(args[argument_index], context, "table_name");
+            ++argument_index;
         }
     }
 
     Arguments parsed_args;
     parsed_args.time_series_storage_id = resolveTimeSeriesTableArgument(std::move(time_series_storage_id), context, stored_definition);
-    parsed_args.promql_query = getStringConstArgument(args[argument_index++], context, "promql_query");
+    parsed_args.promql_query = getStringConstArgument(args[argument_index], context, "promql_query");
+    ++argument_index;
 
     if (over_range)
     {
         parsed_args.mode = PrometheusQueryEvaluationMode::QUERY_RANGE;
-        parsed_args.start_time = evaluateConstantExpressionAsColumn(args[argument_index++], context);
-        parsed_args.end_time = evaluateConstantExpressionAsColumn(args[argument_index++], context);
-        parsed_args.step = evaluateConstantExpressionAsColumn(args[argument_index++], context);
+        parsed_args.start_time = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
+        parsed_args.end_time = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
+        parsed_args.step = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
     }
     else
     {
         parsed_args.mode = PrometheusQueryEvaluationMode::QUERY;
-        parsed_args.start_time = evaluateConstantExpressionAsColumn(args[argument_index++], context);
+        parsed_args.start_time = evaluateConstantExpressionAsColumn(args[argument_index], context);
+        ++argument_index;
     }
 
     chassert(argument_index == args.size());
