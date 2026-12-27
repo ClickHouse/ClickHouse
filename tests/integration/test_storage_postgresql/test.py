@@ -2108,6 +2108,27 @@ def test_postgres_bytea(started_cluster):
     cursor.execute("DROP ROLE bytea_user")
 
 
+def test_postgres_bytea_array_domain_copy(started_cluster):
+    # A domain over `bytea[]` is inferred as `Nullable(String)`, so it is copied in its text form, not as a scalar `bytea`.
+    cursor = started_cluster.postgres_conn.cursor()
+    cursor.execute("DROP TABLE IF EXISTS test_bytea_array_src, test_bytea_array_dst")
+    cursor.execute("DROP DOMAIN IF EXISTS bytea_array_domain")
+    cursor.execute("CREATE DOMAIN bytea_array_domain AS bytea[]")
+    cursor.execute("CREATE TABLE test_bytea_array_src (a bytea_array_domain)")
+    cursor.execute("CREATE TABLE test_bytea_array_dst (a bytea_array_domain)")
+    cursor.execute("INSERT INTO test_bytea_array_src VALUES (ARRAY[decode('deadbeef', 'hex')])")
+
+    def func(table):
+        return f"postgresql('postgres1:5432', 'postgres', '{table}', 'postgres', '{pg_pass}')"
+
+    node1.query(f"INSERT INTO FUNCTION {func('test_bytea_array_dst')} SELECT * FROM {func('test_bytea_array_src')}")
+    cursor.execute("SELECT encode(a[1], 'hex') FROM test_bytea_array_dst")
+    assert cursor.fetchall() == [("deadbeef",)]
+
+    cursor.execute("DROP TABLE test_bytea_array_src, test_bytea_array_dst")
+    cursor.execute("DROP DOMAIN bytea_array_domain")
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

@@ -538,9 +538,10 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
     {
         const auto * nullable = typeid_cast<const ColumnNullable *>(&column);
         const auto bytes = (nullable ? nullable->getNestedColumn() : column).getDataAt(row);
-        writeCString("'\\x", out);
+        /// Not a `'\x...'::bytea` literal: a backslash in a string constant is an escape if `standard_conforming_strings` is off.
+        writeCString("decode('", out);
         writeString(hexString(bytes.data(), bytes.size()), out);
-        writeCString("'::bytea", out);
+        writeCString("', 'hex')", out);
         return;
     }
 

@@ -124,22 +124,24 @@ void PostgreSQLSource<T>::prepareBytea()
     columns.resize(sample_block.columns());
 
     NameSet names;
+    VectorWithMemoryTracking<bool> decode(columns.size());
     for (size_t i = 0; i < columns.size(); ++i)
     {
+        /// A column whose shape differs from the remote one, e.g. `String` over `bytea[]`, is read in its text form.
         const auto & column = sample_block.getByPosition(i);
-        columns[i] = columns[i] && canHoldBytea(column.type);
-        if (!columns[i])
+        if (!canHoldBytea(column.type, columns[i]))
             continue;
 
+        decode[i] = true;
         names.insert(column.name);
-        if (description.types[i].first == ExternalResultDescription::ValueType::vtArray)
+        if (columns[i] == ByteaKind::Array)
             preparePostgreSQLArrayInfo(array_info, i, column.type, /* decode_bytea = */ true);
     }
 
     if (names.empty())
         return;
 
-    bytea_columns = std::move(columns);
+    bytea_columns = std::move(decode);
 
     if (bytea_options.rewrite_query)
     {

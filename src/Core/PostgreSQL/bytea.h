@@ -22,13 +22,28 @@ class WriteBuffer;
 
 pg_conn * getLibpqConnection(const pqxx::dbtransaction & tx);
 
-/// `String`, `FixedString`, and arrays of them: the types that a `bytea` or `bytea[]` column is read into as bytes.
+/// The type of a remote column, as far as `bytea` is concerned.
+enum class ByteaKind : UInt8
+{
+    None,
+    /// `bytea` or a domain over it.
+    Scalar,
+    /// `bytea[]` or a domain over it.
+    Array,
+};
+
+/// `String`, `FixedString`, and arrays of them: the types that a `bytea` or `bytea[]` column can be read into as bytes.
 bool canHoldBytea(const DataTypePtr & type);
+
+/// Whether a column of `type` holds the values of a remote column of `kind` as bytes: `String` or `FixedString` for `bytea`,
+/// and an array of them for `bytea[]`. If the shapes differ, e.g. a `String` column over `bytea[]`, the values are
+/// transferred in their text form, as for any other type.
+bool canHoldBytea(const DataTypePtr & type, ByteaKind kind);
 
 /// For every column of the result of `query`: whether its type is `bytea` or `bytea[]` (or a domain over them).
 /// The query is only prepared and described, not executed, so this needs no privileges on the table.
 /// Empty if the server does not describe queries (ClickHouse itself, which has no `bytea`).
-VectorWithMemoryTracking<bool> describeByteaColumns(pqxx::dbtransaction & tx, const String & query);
+VectorWithMemoryTracking<ByteaKind> describeByteaColumns(pqxx::dbtransaction & tx, const String & query);
 
 /// Converts the text form of a `bytea` value, in any of the two formats of `bytea_output`, into the bytes.
 void decodeBytea(std::string_view text, String & result);

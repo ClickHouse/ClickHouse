@@ -57,7 +57,20 @@ bool canHoldBytea(const DataTypePtr & type)
     return isStringOrFixedString(removeNullable(nested));
 }
 
-VectorWithMemoryTracking<bool> describeByteaColumns(pqxx::dbtransaction & tx, const String & query)
+bool canHoldBytea(const DataTypePtr & type, ByteaKind kind)
+{
+    switch (kind)
+    {
+        case ByteaKind::None:
+            return false;
+        case ByteaKind::Scalar:
+            return isStringOrFixedString(removeNullable(type));
+        case ByteaKind::Array:
+            return isArray(type) && canHoldBytea(type);
+    }
+}
+
+VectorWithMemoryTracking<ByteaKind> describeByteaColumns(pqxx::dbtransaction & tx, const String & query)
 {
     /// The unnamed statement: it is replaced by the next one and does not have to be deallocated.
     tx.conn().prepare(query.c_str());
@@ -70,7 +83,7 @@ VectorWithMemoryTracking<bool> describeByteaColumns(pqxx::dbtransaction & tx, co
         throw pqxx::failure(fmt::format(
             "Cannot get the types of the columns from PostgreSQL: {} (in query: {})", PQerrorMessage(connection), query));
 
-    VectorWithMemoryTracking<bool> result;
+    VectorWithMemoryTracking<ByteaKind> result;
     if (!description)
         return result;
 
@@ -79,7 +92,12 @@ VectorWithMemoryTracking<bool> describeByteaColumns(pqxx::dbtransaction & tx, co
     for (int i = 0; i < num_columns; ++i)
     {
         const Oid type = PQftype(description.get(), i);
-        result.push_back(type == BYTEA_OID || type == BYTEA_ARRAY_OID);
+        if (type == BYTEA_OID)
+            result.push_back(ByteaKind::Scalar);
+        else if (type == BYTEA_ARRAY_OID)
+            result.push_back(ByteaKind::Array);
+        else
+            result.push_back(ByteaKind::None);
     }
     return result;
 }

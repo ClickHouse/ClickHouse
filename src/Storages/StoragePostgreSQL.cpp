@@ -399,10 +399,10 @@ public:
                 {
                     WriteBufferFromOwnString ostr;
 
-                    if (inserter->isBytea(j) && canHoldBytea(data_types[j]))
+                    if (const auto bytea_kind = inserter->byteaKind(j); canHoldBytea(data_types[j], bytea_kind))
                     {
                         const Field value = (*columns[j])[i];
-                        if (isArray(data_types[j]))
+                        if (bytea_kind == ByteaKind::Array)
                             writeByteaArray(value.safeGet<Array>(), ostr);
                         else
                             writeBytea(value.safeGet<String>(), ostr);
@@ -570,7 +570,7 @@ private:
     {
         pqxx::connection & connection;
         pqxx::work tx;
-        VectorWithMemoryTracking<bool> bytea_columns;
+        VectorWithMemoryTracking<ByteaKind> bytea_columns;
 
         Inserter(pqxx::connection & connection_, const String & describe_query)
             : connection(connection_)
@@ -580,7 +580,10 @@ private:
                 bytea_columns = describeByteaColumns(tx, describe_query);
         }
 
-        [[nodiscard]] bool isBytea(size_t column) const { return column < bytea_columns.size() && bytea_columns[column]; }
+        [[nodiscard]] ByteaKind byteaKind(size_t column) const
+        {
+            return column < bytea_columns.size() ? bytea_columns[column] : ByteaKind::None;
+        }
 
         virtual ~Inserter() = default;
 
