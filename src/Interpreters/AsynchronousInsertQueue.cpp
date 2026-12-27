@@ -46,6 +46,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <Parsers/queryNormalization.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
@@ -783,18 +784,30 @@ bool insertUsesClientIdentity(const StoragePtr & table, const ContextPtr & conte
 /// Whether `query`, the query of a materialized view whose source is `source`, reads anything but the inserted block:
 /// a table function (e.g. `numbers`), a table other than the source, or a table named by the right operand of `IN`,
 /// in the query itself or in its subqueries (including scalar ones). Tables without a database are resolved in
-/// `default_database`.
-bool viewQueryReadsTables(const IAST & query, const StorageID & source, const String & default_database)
+/// `default_database`. The view reads the inserted block instead of the source only where the source is the table in
+/// `FROM` of the view's query (or of a subquery in that `FROM`): elsewhere, e.g. in a scalar subquery, in the subquery of
+/// `IN` or on the right side of `JOIN`, the source is read like any other table, with the reads charged to the quota.
+bool viewQueryReadsTables(const IAST & query, const StorageID & source, const String & default_database, bool source_is_block = true)
 {
     if (const auto * table_expression = query.as<ASTTableExpression>())
     {
         if (table_expression->table_function)
             return true;
         if (table_expression->subquery)
-            return viewQueryReadsTables(*table_expression->subquery, source, default_database);
+        {
+            /// A subquery in `FROM` reads the inserted block where the query itself would.
+            for (const auto & child : table_expression->subquery->children)
+            {
+                if (child && viewQueryReadsTables(*child, source, default_database, source_is_block))
+                    return true;
+            }
+            return false;
+        }
         if (const auto * identifier = table_expression->database_and_table_name
                 ? table_expression->database_and_table_name->as<ASTTableIdentifier>() : nullptr)
         {
+            if (!source_is_block)
+                return true;
             auto table_id = identifier->getTableId();
             if (table_id.database_name.empty())
                 table_id.database_name = default_database;
@@ -805,6 +818,19 @@ bool viewQueryReadsTables(const IAST & query, const StorageID & source, const St
     /// A table identifier outside a table expression, e.g. the right operand of `IN` with the default database added.
     if (query.as<ASTTableIdentifier>())
         return true;
+    /// A subquery outside `FROM` (scalar, `IN`, `EXISTS`) reads the source table itself.
+    if (query.as<ASTSubquery>())
+        source_is_block = false;
+    if (const auto * tables = query.as<ASTTablesInSelectQuery>())
+    {
+        /// Only the first table of `FROM` is replaced with the inserted block, the joined ones are read.
+        for (size_t i = 0; i < tables->children.size(); ++i)
+        {
+            if (tables->children[i] && viewQueryReadsTables(*tables->children[i], source, default_database, source_is_block && i == 0))
+                return true;
+        }
+        return false;
+    }
     if (const auto * function = query.as<ASTFunction>())
     {
         /// The right operand of `IN` that names a table (`x IN t`, `x IN db.t`) is a plain identifier.
@@ -814,17 +840,17 @@ bool viewQueryReadsTables(const IAST & query, const StorageID & source, const St
         /// `dictGetKeys` scans the dictionary with a pipeline whose reads are charged to the quota.
         if (function->name == "dictGetKeys")
             return true;
-        /// A user-defined SQL function reads whatever its body reads.
+        /// A user-defined SQL function reads whatever its body reads, and its body has no inserted block.
         if (auto definition = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
         {
-            if (viewQueryReadsTables(*definition, source, default_database))
+            if (viewQueryReadsTables(*definition, source, default_database, /*source_is_block=*/ false))
                 return true;
         }
     }
 
     for (const auto & child : query.children)
     {
-        if (child && viewQueryReadsTables(*child, source, default_database))
+        if (child && viewQueryReadsTables(*child, source, default_database, source_is_block))
             return true;
     }
     return false;
@@ -2293,16 +2319,16 @@ Chunk AsynchronousInsertQueue::processEntriesWithParsing(
         auto buffer = std::make_unique<ReadBufferFromString>(*bytes);
         executor.setQueryParameters(entry->query_parameters);
 
-        size_t result_bytes_before = has_quota ? executor.getResultBytes() : 0;
         size_t num_rows = executor.execute(*buffer, num_bytes);
 
         if (has_quota && num_rows)
         {
             /// The rows are charged before they are written, like a synchronous insert charges a block when it enters
-            /// the pipeline. The bytes are the size of the parsed columns, which is what a synchronous insert charges.
+            /// the pipeline. The bytes are the size of the parsed chunks of this entry, which is what a synchronous insert
+            /// charges, independent of the entries of the other clients accumulated in the same columns.
             try
             {
-                entry->chargeQuota(num_rows, executor.getResultBytes() - result_bytes_before);
+                entry->chargeQuota(num_rows, executor.getLastExecuteBytes());
             }
             catch (const Exception & e)
             {
