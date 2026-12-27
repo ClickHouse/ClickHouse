@@ -49,14 +49,15 @@ SELECT sum(c) FROM (SELECT count() AS c FROM custom_key_alias)
 SETTINGS parallel_replicas_custom_key = 'a_plain', parallel_replicas_mode = 'custom_key_sampling';
 
 -- An array column on the right-hand side of `IN` is not a table, so it keeps working in the custom key.
+-- `IN` over an array column is `Nullable`, and a nullable custom key is rejected, hence `assumeNotNull`.
 CREATE TABLE custom_key_array (a UInt64, arr Array(UInt64)) ENGINE = MergeTree ORDER BY a;
 INSERT INTO custom_key_array SELECT number, [number % 3] FROM numbers(100);
 
 SELECT sum(c) FROM (SELECT count() AS c FROM custom_key_array)
-SETTINGS parallel_replicas_custom_key = 'a IN arr', parallel_replicas_mode = 'custom_key_sampling';
+SETTINGS parallel_replicas_custom_key = 'assumeNotNull(a IN arr)', parallel_replicas_mode = 'custom_key_sampling';
 
 SELECT sum(c) FROM (SELECT count() AS c FROM cluster(test_cluster_one_shard_three_replicas_localhost, currentDatabase(), custom_key_array))
-SETTINGS parallel_replicas_custom_key = 'a IN arr', parallel_replicas_mode = 'custom_key_sampling';
+SETTINGS parallel_replicas_custom_key = 'assumeNotNull(a IN arr)', parallel_replicas_mode = 'custom_key_sampling';
 
 DROP TABLE custom_key_alias;
 DROP TABLE custom_key_alias_set;

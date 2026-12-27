@@ -52,8 +52,9 @@ SETTINGS parallel_replicas_custom_key = 'z.c', parallel_replicas_mode = 'custom_
 
 -- An array column on the right-hand side of `IN` is allowed, but a qualified name of a table is not,
 -- even if a column of the table has the name of that table (`one` and `system.one`).
+-- `IN` over an array column is `Nullable`, and a nullable custom key is rejected, hence `assumeNotNull`.
 SELECT count() FROM custom_key_alias_subcolumn
-SETTINGS parallel_replicas_custom_key = 'x IN one', parallel_replicas_mode = 'custom_key_sampling';
+SETTINGS parallel_replicas_custom_key = 'assumeNotNull(x IN one)', parallel_replicas_mode = 'custom_key_sampling';
 
 SELECT count() FROM custom_key_alias_subcolumn
 SETTINGS parallel_replicas_custom_key = 'x IN system.one', parallel_replicas_mode = 'custom_key_sampling'; -- { serverError BAD_ARGUMENTS }

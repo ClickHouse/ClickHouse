@@ -21,8 +21,9 @@ SET serialize_query_plan = 0;
 SELECT sum(c) FROM (SELECT count() AS c FROM t_custom_key_in_lambda)
 SETTINGS parallel_replicas_custom_key = 'arrayCount(z -> a IN z, arrs)', parallel_replicas_mode = 'custom_key_sampling';
 
+-- `IN` over an array column is `Nullable`, and a nullable custom key is rejected, hence `assumeNotNull`.
 SELECT sum(c) FROM (SELECT count() AS c FROM t_custom_key_in_lambda)
-SETTINGS parallel_replicas_custom_key = 'a IN t_custom_key_in_lambda.arr', parallel_replicas_mode = 'custom_key_sampling';
+SETTINGS parallel_replicas_custom_key = 'assumeNotNull(a IN t_custom_key_in_lambda.arr)', parallel_replicas_mode = 'custom_key_sampling';
 
 -- A lambda argument does not hide a table with the same name outside of the lambda.
 SELECT count() FROM t_custom_key_in_lambda
