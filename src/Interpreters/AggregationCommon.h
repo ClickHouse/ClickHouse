@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Core/Defines.h>
@@ -205,8 +207,22 @@ void fillFixedBatchOrdered(size_t num_rows, const char * source, char * dest)
     }
 }
 
-/// Packs rows [begin, end) in clause order after `offset` zero bytes, which is the layout of the nullable
-/// `packFixed` for a row without NULLs. Element `i` of `out` is row `begin + i`.
+/// Precondition: `half < size <= 2 * half`. Fixed-size copies avoid a runtime-size `memcpy` per row.
+template <size_t half, typename Key>
+void fillFixedBatchOrderedOverlapping(size_t num_rows, size_t size, const char * source, char * dest)
+{
+    const size_t tail = size - half;
+    for (size_t i = 0; i < num_rows; ++i)
+    {
+        memcpy(dest, source, half);
+        memcpy(dest + tail, source + tail, half);
+        source += size;
+        dest += sizeof(Key);
+    }
+}
+
+/// Packs rows [begin, end) in clause order after `offset` zero bytes. Matches `packFixed` (`offset = 0`) and nullable
+/// `packFixed` on rows without NULLs. Element `i` of `out` is row `begin + i`.
 template <typename Key>
 void packFixedBatchOrdered(
     size_t keys_size, const ColumnRawPtrs & key_columns, const Sizes & key_sizes, size_t offset,
@@ -227,8 +243,15 @@ void packFixedBatchOrdered(
             case 4: fillFixedBatchOrdered<4, Key>(num_rows, source, dest); break;
             case 8: fillFixedBatchOrdered<8, Key>(num_rows, source, dest); break;
             case 16: fillFixedBatchOrdered<16, Key>(num_rows, source, dest); break;
+            case 3: fillFixedBatchOrderedOverlapping<2, Key>(num_rows, size, source, dest); break;
+            case 5: case 6: case 7: fillFixedBatchOrderedOverlapping<4, Key>(num_rows, size, source, dest); break;
             default:
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected key size {} for batch packing", size);
+                if (size > 8 && size < 16)
+                    fillFixedBatchOrderedOverlapping<8, Key>(num_rows, size, source, dest);
+                else if (size > 16 && size <= 32)
+                    fillFixedBatchOrderedOverlapping<16, Key>(num_rows, size, source, dest);
+                else
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected key size {} for batch packing", size);
         }
         dest += size;
     }
@@ -272,11 +295,35 @@ static NO_INLINE Key packFixedLongestFirst(
     return key;
 }
 
+/// The data of the fixed-size key columns, as `packFixed` takes it. Each column of a key of `N` bytes takes at least one
+/// byte, so there are at most `N` columns.
+template <size_t N>
+using FixedColumnsData = std::array<const char *, N>;
+
+template <size_t N>
+void fillFixedColumnsData(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, FixedColumnsData<N> & res)
+{
+    if (key_columns.size() > N)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Too many fixed-size key columns: {} for a key of {} bytes", key_columns.size(), N);
+    for (size_t j = 0; j < key_columns.size(); ++j)
+    {
+        const auto * column = static_cast<const ColumnFixedSizeHelper *>(key_columns[j]);
+        switch (key_sizes[j])
+        {
+            case 1: res[j] = column->getRawDataBegin<1>(); break;
+            case 2: res[j] = column->getRawDataBegin<2>(); break;
+            case 4: res[j] = column->getRawDataBegin<4>(); break;
+            case 8: res[j] = column->getRawDataBegin<8>(); break;
+            default: res[j] = column->getRawDataBegin<1>(); break;
+        }
+    }
+}
+
 /// Pack into a binary blob of type T a set of fixed-size keys. Granted that all the keys fit into the
 /// binary blob, they are disposed in it consecutively.
 template <typename T, bool has_low_cardinality = false>
 static inline T ALWAYS_INLINE packFixed(
-    size_t i, size_t keys_size, const ColumnRawPtrs & key_columns, const Sizes & key_sizes,
+    size_t i, size_t keys_size, const char * const * columns_data, const Sizes & key_sizes,
     const ColumnRawPtrs * low_cardinality_positions [[maybe_unused]] = nullptr,
     const Sizes * low_cardinality_sizes [[maybe_unused]] = nullptr)
 {
@@ -287,7 +334,7 @@ static inline T ALWAYS_INLINE packFixed(
     for (size_t j = 0; j < keys_size; ++j)
     {
         size_t index = i;
-        const IColumn * column = key_columns[j];
+        const char * data = columns_data[j];
         if constexpr (has_low_cardinality)
         {
             if (const IColumn * positions = (*low_cardinality_positions)[j])
@@ -307,33 +354,33 @@ static inline T ALWAYS_INLINE packFixed(
         {
             case 1:
                 {
-                    memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(column)->getRawDataBegin<1>() + index, 1);
+                    memcpy(bytes + offset, data + index, 1);
                     offset += 1;
                 }
                 break;
             case 2:
                 if constexpr (sizeof(T) >= 2)   /// To avoid warning about memcpy exceeding object size.
                 {
-                    memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(column)->getRawDataBegin<2>() + index * 2, 2);
+                    memcpy(bytes + offset, data + index * 2, 2);
                     offset += 2;
                 }
                 break;
             case 4:
                 if constexpr (sizeof(T) >= 4)
                 {
-                    memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(column)->getRawDataBegin<4>() + index * 4, 4);
+                    memcpy(bytes + offset, data + index * 4, 4);
                     offset += 4;
                 }
                 break;
             case 8:
                 if constexpr (sizeof(T) >= 8)
                 {
-                    memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(column)->getRawDataBegin<8>() + index * 8, 8);
+                    memcpy(bytes + offset, data + index * 8, 8);
                     offset += 8;
                 }
                 break;
             default:
-                memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(column)->getRawDataBegin<1>() + index * key_sizes[j], key_sizes[j]);
+                memcpy(bytes + offset, data + index * key_sizes[j], key_sizes[j]);
                 offset += key_sizes[j];
         }
     }
@@ -344,7 +391,7 @@ static inline T ALWAYS_INLINE packFixed(
 /// Similar as above but supports nullable values.
 template <typename T>
 static inline T ALWAYS_INLINE packFixed(
-    size_t i, size_t keys_size, const ColumnRawPtrs & key_columns, const Sizes & key_sizes,
+    size_t i, size_t keys_size, const char * const * columns_data, const Sizes & key_sizes,
     const KeysNullMap<T> & bitmap)
 {
     union
@@ -380,26 +427,28 @@ static inline T ALWAYS_INLINE packFixed(
         if (is_null)
             continue;
 
+        const char * data = columns_data[j];
+
         switch (key_sizes[j])
         {
             case 1:
-                memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(key_columns[j])->getRawDataBegin<1>() + i, 1);
+                memcpy(bytes + offset, data + i, 1);
                 offset += 1;
                 break;
             case 2:
-                memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(key_columns[j])->getRawDataBegin<2>() + i * 2, 2);
+                memcpy(bytes + offset, data + i * 2, 2);
                 offset += 2;
                 break;
             case 4:
-                memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(key_columns[j])->getRawDataBegin<4>() + i * 4, 4);
+                memcpy(bytes + offset, data + i * 4, 4);
                 offset += 4;
                 break;
             case 8:
-                memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(key_columns[j])->getRawDataBegin<8>() + i * 8, 8);
+                memcpy(bytes + offset, data + i * 8, 8);
                 offset += 8;
                 break;
             default:
-                memcpy(bytes + offset, static_cast<const ColumnFixedSizeHelper *>(key_columns[j])->getRawDataBegin<1>() + i * key_sizes[j], key_sizes[j]);
+                memcpy(bytes + offset, data + i * key_sizes[j], key_sizes[j]);
                 offset += key_sizes[j];
         }
     }

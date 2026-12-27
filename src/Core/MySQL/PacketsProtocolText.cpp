@@ -38,7 +38,7 @@ uint32_t getDecimalColumnLength(const IDataType & data_type)
 ResultSetRow::ResultSetRow(const Serializations & serializations, const DataTypes & data_types, const Columns & columns_, size_t row_num_)
     : columns(columns_), row_num(row_num_)
 {
-    FormatSettings format_settings = {.bool_true_representation = "1", .bool_false_representation = "0"};
+    static const FormatSettings format_settings = {.bool_true_representation = "1", .bool_false_representation = "0"};
 
     for (size_t i = 0; i < columns.size(); ++i)
     {

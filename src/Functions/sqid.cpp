@@ -215,7 +215,8 @@ void appendNumber(UInt64 number, const Alphabet & alphabet, ColumnString::Chars 
     char * begin = std::end(digits);
     do
     {
-        *--begin = alphabet[1 + number % base];
+        --begin;
+        *begin = alphabet[1 + number % base];
         number /= base;
     } while (number > 0);
     id.insert(begin, std::end(digits));
