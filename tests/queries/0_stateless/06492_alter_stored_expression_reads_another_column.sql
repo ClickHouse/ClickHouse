@@ -417,6 +417,11 @@ ALTER TABLE t_type_of_alias_default RENAME COLUMN public TO public2;
 CREATE TABLE t_type_of_alias_nested (id UInt64, `nw.secret` Array(String), `nw.a` Array(String), secret String, PROJECTION p (SELECT id, nw AS one, length(toString(one.secret)) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_type_of_alias_nested DROP COLUMN `nw.secret`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
+-- `one.secret` is one of two columns, and they swap their types.
+CREATE TABLE t_type_of_two (id UInt64, `one.secret` Tuple(p String), secret String, p String, PROJECTION q (SELECT id, one.secret AS one, length(toString(one.p)) AS x ORDER BY x))
+ENGINE = MergeTree ORDER BY id SETTINGS share_nested_offsets = 0;
+ALTER TABLE t_type_of_two MODIFY COLUMN `one.secret` String, MODIFY COLUMN secret Tuple(p String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
 CREATE TABLE t_type_in_matcher (id UInt64, public String, secret String, one Tuple(secret String) ALIAS tuple(public), PROJECTION p (SELECT id, length(one.COLUMNS('^secret$')) AS x ORDER BY x)) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_type_in_matcher MODIFY COLUMN one String ALIAS public; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
@@ -628,4 +633,4 @@ DROP TABLE t_index, t_projection, t_projection_index, t_default, t_member, t_ren
     t_matcher_projection_index, t_matcher_check, t_matcher_add, t_matcher_copy,
     t_alias_same_alter, t_type_of_alias, t_type_of_alias_default, t_type_of_alias_nested, t_type_in_matcher, t_type_in_matcher_alias, t_type_in_matcher_lambda,
     t_type_from_matcher, t_type_from_matcher_lambda, t_type_from_matcher_apply, t_except, t_subquery_table,
-    t_position_matcher, t_position_matcher_check, t_position_index, t_position_default, t_position_projection, t_exact_or_qualified, t_exact_or_field, t_exact_or_nested;
+    t_position_matcher, t_position_matcher_check, t_position_index, t_position_default, t_position_projection, t_exact_or_qualified, t_exact_or_field, t_exact_or_nested, t_type_of_two;

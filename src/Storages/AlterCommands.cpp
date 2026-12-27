@@ -2034,7 +2034,8 @@ struct ColumnsOfNested
 /// The columns that a name in a stored expression can mean. More than one if the analyses of the expression can differ.
 struct ColumnsOfName
 {
-    std::set<String> columns;
+    /// The longer names first.
+    Names columns;
     /// One of them has exactly this name, and the name does not mean another column if its first part is the table.
     bool is_exact = false;
     /// Of the `Nested` that the last part of the name names.
@@ -2155,7 +2156,7 @@ ColumnsOfName getColumnsOfName(
 
         if (const auto * column = columns.tryGet(name))
         {
-            result.columns.insert(name);
+            result.columns.push_back(name);
             result.is_exact = qualifier == 0;
             if (columns.tryGetColumn(name_parts.size() == 1 ? visible_columns : GetColumnsOptions::AllPhysical, name))
             {
@@ -2170,7 +2171,7 @@ ColumnsOfName getColumnsOfName(
             const auto * column = columns.tryGet(String(column_name));
             if (column && column->type->tryGetSubcolumnType(subcolumn_name))
             {
-                result.columns.emplace(column_name);
+                result.columns.emplace_back(column_name);
                 result.is_exact &= qualifier == 0;
                 if (columns.hasPhysical(column->name))
                     is_found = true;
@@ -2375,21 +2376,19 @@ String getKindAndType(const ColumnDescription & column)
 
 /// For each name: the kinds and types of the columns that it can mean. An alias in the expression keeps its type if they are the same,
 /// and also those of the columns that the matchers select.
-using TypesOfNames = std::vector<std::multiset<String>>;
+using TypesOfNames = std::vector<Strings>;
 
 TypesOfNames getTypesOfNames(const NamesInExpression & names, const std::vector<ColumnsOfName> & columns_of_names, const ColumnsDescription & columns)
 {
     TypesOfNames result(names.size());
     for (size_t i = 0; i < names.size(); ++i)
     {
-        const String nested_prefix = names[i]->name_parts.back() + ".";
-        for (const auto & column : columns)
-        {
-            if (columns_of_names[i].columns.contains(column.name))
-                result[i].insert(getKindAndType(column));
-            else if (columns_of_names[i].isNested() && column.name.starts_with(nested_prefix))
-                result[i].insert(fmt::format("{} {}", column.name.substr(nested_prefix.size()), getKindAndType(column)));
-        }
+        for (const auto & column : columns_of_names[i].columns)
+            result[i].push_back(getKindAndType(columns.get(column)));
+
+        const size_t prefix_size = names[i]->name_parts.back().size() + 1;
+        for (const auto & column : columns_of_names[i].nested.names)
+            result[i].push_back(fmt::format("{} {}", column.substr(prefix_size), getKindAndType(columns.get(column))));
     }
     return result;
 }
