@@ -403,7 +403,7 @@ MergeTreeData::DataPartPtr Service::findPart(const String & name)
     if (!part)
     {
         /// The part can be on its way to the working set.
-        data.waitForPartBeingAdded(name);
+        data.waitForPartBeingAdded(name, /*until_in_working_set=*/ false);
         part = data.getPartIfExists(name, {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
     }
 
