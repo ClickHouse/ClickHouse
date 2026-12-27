@@ -133,7 +133,8 @@ public:
 
     /// Whether the marks are loaded on demand: the object does not hold the content of the file, and the caller
     /// reads the blocks with the marks it needs from the file. Before `get`, the caller asks for the range of the
-    /// file that is missing for the marks (`getMissingFileRange`), reads it, and gives it to `addFileRange`.
+    /// file that is missing for the marks (`getMissingFileRange`), claims it (`claimFileRange`), reads it, gives it
+    /// to `addFileRange`, and releases it (`releaseFileRange`).
     /// Such marks are decoded on demand as well, so the methods for the owner of a mark cache entry apply to them.
     [[nodiscard]] bool isLoadedOnDemand() const;
 
@@ -149,8 +150,16 @@ public:
     /// so that the marks which are likely to be read next do not take a read of their own.
     [[nodiscard]] std::optional<FileRange> getMissingFileRange(size_t begin, size_t end, size_t min_size = 0) const;
 
-    /// Decodes the blocks of a range of the file, which `getMissingFileRange` has returned, from its content.
-    /// Thread safe: a block that another thread has loaded in the meantime is skipped.
+    /// Claims a range that `getMissingFileRange` has returned, so that the caller alone reads it from the file.
+    /// While a range is claimed, another caller that asks for a range with a block of it waits, and then gets only
+    /// what is still missing of its range. So a block is read once, also when many threads need it at the same time.
+    /// Returns what the caller has to read: the claimed range without the blocks at its ends that are loaded now,
+    /// or `nullopt` if nothing is left to read. A claimed range must be released, whatever happens to the read.
+    [[nodiscard]] std::optional<FileRange> claimFileRange(FileRange range) const;
+    void releaseFileRange(FileRange range) const;
+
+    /// Decodes the blocks of a range of the file, which `getMissingFileRange` or `claimFileRange` has returned,
+    /// from its content. Thread safe: a block that another thread has loaded in the meantime is skipped.
     /// Returns the number of marks that it has decoded.
     size_t addFileRange(FileRange range, const char * data) const;
 

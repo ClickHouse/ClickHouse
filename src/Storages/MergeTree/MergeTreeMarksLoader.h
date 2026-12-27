@@ -38,7 +38,7 @@ private:
     const String mrk_path;
     const ReadSettings read_settings;
 
-    void readFileRange(const MarksInCompressedFile & marks, MarksInCompressedFile::FileRange range) const;
+    void readFileRange(const MarksInCompressedFile & marks, MarksInCompressedFile::FileRange missing_range) const;
 };
 
 using MergeTreeMarksFileReaderPtr = std::shared_ptr<const MergeTreeMarksFileReader>;

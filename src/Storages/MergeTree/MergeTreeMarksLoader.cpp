@@ -1,4 +1,5 @@
 #include <base/pathToString.h>
+#include <base/scope_guard.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromFileView.h>
@@ -121,9 +122,19 @@ void MergeTreeMarksFileReader::loadMissingMarks(
     readFileRange(marks, current);
 }
 
-void MergeTreeMarksFileReader::readFileRange(const MarksInCompressedFile & marks, MarksInCompressedFile::FileRange range) const
+void MergeTreeMarksFileReader::readFileRange(const MarksInCompressedFile & marks, MarksInCompressedFile::FileRange missing_range) const
 {
     Stopwatch watch(CLOCK_MONOTONIC);
+
+    /// Another thread can be reading the same blocks now: then this one waits for it instead of reading them too.
+    auto claimed_range = marks.claimFileRange(missing_range);
+    if (!claimed_range)
+    {
+        ProfileEvents::increment(ProfileEvents::WaitMarksLoadMicroseconds, watch.elapsedMicroseconds());
+        return;
+    }
+    auto range = *claimed_range;
+    SCOPE_EXIT({ marks.releaseFileRange(range); });
 
     /// Memory for marks must not be accounted as memory usage for query, because they are stored in shared cache.
     ServerOwnedMemoryScope temporarily_disable_memory_tracker;
