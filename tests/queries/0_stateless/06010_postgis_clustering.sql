@@ -319,8 +319,6 @@ SELECT subdivide('LINESTRING(0 0,1 1)', -1); -- { serverError BAD_ARGUMENTS }
 SELECT clusterDBSCAN(['POINT(0 0)'], materialize(-1), 1); -- { serverError BAD_ARGUMENTS }
 
 -- Exceptions for the arguments.
-SELECT clusterIntersecting(['POINT(0 0)', 'GEOMETRYCOLLECTION(POINT(1 1))']); -- { serverError BAD_ARGUMENTS }
-SELECT clipByBox2D('GEOMETRYCOLLECTION(POINT(1 1))', 0, 0, 2, 2); -- { serverError BAD_ARGUMENTS }
 SELECT clusterWithin([CAST([(0, 0), (inf, 1)] AS LineString)], 1); -- { serverError BAD_ARGUMENTS }
 SELECT clipByBox2D(CAST([(0, 0), (nan, 1)] AS LineString), 0, 0, 2, 2); -- { serverError BAD_ARGUMENTS }
 SELECT subdivide(CAST([(0, 0), (1, inf)] AS LineString)); -- { serverError BAD_ARGUMENTS }

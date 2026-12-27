@@ -48,40 +48,55 @@ void insertCircle(bool has_circle, Geo::Point center, Geo::Point nearest, Float6
     assert_cast<ColumnFloat64 &>(tuple.getColumn(2)).insertValue(radius);
 }
 
-void maximumInscribedCircleTuple(const GeometryView & geometry, IColumn & result)
+/// The obstacles of the largest empty circle are a geometry, or the members of a collection: its points, its lines
+/// and its polygons with their insides, together.
+bool largestEmptyCircleOf(
+    const Geo::CollectionView & geometry, Float64 tolerance, const GeometryView * boundary, Geo::Point & center, Geo::Point & nearest,
+    Float64 & radius)
+{
+    if (!geometry.is_collection)
+        return Geo::largestEmptyCircle(geometry.members[0], tolerance, boundary, center, nearest, radius);
+    return Geo::largestEmptyCircleOfCollection(geometry.members, tolerance, boundary, center, nearest, radius);
+}
+
+/// PostGIS takes a collection as a geometry that is not a polygon, also a collection of polygons: the result
+/// is the largest empty circle of its members.
+void maximumInscribedCircleTuple(const Geo::CollectionView & geometry, IColumn & result)
 {
     Geo::Point center;
     Geo::Point nearest;
     Float64 radius = 0;
-    const bool has_circle = Geo::maximumInscribedCircle(geometry, center, nearest, radius);
+    const bool has_circle = geometry.is_collection
+        ? Geo::largestEmptyCircleOfCollection(geometry.members, 0, nullptr, center, nearest, radius)
+        : Geo::maximumInscribedCircle(geometry.members[0], center, nearest, radius);
     insertCircle(has_circle, center, nearest, radius, result);
 }
 
-void largestEmptyCircleTuple(const GeometryView & geometry, IColumn & result)
+void largestEmptyCircleTuple(const Geo::CollectionView & geometry, IColumn & result)
 {
     Geo::Point center;
     Geo::Point nearest;
     Float64 radius = 0;
-    const bool has_circle = Geo::largestEmptyCircle(geometry, 0, nullptr, center, nearest, radius);
+    const bool has_circle = largestEmptyCircleOf(geometry, 0, nullptr, center, nearest, radius);
     insertCircle(has_circle, center, nearest, radius, result);
 }
 
-void largestEmptyCircleTupleWithTolerance(const GeometryView & geometry, Float64 tolerance, IColumn & result)
+void largestEmptyCircleTupleWithTolerance(const Geo::CollectionView & geometry, Float64 tolerance, IColumn & result)
 {
     Geo::Point center;
     Geo::Point nearest;
     Float64 radius = 0;
-    const bool has_circle = Geo::largestEmptyCircle(geometry, tolerance, nullptr, center, nearest, radius);
+    const bool has_circle = largestEmptyCircleOf(geometry, tolerance, nullptr, center, nearest, radius);
     insertCircle(has_circle, center, nearest, radius, result);
 }
 
 void largestEmptyCircleTupleWithBoundary(
-    const GeometryView & geometry, Float64 tolerance, const GeometryView & boundary, IColumn & result)
+    const Geo::CollectionView & geometry, Float64 tolerance, const GeometryView & boundary, IColumn & result)
 {
     Geo::Point center;
     Geo::Point nearest;
     Float64 radius = 0;
-    const bool has_circle = Geo::largestEmptyCircle(geometry, tolerance, &boundary, center, nearest, radius);
+    const bool has_circle = largestEmptyCircleOf(geometry, tolerance, &boundary, center, nearest, radius);
     insertCircle(has_circle, center, nearest, radius, result);
 }
 
@@ -282,7 +297,7 @@ The result is a tuple of three named elements: `center`, the centre of the circl
 
 The circle of a triangle and of a convex quadrilateral is found exactly. For other polygons the centre is searched for with the tolerance of a thousandth of the larger side of the bounding box of the geometry: the radius is less than the largest possible one by not more than the tolerance.
 
-For a geometry that is not a polygon (points, lines) the result is the one of the `largestEmptyCircle` function: the largest circle with the centre inside the convex hull of the geometry that has no point of the geometry inside.
+For a geometry that is not a polygon (points, lines) the result is the one of the `largestEmptyCircle` function: the largest circle with the centre inside the convex hull of the geometry that has no point of the geometry inside. It is so for a collection of geometries as well, also for a collection of polygons, as in PostGIS: the points, the lines and the polygons of the collection are the obstacles.
 
 For an empty geometry the centre and the nearest point are empty points and the radius is 0. For a polygon without area they are its first point and 0.
 
@@ -310,6 +325,8 @@ Returns the largest circle that has no part of a geometry inside it and whose ce
 
 The geometry is a set of obstacles: points, lines, or polygons with their insides. The centre of the circle is searched for inside `boundary`, which is a polygon or a multi-polygon; if it is not given or is empty, it is the convex hull of the geometry. A `boundary` that is not empty and has no area, such as a point or a line, is an exception.
 
+The members of a collection of geometries are obstacles together: its points, its lines, and its polygons with their insides. A collection as the `boundary` must have only polygons, which are united.
+
 The result is a tuple of three named elements: `center`, the centre of the circle; `nearest`, a point of the geometry that is the nearest to the centre; and `radius`, the distance between them.
 
 The centre is searched for with the precision `tolerance`: the radius is less than the largest possible one by not more than the tolerance. If `tolerance` is not given or is not positive, it is a thousandth of the larger side of the bounding box of the geometry.
@@ -335,7 +352,7 @@ If the geometry arguments are of geometry data types, such as `MultiPoint`, and 
               "FROM (SELECT largestEmptyCircle(readWKTMultiPoint('MULTIPOINT((0 0),(6 0),(6 8),(0 8))'), 1, "
               "readWKTPolygon('POLYGON((0 0,30 0,30 8,0 8,0 0))')) AS circle)",
               "POINT(29.53125 4.46875)\tPOINT(6 8)\t23.794735828014566"}}),
-        withScaling(circle_options, {1}));
+        withCollections(withScaling(circle_options, {1}), GeometryCollectionPolicy::Merged));
     registerPostGISAliases(factory, "largestEmptyCircle", {"ST_LargestEmptyCircle"});
 
     /// The result has the type of the argument, or it is empty: a `Ring` gives a `Ring`, a `MultiPolygon` stays one,

@@ -1,17 +1,20 @@
 #include <Common/Geometry/InscribedCircle.h>
 
 #include <Common/Exception.h>
+#include <Common/Geometry/Collections.h>
 #include <Common/Geometry/ConvexHull.h>
 #include <Common/Geometry/Geometry.h>
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/PackedTreeSize.h>
 #include <Common/Geometry/Predicates.h>
+#include <Common/Geometry/TopologyOverlay.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <optional>
 
 namespace DB
 {
@@ -700,6 +703,18 @@ Point firstPoint(const GeometryView & geometry)
     return Point();
 }
 
+/// The first point of the first of the geometries that has one.
+Point firstPoint(std::span<const GeometryView> geometries)
+{
+    for (const GeometryView & geometry : geometries)
+    {
+        checkInterrupt();
+        if (!isEmpty(geometry))
+            return firstPoint(geometry);
+    }
+    return Point();
+}
+
 Box boundsOf(const GeometryView & geometry, bool only_exterior_rings)
 {
     Box box = emptyBox();
@@ -746,9 +761,16 @@ Float64 roundUpToFloat32(Float64 value)
 /// is not inside its exterior ring does not count), in single precision, rounded outwards. So the tolerance of
 /// a geometry whose coordinates are not numbers of single precision is a little larger than of its exact box,
 /// and it is not zero even for one point; and it is zero for coordinates that are all beyond the range of single precision.
-Float64 defaultTolerance(const GeometryView & geometry)
+Float64 defaultTolerance(std::span<const GeometryView> geometries)
 {
-    const Box box = boundsOf(geometry, geometry.dimension == Dimension::Areal);
+    /// The box of a collection is the box of the boxes of its members.
+    Box box = emptyBox();
+    for (const GeometryView & geometry : geometries)
+    {
+        checkInterrupt();
+        if (!isEmpty(geometry))
+            extend(box, boundsOf(geometry, geometry.dimension == Dimension::Areal));
+    }
     const Float64 width = roundUpToFloat32(box.max_corner.x) - roundDownToFloat32(box.min_corner.x);
     const Float64 height = roundUpToFloat32(box.max_corner.y) - roundDownToFloat32(box.min_corner.y);
     return std::max(width, height) / 1000;
@@ -931,10 +953,10 @@ Point interiorPointOfPolygons(const GeometryView & geometry)
     return result;
 }
 
-/// The centroid of a geometry as JTS `Centroid` calculates it: of the areas if the geometry has an area,
-/// otherwise of the lines if they have a length, otherwise of the points. It is the first candidate of
-/// the search of the largest empty circle.
-Point centroidOf(const GeometryView & geometry)
+/// The centroid of a geometry, or of the members of a collection, as JTS `Centroid` calculates it: of the areas
+/// if there is an area, otherwise of the lines if they have a length, otherwise of the points. It is the first
+/// candidate of the search of the largest empty circle.
+Point centroidOf(std::span<const GeometryView> geometries)
 {
     Float64 area_sum = 0;
     Float64 area_x = 0;
@@ -972,40 +994,43 @@ Point centroidOf(const GeometryView & geometry)
     };
 
     Point base;
-    for (const Part & part : geometry.parts)
+    for (const GeometryView & geometry : geometries)
     {
-        checkInterrupt();
-        if (part.size == 0)
-            continue;
+        for (const Part & part : geometry.parts)
+        {
+            checkInterrupt();
+            if (part.size == 0)
+                continue;
 
-        const PointsView points = part.points();
-        if (geometry.dimension == Dimension::Pointlike)
-        {
-            forEachWithInterrupt(points, [&](const Point & p) { add_point(p); });
-        }
-        else if (geometry.dimension == Dimension::Linear)
-        {
-            add_line(points);
-        }
-        else
-        {
-            /// The triangles of the rings of a polygon have the common vertex: the first point of its exterior ring.
-            /// A clockwise exterior ring and a counterclockwise hole are counted with the plus sign.
-            if (part.starts_polygon)
-                base = points[0];
-            const bool is_clockwise = !(signedRingArea(points) < 0);
-            const Float64 sign = (is_clockwise == part.starts_polygon) ? 1.0 : -1.0;
-            for (size_t i = 0; i + 1 < points.size(); ++i)
+            const PointsView points = part.points();
+            if (geometry.dimension == Dimension::Pointlike)
             {
-                checkInterruptAtStep(i);
-                const Point & p1 = points[i];
-                const Point & p2 = points[i + 1];
-                const Float64 doubled_area = (p1.x - base.x) * (p2.y - base.y) - (p2.x - base.x) * (p1.y - base.y);
-                area_x += sign * doubled_area * (base.x + p1.x + p2.x);
-                area_y += sign * doubled_area * (base.y + p1.y + p2.y);
-                area_sum += sign * doubled_area;
+                forEachWithInterrupt(points, [&](const Point & p) { add_point(p); });
             }
-            add_line(points);
+            else if (geometry.dimension == Dimension::Linear)
+            {
+                add_line(points);
+            }
+            else
+            {
+                /// The triangles of the rings of a polygon have the common vertex: the first point of its exterior ring.
+                /// A clockwise exterior ring and a counterclockwise hole are counted with the plus sign.
+                if (part.starts_polygon)
+                    base = points[0];
+                const bool is_clockwise = !(signedRingArea(points) < 0);
+                const Float64 sign = (is_clockwise == part.starts_polygon) ? 1.0 : -1.0;
+                for (size_t i = 0; i + 1 < points.size(); ++i)
+                {
+                    checkInterruptAtStep(i);
+                    const Point & p1 = points[i];
+                    const Point & p2 = points[i + 1];
+                    const Float64 doubled_area = (p1.x - base.x) * (p2.y - base.y) - (p2.x - base.x) * (p1.y - base.y);
+                    area_x += sign * doubled_area * (base.x + p1.x + p2.x);
+                    area_y += sign * doubled_area * (base.y + p1.y + p2.y);
+                    area_sum += sign * doubled_area;
+                }
+                add_line(points);
+            }
         }
     }
 
@@ -1015,7 +1040,7 @@ Point centroidOf(const GeometryView & geometry)
         return Point(line_x / length_sum, line_y / length_sum);
     if (point_count > 0)
         return Point(point_x / static_cast<Float64>(point_count), point_y / static_cast<Float64>(point_count));
-    return firstPoint(geometry);
+    return firstPoint(geometries);
 }
 
 
@@ -1177,6 +1202,74 @@ bool incircleOfConvexQuadrilateral(PointsView ring, int orientation, Point & cen
     return found;
 }
 
+/// The obstacles of the largest empty circle: the facets of one geometry, or of the points, of the lines and
+/// of the polygons of a collection, and the inside of the polygons.
+class ObstacleTrees
+{
+public:
+    /// `facets` are at most three geometries, whose points and segments are the obstacles: one of them has points.
+    /// `areas`, if it is not null, is the areal geometry whose inside is an obstacle too: one of the `facets`,
+    /// or another geometry (the union of polygons that overlap: the inside is found by the parity of the rings).
+    ObstacleTrees(std::span<const GeometryView> facets, const GeometryView * areas)
+    {
+        for (const GeometryView & geometry : facets)
+        {
+            if (isEmpty(geometry))
+                continue;
+            chassert(count < std::size(trees));
+            trees[count].emplace(geometry);
+            if (&geometry == areas)
+                locator = &*trees[count];
+            ++count;
+        }
+        chassert(count != 0);
+
+        if (areas && !locator && !isEmpty(*areas))
+        {
+            tree_of_areas.emplace(*areas);
+            locator = &*tree_of_areas;
+        }
+    }
+
+    /// The distance from the point to the obstacles: zero in a polygon and on its rings.
+    [[nodiscard]] Float64 distance(const Point & p) const
+    {
+        if (locator && locator->locate(p) >= 0)
+            return 0.0;
+
+        size_t facet = 0;
+        Float64 best = trees[0]->distance(p, facet);
+        for (size_t i = 1; i < count; ++i)
+            best = std::min(best, trees[i]->distance(p, facet));
+        return best;
+    }
+
+    /// The point of the facets that is the nearest to `p`: of several ones that are equally near, the one
+    /// of the first geometry, and in it the first one in its order.
+    [[nodiscard]] Point nearestPoint(const Point & p) const
+    {
+        size_t facet = 0;
+        Float64 best = trees[0]->distance(p, facet);
+        Point nearest = trees[0]->nearestPoint(p, facet);
+        for (size_t i = 1; i < count; ++i)
+        {
+            const Float64 d = trees[i]->distance(p, facet);
+            if (d < best)
+            {
+                best = d;
+                nearest = trees[i]->nearestPoint(p, facet);
+            }
+        }
+        return nearest;
+    }
+
+private:
+    std::optional<FacetTree> trees[3];
+    size_t count = 0;
+    std::optional<FacetTree> tree_of_areas;
+    const FacetTree * locator = nullptr;
+};
+
 /// The search of the largest empty circle (JTS `LargestEmptyCircle`): `obstacles` and `bounds` are the trees of the
 /// facets of the obstacles and of the rings of the boundary, `box` is the bounding box of the boundary,
 /// `candidate` is the first candidate for the center.
@@ -1185,7 +1278,7 @@ bool incircleOfConvexQuadrilateral(PointsView ring, int orientation, Point & cen
 /// the candidate and the center of the box. If it is zero, the search has no steps, and the result is the candidate,
 /// even if it is outside the boundary: it is what PostGIS returns.
 void searchLargestEmptyCircle(
-    const FacetTree & obstacles, bool obstacles_are_areal, const FacetTree & bounds, const Box & box, const Point & candidate,
+    const ObstacleTrees & obstacles, const FacetTree & bounds, const Box & box, const Point & candidate,
     Float64 tolerance, Point & center, Point & nearest, Float64 & radius)
 {
     /// The distance to the obstacles for a point in the boundary (zero in a polygon that is an obstacle),
@@ -1196,9 +1289,7 @@ void searchLargestEmptyCircle(
         size_t facet = 0;
         if (bounds.locate(p) < 0)
             return -bounds.distance(p, facet);
-        if (obstacles_are_areal && obstacles.locate(p) >= 0)
-            return 0.0;
-        return obstacles.distance(p, facet);
+        return obstacles.distance(p);
     };
 
     CellQueue queue;
@@ -1231,10 +1322,79 @@ void searchLargestEmptyCircle(
     }
 
     center = Point(farthest.x, farthest.y);
-    size_t facet = 0;
-    static_cast<void>(obstacles.distance(center, facet));
-    nearest = obstacles.nearestPoint(center, facet);
+    nearest = obstacles.nearestPoint(center);
     radius = pointDistance(center, nearest);
+}
+
+/// The largest empty circle of obstacles that are one geometry or the members of a collection, in their order.
+/// `facets` and `areas` are the same obstacles for `ObstacleTrees`.
+bool largestEmptyCircleOfObstacles(
+    std::span<const GeometryView> members, std::span<const GeometryView> facets, const GeometryView * areas, Float64 tolerance,
+    const GeometryView * boundary, Point & center, Point & nearest, Float64 & radius)
+{
+    bool has_points = false;
+    for (const GeometryView & member : members)
+    {
+        checkInterrupt();
+        has_points |= !isEmpty(member);
+    }
+    if (!has_points)
+        return false;
+
+    const bool has_boundary = boundary && !isEmpty(*boundary);
+    if (has_boundary && (boundary->dimension != Dimension::Areal || !(polygonalArea(*boundary) > 0)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Boundary geometry must have positive area");
+
+    auto degenerate = [&]
+    {
+        center = firstPoint(members);
+        nearest = center;
+        radius = 0;
+        return true;
+    };
+
+    /// A tolerance that is not positive stands for the default one. The default one is zero if the geometry is in one
+    /// point, or if all its coordinates are beyond the range of single precision: then the search has no steps.
+    if (tolerance <= 0)
+        tolerance = defaultTolerance(members);
+
+    Ring hull;
+    Box box = emptyBox();
+    if (has_boundary)
+        box = boundsOf(*boundary, true);
+    else
+    {
+        /// The convex hull of the obstacles: of polygons only the exterior rings are taken, as in PostGIS.
+        if (members.size() == 1)
+            convexHull(members[0], hull);
+        else
+        {
+            Geometry points(GeometryType::MultiPoint);
+            for (const GeometryView & member : members)
+            {
+                for (const Part & part : member.parts)
+                {
+                    checkInterrupt();
+                    if (member.dimension != Dimension::Areal || part.starts_polygon)
+                        points.add(part.points());
+                }
+            }
+            Vector<Part> parts;
+            convexHull(points.view(parts), hull);
+        }
+
+        /// The hull of points that are all on one line has four points, the third one equal to the first one.
+        if (hull.size() < 4 || (hull.size() == 4 && hull[2] == hull[0]))
+            return degenerate();
+
+        forEachWithInterrupt(hull, [&](const Point & point) { extend(box, point); });
+    }
+
+    const FacetTree bounds = has_boundary ? FacetTree(*boundary) : FacetTree(PointsView(hull.data(), hull.size()));
+    const ObstacleTrees obstacles(facets, areas);
+
+    searchLargestEmptyCircle(obstacles, bounds, box, centroidOf(members), tolerance, center, nearest, radius);
+    return true;
 }
 
 }
@@ -1287,7 +1447,7 @@ bool maximumInscribedCircle(const GeometryView & geometry, Point & center, Point
 
     /// It is zero only if all the coordinates are beyond the range of single precision. PostGIS has an error then
     /// (and it is the right answer: the search with a zero tolerance would never end by itself).
-    const Float64 tolerance = defaultTolerance(geometry);
+    const Float64 tolerance = defaultTolerance(std::span<const GeometryView>(&geometry, 1));
     if (!(tolerance > 0))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Cannot calculate the maximum inscribed circle: the tolerance of the search, which is derived from the bounding box "
@@ -1365,48 +1525,76 @@ std::optional<Float64> maximumInscribedCircleRadius(const GeometryView & geometr
 bool largestEmptyCircle(
     const GeometryView & geometry, Float64 tolerance, const GeometryView * boundary, Point & center, Point & nearest, Float64 & radius)
 {
-    if (isEmpty(geometry))
-        return false;
+    const std::span<const GeometryView> obstacles(&geometry, 1);
+    return largestEmptyCircleOfObstacles(
+        obstacles, obstacles, geometry.dimension == Dimension::Areal ? &geometry : nullptr, tolerance, boundary, center, nearest, radius);
+}
 
-    const bool has_boundary = boundary && !isEmpty(*boundary);
-    if (has_boundary && (boundary->dimension != Dimension::Areal || !(polygonalArea(*boundary) > 0)))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Boundary geometry must have positive area");
-
-    auto degenerate = [&]
+bool largestEmptyCircleOfCollection(
+    std::span<const GeometryView> members, Float64 tolerance, const GeometryView * boundary, Point & center, Point & nearest,
+    Float64 & radius)
+{
+    /// The points, the lines and the polygons of the members, each as one geometry, in the order of the first members
+    /// of them: so of several points that are equally near to the center, the nearest point is one of the dimension
+    /// that is the first in the collection.
+    Geometry classes[3];
+    Vector<Part> parts[3];
+    GeometryView facets[3];
+    size_t count = 0;
+    size_t areal_members = 0;
+    const GeometryView * areas = nullptr;
+    Vector<GeometryView> of_dimension;
+    bool is_taken[3] = {false, false, false};
+    auto index_of = [](Dimension dimension) -> size_t
     {
-        center = firstPoint(geometry);
-        nearest = center;
-        radius = 0;
-        return true;
+        switch (dimension)
+        {
+            case Dimension::Pointlike: return 0;
+            case Dimension::Linear: return 1;
+            case Dimension::Areal: return 2;
+        }
+        UNREACHABLE();
     };
-
-    /// A tolerance that is not positive stands for the default one. The default one is zero if the geometry is in one
-    /// point, or if all its coordinates are beyond the range of single precision: then the search has no steps.
-    if (tolerance <= 0)
-        tolerance = defaultTolerance(geometry);
-
-    Ring hull;
-    Box box = emptyBox();
-    if (has_boundary)
-        box = boundsOf(*boundary, true);
-    else
+    for (const GeometryView & first : members)
     {
-        /// The convex hull of the obstacles: of polygons only the exterior rings are taken, as in PostGIS.
-        convexHull(geometry, hull);
+        checkInterrupt();
+        if (is_taken[index_of(first.dimension)] || isEmpty(first))
+            continue;
+        is_taken[index_of(first.dimension)] = true;
 
-        /// The hull of points that are all on one line has four points, the third one equal to the first one.
-        if (hull.size() < 4 || (hull.size() == 4 && hull[2] == hull[0]))
-            return degenerate();
+        of_dimension.clear();
+        for (const GeometryView & member : members)
+        {
+            checkInterrupt();
+            if (member.dimension == first.dimension && !isEmpty(member))
+                pushBackWithInterrupt(of_dimension, member);
+        }
 
-        forEachWithInterrupt(hull, [&](const Point & point) { extend(box, point); });
+        membersOfHighestDimension(of_dimension, classes[count]);
+        facets[count] = classes[count].view(parts[count]);
+        if (first.dimension == Dimension::Areal)
+        {
+            areas = &facets[count];
+            areal_members = of_dimension.size();
+        }
+        ++count;
     }
 
-    const FacetTree bounds = has_boundary ? FacetTree(*boundary) : FacetTree(PointsView(hull.data(), hull.size()));
-    const FacetTree obstacles(geometry);
+    /// The polygons of a collection can overlap, and the inside of the obstacles is found by the parity of the rings
+    /// around a point: so it is the inside of the union of the polygons. The distance is still the one to the rings
+    /// as they were given: a ring inside the union is not nearer to a point outside of it than the rings around it.
+    Geometry united;
+    Vector<Part> united_parts;
+    GeometryView united_view;
+    if (areal_members > 1)
+    {
+        unaryUnion(*areas, united);
+        united_view = united.view(united_parts);
+        areas = &united_view;
+    }
 
-    searchLargestEmptyCircle(
-        obstacles, geometry.dimension == Dimension::Areal, bounds, box, centroidOf(geometry), tolerance, center, nearest, radius);
-    return true;
+    return largestEmptyCircleOfObstacles(
+        members, std::span<const GeometryView>(facets, count), areas, tolerance, boundary, center, nearest, radius);
 }
 
 bool largestEmptyCircleCenterWithBoundary(const GeometryView & geometry, Float64 tolerance, const GeometryView & boundary, Point & result)

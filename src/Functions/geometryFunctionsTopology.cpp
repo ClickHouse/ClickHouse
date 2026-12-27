@@ -667,7 +667,7 @@ The time is O(n) for n points of points and lines, and O((n + k) log n) for poly
             R"(
 Returns the pieces that a geometry is cut into by another one, the same as `ST_Split` of PostGIS, which returns them in a `GEOMETRYCOLLECTION`.
 
-A line is cut by a point, by several points, by lines or by the boundaries of polygons; a polygon is cut by lines. The pieces are `LineString` or `Polygon` geometries in the order of PostGIS. A geometry that is not cut is one piece. The elements of a `MultiLineString` or a `MultiPolygon` are cut one by one, and their pieces follow each other. Other combinations are exceptions (`BAD_ARGUMENTS`), as in PostGIS: points cannot be cut, and a polygon is cut only by lines.
+A line is cut by a point, by several points, by lines or by the boundaries of polygons; a polygon is cut by lines. The pieces are `LineString` or `Polygon` geometries in the order of PostGIS. A geometry that is not cut is one piece. The elements of a `MultiLineString` or a `MultiPolygon` are cut one by one, and their pieces follow each other. So are the members of a collection of geometries; a collection as the geometry that cuts is an exception, as in PostGIS. Other combinations are exceptions (`BAD_ARGUMENTS`), as in PostGIS: points cannot be cut, and a polygon is cut only by lines.
 
 A line by a point: the point cuts the line if it is exactly on the line, without any tolerance, and is not its first or last point. The line is cut once, where it passes the point first.
 
@@ -701,7 +701,7 @@ A coordinate that is NaN or infinite is an exception (`BAD_ARGUMENTS`). The time
              {"A polygon by a line",
               "SELECT arrayMap(g -> ST_AsText(g), geometrySplit('POLYGON((0 0,4 0,4 4,0 4,0 0))', 'LINESTRING(2 -1,2 5)'))",
               "['POLYGON((2 0,0 0,0 4,2 4,2 0))','POLYGON((2 4,4 4,4 0,2 0,2 4))']"}}),
-        options);
+        withCollectionsOf(withCollections(options, GeometryCollectionPolicy::Concat), 1, GeometryCollectionPolicy::Reject));
     registerPostGISAliases(factory, "geometrySplit", {"ST_Split"});
 
     GeometryFunctionOptions paths_options = options;

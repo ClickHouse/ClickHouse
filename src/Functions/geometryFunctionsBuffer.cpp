@@ -178,7 +178,7 @@ The optional string is a list of parameters of the form `name=value`, separated 
 
 The names and the values are in lower case. The parameters `endcap` and `side` of `bufferCartesian` are not accepted.
 
-The argument is a `LineString` or a `MultiLineString`. A geometry of another type is an exception, unless it is returned as it is: an empty geometry of any type, and any geometry if the distance is zero, like in PostGIS. A distance that is NaN or infinite, or so large that the coordinates of the result are not finite, is an exception.
+The argument is a `LineString` or a `MultiLineString`. A collection of lines is taken as the `MultiLineString` of them. A geometry of another type is an exception, unless it is returned as it is: an empty geometry of any type, and any geometry if the distance is zero, like in PostGIS. A distance that is NaN or infinite, or so large that the coordinates of the result are not finite, is an exception.
 
 In rare cases, for lines that pass along themselves or nearly so, the coordinates differ from the ones of PostGIS in the last digits, or the line is cut into pieces at other points.
 )",
@@ -206,7 +206,8 @@ In rare cases, for lines that pass along themselves or nearly so, the coordinate
               "LINESTRING(1 1,9 1,9 9,1 9,1 1)\tLINESTRING EMPTY"},
              {"The lines of a multi-line",
               "SELECT ST_AsText(offsetCurveCartesian('MULTILINESTRING((0 0,10 0),(0 5,10 5,10 9))', 1))",
-              "MULTILINESTRING((0 1,10 1),(0 6,9 6,9 9))"}}));
+              "MULTILINESTRING((0 1,10 1),(0 6,9 6,9 9))"}}),
+        withEmptyCollectionAsItIs(withCollections({}, GeometryCollectionPolicy::Merged)));
     registerPostGISAliases(factory, "offsetCurveCartesian", {"ST_OffsetCurve"});
 }
 

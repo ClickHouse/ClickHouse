@@ -42,6 +42,16 @@ private:
     Geo::PreparedGeographyDistance search;
 };
 
+/// The distance of two members of collections on the sphere, as an angle, by which the nearest members are found.
+/// It is not rounded, as the distance in meters is: two pairs of members that are not equally near must not look so.
+/// The points and the lines of a collection are one member each (see `findNearestMembers`), so the nearest of them
+/// is found by the search itself, as in a multi-geometry, and this number only compares the points, the lines
+/// and every polygon of a collection.
+std::optional<Float64> angleBetween(const GeometryView & a, const GeometryView & b, GeographyDistanceState & state)
+{
+    return state.getSearch().distanceSphereWithRadius(a, b, 1.0);
+}
+
 /// The distance on the spheroid is the one between the nearest points, which are found on the sphere. So for collections
 /// it is the distance of the members that are the nearest on the sphere, as for the lines of a `MultiLineString`,
 /// and not the least of the distances of the members on the spheroid, which can be another pair.
@@ -49,8 +59,8 @@ std::optional<Float64> distanceOnSpheroid(const Geo::CollectionView & a, const G
 {
     GeometryView nearest_a;
     GeometryView nearest_b;
-    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceSphere(x, y); };
-    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, state.merged_members, nearest_a, nearest_b))
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return angleBetween(x, y, state); };
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, 2, state.merged_members, nearest_a, nearest_b))
         return std::nullopt;
     return state.getSearch().distanceSpheroid(nearest_a, nearest_b);
 }
@@ -72,8 +82,8 @@ bool isWithinDistanceOnSpheroid(
     /// The same members as for the distance. If there are none, the distance is checked with empty geometries.
     GeometryView nearest_a{Geo::Dimension::Pointlike, {}, Geo::GeometryType::Point};
     GeometryView nearest_b = nearest_a;
-    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceSphere(x, y); };
-    GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, state.merged_members, nearest_a, nearest_b);
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return angleBetween(x, y, state); };
+    GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, 2, state.merged_members, nearest_a, nearest_b);
     return state.getSearch().isWithinDistanceSpheroid(nearest_a, nearest_b, distance);
 }
 
@@ -89,8 +99,8 @@ bool closestPointOnSphere(
 {
     GeometryView nearest_a;
     GeometryView nearest_b;
-    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceSphere(x, y); };
-    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, state.merged_members, nearest_a, nearest_b))
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return angleBetween(x, y, state); };
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, 2, state.merged_members, nearest_a, nearest_b))
         return false;
     return state.getSearch().closestPoint(nearest_a, nearest_b, result);
 }
@@ -100,8 +110,8 @@ bool shortestLineOnSphere(
 {
     GeometryView nearest_a;
     GeometryView nearest_b;
-    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceSphere(x, y); };
-    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, state.merged_members, nearest_a, nearest_b))
+    auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return angleBetween(x, y, state); };
+    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, 2, state.merged_members, nearest_a, nearest_b))
         return false;
     return state.getSearch().shortestLine(nearest_a, nearest_b, result);
 }

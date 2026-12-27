@@ -318,7 +318,7 @@ The array is empty if the bounds are empty or `size` is not positive. It is an e
              {"The cell of a point",
               "SELECT arrayMap(cell -> asText(cell, 3), hexagonGrid(1, 'POINT(0 0)'))",
               "['POLYGON((-1 0,-0.5 -0.866,0.5 -0.866,1 0,0.5 0.866,-0.5 0.866,-1 0))']"}}),
-        tile);
+        withCollections(tile, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "hexagonGrid", {"ST_HexagonGrid"});
 
     registerGeometryFunction<&squareGrid>(
@@ -339,7 +339,7 @@ The array is empty if the bounds are empty or `size` is not positive. It is an e
             {{"The cells along a line",
               "SELECT arrayMap(cell -> asText(cell), squareGrid(1, 'LINESTRING(0.5 0.5,1.5 0.5)'))",
               "['POLYGON((0 0,0 1,1 1,1 0,0 0))','POLYGON((1 0,1 1,2 1,2 0,1 0))']"}}),
-        tile);
+        withCollections(tile, GeometryCollectionPolicy::Points));
     registerPostGISAliases(factory, "squareGrid", {"ST_SquareGrid"});
 }
 

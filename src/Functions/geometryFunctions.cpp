@@ -1217,6 +1217,8 @@ public:
 
         null_elements_as_empty = options.null_elements_as_empty;
         collections_as_members = options.collections_in_arrays_as_members;
+        collections_as_one = options.collections_in_arrays_as_one;
+        name_of_function = function_name;
 
         const auto & array_type = typeid_cast<const DataTypeArray &>(*argument.type);
         /// For a constant of an empty block the elements are not looked at, as for a geometry.
@@ -1248,6 +1250,8 @@ private:
     bool is_const = false;
     bool null_elements_as_empty = false;
     bool collections_as_members = false;
+    std::optional<GeometryCollectionPolicy> collections_as_one;
+    String name_of_function;
     std::optional<IColumn::OffsetsView> offsets;
     std::optional<GeometryArgument> elements;
 
@@ -1296,6 +1300,34 @@ private:
                 }
                 else if (null_elements_as_empty)
                     addCopy().clear(GeometryKind::Point);
+                continue;
+            }
+
+            if (collections_as_one)
+            {
+                if (!elements->getMembers(i, collection))
+                {
+                    if (null_elements_as_empty)
+                        addCopy().clear(GeometryKind::Point);
+                    continue;
+                }
+
+                Geo::Geometry & copy = addCopy();
+                if (!collection.is_collection)
+                    copy.assign(collection.members[0]);
+                else if (*collections_as_one == GeometryCollectionPolicy::Highest)
+                    Geo::membersOfHighestDimension(collection.members, copy);
+                else
+                {
+                    if (!Geo::haveOneDimension(collection.members))
+                        throw Exception(
+                            ErrorCodes::NOT_IMPLEMENTED,
+                            "Function {} is not implemented for a geometry collection whose members are of different "
+                            "dimensions (points, lines and areas)",
+                            name_of_function);
+                    Geo::membersOfOneDimension(collection.members, copy);
+                }
+                magnitude = std::max(magnitude, elements->getMagnitude());
                 continue;
             }
 

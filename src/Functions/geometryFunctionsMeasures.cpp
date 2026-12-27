@@ -65,13 +65,17 @@ std::optional<Float64> distance(const GeometryView & a, const GeometryView & b, 
 }
 
 /// The nearest points of two collections are the ones of their members that are the nearest to each other.
+/// A collection of a few members is gone through member by member: PostGIS returns the points of the first
+/// of several pairs of members that are equally near.
+constexpr size_t min_members_to_merge = 8;
 
 bool closestPoint(const Geo::CollectionView & a, const Geo::CollectionView & b, DistanceState & state, Geo::Point & result)
 {
     GeometryView nearest_a;
     GeometryView nearest_b;
     auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceBetween(x, y); };
-    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, state.merged_members, nearest_a, nearest_b))
+    if (!GeometryFunctionDetail::findNearestMembers(
+            a, b, distance_of_members, min_members_to_merge, state.merged_members, nearest_a, nearest_b))
         return false;
     return state.getSearch().closestPoint(nearest_a, nearest_b, result);
 }
@@ -81,7 +85,8 @@ bool shortestLine(const Geo::CollectionView & a, const Geo::CollectionView & b, 
     GeometryView nearest_a;
     GeometryView nearest_b;
     auto distance_of_members = [&](const GeometryView & x, const GeometryView & y) { return state.getSearch().distanceBetween(x, y); };
-    if (!GeometryFunctionDetail::findNearestMembers(a, b, distance_of_members, state.merged_members, nearest_a, nearest_b))
+    if (!GeometryFunctionDetail::findNearestMembers(
+            a, b, distance_of_members, min_members_to_merge, state.merged_members, nearest_a, nearest_b))
         return false;
     return state.getSearch().shortestLine(nearest_a, nearest_b, result);
 }

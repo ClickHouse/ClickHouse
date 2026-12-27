@@ -332,6 +332,12 @@ struct GeometryFunctionOptions
     /// of all the geometries of an array together (their union, the collection of them).
     bool collections_in_arrays_as_members = false;
 
+    /// An element of an array of geometries that is a collection is one geometry: all its members as a multi-geometry
+    /// if they are of one dimension (`Merged`; it is not implemented for the other collections), or its members
+    /// of the highest dimension (`Highest`). It is for the functions that return a value for every element
+    /// of the array (the numbers of the clusters).
+    std::optional<GeometryCollectionPolicy> collections_in_arrays_as_one;
+
     /// An empty string is NULL and not a text that cannot be parsed. It is for the functions that leave `Nullable`
     /// to the default implementation: when the result cannot be inside `Nullable` (it is `Geometry`), that gives
     /// the function the default value, an empty string, in place of NULL.
@@ -433,6 +439,14 @@ inline GeometryFunctionOptions withEmptyCollectionAsItIs(GeometryFunctionOptions
 inline GeometryFunctionOptions withCollectionsInArraysAsMembers(GeometryFunctionOptions options)
 {
     options.collections_in_arrays_as_members = true;
+    return options;
+}
+
+/// The options of a function of the geometries of an array that takes a collection among them as one geometry:
+/// see `collections_in_arrays_as_one`.
+inline GeometryFunctionOptions withCollectionsInArraysAsOne(GeometryFunctionOptions options, GeometryCollectionPolicy policy)
+{
+    options.collections_in_arrays_as_one = policy;
     return options;
 }
 
@@ -587,14 +601,16 @@ struct Parameter<Geo::Geometry &>
 /// between two geometries (it returns nothing if one of them is empty): the functions of the nearest points
 /// of two geometries are computed for them. False if there are no such members.
 /// Of several pairs of members that are equally near (members that intersect are all at the distance zero) it is
-/// the first one in the order of the members, as in PostGIS. In a collection of many members the points and the lines
-/// are one member each (`merged` is the memory for them, which the result refers to), so that two collections
-/// of thousands of points are not millions of pairs.
+/// the first one in the order of the members, as in PostGIS. In a collection of `min_members_to_merge` members and more
+/// the points and the lines are one member each (`merged` is the memory for them, which the result refers to), so that
+/// two collections of thousands of points are not millions of pairs; then the nearest of the points of a collection
+/// is found as in the `MultiPoint` of them, by the function that is called for the members.
 template <typename Distance>
 bool findNearestMembers(
     const Geo::CollectionView & a,
     const Geo::CollectionView & b,
     Distance && distance,
+    size_t min_members_to_merge,
     std::array<Geo::MembersWithMergedPointsAndLines, 2> & merged,
     Geo::GeometryView & nearest_a,
     Geo::GeometryView & nearest_b)
@@ -609,7 +625,6 @@ bool findNearestMembers(
 
     std::span<const Geo::GeometryView> members_a = a.members;
     std::span<const Geo::GeometryView> members_b = b.members;
-    static constexpr size_t min_members_to_merge = 8;
     if (members_a.size() >= min_members_to_merge)
         members_a = merged[0].assign(members_a);
     if (members_b.size() >= min_members_to_merge)

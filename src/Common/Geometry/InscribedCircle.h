@@ -3,6 +3,7 @@
 #include <Common/Geometry/Types.h>
 
 #include <optional>
+#include <span>
 
 /** The maximum inscribed circle of polygons and the largest empty circle of a set of obstacles
   * (`ST_MaximumInscribedCircle` and `ST_LargestEmptyCircle` of PostGIS), in Cartesian coordinates.
@@ -79,6 +80,22 @@ std::optional<Float64> maximumInscribedCircleRadius(const GeometryView & geometr
 ///   one of the centroid of the obstacles and the center of the bounding box of the boundary.
 bool largestEmptyCircle(
     const GeometryView & geometry, Float64 tolerance, const GeometryView * boundary, Point & center, Point & nearest, Float64 & radius);
+
+/// `largestEmptyCircle` for the obstacles that are the members of a collection: points, lines and polygons together.
+/// PostGIS takes a collection so, and its `ST_MaximumInscribedCircle` of a collection, also of polygons only,
+/// is this circle with the default tolerance and without a boundary.
+///
+/// - The polygons are obstacles with their insides, and the polygons of a collection can overlap: a point is inside
+///   if it is inside their union.
+/// - The first candidate for the center is the centroid of the members of the highest dimension that the collection
+///   has, the default tolerance is the one of the bounding box of all members, and the boundary, if it is not given,
+///   is the convex hull of all of them.
+/// - If that hull has no area, the center and the nearest point are the first point of the first member that has one.
+/// - Of several points of the members that are equally near to the center, the nearest point is one of the members
+///   of the dimension (points, lines or polygons) that is the first in the collection.
+bool largestEmptyCircleOfCollection(
+    std::span<const GeometryView> members, Float64 tolerance, const GeometryView * boundary, Point & center, Point & nearest,
+    Float64 & radius);
 
 /// The parts of the result of `largestEmptyCircle` as separate functions, one for every list of arguments of
 /// `ST_LargestEmptyCircle(geometry [, tolerance [, boundary]])`.

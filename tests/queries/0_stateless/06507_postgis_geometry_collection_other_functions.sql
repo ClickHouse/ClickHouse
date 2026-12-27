@@ -32,14 +32,46 @@ SELECT ST_Scale('POINT(3 3)', 'GEOMETRYCOLLECTION(POINT(2 2),POINT(3 3))'); -- {
 SELECT ST_Rotate('GEOMETRYCOLLECTION(POINT(3 3))', pi(), 'GEOMETRYCOLLECTION(POINT(1 1),POINT(2 2))'); -- { serverError BAD_ARGUMENTS }
 SELECT ST_SnapToGrid('POINT(3.3 3.3)', 'GEOMETRYCOLLECTION(POINT(0.5 0.5),POINT(1 1))', 1, 1, 1, 1); -- { serverError BAD_ARGUMENTS }
 
+SELECT '-- The grids cover the bounding box of a collection';
+SELECT length(ST_SquareGrid(1, 'GEOMETRYCOLLECTION(POINT(0.5 0.5),POINT(1.5 0.5))')), length(ST_SquareGrid(1, 'MULTIPOINT(0.5 0.5,1.5 0.5)')), length(ST_HexagonGrid(1, 'GEOMETRYCOLLECTION(POINT(0.5 0.5),LINESTRING(1.5 0.5,3 3))')), length(ST_HexagonGrid(1, 'MULTIPOINT(0.5 0.5,1.5 0.5,3 3)')), length(ST_SquareGrid(1, 'GEOMETRYCOLLECTION EMPTY')), length(ST_SquareGrid(1, readWKTGeometryCollection('GEOMETRYCOLLECTION(POINT(0.5 0.5),POINT(1.5 0.5))'))), length(ST_HexagonGrid(1, readWKT('GEOMETRYCOLLECTION(POINT(0.5 0.5),POINT(1.5 0.5))')));
+
+SELECT '-- The circles: the members of a collection are the obstacles of the largest empty circle, also for the inscribed circle';
+SELECT ST_LargestEmptyCircle('GEOMETRYCOLLECTION(POINT(0 0),POINT(6 0),POINT(6 8),POINT(0 8))'), ST_LargestEmptyCircle('MULTIPOINT(0 0,6 0,6 8,0 8)'), ST_MaximumInscribedCircle('GEOMETRYCOLLECTION(POINT(0 0),POINT(6 0),POINT(6 8),POINT(0 8))'), ST_MaximumInscribedCircle(readWKTGeometryCollection('GEOMETRYCOLLECTION(POINT(0 0),POINT(6 0),POINT(6 8),POINT(0 8))'));
+SELECT ST_LargestEmptyCircle('GEOMETRYCOLLECTION(POLYGON((0 0,10 0,10 4,0 4,0 0)),POLYGON((20 0,26 0,26 6,20 6,20 0)))'), ST_MaximumInscribedCircle('GEOMETRYCOLLECTION(POLYGON((0 0,10 0,10 4,0 4,0 0)),POLYGON((20 0,26 0,26 6,20 6,20 0)))'), ST_MaximumInscribedCircle('MULTIPOLYGON(((0 0,10 0,10 4,0 4,0 0)),((20 0,26 0,26 6,20 6,20 0)))'), ST_LargestEmptyCircle('GEOMETRYCOLLECTION(LINESTRING(0 0,0 8),LINESTRING(6 0,6 8))');
+SELECT ST_LargestEmptyCircle('GEOMETRYCOLLECTION EMPTY'), ST_MaximumInscribedCircle('GEOMETRYCOLLECTION EMPTY'), ST_LargestEmptyCircle('MULTIPOINT(0 0,6 0,6 8,0 8)', 1, 'GEOMETRYCOLLECTION(POLYGON((1 1,5 1,5 7,1 7,1 1)))');
+-- Points, lines and polygons together: the polygons with their insides, also where they overlap. (The same circles as in PostGIS.)
+SELECT ST_MaximumInscribedCircle('GEOMETRYCOLLECTION(POINT(0 0),LINESTRING(10 0,10 10),POLYGON((0 8,2 8,2 10,0 10,0 8)))'), ST_LargestEmptyCircle('GEOMETRYCOLLECTION(POINT(0 0),LINESTRING(10 0,10 10),POLYGON((0 8,2 8,2 10,0 10,0 8)))', 0.001);
+WITH 'GEOMETRYCOLLECTION(POLYGON((0 0,6 0,6 6,0 6,0 0)),POLYGON((4 4,10 4,10 10,4 10,4 4)),POINT(20 0),POINT(0 20),LINESTRING(18 18,20 20))' AS c
+SELECT ST_LargestEmptyCircle(c, 0.01), ST_LargestEmptyCircle(c, 0.01, 'POLYGON((0 0,30 0,30 30,0 30,0 0))'), ST_MaximumInscribedCircle(c), ST_MaximumInscribedCircle(readWKTGeometryCollection(c)), ST_MaximumInscribedCircle(readWKT(c));
+SELECT ST_MaximumInscribedCircle('GEOMETRYCOLLECTION(MULTIPOINT((1 1),(9 2)),MULTILINESTRING((0 10,10 10),(0 0,0 3)),MULTIPOLYGON(((4 4,6 4,6 6,4 6,4 4)),((7 7,8 7,8 8,7 8,7 7))))'), ST_LargestEmptyCircle('GEOMETRYCOLLECTION(POLYGON((0 0,10 0,10 10,0 10,0 0),(2 2,8 2,8 8,2 8,2 2)),POINT(5 5),LINESTRING(20 0,20 10))', 0.01);
+-- All the members on one line: the first point of the first member that has one.
+SELECT ST_LargestEmptyCircle('GEOMETRYCOLLECTION(POINT(5 5),LINESTRING(0 0,1 1))'), ST_MaximumInscribedCircle('GEOMETRYCOLLECTION(POINT EMPTY,LINESTRING(2 2,1 1),POINT(5 5))'), ST_MaximumInscribedCircle('GEOMETRYCOLLECTION(POINT(3 3),POLYGON((0 0,1 1,2 2,0 0)))');
+-- A collection as the boundary: its polygons are united; with other members it is not implemented.
+SELECT ST_LargestEmptyCircle('MULTIPOINT(0 0,6 0,6 8,0 8)', 0.01, 'GEOMETRYCOLLECTION(POLYGON((0 0,30 0,30 8,0 8,0 0)),POLYGON((20 0,40 0,40 8,20 8,20 0)))').3;
+SELECT ST_LargestEmptyCircle('MULTIPOINT(0 0,6 0,6 8,0 8)', 0.01, 'GEOMETRYCOLLECTION(POLYGON((0 0,30 0,30 8,0 8,0 0)),POINT(50 50))'); -- { serverError NOT_IMPLEMENTED }
+
+SELECT '-- The pieces of every member of a collection that is cut; the offset curve of a collection of lines';
+SELECT arrayMap(x -> ST_AsText(x), ST_Split('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),POLYGON((0 2,10 2,10 4,0 4,0 2)))', 'LINESTRING(5 -5,5 10)')), arrayMap(x -> ST_AsText(x), ST_Split('GEOMETRYCOLLECTION(MULTILINESTRING((0 0,10 0),(0 1,10 1)),LINESTRING(0 5,10 5))', 'POINT(5 0)')), ST_Split('GEOMETRYCOLLECTION EMPTY', 'LINESTRING(5 -5,5 10)'), arrayMap(x -> ST_AsText(x), ST_Split(readWKTGeometryCollection('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),LINESTRING(0 5,10 5))'), 'LINESTRING(50 -5,50 10)'));
+SELECT ST_Split('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),POINT(5 5))', 'LINESTRING(5 -5,5 10)'); -- { serverError BAD_ARGUMENTS }
+SELECT ST_Split('LINESTRING(0 0,10 0)', 'GEOMETRYCOLLECTION(LINESTRING(5 -5,5 10),LINESTRING(7 -5,7 10))'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),LINESTRING(5 -5,5 5))', 1)), ST_AsText(ST_OffsetCurve('MULTILINESTRING((0 0,10 0),(5 -5,5 5))', 1)), ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION(MULTILINESTRING((0 0,10 0),(0 5,10 5)),LINESTRING(0 9,5 9))', 1)), ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0))', 1)), ST_AsText(ST_OffsetCurve('GEOMETRYCOLLECTION EMPTY', 1));
+SELECT ST_OffsetCurve('GEOMETRYCOLLECTION(LINESTRING(0 0,10 0),POINT(0 5))', 1); -- { serverError NOT_IMPLEMENTED }
+SELECT ST_OffsetCurve('GEOMETRYCOLLECTION(POLYGON((0 0,4 0,4 4,0 0)))', 1); -- { serverError BAD_ARGUMENTS }
+
 SELECT '-- Nothing covers an empty geometry';
 SELECT ST_Covers('POINT(1 1)', 'GEOMETRYCOLLECTION EMPTY'), ST_CoveredBy('GEOMETRYCOLLECTION EMPTY', 'POINT(1 1)'), ST_Covers('POINT(1 1)', 'GEOMETRYCOLLECTION(POINT EMPTY)'), ST_Covers('POINT(1 1)', 'GEOMETRYCOLLECTION(POINT EMPTY,POINT(1 1))'), ST_DFullyWithin('POINT(1 1)', 'GEOMETRYCOLLECTION EMPTY', 5), ST_DFullyWithin('POINT(1 1)', 'GEOMETRYCOLLECTION(POINT EMPTY,POINT(2 2))', 5);
 
 SELECT '-- The geometries of an array: the members of a collection are among them';
 SELECT ST_AsText(ST_Collect(['GEOMETRYCOLLECTION(POINT(1 2),LINESTRING(0 0,3 4))', 'POINT(5 6)', 'GEOMETRYCOLLECTION EMPTY'])), ST_AsText(ST_Collect(['MULTIPOINT((1 2),(3 4))', 'MULTIPOINT((5 6))'])), ST_AsText(ST_Collect(['POINT(1 2)', 'POINT(3 4)'])), ST_AsText(ST_Collect([]::Array(String)));
 SELECT ST_AsText(ST_Union(['GEOMETRYCOLLECTION(POINT(50 50),POLYGON((0 0,4 0,4 4,0 4,0 0)))', 'GEOMETRYCOLLECTION(POLYGON((2 2,6 2,6 6,2 6,2 2)),LINESTRING(5 5,9 9))'])), ST_AsText(ST_Extent(['GEOMETRYCOLLECTION(POINT(50 50),LINESTRING(0 0,3 4))', 'POINT(-5 -5)'])), arrayMap(x -> ST_AsText(x), ST_Polygonize(['GEOMETRYCOLLECTION(LINESTRING(0 0,4 0,4 4),LINESTRING(4 4,0 0))']));
--- A function of the elements of an array does not take a collection for an element.
-SELECT clusterIntersecting(['GEOMETRYCOLLECTION(POINT(1 2))', 'POINT(1 2)']); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+SELECT '-- The clusters: a collection among the geometries of an array is one geometry';
+SELECT ST_ClusterDBSCAN(['GEOMETRYCOLLECTION(POINT(0 0),POINT(10 0))', 'POINT(1 0)', 'POINT(11 0)', 'POINT(50 50)', 'GEOMETRYCOLLECTION EMPTY'], 1.5, 3), ST_ClusterDBSCAN(['GEOMETRYCOLLECTION(POLYGON((0 0,4 0,4 4,0 4,0 0)),POLYGON((3 3,8 3,8 8,3 8,3 3)))', 'POINT(9 8)', 'POINT(-1 0)', 'POINT(50 50)', 'GEOMETRYCOLLECTION(POINT EMPTY)'], 1.5, 2);
+SELECT ST_ClusterIntersectingWin(['GEOMETRYCOLLECTION(LINESTRING(0 0,4 4),LINESTRING(10 0,14 4))', 'POINT(2 2)', 'LINESTRING(12 0,12 5)', 'POINT(50 50)', 'GEOMETRYCOLLECTION EMPTY']), ST_ClusterWithinWin(['GEOMETRYCOLLECTION(LINESTRING(0 0,4 4),LINESTRING(10 0,14 4))', 'POINT(2 3)', 'LINESTRING(15 0,15 5)', 'POINT(50 50)', NULL], 1), clusterIntersecting(['GEOMETRYCOLLECTION(POINT(1 2))', 'POINT(1 2)']);
+-- The centroid of a collection is the one of its members of the highest dimension: of the line here, and it is the point (1, 0).
+SELECT ST_ClusterKMeans(['GEOMETRYCOLLECTION(POINT(100 100),LINESTRING(0 0,2 0))', 'POINT(1 0)', 'POINT(100 101)', 'POINT(99 100)'], 2), ST_ClusterKMeans(['GEOMETRYCOLLECTION(POINT(0 0),POINT(200 200))', 'POINT(1 0)', 'POINT(100 101)', 'POINT(99 100)'], 2);
+SELECT clusterIntersecting([readWKT('GEOMETRYCOLLECTION(LINESTRING(0 0,4 4),LINESTRING(10 0,14 4))'), readWKT('POINT(2 2)'), readWKT('POINT(12 2)'), readWKT('POINT(7 7)')]);
+SELECT clusterWithin(['GEOMETRYCOLLECTION(POINT(0 0),LINESTRING(5 5,6 6))', 'POINT(1 0)'], 1.5); -- { serverError NOT_IMPLEMENTED }
 
 SELECT '-- A string with a collection in the functions that are older than the functions with the names of PostGIS';
 SELECT wkt(flipCoordinates('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))')), exteriorRing('GEOMETRYCOLLECTION(POLYGON((0 0,4 0,4 4,0 0)))'), pointN('GEOMETRYCOLLECTION(LINESTRING(0 0,3 5))', 1);

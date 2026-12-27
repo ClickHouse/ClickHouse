@@ -25,6 +25,12 @@ SELECT round(ST_DistanceSphere('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 
 -- here the second point of the collection is nearer on the spheroid, and the first one on the sphere.
 WITH 'POINT(0 0)' AS p, 'GEOMETRYCOLLECTION(POINT(1 0),POINT(0 1.001))' AS c, 'MULTIPOINT(1 0,0 1.001)' AS m
 SELECT round(distanceSpheroid(p, c), 3), round(distanceSpheroid(p, m), 3), round(distanceSpheroid(c, p), 3), round(lengthSpheroid(shortestLineSpheroid(p, c)), 3), dWithinSpheroid(p, c, 111000), dWithinSpheroid(p, m, 111000), dWithinSpheroid(c, p, 111320), dWithinSpheroid(p, m, 111320), dWithinSpheroid('GEOMETRYCOLLECTION EMPTY', p, 1e9), distanceSpheroid('GEOMETRYCOLLECTION EMPTY', p);
+-- Two points whose distances on the sphere differ by less than the distance in meters is rounded to: the nearest one
+-- on the sphere is still the one that is measured, in any order of the members and for a point and a line as well.
+WITH 'POINT(0 0)' AS p, 'GEOMETRYCOLLECTION(POINT(0 1.00000000000002),POINT(1 0))' AS c, 'GEOMETRYCOLLECTION(POINT(1 0),POINT(0 1.00000000000002))' AS r, 'MULTIPOINT(0 1.00000000000002,1 0)' AS m
+SELECT round(distanceSpheroid(p, c), 3), round(distanceSpheroid(p, r), 3), round(distanceSpheroid(p, m), 3), dWithinSpheroid(p, c, 111000), dWithinSpheroid(p, r, 111000), dWithinSpheroid(p, m, 111000), asText(closestPointSpheroid(c, p)), asText(closestPointSpheroid(r, p)), asText(shortestLineSpheroid(p, c)), asText(shortestLineSpheroid(p, r));
+WITH 'POINT(0 0)' AS p, 'GEOMETRYCOLLECTION(POINT(0 1.00000000000002),LINESTRING(1 0,2 0))' AS c, 'GEOMETRYCOLLECTION(LINESTRING(1 0,2 0),POINT(0 1.00000000000002))' AS r
+SELECT round(distanceSpheroid(p, c), 3), round(distanceSpheroid(p, r), 3), dWithinSpheroid(p, c, 111000), dWithinSpheroid(p, r, 111000), asText(closestPointSpheroid(c, p)), asText(closestPointSpheroid(r, p));
 SELECT ST_MaxDistance('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(0 0)'), ST_AsText(ST_LongestLine('GEOMETRYCOLLECTION(POINT(10 1),LINESTRING(0 0,3 5))', 'POINT(0 0)'));
 -- Two collections of thousands of members: the points and the lines of each are one geometry for these functions,
 -- and not millions of pairs of members. The results are the ones of the multi-geometries of the same points.

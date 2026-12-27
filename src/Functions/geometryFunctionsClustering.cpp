@@ -121,6 +121,12 @@ REGISTER_FUNCTION(GeometryFunctionsClustering)
     cluster_numbers.null_elements_as_empty = true;
     cluster_numbers.custom_result_type = &clusterNumbersType;
 
+    /// An element that is a collection is one geometry. For the neighbours it is the multi-geometry of its members
+    /// (the union of its polygons), if they are all points, all lines or all polygons; the centroid of a collection
+    /// is the one of its members of the highest dimension.
+    const GeometryFunctionOptions neighbours = withCollectionsInArraysAsOne(cluster_numbers, GeometryCollectionPolicy::Merged);
+    const GeometryFunctionOptions centroids = withCollectionsInArraysAsOne(cluster_numbers, GeometryCollectionPolicy::Highest);
+
     const FunctionDocumentation::Argument geometries_argument{
         "geometries", "An array of geometries of any types.", {"Array(Geometry)", "Array(String)"}};
     const FunctionDocumentation::ReturnedValue cluster_numbers_result{
@@ -138,7 +144,7 @@ Returns the number of the cluster of every geometry of an array, found by the de
 
 The distance between two geometries is the smallest distance between their points, so geometries that intersect are at the distance 0. A geometry is a core geometry if at least `min_points` geometries of the array, itself included, are within the distance `eps` of it. Core geometries that are within `eps` of each other are in one cluster. A geometry that is not a core one but is within `eps` of a core geometry is in the cluster of the first such core geometry of the array. The other geometries are noise: their number is `NULL`. With `min_points` of 0 or 1 every geometry is a core one, and the result is the one of `clusterWithin`.
 
-The clusters are numbered from 0 in the order of their first geometries in the array. They are the same sets of geometries as in PostGIS, but PostGIS can number them in another order. A `NULL` element and a geometry without points are in no cluster: their number is `NULL`. PostGIS gives an empty geometry a cluster of its own if `min_points` is 0 or 1.
+The clusters are numbered from 0 in the order of their first geometries in the array. They are the same sets of geometries as in PostGIS, but PostGIS can number them in another order. A `NULL` element and a geometry without points are in no cluster: their number is `NULL`. PostGIS gives an empty geometry a cluster of its own if `min_points` is 0 or 1. A collection of geometries among the elements is one geometry, the union of its members, which must be all points, all lines or all polygons; a collection of members of different dimensions is an exception (`NOT_IMPLEMENTED`), where PostGIS takes it.
 
 It is an error if `eps` or `min_points` is negative. If an argument is `NULL`, the result is an empty array.
 
@@ -162,7 +168,7 @@ To get the geometries of every cluster, join the array of the numbers and the ar
               "GROUP BY cluster\n"
               "ORDER BY cluster",
               "0\t['POINT(0 0)','POINT(1 0)']\n1\t['POINT(10 10)','POINT(11 10)']\n\\N\t['POINT(50 50)']"}}),
-        withScaling(cluster_numbers, {1}));
+        withScaling(neighbours, {1}));
     registerPostGISAliases(factory, "clusterDBSCAN", {"ST_ClusterDBSCAN"});
 
     registerGeometryFunction<&clusterNumbersKMeans, &clusterNumbersKMeansWithMaxRadius>(
@@ -178,7 +184,7 @@ The geometries are divided into `k` clusters so that the sum of the squares of t
 
 With `max_radius`, every cluster that has a centroid farther than `max_radius` from the centre of the cluster is then divided in two, until there is no such cluster, so there can be more than `k` clusters. A `max_radius` that is zero or negative is no limit.
 
-There are fewer than `k` clusters if there are fewer than `k` different centroids. If `k` is zero or negative, no geometry is in a cluster. A `NULL` element and a geometry without points are in no cluster: their number is `NULL`, where PostGIS returns -1.
+There are fewer than `k` clusters if there are fewer than `k` different centroids. If `k` is zero or negative, no geometry is in a cluster. A `NULL` element and a geometry without points are in no cluster: their number is `NULL`, where PostGIS returns -1. The centroid of a collection of geometries is the one of its members of the highest dimension, as in PostGIS.
 
 It is an error if `k` is greater than the number of the elements of the array. If an argument is `NULL`, the result is an empty array.
 )",
@@ -195,7 +201,7 @@ It is an error if `k` is greater than the number of the elements of the array. I
              {"One cluster that is divided, because it is wider than the radius",
               "SELECT clusterKMeans(['POINT(0 0)', 'POINT(1 0)', 'POINT(10 0)', 'POINT(11 0)'], 1, 2)",
               "[1,1,0,0]"}}),
-        withScaling(cluster_numbers, {2}));
+        withScaling(centroids, {2}));
     registerPostGISAliases(factory, "clusterKMeans", {"ST_ClusterKMeans"});
 
     registerGeometryFunction<&clusterNumbersWithin>(
@@ -209,7 +215,7 @@ Returns the number of the cluster of every geometry of an array, where two geome
 
 The distance between two geometries is the smallest distance between their points, so geometries that intersect are at the distance 0.
 
-The clusters are numbered from 0 in the order of their first geometries in the array. They are the same sets of geometries as in PostGIS, but PostGIS can number them in another order. A `NULL` element and a geometry without points are in no cluster: their number is `NULL`. PostGIS gives an empty geometry a cluster of its own.
+The clusters are numbered from 0 in the order of their first geometries in the array. They are the same sets of geometries as in PostGIS, but PostGIS can number them in another order. A `NULL` element and a geometry without points are in no cluster: their number is `NULL`. PostGIS gives an empty geometry a cluster of its own. A collection of geometries among the elements is one geometry, the union of its members, which must be all points, all lines or all polygons; a collection of members of different dimensions is an exception (`NOT_IMPLEMENTED`), where PostGIS takes it.
 
 It is an error if `distance` is negative. If an argument is `NULL`, the result is an empty array.
 
@@ -225,7 +231,7 @@ The aggregate function `ST_ClusterWithin` of PostGIS returns the clusters as geo
              {"Geometries of different types",
               "SELECT clusterWithin(['POLYGON((0 0,0 2,2 2,2 0,0 0))', 'POINT(2.5 1)', 'LINESTRING(5 0,5 5)', 'POINT(5 6)'], 1)",
               "[0,0,1,1]"}}),
-        withScaling(cluster_numbers, {1}));
+        withScaling(neighbours, {1}));
     registerPostGISAliases(factory, "clusterWithin", {"ST_ClusterWithinWin"});
 
     registerGeometryFunction<&clusterNumbersIntersecting>(
@@ -239,7 +245,7 @@ Returns the number of the cluster of every geometry of an array, where two geome
 
 Two geometries intersect if they have a common point, as `ST_Intersects` tells: geometries that only touch each other intersect too.
 
-The clusters are numbered from 0 in the order of their first geometries in the array. They are the same sets of geometries as in PostGIS, but PostGIS can number them in another order. A `NULL` element and a geometry without points are in no cluster: their number is `NULL`. PostGIS gives an empty geometry a cluster of its own.
+The clusters are numbered from 0 in the order of their first geometries in the array. They are the same sets of geometries as in PostGIS, but PostGIS can number them in another order. A `NULL` element and a geometry without points are in no cluster: their number is `NULL`. PostGIS gives an empty geometry a cluster of its own. A collection of geometries among the elements is one geometry, the union of its members, which must be all points, all lines or all polygons; a collection of members of different dimensions is an exception (`NOT_IMPLEMENTED`), where PostGIS takes it.
 
 If the argument is `NULL`, the result is an empty array.
 
@@ -260,7 +266,7 @@ The aggregate function `ST_ClusterIntersecting` of PostGIS returns the clusters 
               "ORDER BY cluster",
               "0\t['LINESTRING(0 0,2 2)','LINESTRING(0 2,2 0)','POINT(1 1)']\n1\t['LINESTRING(5 5,6 6)']"}}),
         /// Not with `withScaling`: every two geometries are compared in the unit of the two of them, by the kernel.
-        cluster_numbers);
+        neighbours);
     registerPostGISAliases(factory, "clusterIntersecting", {"ST_ClusterIntersectingWin"});
 
     const FunctionDocumentation::Argument geometry_argument{"geometry", "A geometry.", {"Geometry", "String"}};
