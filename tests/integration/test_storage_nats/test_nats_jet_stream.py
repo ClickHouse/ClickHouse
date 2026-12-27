@@ -1116,6 +1116,18 @@ def test_nats_jet_stream_physical_column_overrides_virtual_column(nats_cluster):
     instance.query("SYSTEM REFRESH VIEW test.refresh; SYSTEM WAIT VIEW test.refresh;")
     assert TSV(instance.query("SELECT key, subject FROM test.view")) == TSV("2\t102")
 
+    # The streaming read and the incremental refresh also take the physical column instead of the virtual one.
+    assert instance.query(
+        "SELECT key, _subject FROM test.nats STREAM BOUNDED ORDER BY key", settings={"enable_streaming_queries": 1}
+    ) == "1\t101\n2\t102\n"
+    instance.query("CREATE TABLE test.incremental_view (key UInt64, subject UInt64) ENGINE = MergeTree ORDER BY key")
+    instance.query(
+        """CREATE MATERIALIZED VIEW test.incremental_refresh REFRESH EVERY 10 YEAR APPEND INCREMENTAL
+            TO test.incremental_view EMPTY AS SELECT key, _subject AS subject FROM test.nats"""
+    )
+    instance.query("SYSTEM REFRESH VIEW test.incremental_refresh; SYSTEM WAIT VIEW test.incremental_refresh;")
+    assert instance.query("SELECT key, subject FROM test.incremental_view ORDER BY key") == "1\t101\n2\t102\n"
+
 
 def test_nats_many_consumers_to_each_queue(nats_cluster):
 

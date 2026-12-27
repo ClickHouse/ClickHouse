@@ -88,6 +88,17 @@ String toJSONString(const Poco::JSON::Object & object)
     return Poco::JSON::Stringifier::stringify(object);
 }
 
+/// A physical column shadows the virtual column with the same name (like in `NATSSource`), so the virtual columns
+/// with the names of the columns of `non_virtual_header` are not produced.
+Block getNotShadowedVirtualHeader(const StorageMetadataPtr & metadata, const Block & non_virtual_header)
+{
+    Block result;
+    for (const auto & column : metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
+        if (!non_virtual_header.has(column.name))
+            result.insert(column);
+    return result;
+}
+
 }
 
 NATSStreamSource::NATSStreamSource(
@@ -104,7 +115,7 @@ NATSStreamSource::NATSStreamSource(
     , stream_settings(stream_settings_)
     , log(std::move(log_))
     , non_virtual_header(storage_snapshot->metadata->getSampleBlockNonMaterialized())
-    , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
+    , virtual_header(getNotShadowedVirtualHeader(storage_snapshot->metadata, non_virtual_header))
 {
 }
 
