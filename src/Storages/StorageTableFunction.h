@@ -241,6 +241,17 @@ public:
         return supported;
     }
 
+    /// `IStorage` defaults to `false`, which would make `SELECT count()` parse the external data instead of
+    /// counting rows from the metadata (e.g. Parquet footers) as the nested `File`, `URL` or object storage does.
+    /// Asked only when planning a read of this table, which resolves the table function anyway.
+    bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr query_context) const override
+    {
+        auto storage = getNested();
+        const auto nested_metadata = storage->getInMemoryMetadataPtr(query_context, false);
+        auto nested_snapshot = storage->getStorageSnapshot(nested_metadata, query_context);
+        return storage->supportsTrivialCountOptimization(nested_snapshot, query_context);
+    }
+
     void read(
             QueryPlan & query_plan,
             const Names & column_names,
@@ -323,7 +334,14 @@ public:
     }
 
     bool isView() const override { return false; }
-    void checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const override {}
+    /// Not resolving the table function keeps `DROP` working while its source is unavailable, and `drop` above
+    /// does nothing with a nested storage that was never resolved. Once resolved, `drop` delegates to it (e.g. an
+    /// Iceberg table deletes its files), so the nested storage must authorize that in the dropping session.
+    void checkTableCanBeDropped(ContextPtr query_context) const override
+    {
+        if (auto storage = nestedIfResolved())
+            storage->checkTableCanBeDropped(query_context);
+    }
     /// Table functions store no data on disk, so there is nothing for the size guard to
     /// reject. Override (instead of inheriting StorageProxy's forward) to avoid loading
     /// the nested table, matching `checkTableCanBeDropped` above.
