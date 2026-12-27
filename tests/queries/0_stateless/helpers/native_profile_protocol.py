@@ -5,6 +5,7 @@ import time
 
 
 TRACE_REVISION = 54513
+QUERY_PLAN_SERIALIZATION_RANGE_REVISION = 54502
 LEGACY_TIMEZONE_REVISION = 54464
 HTTP_HOST_AND_TLS_SNI_REVISION = 54499
 
@@ -161,7 +162,12 @@ def connect(sock, database):
     read_settings(sock)
     read_varuint(sock)  # Query plan version.
     read_varuint(sock)  # Cluster function version.
-    sock.sendall(encode_string("") + encode_string("notchunked") * 2 + encode_varuint(1))
+    addendum = encode_string("") + encode_string("notchunked") * 2 + encode_varuint(1)
+    if revision >= QUERY_PLAN_SERIALIZATION_RANGE_REVISION:
+        read_varuint(sock)  # Minimum query plan version.
+        read_varuint(sock)  # Query plan formats.
+        addendum += encode_varuint(0) * 3  # No `QueryPlan` packets: empty range and formats.
+    sock.sendall(addendum)
     return revision
 
 
