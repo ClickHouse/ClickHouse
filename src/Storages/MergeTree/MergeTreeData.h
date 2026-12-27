@@ -625,6 +625,9 @@ public:
         /// checks that would break the loading of already-existing tables are gated on it.
         void check(const MergeTreeSettings & settings, const StorageInMemoryMetadata & metadata, bool sanity_checks) const;
 
+        /// `merged_block` may also have calculated columns, such as the key expressions, which are not stored in the part.
+        void checkNestedArraySizes(const Block & merged_block, const NamesAndTypesList & stored_columns, const MergeTreeSettings & settings) const;
+
         [[nodiscard]] String getModeName() const;
 
         /// True when both tables would merge a part with identical semantics, i.e. every
@@ -707,6 +710,12 @@ public:
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return true; }
 
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const RangesInDataParts & parts, const Names & required_columns, ContextPtr local_context) const override;
+
+    /// An estimator that knows the rows of `parts` and no column statistics, for a read none of whose columns has
+    /// statistics, e.g. of subcolumns of a `JSON` column only. Returns nullptr if no part has statistics of any column:
+    /// such a table is estimated as one without statistics.
+    ConditionSelectivityEstimatorPtr getConditionSelectivityEstimatorWithoutColumnStatistics(
+        const RangesInDataParts & parts, ContextPtr local_context) const;
 
     /// Calls `load_part(part_index)` for every part index in `[0, num_parts)`, using up to `max_threads`
     /// threads, and `consume_part(part_index)` for every part index in their order in the calling thread.
@@ -976,7 +985,8 @@ public:
     void discardSharedStorageSnapshot(const ContextPtr & query_context) const;
 
     /// Load the set of data parts from disk. Call once - immediately after the object is created.
-    void loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts);
+    /// Returns the broken parts of rolled back transactions: the caller removes them, after their deduplication entries.
+    MutableDataPartsVector loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts);
 
     /// Check the set of data parts on disk and load if needed, assuming the data on disk can change under the hood.
     /// This method allows read-only replicas of tables on a shared storage.
@@ -2058,6 +2068,9 @@ public:
         const IMergeTreeDataPart::TTLInfos & ttl_infos,
         time_t current_time) const;
 
+    /// Every codec that `getCompressionCodecForPart` can return for a part of the table.
+    std::vector<CompressionCodecPtr> getPossibleCompressionCodecsForParts(const StorageMetadataPtr & metadata_snapshot) const;
+
     std::shared_ptr<QueryIdHolder> getQueryIdHolder(const String & query_id, UInt64 max_concurrent_queries) const;
 
     /// Record current query id where querying the table. Throw if there are already `max_queries` queries accessing the same table.
@@ -3076,6 +3089,8 @@ private:
         size_t max_backoff_ms,
         size_t max_tries,
         const std::optional<String> * expected_shared_storage_incarnation = nullptr);
+
+    void loadOutdatedDataPartsImpl(bool is_async, std::exception_ptr & sync_retryable_exception);
 
     /// Create zero-copy exclusive lock for part and disk. Useful for coordination of
     /// distributed operations which can lead to data duplication. Implemented only in ReplicatedMergeTree.
