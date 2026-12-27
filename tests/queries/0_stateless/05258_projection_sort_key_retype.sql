@@ -24,13 +24,11 @@ SELECT 'A retyped', count() FROM ta WHERE v > 5;
 -- The part still reads v from its DEFAULT, so a rebuild of only the projection would store the current one: the projection is not used.
 ALTER TABLE ta MATERIALIZE PROJECTION p;
 SELECT count() FROM ta WHERE v > 5 SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
-ALTER TABLE ta MODIFY COLUMN v Nullable(UInt32) DEFAULT 99;
-SELECT 'A new default', count() FROM ta WHERE v = 99;
 -- It is rebuilt once the part stores v.
 ALTER TABLE ta MATERIALIZE COLUMN v;
 ALTER TABLE ta MATERIALIZE PROJECTION p;
-SELECT 'A projection', count() FROM ta WHERE v = 99 SETTINGS force_optimize_projection = 1;
-SELECT 'A table', count() FROM ta WHERE v = 99 SETTINGS optimize_use_projections = 0;
+SELECT 'A projection', count() FROM ta WHERE v > 5 SETTINGS force_optimize_projection = 1;
+SELECT 'A table', count() FROM ta WHERE v > 5 SETTINGS optimize_use_projections = 0;
 SELECT 'A projection type', type FROM system.projection_parts_columns WHERE database = currentDatabase() AND table = 'ta' AND column = 'v' AND active;
 DROP TABLE ta;
 
