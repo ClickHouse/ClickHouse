@@ -571,10 +571,23 @@ StorageMerge::InsertTarget StorageMerge::resolveInsertTarget(const StorageMetada
     /// The columns of the `Merge` table that the target table does not have are not written, as they are read
     /// as defaults from it. The target table fills in its other columns with its defaults. The `MATERIALIZED`
     /// columns of the `Merge` table are already computed by the outer `INSERT`, so they are written as well.
+    /// A `MATERIALIZED` column of the target table is written only when the `Merge` table computes it with the same
+    /// expression: it may depend on an `EPHEMERAL` column, which is not forwarded, so the target table could not
+    /// compute it again. Otherwise, the target table computes it itself, as with a direct `INSERT`.
     const auto target_insertable = target_metadata->getSampleBlockInsertable();
+    const auto & merge_columns = metadata_snapshot->getColumns();
+    const auto & target_columns = target_metadata->getColumns();
+    auto computed_identically = [&](const String & name)
+    {
+        auto target_default = target_columns.getDefault(name);
+        if (!target_default || target_default->kind != ColumnDefaultKind::Materialized)
+            return false;
+        auto merge_default = merge_columns.getDefault(name);
+        return merge_default && *merge_default == *target_default;
+    };
     Names columns_to_insert;
     for (const auto & column : metadata_snapshot->getSampleBlock())
-        if (target_insertable.has(column.name))
+        if (target_insertable.has(column.name) || computed_identically(column.name))
             columns_to_insert.push_back(column.name);
 
     /// The grants are checked before anything else about the target table is reported. The nested `INSERT` checks
