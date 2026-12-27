@@ -97,6 +97,11 @@ bool areDynamicSubcolumnTypesCompatibleImpl(const IDataType & lhs, const IDataTy
     if (lhs.equals(rhs) && lhs.getName() == rhs.getName())
         return true;
 
+    /// A custom name is a separate logical type: `Ring` is not compatible with `Array(Tuple(Float64, Float64))`
+    /// even though both are arrays, so do not recurse into the structure behind a custom name.
+    if (lhs.hasCustomName() || rhs.hasCustomName())
+        return false;
+
     if (const auto * lhs_json = typeid_cast<const DataTypeObject *>(&lhs))
     {
         if (const auto * rhs_json = typeid_cast<const DataTypeObject *>(&rhs))
