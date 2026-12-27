@@ -916,7 +916,7 @@ struct StringEqualsImpl
         {
             Vector row;
             SIMD::load(row, a_data.data() + i * a_n);
-            c[i] = positive != SIMD::anyNonZero(Vector((row ^ constant) & significant_bytes));
+            c[i] = positive != SIMD::anyNonZero((row ^ constant) & significant_bytes);
         }
     }
 
