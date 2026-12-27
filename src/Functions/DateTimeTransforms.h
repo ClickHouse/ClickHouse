@@ -151,6 +151,36 @@ inline std::pair<Int32, Int32> getDateTime64DayNumRange(Int64 scale_multiplier, 
 [[noreturn]] void throwDateTimeIsNotSupported(const char * name);
 [[noreturn]] void throwTimeIsNotSupported(const char * name);
 
+/// A transform with no value for a `Date`/`Date32` (or `DateTime`) argument sets `supports_date` (or `supports_datetime`) to false.
+template <typename Transform>
+constexpr bool transformSupportsDate()
+{
+    if constexpr (requires { Transform::supports_date; })
+        return Transform::supports_date;
+    else
+        return true;
+}
+
+template <typename Transform>
+constexpr bool transformSupportsDateTime()
+{
+    if constexpr (requires { Transform::supports_datetime; })
+        return Transform::supports_datetime;
+    else
+        return true;
+}
+
+template <typename Transform>
+constexpr std::string_view firstArgumentTypeClass()
+{
+    if constexpr (transformSupportsDate<Transform>())
+        return "DateOrDateTime";
+    else if constexpr (transformSupportsDateTime<Transform>())
+        return "DateTime | DateTime64";
+    else
+        return "DateTime64";
+}
+
 /// This factor transformation will say that the function is monotone everywhere.
 struct ZeroTransform
 {
@@ -1412,6 +1442,7 @@ struct ToTimeWithFixedDateImpl
 {
     /// When transforming to time, the date will be equated to 1970-01-02.
     static constexpr auto name = "toTimeWithFixedDate";
+    static constexpr bool supports_date = false;
 
     static UInt32 execute(const DecimalUtils::DecimalComponents<DateTime64> & t, const DateLUTImpl & time_zone)
     {
@@ -1445,6 +1476,7 @@ struct ToTimeWithFixedDateImpl
 struct ToStartOfMinuteImpl
 {
     static constexpr auto name = "toStartOfMinute";
+    static constexpr bool supports_date = false;
 
     static UInt32 execute(const DecimalUtils::DecimalComponents<DateTime64> & t, const DateLUTImpl & time_zone)
     {
@@ -1493,6 +1525,8 @@ struct ToStartOfMinuteImpl
 struct ToStartOfSecondImpl
 {
     static constexpr auto name = "toStartOfSecond";
+    static constexpr bool supports_date = false;
+    static constexpr bool supports_datetime = false;
 
     static DateTime64 execute(const DateTime64 & datetime64, Int64 scale_multiplier, const DateLUTImpl &)
     {
@@ -1547,6 +1581,8 @@ struct ToStartOfSecondImpl
 struct ToStartOfMillisecondImpl
 {
     static constexpr auto name = "toStartOfMillisecond";
+    static constexpr bool supports_date = false;
+    static constexpr bool supports_datetime = false;
 
     static DateTime64 execute(const DateTime64 & datetime64, Int64 scale_multiplier, const DateLUTImpl &)
     {
@@ -1623,6 +1659,8 @@ struct ToStartOfMillisecondImpl
 struct ToStartOfMicrosecondImpl
 {
     static constexpr auto name = "toStartOfMicrosecond";
+    static constexpr bool supports_date = false;
+    static constexpr bool supports_datetime = false;
 
     static DateTime64 execute(const DateTime64 & datetime64, Int64 scale_multiplier, const DateLUTImpl &)
     {
@@ -1696,6 +1734,8 @@ struct ToStartOfMicrosecondImpl
 struct ToStartOfNanosecondImpl
 {
     static constexpr auto name = "toStartOfNanosecond";
+    static constexpr bool supports_date = false;
+    static constexpr bool supports_datetime = false;
 
     static DateTime64 execute(const DateTime64 & datetime64, Int64 scale_multiplier, const DateLUTImpl &)
     {
@@ -1751,6 +1791,7 @@ struct ToStartOfNanosecondImpl
 struct ToStartOfFiveMinutesImpl
 {
     static constexpr auto name = "toStartOfFiveMinutes";
+    static constexpr bool supports_date = false;
 
     static UInt32 execute(const DecimalUtils::DecimalComponents<DateTime64> & t, const DateLUTImpl & time_zone)
     {
@@ -1792,6 +1833,7 @@ struct ToStartOfFiveMinutesImpl
 struct ToStartOfTenMinutesImpl
 {
     static constexpr auto name = "toStartOfTenMinutes";
+    static constexpr bool supports_date = false;
 
     static UInt32 execute(const DecimalUtils::DecimalComponents<DateTime64> & t, const DateLUTImpl & time_zone)
     {
@@ -1837,6 +1879,7 @@ struct ToStartOfTenMinutesImpl
 struct ToStartOfFifteenMinutesImpl
 {
     static constexpr auto name = "toStartOfFifteenMinutes";
+    static constexpr bool supports_date = false;
 
     static UInt32 execute(const DecimalUtils::DecimalComponents<DateTime64> & t, const DateLUTImpl & time_zone)
     {
@@ -1883,6 +1926,7 @@ struct ToStartOfFifteenMinutesImpl
 struct TimeSlotImpl
 {
     static constexpr auto name = "timeSlot";
+    static constexpr bool supports_date = false;
 
     static UInt32 execute(const DateTime64 & t, Int64 scale_multiplier, const DateLUTImpl & time_zone)
     {
@@ -1938,6 +1982,7 @@ struct TimeSlotImpl
 struct ToStartOfHourImpl
 {
     static constexpr auto name = "toStartOfHour";
+    static constexpr bool supports_date = false;
 
     static UInt32 execute(const DecimalUtils::DecimalComponents<DateTime64> & t, const DateLUTImpl & time_zone)
     {
@@ -2403,6 +2448,7 @@ struct ToYYYYMMDDhhmmssFactorImpl
 struct ToHourImpl
 {
     static constexpr auto name = "toHour";
+    static constexpr bool supports_date = false;
     static UInt8 execute(UInt64 t, const DateLUTImpl & time_zone)
     {
         return static_cast<UInt8>(time_zone.toHour(t));
@@ -2431,6 +2477,7 @@ struct ToHourImpl
 struct TimezoneOffsetImpl
 {
     static constexpr auto name = "timezoneOffset";
+    static constexpr bool supports_date = false;
     static time_t execute(UInt64 t, const DateLUTImpl & time_zone)
     {
         return time_zone.timezoneOffset(t);
@@ -2462,6 +2509,7 @@ struct TimezoneOffsetImpl
 struct ToMinuteImpl
 {
     static constexpr auto name = "toMinute";
+    static constexpr bool supports_date = false;
     static UInt8 execute(UInt64 t, const DateLUTImpl & time_zone)
     {
         return static_cast<UInt8>(time_zone.toMinute(t));
@@ -2490,6 +2538,7 @@ struct ToMinuteImpl
 struct ToSecondImpl
 {
     static constexpr auto name = "toSecond";
+    static constexpr bool supports_date = false;
     static UInt8 execute(UInt64 t, const DateLUTImpl & time_zone)
     {
         return static_cast<UInt8>(time_zone.toSecond(t));
@@ -2551,6 +2600,7 @@ struct ToStartOfSecondFactorImpl
 struct ToMillisecondImpl
 {
     static constexpr auto name = "toMillisecond";
+    static constexpr bool supports_date = false;
 
     static UInt16 execute(const DateTime64 & datetime64, Int64 scale_multiplier, const DateLUTImpl & time_zone)
     {
@@ -2586,6 +2636,7 @@ struct ToMillisecondImpl
 struct ToMicrosecondImpl
 {
     static constexpr auto name = "toMicrosecond";
+    static constexpr bool supports_date = false;
 
     static UInt32 execute(const DateTime64 & datetime64, Int64 scale_multiplier, const DateLUTImpl & time_zone)
     {
@@ -2621,6 +2672,7 @@ struct ToMicrosecondImpl
 struct ToNanosecondImpl
 {
     static constexpr auto name = "toNanosecond";
+    static constexpr bool supports_date = false;
 
     static UInt32 execute(const DateTime64 & datetime64, Int64 scale_multiplier, const DateLUTImpl & time_zone)
     {
