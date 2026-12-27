@@ -53,6 +53,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool enable_parsing_to_custom_serialization;
+    extern const SettingsBool input_format_defaults_for_omitted_fields;
 }
 
 namespace
@@ -172,11 +173,72 @@ ReadFromFormatInfo prepareReadingFromFormat(
     /// Set requested columns that should be read from data.
     info.requested_columns = storage_snapshot->getColumnsByNames(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), columns_to_read);
 
+    /// `AddingDefaultsTransform` evaluates the default of a column missing in the data from the columns read, so the
+    /// columns of the data that the defaults of the requested columns read have to be read too (transitively).
+    NamesAndTypesList columns_read_by_defaults;
+    bool defaults_for_omitted_fields = hive_parameters.defaults_for_omitted_fields.value_or(
+        context->getSettingsRef()[Setting::input_format_defaults_for_omitted_fields]);
+    if (supports_subset_of_columns && defaults_for_omitted_fields)
+    {
+        const auto & columns = storage_snapshot->metadata->getColumns();
+        NameSet requested_in_storage;
+        NameSet requested_whole;
+        Names to_visit;
+        for (const auto & column : info.requested_columns)
+        {
+            if (!column.isSubcolumn())
+                requested_whole.insert(column.name);
+            if (requested_in_storage.insert(column.getNameInStorage()).second)
+                to_visit.push_back(column.getNameInStorage());
+        }
+
+        NameSet visited = requested_in_storage;
+        NameSet added;
+        while (!to_visit.empty())
+        {
+            auto column_default = columns.getDefault(to_visit.back());
+            to_visit.pop_back();
+            if (!column_default || !column_default->expression)
+                continue;
+            RequiredSourceColumnsVisitor::Data columns_context;
+            auto expression = column_default->expression->clone();
+            RequiredSourceColumnsVisitor(columns_context).visit(expression);
+            for (const auto & input : columns_context.requiredColumns())
+            {
+                /// A subcolumn is read with its column.
+                auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input);
+                if (!column)
+                    continue;
+                auto name = column->getNameInStorage();
+                /// A Hive partition column is taken from the path, so its own default is not evaluated.
+                if (hive_parameters.hive_partition_columns_to_read_from_file_path_map.contains(name))
+                    continue;
+                auto column_in_file = columns_in_data_file.tryGetByName(name);
+                if (!column_in_file)
+                    continue;
+                if (visited.insert(name).second)
+                    to_visit.push_back(name);
+                if (!requested_whole.contains(name) && added.insert(name).second)
+                {
+                    columns_read_by_defaults.push_back(*column_in_file);
+                    if (!requested_in_storage.contains(name))
+                        info.columns_read_only_by_defaults.insert(name);
+                }
+            }
+        }
+    }
+
     if (supports_subset_of_columns)
     {
         if (supports_tuple_elements)
         {
-            columns_to_read = filterTupleColumnsToRead(info.requested_columns);
+            /// Filter the requested columns together with the columns read by defaults: a requested tuple element
+            /// is then extracted from its tuple if a default reads the whole tuple.
+            NamesAndTypesList columns_to_filter = info.requested_columns;
+            columns_to_filter.insert(columns_to_filter.end(), columns_read_by_defaults.begin(), columns_read_by_defaults.end());
+            columns_to_read = filterTupleColumnsToRead(columns_to_filter);
+            columns_to_filter.resize(info.requested_columns.size());
+            info.requested_columns = std::move(columns_to_filter);
         }
         else if (!columns_to_read.empty())
         {
@@ -195,6 +257,9 @@ ReadFromFormatInfo prepareReadingFromFormat(
                     new_columns_to_read.push_back(name);
                 }
             }
+            for (const auto & column : columns_read_by_defaults)
+                if (columns_to_read_set.insert(column.name).second)
+                    new_columns_to_read.push_back(column.name);
             columns_to_read = std::move(new_columns_to_read);
         }
 
@@ -207,36 +272,6 @@ ReadFromFormatInfo prepareReadingFromFormat(
                 if (!hive_parameters.hive_partition_columns_to_read_from_file_path_map.contains(column.name))
                     candidates.push_back(column);
             columns_to_read.push_back(ExpressionActions::getSmallestColumn(candidates.empty() ? columns_in_data_file : candidates).name);
-        }
-
-        /// `AddingDefaultsTransform` evaluates the default of a column missing in a file from the columns read,
-        /// so the inputs of the defaults of the columns to read have to be read too (transitively).
-        {
-            const auto & column_defaults = storage_snapshot->metadata->getColumns().getDefaults();
-            NameSet column_names_in_file;
-            for (const auto & column : columns_in_data_file)
-                column_names_in_file.insert(column.name);
-            NameSet already_read(columns_to_read.begin(), columns_to_read.end());
-            Strings names_to_visit = columns_to_read;
-            while (!names_to_visit.empty())
-            {
-                String name = std::move(names_to_visit.back());
-                names_to_visit.pop_back();
-                auto default_it = column_defaults.find(name);
-                if (default_it == column_defaults.end() || default_it->second.kind != ColumnDefaultKind::Default || !default_it->second.expression)
-                    continue;
-                RequiredSourceColumnsVisitor::Data columns_context;
-                auto expression = default_it->second.expression->clone();
-                RequiredSourceColumnsVisitor(columns_context).visit(expression);
-                for (const auto & input : columns_context.requiredColumns())
-                {
-                    if (column_names_in_file.contains(input) && already_read.insert(input).second)
-                    {
-                        columns_to_read.push_back(input);
-                        names_to_visit.push_back(input);
-                    }
-                }
-            }
         }
 
         info.columns_description = storage_snapshot->getDescriptionForColumns(columns_to_read);
@@ -544,6 +579,10 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     };
     copy_maps_not_read_by_prewhere(info.map_columns_read_by_keys, new_info.map_columns_read_by_keys);
     copy_maps_not_read_by_prewhere(info.map_columns_read_by_values, new_info.map_columns_read_by_values);
+
+    for (const auto & name : info.columns_read_only_by_defaults)
+        if (new_info.format_header.has(name))
+            new_info.columns_read_only_by_defaults.insert(name);
 
     return new_info;
 }

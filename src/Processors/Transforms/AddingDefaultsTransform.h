@@ -35,6 +35,13 @@ public:
 
     String getName() const override { return "AddingDefaultsTransform"; }
 
+    /// Columns of the header that are read only because the defaults of other columns read them: the default of such a
+    /// column is evaluated only where another evaluated default reads the column.
+    void setColumnsReadOnlyByDefaults(NameSet columns_read_only_by_defaults_)
+    {
+        columns_read_only_by_defaults = std::move(columns_read_only_by_defaults_);
+    }
+
 protected:
     void onCancel() noexcept override;
 
@@ -48,6 +55,7 @@ private:
     GetExtraInputs get_extra_inputs;
     /// The header and the empty `extra_inputs_`.
     Block available_columns;
+    NameSet columns_read_only_by_defaults;
 
     /// The default-expression actions are built per chunk inside `transform`, so `onCancel`
     /// needs a published handle to the instance that is executing right now to forward

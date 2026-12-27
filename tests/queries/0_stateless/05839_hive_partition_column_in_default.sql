@@ -39,7 +39,7 @@ SELECT d FROM file(currentDatabase() || '/k=abc/f.jsonl', JSONEachRow, 'c0 Int32
 -- The path supplies `k`, so its own `DEFAULT` is not evaluated and `q` is not read.
 SELECT d FROM file(currentDatabase() || '/k=abc/q=bad/f.csv', CSV, 'c0 Int32, k String DEFAULT toString(q), q UInt32, d String DEFAULT k');
 
--- `k.value` and `k.null` are columns of their own, not subcolumns of `k`; a default over the unread `k.null` fails as before.
+-- `k.value` and `k.null` are columns of their own, not subcolumns of `k`; a default over `k.null` reads it from the file.
 SELECT d FROM file(currentDatabase() || '/k=abc/dotted.csv', CSV, 'c0 Int32, k UInt32, `k.value` String, d String DEFAULT `k.value`');
 SELECT d1, d2 FROM file(currentDatabase() || '/k=abc/dotted2.csv', CSV, 'c0 Int32, k UInt32, `k.value` String, d1 String DEFAULT `k.value`, d2 String DEFAULT toString(k)');
-SELECT d1, d2 FROM file(currentDatabase() || '/k=abc/null.jsonl', JSONEachRow, 'c0 Int32, k Nullable(String), `k.null` String, d1 String DEFAULT k, d2 String DEFAULT `k.null`'); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT d1, d2 FROM file(currentDatabase() || '/k=abc/null.jsonl', JSONEachRow, 'c0 Int32, k Nullable(String), `k.null` String, d1 String DEFAULT k, d2 String DEFAULT `k.null`');

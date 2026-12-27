@@ -2447,6 +2447,7 @@ StorageFileSource::StorageFileSource(
     , map_columns_read_by_values(info.map_columns_read_by_values)
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
+    , columns_read_only_by_defaults(info.columns_read_only_by_defaults)
     , max_block_size(max_block_size_)
     , need_only_count(need_only_count_)
     , count_in_one_chunk(count_in_one_chunk_)
@@ -3134,8 +3135,10 @@ Chunk StorageFileSource::generate()
                     hive_partition_columns_read_by_defaults, current_path, storage->format_settings, getContext());
                 builder.addSimpleTransform([&](const SharedHeader & header)
                 {
-                    return std::make_shared<AddingDefaultsTransform>(
+                    auto transform = std::make_shared<AddingDefaultsTransform>(
                         header, columns_description, *input_format, getContext(), hive_partition_columns_read_by_defaults, hive_columns);
+                    transform->setColumnsReadOnlyByDefaults(columns_read_only_by_defaults);
+                    return transform;
                 });
             }
 
@@ -3730,7 +3733,10 @@ void StorageFile::read(
         context,
         supportsSubsetOfColumns(context),
         /*supports_tuple_elements=*/ supports_prewhere,
-        PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
+        PrepareReadingFromFormatHiveParams{
+            file_columns,
+            hive_partition_columns_to_read_from_file_path.getNameToTypeMap(),
+            format_settings ? std::optional<bool>(format_settings->defaults_for_omitted_fields) : std::nullopt});
 
     if (query_info.prewhere_info)
         read_from_format_info = updateFormatPrewhereInfo(read_from_format_info, query_info.prewhere_info);
@@ -4296,7 +4302,9 @@ public:
                 {
                     builder.addSimpleTransform([&](const SharedHeader & block_header)
                     {
-                        return std::make_shared<AddingDefaultsTransform>(block_header, info.columns_description, *input_format, getContext());
+                        auto transform = std::make_shared<AddingDefaultsTransform>(block_header, info.columns_description, *input_format, getContext());
+                        transform->setColumnsReadOnlyByDefaults(info.columns_read_only_by_defaults);
+                        return transform;
                     });
                 }
 
