@@ -1537,6 +1537,11 @@ namespace
                         ? TimeSeriesSetting::samples_index_granularity_bytes : TimeSeriesSetting::recent_samples_index_granularity_bytes];
                     expected_inner_settings.emplace("index_granularity_bytes", index_granularity_bytes.value);
                 }
+                if (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_OMITTED_EMPTY_COLUMNS)
+                {
+                    expected_inner_settings.emplace("skip_empty_columns_on_insert", static_cast<UInt64>(1));
+                    expected_inner_settings.emplace("serialization_info_version", "with_missing_columns");
+                }
 
                 if (inner_table_kind == ViewTarget::Samples)
                 {
@@ -2282,9 +2287,9 @@ namespace
 
         auto has_engine_setting = [&](std::string_view name) { return hasEngineSetting(inner_engine, name); };
 
-        auto set_engine_setting = [&](std::string_view name, UInt64 value)
+        auto set_engine_setting = [&](std::string_view name, const Field & value)
         {
-            setEngineSettings(inner_engine, name, Field(value));
+            setEngineSettings(inner_engine, name, value);
             changed = true;
         };
 
@@ -2327,6 +2332,15 @@ namespace
                     const auto & index_granularity_bytes = settings[is_samples
                         ? TimeSeriesSetting::samples_index_granularity_bytes : TimeSeriesSetting::recent_samples_index_granularity_bytes];
                     set_merge_tree_setting("index_granularity_bytes", index_granularity_bytes, index_granularity_bytes.value);
+                }
+
+                /// The first setting has no effect without the second one.
+                if (is_merge_tree() && (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_OMITTED_EMPTY_COLUMNS))
+                {
+                    if (!has_engine_setting("skip_empty_columns_on_insert"))
+                        set_engine_setting("skip_empty_columns_on_insert", UInt64(1));
+                    if (!has_engine_setting("serialization_info_version"))
+                        set_engine_setting("serialization_info_version", "with_missing_columns");
                 }
 
                 if (is_samples)
@@ -2378,7 +2392,7 @@ namespace
 
                         /// A part is rewritten once per level, when all its rows have expired, not every `merge_with_ttl_timeout`.
                         if (!has_engine_setting("ttl_group_by_only_fully_expired_parts"))
-                            set_engine_setting("ttl_group_by_only_fully_expired_parts", 1);
+                            set_engine_setting("ttl_group_by_only_fully_expired_parts", UInt64(1));
                     }
                     break;
                 }
@@ -2388,7 +2402,7 @@ namespace
 
                 /// The table is partitioned by time, so `ttl_only_drop_parts` lets the TTL drop whole expired parts instead of rewriting them.
                 if (!has_engine_setting("ttl_only_drop_parts"))
-                    set_engine_setting("ttl_only_drop_parts", 1);
+                    set_engine_setting("ttl_only_drop_parts", UInt64(1));
 
                 if (const auto & partition_by = settings[TimeSeriesSetting::recent_samples_partition_by].value)
                 {
@@ -2434,7 +2448,7 @@ namespace
                         key_columns.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MaxTime));
 
                         /// These columns are nullable, so the sorting key needs `allow_nullable_key`.
-                        set_engine_setting("allow_nullable_key", 1);
+                        set_engine_setting("allow_nullable_key", UInt64(1));
                     }
                     set_sorting_key(std::move(key_columns));
                 }
@@ -2451,7 +2465,7 @@ namespace
                 if (inner_engine.engine->name.contains("Aggregating")
                     && !has_engine_setting("allow_dimensions_outside_sorting_key"))
                 {
-                    set_engine_setting("allow_dimensions_outside_sorting_key", 1);
+                    set_engine_setting("allow_dimensions_outside_sorting_key", UInt64(1));
                 }
 
                 if (const auto & partition_by = settings[TimeSeriesSetting::tags_partition_by].value)

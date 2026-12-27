@@ -74,6 +74,9 @@ namespace DB
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
 ///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
+///  17 - The inner "samples" and "recent samples" tables are generated with the settings `skip_empty_columns_on_insert = 1` and
+///       `serialization_info_version = 'with_missing_columns'`, so a part doesn't store the column `histograms` or `samples`
+///       if it is empty in every row of the part.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -153,11 +156,14 @@ namespace TimeSeriesVersion
     /// The first version with the `samples_downsampling_periods` setting.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
+    /// The first version whose generated samples tables omit the columns which are empty in a whole part (see the version history above).
+    constexpr UInt64 MIN_WITH_OMITTED_EMPTY_COLUMNS = 17;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 16;
+    constexpr UInt64 LATEST = 17;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -176,6 +182,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_PLAIN_DEFAULT_ID <= LATEST);
     static_assert((MIN_WITH_NATIVE_HISTOGRAMS <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
     static_assert(MIN_WITH_END_INCLUSIVE_BUCKETS <= MIN_WITH_SAMPLES_DOWNSAMPLING);
+    static_assert((MIN_WITH_BUCKETED_SAMPLES <= MIN_WITH_OMITTED_EMPTY_COLUMNS) && (MIN_WITH_OMITTED_EMPTY_COLUMNS <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);
     static_assert((MIN_SUPPORTED <= MIN_SUPPORTED_BY_PROMQL) && (MIN_SUPPORTED_BY_PROMQL <= LATEST));

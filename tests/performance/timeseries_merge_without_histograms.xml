@@ -1,0 +1,24 @@
+<test>
+    <settings>
+        <enable_time_series_table>1</enable_time_series_table>
+    </settings>
+
+    <!-- A fixed UUID gives the inner samples table a known name. A UUID needs an Atomic database. -->
+    <create_query>CREATE DATABASE IF NOT EXISTS timeseries_merge_without_histograms_db ENGINE = Atomic</create_query>
+    <create_query>CREATE TABLE timeseries_merge_without_histograms_db.ts UUID '7e5a0000-0000-4000-8000-000000000021' ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0</create_query>
+
+    <!-- 1000000 series with one float sample each and no native histograms, so the column `histograms` is empty in every row. -->
+    <fill_query>
+        INSERT INTO timeseries_merge_without_histograms_db.ts (metric_name, tags, samples)
+        SELECT
+            'metric_' || toString(number % 10),
+            map('instance', toString(number), 'job', 'job_' || toString(number % 100)),
+            [(toDateTime64('2026-01-01 00:00:01', 3, 'UTC') + number % 15, toFloat64(number % 1000))]
+        FROM numbers(1000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE timeseries_merge_without_histograms_db.`.inner_id.samples.7e5a0000-0000-4000-8000-000000000021` FINAL</fill_query>
+
+    <query>OPTIMIZE TABLE timeseries_merge_without_histograms_db.`.inner_id.samples.7e5a0000-0000-4000-8000-000000000021` FINAL</query>
+
+    <drop_query>DROP DATABASE IF EXISTS timeseries_merge_without_histograms_db SYNC</drop_query>
+</test>
