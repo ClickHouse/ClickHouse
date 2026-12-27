@@ -856,6 +856,77 @@ def test_postgresql_database_engine_schema_sql_injection(started_cluster):
     cursor.execute("DROP TABLE IF EXISTS injected_marker")
 
 
+def test_postgresql_database_engine_quoted_remote_table_name(started_cluster):
+    # `DatabasePostgreSQL::checkPostgresTable` casts the formatted table name to `regclass` to
+    # decide whether the remote relation exists, and every table access of this database engine
+    # goes through it. A `"` is the only character that ends a PostgreSQL quoted identifier and is
+    # escaped by doubling it, so emitting it as `\"` closes the name early: PostgreSQL then answers
+    # SQLSTATE 42602 (invalid name syntax), which is not the 42P01 that this function translates
+    # into a clean "table does not exist", so the error escapes and the table is unusable.
+    conn = get_postgres_conn(
+        started_cluster.postgres_ip, started_cluster.postgres_port, database=True
+    )
+    cursor = conn.cursor()
+
+    # `""` is how the relation actually named `quoted"table` is spelled in PostgreSQL DDL.
+    cursor.execute('CREATE TABLE "quoted""table" (id integer NOT NULL, value integer)')
+    node1.query("DROP DATABASE IF EXISTS postgres_database")
+    try:
+        node1.query(
+            f"CREATE DATABASE postgres_database ENGINE = PostgreSQL('postgres1:5432', 'postgres_database', 'postgres', '{pg_pass}')"
+        )
+        assert (
+            node1.query('EXISTS TABLE postgres_database.`quoted"table`').rstrip() == "1"
+        )
+        # Reaching the column list proves the relation resolved far enough to be usable, not merely
+        # to be counted: building the storage runs the existence check and then fetches the
+        # structure. Only the names are asserted, to stay independent of null-inference settings.
+        assert (
+            node1.query(
+                "SELECT name FROM system.columns WHERE database = 'postgres_database' "
+                "AND table = 'quoted\"table' ORDER BY name"
+            )
+            == "id\nvalue\n"
+        )
+    finally:
+        # `test_postgresql_fetch_tables` asserts the exact public-schema table list, so this
+        # relation must not outlive the test even if an assertion above fires.
+        node1.query("DROP DATABASE IF EXISTS postgres_database")
+        cursor.execute('DROP TABLE "quoted""table"')
+
+
+def test_postgresql_database_engine_lists_tables_after_unreadable_one(started_cluster):
+    conn = get_postgres_conn(
+        started_cluster.postgres_ip, started_cluster.postgres_port, database=True
+    )
+    cursor = conn.cursor()
+
+    cursor.execute("CREATE TABLE a_ok (x integer)")
+    cursor.execute("INSERT INTO a_ok VALUES (1)")
+    # `CREATE TABLE AS` leaves `attndims` at 0 and the table is empty, so its structure cannot be fetched.
+    cursor.execute("CREATE TABLE m_bad AS SELECT 1 AS x, ARRAY[1] AS arr WHERE false")
+    cursor.execute("CREATE TABLE z_ok (x integer)")
+    cursor.execute("INSERT INTO z_ok VALUES (2)")
+    node1.query("DROP DATABASE IF EXISTS postgres_database")
+    try:
+        node1.query(
+            f"CREATE DATABASE postgres_database ENGINE = PostgreSQL('postgres1:5432', 'postgres_database', 'postgres', '{pg_pass}')"
+        )
+        assert "cannot be empty" in node1.query_and_get_error(
+            "SELECT * FROM postgres_database.m_bad"
+        )
+        assert node1.query("SHOW TABLES FROM postgres_database") == "a_ok\nz_ok\n"
+        assert (
+            node1.query(
+                "SELECT _table, x FROM merge('postgres_database', '^(a_ok|m_bad|z_ok)$') ORDER BY x"
+            )
+            == "a_ok\t1\nz_ok\t2\n"
+        )
+    finally:
+        node1.query("DROP DATABASE IF EXISTS postgres_database")
+        cursor.execute("DROP TABLE a_ok, m_bad, z_ok")
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

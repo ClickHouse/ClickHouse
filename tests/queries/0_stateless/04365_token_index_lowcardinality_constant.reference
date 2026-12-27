@@ -50,5 +50,4 @@ tokenbf hasToken LowCardinality(Nullable)
 1
 ngrambf hasToken LowCardinality(Nullable)
 1
-tokenbf hasToken separator needle: String prunes, LowCardinality raises
-0
+tokenbf hasToken separator needle: String and LowCardinality are rejected alike

@@ -13,6 +13,7 @@
         "ko/resources/develop-contribute/build/build",
         "ko/resources/develop-contribute/build/build-osx",
         "ko/resources/develop-contribute/build/build-cross-osx",
+        "ko/resources/develop-contribute/build/build-cross-windows",
         "ko/resources/develop-contribute/build/build-cross-arm",
         "ko/resources/develop-contribute/build/build-cross-riscv",
         "ko/resources/develop-contribute/build/build-cross-s390x",
@@ -23,10 +24,8 @@
     {
       "group": "Native protocol",
       "pages": [
-        "ko/resources/develop-contribute/native-protocol/basics",
-        "ko/resources/develop-contribute/native-protocol/client",
-        "ko/resources/develop-contribute/native-protocol/server",
-        "ko/resources/develop-contribute/native-protocol/columns",
+        "ko/resources/develop-contribute/native-protocol/protocol",
+        "ko/resources/develop-contribute/native-protocol/format",
         "ko/resources/develop-contribute/native-protocol/hash"
       ]
     },
@@ -59,7 +58,6 @@
       ]
     }
   ],
-  "icon": "/images/icons/icon-contribute.svg",
   "item": "Development & contributing",
   "root": "ko/resources/develop-contribute/index"
 }

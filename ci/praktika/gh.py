@@ -1,3 +1,4 @@
+import base64
 import dataclasses
 import html
 import json
@@ -28,6 +29,20 @@ def _elide(text, limit=_GH_DIAGNOSTIC_FIELD_LIMIT):
     if len(text) <= limit:
         return text
     return f"{text[:limit]}...(+{len(text) - limit} chars elided)"
+
+
+def _issue_search_query(terms):
+    """Build an ANDed GitHub search query: each multi-part name becomes a phrase of its parts."""
+    parts_list = []
+    for term in terms:
+        parts = [p for p in re.split(r"[^0-9A-Za-z]+", term) if p]
+        if len(parts) == 1:
+            parts_list.append(parts[0])
+        elif parts:
+            parts_list.append('"' + " ".join(parts) + '"')
+    if not parts_list:
+        raise ValueError(f"No searchable word in terms: {terms}")
+    return " ".join(parts_list)
 
 
 class GH:
@@ -85,6 +100,9 @@ class GH:
         url: str
         context: str
 
+    PUSH_MAX_COMMITS = 50  # bound of the push walk; the merge queue merges at most 5 entries at once
+    COMMIT_FILES_LIMIT = 3000  # GitHub lists at most 3000 files of a commit, over all pages
+
     @classmethod
     def get_changed_file_statuses(cls, strict=False) -> Optional[Dict[str, str]]:
         """Changed path -> status, fetched once from GitHub file metadata.
@@ -123,7 +141,7 @@ class GH:
                 # head ref. Falling back to `repos/{repo}/commits/{sha}` would
                 # reintroduce the 300-entry cap this branch exists to avoid, so a
                 # large PR could silently lose changed test files and turn the
-                # merge-queue flaky check into a false green. Fail closed instead:
+                # merge-queue targeted checks into a false green. Fail closed instead:
                 # a merge-queue run always corresponds to exactly one PR, so a
                 # missing linked PR number is a real fault, not a skip condition.
                 raise RuntimeError(
@@ -132,15 +150,29 @@ class GH:
                     "capped commits API for changed-file detection."
                 )
 
+        before = info.env.PUSH_BEFORE_SHA if info.is_push_event and pr_number <= 0 else ""
         if pr_number > 0:
             command = f"gh api repos/{repo_name}/pulls/{pr_number}/files --paginate"
             cache_key = f"pr:{repo_name}:{pr_number}"
         else:
             command = f"gh api repos/{repo_name}/commits/{sha}"
-            cache_key = f"commit:{repo_name}:{sha}"
+            if before:
+                cache_key = f"commit:{repo_name}:{before}..{sha}"
+            else:
+                cache_key = f"commit:{repo_name}:{sha}"
 
         if cache_key in cls._changed_file_statuses_cache:
             return dict(cls._changed_file_statuses_cache[cache_key])
+
+        if before:
+            res = cls._get_push_file_statuses(repo_name, sha, before)
+            if res is None and strict:
+                raise RuntimeError(
+                    f"Failed to get the changed files of the push {before}..{sha}"
+                )
+            if res is not None:
+                cls._changed_file_statuses_cache[cache_key] = dict(res)
+            return res
 
         # The GitHub API call is an idempotent read that occasionally fails with
         # a transient error (rate limiting, a 5xx, or a GraphQL "Something went
@@ -192,6 +224,39 @@ class GH:
         return res
 
     @classmethod
+    def _get_push_file_statuses(cls, repo_name, sha, before) -> Optional[Dict[str, str]]:
+        """The changed files of a push are those of every commit it added (the merge queue
+        fast-forwards the branch over several merges at once): walk first parents from `sha`
+        down to `before`, reading all pages of each commit's files. `None` when they cannot
+        all be known, since a partial list would filter out jobs the missing files affect."""
+        if not re.fullmatch(r"[0-9a-f]{40}", before) or not before.strip("0"):
+            # an all-zero `before` is a created branch: all of it is new
+            print(f"WARNING: the push has no previous head [{before}], the changed files are unknown")
+            return None
+        statuses = {}
+        commit = sha
+        for _ in range(cls.PUSH_MAX_COMMITS):
+            output = cls.get_output_with_retries(
+                f"gh api repos/{repo_name}/commits/{commit} --paginate"
+            )
+            try:
+                pages = cls._json_loads_paginated(output)
+                files = [file_obj for page in pages for file_obj in page["files"]]
+                parent = pages[0]["parents"][0]["sha"]
+                commit_statuses = cls._statuses_from_files(files)
+            except (KeyError, IndexError, TypeError, ValueError):
+                break
+            if len(files) >= cls.COMMIT_FILES_LIMIT:
+                break
+            for path, status in commit_statuses.items():
+                statuses.setdefault(path, status)
+            if parent == before:
+                return statuses
+            commit = parent
+        print(f"WARNING: failed to read all files of the push {before}..{sha}, the changed files are unknown")
+        return None
+
+    @classmethod
     def get_changed_files(cls, strict=False) -> Optional[List[str]]:
         statuses = cls.get_changed_file_statuses(strict=strict)
         return cls.changed_files_from_statuses(statuses)
@@ -236,7 +301,10 @@ class GH:
             files = cls._json_loads_paginated(output)
         else:
             files = json.loads(output).get("files", [])
+        return cls._statuses_from_files(files)
 
+    @classmethod
+    def _statuses_from_files(cls, files) -> Dict[str, str]:
         statuses = {}
         rename_sources = []
         for file_obj in files:
@@ -562,7 +630,7 @@ class GH:
             shutil.rmtree(temp_root, ignore_errors=True)
 
     @classmethod
-    def do_command_with_retries(cls, command, verbose=False):
+    def do_command_with_retries(cls, command, verbose=False, strict=False):
         res = False
         retry_count = 0
         out, err = "", ""
@@ -585,13 +653,19 @@ class GH:
                 time.sleep(delay)
 
         if not res:
-            print(
-                f"ERROR: Failed to execute gh command [{command}] out:[{out}] err:[{err}] after [{retry_count}] attempts"
+            # Field order matters: this message can reach a public report page, so the
+            # fields naming the cause come before the API-controlled output.
+            message = (
+                f"Failed to execute gh command [{command}] "
+                f"after [{retry_count}] attempts err:[{_elide(err)}] out:[{_elide(out)}]"
             )
+            print(f"ERROR: {message}")
+            if strict:
+                raise RuntimeError(message)
         return res
 
     @classmethod
-    def get_output_with_retries(cls, command, verbose=False, strict=False):
+    def get_output_with_retries(cls, command, verbose=False, strict=False, retries=None):
         """Run a read-style ``gh`` command and return its stdout.
 
         Mirrors :meth:`do_command_with_retries` but returns the captured
@@ -606,13 +680,19 @@ class GH:
         ``strict=True`` raises instead, so a caller can report why the
         read failed rather than be handed an empty string that is
         indistinguishable from an empty result.
+
+        ``command`` may be a string or an argv list; a list is joined with
+        ``shlex.join`` (the command runs through the shell).
         """
+        if not isinstance(command, str):
+            command = shlex.join(command)
+        limit = Settings.MAX_RETRIES_GH if retries is None else retries
         retry_count = 0
         # Counted where the subprocess is invoked, so a non-retryable class that breaks out
         # of the loop still reports the attempt it made. retry_count counts retries taken.
         attempts = 0
         out, err, ret_code = "", "", -1
-        while retry_count < Settings.MAX_RETRIES_GH:
+        while retry_count < limit:
             attempts += 1
             ret_code, out, err = Shell.get_res_stdout_stderr(command, verbose=verbose)
             if ret_code == 0:
@@ -640,6 +720,58 @@ class GH:
         if strict:
             raise RuntimeError(message)
         return ""
+
+    @classmethod
+    def api(
+        cls,
+        endpoint,
+        method="GET",
+        fields=None,
+        jq=None,
+        paginate=False,
+        strict=False,
+        retries=None,
+        verbose=False,
+        payload=None,
+    ):
+        """Run a REST ``gh api`` call with retries and return its stdout.
+
+        ``method`` is always passed as ``-X`` so ``fields`` stay query params on a
+        ``GET`` (``gh api`` switches to ``POST`` as soon as a field is present).
+        ``fields`` are sent as ``-f`` string params (no typed or ``@file`` forms).
+        Returns trimmed stdout ("" for a no-body response such as DELETE);
+        ``strict=True`` raises on persistent failure instead of returning "".
+        ``retries=1`` disables retrying, e.g. for a best-effort call whose
+        expected failure (a 404) is not transient. ``payload`` (a dict) is sent
+        as the JSON request body.
+        """
+        argv = ["gh", "api", "-X", method, endpoint]
+        for key, value in (fields or {}).items():
+            argv += ["-f", f"{key}={value}"]
+        if jq:
+            argv += ["--jq", jq]
+        if paginate:
+            argv.append("--paginate")
+        if payload is None:
+            return cls.get_output_with_retries(
+                argv, verbose=verbose, strict=strict, retries=retries
+            )
+        # A JSON body (nested objects, nulls, booleans) cannot be expressed with -f fields.
+        with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8") as f:
+            json.dump(payload, f)
+            f.flush()
+            return cls.get_output_with_retries(
+                argv + ["--input", f.name], verbose=verbose, strict=strict, retries=retries
+            )
+
+    @classmethod
+    def api_json(cls, endpoint, paginate=False, **kwargs):
+        """``api`` that returns the parsed JSON response (None for an empty body) and
+        raises on persistent failure. With ``paginate``, the pages are joined into one list."""
+        out = cls.api(endpoint, paginate=paginate, strict=True, **kwargs)
+        if not out:
+            return None
+        return cls._json_loads_paginated(out) if paginate else json.loads(out)
 
     @classmethod
     def _json_loads_paginated(cls, output):
@@ -750,6 +882,92 @@ class GH:
                 break
             thread_cursor = page["pageInfo"]["endCursor"]
         return threads
+
+    @classmethod
+    def search_issues(cls, terms, repos=None, verbose=False):
+        """Search issues, open and closed, matching all terms.
+
+        ANDs the terms and turns each multi-part name into a phrase of its parts, because GitHub
+        search splits names on punctuation and `gh search issues` turns a quoted string into one
+        exact phrase.
+        """
+        query = _issue_search_query(terms)
+        if not repos:
+            repos = [_Environment.get().REPOSITORY]
+        issues = {}
+        for repo in repos:
+            argv = [
+                "gh", "api", "-X", "GET", "search/issues",
+                "-f", f"q={query} repo:{repo} type:issue",
+                "-f", "per_page=100",
+            ]  # fmt: skip
+            output = cls.get_output_with_retries(argv, verbose=verbose, strict=True)
+            result = json.loads(output)
+            # A partial result could omit the issue that tracks the defect.
+            if result["incomplete_results"]:
+                raise RuntimeError(f"Search for [{query}] in [{repo}] timed out with incomplete results")
+            if result["total_count"] > len(result["items"]):
+                raise RuntimeError(
+                    f"Search for [{query}] in [{repo}] matched {result['total_count']} issues, "
+                    f"more than the {len(result['items'])} returned; add a more specific --term"
+                )
+            for item in result["items"]:
+                issues.setdefault(
+                    item["html_url"],
+                    {
+                        "number": item["number"],
+                        "title": item["title"],
+                        "url": item["html_url"],
+                        "state": item["state"],
+                        "state_reason": item.get("state_reason"),
+                        "created_at": item["created_at"],
+                        "author": (item.get("user") or {}).get("login"),
+                        "repo": repo,
+                    },
+                )
+        return list(issues.values())
+
+    @classmethod
+    def list_pr_referencing_issues(cls, pr=None, repo=None, verbose=False):
+        """Return the issues, open and closed, whose body or comments link to a PR.
+
+        Reads the cross-reference events of the PR timeline, which GitHub records when the issue
+        is created, so unlike the search API it also returns issues created seconds ago.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not pr:
+            pr = _Environment.get().PR_NUMBER
+        owner, name = repo.split("/", 1)
+
+        query = (
+            "query($owner:String!,$name:String!,$pr:Int!,$after:String){"
+            "repository(owner:$owner,name:$name){"
+            "pullRequest(number:$pr){"
+            "timelineItems(first:100,after:$after,itemTypes:[CROSS_REFERENCED_EVENT]){"
+            "pageInfo{hasNextPage endCursor}"
+            "nodes{... on CrossReferencedEvent{source{__typename "
+            "... on Issue{number title url state stateReason createdAt author{login}}"
+            "}}}}}}}"
+        )
+
+        issues = {}
+        cursor = None
+        while True:
+            variables = {"owner": owner, "name": name, "pr": int(pr)}
+            if cursor is not None:
+                variables["after"] = cursor
+            data = cls._gh_graphql_json(query, variables, verbose=verbose)
+            page = data["data"]["repository"]["pullRequest"]["timelineItems"]
+            for node in page["nodes"]:
+                source = node.get("source") or {}
+                if source.get("__typename") == "Issue":
+                    source.pop("__typename")
+                    issues[source["url"]] = source
+            if not page["pageInfo"]["hasNextPage"]:
+                break
+            cursor = page["pageInfo"]["endCursor"]
+        return list(issues.values())
 
     @classmethod
     def post_pr_line_comment(
@@ -1135,25 +1353,31 @@ class GH:
         for tag, tag_body in comment_tags_and_bodies.items():
             start_tag = TAG_COMMENT_START.format(TAG=tag)
             end_tag = TAG_COMMENT_END.format(TAG=tag)
+            # A body of None reserves the section without touching it: an existing one is
+            # kept as-is, a missing one is created empty. Used to keep a section (e.g.
+            # the AI review) that another job owns, instead of wiping it on each update.
+            if comment_to_update and tag_body is None and start_tag in body and end_tag in body:
+                continue
+            section = "" if tag_body is None else tag_body
             if not comment_to_update:
-                body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                body += f"{start_tag}\n{section}\n{end_tag}\n"
             else:
                 if start_tag in body and end_tag in body:
                     rex = re.compile(
                         f"{re.escape(start_tag)}.*{re.escape(end_tag)}", re.DOTALL
                     )
-                    replacement = f"{start_tag}\n{tag_body}\n{end_tag}"
+                    replacement = f"{start_tag}\n{section}\n{end_tag}"
                     body, _ = rex.subn(lambda _: replacement, body)
                     if verbose:
                         print(
-                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Updated existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
                 else:
                     body = body.removesuffix("\n") + "\n"
-                    body += f"{start_tag}\n{tag_body}\n{end_tag}\n"
+                    body += f"{start_tag}\n{section}\n{end_tag}\n"
                     if verbose:
                         print(
-                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{tag_body}], new [{body}]"
+                            f"Appended existing comment [{id_to_update}] tag [{tag}] with [{section}], new [{body}]"
                         )
 
         # Create temp file for body to avoid shell escaping issues
@@ -1409,6 +1633,54 @@ class GH:
         return Shell.get_output(cmd, verbose=True)
 
     @classmethod
+    def get_change_diff(cls, pr, head_sha="", repo=None, base_sha="") -> Dict[str, str]:
+        """The change of pull request `pr` up to `head_sha`, as GitHub compares it with
+        the base branch. An empty `head_sha` is the current head of the pull request.
+        A non-empty `base_sha` replaces the base branch commit of the pull request,
+        e.g. the queue base of a merge-group commit.
+
+        Returns the unified diff as `diff` and the commits it is between: `head_sha`,
+        `base_sha` (the base branch commit of the pull request) and `merge_base_sha`
+        (the commit the diff starts from). Raises if GitHub does not return them.
+        """
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        if not base_sha or not head_sha:
+            metadata = json.loads(
+                cls.get_output_with_retries(
+                    f"gh api repos/{repo}/pulls/{pr}", strict=True
+                )
+            )
+            base_sha = base_sha or metadata["base"]["sha"]
+            head_sha = head_sha or metadata["head"]["sha"]
+        compare = f"gh api repos/{repo}/compare/{base_sha}...{head_sha}"
+        merge_base_sha = cls.get_output_with_retries(
+            f"{compare} --jq .merge_base_commit.sha", strict=True
+        )
+        # A diff can contain terminal escape sequences (e.g. in the reference files of
+        # tests of terminal output), which a recent `gh` refuses to output without
+        # `--allow-escape-sequences`. An older `gh` has no such check and rejects the flag.
+        allow_escape_sequences = ""
+        if Shell.check("gh api --allow-escape-sequences --help > /dev/null 2>&1"):
+            allow_escape_sequences = " --allow-escape-sequences"
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            # Written to a file, so that the diff is not stripped as the output is.
+            diff_path = Path(tmp_dir) / "change.diff"
+            # GitHub generates a large diff in the background for a later request.
+            cls.get_output_with_retries(
+                f"{compare}{allow_escape_sequences} -H 'Accept: application/vnd.github.diff' > {shlex.quote(str(diff_path))}",
+                strict=True,
+                retries=6,
+            )
+            diff = diff_path.read_text(encoding="utf8", errors="replace")
+        return {
+            "head_sha": head_sha,
+            "base_sha": base_sha,
+            "merge_base_sha": merge_base_sha,
+            "diff": diff,
+        }
+
+    @classmethod
     def update_pr_body(cls, new_body=None, body_file=None, pr=None, repo=None):
         if not repo:
             repo = _Environment.get().REPOSITORY
@@ -1435,6 +1707,93 @@ class GH:
                 -f body=\'{escaped_body}\''
 
         return cls.do_command_with_retries(cmd)
+
+    @classmethod
+    def commit_files_to_branch(cls, repo, base_branch, branch, files, message, base_sha=None, gitlinks=None):
+        """Overlay `files` (path -> bytes, or None to delete) and submodule pointers
+        `gitlinks` (path -> commit sha) onto a base commit as a
+        single commit on `branch` (created, or force-moved if it exists) in `repo`, via
+        the Git Data API - no clone. The base is `base_sha` when given, else the tip of
+        `base_branch`. Returns True when the new tree differs from the base (the branch
+        was written), False when every file already matches (no branch)."""
+        if base_sha is None:
+            base_sha = cls.api(f"/repos/{repo}/git/ref/heads/{base_branch}", jq=".object.sha", strict=True)
+        base_tree = cls.api(f"/repos/{repo}/git/commits/{base_sha}", jq=".tree.sha", strict=True)
+        tree = [{"path": path, "mode": "160000", "type": "commit", "sha": sha} for path, sha in (gitlinks or {}).items()]
+        for path, content in files.items():
+            if content is None:  # the Git Data API deletes a path given a null sha
+                tree.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+                continue
+            blob_sha = cls.api(
+                f"/repos/{repo}/git/blobs",
+                method="POST",
+                payload={"content": base64.b64encode(content).decode(), "encoding": "base64"},
+                jq=".sha",
+                strict=True,
+            )
+            tree.append({"path": path, "mode": "100644", "type": "blob", "sha": blob_sha})
+        new_tree = cls.api(
+            f"/repos/{repo}/git/trees",
+            method="POST",
+            payload={"base_tree": base_tree, "tree": tree},
+            jq=".sha",
+            strict=True,
+        )
+        if new_tree == base_tree:
+            return False
+        tip = cls.api(f"/repos/{repo}/git/ref/heads/{branch}", jq=".object.sha", retries=1)
+        if tip and cls.api(f"/repos/{repo}/git/commits/{tip}", jq=".tree.sha", strict=True) == new_tree:
+            return True
+        commit_sha = cls.api(
+            f"/repos/{repo}/git/commits",
+            method="POST",
+            payload={"message": message, "tree": new_tree, "parents": [base_sha]},
+            jq=".sha",
+            strict=True,
+        )
+        if tip:
+            cls.api(
+                f"/repos/{repo}/git/refs/heads/{branch}",
+                method="PATCH",
+                payload={"sha": commit_sha, "force": True},
+                strict=True,
+            )
+        else:
+            cls.api(
+                f"/repos/{repo}/git/refs",
+                method="POST",
+                payload={"ref": f"refs/heads/{branch}", "sha": commit_sha},
+                strict=True,
+            )
+        return True
+
+    @classmethod
+    def find_open_pr(cls, head, repo=None):
+        """Return {'number','html_url'} of the open PR whose head branch is
+        `head`, or None if there is none."""
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        owner = repo.split("/")[0]
+        found = cls.api_json(f"/repos/{repo}/pulls", fields={"head": f"{owner}:{head}", "state": "open"})
+        if found:
+            return {"number": found[0]["number"], "html_url": found[0]["html_url"]}
+        return None
+
+    @classmethod
+    def create_pull_request(cls, head, base, title, body, repo=None, draft=False):
+        """Open a PR from `head` into `base`, or return the existing open one from
+        `head`. Returns {'number','html_url'}."""
+        if not repo:
+            repo = _Environment.get().REPOSITORY
+        existing = cls.find_open_pr(head, repo=repo)
+        if existing:
+            return existing
+        pr = cls.api_json(
+            f"/repos/{repo}/pulls",
+            method="POST",
+            payload={"title": title, "head": head, "base": base, "body": body, "draft": bool(draft)},
+        )
+        return {"number": pr["number"], "html_url": pr["html_url"]}
 
     @classmethod
     def post_commit_status(cls, name, status, description, url, sha="", repo=""):
@@ -1536,37 +1895,19 @@ class GH:
         return cls.do_command_with_retries(command)
 
     @classmethod
-    def merge_pr(cls, pr=None, repo=None, squash=False, keep_branch=False, admin=False):
-        """Merge PR #`pr`. With `admin`, merge right away with administrator
-        privileges: required checks are not awaited and the merge queue on the
-        base branch is bypassed. Only for automation that has already decided
-        the change must land immediately, such as reverting a broken merge.
-
-        `admin` never asks `gh` to delete the branch, whatever `keep_branch`
-        says, because `gh` refuses the two together -- see the comment below."""
+    def merge_pr(cls, pr=None, repo=None, squash=False, keep_branch=False):
         if not repo:
             repo = _Environment.get().REPOSITORY
         if not pr:
             pr = _Environment.get().PR_NUMBER
 
         extra_args = ""
-        # `gh` rejects `--delete-branch` outright whenever the base branch has a
-        # merge queue enabled -- "Cannot use `-d` or `--delete-branch` when merge
-        # queue enabled" -- and it rejects it even next to `--admin`, which is the
-        # flag that bypasses that very queue: the check looks at the branch setting
-        # and not at what the merge is about to do. Asking for both fails the merge
-        # itself, so an `admin` merge does not ask. Nothing is lost by that: the
-        # merge is immediate rather than queued, and GitHub removes the head branch
-        # on its own wherever the repository has `delete_branch_on_merge` set, which
-        # is where this is used.
-        if not keep_branch and not admin:
+        if not keep_branch:
             extra_args += " --delete-branch"
         if squash:
             extra_args += " --squash"
         else:
             extra_args += " --merge"
-        if admin:
-            extra_args += " --admin"
 
         cmd = f"gh pr merge {pr} --repo {repo} {extra_args}"
         return cls.do_command_with_retries(cmd)
@@ -1768,11 +2109,12 @@ class GH:
         info: str = ""
         comment: str = ""
         extra_links: List[tuple] = dataclasses.field(default_factory=list)
+        # Failed tests left out of `failed_results`.
+        not_shown: int = 0
 
         @classmethod
         def from_result(cls, result: Result, sha=""):
             MAX_TEST_CASES_PER_JOB = 10
-            MAX_JOBS_PER_SUMMARY = 10
 
             def flatten_results(results):
                 for r in results:
@@ -1833,8 +2175,13 @@ class GH:
                 else:
                     return 2
 
+            # A skipped job that explains itself in a comment is listed too, so
+            # that a job skipped for a transient reason is not silently green.
             subresults = [
-                r for r in result.results if (r.is_completed() and not r.is_ok())
+                r
+                for r in result.results
+                if r.is_completed()
+                and (not r.is_ok() or (r.is_skipped() and r.ext.get("comment")))
             ]
             subresults = sorted(subresults, key=get_status_priority)
 
@@ -1856,19 +2203,13 @@ class GH:
                     if r.is_completed() and not r.is_ok()
                 ]
                 if len(failed_result.failed_results) > MAX_TEST_CASES_PER_JOB:
-                    remaining = (
+                    failed_result.not_shown = (
                         len(failed_result.failed_results) - MAX_TEST_CASES_PER_JOB
                     )
-                    note = f"{remaining} more test cases not shown"
                     failed_result.failed_results = failed_result.failed_results[
                         :MAX_TEST_CASES_PER_JOB
                     ]
-                    failed_result.failed_results.append(cls(name=note, status=""))
                 summary.failed_results.append(failed_result)
-            if len(summary.failed_results) > MAX_JOBS_PER_SUMMARY:
-                remaining = len(summary.failed_results) - MAX_JOBS_PER_SUMMARY
-                summary.failed_results = summary.failed_results[:MAX_JOBS_PER_SUMMARY]
-                print(f"NOTE: {remaining} more jobs not shown in PR comment")
             def _shared_job_label(names):
                 if len(names) == 1:
                     return names[0]
@@ -1917,62 +2258,143 @@ class GH:
                 return str(text).replace("|", "\\|").replace("#", "\\#")
 
             if self.status == Result.Status.OK:
-                symbol = "✅"  # Green check mark
+                badge = status_badge("ci-passed", "CI passed")
             elif self.status == Result.Status.FAIL:
-                symbol = "❌"  # Red cross mark
+                badge = status_badge("ci-failed", "CI failed")
             else:
-                symbol = "⏳"  # Hourglass (in progress)
+                badge = status_badge("ci-running", "CI running")
 
-            body = f"**Summary:** {symbol}\n"
-            # Render each extra_links group as a plain bullet under the Summary
+            # Jobs in the table: failed ones, and skipped ones that explain why.
+            shown = [r for r in self.failed_results if r.status != Result.Status.DROPPED]
+            dropped = [r for r in self.failed_results if r.status == Result.Status.DROPPED]
+            n_failed = sum(r.status in (Result.Status.FAIL, Result.Status.ERROR) for r in shown)
+            counts = [f"{n} {what}" for n, what in ((n_failed, "failed"), (len(dropped), "skipped")) if n]
+            body = " · ".join([badge, *counts]) + "\n\n"
+            # Render each extra_links group as a plain bullet under the badge
             # line. Keeping the (un-bolded) job-name prefix tells the reader
             # which job(s) the labels came from without adding extra weight.
             for job_name, links_md in self.extra_links:
                 body += f"- {job_name}: {links_md}\n"
-            if self.failed_results:
-                # Blank line so the failure section isn't parsed as continuation
-                # of the Summary paragraph or the preceding bullet list.
+            if not ((pr_number or branch) and sha and workflow_name) and self.failed_results:
+                info = Info()
+                pr_number = info.pr_number
+                sha = info.sha
+                workflow_name = info.workflow_name
+                branch = info.git_branch
+
+            def short_name(name):
+                """`name` cut in the middle to `SUMMARY_TEST_NAME_LENGTH`, with the whole name on hover."""
+                if len(name) <= SUMMARY_TEST_NAME_LENGTH:
+                    return escape_pipes(name)
+                tail = (SUMMARY_TEST_NAME_LENGTH - 1) // 2
+                short = f"{name[:SUMMARY_TEST_NAME_LENGTH - 1 - tail]}…{name[-tail:]}"
+                # Only `|` is escaped: a backslash before `#` would show inside the HTML.
+                return f'<span title="{html.escape(name)}">{html.escape(short)}</span>'.replace("|", "\\|")
+
+            def job_url(job):
+                return Info.get_specific_report_url_static(pr_number, branch, sha, job.name, workflow_name)
+
+            if shown:
+                # Blank line so the table isn't parsed as continuation
+                # of the badge paragraph or the preceding bullet list.
                 body += "\n"
-                if len(self.failed_results) > 15:
-                    # Unindented + terminated with a blank line, otherwise the
-                    # 4-space indent turns this into an indented code block that
-                    # swallows the table that follows.
-                    body += f"*15 failures out of {len(self.failed_results)} shown*:\n\n"
-                    self.failed_results = self.failed_results[:15]
-                body += "|job_name|test_name|status|info|comment|\n"
-                body += "|:--|:--|:-:|:--|:--|\n"
-                if not ((pr_number or branch) and sha and workflow_name):
-                    info = Info()
-                    pr_number = info.pr_number
-                    sha = info.sha
-                    workflow_name = info.workflow_name
-                    branch = info.git_branch
-                for failed_result in self.failed_results:
-                    job_report_url = Info.get_specific_report_url_static(
-                        pr_number,
-                        branch,
-                        sha,
-                        failed_result.name,
-                        workflow_name,
-                    )
-                    body += "|[{}]({})|{}|{}|{}|{}|\n".format(
-                        failed_result.name,
-                        job_report_url,
-                        "",
-                        failed_result.status,
-                        failed_result.info or "",
-                        failed_result.comment or "",
-                    )
-                    if failed_result.failed_results:
-                        for sub_failed_result in failed_result.failed_results:
-                            body += "|{}|{}|{}|{}|{}|\n".format(
-                                "",
-                                escape_pipes(sub_failed_result.name),
-                                sub_failed_result.status,
-                                escape_pipes(sub_failed_result.info or ""),
-                                escape_pipes(sub_failed_result.comment or ""),
-                            )
+                # A job is shown in the row of its notes or of its first failed
+                # test; a status other than FAIL is named next to the test. Past the first
+                # failed tests of a job, one row counts the others.
+                body += "|Job|Test|Details|\n"
+                body += "|:--|:--|:--|\n"
+                for job in shown[:SUMMARY_JOBS]:
+                    rows = [
+                        (short_name(r.name), r.status, escape_pipes(r.info or ""), escape_pipes(r.comment or ""))
+                        for r in job.failed_results[:SUMMARY_TESTS_PER_JOB]
+                    ] or [("", job.status, job.info or "", job.comment or "")]
+                    more = len(job.failed_results[SUMMARY_TESTS_PER_JOB:]) + job.not_shown
+                    if more:
+                        rows.append((f"[+{more} more]({job_url(job)})", "", "", ""))
+                    job_cell = f"[{job.name}]({job_url(job)})"
+                    if job.failed_results:
+                        # The job's own status, and its notes, such as a known issue, in a row of their own.
+                        if job.status != Result.Status.FAIL:
+                            job_cell += f" `{job.status}`"
+                        notes = " ".join(x for x in (job.info or "", job.comment or "") if x)
+                        if notes:
+                            body += f"|{job_cell}||{notes}|\n"
+                            job_cell = ""
+                    for test, status, info, comment in rows:
+                        if status and status != Result.Status.FAIL:
+                            test = f"{test} `{status}`".strip()
+                        details = " ".join(x for x in (info, comment) if x)
+                        body += f"|{job_cell}|{test}|{details}|\n"
+                        job_cell = ""
+                if len(shown) > SUMMARY_JOBS:
+                    body += f"|+{len(shown) - SUMMARY_JOBS} more jobs|||\n"
+            if dropped:
+                # Names only: a dropped job has no report, and a link each would bloat the comment.
+                names = ", ".join(job.name for job in dropped)
+                body += f"\n<details><summary>Skipped · {len(dropped)}</summary>\n\n{names}\n\n</details>\n"
             return body
+
+
+# Jobs and failed tests per job that the PR comment summary shows, and the length of a shown test name;
+# the workflow and job reports list them all.
+SUMMARY_JOBS = 10
+SUMMARY_TESTS_PER_JOB = 3
+SUMMARY_TEST_NAME_LENGTH = 50
+
+
+def status_badge(name, alt):
+    """The `name` status badge of `Settings.GH_STATUS_BADGE_URL` for a PR comment, switching to its dark
+    variant with the GitHub theme, or `alt` in bold when the setting is empty. HTML either way, as it can
+    follow an HTML comment on the same line, where Markdown is not parsed."""
+    base = Settings.GH_STATUS_BADGE_URL
+    if not base:
+        return f"<b>{alt}</b>"
+    if "{ref}" in base:
+        # A PR that changes the badges shows its own: the main branch has them only once it is merged.
+        info = Info()
+        directory = base.split("{ref}/", 1)[1]
+        changed = any(f.startswith(f"{directory}/") for f in info.get_changed_files() or [])
+        base = base.replace("{ref}", info.sha if changed else Settings.MAIN_BRANCH)
+    return (
+        f'<picture><source media="(prefers-color-scheme: dark)" srcset="{base}/{name}-dark.svg">'
+        f'<img src="{base}/{name}.svg" alt="{alt}" height="20" align="absmiddle"></picture>'
+    )
+
+
+class PR:
+    """A GitHub pull request, to grow into a full PR object as callers need more of it."""
+
+    def __init__(self, number, repo=None):
+        self.number = int(number)
+        self.repo = repo or _Environment.get().REPOSITORY
+        self.url = f"https://github.com/{self.repo}/pull/{self.number}"
+
+    @classmethod
+    def latest_merged(cls, head, repo=None):
+        """The newest merged PR from branch `head` (among its last 100 closed ones), or None."""
+        repo = repo or _Environment.get().REPOSITORY
+        prs = GH.api_json(
+            f"/repos/{repo}/pulls",
+            fields={"head": f"{repo.split('/')[0]}:{head}", "state": "closed",
+                    "sort": "created", "direction": "desc", "per_page": "100"},
+        )
+        return next((cls(pr["number"], repo) for pr in prs if pr["merged_at"]), None)
+
+    def close(self, delete_branch=False, strict=False):
+        """Close the PR, and delete its head branch when `delete_branch`. Returns whether it
+        succeeded; with `strict`, raises instead."""
+        out = GH.api(f"/repos/{self.repo}/pulls/{self.number}", method="PATCH", payload={"state": "closed"}, strict=strict)
+        if not out:
+            return False
+        if not delete_branch:
+            return True
+        head = json.loads(out)["head"]["ref"]
+        return GH.do_command_with_retries(f"gh api -X DELETE /repos/{self.repo}/git/refs/heads/{head}", strict=strict)
+
+    def get_changed_files(self):
+        """File paths the PR changes, as GitHub computes its diff."""
+        files = GH.api_json(f"/repos/{self.repo}/pulls/{self.number}/files", paginate=True)
+        return [f["filename"] for f in files]
 
 
 if __name__ == "__main__":
@@ -2109,6 +2531,56 @@ if __name__ == "__main__":
         help="GraphQL node id of the review thread (from list-pr-review-threads)",
     )
 
+    referencing_parser = subparsers.add_parser(
+        "list-pr-referencing-issues",
+        help="List issues, open and closed, that link to a PR (prints JSON to stdout)",
+    )
+    referencing_parser.add_argument("--pr", type=int, default=None, help="PR number")
+    referencing_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
+    search_parser = subparsers.add_parser(
+        "search-issues",
+        help="Search open and closed issues for names, ANDed (prints JSON to stdout)",
+    )
+    search_parser.add_argument(
+        "--term",
+        action="append",
+        required=True,
+        dest="terms",
+        help="Name or word to search for, may be repeated; all must match",
+    )
+    search_parser.add_argument(
+        "--repo",
+        action="append",
+        default=None,
+        dest="repos",
+        help="Repository in owner/repo format, may be repeated",
+    )
+
+    issue_parser = subparsers.add_parser(
+        "create-issue",
+        help="Create an issue with the title and body read from files (prints its URL)",
+    )
+    issue_parser.add_argument(
+        "--title-file", required=True, dest="title_file", help="File with the issue title"
+    )
+    issue_parser.add_argument(
+        "--body-file", required=True, dest="body_file", help="File with the Markdown body"
+    )
+    issue_parser.add_argument(
+        "--label", action="append", default=[], dest="labels", help="Label, may be repeated"
+    )
+    issue_parser.add_argument(
+        "--related",
+        default=None,
+        help="URL to add as a `Related:` line unless the body already contains it",
+    )
+    issue_parser.add_argument(
+        "--repo", default=None, help="Repository in owner/repo format"
+    )
+
     args = parser.parse_args()
 
     if args.command == "post-or-update":
@@ -2172,6 +2644,44 @@ if __name__ == "__main__":
     elif args.command == "unresolve-pr-review-thread":
         ok = GH.unresolve_pr_review_thread(args.thread_id)
         sys.exit(0 if ok else 1)
+    elif args.command == "list-pr-referencing-issues":
+        kwargs = {}
+        if args.pr is not None:
+            kwargs["pr"] = args.pr
+        if args.repo is not None:
+            kwargs["repo"] = args.repo
+        print(json.dumps(GH.list_pr_referencing_issues(**kwargs), indent=2))
+        sys.exit(0)
+    elif args.command == "search-issues":
+        try:
+            issues = GH.search_issues(args.terms, args.repos)
+        except RuntimeError as e:
+            print(f"ERROR: {e}")
+            sys.exit(1)
+        print(json.dumps(issues, indent=2))
+        sys.exit(0)
+    elif args.command == "create-issue":
+        with open(args.title_file, "r", encoding="utf-8") as f:
+            title = " ".join(f.read().split())
+        with open(args.body_file, "r", encoding="utf-8") as f:
+            body = f.read()
+        if not title:
+            print(f"ERROR: Empty title in {args.title_file}")
+            sys.exit(1)
+        # Move the link to a line of its own at the end: GitHub does not link a URL in code or a comment.
+        if args.related:
+            related_line = r"^Related: " + re.escape(args.related) + r"[ \t]*$\n?"
+            body = re.sub(related_line, "", body, flags=re.MULTILINE)
+            body = body.rstrip() + f"\n\nRelated: {args.related}\n"
+        # `create_issue` truncates a longer body, which can cut the `Related:` line.
+        if len(body) > 65536:
+            print(f"ERROR: The body is {len(body)} characters long, GitHub allows 65536")
+            sys.exit(1)
+        url = GH.create_issue(
+            title=title, body=body, labels=args.labels, repo=args.repo or "", verbose=True
+        )
+        print(url)
+        sys.exit(0)
     else:
         parser.print_help()
         sys.exit(1)

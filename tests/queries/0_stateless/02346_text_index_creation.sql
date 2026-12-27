@@ -1,3 +1,4 @@
+-- Tags: no-msan
 DROP TABLE IF EXISTS tab;
 
 SELECT 'Must not have no arguments.';
@@ -486,7 +487,7 @@ ORDER BY tuple();
 
 DROP TABLE tab;
 
-SELECT '-- posting_list_codec must be none or bitpacking.';
+SELECT '-- posting_list_codec must be none, bitpacking or pfor.';
 
 CREATE TABLE tab
 (
@@ -511,14 +512,54 @@ DROP TABLE tab;
 CREATE TABLE tab
 (
     str String,
+    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'pfor')
+)
+ENGINE = MergeTree
+ORDER BY tuple();
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    str String,
     INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'invalid_codec')
+)
+ENGINE = MergeTree
+ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- pfor is case-insensitive, the other codecs are not.';
+
+CREATE TABLE tab
+(
+    str String,
+    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'PFOR')
+)
+ENGINE = MergeTree
+ORDER BY tuple();
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    str String,
+    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'PFor')
+)
+ENGINE = MergeTree
+ORDER BY tuple();
+
+DROP TABLE tab;
+
+CREATE TABLE tab
+(
+    str String,
+    INDEX idx str TYPE text(tokenizer = 'splitByNonAlpha', posting_list_codec = 'BITPACKING')
 )
 ENGINE = MergeTree
 ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
 
 SELECT 'Test support_phrase_search argument.';
 
-SELECT '-- support_phrase_search argument is experimental';
+SELECT '-- support_phrase_search argument is rejected when enable_text_index_phrase_search is disabled';
 
 CREATE TABLE tab
 (
@@ -526,7 +567,8 @@ CREATE TABLE tab
     INDEX idx str TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
 )
 ENGINE = MergeTree
-ORDER BY tuple(); -- { serverError SUPPORT_IS_DISABLED }
+ORDER BY tuple()
+SETTINGS enable_text_index_phrase_search = 0; -- { serverError SUPPORT_IS_DISABLED }
 
 CREATE TABLE tab
 (

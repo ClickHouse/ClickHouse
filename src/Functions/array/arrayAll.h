@@ -11,13 +11,21 @@ namespace DB
   */
 struct ArrayAllImpl
 {
+    /// Declarative signature — `f(array)` overload behaves like
+    /// `f(x -> x, array)` and so requires `Array(UInt8)`. Lambda return type
+    /// may be wrapped in `Nullable` or be `Nothing` (when short-circuited
+    /// to `NULL`); see `arrayFilter` for details.
+    static constexpr auto signature =
+        "(Function((Any, ...), MaybeNullable(UInt8) | NULL | IsNothing), Array, ...) -> UInt8"
+        " OR (Array(UInt8)) -> UInt8";
+
     static bool needBoolean() { return true; }
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }
 
     static DataTypePtr getReturnType(const DataTypePtr & /*expression_return*/, const DataTypePtr & /*array_element*/)
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped);

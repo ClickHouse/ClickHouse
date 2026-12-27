@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from helpers.test_tools import TSV
+from helpers.test_tools import TSV, assert_eq_with_retry
 
 from .cluster import ClickHouseClusterWithDDLHelpers
 
@@ -40,34 +40,50 @@ def test_cluster(request):
         cluster.shutdown()
 
 
-def test_default_database(test_cluster):
+def test_flush_async_insert_queue_default_database(test_cluster):
     instance = test_cluster.instances["ch3"]
+    test_cluster.ddl_check_query(
+        instance, "CREATE DATABASE IF NOT EXISTS test2 ON CLUSTER 'cluster'"
+    )
+    for database in ["default", "test2"]:
+        test_cluster.ddl_check_query(
+            instance,
+            f"CREATE TABLE IF NOT EXISTS {database}.t_flush ON CLUSTER 'cluster' (x Int32) ENGINE = MergeTree ORDER BY x",
+        )
 
-    test_cluster.ddl_check_query(
-        instance, "DROP DATABASE IF EXISTS test2 ON CLUSTER 'cluster' SYNC FORMAT TSV"
-    )
-    test_cluster.ddl_check_query(
-        instance, "CREATE DATABASE test2 ON CLUSTER 'cluster' FORMAT TSV"
-    )
-    test_cluster.ddl_check_query(
-        instance, "DROP TABLE IF EXISTS null ON CLUSTER 'cluster' FORMAT TSV"
-    )
-    test_cluster.ddl_check_query(
-        instance,
-        "CREATE TABLE IF NOT EXISTS null ON CLUSTER 'cluster2' (s String DEFAULT 'escape\t\nme') ENGINE = Null",
-        settings={"distributed_ddl_entry_format_version": 2},
-    )
+    async_insert = {
+        "async_insert": 1,
+        "wait_for_async_insert": 0,
+        "async_insert_use_adaptive_busy_timeout": 0,
+        "async_insert_busy_timeout_max_ms": 600000,
+    }
+    for node in test_cluster.instances.values():
+        for database in ["default", "test2"]:
+            node.query(
+                f"INSERT INTO {database}.t_flush VALUES (1)", settings=async_insert
+            )
 
-    contents = instance.query(
-        "SELECT hostName() AS h, database FROM all_tables WHERE name = 'null' ORDER BY h"
-    )
-    assert TSV(contents) == TSV("ch1\tdefault\nch2\ttest2\nch3\tdefault\nch4\ttest2\n")
-
+    # A bare table name refers to the default_database of each host.
     test_cluster.ddl_check_query(
-        instance,
-        "DROP TABLE IF EXISTS null ON CLUSTER cluster2",
-        settings={"distributed_ddl_entry_format_version": 2},
+        instance, "SYSTEM FLUSH ASYNC INSERT QUEUE ON CLUSTER cluster2 t_flush"
     )
+    for name, database, other in [
+        ("ch1", "default", "test2"),
+        ("ch2", "test2", "default"),
+        ("ch3", "default", "test2"),
+        ("ch4", "test2", "default"),
+    ]:
+        node = test_cluster.instances[name]
+        assert node.query(f"SELECT count() FROM {database}.t_flush") == "1\n"
+        assert node.query(f"SELECT count() FROM {other}.t_flush") == "0\n"
+
+    for node in test_cluster.instances.values():
+        node.query("SYSTEM FLUSH ASYNC INSERT QUEUE default.t_flush, test2.t_flush")
+    for database in ["default", "test2"]:
+        test_cluster.ddl_check_query(
+            instance,
+            f"DROP TABLE IF EXISTS {database}.t_flush ON CLUSTER 'cluster' SYNC",
+        )
     test_cluster.ddl_check_query(
         instance, "DROP DATABASE IF EXISTS test2 ON CLUSTER 'cluster'"
     )
@@ -330,9 +346,47 @@ def test_allowed_databases(test_cluster):
 
 def test_kill_query(test_cluster):
     instance = test_cluster.instances["ch3"]
+    query_instance = test_cluster.instances["ch1"]
+    query_id = "test_kill_query_on_cluster"
+
+    query_instance.exec_in_container(
+        [
+            "bash",
+            "-c",
+            f'clickhouse client --query_id "{query_id}" '
+            '-q "SELECT sleepEachRow(1) FROM numbers(100) '
+            'SETTINGS function_sleep_max_microseconds_per_block = 300000000" '
+            "> /dev/null 2>&1 &",
+        ],
+        privileged=True,
+        user="root",
+    )
+
+    process_count_query = (
+        "SELECT count() FROM system.processes " f"WHERE query_id = '{query_id}'"
+    )
+    assert_eq_with_retry(query_instance, process_count_query, "1")
+
+    try:
+        test_cluster.ddl_check_query(
+            instance,
+            f"KILL QUERY ON CLUSTER 'cluster' WHERE query_id = '{query_id}' SYNC "
+            "FORMAT TSV SETTINGS kill_throw_if_noop = true",
+        )
+        assert_eq_with_retry(query_instance, process_count_query, "0")
+    finally:
+        query_instance.query(
+            f"KILL QUERY WHERE query_id = '{query_id}' SETTINGS kill_throw_if_noop = false"
+        )
+
+
+def test_kill_mutation(test_cluster):
+    instance = test_cluster.instances["ch3"]
 
     test_cluster.ddl_check_query(
-        instance, "KILL QUERY ON CLUSTER 'cluster' WHERE NOT elapsed FORMAT TSV"
+        instance,
+        "KILL MUTATION ON CLUSTER 'cluster' WHERE mutation_id = 'nonexistent_mutation' "
+        "FORMAT TSV SETTINGS kill_throw_if_noop = true",
     )
 
 
@@ -473,14 +527,12 @@ def test_rename(test_cluster):
     # system stop distributed sends does not affect inserts into local shard,
     # so some ids in range (10, 20) will be inserted into rename_shard
     assert instance.query("select count(id), sum(id) from rename").rstrip() == "25\t360"
-    # assert instance.query("select count(id), sum(id) from rename").rstrip() == "20\t290"
     assert (
         instance.query(
             "select count(id), sum(id) from rename where sid like 'old%'"
         ).rstrip()
         == "15\t115"
     )
-    # assert instance.query("select count(id), sum(id) from rename where sid like 'old%'").rstrip() == "10\t45"
     assert (
         instance.query(
             "select count(id), sum(id) from rename where sid like 'new%'"

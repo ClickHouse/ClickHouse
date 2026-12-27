@@ -1,8 +1,9 @@
 #include <Processors/Executors/PushingPipelineExecutor.h>
-#include <Processors/Executors/Runtime/PipelineExecutor.h>
+#include <Processors/Executors/Runtime/createExecutor.h>
 #include <Processors/ISource.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/ReadProgressCallback.h>
+#include <Common/ISlotControl.h>
 
 
 namespace DB
@@ -18,7 +19,7 @@ class PushingSource : public ISource
 {
 public:
     explicit PushingSource(SharedHeader header, std::atomic_bool & input_wait_flag_)
-        : ISource(header)
+        : ISource(std::move(header))
         , input_wait_flag(input_wait_flag_)
     {}
 
@@ -96,10 +97,11 @@ void PushingPipelineExecutor::start()
         return;
 
     started = true;
-    executor = std::make_shared<PipelineExecutor>(pipeline.processors, pipeline.process_list_element);
+    executor = createExecutor(pipeline.processors, pipeline.process_list_element);
     executor->setReadProgressCallback(pipeline.getReadProgressCallback());
+    executor->setStepProfiler(pipeline.getStepProfiler());
 
-    if (!executor->executeStep(&input_wait_flag))
+    if (!executor->executeUntil(&input_wait_flag))
         throwOnUnexpectedPipelineFinish(*pushing_source);
 }
 
@@ -110,7 +112,8 @@ void PushingPipelineExecutor::push(Chunk chunk)
 
     pushing_source->setData(std::move(chunk));
 
-    if (!executor->executeStep(&input_wait_flag))
+    unparkCPUSlot();
+    if (!executor->executeUntil(&input_wait_flag))
         throwOnUnexpectedPipelineFinish(*pushing_source);
 }
 
@@ -127,7 +130,8 @@ void PushingPipelineExecutor::finish()
 
     if (executor)
     {
-        [[maybe_unused]] auto res = executor->executeStep();
+        unparkCPUSlot();
+        [[maybe_unused]] auto res = executor->executeUntil(nullptr);
         chassert(!res);
     }
 }
@@ -136,10 +140,27 @@ void PushingPipelineExecutor::cancel()
 {
     /// Cancel execution if it wasn't finished.
     if (executor && !finished)
-    {
-        finished = true;
-        executor->cancel();
-    }
+        executor->cancel(IProcessor::CancelReason::CancelledByUser);
+
+    finish();
+}
+
+void PushingPipelineExecutor::parkCPUSlot()
+{
+    if (cpu_slot_parked || !executor)
+        return;
+
+    if (auto * lease = executor->getCPULease())
+        cpu_slot_parked = lease->park();
+}
+
+void PushingPipelineExecutor::unparkCPUSlot() noexcept
+{
+    if (!cpu_slot_parked)
+        return;
+
+    cpu_slot_parked = false;
+    executor->getCPULease()->unpark();
 }
 
 }

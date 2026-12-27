@@ -2,6 +2,7 @@
 
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
+#include <base/arithmeticOverflow.h>
 
 #include <algorithm>
 #include <iterator>
@@ -12,7 +13,7 @@ namespace
 {
 
 size_t chooseSegmentSize(
-    LoggerPtr log, size_t mark_segment_size, size_t min_marks_per_task, size_t threads, size_t sum_marks, size_t number_of_replicas)
+    LoggerPtr log, size_t mark_segment_size, size_t min_marks_per_request, size_t sum_marks, size_t number_of_replicas)
 {
     /// Mark segment size determines the granularity of work distribution between replicas.
     /// Namely, coordinator will take mark segments of size `mark_segment_size` granules, calculate hash of this segment and assign it to corresponding replica.
@@ -35,17 +36,18 @@ size_t chooseSegmentSize(
     /// billions of rows and 1024 - is a reasonable point in between. We limit our choice to only these three options because when we change segment size
     /// we essentially change distribution of data between replicas and of course we don't want to use simultaneously tens of different distributions, because
     /// it would be a huge waste of cache space.
-    constexpr std::array<size_t, 3> borders{128, 1024, 16384};
+    constexpr auto borders = DB::MergeTreeReadPoolParallelReplicas::mark_segment_size_borders;
 
     LOG_TRACE(
         log,
-        "mark_segment_size={}, min_marks_per_task*threads={}, sum_marks/number_of_replicas^2={}",
+        "mark_segment_size={}, number_of_replicas={}, min_marks_per_request={}, sum_marks/number_of_replicas^2={}",
         mark_segment_size,
-        min_marks_per_task * threads,
+        number_of_replicas,
+        min_marks_per_request,
         sum_marks / number_of_replicas / number_of_replicas);
 
     /// Here we take max of two numbers:
-    /// * (min_marks_per_task * threads) = the number of marks we request from the coordinator each time - there is no point to have segments smaller than one unit of work for a replica
+    /// * min_marks_per_request = the number of marks we request from the coordinator each time - there is no point to have segments smaller than one unit of work for a replica
     /// * (sum_marks / number_of_replicas^2) - we use consistent hashing for work distribution (including work stealing). If we have a really slow replica
     ///   everything except (1/number_of_replicas) portion of its work will be stolen by other replicas. And it owns (1/number_of_replicas) share of total number of marks.
     ///   Also important to note here that sum_marks is calculated after PK analysis, it means in particular that different segment sizes might be used for the
@@ -53,7 +55,7 @@ size_t chooseSegmentSize(
     ///
     /// Positive `mark_segment_size` means it is a user provided value, we have to preserve it.
     if (mark_segment_size == 0)
-        mark_segment_size = std::max(min_marks_per_task * threads, sum_marks / number_of_replicas / number_of_replicas);
+        mark_segment_size = std::max(min_marks_per_request, sum_marks / number_of_replicas / number_of_replicas);
 
     /// Squeeze the value to the borders.
     mark_segment_size = std::clamp(mark_segment_size, borders.front(), borders.back());
@@ -139,13 +141,14 @@ MergeTreeReadPoolParallelReplicas::MergeTreeReadPoolParallelReplicas(
     , coordination_mode(CoordinationMode::Default)
 {
     const size_t min_marks_per_task = getMinMarksPerTask(pool_settings.min_marks_for_concurrent_read, per_part_infos);
-    min_marks_per_request = min_marks_per_task * pool_settings.threads;
+    /// Huge task size settings mean "as many marks as possible", so the product saturates.
+    if (common::mulOverflow(min_marks_per_task, pool_settings.threads, min_marks_per_request))
+        min_marks_per_request = std::numeric_limits<size_t>::max();
 
     mark_segment_size = chooseSegmentSize(
         log,
         context_->getSettingsRef()[Setting::parallel_replicas_mark_segment_size],
-        min_marks_per_task,
-        pool_settings.threads,
+        min_marks_per_request,
         pool_settings.sum_marks,
         extension.getTotalNodesCount());
 }
@@ -157,8 +160,9 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicas::getTask(size_t /*task_id
         size_t part_idx = 0;
         size_t need_marks = 0;
         MarkRanges cut_ranges;
+        MarkRangesPtr read_request_map;
 
-        if (!cutRangesToRead(part_idx, need_marks, cut_ranges))
+        if (!cutRangesToRead(part_idx, need_marks, cut_ranges, read_request_map))
             return nullptr;
 
         MarkRanges task_ranges;
@@ -201,11 +205,12 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicas::getTask(size_t /*task_id
 
         /// Count only the marks that reach a reader: the ones dropped by the refiner are not read.
         ProfileEvents::increment(ProfileEvents::ParallelReplicasReadMarks, task_ranges.getNumberOfMarks());
-        return createTask(per_part_infos[part_idx], std::move(task_ranges), previous_task);
+        return createTask(per_part_infos[part_idx], std::move(task_ranges), previous_task, /*updater=*/ nullptr, read_request_map);
     }
 }
 
-bool MergeTreeReadPoolParallelReplicas::cutRangesToRead(size_t & part_idx, size_t & need_marks, MarkRanges & ranges_to_read)
+bool MergeTreeReadPoolParallelReplicas::cutRangesToRead(
+    size_t & part_idx, size_t & need_marks, MarkRanges & ranges_to_read, MarkRangesPtr & read_request_map)
 {
     std::lock_guard lock(mutex);
 
@@ -281,6 +286,10 @@ bool MergeTreeReadPoolParallelReplicas::cutRangesToRead(size_t & part_idx, size_
     /// Fall back to locally computed value for old initiators.
     need_marks = current_task.min_marks_per_task > 0 ? current_task.min_marks_per_task : (*part_it)->min_marks_per_task;
 
+    if (!front_read_request_map && (*part_it)->read_request_map)
+        front_read_request_map = std::make_shared<const MarkRanges>(current_task.ranges);
+    read_request_map = front_read_request_map;
+
     cutFromCurrentTask(need_marks, ranges_to_read);
     return true;
 }
@@ -335,7 +344,10 @@ void MergeTreeReadPoolParallelReplicas::cutFromCurrentTask(size_t need_marks, Ma
     }
 
     if (current_task.ranges.empty())
+    {
         buffered_ranges.pop_front();
+        front_read_request_map = nullptr;
+    }
 }
 
 }

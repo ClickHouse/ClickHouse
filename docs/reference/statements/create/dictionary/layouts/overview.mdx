@@ -1,7 +1,6 @@
 ---
 description: 'Dictionary layout types for storing dictionaries in memory'
 sidebarTitle: 'Overview'
-slug: /sql-reference/statements/create/dictionary/layouts
 title: 'Dictionary layouts'
 doc_type: 'reference'
 ---
@@ -40,6 +39,10 @@ There are a variety of ways to store dictionaries in memory, each with CPU and R
 [flat](/reference/statements/create/dictionary/layouts/flat), [hashed](/reference/statements/create/dictionary/layouts/hashed), and [complex_key_hashed](/reference/statements/create/dictionary/layouts/hashed#complex_key_hashed) provide the best query performance.
 Caching layouts are not recommended due to potentially poor performance and difficulty tuning parameters — see [cache](/reference/statements/create/dictionary/layouts/cache) for details.
 </Tip>
+
+<Note>
+Cache-based layouts are unsuitable for reliable insert-time enrichment because their warmed entries are local to each server and are lost when a server restarts or is replaced. ClickHouse Cloud autoscaling and managed node replacement make this condition more likely. Use a fully loaded layout instead; see [Cache dictionaries in ingestion paths](/concepts/features/dictionaries/best-practices#cache-dictionaries-in-ingestion-path).
+</Note>
 
 ## Specify dictionary layout {#specify-dictionary-layout}
 

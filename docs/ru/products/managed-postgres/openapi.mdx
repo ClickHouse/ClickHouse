@@ -3,13 +3,9 @@ slug: /cloud/managed-postgres/openapi
 sidebarTitle: 'OpenAPI'
 title: 'ClickHouse Managed Postgres OpenAPI'
 description: 'Управляйте сервисами ClickHouse Managed Postgres с помощью нашего OpenAPI'
-keywords: ['managed postgres', 'openapi', 'api', 'curl', 'руководство', 'командная строка', 'query insights', 'медленные запросы', 'серверные журналы', 'журналы']
+keywords: ['managed postgres', 'openapi', 'api', 'curl', 'руководство', 'командная строка', 'query insights', 'медленные запросы', 'блокирующие запросы', 'серверные журналы', 'журналы']
 doc_type: 'guide'
 ---
-
-import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
-
-<BetaBadge link="https://clickhouse.com/cloud/postgres" galaxyTrack={true} galaxyEvent="docs.managed-postgres.openapi-beta" />
 
 Используйте [ClickHouse OpenAPI](/ru/products/cloud/features/admin-features/api/api-overview) для программного
 управления сервисами ClickHouse Managed Postgres так же, как и сервисами ClickHouse. Этот
@@ -17,9 +13,7 @@ import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 Уже знакомы с [OpenAPI]? Получите свои [ключи API] и сразу переходите к
 [справочнику API ClickHouse Managed Postgres][pg-openapi]. Если нет, ниже — краткий обзор.
 
-<div id="api-keys">
-  ## Ключи API
-</div>
+## Ключи API {#api-keys}
 
 Для использования ClickHouse OpenAPI требуется аутентификация; о том, как
 создать [ключи API], см. в соответствующем разделе. Затем используйте
@@ -32,9 +26,7 @@ KEY_SECRET=mykeysecret
 curl -s --user "$KEY_ID:$KEY_SECRET" https://api.clickhouse.cloud/v1/organizations | jq
 ```
 
-<div id="organization-id">
-  ## Идентификатор организации
-</div>
+## Идентификатор организации {#organization-id}
 
 Далее вам понадобится идентификатор вашей организации.
 
@@ -79,22 +71,18 @@ curl -s --user "$KEY_ID:$KEY_SECRET" \
 }
 ```
 
-<div id="crud">
-  ## CRUD
-</div>
+## CRUD {#crud}
 
 Рассмотрим жизненный цикл сервиса Postgres.
 
-<div id="create">
-  ### Создание
-</div>
+### Создание {#create}
 
 Сначала создайте новый сервис
 с помощью [create API]. Для этого в JSON body
 запроса должны быть указаны следующие свойства:
 
 * `name`: имя нового сервиса Postgres
-* `provider`: имя облачного провайдера
+* `provider`: имя облачного провайдера: `aws` (или `gcp` в режиме [закрытой предварительной версии](https://clickhouse.com/cloud/postgres#gcp-waitlist))
 * `region`: регион в сети провайдера, в котором будет развернут
   сервис
 * `size`: размер VM
@@ -139,10 +127,10 @@ echo "$pg_created" | jq
     "storageSize": 118,
     "haType": "none",
     "tags": [],
-    "connectionString": "postgres://postgres:vV6cfEr2p_-TzkCDrZOx@my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com:5432/postgres?channel_binding=require",
+    "connectionString": "postgres://postgres:<password>@your-instance.pg.clickhouse.cloud:5432/postgres?channel_binding=require",
     "username": "postgres",
-    "password": "vV6cfEr2p_-TzkCDrZOx",
-    "hostname": "my-postgres-6d8d2e3e.pg7myrd1j06p3gx4zrm2ze8qz6.c0.us-west-2.aws.pg.clickhouse-dev.com",
+    "password": "<password>",
+    "hostname": "your-instance.pg.clickhouse.cloud",
     "isPrimary": true,
     "state": "creating"
   },
@@ -151,9 +139,7 @@ echo "$pg_created" | jq
 }
 ```
 
-<div id="read">
-  ### Чтение
-</div>
+### Чтение {#read}
 
 Используйте `id` из ответа, чтобы снова запросить сервис:
 
@@ -193,9 +179,7 @@ postgres=#
 
 Введите `\q` для выхода из [psql].
 
-<div id="update">
-  ### Обновление
-</div>
+### Обновление {#update}
 
 [Patch API] поддерживает обновление части свойств управляемого
 сервиса Postgres с помощью JSON Merge Patch согласно [RFC 7396]. Для сложных
@@ -228,7 +212,7 @@ curl -sX PATCH --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' 
     }
   ],
   "username": "postgres",
-  "hostname": "my-postgres-6d8d2e3e.$PG_ID.c0.us-west-2.aws.pg.clickhouse-dev.com",
+  "hostname": "your-instance.pg.clickhouse.cloud",
   "isPrimary": true,
   "state": "running"
 }
@@ -267,15 +251,13 @@ curl -s --user "$KEY_ID:$KEY_SECRET" -H 'Content-Type: application/json' \
 
   Дополнительные API для обновления включают:
 
-  * Сброс пароля superuser
+  * Сброс пароля суперпользователя
   * Переименование сервиса Postgres (изменяется имя хоста)
   * Обновление до следующей основной версии Postgres
 
   */}
 
-<div id="delete">
-  ### Удаление
-</div>
+### Удаление {#delete}
 
 Используйте [API удаления], чтобы удалить сервис Postgres.
 
@@ -300,9 +282,7 @@ curl -sX DELETE --user "$KEY_ID:$KEY_SECRET" \
 }
 ```
 
-<div id="monitoring">
-  ## Мониторинг
-</div>
+## Мониторинг {#monitoring}
 
 Две совместимые с Prometheus конечные точки предоставляют метрики ЦП, памяти, I/O, подключений
 и транзакций для сервисов ClickHouse Managed Postgres: одна возвращает
@@ -310,18 +290,15 @@ curl -sX DELETE --user "$KEY_ID:$KEY_SECRET" \
 сервиса. См. страницу [конечная точка Prometheus] с инструкциями по настройке и
 [справочник по метрикам] для полного списка метрик.
 
-<div id="query-insights">
-  ## Query insights
-</div>
+## Query insights {#query-insights}
 
 Телеметрия по отдельным операторам SQL, лежащая в основе вкладки [Query Insights] в облачной
 консоли, также доступна программно. Две конечные точки позволяют получить доступ к самым медленным
 шаблонам запросов в сервисе: одна возвращает список всех шаблонов, ранжированных по влиянию, другая —
-один шаблон вместе с его недавними выполнениями.
+один шаблон вместе с его недавними выполнениями. Третья возвращает список
+запросов, ожидавших снятия блокировок, и сеансов, которые их блокировали.
 
-<div id="list-slow-query-patterns">
-  ### Получить список шаблонов медленных запросов
-</div>
+### Получить список шаблонов медленных запросов {#list-slow-query-patterns}
 
 [API slow patterns] возвращает агрегированные метрики по самым медленным шаблонам запросов,
 наблюдавшимся в заданном временном интервале. Интервал обязателен — передайте
@@ -380,9 +357,7 @@ curl -s --user "$KEY_ID:$KEY_SECRET" \
 часто бывает отрицательным. Передайте его обратно дословно — включая
 начальный `-` и всё остальное, — чтобы получить один шаблон запроса.
 
-<div id="get-slow-query-pattern">
-  ### Получить шаблон медленного запроса
-</div>
+### Получить шаблон медленного запроса {#get-slow-query-pattern}
 
 Передайте `queryId` из ответа со списком в [API шаблона медленного запроса], чтобы получить
 агрегированные метрики этого шаблона, а также сведения о его последних отдельных выполнениях.
@@ -442,9 +417,79 @@ curl -s --user "$KEY_ID:$KEY_SECRET" \
 В примере оба объекта сокращены для краткости; API возвращает полный
 набор счётчиков, описанный в разделе [счётчики по каждому выполнению].
 
-<div id="server-logs">
-  ## Серверные журналы
-</div>
+### Получение списка блокирующих запросов {#list-blocking-queries}
+
+[API блокирующих запросов] возвращает те же группы, что и
+таблица [Блокирующий запрос] в консоли: каждый результат связывает один ожидающий запрос
+с одним непосредственно блокирующим его запросом, причём наиболее частые пары идут первыми. Данные доступны только за
+периоды, когда для сервиса был включён сбор блокирующих запросов. Передайте
+`from_date` и `to_date` в виде временных меток в формате RFC 3339. Значение `to_date` должно быть позже
+`from_date`, а диапазон не должен превышать 31 день:
+
+```bash
+FROM=2026-05-25T00:00:00Z
+TO=2026-05-26T00:00:00Z
+
+curl -s --user "$KEY_ID:$KEY_SECRET" \
+    "https://api.clickhouse.cloud/v1/organizations/$ORG_ID/postgres/$PG_ID/blockingQueries?from_date=$FROM&to_date=$TO" \
+    | jq
+```
+
+Фильтровать можно по `db_name`, `db_user` или `app` ожидающих сеансов; пустое значение
+`app=` соответствует сеансам без имени приложения. Для постраничного просмотра результатов
+используйте `limit` (до 2000, по умолчанию 50) и `offset`, а по `totalCount` можно
+узнать, сколько групп удовлетворяет условиям.
+
+Поля, начинающиеся с `blocked`, описывают ожидающие сеансы, а поля,
+начинающиеся с `blocking`, — блокирующий сеанс. Значения `lockType`, `blockedMode`
+и полей `latest*` берутся из самой последней выборки:
+
+```json
+{
+  "result": [
+    {
+      "database": "sales",
+      "blockedQueryId": "9184467440737095516",
+      "blockedQuery": "UPDATE orders SET status = $1 WHERE id = $2",
+      "blockedUsers": ["orders_service"],
+      "blockedApps": ["orders-api"],
+      "blockedPids": [8121, 8119],
+      "lockType": "transactionid",
+      "blockedMode": "ShareLock",
+      "blockingDatabase": "sales",
+      "blockingQueryId": "1311768467294899695",
+      "blockingQuery": "SELECT * FROM orders WHERE id = $1 FOR UPDATE",
+      "blockingUsers": ["batch"],
+      "blockingApps": ["nightly-job"],
+      "blockingPids": [7744],
+      "blockingPrepared": false,
+      "blockingInternal": false,
+      "latestBlockingState": "idle in transaction",
+      "latestBlockingXactSeconds": 190.5,
+      "latestBlockingBackendType": "client backend",
+      "blockingSeenWaiting": false,
+      "sessions": 2,
+      "samples": 4,
+      "longestWaitSeconds": 182.25,
+      "lastSeen": "2026-05-25T14:06:00Z"
+    }
+  ],
+  "limit": 50,
+  "offset": 0,
+  "totalCount": 1,
+  "requestId": "4f8d2c1e-6a3b-4e9f-9c7d-2b1a0e5f8c36",
+  "status": 200
+}
+```
+
+Как и в консоли, `blockingQuery` — это текущий или последний оператор блокирующего сеанса,
+который может не совпадать с оператором, захватившим блокировку. Поля `blockedQuery` и
+`blockingQuery` пусты, если в Query Insights нет текста оператора,
+а `blockingQuery` также пуст, если `blockingInternal` или
+`blockingPrepared` имеет значение `true`. Для подготовленной транзакции в `blockingPids`
+возвращается `[0]`.
+
+## Серверные журналы {#server-logs}
 
 Серверные журналы PostgreSQL, доступные в средстве просмотра журналов в облачной
 консоли, также доступны программно. [API журналов] возвращает отдельные записи журнала для
@@ -521,16 +566,20 @@ curl -s --user "$KEY_ID:$KEY_SECRET" \
 
 [конечная точка Prometheus]: /products/managed-postgres/monitoring/prometheus "Конечная точка Prometheus для ClickHouse Managed Postgres"
 
-[metrics reference]: /products/managed-postgres/monitoring/metrics "Справочник метрик ClickHouse Managed Postgres"
+[Справочник метрик]: /products/managed-postgres/monitoring/metrics "Справочник метрик ClickHouse Managed Postgres"
 
 [Query Insights]: /products/managed-postgres/monitoring/query-insights "Query Insights для Postgres"
 
 [выдвижная панель сведений]: /products/managed-postgres/monitoring/query-insights#detail "Выдвижная панель сведений Query Insights"
 
+[Блокирующий запрос]: /products/managed-postgres/monitoring/query-insights#blocking-queries "Блокирующие запросы в Query Insights"
+
 [счётчики по каждому выполнению]: /products/managed-postgres/monitoring/query-insights#counters "Счётчики Query Insights по каждому выполнению"
 
-[API шаблонов медленных запросов]: /products/cloud/api-reference/postgres/slow-query-patterns-get-list "Список шаблонов медленных запросов Postgres"
+[API шаблонов медленных запросов]: /products/cloud/api-reference/postgres/slow-query-patterns-get-list "Получить список шаблонов медленных запросов Postgres"
 
 [API шаблона медленного запроса]: /products/cloud/api-reference/postgres/slow-query-pattern-get "Получить шаблон медленного запроса Postgres с последними выполнениями"
+
+[API блокирующих запросов]: /products/cloud/api-reference/postgres/postgres-blocking-queries-get-list "Получить список блокирующих запросов Postgres"
 
 [API журналов]: /products/cloud/api-reference/postgres/postgres-logs-get-list "Получить список серверных журналов Postgres"

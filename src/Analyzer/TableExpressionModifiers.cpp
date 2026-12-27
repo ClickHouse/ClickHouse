@@ -3,9 +3,6 @@
 #include <Common/SipHash.h>
 
 #include <Core/Streaming/CursorTree.h>
-#include <Core/Streaming/StreamingVirtualColumns.h>
-
-#include <Storages/StorageInMemoryMetadata.h>
 
 #include <IO/ReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -54,6 +51,7 @@ void TableExpressionModifiers::updateTreeHash(SipHash & hash_state) const
     {
         hash_state.update(stream_settings->subscribe_for_updates);
         hash_state.update(stream_settings->unordered);
+        hash_state.update(stream_settings->tail);
 
         if (stream_settings->cursor)
         {
@@ -67,9 +65,17 @@ void TableExpressionModifiers::updateTreeHash(SipHash & hash_state) const
 
         if (stream_settings->watermark)
         {
-            hash_state.update(stream_settings->watermark->column);
+            hash_state.update(stream_settings->watermark->time_attribute_column);
             hash_state.update(stream_settings->watermark->idle_timeout.count());
             stream_settings->watermark->expression->updateTreeHash(hash_state, /*ignore_aliases=*/false);
+        }
+
+        if (stream_settings->window)
+        {
+            hash_state.update(stream_settings->window->size_kind.toBinary());
+            hash_state.update(stream_settings->window->size);
+            hash_state.update(stream_settings->window->slide_kind.toBinary());
+            hash_state.update(stream_settings->window->slide);
         }
     }
 }
@@ -116,25 +122,6 @@ String TableExpressionModifiers::formatForErrorMessage() const
     }
 
     return buffer.str();
-}
-
-StorageMetadataPtr extendMetadataWithModifiers(const StorageMetadataPtr & metadata, const TableExpressionModifiers & modifiers)
-{
-    if (!modifiers.hasStream())
-        return metadata;
-
-    const auto & stream_settings = modifiers.getStreamSettings();
-    if (!stream_settings->watermark)
-        return metadata;
-
-    auto column = metadata->getColumns().tryGetColumn(GetColumnsOptions::AllPhysical, stream_settings->watermark->column);
-    if (!column)
-        return metadata;
-
-    auto extended = std::make_shared<StorageInMemoryMetadata>(*metadata);
-    extended->virtuals.addEphemeral(std::string(TimeAttributeColumn::name), column->type, "Event-time value of the current row.", VirtualsMaterializationPlace::Streaming);
-    extended->virtuals.addEphemeral(std::string(WatermarkColumn::name), column->type, "Watermark expression value of the current row.", VirtualsMaterializationPlace::Streaming);
-    return extended;
 }
 
 }

@@ -2,6 +2,7 @@
 #include <Planner/CollectSets.h>
 
 #include <Storages/StorageSet.h>
+#include <Storages/StorageProxy.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/StorageSharedSetJoin.h>
 #endif
@@ -9,6 +10,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
@@ -60,7 +62,11 @@ public:
                 pending_source_expressions.push_back(constant_node->getSourceExpression());
 
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !isNameOfInFunction(function_node->getFunctionName()))
+        if (!function_node)
+            return;
+
+        const auto & function_name = function_node->getFunctionName();
+        if (!isNameOfInFunction(function_name) || function_name.ends_with("IgnoreSet"))
             return;
 
         if (function_node->getArguments().getNodes().size() < 2)
@@ -79,25 +85,40 @@ public:
 
         /// Tables and table functions are replaced with subquery at Analysis stage, except special Set table.
         auto * second_argument_table = in_second_argument->as<TableNode>();
-        StorageSet * storage_set = second_argument_table != nullptr ? dynamic_cast<StorageSet *>(second_argument_table->getStorage().get()) : nullptr;
+        std::shared_ptr<StorageSet> storage_set = second_argument_table != nullptr ? getSetStorageFromTable(second_argument_table->getStorage(), planner_context.getQueryContext()) : nullptr;
 
         if (storage_set)
         {
+            storage_set->checkNoRowPolicy(planner_context.getQueryContext());
+
             /// Handle storage_set as ready set.
             auto set_key = in_second_argument->getTreeHash({.ignore_cte = true});
             if (sets.findStorage(set_key))
                 return;
+
             auto ast = in_second_argument->toAST();
-            sets.addFromStorage(set_key, std::move(ast), storage_set->getSet(), second_argument_table->getStorageID());
+#if CLICKHOUSE_CLOUD
+            if (storage_set->getName() == "SharedSet")
+                sets.addFromStorage(set_key, std::move(ast), static_cast<StorageSharedSet *>(storage_set.get())->getSet(planner_context.getQueryContext()), second_argument_table->getStorageID());
+            else
+#endif
+                sets.addFromStorage(set_key, std::move(ast), storage_set->getSet(), second_argument_table->getStorageID());
         }
         else if (const auto * constant_node = in_second_argument->as<ConstantNode>())
         {
-            auto set = getSetElementsForConstantValue(
-                in_first_argument->getResultType(), constant_node->getColumn(), constant_node->getResultType(),
-                GetSetElementParams{
-                    .transform_null_in = settings[Setting::transform_null_in],
-                    .forbid_unknown_enum_values = settings[Setting::validate_enum_literals_in_operators],
-                });
+            const GetSetElementParams params{
+                .transform_null_in = settings[Setting::transform_null_in],
+                .forbid_unknown_enum_values = settings[Setting::validate_enum_literals_in_operators],
+            };
+
+            std::optional<ColumnsWithTypeAndName> set_from_values;
+            if (const auto deferred_values = constant_node->tryGetDeferredValues())
+                set_from_values = tryGetSetElementsForTupleOfPlainValues(in_first_argument->getResultType(), deferred_values, params);
+
+            auto set = set_from_values
+                ? std::move(*set_from_values)
+                : getSetElementsForConstantValue(
+                      in_first_argument->getResultType(), constant_node->getColumn(), constant_node->getResultType(), params);
 
             if (set.empty())
                 throw Exception(
@@ -120,13 +141,7 @@ public:
             if (sets.findTuple(set_key, set_element_types))
                 return;
 
-            auto ast = in_second_argument->toAST();
-#if CLICKHOUSE_CLOUD
-            if (storage_set->getName() == "SharedSet")
-                sets.addFromStorage(set_key, std::move(ast), static_cast<StorageSharedSet *>(storage_set)->getSet(planner_context.getQueryContext()), second_argument_table->getStorageID());
-            else
-#endif
-            sets.addFromTuple(set_key, std::move(ast), std::move(set), settings);
+            sets.addFromTuple(set_key, /*ast=*/ nullptr, std::move(set), settings, /*source_node=*/ in_second_argument->clone());
         }
         else if (in_second_argument_node_type == QueryTreeNodeType::QUERY ||
             in_second_argument_node_type == QueryTreeNodeType::UNION ||
@@ -144,7 +159,36 @@ public:
 
             auto subquery_to_execute = in_second_argument;
             if (in_second_argument->as<TableNode>())
+            {
                 subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), planner_context.getQueryContext());
+            }
+            else
+            {
+                subquery_to_execute = RemoveUnusedProjectionColumnsPass::removeDeferred(in_second_argument, planner_context.getQueryContext());
+
+                /** A subquery whose unused columns are still in the query tree gives the name to the set,
+                  * and the set is the one of the subquery without these columns: it is found by both hashes.
+                  * So the subqueries that differ only in the unused columns have one set.
+                  */
+                if (subquery_to_execute != in_second_argument)
+                {
+                    auto executed_set_key = subquery_to_execute->getTreeHash({.ignore_cte = true});
+                    if (executed_set_key != set_key)
+                    {
+                        auto subquery_set = sets.findSubquery(executed_set_key);
+                        if (!subquery_set)
+                        {
+                            auto executed_ast = subquery_to_execute->toAST({ .set_subquery_cte_name = false });
+                            subquery_set = sets.addFromSubquery(executed_set_key, std::move(executed_ast), std::move(subquery_to_execute), settings);
+                        }
+
+                        sets.addSubqueryAlias(set_key, executed_set_key);
+                        if (external_table_expected)
+                            subquery_set->markExternalTableExpected();
+                        return;
+                    }
+                }
+            }
 
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
             auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);

@@ -10,8 +10,8 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <Core/Names.h>
 #include <Databases/DataLake/Common.h>
@@ -23,11 +23,14 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <IO/parseURI.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/PaimonTableSchema.h>
 #include <Storages/ObjectStorage/DataLakes/Paimon/Utils.h>
 #include <base/types.h>
+#include <base/pathToString.h>
+#include <base/time.h>
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -35,10 +38,12 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 #include <Poco/Logger.h>
-#include <Poco/MD5Engine.h>
 #include <Poco/String.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
+#include <Common/MD5.h>
+#include <Common/HTTPHeaderFilter.h>
 #include <Common/Logger.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/logger_useful.h>
@@ -50,16 +55,52 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+namespace DB::FailPoints
+{
+    extern const char datalake_paimon_list_page_size_one[];
+}
+
 
 namespace DataLake
 {
 using namespace DataLake::Paimon;
 
+/// Page size requested from the listing endpoints. A catalog with fewer items than one page still
+/// exercises the paginated walk under the failpoint, which is how the tests reach the code path that
+/// follows a cursor without needing a catalog holding more than `LIST_MAX_RESULTS` items.
+static UInt64 getListMaxResults()
+{
+    UInt64 max_results = LIST_MAX_RESULTS;
+    fiu_do_on(DB::FailPoints::datalake_paimon_list_page_size_one, { max_results = 1; });
+    return max_results;
+}
+
+/// Extracts the pagination cursor from a listing response. The Paimon REST pagination contract says
+/// the last page carries no `nextPageToken` (or a JSON `null` one), so an absent token must yield an
+/// empty string: keeping the previous page's token would make the caller re-request that page forever.
+static String extractNextPageToken(const Poco::JSON::Object::Ptr & json_ptr)
+{
+    if (json_ptr->has("nextPageToken") && !json_ptr->isNull("nextPageToken"))
+        return json_ptr->getValue<String>("nextPageToken");
+    return {};
+}
+
+/// Reads the array of listed items out of a listing response. A response without the expected key is
+/// a malformed catalog answer, not an empty page - report it instead of dereferencing a null pointer.
+static Poco::JSON::Array::Ptr getListingArray(const Poco::JSON::Object::Ptr & json_ptr, const String & key)
+{
+    auto array = json_ptr->getArray(key);
+    if (!array)
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+            "Paimon REST catalog returned a listing response without the `{}` array.",
+            key);
+    return array;
+}
+
 static String md5(const String & input)
 {
-    Poco::MD5Engine md5;
-    md5.update(input);
-    return DB::base64Encode(String(reinterpret_cast<const char *>(md5.digest().data()), md5.digestLength()));
+    return DB::base64Encode(DB::encodeMD5(input));
 }
 
 static String bytesToHex(const String & bytes)
@@ -75,7 +116,7 @@ static String bytesToHex(const String & bytes)
 }
 
 
-const std::vector<String> PaimonRestCatalog::SIGNED_HEADERS
+[[clang::no_destroy]] const std::vector<String> PaimonRestCatalog::SIGNED_HEADERS
     = {Poco::toLower(String(DLF_CONTENT_MD5_HEADER_KEY)),
        Poco::toLower(String(DLF_CONTENT_TYPE_KEY)),
        Poco::toLower(String(DLF_CONTENT_SHA56_HEADER_KEY)),
@@ -98,7 +139,7 @@ PaimonRestCatalog::PaimonRestCatalog(
 void PaimonRestCatalog::loadConfig()
 {
     Poco::URI::QueryParameters params = {{"warehouse", warehouse}};
-    auto object = requestRest(std::filesystem::path(API_VERSION) / CONFIG_ENDPOINT, "GET", params);
+    auto object = requestRest(pathToGenericString(std::filesystem::path(API_VERSION) / CONFIG_ENDPOINT), "GET", params);
     auto set_config = [this](const Poco::JSON::Object::Ptr & object_)
     {
         if (!object_)
@@ -129,7 +170,7 @@ void PaimonRestCatalog::loadConfig()
     }
 }
 
-String PaimonRestCatalog::createAuthHeaders(
+std::string_view PaimonRestCatalog::createAuthHeaders(
     DB::HTTPHeaderEntries & current_headers,
     const String & resource_path,
     const std::unordered_map<String, String> & query_params,
@@ -151,7 +192,7 @@ String PaimonRestCatalog::createAuthHeaders(
         std::unordered_map<String, String> headers_map;
         for (const auto & entry : current_headers)
         {
-            headers_map.emplace(entry.name, entry.value);
+            headers_map.emplace(entry.name, String(entry.value));
         }
         auto get_or_default = [](const std::unordered_map<String, String> & map, const String & key_, const String & value_)
         {
@@ -223,7 +264,7 @@ String PaimonRestCatalog::createAuthHeaders(
             LOG_TEST(log, "canonical_request: {}", canonical_request);
             String string_to_sign = fmt::to_string(fmt::join(
                 {String(SIGNATURE_ALGORITHM),
-                 date_time,
+                 std::move(date_time),
                  fmt::format("{}/{}/{}/{}", date, region, PRODUCT, REQUEST_TYPE),
                  bytesToHex(DB::encodeSHA256(canonical_request))},
                 DLF_NEW_LINE));
@@ -271,7 +312,7 @@ DB::ReadWriteBufferFromHTTPPtr PaimonRestCatalog::createReadBuffer(
     const String & endpoint, const String & method, const Poco::URI::QueryParameters & params, const DB::HTTPHeaderEntries & headers) const
 {
     const auto & context = getContext();
-    Poco::URI url(base_url / endpoint);
+    Poco::URI url = DB::parseURI(pathToGenericString(base_url / endpoint));
     if (!params.empty())
         url.setQueryParameters(params);
 
@@ -283,14 +324,16 @@ DB::ReadWriteBufferFromHTTPPtr PaimonRestCatalog::createReadBuffer(
             query_parameters_map.emplace(entry.first, entry.second);
         }
         DB::HTTPHeaderEntries request_headers(headers);
-        const String bearer_token = createAuthHeaders(request_headers, endpoint, query_parameters_map, method);
+        const std::string_view bearer_token = createAuthHeaders(request_headers, endpoint, query_parameters_map, method);
         validateBearerToken(context, bearer_token);
+        /// The `dlf` provider adds headers built from the database settings (`dlf_access_key_id`, `region`).
+        context->getGlobalContext()->getHTTPHeaderFilter().checkHeaders(request_headers);
 
         DB::WriteBufferFromOwnString headers_string;
         headers_string << "{";
         for (const auto & entry : request_headers)
         {
-            headers_string << entry.name << ": " << entry.value;
+            headers_string << entry.name << ": " << std::string_view(entry.value);
         }
         headers_string << "}";
         LOG_TRACE(log, "Request headers: {}", headers_string.str());
@@ -313,19 +356,18 @@ DB::ReadWriteBufferFromHTTPPtr PaimonRestCatalog::createReadBuffer(
 void PaimonRestCatalog::forEachDatabase(DB::Strings & databases, StopCondition stop_condition, ExecuteFunc execute_func) const
 {
     auto json_ptr = requestRest(
-        std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT, "GET", {{"maxResults", fmt::to_string(LIST_MAX_RESULTS)}});
-    auto databases_array = json_ptr->getArray("databases");
-    String next_page_token;
-    if (json_ptr->has("nextPageToken") && !json_ptr->isNull("nextPageToken"))
-    {
-        next_page_token = json_ptr->getValue<String>("nextPageToken");
-    }
-    bool first_iteration = true;
+        pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT), "GET", {{"maxResults", fmt::to_string(getListMaxResults())}});
+    auto databases_array = getListingArray(json_ptr, "databases");
+    String next_page_token = extractNextPageToken(json_ptr);
+    /// Cycle-detection guard: tracks every non-empty `nextPageToken` we have seen on this request so
+    /// we can refuse to loop when a malformed catalog repeats a token. Covers both the immediate-repeat
+    /// case (`A -> A`) and longer cycles (`A -> B -> A -> ...`), since any revisit triggers a duplicate
+    /// `insert`.
+    std::unordered_set<String> seen_tokens;
     bool stop = false;
 
-    while (first_iteration || !next_page_token.empty())
+    while (true)
     {
-        first_iteration = false;
         for (unsigned int i = 0; i < databases_array->size(); ++i)
         {
             const String & database_name = databases_array->getElement<String>(i);
@@ -341,23 +383,27 @@ void PaimonRestCatalog::forEachDatabase(DB::Strings & databases, StopCondition s
                 break;
             }
         }
-        if (stop)
+        /// The cursor is examined only after the current page has been consumed, otherwise the last
+        /// page - the one that carries no `nextPageToken` - would be fetched and then dropped.
+        if (stop || next_page_token.empty())
         {
             break;
         }
+        if (!seen_tokens.insert(next_page_token).second)
+        {
+            throw DB::Exception(
+                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                "Paimon REST catalog returned a `nextPageToken` (`{}`) already seen on this request "
+                "while listing databases - refusing to loop.",
+                next_page_token);
+        }
         Poco::URI::QueryParameters params = {
-            {"maxResults", fmt::to_string(LIST_MAX_RESULTS)},
+            {"maxResults", fmt::to_string(getListMaxResults())},
+            {"pageToken", next_page_token},
         };
-        if (!next_page_token.empty())
-        {
-            params.emplace_back("pageToken", next_page_token);
-        }
-        json_ptr = requestRest(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT, "GET", params);
-        databases_array = json_ptr->getArray("databases");
-        if (json_ptr->has("nextPageToken") && !json_ptr->isNull("nextPageToken"))
-        {
-            next_page_token = json_ptr->getValue<String>("nextPageToken");
-        }
+        json_ptr = requestRest(pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT), "GET", params);
+        databases_array = getListingArray(json_ptr, "databases");
+        next_page_token = extractNextPageToken(json_ptr);
     }
 }
 
@@ -365,21 +411,17 @@ void PaimonRestCatalog::forEachTables(
     const String & database, DB::Names & tables, StopCondition stop_condition, ExecuteFunc execute_func) const
 {
     auto json_ptr = requestRest(
-        std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database / TABLES_ENDPOINT,
+        pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database / TABLES_ENDPOINT),
         "GET",
-        {{"maxResults", fmt::to_string(LIST_MAX_RESULTS)}});
-    auto tables_array = json_ptr->getArray("tables");
-    String next_page_token;
-    if (json_ptr->has("nextPageToken") && !json_ptr->isNull("nextPageToken"))
-    {
-        next_page_token = json_ptr->getValue<String>("nextPageToken");
-    }
-    bool first_iteration = true;
+        {{"maxResults", fmt::to_string(getListMaxResults())}});
+    auto tables_array = getListingArray(json_ptr, "tables");
+    String next_page_token = extractNextPageToken(json_ptr);
+    /// See the cycle-detection comment in `forEachDatabase`.
+    std::unordered_set<String> seen_tokens;
     bool stop = false;
 
-    while (first_iteration || !next_page_token.empty())
+    while (true)
     {
-        first_iteration = false;
         for (unsigned int i = 0; i < tables_array->size(); ++i)
         {
             String table_name = tables_array->getElement<String>(i);
@@ -395,24 +437,28 @@ void PaimonRestCatalog::forEachTables(
                 break;
             }
         }
-        if (stop)
+        /// See the comment in `forEachDatabase` on why the cursor is examined here and not in the
+        /// loop condition.
+        if (stop || next_page_token.empty())
         {
             break;
         }
+        if (!seen_tokens.insert(next_page_token).second)
+        {
+            throw DB::Exception(
+                DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
+                "Paimon REST catalog returned a `nextPageToken` (`{}`) already seen on this request "
+                "while listing tables of database `{}` - refusing to loop.",
+                next_page_token, database);
+        }
         Poco::URI::QueryParameters params = {
-            {"maxResults", fmt::to_string(LIST_MAX_RESULTS)},
+            {"maxResults", fmt::to_string(getListMaxResults())},
+            {"pageToken", next_page_token},
         };
-        if (!next_page_token.empty())
-        {
-            params.emplace_back("pageToken", next_page_token);
-        }
         json_ptr
-            = requestRest(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database / TABLES_ENDPOINT, "GET", params);
-        tables_array = json_ptr->getArray("tables");
-        if (json_ptr->has("nextPageToken") && !json_ptr->isNull("nextPageToken"))
-        {
-            next_page_token = json_ptr->getValue<String>("nextPageToken");
-        }
+            = requestRest(pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database / TABLES_ENDPOINT), "GET", params);
+        tables_array = getListingArray(json_ptr, "tables");
+        next_page_token = extractNextPageToken(json_ptr);
     }
 }
 
@@ -471,8 +517,8 @@ bool PaimonRestCatalog::existsTable(const String & database_name, const String &
 {
     try
     {
-        createReadBuffer(
-            std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name, "GET");
+        (void)createReadBuffer(
+            pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name), "GET");
     }
     catch (const DB::HTTPException & e)
     {
@@ -490,7 +536,7 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
     try
     {
         auto table_json_ptr = requestRest(
-            std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name, "GET");
+            pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name), "GET");
         if (result.requiresLocation())
         {
             if (table_json_ptr->has("path"))
@@ -507,10 +553,8 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
             }
             else
             {
-                std::ostringstream ss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                table_json_ptr->stringify(ss);
-                result.setTableIsNotReadable(
-                    fmt::format("Cannot read table {}, because no 'location' in response: {}", table_name, ss.str()));
+                result.setTableIsNotReadable(fmt::format(
+                    "Cannot read table {}, because no 'location' in response: {}", table_name, table_json_ptr->stringify()));
             }
         }
 
@@ -536,8 +580,8 @@ bool PaimonRestCatalog::tryGetTableMetadata(const String & database_name, const 
         if (result.isDefaultReadableTable() && result.requiresCredentials())
         {
             auto table_token_json_ptr = requestRest(
-                std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name
-                    / TABLE_TOKEN_ENDPOINT,
+                pathToGenericString(std::filesystem::path(API_VERSION) / prefix / DATABASES_ENDPOINT / database_name / TABLES_ENDPOINT / table_name
+                    / TABLE_TOKEN_ENDPOINT),
                 "GET");
             StorageType table_storage_type = parseStorageTypeFromLocation(result.getLocation());
             switch (table_storage_type)

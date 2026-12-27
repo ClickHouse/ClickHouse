@@ -21,13 +21,13 @@ namespace DB
 JSONCompactEachRowRowInputFormat::JSONCompactEachRowRowInputFormat(
     SharedHeader header_,
     ReadBuffer & in_,
-    Params params_,
+    const Params & params_,
     bool with_names_,
     bool with_types_,
     bool yield_strings_,
     const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes(
-        header_,
+        std::move(header_),
         in_,
         params_,
         false,
@@ -108,10 +108,10 @@ void JSONCompactEachRowFormatReader::skipRow()
     JSONUtils::skipRowForJSONCompactEachRow(*in);
 }
 
-std::vector<String> JSONCompactEachRowFormatReader::readHeaderRow()
+VectorWithMemoryTracking<String> JSONCompactEachRowFormatReader::readHeaderRow()
 {
     skipRowStartDelimiter();
-    std::vector<String> fields;
+    VectorWithMemoryTracking<String> fields;
     String field;
     do
     {
@@ -126,7 +126,7 @@ std::vector<String> JSONCompactEachRowFormatReader::readHeaderRow()
     return fields;
 }
 
-bool JSONCompactEachRowFormatReader::readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool /*is_last_file_column*/, const String & column_name)
+bool JSONCompactEachRowFormatReader::readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool /*is_last_file_column*/, const String & column_name, size_t /*column_index*/)
 {
     skipWhitespaceIfAny(*in);
     return JSONUtils::readField(*in, column, type, serialization, column_name, format_settings, yield_strings);
@@ -261,11 +261,15 @@ void registerInputFormatJSONCompactEachRow(FormatFactory & factory)
                 const FormatSettings & settings)
             {
                 return std::make_shared<JSONCompactEachRowRowInputFormat>(std::make_unique<const Block>(sample), buf, std::move(params), with_names, with_types, yield_strings, settings);
-            });
+            }, /*supports_reset_parser=*/ true);
+            factory.markInputFormatIsText(format_name);
         };
 
         registerWithNamesAndTypes(yield_strings ? "JSONCompactStringsEachRow" : "JSONCompactEachRow", register_func);
         markFormatWithNamesAndTypesSupportsSamplingColumns(yield_strings ? "JSONCompactStringsEachRow" : "JSONCompactEachRow", factory);
+        /// Data in these formats is commonly stored in `.json` files, but the `json` extension infers as `JSON`.
+        /// The `WithNames` flavours pick the extension up from the base format, see getFileExtensionsForFormat.
+        factory.registerFileExtension("json", yield_strings ? "JSONCompactStringsEachRow" : "JSONCompactEachRow", /*used_for_format_inference=*/ false);
     }
 
     factory.setDocumentation("JSONCompactEachRow", Documentation{
@@ -528,6 +532,10 @@ the types from input data will be compared with the types of the corresponding c
 ## Description {#description}
 
 Differs from [`JSONCompactEachRow`](/reference/formats/JSON/JSONCompactEachRow) only in that data fields are output as strings, not as typed JSON values.
+
+A `NULL` field is written as `"ᴺᵁᴸᴸ"`.
+
+Since version 27.1, `"null"` (in any case) is read as text in a column that can hold it, such as `Nullable(String)`. In other columns, such as `Nullable(UInt8)`, it is read as `NULL`.
 
 ## Example usage {#example-usage}
 

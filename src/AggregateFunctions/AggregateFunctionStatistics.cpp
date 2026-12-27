@@ -8,6 +8,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
+#include <base/arithmeticOverflow.h>
 
 #include <cmath>
 
@@ -72,11 +73,20 @@ struct AggregateFunctionVarianceData
 
     void mergeWith(const AggregateFunctionVarianceData & source)
     {
-        UInt64 total_count = count + source.count;
-        if (total_count == 0)
+        if (source.count == 0)
             return;
 
-        Float64 factor = static_cast<Float64>(count * source.count) / static_cast<Float64>(total_count);
+        /// With an empty side, `delta * delta * factor` is `x * 0`, which is NaN when `delta * delta` overflows.
+        if (count == 0)
+        {
+            *this = source;
+            return;
+        }
+
+        /// The count is a modular `UInt64` sum of the partial counts, as for `count`.
+        UInt64 total_count = common::addIgnoreOverflow(count, source.count);
+
+        Float64 factor = static_cast<Float64>(count) * static_cast<Float64>(source.count) / static_cast<Float64>(total_count);
         Float64 delta = mean - source.mean;
 
         if (areComparable(count, source.count))
@@ -91,15 +101,15 @@ struct AggregateFunctionVarianceData
     void serialize(WriteBuffer & buf) const
     {
         writeVarUInt(count, buf);
-        writeBinary(mean, buf);
-        writeBinary(m2, buf);
+        writeBinaryLittleEndian(mean, buf);
+        writeBinaryLittleEndian(m2, buf);
     }
 
     void deserialize(ReadBuffer & buf)
     {
         readVarUInt(count, buf);
-        readBinary(mean, buf);
-        readBinary(m2, buf);
+        readBinaryLittleEndian(mean, buf);
+        readBinaryLittleEndian(m2, buf);
     }
 
     UInt64 count = 0;
@@ -139,8 +149,6 @@ private:
     {
         if (count == 0)
             return std::numeric_limits<Float64>::infinity();
-        if (count == 1)
-            return 0.0;
         return m2 / static_cast<Float64>(count);
     }
 
@@ -163,7 +171,7 @@ private:
 
 public:
     explicit AggregateFunctionVariance(VarKind kind_, const DataTypePtr & arg)
-        : IAggregateFunctionDataHelper<AggregateFunctionVarianceData, AggregateFunctionVariance>({arg}, {}, std::make_shared<DataTypeFloat64>()),
+        : IAggregateFunctionDataHelper<AggregateFunctionVarianceData, AggregateFunctionVariance>({arg}, {}, make_intrusive<DataTypeFloat64>()),
         kind(kind_)
     {
     }
@@ -265,14 +273,14 @@ struct BaseCovarianceData<true>
 
     void serialize(WriteBuffer & buf) const
     {
-        writeBinary(left_m2, buf);
-        writeBinary(right_m2, buf);
+        writeBinaryLittleEndian(left_m2, buf);
+        writeBinaryLittleEndian(right_m2, buf);
     }
 
     void deserialize(ReadBuffer & buf)
     {
-        readBinary(left_m2, buf);
-        readBinary(right_m2, buf);
+        readBinaryLittleEndian(left_m2, buf);
+        readBinaryLittleEndian(right_m2, buf);
     }
 
     Float64 left_m2 = 0.0;
@@ -316,11 +324,19 @@ struct CovarianceData : public BaseCovarianceData<compute_marginal_moments>
 
     void mergeWith(const CovarianceData & source)
     {
-        UInt64 total_count = count + source.count;
-        if (total_count == 0)
+        if (source.count == 0)
             return;
 
-        Float64 factor = static_cast<Float64>(count * source.count) / static_cast<Float64>(total_count);
+        /// With an empty side, `left_delta * right_delta * factor` is `x * 0`, which is NaN when `left_delta * right_delta` overflows.
+        if (count == 0)
+        {
+            *this = source;
+            return;
+        }
+
+        UInt64 total_count = common::addIgnoreOverflow(count, source.count);
+
+        Float64 factor = static_cast<Float64>(count) * static_cast<Float64>(source.count) / static_cast<Float64>(total_count);
         Float64 left_delta = left_mean - source.left_mean;
         Float64 right_delta = right_mean - source.right_mean;
 
@@ -351,18 +367,18 @@ struct CovarianceData : public BaseCovarianceData<compute_marginal_moments>
     void serialize(WriteBuffer & buf) const
     {
         writeVarUInt(count, buf);
-        writeBinary(left_mean, buf);
-        writeBinary(right_mean, buf);
-        writeBinary(co_moment, buf);
+        writeBinaryLittleEndian(left_mean, buf);
+        writeBinaryLittleEndian(right_mean, buf);
+        writeBinaryLittleEndian(co_moment, buf);
         Base::serialize(buf);
     }
 
     void deserialize(ReadBuffer & buf)
     {
         readVarUInt(count, buf);
-        readBinary(left_mean, buf);
-        readBinary(right_mean, buf);
-        readBinary(co_moment, buf);
+        readBinaryLittleEndian(left_mean, buf);
+        readBinaryLittleEndian(right_mean, buf);
+        readBinaryLittleEndian(co_moment, buf);
         Base::deserialize(buf);
     }
 
@@ -399,8 +415,6 @@ private:
     {
         if (count == 0)
             return std::numeric_limits<Float64>::infinity();
-        if (count == 1)
-            return 0.0;
         return co_moment / static_cast<Float64>(count);
     }
 
@@ -430,12 +444,12 @@ private:
 public:
     explicit AggregateFunctionCovariance(CovarKind kind_, const DataTypes & args) : IAggregateFunctionDataHelper<
         CovarianceData<compute_marginal_moments>,
-        AggregateFunctionCovariance<compute_marginal_moments>>(args, {}, std::make_shared<DataTypeFloat64>()),
+        AggregateFunctionCovariance<compute_marginal_moments>>(args, {}, make_intrusive<DataTypeFloat64>()),
         kind(kind_)
     {
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         switch (kind)
         {
@@ -445,7 +459,7 @@ public:
         }
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {

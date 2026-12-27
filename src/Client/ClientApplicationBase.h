@@ -8,6 +8,7 @@
 #include <Poco/ConsoleChannel.h>
 #include <Poco/SimpleFileChannel.h>
 #include <Poco/SplitterChannel.h>
+#include <Poco/Thread.h>
 
 #include <boost/program_options.hpp>
 
@@ -47,6 +48,9 @@ protected:
     void setupSignalHandler() override;
     bool isEmbeeddedClient() const override;
     void addMultiquery(std::string_view query, Arguments & common_arguments) const;
+
+    /// Name of the logger the signal listener writes crash reports to.
+    static constexpr auto fatal_log_name = "ClientApplicationBase";
 
     virtual void readArguments(int argc, char ** argv, Arguments & common_arguments, std::vector<Arguments> &, std::vector<Arguments> &) = 0;
 

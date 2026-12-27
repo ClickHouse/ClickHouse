@@ -36,13 +36,17 @@ public:
 
     CoordinationMode getCoordinationMode() const { return mode; }
     size_t getMinMarksPerRequest() const { return min_marks_per_request; }
+    /// The size of a task of a part after its first ones, which start from 1 mark and double up to it.
+    size_t getMinMarksPerTask() const { return min_marks_per_task; }
 
 private:
     /// Cuts the next portion of marks assigned by the coordinator (requesting a new assignment
     /// when the buffer has nothing for the part). Returns nullopt if there is no more work.
     /// Outputs the warmup task size as it was before the cut, so that the caller can restore it
     /// when the whole cut is dropped by the ranges refiner.
-    std::optional<MarkRanges> cutRangesToRead(size_t task_idx, MergeTreeReadTask * previous_task, size_t & marks_in_range_before_cut);
+    /// Also outputs the part's assignment as the map of the task.
+    std::optional<MarkRanges> cutRangesToRead(
+        size_t task_idx, MergeTreeReadTask * previous_task, size_t & marks_in_range_before_cut, MarkRangesPtr & read_request_map);
 
     LoggerPtr log = getLogger("MergeTreeReadPoolParallelReplicasInOrder");
     const ParallelReadingExtension extension;
@@ -68,6 +72,8 @@ private:
 
     mutable std::mutex mutex;
     std::vector<size_t> per_part_marks_in_range;
+    /// Each part's uncut assigned ranges at the first cut after the last assignment.
+    std::vector<MarkRangesPtr> per_part_read_request_maps;
 };
 
 };

@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で確認でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
-<div id="s3_base">
-  ## s3_base
-</div>
+## s3_base {#s3_base}
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": ""},{"label": "s3テーブル関数およびS3テーブルエンジンで相対URLを解決するためのベースURLを指定する新しい設定。"}]}]} />
 
@@ -27,17 +25,15 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 ベースURLには、`s3`テーブル関数で受け入れられる任意の形式を使用できます。たとえば、`s3://bucket/`、`https://bucket.s3.amazonaws.com/`、`https://endpoint/bucket/`です。
 
-<div id="s3_check_objects_after_upload">
-  ## s3_check_objects_after_upload
-</div>
+相対URLが[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)に由来する場合、その解決はコレクションの`url`キーのオーバーライドとして扱われるため、当該コレクションに対する`SHOW NAMED COLLECTIONS SECRETS`権限が必要です。
+
+## s3_check_objects_after_upload {#s3_check_objects_after_upload}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 アップロードが正常に完了したことを確認するため、S3 にアップロードされた各オブジェクトを HEAD リクエストで確認します
 
-<div id="s3_connect_timeout_ms">
-  ## s3_connect_timeout_ms
-</div>
+## s3_connect_timeout_ms {#s3_connect_timeout_ms}
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
 
@@ -45,9 +41,7 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 S3 ディスクのホストへの接続タイムアウト。
 
-<div id="s3_create_new_file_on_insert">
-  ## s3_create_new_file_on_insert
-</div>
+## s3_create_new_file_on_insert {#s3_create_new_file_on_insert}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -62,17 +56,7 @@ initial: `data.Parquet.gz` -&gt; `data.1.Parquet.gz` -&gt; `data.2.Parquet.gz`, 
 
 詳細は[こちら](/ja/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse#inserting-data)を参照してください。
 
-<div id="s3_disable_checksum">
-  ## s3_disable_checksum
-</div>
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-ファイルを S3 に送信する際にチェックサムを計算しません。これにより、ファイルに対する過剰な処理パスを避け、書き込みを高速化できます。MergeTree テーブルのデータはどうせ ClickHouse 側でチェックサムが計算されるため、通常は問題ありません。また、S3 へのアクセスに HTTPS を使用している場合は、ネットワーク経由での転送中の整合性は TLS レイヤーですでに確保されます。ただし、S3 で追加のチェックサムを使用すると、多層防御になります。
-
-<div id="s3_ignore_file_doesnt_exist">
-  ## s3_ignore_file_doesnt_exist
-</div>
+## s3_ignore_file_doesnt_exist {#s3_ignore_file_doesnt_exist}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -85,25 +69,37 @@ initial: `data.Parquet.gz` -&gt; `data.1.Parquet.gz` -&gt; `data.2.Parquet.gz`, 
 * 1 — `SELECT` は空の結果を返します。
 * 0 — `SELECT` は例外をスローします。
 
-<div id="s3_list_object_keys_size">
-  ## s3_list_object_keys_size
-</div>
+## s3_list_object_keys_size {#s3_list_object_keys_size}
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
 
 ListObject リクエストで一度に返されるファイルの最大数
 
-<div id="s3_min_upload_part_size">
-  ## s3_min_upload_part_size
-</div>
+## s3_list_object_parallelism {#s3_list_object_parallelism}
+
+<SettingsInfoBlock type="UInt64" default_value="16" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16"},{"label": "S3 互換オブジェクトストレージ（`s3` および `s3Cluster` テーブル関数、`S3` テーブルエンジン、およびそれらの別名 `gcs`、`cosn`、`oss`）上で glob を含むパスを一覧表示する際に、共通プレフィックスのツリーを並列に走査し、複数の `ListObjects` リクエストを同時実行するための新しい設定です。previous_value=1 のため、26.12 より前のバージョンを指定した `compatibility` では従来の動作（逐次的な一覧表示）に戻ります。"}]}]} />
+
+S3 互換オブジェクトストレージ (`s3` テーブル関数、`S3` テーブルエンジン、`s3Cluster` テーブル関数、およびそれらの別名 `gcs`、`cosn`、`oss`) から読み取る際、パスに glob パターンが含まれる場合のファイル一覧表示で同時実行する `ListObjects` リクエストの数です。
+
+`1` より大きい場合は、プレフィックス全体を単一の逐次ストリームでページングする代わりに、最大でこの数のスレッドを並列に使用して「ディレクトリ」ツリー (区切り文字 `/` によって形成される共通プレフィックス) を走査し、一致するファイルを一覧表示します。これにより、数百万のオブジェクトを含むバケットに対するクエリを大幅に高速化できます。特に階層的にパーティション分割されたレイアウト (例: `year=*/month=*/`) では、一致しないサブツリーが走査中にまるごと枝刈りされるため効果的です。
+
+一覧表示は、逐次的な一覧表示と同様に、パスの固定プレフィックス配下にあるキーの最初の 2 ページ (`s3_list_object_keys_size` を参照) から始まります。すべてのキーがこれらのページに収まる場合、一覧表示は逐次的なものと同一になります。つまり、発行されるリクエストも同じで、ファイルはキーの辞書順に並びます。収まらない場合は、これらのページのファイルが先に返されます。これらのページから、ファイル数の少ない「ディレクトリ」が多数あり、そのいずれもパスによって除外されないことが判明した場合は、そのまま逐次的に一覧表示を続けます。それ以外の場合は、これらのページ以降のキーのみを、必要に応じて起動されるスレッドで走査して一覧表示します。ただし、`_tags` 仮想カラムを読み取るクエリと S3 Express ディレクトリバケットは例外で、直ちに走査が開始されます。
+
+走査ではファイルが未規定の順序で一覧表示されるため、読み取りの順序も未規定になります。また、走査では各「ディレクトリ」を区切り文字 `/` を指定した個別のリクエストで一覧表示し、単一キーを対象とするリクエストでキーを探索します。一方、逐次的な一覧表示では、パスの固定プレフィックスのみを区切り文字なしで、1 ページあたり `s3_list_object_keys_size` 個のキーずつリクエストします。そのため、認証情報でこうしたリクエストが許可されている必要があります。`s3:ListBucket` をその固定プレフィックスに限定する、区切り文字なしの場合に限定する、あるいは 1 ページあたりの特定のキー数に限定して許可するバケットポリシーでは、逐次的な一覧表示は可能ですが、走査は行えません。このようなポリシーを使用する場合は、`s3_list_object_parallelism = 1` を指定してください。
+
+スキーマ推論および hive パーティション化の検出では常に逐次的な一覧表示が使用されるため、その結果はこの設定の影響を受けません。
+
+値が `0` または `1` の場合は、26.12 より前のバージョンと同様に逐次的な一覧表示が維持されます。再帰的な glob (`**`) では常に逐次的な一覧表示が使用されます。
+
+## s3_min_upload_part_size {#s3_min_upload_part_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16777216" />
 
 S3 へのマルチパートアップロード時にアップロードする各パートの最小サイズです。
 
-<div id="s3_path_filter_limit">
-  ## s3_path_filter_limit
-</div>
+## s3_path_filter_limit {#s3_path_filter_limit}
 
 <SettingsInfoBlock type="UInt64" default_value="1000" />
 
@@ -112,17 +108,23 @@ S3 へのマルチパートアップロード時にアップロードする各�
 glob による一覧取得の代わりにファイルの反復処理で使用するため、クエリフィルターから抽出できる `_path` 値の最大数です。
 0 は無効を意味します。
 
-<div id="s3_request_timeout_ms">
-  ## s3_request_timeout_ms
-</div>
+## s3_request_payer {#s3_request_payer}
+
+<SettingsInfoBlock type="S3RequestPayer" default_value="none" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "none"},{"label": "リクエスター支払い (requester-pays) のS3バケットにアクセスするための新しい設定。"}]}]} />
+
+リクエスター支払い (requester-pays) の `S3` バケットにアクセスするには、`requester` に設定します。これにより、すべてのリクエストに `x-amz-request-payer: requester` ヘッダーが付与され、リクエストおよびデータ転送の料金はリクエスター側が負担します。設定可能な値: `none` (デフォルト。ヘッダーは送信されません)、`requester`。
+
+この設定は `S3` クライアントの作成時に反映されるため、`s3` テーブル関数や `BACKUP ... TO S3` など、クエリスコープでの利用に適用されます。一方、独自の認証情報を持つ `S3` ディスクや `S3` テーブルなど、作成済みで長期間存続するクライアントについては、後からクエリごとに `SET` を実行しても設定は変更されません。これらには、`<s3>` サーバー構成のエンドポイントセクション、またはディスク定義で `request_payer` キーを指定してください。このキーは本設定よりも優先されます。
+
+## s3_request_timeout_ms {#s3_request_timeout_ms}
 
 <SettingsInfoBlock type="UInt64" default_value="30000" />
 
 S3 との間でデータを送受信する際のアイドルタイムアウトです。1 回の TCP read または write 呼び出しがこの時間以上ブロックされると、失敗します。
 
-<div id="s3_skip_empty_files">
-  ## s3_skip_empty_files
-</div>
+## s3_skip_empty_files {#s3_skip_empty_files}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -135,9 +137,20 @@ S3 との間でデータを送受信する際のアイドルタイムアウト�
 * 0 — 空のファイルが要求されたフォーマットと互換性がない場合、`SELECT` は例外をスローします。
 * 1 — 空のファイルに対して、`SELECT` は空の結果を返します。
 
-<div id="s3_slow_all_threads_after_network_error">
-  ## s3_slow_all_threads_after_network_error
-</div>
+## s3_skip_hidden_files {#s3_skip_hidden_files}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "新しい設定: glob でファイルを一覧表示する際、他の Hive エコシステムのリーダーと同様に、glob を含まないプレフィックスより下の階層で `_` または `.` で始まるパスセグメントを持つオブジェクトをスキップします。`partition_strategy = 'hive'` を指定したテーブルでは、このようなパスは常にスキップされます。"}]}]} />
+
+[S3](/ja/reference/engines/table-engines/integrations/s3) エンジンを使用するテーブルで glob によりファイルを一覧表示する際に、隠しパスをスキップするかどうかを有効または無効にします。隠しパスとは、パスのうち glob を含まないプレフィックスより下の階層に、`_` または `.` で始まるパスセグメントを持つオブジェクトを指します。`=` を含むセグメントはパーティションディレクトリ (たとえばパーティション列 `_p` に対する `_p=1`) であり、隠しパスとは見なされません。Hive エコシステムのライター (Hive、Spark、Trino) は、このようなパス (`_temporary/`、`.spark-staging-<id>/`、`_SUCCESS`) の下に処理中の出力を一時的に配置し、マーカーオブジェクトを書き込みます。これらを読み取るとライターのコミットと競合し、クエリが未コミットのデータを返したり、読み取り中にライターが一時バッファリング済みのオブジェクトをリネームまたは削除したことで失敗したりする可能性があります。glob を含まないプレフィックス内のセグメントはチェックされません。`partition_strategy = 'hive'` を指定したテーブルでは、この設定に関係なく常に隠しパスがスキップされます。
+
+設定可能な値:
+
+* 0 — glob に一致するすべてのオブジェクトを読み取ります。
+* 1 — glob を含まないプレフィックスより下の階層に隠しパスセグメントを持つオブジェクトをスキップします。
+
+## s3_slow_all_threads_after_network_error {#s3_slow_all_threads_after_network_error}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -148,25 +161,19 @@ S3 との間でデータを送受信する際のアイドルタイムアウト�
 すべて速度が抑制されます。
 `false` に設定すると、各スレッドは他のスレッドとは独立して S3 リクエストのバックオフを処理します。
 
-<div id="s3_strict_upload_part_size">
-  ## s3_strict_upload_part_size
-</div>
+## s3_strict_upload_part_size {#s3_strict_upload_part_size}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 S3 への マルチパートアップロード 時にアップロードする パート の厳密なサイズです (実装によっては、可変サイズの パート をサポートしていません) 。
 
-<div id="s3_throw_on_zero_files_match">
-  ## s3_throw_on_zero_files_match
-</div>
+## s3_throw_on_zero_files_match {#s3_throw_on_zero_files_match}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 ListObjects リクエストで一致するファイルが1つもない場合、エラーを発生させます
 
-<div id="s3_truncate_on_insert">
-  ## s3_truncate_on_insert
-</div>
+## s3_truncate_on_insert {#s3_truncate_on_insert}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -179,9 +186,7 @@ S3 エンジンテーブルで、INSERT 前に truncate するかどうかを有
 
 詳しくは[こちら](/ja/integrations/connectors/data-ingestion/AWS/integrating-s3-with-clickhouse#inserting-data)を参照してください。
 
-<div id="s3_uri_style">
-  ## s3_uri_style
-</div>
+## s3_uri_style {#s3_uri_style}
 
 <SettingsInfoBlock type="S3UriStyle" default_value="auto" />
 
@@ -189,13 +194,21 @@ S3 エンジンテーブルで、INSERT 前に truncate するかどうかを有
 
 S3エンドポイントのスタイルを強制します。設定可能な値: auto、virtual&#95;hosted、path。
 
-<div id="s3_use_adaptive_timeouts">
-  ## s3_use_adaptive_timeouts
-</div>
+## s3_use_adaptive_timeouts {#s3_use_adaptive_timeouts}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 `true` に設定すると、すべての S3 リクエストで、最初の 2 回の試行は短い送信／受信タイムアウトで実行されます。
 `false` に設定すると、すべての試行が同一のタイムアウトで実行されます。
+
+## s3_use_idempotency_id {#s3_use_idempotency_id}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "S3 にアップロードされるオブジェクトのメタデータ内の冪等性 ID を無効化するための新しい設定。"}]}]} />
+
+S3 にアップロードするすべてのオブジェクトのユーザー定義メタデータ (`x-amz-meta-clickhouse-idempotency-id` ヘッダー) に、一意の冪等性 ID を付与します。応答が失われたために書き込みが再試行された場合でも、ClickHouse はこの ID を用いて、そのオブジェクトが同じ書き込みの以前の試行によってすでに書き込み済みであることを認識できます。これにより、書き込みを失敗とせず成功として扱えます。
+
+ユーザー定義のオブジェクトメタデータを受け付けない S3 互換ストレージでは、この設定を無効化してください。ただし、その場合は応答が失われた際の復旧が機能しなくなります。`catalog_type = 's3tables'` (Amazon S3 Tables) を指定した `DataLakeCatalog` データベースのテーブルへの書き込みでは、クエリ内でこの設定を明示的に有効化しない限り ID は付与されません。S3 Tables はユーザー定義のオブジェクトメタデータをサポートしていないためです。
 
 {/*AUTOGENERATED_END*/}

@@ -42,10 +42,10 @@ class AggregateFunctionNothingImpl final : public IAggregateFunctionHelper<Aggre
     static DataTypePtr getReturnType(const DataTypes & arguments [[maybe_unused]])
     {
         if constexpr (std::is_same_v<Name, NameAggregateFunctionNothingUInt64>)
-            return std::make_shared<DataTypeUInt64>();
+            return make_intrusive<DataTypeUInt64>();
         else if constexpr (std::is_same_v<Name, NameAggregateFunctionNothingNull>)
-            return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
-        return arguments.empty() ? std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>()) : arguments.front();
+            return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
+        return arguments.empty() ? make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>()) : arguments.front();
     }
 
 public:
@@ -54,9 +54,9 @@ public:
     {
     }
 
-    String getName() const override { return Name::name; }
+    [[nodiscard]] String getName() const override { return Name::name; }
 
-    DataTypePtr getNormalizedStateType() const override
+    [[nodiscard]] DataTypePtr getNormalizedStateType() const override
     {
         /// The state of this placeholder is empty and its serialization is a single zero byte,
         /// independent of the parameters. The parameters are only inherited from the aggregate
@@ -67,10 +67,10 @@ public:
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & argument_type : this->argument_types)
             normalized_argument_types.emplace_back(argument_type->getNormalizedType());
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void create(AggregateDataPtr __restrict) const override
     {
@@ -80,17 +80,17 @@ public:
     {
     }
 
-    bool hasTrivialDestructor() const override
+    [[nodiscard]] bool hasTrivialDestructor() const override
     {
         return true;
     }
 
-    size_t sizeOfData() const override
+    [[nodiscard]] size_t sizeOfData() const override
     {
         return 0;
     }
 
-    size_t alignOfData() const override
+    [[nodiscard]] size_t alignOfData() const override
     {
         return 1;
     }
@@ -119,7 +119,10 @@ public:
 
     void insertResultInto(AggregateDataPtr __restrict, IColumn & to, Arena *) const override
     {
-        to.insertDefault();
+        if (this->result_type->isDefaultInsertTrivial())
+            to.insertDefault();
+        else
+            this->result_type->insertDefaultInto(to);
     }
 };
 

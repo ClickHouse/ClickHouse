@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTViewTargets.h>
 
 #include <base/UUID.h>
@@ -19,10 +19,12 @@ void createTimeSeriesInnerTable(
     const ASTColumns & inner_columns,
     boost::intrusive_ptr<ASTStorage> inner_storage_def,
     const StorageID & time_series_storage_id,
-    ContextPtr context);
+    UInt64 version,
+    ContextPtr context,
+    bool is_restore_from_backup);
 
-/// Returns a StorageID of an inner table.
-String getTimeSeriesInnerTableName(ViewTarget::Kind inner_table_kind, const StorageID & time_series_storage_id);
+/// Returns the name of an inner table.
+String getTimeSeriesInnerTableName(ViewTarget::Kind inner_table_kind, const StorageID & time_series_storage_id, UInt64 version);
 String getTimeSeriesInnerTableName(std::string_view inner_table_kind, const StorageID & time_series_storage_id);
 
 }

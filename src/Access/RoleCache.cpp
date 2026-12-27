@@ -1,12 +1,16 @@
 #include <Access/RoleCache.h>
 #include <Access/Role.h>
 #include <Access/EnabledRolesInfo.h>
+#include <Access/resolveEffectiveSettings.h>
 #include <Access/AccessControl.h>
 #include <boost/container/flat_set.hpp>
 #include <base/FnTraits.h>
+#include <Common/Exception.h>
 #include <Common/Logger.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
 
@@ -18,56 +22,10 @@ namespace ProfileEvents
 
 namespace DB
 {
-namespace
-{
-    void collectRoles(EnabledRolesInfo & roles_info,
-                      boost::container::flat_set<UUID> & skip_ids,
-                      Fn<RolePtr(const UUID &)> auto && get_role_function,
-                      const UUID & role_id,
-                      bool is_current_role,
-                      bool with_admin_option)
-    {
-        if (roles_info.enabled_roles.count(role_id))
-        {
-            if (is_current_role)
-                roles_info.current_roles.emplace(role_id);
-            if (with_admin_option)
-                roles_info.enabled_roles_with_admin_option.emplace(role_id);
-            return;
-        }
-
-        if (skip_ids.count(role_id))
-            return;
-
-        auto role = get_role_function(role_id);
-
-        if (!role)
-        {
-            skip_ids.emplace(role_id);
-            return;
-        }
-
-        roles_info.enabled_roles.emplace(role_id);
-        if (is_current_role)
-            roles_info.current_roles.emplace(role_id);
-        if (with_admin_option)
-            roles_info.enabled_roles_with_admin_option.emplace(role_id);
-
-        roles_info.names_of_roles[role_id] = role->getName();
-        roles_info.access.makeUnion(role->access);
-        roles_info.settings_from_enabled_roles.merge(role->settings, /* normalize= */ false);
-
-        for (const auto & granted_role : role->granted_roles.getGranted())
-            collectRoles(roles_info, skip_ids, get_role_function, granted_role, false, false);
-
-        for (const auto & granted_role : role->granted_roles.getGrantedWithAdminOption())
-            collectRoles(roles_info, skip_ids, get_role_function, granted_role, false, true);
-    }
-}
-
-
 RoleCache::RoleCache(const AccessControl & access_control_, int expiration_time_seconds)
-    : access_control(access_control_), cache(expiration_time_seconds * 1000ll /* 10 minutes by default*/)
+    : access_control(access_control_)
+    , cache(expiration_time_seconds * 1000ll /* 10 minutes by default*/)
+    , recently_used_enabled_roles(expiration_time_seconds * 1000ll)
 {
 }
 
@@ -98,12 +56,19 @@ RoleCache::getEnabledRoles(boost::container::flat_set<UUID> roles, boost::contai
     if (it != enabled_roles_by_params.end())
     {
         if (auto enabled_roles = it->second.lock())
+        {
+            /// Restarts the expiration time.
+            recently_used_enabled_roles.add(params, enabled_roles);
             return enabled_roles;
+        }
         enabled_roles_by_params.erase(it);
     }
 
     auto res = std::shared_ptr<EnabledRoles>(new EnabledRoles(params));
-    collectEnabledRoles(*res, nullptr);
+    EnabledRoles::Notifications notifications;
+    collectEnabledRoles(*res, [this](const UUID & id) TSA_NO_THREAD_SAFETY_ANALYSIS { return getRole(id); }, referenced_roles, notifications);
+    chassert(notifications.empty()); /// A new `EnabledRoles` has no subscribers yet.
+    recently_used_enabled_roles.add(params, res);
     enabled_roles_by_params.emplace(std::move(params), res);
     return res;
 }
@@ -122,18 +87,35 @@ void RoleCache::ensureSubscribed()
     subscription = access_control.subscribeForChanges<Role>(
         [this](const std::vector<AccessChangesNotifier::Change> & changes)
         {
-            /// Declared before `lock` to send notifications after the mutex will be unlocked.
-            scope_guard notifications;
+            /// Declared first to send the notifications after `mutex` is unlocked, including the ones
+            /// collected before a throw: a retried recalculation finds the same `EnabledRolesInfo` and does not
+            /// notify again.
+            EnabledRoles::Notifications notifications;
+            SCOPE_EXIT({
+                for (const auto & notification : notifications)
+                {
+                    try
+                    {
+                        notification();
+                    }
+                    catch (...)
+                    {
+                        tryLogCurrentException(getLogger("RoleCache"));
+                    }
+                }
+            });
 
-            std::lock_guard lock{mutex};
-            for (const auto & change : changes)
             {
-                if (auto changed_role = change.entity ? typeid_cast<RolePtr>(change.entity) : nullptr)
-                    roleChanged(change.id, changed_role);
-                else
-                    roleRemoved(change.id);
+                std::lock_guard lock{mutex};
+                for (const auto & change : changes)
+                {
+                    if (auto changed_role = change.entity ? typeid_cast<RolePtr>(change.entity) : nullptr)
+                        roleChanged(change.id, changed_role);
+                    else
+                        roleRemoved(change.id);
+                }
             }
-            collectEnabledRolesIfNeeded(&notifications);
+            collectEnabledRolesIfNeeded(notifications);
         });
 
     /// Set after the subscription is established.
@@ -141,71 +123,79 @@ void RoleCache::ensureSubscribed()
 }
 
 
-void RoleCache::collectEnabledRolesIfNeeded(scope_guard * notifications)
+void RoleCache::collectEnabledRolesIfNeeded(EnabledRoles::Notifications & notifications)
 {
-    /// `mutex` is already locked.
-    if (!need_collect_enabled_roles)
-        return;
-    /// Clear the flag only after a successful rebuild, so a throwing recompute is retried next batch.
-    collectEnabledRoles(notifications);
-    need_collect_enabled_roles = false;
-}
-
-
-void RoleCache::collectEnabledRoles(scope_guard * notifications)
-{
-    /// `mutex` is already locked.
+    /// Runs without `mutex`: it is called only from sendNotifications(), one call at a time,
+    /// so nothing else updates the existing sets or `need_collect_enabled_roles` meanwhile.
+    VectorWithMemoryTracking<std::shared_ptr<EnabledRoles>> enabled_sets;
+    {
+        std::lock_guard lock{mutex};
+        if (!need_collect_enabled_roles)
+            return;
+        for (auto i = enabled_roles_by_params.begin(), e = enabled_roles_by_params.end(); i != e;)
+        {
+            if (auto enabled_roles = i->second.lock())
+            {
+                enabled_sets.push_back(std::move(enabled_roles));
+                ++i;
+            }
+            else
+                i = enabled_roles_by_params.erase(i);
+        }
+        /// Rebuilt from scratch below, so roles of expired sets drop out; getEnabledRoles() adds those of the sets it creates meanwhile.
+        referenced_roles.clear();
+    }
 
     ProfileEvents::increment(ProfileEvents::RoleCacheRecalculations);
     Stopwatch watch;
-    /// Recompute the set of roles that take part in some enabled set from scratch (it also drops roles
-    /// that are only referenced by enabled sets that have expired by now).
-    referenced_roles.clear();
-    for (auto i = enabled_roles_by_params.begin(), e = enabled_roles_by_params.end(); i != e;)
+
+    auto get_role_function = [this](const UUID & id)
     {
-        if (auto enabled_roles = i->second.lock())
-        {
-            collectEnabledRoles(*enabled_roles, notifications);
-            ++i;
-        }
-        else
-        {
-            i = enabled_roles_by_params.erase(i);
-        }
+        std::lock_guard lock{mutex};
+        return getRole(id);
+    };
+
+    UnorderedSetWithMemoryTracking<UUID> new_referenced_roles;
+    for (const auto & enabled_roles : enabled_sets)
+        collectEnabledRoles(*enabled_roles, get_role_function, new_referenced_roles, notifications);
+
+    {
+        std::lock_guard lock{mutex};
+        referenced_roles.insert(new_referenced_roles.begin(), new_referenced_roles.end());
+        /// Cleared only after a successful rebuild, so a throwing one is retried with the next batch.
+        need_collect_enabled_roles = false;
     }
 
     const auto elapsed_ms = watch.elapsedMilliseconds();
     ProfileEvents::increment(ProfileEvents::RoleCacheRecalculationMicroseconds, watch.elapsedMicroseconds());
-    /// O(enabled sets * roles), under `mutex` that the ContextAccess build path also takes.
     if (elapsed_ms >= 1000)
-        LOG_DEBUG(getLogger("RoleCache"), "Recalculated enabled roles for {} enabled set(s) in {} ms", enabled_roles_by_params.size(), elapsed_ms);
+        LOG_DEBUG(getLogger("RoleCache"), "Recalculated enabled roles for {} enabled set(s) in {} ms", enabled_sets.size(), elapsed_ms);
     else
-        LOG_TRACE(getLogger("RoleCache"), "Recalculated enabled roles for {} enabled set(s) in {} ms", enabled_roles_by_params.size(), elapsed_ms);
+        LOG_TRACE(getLogger("RoleCache"), "Recalculated enabled roles for {} enabled set(s) in {} ms", enabled_sets.size(), elapsed_ms);
 }
 
 
-void RoleCache::collectEnabledRoles(EnabledRoles & enabled_roles, scope_guard * notifications)
+void RoleCache::collectEnabledRoles(
+    EnabledRoles & enabled_roles,
+    const std::function<RolePtr(const UUID &)> & get_role_function,
+    UnorderedSetWithMemoryTracking<UUID> & referenced,
+    EnabledRoles::Notifications & notifications)
 {
-    /// `mutex` is already locked.
-
     /// Collect enabled roles. That includes the current roles, the roles granted to the current roles, and so on.
     auto new_info = std::make_shared<EnabledRolesInfo>();
-    boost::container::flat_set<UUID> skip_ids;
+    UnorderedSetWithMemoryTracking<UUID> skip_ids;
 
-    auto get_role_function = [this](const UUID & id) TSA_NO_THREAD_SAFETY_ANALYSIS { return getRole(id); };
-
-    for (const auto & current_role : enabled_roles.params.current_roles)
-        collectRoles(*new_info, skip_ids, get_role_function, current_role, true, false);
-
-    for (const auto & current_role : enabled_roles.params.current_roles_with_admin_option)
-        collectRoles(*new_info, skip_ids, get_role_function, current_role, true, true);
+    for (const auto & role_id : enabled_roles.params.current_roles)
+        collectRoles(*new_info, skip_ids, get_role_function, role_id, true, false);
+    for (const auto & role_id : enabled_roles.params.current_roles_with_admin_option)
+        collectRoles(*new_info, skip_ids, get_role_function, role_id, true, true);
 
     /// Remember which roles take part in this enabled set, so that a later change to one of them triggers
     /// a recalculation (and a change to a role nobody uses does not).
     /// We need to remember `skip_ids` too in order to trigger a recalculation if they appear later
     /// (for example if a role with a granted role is replicated before that granted role);
-    referenced_roles.insert(new_info->enabled_roles.begin(), new_info->enabled_roles.end());
-    referenced_roles.insert(skip_ids.begin(), skip_ids.end());
+    referenced.insert(new_info->enabled_roles.begin(), new_info->enabled_roles.end());
+    referenced.insert(skip_ids.begin(), skip_ids.end());
 
     /// Collect data from the collected roles.
     enabled_roles.setRolesInfo(new_info, notifications);

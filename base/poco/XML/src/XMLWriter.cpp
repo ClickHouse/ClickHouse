@@ -18,7 +18,7 @@
 #include "Poco/SAX/AttributesImpl.h"
 #include "Poco/UTF8Encoding.h"
 #include "Poco/UTF16Encoding.h"
-#include <sstream>
+#include <stdexcept>
 
 
 namespace Poco {
@@ -56,8 +56,91 @@ const std::string XMLWriter::MARKUP_END_CDATA   = "]]>";
 #endif
 
 
-XMLWriter::XMLWriter(XMLByteOutputStream& str, int options):
-	_pTextConverter(0),
+class XMLWriter::TextOutput
+	/// Appends text to a string, converting it from the encoding of XMLString
+	/// to the encoding of the document one character at a time.
+	///
+	/// The bytes are those that Poco::OutputStreamConverter, which this class replaces,
+	/// wrote to a stream:
+	///   * a character that the encoding of the document does not have becomes a question mark;
+	///   * a byte sequence that is not valid in the encoding of XMLString ends the output:
+	///     neither it nor anything after it is written, and the call that got it throws
+	///     std::runtime_error. The stream threw std::ios_base::failure, which is
+	///     a std::runtime_error too, and not a Poco::Exception, so the code that handles
+	///     only Poco::Exception still does not take it for an error of the file system.
+	///     As with a stream that went bad, the calls after it write nothing and do not throw.
+{
+public:
+	TextOutput(std::string& str, const Poco::TextEncoding& inEncoding, const Poco::TextEncoding& outEncoding):
+		_str(str),
+		_inEncoding(inEncoding),
+		_outEncoding(outEncoding),
+		_sequenceLength(0),
+		_pos(0),
+		_failed(false)
+	{
+	}
+
+	void write(const char* data, std::size_t size)
+	{
+		if (_failed) return;
+
+		for (std::size_t i = 0; i < size; ++i)
+		{
+			if (!write(data[i]))
+			{
+				_failed = true;
+				throw std::runtime_error("Cannot write XML: the text is not valid " + std::string(_inEncoding.canonicalName()));
+			}
+		}
+	}
+
+private:
+	bool write(char c)
+		/// Returns false if the bytes collected so far are not a valid sequence.
+	{
+		_buffer[_pos++] = (unsigned char) c;
+		if (_sequenceLength != 0 && _sequenceLength != _pos) return true;
+
+		int n = _inEncoding.queryConvert(_buffer, _pos);
+		if (n < -1)
+		{
+			/// The first byte of a sequence of -n bytes.
+			_sequenceLength = -n;
+		}
+		else if (n == -1)
+		{
+			return false;
+		}
+		else
+		{
+			int length = _outEncoding.convert(n, _buffer, sizeof(_buffer));
+			if (length == 0) length = _outEncoding.convert(DEFAULT_CHAR, _buffer, sizeof(_buffer));
+			poco_assert_dbg (length <= sizeof(_buffer));
+			_str.append((const char*) _buffer, length);
+			_sequenceLength = 0;
+			_pos = 0;
+		}
+		return true;
+	}
+
+	enum
+	{
+		DEFAULT_CHAR = '?'
+	};
+
+	std::string& _str;
+	const Poco::TextEncoding& _inEncoding;
+	const Poco::TextEncoding& _outEncoding;
+	unsigned char _buffer[Poco::TextEncoding::MAX_SEQUENCE_LENGTH];
+	int _sequenceLength;
+	int _pos;
+	bool _failed;
+};
+
+
+XMLWriter::XMLWriter(std::string& str, int options):
+	_pTextOutput(0),
 	_pInEncoding(new NATIVE_ENCODING),
 	_pOutEncoding(new Poco::UTF8Encoding),
 	_options(options),
@@ -74,13 +157,13 @@ XMLWriter::XMLWriter(XMLByteOutputStream& str, int options):
 	_nsContextPushed(false),
 	_indent(MARKUP_TAB)
 {
-	_pTextConverter = new Poco::OutputStreamConverter(str, *_pInEncoding, *_pOutEncoding);
+	_pTextOutput = new TextOutput(str, *_pInEncoding, *_pOutEncoding);
 	setNewLine((_options & CANONICAL_XML) ? NEWLINE_LF : NEWLINE_DEFAULT);
 }
 
 
-XMLWriter::XMLWriter(XMLByteOutputStream& str, int options, const std::string& encodingName, Poco::TextEncoding& textEncoding):
-	_pTextConverter(0),
+XMLWriter::XMLWriter(std::string& str, int options, const std::string& encodingName, Poco::TextEncoding& textEncoding):
+	_pTextOutput(0),
 	_pInEncoding(new NATIVE_ENCODING),
 	_pOutEncoding(0),
 	_options(options),
@@ -97,13 +180,13 @@ XMLWriter::XMLWriter(XMLByteOutputStream& str, int options, const std::string& e
 	_nsContextPushed(false),
 	_indent(MARKUP_TAB)
 {
-	_pTextConverter = new Poco::OutputStreamConverter(str, *_pInEncoding, textEncoding);
+	_pTextOutput = new TextOutput(str, *_pInEncoding, textEncoding);
 	setNewLine((_options & CANONICAL_XML) ? NEWLINE_LF : NEWLINE_DEFAULT);
 }
 
 
-XMLWriter::XMLWriter(XMLByteOutputStream& str, int options, const std::string& encodingName, Poco::TextEncoding* pTextEncoding):
-	_pTextConverter(0),
+XMLWriter::XMLWriter(std::string& str, int options, const std::string& encodingName, Poco::TextEncoding* pTextEncoding):
+	_pTextOutput(0),
 	_pInEncoding(new NATIVE_ENCODING),
 	_pOutEncoding(0),
 	_options(options),
@@ -122,13 +205,13 @@ XMLWriter::XMLWriter(XMLByteOutputStream& str, int options, const std::string& e
 {
 	if (pTextEncoding)
 	{
-		_pTextConverter = new Poco::OutputStreamConverter(str, *_pInEncoding, *pTextEncoding);
+		_pTextOutput = new TextOutput(str, *_pInEncoding, *pTextEncoding);
 	}
 	else
 	{
 		_encoding = "UTF-8";
 		_pOutEncoding = new Poco::UTF8Encoding;
-		_pTextConverter = new Poco::OutputStreamConverter(str, *_pInEncoding, *_pOutEncoding);
+		_pTextOutput = new TextOutput(str, *_pInEncoding, *_pOutEncoding);
 	}
 	setNewLine((_options & CANONICAL_XML) ? NEWLINE_LF : NEWLINE_DEFAULT);
 }
@@ -136,7 +219,7 @@ XMLWriter::XMLWriter(XMLByteOutputStream& str, int options, const std::string& e
 
 XMLWriter::~XMLWriter()
 {
-	delete _pTextConverter;
+	delete _pTextOutput;
 	delete _pInEncoding;
 	delete _pOutEncoding;
 }
@@ -325,6 +408,9 @@ void XMLWriter::characters(const XMLChar ch[], int start, int length)
 			case '&':  writeMarkup(MARKUP_AMPENC); break;
 			case '<':  writeMarkup(MARKUP_LTENC); break;
 			case '>':  writeMarkup(MARKUP_GTENC); break;
+			/// XML 1.0 normalizes literal carriage returns to newlines when parsing. Write a
+			/// character reference so a DOM text node containing '\r' round-trips unchanged.
+			case '\r': writeMarkup(MARKUP_CRENC); break;
 			default:
 				if (c >= 0 && c < 32)
 				{
@@ -379,7 +465,7 @@ void XMLWriter::processingInstruction(const XMLString& target, const XMLString& 
 
 namespace
 {
-	static const XMLString CDATA = toXMLString("CDATA");
+	[[clang::no_destroy]] static const XMLString CDATA = toXMLString("CDATA");
 }
 
 
@@ -972,20 +1058,20 @@ void XMLWriter::writeMarkup(const std::string& str) const
 	const XMLString xmlString = toXMLString(str);
 	writeXML(xmlString);
 #else
-	_pTextConverter->write(str.data(), (int) str.size());
+	_pTextOutput->write(str.data(), str.size());
 #endif
 }
 
 
 void XMLWriter::writeXML(const XMLString& str) const
 {
-	_pTextConverter->write((const char*) str.data(), (int) str.size()*sizeof(XMLChar));
+	_pTextOutput->write((const char*) str.data(), str.size()*sizeof(XMLChar));
 }
 
 
 void XMLWriter::writeXML(XMLChar ch) const
 {
-	_pTextConverter->write((const char*) &ch, sizeof(ch));
+	_pTextOutput->write((const char*) &ch, sizeof(ch));
 }
 
 
@@ -1049,9 +1135,7 @@ std::string XMLWriter::nameToString(const XMLString& localName, const XMLString&
 
 XMLString XMLWriter::uniquePrefix()
 {
-	std::ostringstream str;
-	str << "ns" << ++_prefix;
-	return toXMLString(str.str());
+	return toXMLString("ns" + std::to_string(++_prefix));
 }
 
 
