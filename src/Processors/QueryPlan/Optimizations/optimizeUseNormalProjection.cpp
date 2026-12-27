@@ -852,7 +852,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
             if (hypothetical)
                 hypothetical->outcome.deferred_skip_indexes = HypotheticalProjection::Outcome::DeferredSkipIndexes{
-                    .above = static_cast<UInt64>(refine_above),
+                    .above = refine_above,
                     .marks_before = parent_reading_marks,
                     .marks_after = tmp_result.exceeded_row_limits ? parent_reading_marks : std::min(parent_reading_marks, total_marks_after_skip)};
 

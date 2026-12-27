@@ -618,18 +618,26 @@ bool analyzeProjectionCandidate(
     candidate.selected_rows = projection_result_ptr->selected_rows;
     candidate.filtered_parts = filtered_parts;
 
-    /// The marks of a projection part with a smaller `index_granularity` than its parent part hold fewer rows,
-    /// so they are scaled to the marks of the parent part, see `ProjectionCandidate::sum_cost`.
+    /// The marks of a projection with its own `index_granularity` can hold fewer rows than the marks of its parent part,
+    /// so they are scaled to the marks of the parent part, see `ProjectionCandidate::sum_cost`. The scale is taken from the
+    /// rows that the granules actually hold rather than from the configured `index_granularity`: adaptive granules can be
+    /// limited by `index_granularity_bytes`, and a part does not always record the configured granularity.
     candidate.selected_cost = 0;
     for (const auto & part : projection_result_ptr->parts_with_ranges)
     {
         const auto marks = static_cast<double>(part.getMarksCount());
-        const size_t projection_granularity = part.data_part->index_granularity_info.fixed_index_granularity;
-        const size_t parent_granularity = part.parent_part ? part.parent_part->index_granularity_info.fixed_index_granularity : 0;
-        if (projection_granularity != 0 && projection_granularity < parent_granularity)
-            candidate.selected_cost += marks * static_cast<double>(projection_granularity) / static_cast<double>(parent_granularity);
-        else
-            candidate.selected_cost += marks;
+        double cost = marks;
+        if (candidate.projection->has_index_granularity_overrides && part.parent_part)
+        {
+            const size_t parent_marks = part.parent_part->index_granularity->getMarksCountWithoutFinal();
+            const size_t parent_rows = part.parent_part->index_granularity->getTotalRows();
+            if (parent_marks != 0 && parent_rows != 0)
+            {
+                const double parent_rows_per_mark = static_cast<double>(parent_rows) / static_cast<double>(parent_marks);
+                cost = std::min(marks, static_cast<double>(part.getRowsCount()) / parent_rows_per_mark);
+            }
+        }
+        candidate.selected_cost += cost;
     }
 
     candidate.merge_tree_projection_select_result_ptr = std::move(projection_result_ptr);

@@ -1171,7 +1171,7 @@ void setVerdict(
         const auto & deferred = outcome.deferred_skip_indexes;
         if (!deferred)
             return parent_marks;
-        return read_cost(marks) > static_cast<double>(deferred->above) ? deferred->marks_after : deferred->marks_before;
+        return read_cost(marks) > deferred->above ? deferred->marks_after : deferred->marks_before;
     };
     /// the rule of the optimizer against the base table, where a served ORDER BY or aggregated rows win a tie
     auto beats_base = [&](UInt64 marks)
@@ -1222,7 +1222,7 @@ void setVerdict(
         result.verdict_reason = fmt::format(
             "the optimizer compares a projection of up to {} with {} of the base table, and a larger projection with the {} that the "
             "skip indexes of the base table leave, so the comparison comes out both ways over `marks_span`",
-            marks_text(deferred.above),
+            fmt::format("{} mark{}", deferred.above, deferred.above == 1 ? "" : "s"),
             marks_text(deferred.marks_before),
             marks_text(deferred.marks_after));
     }
