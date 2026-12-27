@@ -385,6 +385,11 @@ void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
     exception_callback = std::move(callback);
 }
 
+ISlotLease * PipelineExecutor::getCPULease() const
+{
+    return dynamic_cast<ISlotLease *>(single_thread_cpu_slot.get());
+}
+
 void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
 {
     is_execution_finalized = true;
@@ -417,10 +422,13 @@ void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
     for (size_t thread_num = 0; thread_num < tasks.getNumThreads(); ++thread_num)
         tasks.getThreadContext(thread_num).flushWorkIntervals();
 
+    /// Loaded before the check of the time limit: a query that is killed sets its own state before it cancels the
+    /// executor, so a reason seen here was already seen by the check.
+    const auto reason = cancel_reason.load();
+
     if (process_list_element)
         process_list_element->checkTimeLimit();
 
-    const auto reason = cancel_reason.load();
     if (reason != IProcessor::CancelReason::NotCancelled && reason != IProcessor::CancelReason::CancelledByTimeout)
     {
         logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
@@ -476,6 +484,11 @@ void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
     /// The whole progress of the query is known at this point, so the output formats can write their epilogue.
     for (const auto & processor : graph->getProcessors())
         processor->onPipelineFinished();
+
+    /// A query killed while the output formats wrote their epilogue may have got an incomplete result (the parallel
+    /// formatting drops the rows it has not written yet when it is cancelled), so it must not be reported as a success.
+    if (process_list_element)
+        process_list_element->throwIfKilled();
 
     logProcessorsProfile(/*exception_code=*/ 0, /*exception=*/ {});
 }

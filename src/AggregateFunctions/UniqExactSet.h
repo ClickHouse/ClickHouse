@@ -217,6 +217,13 @@ public:
         }
     }
 
+    /// Prefetches the cell of a value that is inserted soon. Only a two-level set is large enough to need it.
+    void ALWAYS_INLINE prefetch(const value_type & value) const
+    {
+        if (const auto * two_level = std::get_if<TwoLevelPtr>(&storage))
+            (*two_level)->set.prefetch(value);
+    }
+
     /// Batch-inserts a run of keys.
     ///
     /// Once the set spills out of L2 the inserts become cache-miss bound and mutually independent, so

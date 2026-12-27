@@ -289,7 +289,7 @@ IcebergIterator::IcebergIterator(
     , local_context(local_context_)
     , table_state_snapshot(table_snapshot_)
     , data_snapshot(data_snapshot_)
-    , persistent_components(persistent_components_)
+    , persistent_components(std::move(persistent_components_))
     , manifest_filter_dag(makeManifestFilterDag(filter_dag_, local_context_))
     , shared_file_pruners(std::make_shared<Iceberg::SharedManifestFilesPruners>())
     , callback(std::move(callback_))
@@ -518,6 +518,7 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         table_state_snapshot->schema_id,
         data_snapshot->format_version,
         data_snapshot ? data_snapshot->legacy_schema_scope : nullptr,
+        data_snapshot->partition_specs,
         data_snapshot ? data_snapshot->name_mapping : nullptr,
         shared_file_pruners);
 }

@@ -148,8 +148,6 @@ const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_HAS_SHARDING_KEY = 1;
 const UInt64 FORCE_OPTIMIZE_SKIP_UNUSED_SHARDS_ALWAYS           = 2;
 
 const UInt64 DISTRIBUTED_GROUP_BY_NO_MERGE_AFTER_AGGREGATION = 2;
-
-const UInt64 PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL = 2;
 }
 
 namespace ProfileEvents
@@ -1325,7 +1323,7 @@ void StorageDistributed::read(
             /// At `FetchColumns` the planner builds the empty source from the table columns itself.
             if (processed_stage != QueryProcessingStage::FetchColumns)
             {
-                auto read_nothing = std::make_unique<ReadNothingStep>(header);
+                auto read_nothing = ReadNothingStep::create(header);
                 read_nothing->setStepDescription("Read from NullSource (Distributed)");
                 query_plan.addStep(std::move(read_nothing));
             }
@@ -1848,6 +1846,11 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     if (!src_storage)
         return {};
 
+    /// The shards insert into the underlying table, which does not push to the views of this table.
+    if (settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
+        && !DatabaseCatalog::instance().getDependentViews(getStorageID()).empty())
+        return {};
+
     /// This is the only place source SELECT access is enforced in this case
     /// (table functions have been already checked in ITableFunction::execute)
     const auto src_id = src_storage->getStorageID();
@@ -2333,7 +2336,7 @@ void StorageDistributed::checkShardingKeySetsAreBuilt() const
             "Sharding expression cannot contain IN with a subquery or a non-Set table, because its set is never built");
 }
 
-IColumn::Selector StorageDistributed::createSelector(const ClusterPtr cluster, const ColumnWithTypeAndName & result)
+IColumn::Selector StorageDistributed::createSelector(const ClusterPtr & cluster, const ColumnWithTypeAndName & result)
 {
     const auto & slot_to_shard = cluster->getSlotToShard();
     const IColumn * column = result.column.get();
@@ -2807,6 +2810,8 @@ void registerStorageDistributed(StorageFactory & factory)
         .source_access_type = AccessTypeObjects::Source::REMOTE,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
+        /// The sharding key.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position == 3; },
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -2921,6 +2926,11 @@ Clusters are configured in the [server configuration file](/concepts/features/co
 
              And also (and which is more important), the initial_user will
              be used as current user for the query.
+
+             The secret authenticates the queries, but it does not encrypt them
+             and does not protect them from changes on the network. If the
+             network between the servers is not trusted, also set
+             <secure>1</secure> for the replicas.
         -->
         <!-- <secret></secret> -->
 
@@ -2975,7 +2985,7 @@ The parameters `host`, `port`, and optionally `user`, `password`, `secure`, `com
 | `port`        | The TCP port for messenger activity (`tcp_port` in the config, usually set to 9000). Not to be confused with `http_port`.                                                                                                                                                                                                                | -            |
 | `user`        | Name of the user for connecting to a remote server. This user must have access to connect to the specified server. Access is configured in the `users.xml` file. For more information, see the section [Access rights](/concepts/features/security/access-rights).                                                                    | `default`    |
 | `password`    | The password for connecting to a remote server (not masked).                                                                                                                                                                                                                                                                             | ''           |
-| `secure`      | Whether to use a secure SSL/TLS connection. Usually also requires specifying the port (the default secure port is `9440`). The server should listen on `<tcp_port_secure>9440</tcp_port_secure>` and be configured with correct certificates.                                                                                            | `false`      |
+| `secure`      | Whether to use a secure SSL/TLS connection. Usually also requires specifying the port (the default secure port is `9440`). The server should listen on `<tcp_port_secure>9440</tcp_port_secure>` and be configured with correct certificates. A cluster `<secret>` does not encrypt the queries and does not protect them from changes on the network, so enable `secure` if the network between the servers is not trusted. | `false`      |
 | `compression` | Use data compression.                                                                                                                                                                                                                                                                                                                    | `true`       |
 | `bind_host`   | The source address to use when connecting to the remote server from this node. IPv4 address only supported. Intended for advanced deployment use cases where setting the source IP address used by ClickHouse distributed queries is needed.                                                                                             | -            |
 
@@ -3242,6 +3252,7 @@ void registerStorageRemote(StorageFactory & factory)
         .named_collection_argument = true,
         .has_builtin_setting_fn = DistributedSettings::hasBuiltin,
         .supports_quantized_codec = true,
+        .is_expression_argument_fn = isRemoteExpressionArgument,
     };
 
     const String common_description = R"DOCS_MD(

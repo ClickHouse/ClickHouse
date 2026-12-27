@@ -10,6 +10,8 @@
 
 #include <base/defines.h>
 
+#include <algorithm>
+#include <ranges>
 #include <utility>
 
 namespace DB
@@ -39,7 +41,7 @@ void CalibrateWatermarksProcessor::handleOutputUpdate(OutputPort * output, Outpu
     if (output->isFinished())
     {
         state.queue.clear();
-        finished_outputs.insert(output);
+        state.finished = true;
         return;
     }
 
@@ -48,11 +50,12 @@ void CalibrateWatermarksProcessor::handleOutputUpdate(OutputPort * output, Outpu
 
 void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputState & input_state)
 {
+    if (input_state.gave_barrier)
+        return;
+
     if (input->isFinished())
     {
-        if (finished_inputs.insert(input).second)
-            mergeInputStates();
-
+        handleInputEnd(input_state);
         return;
     }
 
@@ -66,14 +69,25 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
         input_state.idle = true;
         mergeInputStates();
     }
-    else if (auto marker = chunk.getChunkInfos().get<WatermarkMarker>())
+    else if (chunk.getChunkInfos().has<ActiveMarker>())
     {
         input_state.idle = false;
-
+        mergeInputStates();
+    }
+    else if (auto marker = chunk.getChunkInfos().get<WatermarkMarker>())
+    {
         if (marker->watermark > input_state.watermark)
             input_state.watermark = marker->watermark;
 
         mergeInputStates();
+    }
+    else if (auto barrier = chunk.getChunkInfos().get<BarrierMarker>())
+    {
+        if (waited_snapshot_id && *waited_snapshot_id != barrier->snapshot_id)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Got the barrier of snapshot {} while waiting for the barrier of snapshot {}", barrier->snapshot_id, *waited_snapshot_id);
+
+        waited_snapshot_id = barrier->snapshot_id;
+        input_state.gave_barrier = true;
     }
     else
     {
@@ -91,12 +105,25 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
             }
         }
 
-        if (!picked_output)
-            return;
-
-        picked_output_state->queue.push_back(std::move(chunk));
-        drainQueue(picked_output, picked_output_state->queue);
+        if (picked_output)
+        {
+            picked_output_state->queue.push_back(std::move(chunk));
+            drainQueue(picked_output, picked_output_state->queue);
+        }
     }
+
+    if (input->isFinished() && !input_state.gave_barrier)
+        handleInputEnd(input_state);
+}
+
+void CalibrateWatermarksProcessor::handleInputEnd(InputState & input_state)
+{
+    input_state.finished = true;
+
+    if (ended_input_is_idle)
+        input_state.idle = true;
+
+    mergeInputStates();
 }
 
 size_t CalibrateWatermarksProcessor::getPendingQueuesCount() const
@@ -124,44 +151,76 @@ void CalibrateWatermarksProcessor::broadcastMarker(const Chunk & marker)
 
 void CalibrateWatermarksProcessor::mergeInputStates()
 {
-    /// All inputs finished is pipeline shutdown, not idleness.
-    if (finished_inputs.size() == inputs_state.size())
-        return;
-
-    Field min_watermark;
+    Field min_active_watermark;
+    Field max_idle_watermark;
     bool all_idle = true;
     for (const auto & [input, input_state] : inputs_state)
     {
         if (input_state.idle)
-            continue;
-
-        if (all_idle || input_state.watermark < min_watermark)
-            min_watermark = input_state.watermark;
-
-        all_idle = false;
-    }
-
-    if (all_idle)
-    {
-        if (!std::exchange(emitted_idle, true))
         {
-            LOG_TEST(log, "Broadcasting idle marker");
-            broadcastMarker(IdleMarker::create(outputs.front().getHeader()));
+            if (input_state.watermark > max_idle_watermark)
+                max_idle_watermark = input_state.watermark;
+        }
+        else
+        {
+            if (all_idle || input_state.watermark < min_active_watermark)
+                min_active_watermark = input_state.watermark;
+
+            all_idle = false;
         }
     }
-    else if (min_watermark > last_emitted_watermark)
+
+    const auto & header = outputs.front().getHeader();
+    const auto & watermark = all_idle ? max_idle_watermark : min_active_watermark;
+
+    if (!all_idle && std::exchange(emitted_idle, false))
     {
-        last_emitted_watermark = min_watermark;
-        emitted_idle = false;
-        LOG_TEST(log, "Broadcasting watermark: {}", min_watermark);
-        broadcastMarker(WatermarkMarker::create(outputs.front().getHeader(), min_watermark));
+        LOG_TEST(log, "Broadcasting active marker");
+        broadcastMarker(ActiveMarker::create(header));
+    }
+
+    if (watermark > last_emitted_watermark)
+    {
+        last_emitted_watermark = watermark;
+        LOG_TEST(log, "Broadcasting watermark: {}", watermark);
+        broadcastMarker(WatermarkMarker::create(header, watermark));
+    }
+
+    if (all_idle && !std::exchange(emitted_idle, true))
+    {
+        LOG_TEST(log, "Broadcasting idle marker");
+        broadcastMarker(IdleMarker::create(header));
     }
 }
 
-CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark)
+bool CalibrateWatermarksProcessor::hasBarrierFromAllInputs() const
+{
+    if (!waited_snapshot_id)
+        return false;
+
+    return std::ranges::all_of(inputs_state | std::views::values, [](const InputState & input_state)
+    {
+        return input_state.gave_barrier || input_state.finished;
+    });
+}
+
+void CalibrateWatermarksProcessor::releaseBarrier()
+{
+    LOG_TEST(log, "Broadcasting barrier marker of snapshot {}", *waited_snapshot_id);
+    broadcastMarker(BarrierMarker::create(outputs.front().getHeader(), *waited_snapshot_id));
+    waited_snapshot_id.reset();
+
+    for (auto & [input, input_state] : inputs_state)
+        if (std::exchange(input_state.gave_barrier, false))
+            handleInputUpdate(input, input_state);
+}
+
+CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, size_t num_inputs, size_t num_outputs, Field initial_watermark, bool initial_idle, bool ended_input_is_idle_)
     : IProcessor(InputPorts(num_inputs, header), OutputPorts(num_outputs, header))
+    , ended_input_is_idle(ended_input_is_idle_)
     , log(getLogger("CalibrateWatermarks"))
     , last_emitted_watermark(std::move(initial_watermark))
+    , emitted_idle(initial_idle)
 {
     if (num_inputs == 0 || num_outputs == 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "CalibrateWatermarksProcessor requires at least one input and one output");
@@ -176,16 +235,24 @@ CalibrateWatermarksProcessor::CalibrateWatermarksProcessor(SharedHeader header, 
 IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts & updated_input_ports, const UpdatedOutputPorts & updated_output_ports)
 {
     if (std::exchange(initialized, true) == false)
+    {
         for (auto & port : inputs)
             port.setNeeded();
+
+        mergeInputStates();
+    }
 
     for (auto * input : updated_input_ports)
         handleInputUpdate(input, inputs_state.at(input));
 
+    while (hasBarrierFromAllInputs())
+        releaseBarrier();
+
     for (auto * output : updated_output_ports)
         handleOutputUpdate(output, outputs_state.at(output));
 
-    if (finished_outputs.size() == outputs.size())
+    const bool all_outputs_finished = std::ranges::all_of(outputs_state | std::views::values, &OutputState::finished);
+    if (all_outputs_finished)
     {
         for (auto & input : inputs)
             input.close();
@@ -193,7 +260,8 @@ IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts
         return Status::Finished;
     }
 
-    if (finished_inputs.size() == inputs.size())
+    const bool all_inputs_finished = std::ranges::all_of(inputs_state | std::views::values, &InputState::finished);
+    if (all_inputs_finished)
     {
         if (getPendingQueuesCount() > 0)
             return Status::PortFull;
@@ -204,7 +272,12 @@ IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts
         return Status::Finished;
     }
 
-    if (getPendingQueuesCount() == outputs.size() - finished_outputs.size())
+    const bool has_free_output = std::ranges::any_of(outputs_state | std::views::values, [](const OutputState & output_state)
+    {
+        return !output_state.finished && output_state.queue.empty();
+    });
+
+    if (!has_free_output)
     {
         for (auto & input : inputs)
             input.setNotNeeded();
@@ -212,8 +285,9 @@ IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts
         return Status::PortFull;
     }
 
-    for (auto & input : inputs)
-        input.setNeeded();
+    for (auto & [input, input_state] : inputs_state)
+        if (!input_state.gave_barrier)
+            input->setNeeded();
 
     return IProcessor::Status::NeedData;
 }
