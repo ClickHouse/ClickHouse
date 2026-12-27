@@ -25,3 +25,15 @@ SELECT 'nested', [2::UInt32::Variant(Bool, UInt32)] IN ([2]);
 
 SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(1+1)');
 SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, String)', '(2+3)');
+
+-- A wrapped `Bool` source keeps the `Bool` alternative.
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(toNullable(true))');
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(toLowCardinality(true))');
+SELECT v, variantType(v) FROM format(Values, 'v Variant(Bool, UInt32)', '(toNullable(1+1))');
+
+-- A `LowCardinality(Bool)` alternative does not take an integer when an integer alternative exists.
+SET allow_suspicious_variant_types = 1;
+SET allow_suspicious_low_cardinality_types = 1;
+SELECT v, variantType(v), toUInt8(variantElement(v, 'LowCardinality(Bool)')) FROM format(Values, 'v Variant(LowCardinality(Bool), UInt32)', '(1+1)');
+SELECT v, variantType(v) FROM format(Values, 'v Variant(LowCardinality(Bool), UInt32)', '(true)');
+SELECT v, variantType(v) FROM format(Values, 'v Variant(LowCardinality(Bool), UInt32)', '(toNullable(true))');

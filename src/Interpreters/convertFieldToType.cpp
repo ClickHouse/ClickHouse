@@ -1990,18 +1990,25 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// So a `Bool` alternative is only a valid target for a `Bool` `Field`; any other value is converted.
         const bool is_bool_field = src.getType() == Field::Types::Bool;
 
-        /// If we have type hint and Variant contains such type, no need to convert field.
+        /// A `LowCardinality(Bool)` alternative is stored the same way, in the dictionary of `ColumnUInt8`.
+        const auto is_bool_alternative = [](const DataTypePtr & alternative) { return isBool(removeLowCardinality(alternative)); };
+
         if (from_type_hint)
         {
-            if (auto discr = type_variant->tryGetVariantDiscriminator(from_type_hint->getName()))
+            /// An untagged integer of a `Bool` source, including `Nullable(Bool)` and `LowCardinality(Bool)`, becomes
+            /// a `Bool` `Field` when the `Variant` has a `Bool` alternative, so that it is not taken by an integer alternative.
+            if (!is_bool_field && unwrapNullableAndLowCardinalityHint(from_type_hint)->getName() == "Bool")
             {
-                const auto & hinted_variant = type_variant->getVariant(*discr);
-                /// An untagged integer of a `Bool` source becomes a `Bool` `Field`, so that it is not taken by an
-                /// integer alternative.
-                if (!is_bool_field && isBool(hinted_variant))
-                    return convertFieldToType(src, *hinted_variant, nullptr, format_settings, strict, convert_inexact_floats);
-                return src;
+                for (const auto & alternative : type_variant->getVariants())
+                {
+                    if (is_bool_alternative(alternative))
+                        return convertFieldToType(src, *alternative, nullptr, format_settings, strict, convert_inexact_floats);
+                }
             }
+
+            /// If we have type hint and Variant contains such type, no need to convert field.
+            if (type_variant->tryGetVariantDiscriminator(from_type_hint->getName()))
+                return src;
         }
 
         /// Create temporary column and check if we can insert this field to the variant.
@@ -2009,7 +2016,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         auto col = type_variant->createColumn();
         /// A non-`Bool` `Field` accepted by a `Bool` alternative is not returned as is: it goes to the conversion loop below.
         if (col->tryInsert(src)
-            && (is_bool_field || !isBool(type_variant->getVariant(assert_cast<const ColumnVariant &>(*col).globalDiscriminatorAt(0)))))
+            && (is_bool_field || !is_bool_alternative(type_variant->getVariant(assert_cast<const ColumnVariant &>(*col).globalDiscriminatorAt(0)))))
         {
             /// A date or time `Field` is a plain number, so it can land in another date or time alternative
             /// as is, e.g. a `Date` day number read as `DateTime` seconds. Convert it to that alternative.

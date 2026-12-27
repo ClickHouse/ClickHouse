@@ -10,3 +10,9 @@ mt_prewhere	1
 nested	1
 2	UInt32
 5	String
+true	Bool
+true	Bool
+2	UInt32
+2	UInt32	\N
+true	LowCardinality(Bool)
+true	LowCardinality(Bool)

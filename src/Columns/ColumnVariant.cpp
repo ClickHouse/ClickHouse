@@ -1,6 +1,7 @@
 #include <Columns/ColumnVariant.h>
 
 #include <Columns/ColumnCompressed.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/Field.h>
@@ -540,17 +541,26 @@ bool ColumnVariant::tryInsert(const DB::Field & x)
         return true;
     }
 
-    /// A `Bool` alternative is stored as a plain `ColumnUInt8`, whose `tryInsert` accepts any integer in 0..255
-    /// and stores it as a raw byte. The alternatives are sorted by type name and `Bool` sorts before every
-    /// integer type, so a plain scan in order would put an integer such as 2 into the `Bool` alternative even
-    /// when a real integer alternative (e.g. `UInt32`) exists. So, unless the field is a `Bool`, try the
-    /// `ColumnUInt8` alternatives only after all others, and among them take the last one in the sorted order:
-    /// the types stored as `ColumnUInt8` are `Bool` and `UInt8`, and `UInt8` sorts after `Bool`.
+    /// A `Bool` alternative is stored as a plain `ColumnUInt8` (or `LowCardinality(Bool)` in a dictionary of
+    /// `ColumnUInt8`), whose `tryInsert` accepts any integer in 0..255 and stores it as a raw byte. The alternatives
+    /// are sorted by type name and `Bool` sorts before every integer type, so a plain scan in order would put an
+    /// integer such as 2 into the `Bool` alternative even when a real integer alternative (e.g. `UInt32`) exists.
+    /// So, unless the field is a `Bool`, try the `ColumnUInt8` alternatives only after all others, and among them
+    /// take the last one in the sorted order: the types stored as `ColumnUInt8` are `Bool`, `LowCardinality(Bool)`,
+    /// `LowCardinality(UInt8)` and `UInt8`, and each `UInt8` sorts after the `Bool` with the same wrapper.
+    const auto is_uint8_storage = [](const IColumn & column)
+    {
+        if (typeid_cast<const ColumnUInt8 *>(&column))
+            return true;
+        if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+            return typeid_cast<const ColumnUInt8 *>(low_cardinality->getDictionary().getNestedNotNullableColumn().get()) != nullptr;
+        return false;
+    };
     const bool is_bool_field = x.getType() == Field::Types::Bool;
     bool has_deferred_uint8_variant = false;
     for (Discriminator i = 0; i != variants.size(); ++i)
     {
-        if (!is_bool_field && typeid_cast<const ColumnUInt8 *>(variants[i].get()))
+        if (!is_bool_field && is_uint8_storage(*variants[i]))
         {
             has_deferred_uint8_variant = true;
             continue;
@@ -570,7 +580,7 @@ bool ColumnVariant::tryInsert(const DB::Field & x)
         {
             const Discriminator local_discr = localDiscriminatorByGlobal(static_cast<Discriminator>(global_discr));
             auto & variant = variants[local_discr];
-            if (typeid_cast<const ColumnUInt8 *>(variant.get()) && variant->tryInsert(x))
+            if (is_uint8_storage(*variant) && variant->tryInsert(x))
             {
                 getLocalDiscriminators().push_back(local_discr);
                 getOffsets().push_back(variant->size() - 1);
