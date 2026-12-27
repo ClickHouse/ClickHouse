@@ -1731,6 +1731,11 @@ High-cardinality primary keys, e.g. involving timestamp columns of type
 Allow to use adaptive writer buffers during writing dynamic subcolumns to
 reduce memory usage
 )", 0) \
+    DECLARE(Bool, use_adaptive_write_buffer_for_skip_indexes, true, R"(
+Allow to use adaptive write buffers when writing skip index streams to
+reduce memory usage
+)", 0, \
+        {"27.1", false, true, "New setting. Adaptive write buffers for skip index streams"}) \
     DECLARE(Bool, optimize_row_order_if_no_order_by, false, R"(
 Controls whether row order optimization (see `optimize_row_order`) is applied
 automatically on insert for tables with an empty sorting key, i.e. tables
@@ -3035,7 +3040,8 @@ Background merge and mutation reads use the filesystem cache as a temporary buff
         {"26.11", false, false, "New experimental setting."}) \
     DECLARE(Bool, force_read_through_cache_for_merges, false, R"(
 Controls how background merge and mutation reads handle cache misses. When disabled, existing cached ranges are used, but missing ranges are read directly from the underlying storage without populating the cache. When enabled, missing ranges are read through and stored in the filesystem cache, and in the distributed cache when enabled. This can warm data for later reads, but also consumes cache capacity.
-)", EXPERIMENTAL) \
+)", 0, \
+        {"27.1", false, false, "The setting is production-ready. The default is unchanged."}) \
     DECLARE(Bool, cache_populated_by_fetch, false, R"(
 <Note>
 This setting applies only to ClickHouse Cloud.
@@ -4046,11 +4052,16 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
     {
         const auto & setting_name = setting.getName();
         size_t col = 0;
-        res_columns[col++]->insert(setting_name);
-        res_columns[col++]->insert(setting.getValueString(/* show_secrets */ true));
-        res_columns[col++]->insert(setting.getDefaultValueString(/* show_secrets */ true));
-        res_columns[col++]->insert(setting.isValueChanged());
-        res_columns[col++]->insert(setting.getDescription());
+        res_columns[col]->insert(setting_name);
+        ++col;
+        res_columns[col]->insert(setting.getValueString(/* show_secrets */ true));
+        ++col;
+        res_columns[col]->insert(setting.getDefaultValueString(/* show_secrets */ true));
+        ++col;
+        res_columns[col]->insert(setting.isValueChanged());
+        ++col;
+        res_columns[col]->insert(setting.getDescription());
+        ++col;
         Field min;
         Field max;
         VectorWithMemoryTracking<Field> disallowed_values;
@@ -4071,13 +4082,20 @@ void MergeTreeSettings::dumpToSystemMergeTreeSettingsColumns(MutableColumnsAndCo
         for (const auto & value : disallowed_values)
                 disallowed_array.emplace_back(MergeTreeSettings::valueToStringUtil(setting_name, value));
 
-        res_columns[col++]->insert(min);
-        res_columns[col++]->insert(max);
-        res_columns[col++]->insert(disallowed_array);
-        res_columns[col++]->insert(writability == SettingConstraintWritability::CONST);
-        res_columns[col++]->insert(setting.getTypeName());
-        res_columns[col++]->insert(setting.getTier() == SettingsTierType::OBSOLETE);
-        res_columns[col++]->insert(setting.getTier());
+        res_columns[col]->insert(min);
+        ++col;
+        res_columns[col]->insert(max);
+        ++col;
+        res_columns[col]->insert(disallowed_array);
+        ++col;
+        res_columns[col]->insert(writability == SettingConstraintWritability::CONST);
+        ++col;
+        res_columns[col]->insert(setting.getTypeName());
+        ++col;
+        res_columns[col]->insert(setting.getTier() == SettingsTierType::OBSOLETE);
+        ++col;
+        res_columns[col]->insert(setting.getTier());
+        ++col;
     }
 }
 
