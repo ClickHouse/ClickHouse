@@ -10,7 +10,7 @@ Positions: 3 0 1
   Sorting (Sorting for ORDER BY)
   Prefix sort description: __table1.x ASC
   Result sort description: __table1.x ASC
-    Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+    Expression ((Projection + Change column names to column identifiers))
     Actions: INPUT : 0 -> y String : 0
              INPUT : 1 -> x UInt32 : 1
              INPUT : 2 -> version UInt32 : 2
@@ -56,7 +56,7 @@ Positions: 3 0 1
   Sorting (Sorting for ORDER BY)
   Prefix sort description: __table1.x ASC
   Result sort description: __table1.x ASC
-    Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+    Expression ((Projection + Change column names to column identifiers))
     Actions: INPUT : 0 -> y String : 0
              INPUT : 1 -> x UInt32 : 1
              INPUT : 2 -> version UInt32 : 2

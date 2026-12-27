@@ -1,5 +1,5 @@
 -- canary: variant A (partial pushdown) fires for case 1\'s query
-Expression ((Project names + (Before ORDER BY + Projection)))
+Expression ((Project names + Projection))
   Sorting
     Aggregating
       JoinLogical (Local HashJoin  swapped)
@@ -11,7 +11,7 @@ Expression ((Project names + (Before ORDER BY + Projection)))
             Expression ((Apply runtime join filter + Change column names to column identifiers))
               ReadFromMergeTree (ParallelRead default.t_corr_left)
 -- canary: variant B (full pushdown) fires for case 13\'s query (single Aggregating, below the join)
-Expression ((Project names + (Before ORDER BY + Projection)))
+Expression ((Project names + Projection))
   Sorting
     JoinLogical (Local HashJoin  swapped)
       Expression (Change column names to column identifiers)

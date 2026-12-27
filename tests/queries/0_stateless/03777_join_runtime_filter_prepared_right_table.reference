@@ -1,7 +1,7 @@
 ============ runtime filters disabled =========
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + Post Join Actions))
+    Expression (Post Join Actions)
       FilledJoin (Filled JOIN)
         Expression ((Left Join Actions + Change column names to column identifiers))
           ReadFromMergeTree (default.t1)
@@ -12,7 +12,7 @@ Expression (Project names)
 ============ runtime filters enabled =========
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + Post Join Actions))
+    Expression (Post Join Actions)
       FilledJoin (Filled JOIN)
         Expression ((Left Join Actions + Change column names to column identifiers))
           ReadFromMergeTree (default.t1)

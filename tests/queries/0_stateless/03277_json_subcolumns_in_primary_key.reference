@@ -10,7 +10,7 @@ create table test (id UInt64, json JSON(a UInt32), data String) engine=MergeTree
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -24,7 +24,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
@@ -38,7 +38,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 7	{"a":5,"b":"str_5","c":[0,1,2,3,4,5,6]}	Hello, World!
@@ -52,7 +52,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 2	{"a":0,"b":"str_2","c":[0,1]}	Hello, World!
@@ -66,7 +66,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -80,12 +80,12 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
 2	{"a":0,"b":"str_2","c":[0,1]}	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -97,7 +97,7 @@ Granules: 2/8
 Search Algorithm: binary search
 Ranges: 1
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -110,9 +110,7 @@ Granules: 1/8
 Search Algorithm: binary search
 Ranges: 1
 2
-Expression ((Project names + Projection))
 AggregatingProjection
-Expression (Before GROUP BY)
 Filter ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
@@ -126,9 +124,8 @@ Search Algorithm: binary search
 Ranges: 1
 ReadFromPreparedSource (_exact_count_projection)
 1
-Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -151,7 +148,7 @@ Ranges: 1
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -165,7 +162,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
@@ -179,7 +176,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 7	{"a":5,"b":"str_5","c":[0,1,2,3,4,5,6]}	Hello, World!
@@ -193,7 +190,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 2	{"a":0,"b":"str_2","c":[0,1]}	Hello, World!
@@ -207,7 +204,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -221,13 +218,11 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 2
-Expression ((Project names + Projection))
 AggregatingProjection
-Expression (Before GROUP BY)
 Filter ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
@@ -241,9 +236,8 @@ Search Algorithm: binary search
 Ranges: 1
 ReadFromPreparedSource (_exact_count_projection)
 1
-Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -266,7 +260,7 @@ create table test (id UInt64, json JSON(a UInt32), data String) engine=MergeTree
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -280,7 +274,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
@@ -294,7 +288,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 7	{"a":5,"b":"str_5","c":[0,1,2,3,4,5,6]}	Hello, World!
@@ -308,7 +302,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 2	{"a":0,"b":"str_2","c":[0,1]}	Hello, World!
@@ -322,7 +316,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -336,12 +330,12 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
 2	{"a":0,"b":"str_2","c":[0,1]}	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -353,7 +347,7 @@ Granules: 2/8
 Search Algorithm: binary search
 Ranges: 1
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -366,9 +360,7 @@ Granules: 1/8
 Search Algorithm: binary search
 Ranges: 1
 2
-Expression ((Project names + Projection))
 AggregatingProjection
-Expression (Before GROUP BY)
 Filter ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
@@ -382,9 +374,8 @@ Search Algorithm: binary search
 Ranges: 1
 ReadFromPreparedSource (_exact_count_projection)
 1
-Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -407,7 +398,7 @@ Ranges: 1
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -421,7 +412,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
@@ -435,7 +426,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 7	{"a":5,"b":"str_5","c":[0,1,2,3,4,5,6]}	Hello, World!
@@ -449,7 +440,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 2	{"a":0,"b":"str_2","c":[0,1]}	Hello, World!
@@ -463,7 +454,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -477,13 +468,11 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 2
-Expression ((Project names + Projection))
 AggregatingProjection
-Expression (Before GROUP BY)
 Filter ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
@@ -497,9 +486,8 @@ Search Algorithm: binary search
 Ranges: 1
 ReadFromPreparedSource (_exact_count_projection)
 1
-Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -522,7 +510,7 @@ create table test (id UInt64, json JSON(a UInt32), data String) engine=MergeTree
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -536,7 +524,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
@@ -550,7 +538,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 7	{"a":5,"b":"str_5","c":[0,1,2,3,4,5,6]}	Hello, World!
@@ -564,7 +552,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 2	{"a":0,"b":"str_2","c":[0,1]}	Hello, World!
@@ -578,7 +566,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -592,12 +580,12 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
 2	{"a":0,"b":"str_2","c":[0,1]}	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -609,7 +597,7 @@ Granules: 2/8
 Search Algorithm: binary search
 Ranges: 1
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -622,9 +610,7 @@ Granules: 1/8
 Search Algorithm: binary search
 Ranges: 1
 2
-Expression ((Project names + Projection))
 AggregatingProjection
-Expression (Before GROUP BY)
 Filter ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
@@ -638,9 +624,8 @@ Search Algorithm: binary search
 Ranges: 1
 ReadFromPreparedSource (_exact_count_projection)
 1
-Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey
@@ -663,7 +648,7 @@ Ranges: 1
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -677,7 +662,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 0	{"a":0,"b":"str_0","c":[]}	Hello, World!
@@ -691,7 +676,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 7	{"a":5,"b":"str_5","c":[0,1,2,3,4,5,6]}	Hello, World!
@@ -705,7 +690,7 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) ASC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 2	{"a":0,"b":"str_2","c":[0,1]}	Hello, World!
@@ -719,7 +704,7 @@ Sorting: json.a DESC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` ASC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a ASC
 5	{"a":5,"b":"str_6","c":[0,1,2,3,4]}	Hello, World!
@@ -733,13 +718,11 @@ Sorting: json.a ASC
 Expression (Project names)
 Sorting (Sorting for ORDER BY)
 Sorting: __table1.`json.a` DESC, CAST(__table1.`json.b`, \'String\'_String) DESC
-Expression ((Before ORDER BY + (Projection + Change column names to column identifiers)))
+Expression ((Before ORDER BY + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Sorting: json.a DESC
 2
-Expression ((Project names + Projection))
 AggregatingProjection
-Expression (Before GROUP BY)
 Filter ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
@@ -753,9 +736,8 @@ Search Algorithm: binary search
 Ranges: 1
 ReadFromPreparedSource (_exact_count_projection)
 1
-Expression ((Project names + Projection))
 Aggregating
-Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+Expression ((WHERE + Change column names to column identifiers))
 ReadFromMergeTree (default.test)
 Indexes:
 PrimaryKey

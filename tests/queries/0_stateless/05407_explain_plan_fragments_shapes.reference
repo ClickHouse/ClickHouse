@@ -5,7 +5,7 @@ GatherSend (final_result)
 
 Query fragment 3 (stage_3) · tasks=3
 GatherSend (exchange_3)
-  Expression ((Project names + Projection))
+  Expression (Project names)
     JoinLogical
       ShuffleReceive (exchange_1)
       ShuffleReceive (exchange_2)
@@ -36,9 +36,8 @@ Levels: [F0, F2] -> [F1] -> [F3] -> [F4]
 -- hash exchange on two keys
 Query fragment 3 (main) · tasks=1
 GatherSend (final_result)
-  Expression ((Project names + Projection))
-    MergingAggregated (merge)
-      GatherReceive (exchange_2)
+  MergingAggregated (merge)
+    GatherReceive (exchange_2)
 
 Query fragment 2 (stage_2) · tasks=3
 GatherSend (exchange_2)
@@ -87,9 +86,8 @@ Levels: [F0] -> [F1] -> [F2]
 -- runtime filter merge stages are left out
 Query fragment 3 (main) · tasks=1
 GatherSend (final_result)
-  Expression ((Project names + Projection))
-    MergingAggregated (merge)
-      GatherReceive (exchange_2)
+  MergingAggregated (merge)
+    GatherReceive (exchange_2)
 
 Query fragment 2 (stage_2) · tasks=3
 GatherSend (exchange_2)
@@ -118,7 +116,7 @@ Levels: [F0, F1] -> [F2] -> [F3]
 -- no exchanges
 Query fragment 0 (main) · tasks=1
 GatherSend (final_result)
-  Expression ((Project names + Projection))
+  Expression (Project names)
     Filter ((WHERE + Change column names to column identifiers))
       ReadFromMergeTree (default.small)
 

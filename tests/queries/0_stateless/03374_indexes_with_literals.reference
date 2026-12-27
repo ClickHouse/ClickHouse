@@ -1,4 +1,4 @@
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test)
     Indexes:
@@ -8,7 +8,7 @@ Expression ((Project names + Projection))
         Parts: 1/1
         Granules: 33/1000
       Ranges: 29
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test)
     Indexes:
@@ -19,7 +19,7 @@ Expression ((Project names + Projection))
         Parts: 1/1
         Granules: 1/1000
       Ranges: 1
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test)
     Indexes:
@@ -29,7 +29,7 @@ Expression ((Project names + Projection))
         Parts: 1/1
         Granules: 1/1000
       Ranges: 1
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test)
     Indexes:
@@ -39,7 +39,7 @@ Expression ((Project names + Projection))
         Parts: 1/1
         Granules: 1000/1000
       Ranges: 1
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.test)
     Indexes:

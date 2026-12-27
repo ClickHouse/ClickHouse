@@ -32,7 +32,7 @@ GatherExchange
 -- 6. the window output order is reused: no new sort for a matching ORDER BY
 Expression (Project names)
   GatherExchange
-    Expression ((Before ORDER BY + Projection))
+    Expression (Projection)
       Window (Partitioned Window step for window \'PARTITION BY __table1.k ORDER BY __table1.v ASC\')
         Expression ((Before WINDOW + Change column names to column identifiers))
           Sorting

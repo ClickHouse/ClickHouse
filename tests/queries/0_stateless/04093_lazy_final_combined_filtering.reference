@@ -11,61 +11,59 @@ Selected 2/2 parts by partition key, 2 parts by primary key, 10/62 marks by prim
 === Fallback (set truncated) ===
 250	1872500
 === Full EXPLAIN ===
-Expression ((Project names + Projection))
+Expression (Project names)
   Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        Union
-          InputSelector
-            LazyFinalKeyAnalysis
-              CreatingSet
+    Filter ((WHERE + Change column names to column identifiers))
+      Union
+        InputSelector
+          LazyFinalKeyAnalysis
+            CreatingSet
+              Filter
+                ReadFromMergeTree (default.t_lazy_final_combined)
+                Indexes:
+                  PrimaryKey
+                    Keys:
+                      key
+                    Condition: and((key in (-Inf, 5499]), (key in [500, +Inf)))
+                    Parts: 2/2
+                    Granules: 56/62
+                    Search Algorithm: binary search
+                  Ranges: 2
+          Filter
+            JoinLazyColumnsStep
+              LazyReadReplacingFinal
                 Expression
-                  Filter
-                    ReadFromMergeTree (default.t_lazy_final_combined)
-                    Indexes:
-                      PrimaryKey
-                        Keys:
-                          key
-                        Condition: and((key in (-Inf, 5499]), (key in [500, +Inf)))
-                        Parts: 2/2
-                        Granules: 56/62
-                        Search Algorithm: binary search
-                      Ranges: 2
-            Filter
-              JoinLazyColumnsStep
-                LazyReadReplacingFinal
-                  Expression
-                    Aggregating
+                  Aggregating
+                    Expression
                       Expression
-                        Expression
-                          ReadFromMergeTree (default.t_lazy_final_combined)
-                          Indexes:
-                            PrimaryKey
-                              Condition: true
-                              Parts: 2/2
-                              Granules: 56/62
-                            Ranges: 2
-                LazilyReadFromMergeTree
-            ReadFromMergeTree (default.t_lazy_final_combined)
-            Indexes:
-              PrimaryKey
-                Keys:
-                  key
-                Condition: and((key in (-Inf, 5499]), (key in [500, +Inf)))
-                Parts: 4/4
-                Granules: 68/78
-                Search Algorithm: binary search
-              NonIntersectingSplit
-                Description: Split non-intersecting parts for lazy FINAL
-                Parts: 2/4
-                Granules: 56/68
-              Ranges: 2
+                        ReadFromMergeTree (default.t_lazy_final_combined)
+                        Indexes:
+                          PrimaryKey
+                            Condition: true
+                            Parts: 2/2
+                            Granules: 56/62
+                          Ranges: 2
+              LazilyReadFromMergeTree
           ReadFromMergeTree (default.t_lazy_final_combined)
           Indexes:
             PrimaryKey
-              Condition: true
-              Parts: 2/2
-              Granules: 12/16
+              Keys:
+                key
+              Condition: and((key in (-Inf, 5499]), (key in [500, +Inf)))
+              Parts: 4/4
+              Granules: 68/78
+              Search Algorithm: binary search
+            NonIntersectingSplit
+              Description: Split non-intersecting parts for lazy FINAL
+              Parts: 2/4
+              Granules: 56/68
             Ranges: 2
+        ReadFromMergeTree (default.t_lazy_final_combined)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 2/2
+            Granules: 12/16
+          Ranges: 2
 === Set plan reads only needed columns ===
-                    Header: key UInt64
+                Header: key UInt64

@@ -1,7 +1,7 @@
 3
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
+    Expression ((WHERE + Change column names to column identifiers))
       ReadFromMergeTree (default.t_json_minmax_idx)
       Indexes:
         PrimaryKey
@@ -18,7 +18,7 @@ Expression (Project names)
 2
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
+    Expression ((WHERE + Change column names to column identifiers))
       ReadFromMergeTree (default.t_json_minmax_idx)
       Indexes:
         PrimaryKey
@@ -35,7 +35,7 @@ Expression (Project names)
 1
 Expression (Project names)
   Sorting (Sorting for ORDER BY)
-    Expression (((Before ORDER BY + Projection) + (WHERE + Change column names to column identifiers)))
+    Expression ((WHERE + Change column names to column identifiers))
       ReadFromMergeTree (default.t_json_minmax_idx)
       Indexes:
         PrimaryKey

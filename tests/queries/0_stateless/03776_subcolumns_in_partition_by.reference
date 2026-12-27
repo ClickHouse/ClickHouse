@@ -2,7 +2,7 @@
 {"d":"2021-01-01"}
 {"d":"2022-01-01"}
 {"d":"2023-01-01"}
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test)
   Indexes:
     Min-Max

@@ -7,7 +7,7 @@ INSERT INTO t VALUES (1), (2), (3);
 -- With partition pruning enabled (default): MinMax and Partition should prune
 EXPLAIN indexes = 1 SELECT * FROM t WHERE x = 1
 SETTINGS use_partition_pruning = 1;
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.t)
     Indexes:
@@ -27,7 +27,7 @@ Expression ((Project names + Projection))
 -- With partition pruning disabled: both MinMax and Partition should show always true
 EXPLAIN indexes = 1 SELECT * FROM t WHERE x = 1
 SETTINGS use_partition_pruning = 0, use_skip_indexes = 0;
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + Change column names to column identifiers))
     ReadFromMergeTree (default.t)
     Indexes:

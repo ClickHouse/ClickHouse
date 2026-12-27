@@ -1,9 +1,9 @@
 -- 1. the FINAL read is distributed
-Expression ((Project names + Projection))
+Expression (Project names)
   MergingAggregated
     GatherExchange
       Aggregating
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromMergeTree (ParallelRead default.t_final_lanes)
 -- 2. results match the plain plan
 8000	319960000	2

@@ -1,9 +1,9 @@
 outer WHERE
 1
 1
-1
-1
-1
+0
+0
+0
 1
 2
 1
@@ -19,9 +19,9 @@ still pushed down
 2
 additional_table_filters
 1
-1
-1
-1
+0
+0
+0
 1
 2
 1

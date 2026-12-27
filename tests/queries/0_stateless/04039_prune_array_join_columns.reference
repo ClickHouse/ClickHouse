@@ -36,7 +36,7 @@ Expression (Project names)
 Header: n.a Int64
   Sorting (Sorting for ORDER BY)
   Header: tupleElement(__array_join_exp_1, \'a\'_String) Int64
-    Expression ((Before ORDER BY + Projection))
+    Expression (Projection)
     Header: tupleElement(__array_join_exp_1, \'a\'_String) Int64
       ArrayJoin (ARRAY JOIN)
       Header: __array_join_exp_1 Tuple(a Int64)
@@ -85,13 +85,13 @@ QUERY id: 0
               LIST id: 3, nodes: 2
                 COLUMN id: 4, column_name: __array_join_exp_1, result_type: Tuple(a Int64, b Int64), source_id: 5
                 CONSTANT id: 6, constant_value: \'a\', constant_value_type: String
-Expression ((Project names + (Before ORDER BY + Projection) [lifted up part]))
+Expression ((Project names + Projection [lifted up part]))
 Header: n.a Int64
         n.b Int64
   Sorting (Sorting for ORDER BY)
   Header: __array_join_exp_1 Tuple(a Int64, b Int64)
           tupleElement(__array_join_exp_1, \'a\'_String) Int64
-    Expression ((Before ORDER BY + Projection))
+    Expression (Projection)
     Header: __array_join_exp_1 Tuple(a Int64, b Int64)
             tupleElement(__array_join_exp_1, \'a\'_String) Int64
       ArrayJoin (ARRAY JOIN)
@@ -138,7 +138,7 @@ Header: n Tuple(a Int64, b Int64, c Int64)
   Sorting (Sorting for ORDER BY)
   Header: tupleElement(__array_join_exp_1, \'a\'_String) Int64
           __array_join_exp_1 Tuple(a Int64, b Int64, c Int64)
-    Expression ((Before ORDER BY + Projection))
+    Expression (Before ORDER BY)
     Header: tupleElement(__array_join_exp_1, \'a\'_String) Int64
             __array_join_exp_1 Tuple(a Int64, b Int64, c Int64)
       ArrayJoin (ARRAY JOIN)
@@ -230,11 +230,9 @@ Expression (Project names)
 Header: b Int64
   Sorting (Sorting for ORDER BY)
   Header: __array_join_exp_2 Int64
-    Expression ((Before ORDER BY + Projection))
+    ArrayJoin (ARRAY JOIN)
     Header: __array_join_exp_2 Int64
-      ArrayJoin (ARRAY JOIN)
-      Header: __array_join_exp_2 Int64
-        Expression ((DROP unused columns before ARRAY JOIN + (ARRAY JOIN actions + Change column names to column identifiers)))
-        Header: __array_join_exp_2 Array(Int64)
-          ReadFromMergeTree (default.t_two_arrays)
-          Header: b Array(Int64)
+      Expression ((DROP unused columns before ARRAY JOIN + (ARRAY JOIN actions + Change column names to column identifiers)))
+      Header: __array_join_exp_2 Array(Int64)
+        ReadFromMergeTree (default.t_two_arrays)
+        Header: b Array(Int64)

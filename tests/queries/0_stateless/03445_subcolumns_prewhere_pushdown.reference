@@ -1,4 +1,4 @@
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 Actions: INPUT : 0 -> x UInt64 : 0
          INPUT : 1 -> n Nullable(UInt32) : 1
          INPUT : 2 -> t Tuple(a UInt32, b UInt32) : 2
@@ -27,7 +27,7 @@ Positions: 3 4 0 1
 1	\N	(1,1)	{"a":1,"b":1}
 2	\N	(2,2)	{"a":2,"b":2}
 3	\N	(3,3)	{"a":3,"b":3}
-Expression ((Project names + Projection))
+Expression (Project names)
 Actions: INPUT : 0 -> __table1.x UInt64 : 0
          INPUT : 1 -> __table1.n Nullable(UInt32) : 1
          INPUT : 2 -> __table1.t Tuple(a UInt32, b UInt32) : 2
@@ -58,7 +58,7 @@ Positions: 4 0 1 2
 1	\N	(1,1)	{"a":1,"b":1}
 2	\N	(2,2)	{"a":2,"b":2}
 3	\N	(3,3)	{"a":3,"b":3}
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 Actions: INPUT : 0 -> x UInt64 : 0
          INPUT : 1 -> n Nullable(UInt32) : 1
          INPUT : 2 -> t Tuple(a UInt32, b UInt32) : 2
@@ -88,7 +88,7 @@ Positions: 3 4 0 1
 1	\N	(1,1)	{"a":1,"b":1}
 2	\N	(2,2)	{"a":2,"b":2}
 3	\N	(3,3)	{"a":3,"b":3}
-Expression ((Project names + Projection))
+Expression (Project names)
 Actions: INPUT : 0 -> __table1.x UInt64 : 0
          INPUT : 1 -> __table1.n Nullable(UInt32) : 1
          INPUT : 2 -> __table1.t Tuple(a UInt32, b UInt32) : 2
@@ -120,7 +120,7 @@ Positions: 4 0 1 2
 1	\N	(1,1)	{"a":1,"b":1}
 2	\N	(2,2)	{"a":2,"b":2}
 3	\N	(3,3)	{"a":3,"b":3}
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 Actions: INPUT : 0 -> x UInt64 : 0
          INPUT : 1 -> n Nullable(UInt32) : 1
          INPUT : 2 -> t Tuple(a UInt32, b UInt32) : 2
@@ -152,7 +152,7 @@ Positions: 3 4 0 1
 1	\N	(1,1)	{"a":1,"b":1}
 2	\N	(2,2)	{"a":2,"b":2}
 3	\N	(3,3)	{"a":3,"b":3}
-Expression ((Project names + Projection))
+Expression (Project names)
 Actions: INPUT : 0 -> __table1.x UInt64 : 0
          INPUT : 1 -> __table1.n Nullable(UInt32) : 1
          INPUT : 2 -> __table1.t Tuple(a UInt32, b UInt32) : 2

@@ -65,20 +65,18 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                Join
-                  Expression
-                    ReadFromMergeTree
-                  Expression
-                    ReadFromMemoryStorage
-              Expression
-                ReadFromMemoryStorage
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              Join
+                Expression
+                  ReadFromMergeTree
+                Expression
+                  ReadFromMemoryStorage
+            Expression
+              ReadFromMemoryStorage
+      ReadFromRemoteParallelReplicas
 --
 -- GROUP BY should work up to WithMergableStage
 with sub1 as (select x, y from tab1 where x != 2),
@@ -148,20 +146,18 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                Join
-                  Expression
-                    ReadFromMergeTree
-                  Expression
-                    ReadFromMemoryStorage
-              Expression
-                ReadFromMemoryStorage
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              Join
+                Expression
+                  ReadFromMergeTree
+                Expression
+                  ReadFromMemoryStorage
+            Expression
+              ReadFromMemoryStorage
+      ReadFromRemoteParallelReplicas
 --
 -- ORDER BY in sub1 : the ORDER BY is redundant and removed, so the query is fully pushed
 with sub1 as (select x, y from tab1 where x != 2 order by y),
@@ -195,20 +191,18 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                Join
-                  Expression
-                    ReadFromMergeTree
-                  Expression
-                    ReadFromMemoryStorage
-              Expression
-                ReadFromMemoryStorage
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              Join
+                Expression
+                  ReadFromMergeTree
+                Expression
+                  ReadFromMemoryStorage
+            Expression
+              ReadFromMemoryStorage
+      ReadFromRemoteParallelReplicas
 --
 -- RIGHT JOIN in sub3: sub3 -> WithMergableStage
 with sub1 as (select x, y from tab1 where x != 2),
@@ -285,20 +279,18 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                ReadFromMemoryStorage
-              Expression
-                Join
-                  Expression
-                    ReadFromMergeTree
-                  Expression
-                    ReadFromMemoryStorage
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              ReadFromMemoryStorage
+            Expression
+              Join
+                Expression
+                  ReadFromMergeTree
+                Expression
+                  ReadFromMemoryStorage
+      ReadFromRemoteParallelReplicas
 --
 -- Subqueries for IN allowed
 with sub1 as (select x, y from tab1 where x in (select number from numbers(16) where number != 2)),
@@ -332,22 +324,20 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                Join
-                  Expression
-                    CreatingSets
-                      Expression
-                        ReadFromMergeTree
-                  Expression
-                    ReadFromMemoryStorage
-              Expression
-                ReadFromMemoryStorage
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              Join
+                Expression
+                  CreatingSets
+                    Expression
+                      ReadFromMergeTree
+                Expression
+                  ReadFromMemoryStorage
+            Expression
+              ReadFromMemoryStorage
+      ReadFromRemoteParallelReplicas
 --
 -- Subqueries for IN are not allowed
 with sub1 as (select x, y from tab1 where x in (select number from numbers(16) where number != 2)),
@@ -467,20 +457,18 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                Join
-                  Expression
-                    ReadFromMergeTree
-                  Expression
-                    ReadFromMergeTree
-              Expression
-                ReadFromMergeTree
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              Join
+                Expression
+                  ReadFromMergeTree
+                Expression
+                  ReadFromMergeTree
+            Expression
+              ReadFromMergeTree
+      ReadFromRemoteParallelReplicas
 --
 -- GROUP BY should work up to WithMergableStage
 with sub1 as (select x, y from tab1 where x != 2),
@@ -550,20 +538,18 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                Join
-                  Expression
-                    ReadFromMergeTree
-                  Expression
-                    ReadFromMergeTree
-              Expression
-                ReadFromMergeTree
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              Join
+                Expression
+                  ReadFromMergeTree
+                Expression
+                  ReadFromMergeTree
+            Expression
+              ReadFromMergeTree
+      ReadFromRemoteParallelReplicas
 --
 -- ORDER BY in sub1 : the ORDER BY is redundant and removed, so the query is fully pushed
 with sub1 as (select x, y from tab1 where x != 2 order by y),
@@ -597,20 +583,18 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                Join
-                  Expression
-                    ReadFromMergeTree
-                  Expression
-                    ReadFromMergeTree
-              Expression
-                ReadFromMergeTree
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              Join
+                Expression
+                  ReadFromMergeTree
+                Expression
+                  ReadFromMergeTree
+            Expression
+              ReadFromMergeTree
+      ReadFromRemoteParallelReplicas
 --
 -- RIGHT JOIN in sub3: sub3 -> WithMergableStage
 with sub1 as (select x, y from tab1 where x != 2),
@@ -689,22 +673,20 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                ReadFromMergeTree
-              Expression
-                BuildRuntimeFilter
-                  Expression
-                    Join
-                      Expression
-                        ReadFromMergeTree
-                      Expression
-                        ReadFromMergeTree
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              ReadFromMergeTree
+            Expression
+              BuildRuntimeFilter
+                Expression
+                  Join
+                    Expression
+                      ReadFromMergeTree
+                    Expression
+                      ReadFromMergeTree
+      ReadFromRemoteParallelReplicas
 --
 -- Subqueries for IN allowed
 with sub1 as (select x, y from tab1 where x in (select number from numbers(16) where number != 2)),
@@ -738,22 +720,20 @@ select * from sub5 order by x;
 Expression
   Sorting
     Union
-      Expression
-        Sorting
-          Expression
-            Join
-              Expression
-                Join
-                  Expression
-                    CreatingSets
-                      Expression
-                        ReadFromMergeTree
-                  Expression
-                    ReadFromMergeTree
-              Expression
-                ReadFromMergeTree
-      Expression
-        ReadFromRemoteParallelReplicas
+      Sorting
+        Expression
+          Join
+            Expression
+              Join
+                Expression
+                  CreatingSets
+                    Expression
+                      ReadFromMergeTree
+                Expression
+                  ReadFromMergeTree
+            Expression
+              ReadFromMergeTree
+      ReadFromRemoteParallelReplicas
 --
 -- Subqueries for IN are not allowed
 with sub1 as (select x, y from tab1 where x in (select number from numbers(16) where number != 2)),

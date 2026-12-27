@@ -1,4 +1,4 @@
-Expression ((Project names + Projection))
+Expression (Project names)
 Actions: INPUT : 0 -> __table1.uid Int16 : 0
          INPUT : 1 -> __table1.name String : 1
          INPUT : 2 -> __table1.age Int16 : 2
@@ -73,7 +73,7 @@ Positions: 5 0 1 2 3
                    ALIAS name :: 1 -> __table3.name String : 0
           Positions: 0 2
             ReadFromMemoryStorage
-Expression ((Project names + Projection))
+Expression (Project names)
 Actions: INPUT : 0 -> __table1.uid Int16 : 0
          INPUT : 1 -> __table1.name String : 1
          INPUT : 2 -> __table1.age Int16 : 2
@@ -150,7 +150,7 @@ Positions: 5 0 1 2 3
                      ALIAS name :: 1 -> __table3.name String : 0
             Positions: 0 2
               ReadFromMemoryStorage
-Expression ((Project names + Projection))
+Expression (Project names)
 Actions: INPUT : 0 -> __table1.uid Int16 : 0
          INPUT : 1 -> __table1.name String : 1
          INPUT : 2 -> __table1.age Int16 : 2
@@ -227,7 +227,7 @@ Positions: 5 0 1 2 3
                      ALIAS name :: 1 -> __table3.name String : 0
             Positions: 0 2
               ReadFromMemoryStorage
-Expression ((Project names + Projection))
+Expression (Project names)
 Actions: INPUT : 0 -> __table1.uid Int16 : 0
          INPUT : 1 -> __table1.name String : 1
          INPUT : 2 -> __table1.age Int16 : 2

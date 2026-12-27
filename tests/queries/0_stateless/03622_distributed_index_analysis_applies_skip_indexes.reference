@@ -1,7 +1,7 @@
 100	200
 -- { echo }
 explain indexes=1 select * from test_1m where value > 800_000*100 settings distributed_index_analysis=0;
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test_1m)
   Indexes:
     PrimaryKey
@@ -26,7 +26,7 @@ select * from (
 ) where explain not like '%Address:%'
     and explain not like '%Parts send:%' and explain not like '%Parts received:%'
     and explain not like '%Granules send:%' and explain not like '%Granules received:%';
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test_1m)
   Indexes:
     PrimaryKey

@@ -19,20 +19,18 @@ SELECT count() FROM t_extract_common_pk WHERE k = 1 OR (k = 1 AND n = 1) SETTING
 -- The primary key must actually be used to prune granules, not merely avoid the exception.
 EXPLAIN indexes = 1
 SELECT count() FROM t_extract_common_pk WHERE (k = 1 AND n = 1) OR k = 1 SETTINGS optimize_extract_common_expressions = 1;
-Expression ((Project names + Projection))
-  Aggregating
-    Expression (Before GROUP BY)
-      Filter ((WHERE + Change column names to column identifiers))
-        ReadFromMergeTree (default.t_extract_common_pk)
-        Indexes:
-          PrimaryKey
-            Keys:
-              k
-            Condition: (k in [1, 1])
-            Parts: 1/1
-            Granules: 2/100
-            Search Algorithm: binary search
-          Ranges: 1
+Aggregating
+  Filter ((WHERE + Change column names to column identifiers))
+    ReadFromMergeTree (default.t_extract_common_pk)
+    Indexes:
+      PrimaryKey
+        Keys:
+          k
+        Condition: (k in [1, 1])
+        Parts: 1/1
+        Granules: 2/100
+        Search Algorithm: binary search
+      Ranges: 1
 -- The widening is only value-preserving, not type-preserving, so it must not be dropped where
 -- the enclosing function observes the argument's type. `isNullable(CAST(k, 'Nullable(UInt32)'))`
 -- is 1 for every row: if index analysis dropped the CAST here it would re-fold `isNullable` over

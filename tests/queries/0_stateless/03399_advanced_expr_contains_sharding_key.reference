@@ -1,10 +1,10 @@
 query plan of GROUP BY sharding key
 ReadFromRemote (Read from remote replica)
-Expression ((Project names + Projection))
+Expression (Projection)
   MergingAggregated
     ReadFromRemote (Read from remote replica)
 ReadFromRemote (Read from remote replica)
-Expression ((Project names + Projection))
+Expression (Projection)
   MergingAggregated
     ReadFromRemote (Read from remote replica)
 query plan of DISTINCT sharding key
@@ -20,10 +20,8 @@ query plan of LIMIT BY sharding key
 ReadFromRemote (Read from remote replica)
 Expression (Project names)
   LimitBy
-    Expression (Before LIMIT BY)
-      ReadFromRemote (Read from remote replica)
+    ReadFromRemote (Read from remote replica)
 ReadFromRemote (Read from remote replica)
 Expression (Project names)
   LimitBy
-    Expression (Before LIMIT BY)
-      ReadFromRemote (Read from remote replica)
+    ReadFromRemote (Read from remote replica)

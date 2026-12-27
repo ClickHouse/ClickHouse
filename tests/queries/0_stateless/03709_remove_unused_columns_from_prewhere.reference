@@ -1,4 +1,4 @@
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 Header: accountId Int64
         country String
   ReadFromMergeTree (default.test)
@@ -7,7 +7,7 @@ Header: accountId Int64
           source_type String
           country String
 -----
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
 Header: accountId Int64
         country String
   ReadFromMergeTree (default.test)

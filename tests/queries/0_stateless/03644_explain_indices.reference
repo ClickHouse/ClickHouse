@@ -1,4 +1,4 @@
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test_indexed)
   Indexes:
     PrimaryKey

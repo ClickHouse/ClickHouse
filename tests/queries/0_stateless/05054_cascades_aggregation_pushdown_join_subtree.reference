@@ -1,5 +1,5 @@
 -- canary 1: variant A onto the join subtree (case 1\'s query)
-Expression ((Project names + (Before ORDER BY + Projection)))
+Expression ((Project names + Projection))
   Sorting
     Aggregating
       JoinLogical (Local HashJoin  swapped)
@@ -15,7 +15,7 @@ Expression ((Project names + (Before ORDER BY + Projection)))
                 Expression (Change column names to column identifiers)
                   ReadFromMergeTree (ReplicatedRead default.t_corr_right_uniq)
 -- canary 2: variant B onto the subtree cascades into a second variant-A pushdown (case 2\'s query)
-Expression ((Project names + (Before ORDER BY + Projection)))
+Expression ((Project names + Projection))
   Sorting
     Aggregating
       JoinLogical (Local HashJoin  swapped)
@@ -33,7 +33,7 @@ Expression ((Project names + (Before ORDER BY + Projection)))
                     Filter ((Apply runtime join filter + Change column names to column identifiers))
                       ReadFromMergeTree (ReplicatedRead default.t_corr_right_uniq)
 -- canary 3: repeated variant B through two LEFT SEMI joins (case 3\'s query)
-Expression ((Project names + (Before ORDER BY + Projection)))
+Expression ((Project names + Projection))
   Sorting
     JoinLogical (Local HashJoin  swapped)
       BuildRuntimeFilter (Build runtime join filter on __table2.k)

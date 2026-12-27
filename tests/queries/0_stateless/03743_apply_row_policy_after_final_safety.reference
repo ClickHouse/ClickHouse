@@ -14,8 +14,8 @@
 1	public
 
 --- EXPLAIN actions=1, apply_row_policy_after_final=1: deferred filter lines
-        Deferred filters (applied after FINAL)
-          Deferred row level filter column: equals(deleted, 0_UInt8)
-          Deferred prewhere filter column: equals(key, 12345_UInt16)
+      Deferred filters (applied after FINAL)
+        Deferred row level filter column: equals(deleted, 0_UInt8)
+        Deferred prewhere filter column: equals(key, 12345_UInt16)
 --- EXPLAIN actions=1, apply_row_policy_after_final=0: no deferral expected
 0

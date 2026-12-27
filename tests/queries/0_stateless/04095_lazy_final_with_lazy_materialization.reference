@@ -23,9 +23,8 @@ Expression (((Project names + (Before ORDER BY + Projection) [lifted up part]) +
               InputSelector
                 LazyFinalKeyAnalysis
                   CreatingSet
-                    Expression
-                      Filter
-                        ReadFromMergeTree (default.t_lazy_both)
+                    Filter
+                      ReadFromMergeTree (default.t_lazy_both)
                 Filter
                   JoinLazyColumnsStep
                     LazyReadReplacingFinal

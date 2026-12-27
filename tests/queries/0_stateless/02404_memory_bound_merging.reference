@@ -112,14 +112,12 @@ ExpressionTransform
       MergeSortingTransform × 4
         LimitsCheckingTransform × 4
           PartialSortingTransform × 4
-            (Expression)
-            ExpressionTransform × 4
-              (MergingAggregated)
-              Resize 4 → 4
-                MergingAggregatedBucketTransform × 4
-                  Resize 1 → 4
-                    GroupingAggregatedTransform 3 → 1
-                      (ReadFromParallelReplicas)
+            (MergingAggregated)
+            Resize 4 → 4
+              MergingAggregatedBucketTransform × 4
+                Resize 1 → 4
+                  GroupingAggregatedTransform 3 → 1
+                    (ReadFromParallelReplicas)
 select replaceOne(explain, 'ReadFromRemoteParallelReplicas', 'ReadFromParallelReplicas') from (explain pipeline select a from pr_t group by a order by a limit 5 offset 500) SETTINGS parallel_replicas_local_plan=1;
 (Expression)
 ExpressionTransform
@@ -130,24 +128,22 @@ ExpressionTransform
       MergeSortingTransform × 4
         LimitsCheckingTransform × 4
           PartialSortingTransform × 4
-            (Expression)
-            ExpressionTransform × 4
-              (MergingAggregated)
-              MergingAggregatedBucketTransform × 4
-                Resize 1 → 4
-                  FinishAggregatingInOrderTransform 3 → 1
-                    (Union)
-                      (Aggregating)
-                      SortingAggregatedForMemoryBoundMergingTransform 4 → 1
-                        MergingAggregatedBucketTransform × 4
-                          Resize 1 → 4
-                            FinishAggregatingInOrderTransform 4 → 1
-                              AggregatingInOrderTransform × 4
-                                (Expression)
-                                ExpressionTransform × 4
-                                  (ReadFromMergeTree)
-                                  MergeTreeSelect(pool: ReadPoolParallelReplicasInOrder, algorithm: InOrder) × 4 0 → 1
-                      (ReadFromParallelReplicas)
+            (MergingAggregated)
+            MergingAggregatedBucketTransform × 4
+              Resize 1 → 4
+                FinishAggregatingInOrderTransform 3 → 1
+                  (Union)
+                    (Aggregating)
+                    SortingAggregatedForMemoryBoundMergingTransform 4 → 1
+                      MergingAggregatedBucketTransform × 4
+                        Resize 1 → 4
+                          FinishAggregatingInOrderTransform 4 → 1
+                            AggregatingInOrderTransform × 4
+                              (Expression)
+                              ExpressionTransform × 4
+                                (ReadFromMergeTree)
+                                MergeTreeSelect(pool: ReadPoolParallelReplicasInOrder, algorithm: InOrder) × 4 0 → 1
+                    (ReadFromParallelReplicas)
 select a, count() from pr_t group by a order by a limit 5 offset 500;
 500	1000
 501	1000

@@ -2,7 +2,7 @@ auto_minmax_index_a	minmax()	a	Implicit	1
 auto_minmax_index_b	minmax()	b	Implicit	1
 auto_minmax_index_a	minmax()	a	Implicit	1
 auto_minmax_index_b	minmax()	b	Implicit	1
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.test_alter)
   Indexes:
     PrimaryKey

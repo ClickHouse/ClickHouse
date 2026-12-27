@@ -1,4 +1,4 @@
-Expression (((Project names + Projection) + Post Join Actions))
+Expression ((Project names + Post Join Actions))
   Join (JOIN FillRightFirst)
     Expression ((Left Pre Join Actions + Post Join Actions))
       Join (JOIN FillRightFirst)

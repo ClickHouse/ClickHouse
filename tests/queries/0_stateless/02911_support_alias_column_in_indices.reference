@@ -1,4 +1,4 @@
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + (Change column names to column identifiers + Compute alias columns)))
     ReadFromMergeTree (default.test1)
     Indexes:
@@ -16,7 +16,7 @@ Expression ((Project names + Projection))
         Parts: 1/1
         Granules: 1/1
       Ranges: 1
-Expression ((Project names + Projection))
+Expression (Project names)
   Filter ((WHERE + (Change column names to column identifiers + Compute alias columns)))
     ReadFromMergeTree (default.test2)
     Indexes:

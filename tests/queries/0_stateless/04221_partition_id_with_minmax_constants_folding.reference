@@ -2,7 +2,7 @@
 1	2
 2	4
 == explain ==
-Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+Expression ((Project names + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (default.partition_id_with_minmax_folding)
   Indexes:
     Min-Max

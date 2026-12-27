@@ -52,12 +52,12 @@ Expression ((Project names + Projection))
       MergingAggregated (merge)
         GatherExchange
           Aggregating (partial)
-            Expression ((Before GROUP BY + Change column names to column identifiers))
+            Expression (Change column names to column identifiers)
               ReadFromMergeTree (default.t_shuffle_bucket_order)
       MergingAggregated (merge)
         GatherExchange
           Aggregating (partial)
-            Expression ((Before GROUP BY + Change column names to column identifiers))
+            Expression (Change column names to column identifiers)
               ReadFromMergeTree (default.t_shuffle_bucket_order)
 7	600056
 7	600056
@@ -68,12 +68,12 @@ Expression ((Project names + Projection))
       GatherExchange
         Aggregating
           ShuffleExchange (by hash([__table1.k]))
-            Expression ((Before GROUP BY + Change column names to column identifiers))
+            Expression (Change column names to column identifiers)
               ReadFromMergeTree (default.t_shuffle_bucket_order)
       GatherExchange
         Aggregating
           ShuffleExchange (by hash([__table1.k]))
-            Expression ((Before GROUP BY + Change column names to column identifiers))
+            Expression (Change column names to column identifiers)
               ReadFromMergeTree (default.t_shuffle_bucket_order)
 -- complete stage: the shuffle scatter stays
 GatherExchange
@@ -81,14 +81,14 @@ GatherExchange
     MergingAggregated (merge)
       ShuffleExchange (by hash([__table1.k]))
         Aggregating (partial)
-          Expression ((Before GROUP BY + Change column names to column identifiers))
+          Expression (Change column names to column identifiers)
             ReadFromMergeTree (default.t_shuffle_bucket_order)
 -- complete stage under the force setting: the shuffle scatter stays
 GatherExchange
   Expression ((Project names + Projection))
     Aggregating
       ShuffleExchange (by hash([__table1.k]))
-        Expression ((Before GROUP BY + Change column names to column identifiers))
+        Expression (Change column names to column identifiers)
           ReadFromMergeTree (default.t_shuffle_bucket_order)
 -- promise from distributed_aggregation_memory_efficient alone
 Expression ((Project names + Projection))
@@ -97,12 +97,12 @@ Expression ((Project names + Projection))
       MergingAggregated (merge)
         GatherExchange
           Aggregating (partial)
-            Expression ((Before GROUP BY + Change column names to column identifiers))
+            Expression (Change column names to column identifiers)
               ReadFromMergeTree (default.t_shuffle_bucket_order)
       MergingAggregated (merge)
         GatherExchange
           Aggregating (partial)
-            Expression ((Before GROUP BY + Change column names to column identifiers))
+            Expression (Change column names to column identifiers)
               ReadFromMergeTree (default.t_shuffle_bucket_order)
 -- promise from enable_memory_bound_merging_of_aggregation_results alone
 MergingAggregated

@@ -51,7 +51,7 @@ b	1	1	0	83333
 1	0	250000	0
 1	0	250000	0
 -- distributed plan shows the specialization with its constant arguments
-Expression ((Project names + (Before ORDER BY + Projection) [lifted up part]))
+Expression ((Project names + Projection [lifted up part]))
 Actions: INPUT : 0 -> sum(__table1.v) UInt64 : 0
          INPUT : 1 -> __table1.k1 String : 1
          INPUT : 2 -> __grouping_set UInt64 : 2
@@ -67,7 +67,7 @@ Positions: 0 5 6
     Sorting (Sorting for ORDER BY)
     Sort description: __table1.k1 ASC
       ScatterExchange (any scatter)
-        Expression ((Before ORDER BY + Projection))
+        Expression (Projection)
         Actions: INPUT :: 0 -> __table1.k1 String : 0
         Positions: 0
           Rollup
@@ -86,7 +86,7 @@ Positions: 0 5 6
                       Arguments: __table1.v
                 Skip merging: 0
                   ScatterExchange (any)
-                    Expression ((Before GROUP BY + Change column names to column identifiers))
+                    Expression (Change column names to column identifiers)
                     Actions: INPUT : 0 -> k1 String : 0
                              INPUT : 1 -> v UInt64 : 1
                              ALIAS k1 :: 0 -> __table1.k1 String : 2
