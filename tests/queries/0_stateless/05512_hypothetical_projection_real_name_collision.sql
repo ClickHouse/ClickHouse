@@ -1,4 +1,4 @@
--- a real projection added later under the name of a hypothetical one makes the hypothetical one not applicable
+-- a real projection added later under the name of a hypothetical one makes EXPLAIN WHATIF fail with the error of ADD PROJECTION
 
 SET enable_parallel_replicas = 0, optimize_use_projections = 1;
 
@@ -11,6 +11,6 @@ SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_name WHERE b = 1) WHER
 
 ALTER TABLE t_name ADD PROJECTION p (SELECT a, b ORDER BY a);
 ALTER TABLE t_name MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
-SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_name WHERE b = 1) WHERE explain LIKE '  status:%' OR explain LIKE '  reason:%';
+SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t_name WHERE b = 1) WHERE explain LIKE '  status:%'; -- { serverError ILLEGAL_PROJECTION }
 
 DROP TABLE t_name;

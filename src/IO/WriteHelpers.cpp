@@ -299,7 +299,8 @@ NO_INLINE size_t writeFloatTextFastPathFloat32Rounded(Float32 f32, int16_t exp, 
     char * start = buffer;
     if (raw < 0)
     {
-        *buffer++ = '-';
+        *buffer = '-';
+        ++buffer;
         raw = -raw;
     }
     UInt32 v = static_cast<UInt32>(raw);
@@ -346,7 +347,8 @@ NO_INLINE size_t writeFloatTextFastPathFloat64Rounded(Float64 f64, int16_t exp, 
     char * start = buffer;
     if (raw < 0)
     {
-        *buffer++ = '-';
+        *buffer = '-';
+        ++buffer;
         raw = -raw;
     }
     UInt64 v = static_cast<UInt64>(raw);
@@ -682,7 +684,12 @@ constexpr auto json_string_stop_sets = []
 
 void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, const FormatSettings & settings)
 {
-    const auto & stop = json_string_stop_sets[settings.json.escape_forward_slashes];
+    writeJSONStringWithSlashEscaping(begin, end, buf, settings.json.escape_forward_slashes);
+}
+
+void writeJSONStringWithSlashEscaping(const char * begin, const char * end, WriteBuffer & buf, bool escape_forward_slashes)
+{
+    const auto & stop = json_string_stop_sets[escape_forward_slashes];
 
     writeChar('"', buf);
 
@@ -722,7 +729,7 @@ void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, co
                 buf.write("\\\\", 2);
                 break;
             case '/':
-                if (settings.json.escape_forward_slashes)
+                if (escape_forward_slashes)
                     buf.write("\\/", 2);
                 else
                     writeChar('/', buf);

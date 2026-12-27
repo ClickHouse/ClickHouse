@@ -55,6 +55,7 @@
             <check_not_exists>1</check_not_exists>
             <create_if_not_exists>1</create_if_not_exists>
             <remove_recursive>1</remove_recursive>
+            <increment>1</increment>
         </feature_flags>
     </keeper_server>
 </clickhouse>

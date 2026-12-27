@@ -8,10 +8,12 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
+#include <Common/IntervalKind.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
@@ -57,10 +59,7 @@ public:
     const DataTypes & getArgumentTypes() const override { return argument_types; }
     const DataTypePtr & getResultType() const override { return slots[steps.back().result].type; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
-    {
-        return steps.front().function->isSuitableForShortCircuitArgumentsExecution(arguments);
-    }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
 
     ExecutableFunctionPtr prepare(const ColumnsWithTypeAndName &) const override { return std::make_unique<Executable>(name, slots, steps); }
 
@@ -197,6 +196,38 @@ public:
             widened = makeNullable(widened);
         const size_t target = constant(make_intrusive<DataTypeString>(), Field(widened->getName()));
         return step("CAST", {slot, target});
+    }
+
+    /// Appends a step converting an `Int64` slot counting ticks of a fixed-length interval kind
+    /// into nanoseconds. The result is `Int128`: a timespan of a coarser kind can count more
+    /// nanoseconds than `Int64` holds, and a wrapped product would flip the value's sign. Nanosecond
+    /// ticks are widened too, so that arithmetic between them cannot wrap either.
+    size_t toNanoseconds(size_t slot, const IntervalKind & kind)
+    {
+        if (kind.toAvgNanoseconds() == 1)
+            return widenToInt128(slot);
+        const size_t ticks = constant(make_intrusive<DataTypeInt128>(), Field(Int128(kind.toAvgNanoseconds())));
+        return step("multiply", {slot, ticks});
+    }
+
+    /// Appends a step widening an `Int64` slot to `Int128`, so that arithmetic on timespan ticks of
+    /// the same kind cannot wrap either.
+    size_t widenToInt128(size_t slot)
+    {
+        if (WhichDataType(removeNullable(slots[slot].type)).isInt128())
+            return slot;
+        const String target = slots[slot].type->isNullable() ? "Nullable(Int128)" : "Int128";
+        return step("CAST", {slot, constant(make_intrusive<DataTypeString>(), Field(target))});
+    }
+
+    /// Appends a step narrowing an integer slot back to the `Int64` an interval stores. A value
+    /// that does not fit throws rather than wrapping around.
+    size_t narrowToInt64(size_t slot)
+    {
+        if (WhichDataType(removeNullable(slots[slot].type)).isInt64())
+            return slot;
+        const String target = slots[slot].type->isNullable() ? "Nullable(Int64)" : "Int64";
+        return step("accurateCast", {slot, constant(make_intrusive<DataTypeString>(), Field(target))});
     }
 
     FunctionBasePtr finish(String name, const ColumnsWithTypeAndName & arguments) &&
