@@ -20,8 +20,7 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
-    /// The selectors which don't store the metric name register the tags for the identifier `(<scope>, id)`, because an identifier can have
-    /// only one set of tags in the query context, and another selector of the query can register all the tags for `id`.
+    /// An identifier can have only one set of tags in the query context, so the tags without `__name__` are registered for `(<scope>, id)`.
     constexpr UInt64 WITHOUT_METRIC_NAME_SCOPE = 1;
 
     ASTPtr isStaleMarker(ASTPtr value)
