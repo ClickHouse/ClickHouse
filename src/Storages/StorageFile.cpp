@@ -98,6 +98,8 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 #include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <filesystem>
 #include <shared_mutex>
@@ -176,7 +178,6 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int CANNOT_APPEND_TO_FILE;
     extern const int CANNOT_OPEN_FILE;
-    extern const int CANNOT_CLOSE_FILE;
     extern const int CANNOT_EXTRACT_TABLE_STRUCTURE;
     extern const int CANNOT_DETECT_FORMAT;
     extern const int CANNOT_COMPILE_REGEXP;
@@ -4428,7 +4429,8 @@ public:
         const std::optional<FormatSettings> & format_settings_,
         const String & format_name_,
         const ContextPtr & context_,
-        int flags_)
+        int flags_,
+        int * claimed_fd_ = nullptr)
         : SinkToStorage(std::make_shared<const Block>(metadata_snapshot_->getSampleBlock())), WithContext(context_)
         , metadata_snapshot(metadata_snapshot_)
         , table_name_for_log(table_name_for_log_)
@@ -4444,7 +4446,7 @@ public:
     {
         if (!lock)
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Lock timeout exceeded");
-        initialize();
+        initialize(claimed_fd_);
     }
 
     ~StorageFileSink() override
@@ -4453,12 +4455,18 @@ public:
             cancelBuffers();
     }
 
-    void initialize()
+    /// `claimed_fd`, if set, is a descriptor of `path` opened and locked by `claimFileForWrite`. The buffer takes
+    /// its ownership (and sets it to -1), so the lock is held until the file is closed.
+    void initialize(int * claimed_fd = nullptr)
     {
         std::unique_ptr<WriteBufferFromFileDescriptor> naked_buffer;
         if (use_table_fd)
         {
             naked_buffer = std::make_unique<WriteBufferFromFileDescriptor>(table_fd, DBMS_DEFAULT_BUFFER_SIZE);
+        }
+        else if (claimed_fd && *claimed_fd >= 0)
+        {
+            naked_buffer = std::make_unique<WriteBufferFromFile>(*claimed_fd, path, DBMS_DEFAULT_BUFFER_SIZE);
         }
         else
         {
@@ -4660,6 +4668,41 @@ void StorageFile::checkInsertIsAllowed(ContextPtr) const
     throwIfReadOnly();
 }
 
+/// Claims `path` for one writer of a format that does not support appends: opens it, creating it if needed, and takes
+/// an exclusive `flock` on it. Returns the descriptor if the lock is acquired and the file is empty, and -1 if the
+/// file is not empty or another writer holds the lock. The lock lives as long as the descriptor, so a concurrent
+/// writer - in this or another process - does not take the same file while it is written, even if it is still empty.
+static int claimFileForWrite(const String & path)
+{
+    int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    if (fd < 0)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open file {}", path);
+
+    bool claimed = false;
+    SCOPE_EXIT(
+    {
+        if (!claimed)
+            ::close(fd);
+    });
+
+    if (0 != ::flock(fd, LOCK_EX | LOCK_NB))
+    {
+        if (errno == EWOULDBLOCK)
+            return -1;
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot lock file {}", path);
+    }
+
+    struct stat stat_buf;
+    if (0 != ::fstat(fd, &stat_buf))
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat file {}", path);
+
+    if (stat_buf.st_size != 0)
+        return -1;
+
+    claimed = true;
+    return fd;
+}
+
 SinkToStoragePtr StorageFile::write(
     const ASTPtr & query,
     const StorageMetadataPtr & metadata_snapshot,
@@ -4716,6 +4759,12 @@ SinkToStoragePtr StorageFile::write(
 
     String path;
     std::optional<String> path_to_publish;
+    int claimed_fd = -1;
+    SCOPE_EXIT(
+    {
+        if (claimed_fd >= 0)
+            ::close(claimed_fd);
+    });
     if (!paths.empty())
     {
         if (is_path_with_globs)
@@ -4726,45 +4775,48 @@ SinkToStoragePtr StorageFile::write(
         path = paths.front();
         fs::create_directories(pathFromString(path).parent_path());
 
-        std::error_code error_code;
-        if (!context->getSettingsRef()[Setting::engine_file_truncate_on_insert] && !is_path_with_globs
-            && !FormatFactory::instance().checkIfFormatSupportAppend(format_name, context, format_settings)
-            && fs::file_size(pathFromString(path), error_code) != 0 && !error_code)
+        const auto & settings = context->getSettingsRef();
+        if (!settings[Setting::engine_file_truncate_on_insert]
+            && !FormatFactory::instance().checkIfFormatSupportAppend(format_name, context, format_settings))
         {
-            if (context->getSettingsRef()[Setting::engine_file_allow_create_multiple_files])
+            if (settings[Setting::engine_file_allow_create_multiple_files])
             {
-                auto pos = path.find_first_of('.', path.find_last_of('/'));
-                size_t index = paths.size();
-                String new_path;
-                while (true)
+                /// Take the first file that is empty and not being written: the base path, then `name.N.ext` names.
+                /// A check of the size or existence followed by a later open is racy: concurrent
+                /// `INSERT INTO FUNCTION file` queries each get their own StorageFile, so they don't share
+                /// the lock above, and could pick the same file and overwrite or corrupt each other's data.
+                claimed_fd = claimFileForWrite(path);
+                if (claimed_fd < 0)
                 {
-                    new_path = path.substr(0, pos) + "." + std::to_string(index) + (pos == std::string::npos ? "" : path.substr(pos));
-                    ++index;
-
-                    /// Claim the name atomically. Checking with `fs::exists` and opening later is racy: concurrent
-                    /// `INSERT INTO FUNCTION file` queries each get their own StorageFile, so they don't share
-                    /// the lock above and could pick the same name and overwrite each other's data.
-                    int fd = ::open(new_path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
-                    if (fd >= 0)
+                    auto pos = path.find_first_of('.', path.find_last_of('/'));
+                    size_t index = paths.size();
+                    String new_path;
+                    do
                     {
-                        if (0 != ::close(fd))
-                            ErrnoException::throwFromPath(ErrorCodes::CANNOT_CLOSE_FILE, new_path, "Cannot close file {}", new_path);
-                        break;
+                        new_path = path.substr(0, pos) + "." + std::to_string(index) + (pos == std::string::npos ? "" : path.substr(pos));
+                        ++index;
+                        claimed_fd = claimFileForWrite(new_path);
                     }
-                    if (errno != EEXIST)
-                        ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, new_path, "Cannot create file {}", new_path);
+                    while (claimed_fd < 0);
+
+                    path = new_path;
+                    std::lock_guard paths_lock{paths_mutex};
+                    if (std::find(paths.begin(), paths.end(), new_path) == paths.end())
+                        path_to_publish = std::move(new_path);
                 }
-                path = new_path;
-                path_to_publish = std::move(new_path);
             }
             else
-                throw Exception(
-                    ErrorCodes::CANNOT_APPEND_TO_FILE,
-                    "File {} already exists and data cannot be appended to this file as the {} format doesn't support appends."
-                    " You can enable truncate on insertion with the `engine_file_truncate_on_insert` setting,"
-                    " or you can configure ClickHouse to create a new file "
-                    "on each insert by enabling the setting `engine_file_allow_create_multiple_files`",
-                    path, format_name);
+            {
+                std::error_code error_code;
+                if (fs::file_size(pathFromString(path), error_code) != 0 && !error_code)
+                    throw Exception(
+                        ErrorCodes::CANNOT_APPEND_TO_FILE,
+                        "File {} already exists and data cannot be appended to this file as the {} format doesn't support appends."
+                        " You can enable truncate on insertion with the `engine_file_truncate_on_insert` setting,"
+                        " or you can configure ClickHouse to create a new file "
+                        "on each insert by enabling the setting `engine_file_allow_create_multiple_files`",
+                        path, format_name);
+            }
         }
     }
 
@@ -4780,7 +4832,8 @@ SinkToStoragePtr StorageFile::write(
         format_settings,
         format_name,
         context,
-        flags);
+        flags,
+        &claimed_fd);
 
     /// A reader that cannot stat a path throws, so `paths` may only name the file once it exists.
     if (path_to_publish)
