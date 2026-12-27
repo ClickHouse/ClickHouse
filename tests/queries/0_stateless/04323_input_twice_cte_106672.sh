@@ -43,6 +43,18 @@ echo '{"id": 4, "name": "ok_materialized"}' | ${CLICKHOUSE_CURL} -sS \
     "${CLICKHOUSE_URL}&query=${Q4}" \
     --data-binary @-
 
+echo '--- materialized input() shared across UNION ALL: allowed'
+Q5=$(urlencode "INSERT INTO $TABLE SETTINGS enable_materialized_cte = 1 WITH data AS MATERIALIZED (SELECT * FROM input('id UInt64, name String')) SELECT * FROM data UNION ALL SELECT * FROM data FORMAT JSONEachRow")
+echo '{"id": 5, "name": "union"}' | $CLICKHOUSE_CURL -sS \
+    "$CLICKHOUSE_URL&query=$Q5" \
+    --data-binary @-
+
+echo '--- two distinct input() calls across UNION ALL: rejected'
+Q6=$(urlencode "INSERT INTO $TABLE SELECT * FROM input('id UInt64, name String') UNION ALL SELECT * FROM input('id UInt64, name String') FORMAT JSONEachRow")
+echo '{"id": 6, "name": "duplicate"}' | $CLICKHOUSE_CURL -sS \
+    "$CLICKHOUSE_URL&query=$Q6" \
+    --data-binary @- 2>&1 | grep -oE 'INVALID_USAGE_OF_INPUT|LOGICAL_ERROR' | head -1
+
 echo '--- final rows'
 ${CLICKHOUSE_CLIENT} --query "SELECT id, name FROM ${TABLE} ORDER BY id"
 
