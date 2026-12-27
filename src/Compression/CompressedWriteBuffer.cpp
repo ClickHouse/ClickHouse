@@ -81,6 +81,11 @@ void CompressedWriteBuffer::nextImpl()
 
     CityHash_v1_0_2::uint128 checksum = CityHash_v1_0_2::CityHash128(compressed_ptr, compressed_size);
 
+    /// Before the block is written: this can throw, and a block that is written cannot be taken back.
+    if (remember_block_sizes)
+        block_sizes.push_back(CompressedBlockSizes{
+            .compressed_size = compressed_size + static_cast<UInt32>(sizeof(checksum)), .decompressed_size = decompressed_size});
+
     writeBinaryLittleEndian(checksum.low64, out);
     writeBinaryLittleEndian(checksum.high64, out);
 

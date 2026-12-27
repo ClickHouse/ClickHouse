@@ -4,7 +4,9 @@
 
 #include <IO/WriteBuffer.h>
 #include <IO/BufferWithOwnMemory.h>
+#include <Compression/CompressedBlockSizes.h>
 #include <Compression/ICompressionCodec.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -51,6 +53,11 @@ public:
     /// Returns the buffer that compressed data is written into.
     WriteBuffer * getNestedBuffer() const { return &out; }
 
+    /// Makes the buffer remember the sizes of the blocks that it writes after this call. With them a reader finds
+    /// a block of the output without reading the blocks before it.
+    void rememberBlockSizes() { remember_block_sizes = true; }
+    const VectorWithMemoryTracking<CompressedBlockSizes> & getBlockSizes() const { return block_sizes; }
+
 private:
     void nextImpl() override;
     /// finalize call does not affect the out buffer.
@@ -69,6 +76,9 @@ private:
     size_t requested_buf_size;
 
     PODArray<char> compressed_buffer;
+
+    bool remember_block_sizes = false;
+    VectorWithMemoryTracking<CompressedBlockSizes> block_sizes;
 };
 
 }
