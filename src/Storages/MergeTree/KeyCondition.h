@@ -281,7 +281,8 @@ public:
 
     /// Whether a `Bool` or `SimpleAggregateFunction(f, Bool)` of a set element sits where the key has neither, e.g. the
     /// first field of a `Tuple(Bool, Bool)` element over a `Tuple(UInt16, Bool)` key. `Set::execute` casts the key into
-    /// such an element, which matches every nonzero value, while the element cast into the key names only 1.
+    /// such an element, which matches every nonzero value, while the element cast into the key names only 1. A `Decimal`,
+    /// `Time64` or `DateTime64` key is not such a key: `Set::execute` does not match its values other than 0 and 1.
     static bool setElementHasBoolOverNonBoolKey(const DataTypePtr & element_type, const DataTypePtr & key_type);
 
     static std::optional<Range> applyMonotonicFunctionsChainToRange(

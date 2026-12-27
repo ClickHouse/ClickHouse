@@ -9450,7 +9450,12 @@ bool KeyCondition::setElementHasBoolOverNonBoolKey(const DataTypePtr & element_t
     const auto key = removeLowCardinalityAndNullable(key_type);
 
     if (is_bool(*element))
-        return !is_bool(*key);
+    {
+        /// `Set::execute` marks a `Decimal`, `Time64` or `DateTime64` value that the cast to `Bool` changes as not a
+        /// member (see `getDateTime64CastLossMap`), so only 0 and 1 match there, as the element cast into the key says.
+        const WhichDataType which_key(*key);
+        return !is_bool(*key) && !which_key.isDecimal() && !which_key.isTime64() && !which_key.isDateTime64();
+    }
 
     const auto * element_tuple = typeid_cast<const DataTypeTuple *>(element.get());
     const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key.get());
