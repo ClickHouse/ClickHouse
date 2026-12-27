@@ -28,6 +28,16 @@ SELECT
 FROM remote('127.0.0.{1,2}', numbers(10)) GROUP BY a, b ORDER BY a, b
 SETTINGS prefer_localhost_replica = 0, group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0;
 
+-- Shard 1 buckets by one flag and the number, shard 2 by both flags: merging these buckets would return a group twice.
+SELECT
+    number NOT IN (SELECT number FROM numbers(10) WHERE number = shardNum()) AS a,
+    number NOT IN (SELECT number FROM numbers(10) WHERE number = toUInt32(1)) AS b,
+    number,
+    count()
+FROM remote('127.0.0.{1,2}', numbers(10)) GROUP BY a, b, number
+SETTINGS prefer_localhost_replica = 0, group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 0,
+    max_bytes_before_external_group_by = 10000000000, distributed_aggregation_memory_efficient = 1, serialize_query_plan = 0; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+
 DROP TABLE IF EXISTS t_local;
 DROP TABLE IF EXISTS t_dist;
 CREATE TABLE t_local (x UInt64) ENGINE = MergeTree ORDER BY x;
