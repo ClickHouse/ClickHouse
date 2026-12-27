@@ -47,3 +47,9 @@ SELECT studentTCDF(-1e155, 1) / (atan(1e-155) / pi()), studentTCDF(1e155, 1);
 SELECT round(studentTCDF(-1e155, 0.01), 14), round(studentTCDF(1e155, 0.01), 14);
 SELECT round(studentTCDF(-1e200, 0.5) / (studentTCDF(-1e100, 0.5) * 1e-50), 12);
 SELECT studentTCDF(-1e200, 5), studentTCDF(1e200, 5), studentTCDF(-1e300, 1e10);
+
+-- Far tails at the boundaries of the positive Float64 range of the degrees of freedom: huge `df`, and
+-- the smallest subnormal `df`, for which `df / 2` underflows to zero.
+SELECT studentTCDF(-1e308, 1e308), studentTCDF(1e308, 1e308);
+SELECT round(studentTCDF(-1, 5e-324), 12), round(studentTCDF(1, 5e-324), 12), round(studentTCDF(-1e300, 5e-324), 12), round(studentTCDF(1e300, 5e-324), 12);
+SELECT round(studentTCDF(-1e200, 1e-300), 12), round(studentTCDF(-1e300, 1e290), 12);

@@ -50,11 +50,18 @@ Float64 studentTCDF(Float64 x, Float64 degrees_of_freedom)
             /// P(T <= -|x|) = I_z(df / 2, 1 / 2) / 2, and for small `z`
             /// I_z(a, b) = z^a / (a * B(a, b)) * (1 + O(z)). `log z` is computed from logarithms so
             /// that neither `x^2` nor `z` has to be representable.
+            ///
+            /// The normalization is evaluated as `a * B(a, 1/2) = sqrt(pi) * Gamma(a + 1) / Gamma(a + 1/2)`
+            /// through the ratio of gamma functions instead of separate log-gamma terms: those overflow
+            /// for huge `df` (giving `inf - inf`), and `log a` is undefined when `df / 2` underflows to
+            /// zero for the smallest subnormal `df`. For the same reason `a * log z` is computed as
+            /// `df * log z / 2`.
             const Float64 a = degrees_of_freedom / 2;
             const Float64 log_z = std::log(degrees_of_freedom) - 2 * std::log(abs_x);
-            const Float64 log_beta = boost::math::lgamma(a, NoThrowPolicy()) + boost::math::lgamma(0.5, NoThrowPolicy())
-                - boost::math::lgamma(a + 0.5, NoThrowPolicy());
-            const Float64 tail = std::exp(a * log_z - std::log(a) - log_beta) / 2;
+            /// Gamma(a + 1/2) / Gamma(a + 1), which lies in (0, sqrt(pi)] for a >= 0.
+            const Float64 gamma_ratio = boost::math::tgamma_delta_ratio(a + 0.5, 0.5, NoThrowPolicy());
+            const Float64 tail
+                = std::exp(degrees_of_freedom * log_z / 2 + std::log(gamma_ratio) - std::log(std::numbers::pi) / 2) / 2;
             return x < 0 ? tail : 1 - tail;
         }
     }
