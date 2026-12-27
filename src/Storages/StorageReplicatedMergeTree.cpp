@@ -10498,10 +10498,13 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
         /// - otherwise, by the table UUID, which is stable across renames;
         /// - tables without a UUID (e.g. in an `Ordinary` database) are identified by the quoted database and
         ///   table names, so that names containing dots cannot collide.
+        /// The shared ID is a UUID, initialized from the UUID of the table which created it. Both use the same
+        /// key prefix, so the identity does not change when the source table is converted between `MergeTree`
+        /// and `ReplicatedMergeTree` (`ATTACH TABLE ... AS [NOT] REPLICATED` keeps the table UUID).
         const auto src_storage_id = src_data.getStorageID();
         String src_table_identity;
         if (String shared_id = src_data.getTableSharedID(); !shared_id.empty() && shared_id != toString(UUIDHelpers::Nil))
-            src_table_identity = "shared_id:" + shared_id;
+            src_table_identity = "uuid:" + shared_id;
         else if (src_storage_id.hasUUID())
             src_table_identity = "uuid:" + toString(src_storage_id.uuid);
         else
