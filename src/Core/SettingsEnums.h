@@ -586,6 +586,7 @@ DECLARE_SETTING_ENUM(MergeTreeObjectSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeObjectSharedDataSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeDynamicSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeObjectTypedSharedDataSerializationVersion)
+DECLARE_SETTING_ENUM(MergeTreeSerializationSpillErrorMode)
 DECLARE_SETTING_ENUM(MergeTreePatchPartsVersion)
 DECLARE_SETTING_ENUM(MergeTreeMapSerializationVersion)
 DECLARE_SETTING_ENUM(MergeTreeMapBucketsStrategy)
@@ -733,5 +734,14 @@ enum class FileLikeEngineDefaultPartitionStrategy : uint8_t
     HIVE,
 };
 DECLARE_SETTING_ENUM(FileLikeEngineDefaultPartitionStrategy)
+
+enum class FramingOutputFormat : uint8_t
+{
+    None,
+    EventStream,
+    JSONEachPacketBase64,
+    JSONEachPacketString,
+};
+DECLARE_SETTING_ENUM(FramingOutputFormat)
 
 }

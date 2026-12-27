@@ -243,13 +243,18 @@ ProbeResult runProbe(
             output_header, data, max_block_size, /*max_block_bytes=*/ 0, 0, 1);
 
         auto next_input = delayed->getInputs().begin();
-        connect(*output_port, *next_input++);
-        connect(unmatched->getPort(), *next_input++);
+        connect(*output_port, *next_input);
+        ++next_input;
+        connect(unmatched->getPort(), *next_input);
+        ++next_input;
 
         auto resize = std::make_shared<ResizeProcessor>(output_header, 2, 1);
         auto next_resize_input = resize->getInputs().begin();
         for (auto & port : delayed->getOutputs())
-            connect(port, *next_resize_input++);
+        {
+            connect(port, *next_resize_input);
+            ++next_resize_input;
+        }
 
         output_port = &resize->getOutputs().front();
         processors->emplace_back(std::move(unmatched));

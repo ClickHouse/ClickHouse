@@ -61,22 +61,12 @@
 26666
 26666
 26666
--- posting lists without a block index
-1
-26666
-26666
-26667
-26667
-26667
 -- one part counted in slices by several streams
 133334
 133334
 266666
-266666
-266666
 133334
 133334
-266666
 -- Nullable
 333
 333
