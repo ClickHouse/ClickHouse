@@ -28,11 +28,14 @@ SETTINGS log_comment = '06430_slice_two';
 SELECT arraySum(arrayMap(i -> arraySlice(a, i, 7)[1] + arraySlice(a, i, 3)[1], range(1, 100001))) FROM captured_array
 SETTINGS log_comment = '06430_slice_multiple';
 
+SELECT arraySum(arrayMap(i -> length(arraySlice(s, i, 2)[1]), range(1, 20001))) FROM captured_array
+SETTINGS log_comment = '06430_string_slice';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('06430_computed', '06430_numeric', '06430_slice', '06430_slice_two', '06430_slice_multiple', '06430_stride', '06430_string')
+    AND log_comment IN ('06430_computed', '06430_numeric', '06430_slice', '06430_slice_two', '06430_slice_multiple', '06430_stride', '06430_string', '06430_string_slice')
 GROUP BY log_comment ORDER BY log_comment;
 
 -- A second use of the same capture can materialize it for each generated index.
@@ -54,3 +57,12 @@ SELECT arraySum(arrayMap(i -> arraySlice(a, i, -1)[1], range(1, 501)))
 FROM captured_array SETTINGS max_memory_usage = '100Mi';
 SELECT arraySum(arrayMap(i -> length(arraySlice(a, i, 0)), range(1, 501)))
 FROM captured_array;
+
+-- Both starting positions include the long string despite a tiny average element size.
+CREATE TEMPORARY TABLE skewed_strings (s Array(String));
+INSERT INTO skewed_strings SELECT arrayPushBack(arrayWithConstant(10000, ''), repeat('xx', 524288));
+SELECT arraySum(arrayMap(i -> length(arraySlice(s, 10001 - i % 2, 2)[1]), range(256)))
+FROM skewed_strings SETTINGS max_memory_usage = '100Mi';
+INSERT INTO skewed_strings VALUES ([]), (['a', 'bbb']);
+SELECT arrayMap(i -> arraySlice(s, i, 2), [-1, 1, 3])
+FROM skewed_strings WHERE length(s) < 3 ORDER BY length(s);

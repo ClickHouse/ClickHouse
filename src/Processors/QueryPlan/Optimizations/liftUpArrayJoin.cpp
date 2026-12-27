@@ -1,5 +1,6 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnArray.h>
+#include <Common/CurrentThread.h>
 #include <DataTypes/DataTypeArray.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
@@ -34,11 +35,11 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
     for (const auto & name : columns)
     {
         const auto & input = header->getByName(name);
-        if (!isArray(input.type))
+        if (!getArrayJoinDataType(input.type))
             return false;
         if (const auto * constant = input.column ? typeid_cast<const ColumnConst *>(input.column.get()) : nullptr)
         {
-            const auto * array = typeid_cast<const ColumnArray *>(&constant->getDataColumn());
+            const auto * array = getArrayJoinColumnRawPtr(constant->getDataColumnPtr());
             if (!array || array->getData().empty())
                 return false;
         }
@@ -138,6 +139,7 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     const auto & expression = expression_step ? expression_step->getExpression()
                                               : filter_step->getExpression();
 
+    ContextPtr map_context;
     bool filter_empty = false;
     auto split_actions = [&]
     {
@@ -145,6 +147,17 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         if (!expression_step || !findProjectionToLift(*array_join_step, expression, split_nodes, filter_empty))
             return expression.splitActionsBeforeArrayJoin(pinned_columns);
 
+        /// mapKeys reads query settings when constructed. Keep the original plan without a query context.
+        if (filter_empty && std::ranges::any_of(pinned_columns, [&](const auto & name)
+            { return isMap(array_join_step->getInputHeaders().front()->getByName(name).type); }))
+        {
+            map_context = CurrentThread::tryGetQueryContext();
+            if (!map_context)
+            {
+                filter_empty = false;
+                return expression.splitActionsBeforeArrayJoin(pinned_columns);
+            }
+        }
         return expression.split(split_nodes, /*create_split_nodes_mapping=*/ false, /*avoid_duplicate_inputs=*/ true);
     }();
 
@@ -173,7 +186,13 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
             filter_name += '_';
         ActionsDAG::NodeRawConstPtrs arrays;
         for (const auto & name : pinned_columns)
-            arrays.push_back(&actions.findInOutputs(name));
+        {
+            const auto & input = actions.findInOutputs(name);
+            /// Map keys share the join offsets and avoid padding or zipping the values.
+            arrays.push_back(isMap(input.result_type)
+                ? &actions.addFunction(FunctionFactory::instance().get("mapKeys", map_context), {&input}, {})
+                : &input);
+        }
 
         auto not_empty = FunctionFactory::instance().get("notEmpty", nullptr);
         if (array_join_step->isUnaligned() && arrays.size() > 1)

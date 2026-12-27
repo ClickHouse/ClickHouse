@@ -67,6 +67,13 @@ FROM aj_multi ARRAY JOIN a AS x, b AS y
 SETTINGS enable_unaligned_array_join = 1, max_threads = 1, log_queries = 1, log_queries_probability = 1,
     log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_multi_unaligned';
 
+CREATE TEMPORARY TABLE aj_map (m Map(UInt64, UInt64));
+INSERT INTO aj_map SELECT mapFromArrays(range(50000), range(50000));
+SELECT sum(arrayReverseSort(mapKeys(m))[1] + item.1)
+FROM aj_map ARRAY JOIN m AS item
+SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
+    log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_map';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
@@ -82,7 +89,7 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 
 SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06429_multi', '06429_multi_mixed', '06429_multi_left', '06429_multi_unaligned')
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06429_map', '06429_multi', '06429_multi_mixed', '06429_multi_left', '06429_multi_unaligned')
 GROUP BY log_comment ORDER BY log_comment;
 
 CREATE TEMPORARY TABLE aj_multi_empty (a Array(UInt64), b Array(UInt64), keys Array(UInt64));
@@ -243,3 +250,17 @@ FROM aj_ragged LEFT ARRAY JOIN a AS x, b AS y; -- { serverError SIZES_OF_ARRAYS_
 CREATE TEMPORARY TABLE aj_single (a Array(UInt64), b Array(UInt64));
 INSERT INTO aj_single VALUES ([], [3]), ([4], []), ([], []);
 SELECT sum(arrayMax(b) + x + y) FROM aj_single LEFT ARRAY JOIN a AS x, b AS y;
+
+-- Drop empty maps before evaluating the divisor, but validate aligned lengths first.
+CREATE TEMPORARY TABLE aj_map_rows (m Map(UInt64, String), a Array(UInt64), d Array(UInt64));
+INSERT INTO aj_map_rows VALUES ({}, [], [0]), ({2:'abc'}, [4], [2]);
+SELECT sum(arrayMax(k -> intDiv(10, k), d) + item.1 + length(item.2) + x)
+FROM aj_map_rows ARRAY JOIN m AS item, a AS x;
+
+INSERT INTO aj_map_rows VALUES ({}, [6], [1]);
+SELECT sum(arrayMax(d) + item.1 + x)
+FROM aj_map_rows ARRAY JOIN m AS item, a AS x; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+SELECT count(), sum(arrayMax(d) + item.1 + x)
+FROM aj_map_rows ARRAY JOIN m AS item, a AS x SETTINGS enable_unaligned_array_join = 1;
+SELECT count(), sum(arrayMax(d) + item.1 + x)
+FROM aj_map_rows LEFT ARRAY JOIN m AS item, a AS x;

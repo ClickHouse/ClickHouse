@@ -2,6 +2,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnString.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/validateColumnType.h>
@@ -572,7 +573,32 @@ struct ColumnFunction::ReplacedColumns
 };
 
 static constexpr size_t lambda_batch_budget = 8 * 1024 * 1024;
-using CaptureCharges = VectorWithMemoryTracking<std::pair<const IColumn *, size_t>>;
+struct CaptureCharge
+{
+    const IColumn * column;
+    size_t limit;
+    const ColumnString * strings = nullptr;
+
+    size_t bytesAt(size_t row) const
+    {
+        if (!strings)
+            return std::min(column->byteSizeAt(row), limit);
+
+        /// Arbitrary indexes can repeatedly select the largest contiguous slice.
+        /// For strings limit is an element count. Scan once per source row, including both offset columns.
+        const auto & rows = assert_cast<const ColumnArray &>(*column).getOffsets();
+        const auto & chars = strings->getOffsets();
+        const size_t begin = rows[static_cast<ssize_t>(row) - 1];
+        const size_t end = rows[row];
+        const size_t count = std::min(limit, end - begin);
+        size_t largest = 0;
+        for (size_t i = begin; i <= end - count; ++i)
+            largest = std::max<size_t>(largest, chars[static_cast<ssize_t>(i + count) - 1] - chars[static_cast<ssize_t>(i) - 1]);
+        return sizeof(IColumn::Offset) + count * sizeof(chars[0]) + largest;
+    }
+};
+
+using CaptureCharges = VectorWithMemoryTracking<CaptureCharge>;
 
 /// Match direct gathers from a replicated array. Check every
 /// use of this input: a second consumer (including a nested lambda) may expand it.
@@ -620,13 +646,20 @@ static bool onlyUsedForArrayLookup(
                     if (capture.captured_names[i] == length->result_name)
                         size_column = captures[i].column.get();
 
-            if (!array->getData().isNumeric() || !isNativeInteger(length->result_type)
-                || !size_column || !size_column->isConst())
+            if (!isNativeInteger(length->result_type) || !size_column || !size_column->isConst())
                 return false;
 
             /// Each slice materializes an offset and at most the requested number
             /// of elements. Negative lengths can return the entire source row.
             const Int64 count = size_column->getInt(0);
+            if (const auto * strings = typeid_cast<const ColumnString *>(&array->getData()))
+            {
+                charged.emplace_back(array, static_cast<size_t>(count), strings);
+                found = true;
+                continue;
+            }
+            if (!array->getData().isNumeric())
+                return false;
             const size_t element_size = array->getData().sizeOfValueIfFixed();
             const size_t limit = (lambda_batch_budget - sizeof(IColumn::Offset)) / element_size;
             const size_t bytes = count < 0 || static_cast<size_t>(count) > limit
@@ -692,8 +725,8 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
             {
                 /// A split row retains its width until all its elements are consumed.
                 if (!width)
-                    for (const auto & [column, limit] : charged)
-                        width += std::min({column->byteSizeAt(row), limit, budget + 1 - width});
+                    for (const auto & charge : charged)
+                        width += std::min(charge.bytesAt(row), budget + 1 - width);
 
                 if (width && count > remaining / width)
                 {
