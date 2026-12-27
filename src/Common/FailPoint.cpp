@@ -150,6 +150,7 @@ static struct InitFiu
     ONCE(backup_coordination_finish_zk_fail_before_op) \
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
+    ONCE(backup_metadata_finder_fail_to_track_task) \
     PAUSEABLE(sc_state_application_pause) \
     PAUSEABLE(sc_state_application_pause_after_fetch) \
     REGULAR(sc_intentions_commit_fail) \
