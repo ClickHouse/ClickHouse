@@ -4,6 +4,7 @@ import time
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 
@@ -118,19 +119,35 @@ def test_jbod_ha(start_cluster):
             ["bash", "-c", "mount -t proc proc /test_jbod_ha_jbod1"], privileged=True, user="root"
         )
 
-        time.sleep(3)
-
-        # after 3 seconds jbod1 will be set as broken disk. Let's wait for another 5 seconds for data to be recovered
-        time.sleep(5)
-
-        assert (
-            int(
-                node1.query("select total_space from system.disks where name = 'jbod1'")
-            )
-            == 0
+        # The disk checker (see `local_disk_check_period_ms`) marks jbod1 as broken.
+        assert_eq_with_retry(
+            node1,
+            "select total_space from system.disks where name = 'jbod1'",
+            "0",
+            retry_count=120,
+            sleep_time=0.5,
         )
 
-        assert int(node1.query("select count(p) from tbl")) == 2500
+        # A query that reads the data fails on a part of the lost disk and reports it, and then the parts
+        # of the lost disk are checked. Their directories are gone together with the disk, so there is
+        # nothing to keep in `detached`, and it must not prevent the replica from forgetting these parts
+        # and from fetching them again from the other replica to the remaining disks.
+        # Note that `count(p)` would not show it: it is answered from the metadata of the parts in memory,
+        # without reading from the disk.
+        assert_eq_with_retry(
+            node1,
+            "select count(), sum(length(d)) from tbl",
+            "2500\t40000",
+            retry_count=240,
+            sleep_time=0.5,
+        )
+        assert_eq_with_retry(
+            node1,
+            "select count() from system.parts where table = 'tbl' and active and disk_name = 'jbod1'",
+            "0",
+            retry_count=240,
+            sleep_time=0.5,
+        )
 
         # Mimic disk recovery
         #

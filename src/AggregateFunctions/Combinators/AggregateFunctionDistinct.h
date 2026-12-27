@@ -8,6 +8,7 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/HashTable/HashSet.h>
 #include <Common/assert_cast.h>
+#include <base/scope_guard.h>
 
 
 namespace DB
@@ -18,8 +19,11 @@ struct Settings;
 template <typename T>
 struct AggregateFunctionDistinctSingleNumericData
 {
+    /// CRC32 for integer keys, like uniqExact.
+    using Hash = std::conditional_t<is_integer<T>, HashCRC32<T>, DefaultHash<T>>;
+
     /// When creating, the hash table must be small.
-    using Set = HashSetWithStackMemory<T, DefaultHash<T>, 4>;
+    using Set = HashSetWithStackMemory<T, Hash, 4>;
     using Self = AggregateFunctionDistinctSingleNumericData<T>;
 
     /// history will hold all values added so far
@@ -27,13 +31,17 @@ struct AggregateFunctionDistinctSingleNumericData
 
     bool add(const IColumn ** __restrict columns, size_t /* columns_num */, size_t row_num, Arena *)
     {
-        return add(*columns[0], row_num);
+        return add(getValues(*columns[0]), row_num);
     }
 
-    bool add(const IColumn & column, size_t row_num)
+    static const T * getValues(const IColumn & column)
     {
-        const auto & vec = assert_cast<const ColumnVector<T> &>(column).getData();
-        return history.insert(vec[row_num]).second;
+        return assert_cast<const ColumnVector<T> &>(column).getData().data();
+    }
+
+    bool add(const T * values, size_t row_num)
+    {
+        return history.insert(values[row_num]).second;
     }
 
     /// Pass the new values from rhs to the nested function via argument_columns
@@ -159,8 +167,6 @@ template <typename Data>
 class AggregateFunctionDistinct final : public IAggregateFunctionHelper<AggregateFunctionDistinct<Data>>
 {
 private:
-    /// Not `IAggregateFunctionDataHelper`, because its `addBatchLookupTable8` is final, and it adds the rows one by one
-    /// for the functions that allocate memory in the arena, see `addBatchToNested`.
     static Data & data(AggregateDataPtr __restrict place) { return *reinterpret_cast<Data *>(place); }  /// NOLINT(readability-non-const-parameter)
     static const Data & data(ConstAggregateDataPtr __restrict place) { return *reinterpret_cast<const Data *>(place); }
 
@@ -203,19 +209,22 @@ private:
         addToNested(0, argument_columns[0]->size(), place, arguments_raw.data(), arena);
     }
 
-    /// Returns true if the value in the row is seen for the first time.
-    bool addToData(Data & data, const IColumn ** columns, size_t row, Arena * arena) const
+    /// Returns a function `(Data & data, size_t row) -> bool` that adds the row to the data and returns true if its value is seen
+    /// for the first time.
+    auto rowAdder(const IColumn ** columns, Arena * arena) const
     {
-        /// Detect whether Data provides the single-column `add(IColumn &, row)` overload.
-        constexpr bool is_single_numeric = requires(Data & d, const IColumn & c, size_t r)
-        {
-            { d.add(c, r) } -> std::same_as<bool>;
-        };
+        /// Detect whether Data reads the values of a single column through `getValues`.
+        constexpr bool is_single_numeric = requires(const IColumn & c) { Data::getValues(c); };
 
         if constexpr (is_single_numeric)
-            return data.add(*columns[0], row);
+        {
+            const auto * values = Data::getValues(*columns[0]);
+            return [values](Data & data, size_t row) ALWAYS_INLINE { return data.add(values, row); };
+        }
         else
-            return data.add(columns, arguments_num, row, arena);
+        {
+            return [this, columns, arena](Data & data, size_t row) ALWAYS_INLINE { return data.add(columns, arguments_num, row, arena); };
+        }
     }
 
     /// The argument columns with only the rows from `indexes`, and the pointers to them.
@@ -233,14 +242,16 @@ private:
     /// Adds the rows in [row_begin, row_end) to the places returned by `get_place(row)` (nullptr to skip the row).
     /// The rows with the values seen for the first time in their place are collected and passed to the nested function together,
     /// because adding them one by one is slow for some nested functions (example: the conversion of `Variant` arguments).
+    /// `places` with `place_offset`, if not nullptr, give the same places as `get_place` (they are changed during the call and restored).
     template <typename GetPlace>
     void addBatchToNested(
-        size_t row_begin, size_t row_end, const IColumn ** columns, Arena * arena, ssize_t if_argument_pos, GetPlace && get_place) const
+        size_t row_begin, size_t row_end, const IColumn ** columns, Arena * arena, ssize_t if_argument_pos, GetPlace && get_place,
+        AggregateDataPtr * places = nullptr, size_t place_offset = 0) const
     {
         const UInt8 * flags = if_argument_pos >= 0 ? assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data() : nullptr;
-        auto new_rows = ColumnUInt64::create();
-        auto & new_rows_data = new_rows->getData();
-        PaddedPODArray<AggregateDataPtr> new_places;
+        PODArrayWithStackMemory<UInt64, 512> new_rows_data;
+        PODArrayWithStackMemory<AggregateDataPtr, 512> new_places;
+        const auto add_row = rowAdder(columns, arena);
         for (size_t row = row_begin; row < row_end; ++row)
         {
             if (flags && !flags[row])
@@ -250,7 +261,7 @@ private:
             if (!place)
                 continue;
 
-            if (addToData(this->data(place), columns, row, arena))
+            if (add_row(this->data(place), row))
             {
                 new_rows_data.push_back(row);
                 new_places.push_back(place);
@@ -260,13 +271,45 @@ private:
         if (new_rows_data.empty())
             return;
 
-        /// All rows are new and the places are indexed from zero, there is no need to copy the rows.
-        if (row_begin == 0 && new_rows_data.size() == row_end)
+        /// All rows are new, there is no need to copy them.
+        if (new_rows_data.size() == row_end - row_begin)
         {
-            nested_func->addBatchWithNonNullPlaces(0, row_end, new_places.data(), prefix_size, columns, arena);
+            if (places)
+            {
+                nested_func->addBatchWithNonNullPlaces(row_begin, row_end, places, place_offset + prefix_size, columns, arena);
+                return;
+            }
+            if (row_begin == 0)
+            {
+                nested_func->addBatchWithNonNullPlaces(0, row_end, new_places.data(), prefix_size, columns, arena);
+                return;
+            }
+        }
+
+        /// A short range is not copied: it is passed as it is, with the places of the rows that are not new set to nullptr for the call.
+        static constexpr size_t max_rows_to_hide = 64;
+        if (places && row_end - row_begin <= max_rows_to_hide)
+        {
+            const size_t num_rows = row_end - row_begin;
+            AggregateDataPtr saved_places[max_rows_to_hide];
+            memcpy(saved_places, places + row_begin, num_rows * sizeof(AggregateDataPtr));
+            SCOPE_EXIT(memcpy(places + row_begin, saved_places, num_rows * sizeof(AggregateDataPtr)));
+
+            size_t next_new = 0;
+            for (size_t row = row_begin; row < row_end; ++row)
+            {
+                if (next_new < new_rows_data.size() && new_rows_data[next_new] == row)
+                    ++next_new;
+                else
+                    places[row] = nullptr;
+            }
+
+            nested_func->addBatch(row_begin, row_end, places, place_offset + prefix_size, columns, arena);
             return;
         }
 
+        auto new_rows = ColumnUInt64::create();
+        new_rows->getData().assign(new_rows_data.begin(), new_rows_data.end());
         auto new_columns = indexColumns(columns, *new_rows);
         nested_func->addBatchWithNonNullPlaces(0, new_rows_data.size(), new_places.data(), prefix_size, new_columns.second.data(), arena);
     }
@@ -286,12 +329,13 @@ private:
         size_t run_begin = 0;
         size_t run_end = 0;
         ColumnUInt64::MutablePtr new_rows;
+        const auto add_row = rowAdder(columns, arena);
         for (size_t row = row_begin; row < row_end; ++row)
         {
             if ((flags && !flags[row]) || (null_map && null_map[row]))
                 continue;
 
-            if (!addToData(data, columns, row, arena))
+            if (!add_row(data, row))
                 continue;
 
             if (!new_rows)
@@ -373,7 +417,7 @@ public:
         ssize_t if_argument_pos) const override
     {
         addBatchToNested(row_begin, row_end, columns, arena, if_argument_pos,
-            [&](size_t row) { return places[row] ? places[row] + place_offset : nullptr; });
+            [&](size_t row) { return places[row] ? places[row] + place_offset : nullptr; }, places, place_offset);
     }
 
     void addBatchWithNonNullPlaces(
@@ -383,8 +427,13 @@ public:
         Arena * arena,
         ssize_t if_argument_pos) const override
     {
-        addBatchToNested(row_begin, row_end, columns, arena, if_argument_pos, [&](size_t row) { return places[row] + place_offset; });
+        addBatchToNested(
+            row_begin, row_end, columns, arena, if_argument_pos, [&](size_t row) { return places[row] + place_offset; }, places, place_offset);
     }
+
+    /// The states of the rows are found in the lookup table inside the loop of `addBatchToNested`,
+    /// which is faster than to find them with a separate pass, and this class has only a few instantiations.
+    [[nodiscard]] bool hasAddBatchLookupTable8() const override { return true; }
 
     void addBatchLookupTable8(
         size_t row_begin, size_t row_end,
@@ -486,7 +535,10 @@ public:
         return true;
     }
 
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     [[nodiscard]] bool isState() const override
     {
@@ -511,22 +563,6 @@ public:
     [[nodiscard]] DataTypePtr getStateType() const override
     {
         return this->getStateTypeWithVersionOf(*nested_func);
-    }
-
-    [[nodiscard]] bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        /// Distinct state contains a history of unique values and can be merged across
-        /// variants without reading the nested function state from rhs
-        return this->haveSameDefinition(rhs);
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place,
-        const IAggregateFunction & /*rhs*/,
-        ConstAggregateDataPtr rhs_place,
-        Arena * arena) const override
-    {
-        this->merge(place, rhs_place, arena);
     }
 
     [[nodiscard]] AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
