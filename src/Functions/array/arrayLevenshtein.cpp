@@ -11,6 +11,8 @@
 #include <Common/iota.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -338,25 +340,20 @@ private:
     Array to;
 };
 
-/// Returns true if the elements of the arrays can be compared as they are, without a cast to the common type.
-/// `Nullable` does not change the type of the `Field` of an element. Decimals and `DateTime64` are never cast, because a cast to
-/// a common scale can overflow, for example for `Decimal32(2)` and `Decimal32(6)`. Decimals of one type with different scales are
-/// equal when they have the same value, see `alignScale`.
-bool canCompareWithoutCast(DataTypePtr from_type, DataTypePtr to_type)
+/// Returns true if the type has decimals or `DateTime64` at any level. They are not cast to the common type, because a cast to
+/// a common scale can overflow, for example for `Decimal32(2)` and `Decimal32(6)`.
+bool hasDecimalOrDateTime64(const DataTypePtr & type)
 {
-    while (true)
-    {
-        from_type = removeNullable(from_type);
-        to_type = removeNullable(to_type);
-        if ((isDecimal(from_type) && isDecimal(to_type)) || (isDateTime64(from_type) && isDateTime64(to_type)))
-            return true;
-        if (from_type->getTypeId() != to_type->getTypeId())
-            return false;
-        if (!isArray(from_type))
-            return from_type->equals(*to_type);
-        from_type = assert_cast<const DataTypeArray &>(*from_type).getNestedType();
-        to_type = assert_cast<const DataTypeArray &>(*to_type).getNestedType();
-    }
+    const DataTypePtr nested_type = removeLowCardinalityAndNullable(type);
+    if (isDecimal(nested_type) || isDateTime64(nested_type))
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(nested_type.get()))
+        return hasDecimalOrDateTime64(array_type->getNestedType());
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(nested_type.get()))
+        return hasDecimalOrDateTime64(map_type->getNestedType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
+        return std::ranges::any_of(tuple_type->getElements(), hasDecimalOrDateTime64);
+    return false;
 }
 
 std::unique_ptr<IElementsOfArrays> createElementsOfArrays(const ColumnArray & from_array, const ColumnArray & to_array)
@@ -687,7 +684,8 @@ public:
         /// `Field`s of different types are never equal, so arrays with different element types, for example `Array(UInt8)` and `Array(Int64)`,
         /// are cast to their common type.
         DataTypePtr common_type;
-        if (!canCompareWithoutCast(arguments[0].type, arguments[1].type))
+        if (!arguments[0].type->equals(*arguments[1].type) && !hasDecimalOrDateTime64(arguments[0].type)
+            && !hasDecimalOrDateTime64(arguments[1].type))
             common_type = tryGetLeastSupertype(DataTypes{arguments[0].type, arguments[1].type});
 
         for (size_t i = 0; i < num_arguments; ++i)
