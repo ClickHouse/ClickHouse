@@ -245,10 +245,12 @@ QueryTreeNodePtr makeProjectionNamesUnique(const QueryTreeNodePtr & query_tree, 
             continue;
 
         String unique_name;
-        size_t suffix = 1;
+        size_t suffix = 0;
         do
-            unique_name = fmt::format("{}_{}", column.name, suffix++);
-        while (names.contains(unique_name) || used_names.contains(unique_name) || interpolate_targets.contains(unique_name));
+        {
+            ++suffix;
+            unique_name = fmt::format("{}_{}", column.name, suffix);
+        } while (names.contains(unique_name) || used_names.contains(unique_name) || interpolate_targets.contains(unique_name));
 
         column.name = unique_name;
         used_names.insert(unique_name);
