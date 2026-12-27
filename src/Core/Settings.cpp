@@ -12303,8 +12303,9 @@ Enables the experimental aggregate function `sequenceNextNode`, which is used fo
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_funnel_functions, \
         {"26.9", false, false, "Added an alias for setting `allow_experimental_funnel_functions`."}) \
     DECLARE(Bool, allow_experimental_nlp_functions, false, R"(
-Enable experimental functions for natural language processing.
-)", EXPERIMENTAL | FEATURE_GATE) \
+Enable functions for natural language processing.
+)", BETA | FEATURE_GATE, \
+        {"27.1", false, false, "The natural language processing functions were moved to Beta."}) \
     DECLARE(Bool, allow_experimental_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
 )", EXPERIMENTAL | FEATURE_GATE) \
