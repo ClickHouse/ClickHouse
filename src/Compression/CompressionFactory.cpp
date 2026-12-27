@@ -19,6 +19,8 @@
 
 #include <Columns/IColumn.h>
 
+#include <algorithm>
+
 #include "config.h"
 
 namespace DB
@@ -33,6 +35,18 @@ namespace ErrorCodes
     extern const int DATA_TYPE_CANNOT_HAVE_ARGUMENTS;
     extern const int BAD_ARGUMENTS;
     extern const int OPENSSL_ERROR;
+}
+
+namespace
+{
+
+bool hasFloatingPointCodec(const CompressionCodecPtr & codec)
+{
+    if (const auto * multiple = typeid_cast<const CompressionCodecMultiple *>(codec.get()))
+        return std::ranges::any_of(multiple->getCodecs(), hasFloatingPointCodec);
+    return codec->isFloatingPointTimeSeriesCodec();
+}
+
 }
 
 std::pair<String, ASTPtr> CompressionCodecFactory::getCodecNameAndArguments(const ASTPtr & element)
@@ -123,7 +137,17 @@ CompressionCodecPtr CompressionCodecFactory::get(
                 codec = current_default;
                 /// E.g. `default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))'`: select for the data type.
                 if (column_type && codec->dependsOnDataType())
-                    codec = get(codec->getFullCodecDescription(), column_type);
+                {
+                    const ASTPtr default_description = codec->getFullCodecDescription();
+                    codec = get(default_description, column_type);
+                    /// A floating-point codec needs the values of the column, not the output of a previous codec (`ALP` refuses it).
+                    if (!codecs.empty() && hasFloatingPointCodec(codec))
+                    {
+                        codec = get(default_description, column_type, nullptr, /*only_generic=*/ true);
+                        if (codec->isNone())
+                            codec = get(default_description, nullptr, nullptr, /*only_generic=*/ true);
+                    }
+                }
             }
             else if (CompressionCodecFirstApplicable::isFirstApplicable(inner_codec_ast))
             {

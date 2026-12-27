@@ -3429,6 +3429,8 @@ ENGINE = MergeTree ORDER BY id
 SETTINGS default_compression_codec = 'FirstApplicable(PCO, ZSTD(3))';
 ```
 
+Behind another codec, as in `CODEC(ALP, Default)`, a default codec that selects a floating-point codec adds only its general-purpose and encryption codecs, because a floating-point codec needs the values of the column. If it has none, the choice for an unknown data type is used.
+
 When the data type is not known, as for marks, the first alternative that is applicable to any data type is used, so the list must contain one. If no alternative is applicable to the data type of a column, the query fails.
 
 ## Related content {#related-content}
