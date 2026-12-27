@@ -535,9 +535,17 @@ sortByBucket(const uint8_t * buckets, const UInt32 * rows, size_t num_rows, unsi
             position += std::exchange(count[b], position);
     for (size_t i = 0; i < quarter; ++i)
         for (size_t q = 0; q < 4; ++q)
-            sorted[counts[q][buckets[q * quarter + i]]++] = rows[q * quarter + i];
+        {
+            UInt16 & next_position = counts[q][buckets[q * quarter + i]];
+            sorted[next_position] = rows[q * quarter + i];
+            ++next_position;
+        }
     for (size_t j = 4 * quarter; j < num_rows; ++j)
-        sorted[counts[3][buckets[j]]++] = rows[j];
+    {
+        UInt16 & next_position = counts[3][buckets[j]];
+        sorted[next_position] = rows[j];
+        ++next_position;
+    }
 }
 
 /// Sets `hashes[rows[i]]` to `sipHash128Padded` of row `rows[i]`, with `high_bits` OR-ed into `items[1]`, for i in

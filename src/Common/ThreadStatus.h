@@ -41,6 +41,7 @@ class InternalTextLogsQueue;
 struct ViewRuntimeData;
 class QueryViewsLog;
 struct Settings;
+class QuerySecrets;
 enum class ThreadName : uint8_t;
 
 /// Apply memory-profiler / fault-injection / soft-limit related query settings to a `MemoryTracker`.
@@ -122,7 +123,7 @@ public:
         UInt64 normalized_query_hash = 0;
 
         /// The values the query text hides (`IAST::hasSecretParts`), hidden in the messages of the query too.
-        std::shared_ptr<const Strings> query_secrets;
+        std::shared_ptr<const QuerySecrets> query_secrets;
 
         // Since processors might be added on the fly within expand() function we use atomic_size_t.
         // These two fields are used for EXPLAIN PLAN / PIPELINE.
@@ -146,7 +147,7 @@ public:
     /// Mutation shared data
     void attachInternalTextLogsQueue(const InternalTextLogsQueuePtr & logs_queue, LogsLevel logs_level);
     void attachQueryForLog(const String & query_, UInt64 normalized_hash = 0);
-    void attachQuerySecrets(std::shared_ptr<const Strings> secrets);
+    void attachQuerySecrets(std::shared_ptr<const QuerySecrets> secrets);
     void attachInternalProfileEventsQueue(const InternalProfileEventsQueuePtr & profile_queue);
 
     /// When new query starts, new thread group is created for it, current thread becomes master thread of the query
@@ -160,6 +161,11 @@ public:
     static ThreadGroupPtr createForMaterializedView(ContextPtr context);
     static ThreadGroupPtr createForFlushAsyncInsertQueue(ContextPtr context, ThreadGroupPtr parent_thread_group);
     static ThreadGroupPtr createForExplainAnalyze(ThreadGroupPtr parent_thread_group);
+
+    /// For work that a query does with another query context, whose settings the threads of the group read (for example, the
+    /// context of a background operation whose result the query calculates again). The memory and the counters are accounted to
+    /// the query of `parent_thread_group`.
+    static ThreadGroupPtr createWithQueryContext(ContextPtr query_context_, ThreadGroupPtr parent_thread_group);
 
     /// For work a query only triggers but that outlives it (e.g. loading a dictionary): memory is accounted in the
     /// server total, in every thread of the group, unlike `MemoryTrackerBlockerInThread`.
@@ -336,6 +342,8 @@ public:
     std::string_view getQueryId() const;
 
     ContextPtr tryGetQueryContext() const;
+    /// Whether the query context of the thread and `context` have the same owner. Locks neither.
+    [[nodiscard]] bool isQueryContext(const ContextWeakPtr & context) const;
     ContextPtr getGlobalContext() const;
 
     /// Attaches slave thread to existing thread group
@@ -361,7 +369,7 @@ public:
 
     /// Adds to the values that the messages of the query hide; see `SharedData::query_secrets`.
     void attachQuerySecrets(const Strings & secrets);
-    const std::shared_ptr<const Strings> & getQuerySecrets() const { return local_data.query_secrets; }
+    const std::shared_ptr<const QuerySecrets> & getQuerySecrets() const { return local_data.query_secrets; }
 
     bool isQueryCanceled() const;
 

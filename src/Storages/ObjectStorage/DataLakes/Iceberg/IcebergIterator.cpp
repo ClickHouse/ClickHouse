@@ -289,7 +289,7 @@ IcebergIterator::IcebergIterator(
     , local_context(local_context_)
     , table_state_snapshot(table_snapshot_)
     , data_snapshot(data_snapshot_)
-    , persistent_components(persistent_components_)
+    , persistent_components(std::move(persistent_components_))
     , manifest_filter_dag(makeManifestFilterDag(filter_dag_, local_context_))
     , shared_file_pruners(std::make_shared<Iceberg::SharedManifestFilesPruners>())
     , callback(std::move(callback_))
@@ -518,6 +518,7 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         table_state_snapshot->schema_id,
         data_snapshot->format_version,
         data_snapshot ? data_snapshot->legacy_schema_scope : nullptr,
+        data_snapshot->partition_specs,
         data_snapshot ? data_snapshot->name_mapping : nullptr,
         shared_file_pruners);
 }
@@ -561,13 +562,23 @@ void IcebergIterator::checkDeletionVectorBlob(
 
 Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
 {
-    /// The threads calling `next` share the data manifests: each one continues an idle partially read
-    /// manifest, or else parses the next one, so with one thread the files come in the manifests' order.
+    /// The threads calling `next` share the data manifests: a thread continues an idle partially read
+    /// manifest, or else parses the next one, until the file of its call is produced. The n-th call gets
+    /// the n-th file produced, so with one thread the files come in the manifests' order.
     UniqueLock lock(data_files_mutex);
+    const size_t request = data_file_requests;
+    ++data_file_requests;
     while (true)
     {
         if (data_files_exception)
             std::rethrow_exception(copyMutableException(data_files_exception));
+
+        if (auto it = produced_data_files.find(request); it != produced_data_files.end())
+        {
+            auto entry = std::move(it->second);
+            produced_data_files.erase(it);
+            return entry;
+        }
 
         Iceberg::ManifestIteratorPtr manifest;
         Iceberg::ManifestFilesPrefetcher::FetchPtr fetch;
@@ -599,30 +610,48 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
         }
 
         ++data_manifests_in_use;
-        lock.unlock();
-
-        Iceberg::ProcessedManifestFileEntryPtr entry;
         std::exception_ptr error;
-        try
+        while (true)
         {
-            if (fetch)
+            lock.unlock();
+            Iceberg::ProcessedManifestFileEntryPtr entry;
+            try
             {
-                manifest = createManifestIterator(fetch->key(), fetch->get());
-                fetch.reset();
+                if (fetch)
+                {
+                    manifest = createManifestIterator(fetch->key(), fetch->get());
+                    fetch.reset();
+                }
+                entry = manifest->next();
             }
-            entry = manifest->next();
-        }
-        catch (...)
-        {
-            error = std::current_exception();
-        }
-        fetch.reset();
-        if (!entry)
-            manifest.reset();
+            catch (...)
+            {
+                error = std::current_exception();
+            }
+            fetch.reset();
+            if (!entry)
+                manifest.reset();
 
-        lock.lock();
+            lock.lock();
+            if (!error && entry)
+            {
+                try
+                {
+                    produced_data_files.emplace(produced_data_files_count, std::move(entry));
+                    ++produced_data_files_count;
+                }
+                catch (...)
+                {
+                    error = std::current_exception();
+                }
+            }
+            if (error || !manifest || produced_data_files_count > request)
+                break;
+            data_manifest_released.notify_all();
+        }
+
         --data_manifests_in_use;
-        if (!error && entry)
+        if (!error && manifest)
         {
             try
             {
@@ -636,9 +665,6 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
         if (error && !data_files_exception)
             data_files_exception = error;
         data_manifest_released.notify_all();
-
-        if (!error && entry)
-            return entry;
     }
 }
 
@@ -779,7 +805,8 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntryInTopKO
 
     while (order.next_file < order.files.size())
     {
-        auto & file = order.files[order.next_file++];
+        auto & file = order.files[order.next_file];
+        ++order.next_file;
         if (order.canBeSkipped(file))
         {
             ProfileEvents::increment(ProfileEvents::IcebergTopKPrunedFiles);

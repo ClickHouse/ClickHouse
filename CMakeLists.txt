@@ -90,6 +90,7 @@ list(REVERSE CMAKE_FIND_LIBRARY_SUFFIXES)
 option (ENABLE_FUZZING "Fuzzy testing using libfuzzer" OFF)
 option (ENABLE_BUZZHOUSE "Enable BuzzHouse fuzzer on the client" OFF)
 option (ENABLE_FUZZER_TEST "Build testing fuzzers in order to test libFuzzer functionality" OFF)
+option (FUZZERS_SINGLE_BINARY "Link the libFuzzer targets into one binary, programs/clickhouse-fuzzers, which runs the target named by its argv[0]" OFF)
 
 if (ENABLE_FUZZING)
     message (STATUS "Fuzzing instrumentation enabled")
@@ -575,6 +576,10 @@ elseif (OS_WINDOWS)
     # has no equivalent of the `.gnu_debuglink` arrangement the Linux packages use to carry it in a
     # separate file. A crash therefore symbolizes to module and offset rather than to file and line.
     set (DEBUG_INFO_FLAGS "-g0")
+elseif (ENABLE_FUZZING)
+    # Every fuzzer links its own copy of the debug info, and sanitizer and libFuzzer reports need
+    # only the line tables.
+    set (DEBUG_INFO_FLAGS "-g1")
 endif()
 
 # OMIT_HEAVY_DEBUG_SYMBOLS gives the heavy targets -g1, which comes after the build type's flags. In a build
@@ -766,6 +771,8 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         if (ENABLE_MERGE_FUNCTIONS AND NOT ARCH_AARCH64)
             set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-enable-merge-functions")
         endif ()
+        # lld runs one ThinLTO backend per physical core by default, which leaves the second thread of every core idle with SMT.
+        set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--thinlto-jobs=all")
         # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
         option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
         set (THINLTO_CACHE_DIR "${CMAKE_BINARY_DIR}/thinlto-cache" CACHE PATH "Directory of the ThinLTO cache")
@@ -1050,43 +1057,53 @@ endif()
 # Sets dummy launchers to suppress linking. Used for clang-tidy builds.
 enable_dummy_launchers_if_needed()
 
-if (NOT ENABLE_JEMALLOC)
+if (NOT ENABLE_JEMALLOC AND NOT SANITIZE)
     message (WARNING "Non default allocator is disabled. This is not recommended for production builds.")
 endif ()
 
 macro (clickhouse_add_executable target)
-    # invoke built-in add_executable
-    # explicitly acquire and interpose malloc symbols by clickhouse_malloc
-    # Note: for musl builds (-nostartfiles), the CRT startup files are added to every
-    # executable through the link flags, see cmake/linux/default_libs.cmake.
-    add_executable (${ARGV} $<TARGET_OBJECTS:clickhouse_malloc>)
+    if (FUZZER AND FUZZERS_SINGLE_BINARY AND NOT FUZZER_OWN_BINARY AND "${target}" MATCHES "^[a-z0-9_]+_fuzzer$")
+        # A target of `clickhouse-fuzzers`: object files whose libFuzzer hooks are named after the target.
+        add_library (${target} OBJECT ${ARGN})
+        target_compile_definitions (${target} PRIVATE
+            LLVMFuzzerTestOneInput=${target}_LLVMFuzzerTestOneInput
+            LLVMFuzzerInitialize=${target}_LLVMFuzzerInitialize
+            LLVMFuzzerCustomMutator=${target}_LLVMFuzzerCustomMutator
+            LLVMFuzzerCustomCrossOver=${target}_LLVMFuzzerCustomCrossOver)
+    else ()
+        # invoke built-in add_executable
+        # explicitly acquire and interpose malloc symbols by clickhouse_malloc
+        # Note: for musl builds (-nostartfiles), the CRT startup files are added to every
+        # executable through the link flags, see cmake/linux/default_libs.cmake.
+        add_executable (${ARGV} $<TARGET_OBJECTS:clickhouse_malloc>)
 
-    get_target_property (type ${target} TYPE)
-    if (${type} STREQUAL EXECUTABLE)
-        target_link_libraries (${target} PUBLIC clickhouse_new_delete)
-        if (TARGET pthread_get_minstack)
-            target_sources (${target} PRIVATE $<TARGET_OBJECTS:pthread_get_minstack>)
-        endif ()
-        if (TARGET check_no_lto_sources)
-            add_dependencies (${target} check_no_lto_sources)
-        endif ()
+        get_target_property (type ${target} TYPE)
+        if (${type} STREQUAL EXECUTABLE)
+            target_link_libraries (${target} PUBLIC clickhouse_new_delete)
+            if (TARGET pthread_get_minstack)
+                target_sources (${target} PRIVATE $<TARGET_OBJECTS:pthread_get_minstack>)
+            endif ()
+            if (TARGET check_no_lto_sources)
+                add_dependencies (${target} check_no_lto_sources)
+            endif ()
 
-        # In case of static jemalloc, because zone_register() is located in zone.c and
-        # is never used outside (it is declared as constructor) it is omitted
-        # by the linker, and so jemalloc will not be registered as system
-        # allocator under osx [1], and clickhouse will SIGSEGV.
-        #
-        #   [1]: https://github.com/jemalloc/jemalloc/issues/708
-        #
-        # About symbol name:
-        # - _zone_register not zone_register due to Mach-O binary format,
-        # - _je_zone_register due to JEMALLOC_PRIVATE_NAMESPACE=je_ under OS X.
-        # - but jemalloc-cmake does not run private_namespace.sh
-        #   so symbol name should be _zone_register
-        if (ENABLE_JEMALLOC AND OS_DARWIN)
-            set_property(TARGET ${target} APPEND PROPERTY LINK_OPTIONS -u_zone_register)
+            # In case of static jemalloc, because zone_register() is located in zone.c and
+            # is never used outside (it is declared as constructor) it is omitted
+            # by the linker, and so jemalloc will not be registered as system
+            # allocator under osx [1], and clickhouse will SIGSEGV.
+            #
+            #   [1]: https://github.com/jemalloc/jemalloc/issues/708
+            #
+            # About symbol name:
+            # - _zone_register not zone_register due to Mach-O binary format,
+            # - _je_zone_register due to JEMALLOC_PRIVATE_NAMESPACE=je_ under OS X.
+            # - but jemalloc-cmake does not run private_namespace.sh
+            #   so symbol name should be _zone_register
+            if (ENABLE_JEMALLOC AND OS_DARWIN)
+                set_property(TARGET ${target} APPEND PROPERTY LINK_OPTIONS -u_zone_register)
+            endif()
         endif()
-    endif()
+    endif ()
 endmacro()
 
 set(CONFIG_INCLUDE_PATH ${CMAKE_CURRENT_BINARY_DIR}/includes/configs CACHE INTERNAL "Path to generated configuration files.")
@@ -1203,10 +1220,9 @@ if (FUZZER)
                 message(STATUS "${target} instrumented with fuzzer")
                 target_link_libraries(${target} PUBLIC ch_contrib::fuzzer)
                 # Every fuzzer statically links the whole of ClickHouse with its own copy of the
-                # ASan-instrumented DWARF: ~5 GiB per binary, more than 80% of it `.debug_*`. Thirty
-                # of them exceed the CI runner disk while linking the last ones, so keep the debug
-                # sections compressed in the linked binary (2.5-3x smaller; the object files are
-                # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
+                # DWARF (line tables, see `DEBUG_INFO_FLAGS`), so keep the debug sections compressed
+                # in the linked binary (the object files are already `-gz=zlib`, gated by the same
+                # option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
                 # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
@@ -1222,6 +1238,35 @@ if (FUZZER)
             endif()
         endif()
     endforeach()
+    if (FUZZERS_SINGLE_BINARY)
+        # One binary for the fuzzer targets, so that ClickHouse is linked once and not once per target. It runs the
+        # target named by the basename of argv[0] (a symlink), which libFuzzer keeps when it re-executes itself.
+        set (fuzzer_targets)
+        foreach (target ${all_targets})
+            get_target_property (target_type ${target} TYPE)
+            if (target_type STREQUAL "OBJECT_LIBRARY" AND target MATCHES "^[a-z0-9_]+_fuzzer$")
+                list (APPEND fuzzer_targets ${target})
+            endif ()
+        endforeach ()
+        list (SORT fuzzer_targets)
+        set (fuzzer_targets_header "")
+        foreach (target ${fuzzer_targets})
+            string (APPEND fuzzer_targets_header "FUZZER_TARGET(${target})\n")
+        endforeach ()
+        string (REPLACE ";" "\n" fuzzer_targets_list "${fuzzer_targets}")
+        file (CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/src/Fuzzers/fuzzer_targets.h" CONTENT "${fuzzer_targets_header}" @ONLY)
+        file (CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/programs/clickhouse-fuzzers.list" CONTENT "${fuzzer_targets_list}\n" @ONLY)
+
+        clickhouse_add_executable (clickhouse-fuzzers src/Fuzzers/main.cpp)
+        target_include_directories (clickhouse-fuzzers PRIVATE "${CMAKE_BINARY_DIR}/src/Fuzzers")
+        target_include_directories (clickhouse-fuzzers SYSTEM PRIVATE "${ClickHouse_SOURCE_DIR}/contrib/llvm-project/compiler-rt/lib/fuzzer")
+        target_link_libraries (clickhouse-fuzzers PRIVATE ch_contrib::fuzzer_no_main ${fuzzer_targets})
+        set_target_properties (clickhouse-fuzzers PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/programs")
+        if (LINKER_IS_LLD AND COMPRESS_DEBUG_SECTIONS AND NOT STRIP_DEBUG_SYMBOLS_AT_LINK)
+            target_link_options (clickhouse-fuzzers PRIVATE "-Wl,--compress-debug-sections=zlib")
+        endif ()
+        add_dependencies (fuzzers clickhouse-fuzzers)
+    endif ()
     add_custom_command(TARGET fuzzers POST_BUILD COMMAND SRC=${CMAKE_SOURCE_DIR} BIN=${CMAKE_BINARY_DIR} OUT=${CMAKE_BINARY_DIR}/programs ${CMAKE_SOURCE_DIR}/tests/fuzz/build.sh VERBATIM)
 endif()
 

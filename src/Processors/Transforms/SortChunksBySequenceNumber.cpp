@@ -27,7 +27,8 @@ void AddSequenceNumber::transform(Chunk & chunk)
 {
     // We should extract it first (if present) to support the case of distributed table over another distributed table.
     chunk.getChunkInfos().extract<ChunkSequenceNumber>();
-    chunk.getChunkInfos().add(std::make_shared<ChunkSequenceNumber>(++chunk_sequence_number));
+    ++chunk_sequence_number;
+    chunk.getChunkInfos().add(std::make_shared<ChunkSequenceNumber>(chunk_sequence_number));
 }
 
 SortChunksBySequenceNumber::SortChunksBySequenceNumber(const Block & header_, size_t num_inputs_)

@@ -165,9 +165,10 @@ protected:
     /// the real `SSTIndexWriter`), with `dead_rows` marked dead in the part's
     /// delete bitmap.
     ProbeTargetPartPtr makeTarget(
-        std::vector<std::pair<UInt64, UInt32>> kv, std::vector<UInt64> dead_rows = {})
+        std::vector<std::pair<UInt64, UInt32>> kv, const std::vector<UInt64> & dead_rows = {})
     {
-        auto reader = makeReader("part_" + std::to_string(counter++), std::move(kv));
+        auto reader = makeReader("part_" + std::to_string(counter), std::move(kv));
+        ++counter;
         auto bitmap = std::make_shared<DeleteBitmap>();
         for (UInt64 r : dead_rows)
             bitmap->add(r);
@@ -224,7 +225,7 @@ protected:
         return {std::move(storage), std::move(part)};
     }
 
-    UniqueKeyProbeSimple probeOver(ProbeTargetsSnapshot snapshot)
+    UniqueKeyProbeSimple probeOver(const ProbeTargetsSnapshot & snapshot)
     {
         return UniqueKeyProbeSimple(
             [snapshot](const String &) { return snapshot; }, Names{"key"}, MAX_ENC);

@@ -43,8 +43,6 @@ struct ServerSideEncryptionKMSConfig
 #include <aws/core/client/AWSErrorMarshaller.h>
 #include <aws/core/client/RetryStrategy.h>
 
-#include <Common/Silk/FiberMutex.h>
-
 namespace DB::S3
 {
 
@@ -63,7 +61,7 @@ struct ClientCache
 
     void clearCache();
 
-    mutable Silk::FiberMutex region_cache_mutex;
+    mutable std::mutex region_cache_mutex;
     UnorderedMapWithMemoryTracking<std::string, std::string, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>
         region_for_bucket_cache TSA_GUARDED_BY(region_cache_mutex);
 
@@ -320,11 +318,12 @@ private:
     bool isGCSCreateIfAbsentWithHMAC(const Model::PutObjectRequest & request) const;
     Model::PutObjectOutcome putObjectWithGOOG4Signature(const Model::PutObjectRequest & request) const;
 
-    /// True only if the object at `key` carries `idempotency_id`, i.e. whoever set it wrote the object.
-    /// One HeadObject. Logs a failed proof, at warning level if asked.
-    bool isObjectWrittenWithIdempotencyId(
+    /// True only if the object at `key` already is what this write leaves there: it carries `idempotency_id`, i.e.
+    /// whoever set it wrote the object, or it has the bytes and the content type of `body_only_put`, a request that
+    /// sets nothing else on the object. One HeadObject. Logs a failed proof, at warning level if asked.
+    bool isWriteAlreadyApplied(
         const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id,
-        bool warn_if_unproven) const;
+        bool warn_if_unproven, const PutObjectRequest * body_only_put = nullptr) const;
 
     std::optional<S3::URI> getURIForBucket(std::string_view bucket) const;
 
@@ -341,7 +340,7 @@ private:
     template <typename RequestResult>
     RequestResult processRequestResult(RequestResult && outcome) const;
 
-    void updateNextTimeToRetryAfterRetryableError(Aws::Client::AWSError<Aws::Client::CoreErrors> error, Int64 attempt_no) const;
+    void updateNextTimeToRetryAfterRetryableError(const Aws::Client::AWSError<Aws::Client::CoreErrors> & error, Int64 attempt_no) const;
     void slowDownAfterRetryableError() const;
 
     void logConfiguration() const;

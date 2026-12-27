@@ -82,7 +82,8 @@ void substituteProfiles(
     size_t i = elements.size();
     while (i != 0)
     {
-        auto & element = elements[--i];
+        --i;
+        auto & element = elements[i];
         if (!element.parent_profile)
             continue;
 
@@ -388,7 +389,8 @@ namespace
             size_t position = 0;
             while (position != queue.size())
             {
-                const UUID id = queue[position++];
+                const UUID id = queue[position];
+                ++position;
 
                 auto [begin, end] = dependents.equal_range(id);
                 for (auto it = begin; it != end; ++it)

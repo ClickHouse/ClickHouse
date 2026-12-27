@@ -36,17 +36,24 @@ void StorageSystemDictionaryLayouts::fillData(MutableColumns & res_columns, Cont
         const auto documentation = factory.getDocumentation(name);
 
         size_t i = 0;
-        res_columns[i++]->insert(name);
-        res_columns[i++]->insert(factory.isComplex(name));
-        res_columns[i++]->insert(documentation.description);
-        res_columns[i++]->insert(documentation.syntaxAsString());
-        res_columns[i++]->insert(documentation.examplesAsString());
-        res_columns[i++]->insert(documentation.introducedInAsString());
+        res_columns[i]->insert(name);
+        ++i;
+        res_columns[i]->insert(factory.isComplex(name));
+        ++i;
+        res_columns[i]->insert(documentation.description);
+        ++i;
+        res_columns[i]->insert(documentation.syntaxAsString());
+        ++i;
+        res_columns[i]->insert(documentation.examplesAsString());
+        ++i;
+        res_columns[i]->insert(documentation.introducedInAsString());
+        ++i;
 
         Array related;
         for (const auto & related_name : documentation.related)
             related.push_back(related_name);
-        res_columns[i++]->insert(related);
+        res_columns[i]->insert(related);
+        ++i;
     }
 }
 

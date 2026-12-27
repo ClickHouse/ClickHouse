@@ -3,6 +3,7 @@
 #include <Core/FormatFactorySettings.h>
 #include <Core/BaseSettings.h>
 #include <Core/Settings.h>
+#include <Core/SettingsQuirks.h>
 #include <Core/UUID.h>
 #include <Common/Macros.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -109,6 +110,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     // the SETTINGS clause of the create query. Settings from current
     // session and user are ignored.
     std::optional<FormatSettings> format_settings;
+    SettingsChanges format_settings_changes;
 
     /// A stored definition is not validated again.
     const bool is_attach = !isFreshDefinition(args.mode);
@@ -165,13 +167,24 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     {
         queue_settings->loadFromQuery(*args.storage_def, is_attach, args.table_id);
 
+        /// The legacy `s3queue_` prefix is stripped first, so prefixed format settings reach the parser
+        /// (`loadFromQuery` strips it only on a local copy of the changes).
+        SettingsChanges format_changes = ObjectStorageQueueSettings::normalizeChanges(args.storage_def->settings->changes);
+        /// `Settings` cannot check the valueless form of a queue setting it does not have.
+        std::erase_if(format_changes, [](const SettingChange & change)
+        {
+            return ObjectStorageQueueSettings::hasBuiltin(change.name) && !Settings::hasBuiltin(change.name);
+        });
         Settings settings = args.getContext()->getSettingsCopy();
-        settings.applyChanges(args.storage_def->settings->changes);
+        settings.applyChanges(format_changes);
+        doSettingsSanityCheckClamp(settings, getLogger("SettingsSanity"));
         format_settings = getFormatSettings(args.getContext(), settings);
+        format_settings_changes = ObjectStorageQueueSettings::getFormatSettingsChanges(settings);
     }
     else
     {
         format_settings = getFormatSettings(args.getContext());
+        format_settings_changes = ObjectStorageQueueSettings::getFormatSettingsChanges(args.getContext()->getSettingsRef());
     }
 
     if ((*queue_settings)[ObjectStorageQueueSetting::use_hive_partitioning])
@@ -253,6 +266,7 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
         args.getContext(),
         allow_server_credentials_in_user_queries,
         format_settings,
+        std::move(format_settings_changes),
         args.storage_def,
         args.mode,
         std::move(source),
@@ -534,6 +548,7 @@ Default value: Number of CPUs or 16.
 
 By default `processing_threads_num` will produce one `INSERT`, so it will only download files and parse in multiple threads.
 But this limits the parallelism, so for better throughput use `parallel_inserts=true`, this will allow to insert data in parallel (but keep in mind that it will result in higher number of generated data parts for MergeTree family).
+In `ordered` mode with `buckets = 1` all files share one processed position, so the files are inserted by one `INSERT`.
 
 <Note>
 `INSERT`s will be spawned with respect to `max_process*_before_commit` settings.

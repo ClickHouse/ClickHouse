@@ -10,6 +10,7 @@
 #include <vector>
 #include <consistent_hashing.h>
 
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <IO/Progress.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreePartInfo.h>
@@ -227,7 +228,8 @@ public:
 
     void handleInitialAllRangesAnnouncement(InitialAllRangesAnnouncement announcement)
     {
-        if (++received_initial_requests > replicas_count)
+        ++received_initial_requests;
+        if (received_initial_requests > replicas_count)
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR, "Initiator received more initial requests than there are replicas: replica_num={}", announcement.replica_num);
 
@@ -930,7 +932,8 @@ ParallelReadResponse DefaultCoordinator::handleRequest(ParallelReadRequest reque
     {
         response.finish = true;
 
-        if (++finished_replicas == replicas_count - unavailable_replicas_count)
+        ++finished_replicas;
+        if (finished_replicas == replicas_count - unavailable_replicas_count)
         {
             /// Nobody will come to process any more data
 
@@ -1318,6 +1321,18 @@ ParallelReplicasReadingCoordinator::handleInitialAllRangesAnnouncement(InitialAl
         response.parts = it->second;
 
     return response;
+}
+
+void ParallelReplicasReadingCoordinator::setDataflowStatistics(ParallelReplicasDataflowStatistics statistics)
+{
+    std::lock_guard lock(mutex);
+    dataflow_statistics = statistics;
+}
+
+std::optional<ParallelReplicasDataflowStatistics> ParallelReplicasReadingCoordinator::getDataflowStatistics() const
+{
+    std::lock_guard lock(mutex);
+    return dataflow_statistics;
 }
 
 ParallelReadResponse ParallelReplicasReadingCoordinator::handleRequest(ParallelReadRequest request)

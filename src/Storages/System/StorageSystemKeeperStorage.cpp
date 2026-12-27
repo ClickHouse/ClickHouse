@@ -75,38 +75,102 @@ protected:
             size_t src_index = 0;
             size_t res_index = 0;
 
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insertData(path.data(), path.size());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insertData(data.data(), data.size());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.czxid);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.mzxid);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(DecimalField<DateTime64>(stats.getCTime(), 3));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(DecimalField<DateTime64>(stats.mtime, 3));
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.version);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.cversion);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.aversion);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.getEphemeralOwner());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.data_size);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.getNumChildren());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.pzxid);
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.getSeqNum());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.getTTL());
-            if (columns_mask[src_index++])
-                res_columns[res_index++]->insert(stats.acl_id);
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insertData(path.data(), path.size());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insertData(data.data(), data.size());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.czxid);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.mzxid);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(DecimalField<DateTime64>(stats.getCTime(), 3));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(DecimalField<DateTime64>(stats.mtime, 3));
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.version);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.cversion);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.aversion);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.getEphemeralOwner());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.data_size);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.getNumChildren());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.pzxid);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.getSeqNum());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.getTTL());
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                res_columns[res_index]->insert(stats.acl_id);
+                ++res_index;
+            }
+            ++src_index;
 
             ++rows_count;
         }

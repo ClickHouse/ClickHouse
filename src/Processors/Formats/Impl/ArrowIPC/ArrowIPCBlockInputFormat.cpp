@@ -95,7 +95,7 @@ bool dictionaryValueTypesEqual(const ArrowIPC::ArrowType & a, const ArrowIPC::Ar
 
 ArrowIPCBlockInputFormat::ArrowIPCBlockInputFormat(
     ReadBuffer & in_, SharedHeader header_, bool stream_, size_t max_block_size_, const FormatSettings & format_settings_)
-    : IInputFormat(header_, &in_)
+    : IInputFormat(std::move(header_), &in_)
     , stream(stream_)
     , max_block_size(max_block_size_)
     , block_missing_values(getPort().getHeader().columns())
@@ -156,7 +156,8 @@ void ArrowIPCBlockInputFormat::prepareReader()
     for (const auto & header_column : getPort().getHeader())
     {
         requested_top_level_fields.insert(normalize(header_column.name));
-        requested_top_level_fields.insert(normalize(Nested::extractTableName(header_column.name)));
+        for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
+            requested_top_level_fields.insert(normalize(String(table_name)));
     }
 
     if (stream)
@@ -362,6 +363,8 @@ RequestedTypeCastSettings requestedTypeCastSettings(const FormatSettings & forma
         .null_as_default = format_settings.null_as_default,
         .case_insensitive = format_settings.arrow.case_insensitive_column_matching,
         .null_tuple_as_default = !format_settings.schema_inference_allow_nullable_tuple_type,
+        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+        .format_settings = &format_settings,
     };
 }
 
@@ -811,7 +814,8 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
 
     if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(from_no_null.get()))
     {
-        const auto * to_variant = typeid_cast<const DataTypeVariant *>(ArrowIPC::stripHint(to_type).get());
+        const DataTypePtr to_stripped = ArrowIPC::stripHint(to_type);
+        const auto * to_variant = typeid_cast<const DataTypeVariant *>(to_stripped.get());
         if (!to_variant || !repair_variants)
             return {col, from_type};
         return repairVariantElements(col, from_type, *from_variant, *to_variant, case_insensitive, format_settings);
@@ -856,13 +860,15 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     {
         if (const auto * str = typeid_cast<const ColumnString *>(&nested))
         {
+            /// The tag names the type with its custom name (e.g. `SimpleAggregateFunction`), which `stripHint` drops.
+            const DataTypePtr tagged_type = removeLowCardinalityAndNullable(to_type);
             if (MutableColumnPtr typed
-                = ArrowIPC::deserializeOpaqueBinaryLeaf(*str, undefined_rows(), to_leaf, *field, format_settings))
+                = ArrowIPC::deserializeOpaqueBinaryLeaf(*str, undefined_rows(), tagged_type, *field, format_settings))
             {
                 if (nullable && to_leaf->canBeInsideNullable())
                     return {ColumnNullable::create(std::move(typed), nullable->tryGetNullMapColumnPtr()),
                             make_intrusive<DataTypeNullable>(to_leaf)};
-                return {ColumnPtr(std::move(typed)), to_leaf};
+                return {ColumnPtr(std::move(typed)), tagged_type};
             }
         }
     }
@@ -1118,10 +1124,13 @@ Chunk ArrowIPC::buildChunk(
         {
             bool read_from_nested = false;
 
-            /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`.
-            const String nested_table_name = Nested::extractTableName(header_column.name);
-            if (const auto nested_index = find_decoded(nested_table_name))
+            /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`, the shortest
+            /// prefix of the name that is a field with this subcolumn.
+            for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
             {
+                const auto nested_index = find_decoded(String(table_name));
+                if (!nested_index)
+                    continue;
                 auto extractor_it = nested_extractors.find(*nested_index);
                 if (extractor_it == nested_extractors.end())
                 {
@@ -1140,9 +1149,9 @@ Chunk ArrowIPC::buildChunk(
                     if (case_insensitive)
                         column.name = header_column.name;
                     read_from_nested = true;
+                    break;
                 }
             }
-
             if (!read_from_nested)
             {
                 columns.push_back(createMissingColumn(header_column, num_rows, allow_missing_columns, i, block_missing_values_ptr));
@@ -1269,7 +1278,8 @@ bool ArrowIPCBlockInputFormat::readFileBatch()
     if (record_batch_current >= record_batch_blocks.size())
         return false;
 
-    const BlockInfo & block = record_batch_blocks[record_batch_current++];
+    const BlockInfo & block = record_batch_blocks[record_batch_current];
+    ++record_batch_current;
     seekable->seek(block.offset, SEEK_SET);
 
     ArrowIPC::MessageReader::Message msg;
@@ -1555,6 +1565,7 @@ cat forex_eurusd.arrow | clickhouse-client --query="INSERT INTO some_table FORMA
 | `output_format_arrow_unsupported_types_as_binary`                                                                        | Superseded by `output_format_arrow_unsupported_types`: `0` means `throw`, `1` means `binary`. Only consulted while that setting is left at its default. | `1`          |
 | `output_format_arrow_use_64_bit_indexes_for_dictionary`                                                                  | Always use 64 bit integers for dictionary indexes in Arrow format                                  | `0`          |
 | `output_format_arrow_use_signed_indexes_for_dictionary`                                                                  | Use signed integers for dictionary indexes in Arrow format                                         | `1`          |
+| `output_format_arrow_row_group_size`                                                                                     | Maximum rows per record batch from each ClickHouse block in Arrow and ArrowStream output formats   | `1000000`    |
 )DOCS_MD"});
 
     factory.setDocumentation("ArrowStream", Documentation{

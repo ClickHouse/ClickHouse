@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/FormatSettings.h>
 #include <Common/UTF8Helpers.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Common/ThreadStatus.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
@@ -53,7 +54,7 @@ void IQueryPlanStep::updateInputHeader(SharedHeader input_header, size_t idx)
             "Cannot update input header {} for step {} because it has only {} headers",
             idx, getName(), input_headers.size());
 
-    input_headers[idx] = input_header;
+    input_headers[idx] = std::move(input_header);
     updateOutputHeader();
 }
 
@@ -114,7 +115,9 @@ bool IQueryPlanStep::alignInputsWithPrunedChild(
     for (size_t position = kept_count; position < pruned.header->columns(); ++position)
         consume(to_consume, pruned.header->getByPosition(position));
 
-    bool changed = dag.removeUnusedActions(kept_inputs);
+    /// `removeUnusedActions` folds constants too, but reports only the removed nodes.
+    bool changed = dag.hasNodesToFold();
+    changed |= dag.removeUnusedActions(kept_inputs);
     for (const auto & column : to_consume)
         dag.addInput(column.name, column.type);
 
@@ -187,7 +190,8 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
     {
         if (header_columns.passesThrough(position))
         {
-            const auto it = needed.find(output_position++);
+            const auto it = needed.find(output_position);
+            ++output_position;
             if (it != needed.end() && has_free_names(input_header.getByPosition(position).name, it->second))
                 result.emplace(position, it->second);
             continue;
@@ -237,7 +241,8 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         if (passes_by)
         {
             input = &dag.addInput(column.name, column.type);
-            outputs.emplace_back(input, output_position++);
+            outputs.emplace_back(input, output_position);
+            ++output_position;
         }
 
         for (const auto & [subcolumn, name] : it->second)
@@ -331,6 +336,9 @@ std::string_view IQueryPlanStep::getStepDescription() const
 
 void IQueryPlanStep::setStepDescription(std::string description, size_t limit)
 {
+    /// Masked before it is cut, as `EXPLAIN` masks its output: a cut URL is not recognized.
+    if (description.size() > limit)
+        maskExplainText(description);
     if (description.size() > limit)
     {
         description.resize(limit);

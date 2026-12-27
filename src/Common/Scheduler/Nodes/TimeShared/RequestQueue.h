@@ -158,7 +158,8 @@ public:
         state.fair.vruntime = vstart + increment;
         request->scheduling.vruntime_increment = increment; // kept so cancel() can undo this projection
         max_vruntime = std::max(max_vruntime, state.fair.vruntime);
-        request->scheduling.key = {vstart, next_seq++};
+        request->scheduling.key = {vstart, next_seq};
+        ++next_seq;
         requests.insert(*request);
     }
 
@@ -324,7 +325,8 @@ public:
     void push(ResourceRequest * request) override
     {
         Int64 attained = request->scheduling.state->attained_cost.load(std::memory_order_relaxed);
-        request->scheduling.key = {levelOf(attained), next_seq++};
+        request->scheduling.key = {levelOf(attained), next_seq};
+        ++next_seq;
         requests.insert(*request);
     }
 
@@ -447,7 +449,8 @@ public:
         // arrival sequence.
         chassert(request->scheduling.context); // set by the classifier that issued the link
         request->scheduling.priority = request->scheduling.context->priority;
-        request->scheduling.key = {0.0, next_seq++};
+        request->scheduling.key = {0.0, next_seq};
+        ++next_seq;
         requests.insert(*request);
     }
 

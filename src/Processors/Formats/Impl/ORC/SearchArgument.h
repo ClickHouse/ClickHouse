@@ -13,6 +13,9 @@
 namespace DB::ORC
 {
 
+/// From the reference implementation: the writer version that fixed the timestamp statistics.
+inline constexpr UInt32 WRITER_VERSION_ORC_135 = 6;
+
 /// The possible outcomes of a predicate over a set of rows: whether any row can satisfy it (YES),
 /// fail it (NO), or evaluate it to NULL.
 enum class TruthValue : UInt8

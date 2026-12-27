@@ -88,8 +88,9 @@ private:
 
         /// The number of steps is limited, for a ring whose points are all the same.
         size_t check = 0;
-        while (PointEquals<CS>::apply(current, points[position]) && check++ < point_count)
+        while (PointEquals<CS>::apply(current, points[position]) && check < point_count)
         {
+            ++check;
             ++position;
             if (position == point_count)
                 position = skip_first ? 1 : 0;

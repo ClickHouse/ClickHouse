@@ -40,6 +40,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsString preferred_optimize_projection_name;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsBool prefer_optimize_projection;
@@ -228,6 +229,10 @@ static bool doesQueryFilterImplyProjectionWhere(
 {
     if (!projection_where)
         return true; /// No projection filter = always applicable
+    /// the rows of a projection are filtered with the server's `cast_keep_nullable`, and a filter of an enclosing
+    /// query, which can have another value, must have the types that it gives
+    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
+        return false;
 
     if (!query_filter_node)
         return false; /// Projection has filter but query doesn't
@@ -278,7 +283,7 @@ static bool doesQueryFilterImplyProjectionWhere(
         bool found = std::any_of(
             query_atoms.begin(),
             query_atoms.end(),
-            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj); });
+            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
 
         if (!found)
             return false;
@@ -807,6 +812,7 @@ UseProjectionsResult optimizeUseNormalProjections(
 
             MergeTreeDataSelectExecutor::IndexAnalysisContext filter_context
             {
+                .data = reading->getMergeTreeData(),
                 .metadata_snapshot = reading->getStorageMetadata(),
                 .mutations_snapshot = reading->getMutationsSnapshot(),
                 .query_info = query_info,
@@ -1122,6 +1128,9 @@ UseProjectionsResult optimizeUseNormalProjections(
         union_node.step = std::make_unique<UnionStep>(std::move(input_headers));
         union_node.children = {iter->node->children[iter->next_child - 1], next_node};
         iter->node->children[iter->next_child - 1] = &union_node;
+
+        if (auto * projection_read = typeid_cast<ReadFromMergeTree *>(projection_reading_node.step.get()))
+            projection_read->setSplitFrom(*reading);
     }
 
     /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection

@@ -147,8 +147,10 @@ inline bool parseIPv6(T & src, IsEOF eof, unsigned char * dst, int32_t first_blo
 
     if (first_block >= 0)
     {
-        *iter++ = static_cast<unsigned char>((first_block >> 8) & 0xffu);
-        *iter++ = static_cast<unsigned char>(first_block & 0xffu);
+        *iter = static_cast<unsigned char>((first_block >> 8) & 0xffu);
+        ++iter;
+        *iter = static_cast<unsigned char>(first_block & 0xffu);
+        ++iter;
         if (*src == ':')
         {
             zptr = iter;
@@ -239,8 +241,10 @@ inline bool parseIPv6(T & src, IsEOF eof, unsigned char * dst, int32_t first_blo
         if (xdigits == 0) /// end of parsing
             break;
 
-        *iter++ = static_cast<unsigned char>((val >> 8) & 0xffu);
-        *iter++ = static_cast<unsigned char>(val & 0xffu);
+        *iter = static_cast<unsigned char>((val >> 8) & 0xffu);
+        ++iter;
+        *iter = static_cast<unsigned char>(val & 0xffu);
+        ++iter;
         ++groups;
     }
 
@@ -404,9 +408,13 @@ inline void formatIPv4(const unsigned char * src, size_t src_size, char *& dst, 
 
     for (size_t octet = 0; octet < padding; ++octet)
     {
-        *dst++ = '0';
+        *dst = '0';
+        ++dst;
         if (octet < 3)
-            *dst++ = '.';
+        {
+            *dst = '.';
+            ++dst;
+        }
     }
 
     for (size_t octet = 4 - src_size; octet < limit; ++octet)
@@ -420,13 +428,19 @@ inline void formatIPv4(const unsigned char * src, size_t src_size, char *& dst, 
         memcpy(dst, text.data(), text.size());
         dst += text.size();
         if (octet < 3)
-            *dst++ = '.';
+        {
+            *dst = '.';
+            ++dst;
+        }
     }
 
     for (size_t mask = 0; mask < mask_tail_octets; ++mask)
     {
         if (mask > 0)
-            *dst++ = '.';
+        {
+            *dst = '.';
+            ++dst;
+        }
         memcpy(dst, mask_string, mask_length);
         dst += mask_length;
     }

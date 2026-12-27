@@ -37,7 +37,6 @@
 #include <base/range.h>
 
 #include <algorithm>
-#include <sstream>
 
 
 namespace DB
@@ -298,36 +297,54 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
         context->checkAccess(AccessType::SHOW_USERS);
 
     size_t column_index = 0;
-    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index++]).getData();
-    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_id = assert_cast<ColumnUUID &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_storage = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
     auto & column_auth_type = assert_cast<ColumnInt8 &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_auth_type_offsets =  assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_auth_type_offsets =  assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_auth_params = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_auth_params_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_auth_params_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_valid_until = assert_cast<ColumnDateTime64 &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_valid_until_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_valid_until_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_auth_grants = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_auth_grants_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_auth_grants_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_host_ip = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_host_ip_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_host_ip_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_host_names = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_host_names_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_host_names_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_host_names_regexp = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_host_names_regexp_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_host_names_regexp_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_host_names_like = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_host_names_like_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
-    auto & column_default_roles_all = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_host_names_like_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
+    auto & column_default_roles_all = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
     auto & column_default_roles_list = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_default_roles_list_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_default_roles_list_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_default_roles_except = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_default_roles_except_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
-    auto & column_grantees_any = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_default_roles_except_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
+    auto & column_grantees_any = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
     auto & column_grantees_list = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_grantees_list_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
+    auto & column_grantees_list_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
     auto & column_grantees_except = assert_cast<ColumnString &>(assert_cast<ColumnArray &>(*res_columns[column_index]).getData());
-    auto & column_grantees_except_offsets = assert_cast<ColumnArray &>(*res_columns[column_index++]).getOffsets();
-    auto & column_default_database = assert_cast<ColumnString &>(*res_columns[column_index++]);
+    auto & column_grantees_except_offsets = assert_cast<ColumnArray &>(*res_columns[column_index]).getOffsets();
+    ++column_index;
+    auto & column_default_database = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
 
     auto add_row = [&](const String & name,
                        const UUID & id,
@@ -336,7 +353,7 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
                        const AllowedClientHosts & allowed_hosts,
                        const RolesOrUsersSet & default_roles,
                        const RolesOrUsersSet & grantees,
-                       const String default_database)
+                       const String & default_database)
     {
         column_name.insertData(name.data(), name.length());
         column_id.push_back(id.toUnderType());
@@ -383,10 +400,7 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
                 }
             }
 
-            std::ostringstream oss;         // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            oss.exceptions(std::ios::failbit);
-            Poco::JSON::Stringifier::stringify(auth_params_json, oss);
-            const auto authentication_params_str = oss.str();
+            const auto authentication_params_str = Poco::JSON::Stringifier::stringify(auth_params_json);
 
             column_auth_params.insertData(authentication_params_str.data(), authentication_params_str.size());
             column_auth_type.insertValue(static_cast<Int8>(auth_data.getType()));

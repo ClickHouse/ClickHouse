@@ -177,30 +177,15 @@ void validateHTTPPathUpload(const HTTPPathInfo & path_info)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "HTTP PUT table uploads do not support filters in the URL path");
 }
 
-void addHTTPOptionHeadersFromConfig(HTTPServerResponse & response, const Poco::Util::LayeredConfiguration & config)
+void addHTTPOptionHeadersFromConfig(HTTPServerResponse & response, const Context::ServerConnectionConfig & config)
 {
-    if (!config.has("http_options_response"))
-        return;
-
-    Strings config_keys;
-    config.keys("http_options_response", config_keys);
-    for (const std::string & config_key : config_keys)
-    {
-        if (config_key == "header" || config_key.starts_with("header["))
-        {
-            /// If there is empty header name, it will not be processed and message about it will be in logs
-            if (config.getString("http_options_response." + config_key + ".name", "").empty())
-                LOG_WARNING(getLogger("processOptionsRequest"), "Empty header was found in config. It will not be processed.");
-            else
-                response.add(config.getString("http_options_response." + config_key + ".name", ""),
-                             config.getString("http_options_response." + config_key + ".value", ""));
-
-        }
-    }
+    for (const auto & [name, value] : config.http_options_response_headers)
+        if (!isHTTPFramingHeader(name))
+            response.add(name, value);
 }
 
 /// Process options request. Useful for CORS.
-void processOptionsRequest(HTTPServerResponse & response, const Poco::Util::LayeredConfiguration & config)
+void processOptionsRequest(HTTPServerResponse & response, const Context::ServerConnectionConfig & config)
 {
     /// Add extra response headers (e.g. for CORS) when an `http_options_response` section is configured.
     addHTTPOptionHeadersFromConfig(response, config);
@@ -235,14 +220,14 @@ private:
 }
 
 static std::chrono::steady_clock::duration parseSessionTimeout(
-    const Poco::Util::AbstractConfiguration & config,
+    const Context::ServerConnectionConfig & config,
     const HTMLForm & params)
 {
-    unsigned session_timeout = config.getInt("default_session_timeout", 60);
+    unsigned session_timeout = config.default_session_timeout;
 
     if (params.has("session_timeout"))
     {
-        unsigned max_session_timeout = config.getUInt("max_session_timeout", 3600);
+        unsigned max_session_timeout = config.max_session_timeout;
         std::string session_timeout_str = params.get("session_timeout");
 
         ReadBufferFromString buf(session_timeout_str);
@@ -295,7 +280,7 @@ HTTPHandler::HTTPHandler(IServer & server_, const HTTPHandlerConnectionConfig & 
     , path_hints(std::move(path_hints_))
     , connection_config(connection_config_)
 {
-    server_display_name = server.config().getString("display_name", getFQDNOrHostName());
+    server_display_name = server.context()->getServerConnectionConfig()->display_name;
 }
 
 
@@ -340,8 +325,6 @@ void HTTPHandler::processQuery(
     String session_id;
     std::chrono::steady_clock::duration session_timeout;
     bool session_is_set = params.has("session_id");
-    const auto & config = server.config();
-
     /// Close http session (if any) after processing the request
     bool close_session = false;
     if (params.getParsed<bool>("close_session", false) && server.config().getBool("enable_http_close_session", true))
@@ -352,7 +335,7 @@ void HTTPHandler::processQuery(
         session_id = params.get("session_id");
         if (session_id.empty())
             throw Exception(ErrorCodes::SESSION_ID_EMPTY, "Session id query parameter was provided, but it was empty");
-        session_timeout = parseSessionTimeout(config, params);
+        session_timeout = parseSessionTimeout(*server.context()->getServerConnectionConfig(), params);
         std::string session_check = params.get("session_check", "");
         session->makeSessionContext(session_id, session_timeout, session_check == "1");
     }
@@ -624,6 +607,8 @@ void HTTPHandler::processQuery(
             connection_registration->handle.setIdle();
     });
 
+    /// Read before `checkSettingsConstraints`, which drops a change equal to the current value.
+    const bool http_response_headers_from_request = settings_changes.tryGet("http_response_headers") != nullptr;
     context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
     context->applySettingsChanges(settings_changes);
 
@@ -1252,7 +1237,8 @@ void HTTPHandler::processQuery(
     /// Add CORS header if 'add_http_cors_header' setting is turned on send * in Access-Control-Allow-Origin
     /// Note that whether the header is added is determined by the settings, and we can only get the user settings after authentication.
     /// Once the authentication fails, the header can't be added.
-    if (settings[Setting::add_http_cors_header] && !request.get("Origin", "").empty() && !config.has("http_options_response"))
+    if (settings[Setting::add_http_cors_header] && !request.get("Origin", "").empty()
+        && !server.context()->getServerConnectionConfig()->has_http_options_response)
         used_output.out_holder->addHeaderCORS(true);
 
     auto append_callback = [my_context = context] (ProgressCallback callback)
@@ -1499,7 +1485,7 @@ void HTTPHandler::processQuery(
         }
 
         for (const auto & [name, value] : details.additional_headers)
-            response.set(name, value);
+            setConfiguredHTTPResponseHeader(response, name, value);
     };
 
     auto handle_exception_in_output_format = [&, session_id, close_session](IOutputFormat & current_output_format,
@@ -1532,10 +1518,11 @@ void HTTPHandler::processQuery(
             if (wait_end_of_query)
             {
                 auto header = current_output_format.getPort(IOutputFormat::PortKind::Main).getHeader();
-                String framing_name = framing ? framing->getName() : "";
+                FramingOutputFormat framing_format = framing
+                    ? SettingFieldFramingOutputFormatTraits::fromString(framing->getName()) : FramingOutputFormat::None;
 
                 /// The buffered output is discarded on an exception, so the framing format is recreated
-                /// below from `framing_name` alone. Carry over the log and profile-events queues that
+                /// below from `framing_format` alone. Carry over the log and profile-events queues that
                 /// were attached during parsing and planning (the `framing` object goes out of scope
                 /// before this writer runs, so the queues are captured by value here) - otherwise the
                 /// framed exception response would drop the `log` / `profile_events` packets that the
@@ -1545,7 +1532,7 @@ void HTTPHandler::processQuery(
                 String framing_profile_events_host_name = framing ? framing->getProfileEventsHostName() : "";
                 UInt64 framing_profile_events_period_us = framing ? framing->getProfileEventsPeriodMicroseconds() : 0;
 
-                used_output.exception_writer = [&, format_name, framing_name, header, context_, format_settings, session_id, close_session,
+                used_output.exception_writer = [&, format_name, framing_format, header, context_, format_settings, session_id, close_session,
                     framing_logs_queue, framing_profile_events_queue, framing_profile_events_host_name, framing_profile_events_period_us](WriteBuffer & buf, int code, const String & message)
                 {
                     if (used_output.out_holder->isCanceled())
@@ -1557,13 +1544,13 @@ void HTTPHandler::processQuery(
                     drainRequestIfNeeded(request, response);
                     used_output.out_holder->setExceptionCode(code);
 
-                    if (!framing_name.empty())
+                    if (framing_format != FramingOutputFormat::None)
                     {
                         /// All the output buffered so far is discarded, so the framing format is created
                         /// anew, and the response consists of the auxiliary packets (logs, profile events)
                         /// accumulated so far followed by a single exception packet.
                         auto framing_for_exception = createFramingFormat(
-                            framing_name, buf, format_settings ? *format_settings : getFormatSettings(context_), {.is_http = true});
+                            framing_format, buf, format_settings ? *format_settings : getFormatSettings(context_), {.is_http = true});
                         if (framing_logs_queue)
                             framing_for_exception->setLogsQueue(framing_logs_queue);
                         if (framing_profile_events_queue)
@@ -1586,6 +1573,11 @@ void HTTPHandler::processQuery(
             else
             {
                 if (used_output.out_holder->isCanceled())
+                    return;
+
+                /// The format was finalized before the query failed (it was killed while the format wrote its epilogue),
+                /// so the exception can't be written into it anymore. `trySendExceptionToClient` sends it instead.
+                if (!framing && current_output_format.isFinalized())
                     return;
 
                 bool with_stacktrace = (params.getParsed<bool>("stacktrace", false) && server.config().getBool("enable_http_stacktrace", true));
@@ -1687,6 +1679,7 @@ void HTTPHandler::processQuery(
     if (body_contract_known && feeds_request_body_to_query)
         query_flags.parse_query_from_initial_buffer = true;
     query_flags.parse_server_owned_query_without_limits = has_server_owned_query;
+    query_flags.http_response_headers_from_request = http_response_headers_from_request;
 
     executeQuery(
         std::move(in),
@@ -1891,7 +1884,7 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
     {
         if (request.getMethod() == HTTPServerRequest::HTTP_OPTIONS)
         {
-            processOptionsRequest(response, server.config());
+            processOptionsRequest(response, *server.context()->getServerConnectionConfig());
             return;
         }
 
@@ -1926,7 +1919,7 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         response.set("X-ClickHouse-Server-Display-Name", server_display_name);
 
         if (!request.get("Origin", "").empty())
-            addHTTPOptionHeadersFromConfig(response, server.config());
+            addHTTPOptionHeadersFromConfig(response, *server.context()->getServerConnectionConfig());
 
         /// For keep-alive to work.
         if (request.getVersion() == HTTPServerRequest::HTTP_1_1)
@@ -2093,6 +2086,8 @@ std::string DynamicQueryHandler::getQuery(HTTPServerRequest & request, HTMLForm 
     /// Support for "external data for query processing".
     /// Used in case of POST request with form-data, but it isn't expected to be deleted after that scope.
     ExternalTablesHandler handler(context, params);
+    /// The form was created before authentication, so its limits are the server defaults.
+    params.setBodyLimits(context->getSettingsRef());
     params.load(request, body, handler);
 
     std::string full_query;
@@ -2249,6 +2244,8 @@ void PredefinedQueryHandler::customizeContext(HTTPServerRequest & request, Conte
 
 std::string PredefinedQueryHandler::getQuery(HTTPServerRequest & request, HTMLForm & params, ContextMutablePtr context, ReadBuffer & body)
 {
+    /// The form was created before authentication, so its limits are the server defaults.
+    params.setBodyLimits(context->getSettingsRef());
     bool body_fields_loaded = false;
 
     /// A handler may declare `_request_body` alongside form-bindable parameters. Form parsing consumes the

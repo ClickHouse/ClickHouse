@@ -96,7 +96,10 @@ namespace
                 i = end;
             }
             else if (key[i] == '\\' && i + 1 < key.size())
-                normalized += key[++i];
+            {
+                ++i;
+                normalized += key[i];
+            }
             else if (key[i] != '.' || (!normalized.empty() && normalized.back() != '.'))
                 normalized += key[i];
         }
@@ -385,7 +388,7 @@ std::pair<String, Field> getKeyValueFromAST(ASTPtr ast, ContextPtr context)
     return {res->first, std::get<Field>(res->second)};
 }
 
-std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context)
+std::map<String, Field> getParamsMapFromAST(const ASTs & asts, ContextPtr context)
 {
     std::map<String, Field> params;
     for (const auto & ast : asts)

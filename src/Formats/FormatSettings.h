@@ -122,6 +122,7 @@ struct FormatSettings : FormatSettingsEnums
     bool with_names_use_header = false;
     bool with_types_use_header = false;
     bool write_statistics = true;
+    bool write_utf8_bom = false;
     bool into_outfile_create_parent_directories = false;
     bool import_nested_json = false;
     bool null_as_default = true;
@@ -133,8 +134,11 @@ struct FormatSettings : FormatSettingsEnums
     bool check_integer_text_overflow = false;
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
+    bool text_batch_parsing = true;
     bool is_writing_to_terminal = false;
     bool try_infer_variant = false;
+    bool detect_utf_bom = true;
+    bool utf_replace_invalid_sequences = true;
 
     /// The zone to read a date/time that declares none in, filled by `getFormatSettings`. Null in
     /// settings built by hand, which then keep the zone of the parsed type.
@@ -235,6 +239,8 @@ struct FormatSettings : FormatSettingsEnums
         bool read_json_as_string = false;
         bool write_json_as_string = false;
         bool read_bool_field_as_int = false;
+        /// Map a Bool byte other than 0 and 1 to 1 in the row-wise decode. Set by RowBinary input only.
+        bool read_nonzero_bool_as_true = false;
         UInt64 max_object_size = 100000;
         /// Max number of type nodes when decoding binary types. 0 == unlimited. The guard applies only to
         /// untrusted input: FormatFactory populates this from input_format_binary_max_type_complexity for real
@@ -313,6 +319,10 @@ struct FormatSettings : FormatSettingsEnums
     String bool_false_representation = "false";
     bool allow_special_bool_values = true;
     bool allow_special_bool_values_inside_variant = false;
+    /// If not null, the non-throwing readers of an integer into `Time` and `Time64` set it to true when they saturate an out-of-range value.
+    bool * time_overflow_saturated = nullptr;
+    /// If true, a Variant tries its variants in the fallback order of SerializationVariant.
+    bool variant_text_fallback_order = false;
 
     using CSV = CSVFormatSettings;
     CSV csv{};
@@ -548,6 +558,9 @@ struct FormatSettings : FormatSettingsEnums
         bool accurate_types_of_literals = true;
         bool allow_data_after_semicolon = false;
         bool escape_quote_with_quote = false;
+        /// Not a setting: `StorageMySQL` sets it for the values it sends to MySQL. Strings are written as
+        /// MySQL string literals (`writeQuotedStringMySQL`), whatever `escape_quote_with_quote` is.
+        bool mysql_string_literals = false;
     } values{};
 
     struct

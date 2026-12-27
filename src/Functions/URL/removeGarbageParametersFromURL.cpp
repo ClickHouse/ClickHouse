@@ -370,7 +370,10 @@ char * removeGarbageParameters(const char * pos, const char * end, char * out, P
         if (name_end != end && *name_end == '?')
         {
             if (!first_in_section)
-                *out++ = '&';
+            {
+                *out = '&';
+                ++out;
+            }
             copy(pos, name_end + 1);
             first_in_section = true;
             pos = name_end + 1;
@@ -381,7 +384,10 @@ char * removeGarbageParameters(const char * pos, const char * end, char * out, P
         if (name_end == end || *name_end != '=' || !isGarbage(name_end + 1, value_end, decoded))
         {
             if (!first_in_section)
-                *out++ = '&';
+            {
+                *out = '&';
+                ++out;
+            }
             copy(pos, value_end);
             first_in_section = false;
         }
@@ -390,7 +396,8 @@ char * removeGarbageParameters(const char * pos, const char * end, char * out, P
             break;
         if (*value_end == '#')
         {
-            *out++ = '#';
+            *out = '#';
+            ++out;
             first_in_section = true;
         }
         pos = value_end + 1;

@@ -33,7 +33,7 @@ enum class MatchState : uint8_t
     NONE, /// other
 };
 
-MatchState match(CNFQueryAtomicFormula a, CNFQueryAtomicFormula b)
+MatchState match(const CNFQueryAtomicFormula & a, const CNFQueryAtomicFormula & b)
 {
     bool match_means_ok = (a.negative == b.negative);
     if (a.ast->getTreeHash(/*ignore_aliases=*/ true) == b.ast->getTreeHash(/*ignore_aliases=*/ true))
@@ -64,7 +64,9 @@ bool checkIfGroupAlwaysTrueFullMatch(const CNFQuery::OrGroup & group, const Cons
             {
                 if (match(constraint_atoms[i], atom) == MatchState::FULL_MATCH)
                 {
-                    if ((--found[(*constraint_atom_ids)[i].group_id]) == 0)
+                    size_t & group_found = found[(*constraint_atom_ids)[i].group_id];
+                    --group_found;
+                    if (group_found == 0)
                         return true;
                 }
             }
