@@ -1428,6 +1428,11 @@ static bool scanCollectionOfLiteralsAsText(IParser::Pos & pos, LiteralAsText & l
         return false;
     }
 
+    /// Keep `NULL` depths sorted and unique, so that they can be compared with the sorted `Nullable` depths.
+    /// This is done here, so that every caller, with or without `build_text`, gets them normalized.
+    std::ranges::sort(literal.null_depths);
+    literal.null_depths.erase(std::unique(literal.null_depths.begin(), literal.null_depths.end()), literal.null_depths.end());
+
     return true;
 }
 
@@ -1479,10 +1484,6 @@ bool parseLiteralAsText(IParser::Pos & pos, LiteralAsText & literal)
     }
     else
         return false;
-
-    /// Keep NULL depths sorted and unique so they can be compared efficiently with the sorted Nullable depths.
-    std::ranges::sort(result.null_depths);
-    result.null_depths.erase(std::unique(result.null_depths.begin(), result.null_depths.end()), result.null_depths.end());
 
     literal = std::move(result);
     return true;

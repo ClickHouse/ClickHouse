@@ -27,3 +27,9 @@ SELECT CAST([[NULL], NULL] AS Array(Array(Nullable(Int128)))); -- { serverError 
 -- Verify deeper array nesting.
 SELECT CAST([[[1]], [NULL]] AS Array(Array(Array(Nullable(Int128))))); -- { serverError TYPE_MISMATCH }
 SELECT CAST([[[1]], [[NULL]]] AS Array(Array(Array(Nullable(Int128)))));
+
+-- Repeated NULLs in a canonical `::` operand must keep the exact value, as the lowercase and spaced variants do.
+SELECT [607668569663131286404589520, NULL, NULL]::Array(Nullable(UInt128)) = CAST('[607668569663131286404589520, NULL, NULL]' AS Array(Nullable(UInt128)));
+SELECT [607668569663131286404589520, NULL, null]::Array(Nullable(UInt128)) = CAST('[607668569663131286404589520, NULL, NULL]' AS Array(Nullable(UInt128)));
+SELECT [607668569663131286404589520,  NULL, NULL]::Array(Nullable(UInt128)) = CAST('[607668569663131286404589520, NULL, NULL]' AS Array(Nullable(UInt128)));
+SELECT [1.123456789012345678901234567, NULL, NULL]::Array(Nullable(Decimal(38, 27))) = CAST('[1.123456789012345678901234567, NULL, NULL]' AS Array(Nullable(Decimal(38, 27))));
