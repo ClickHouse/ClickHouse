@@ -695,7 +695,11 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 getTransport(group));
 
             /// In case of error this address will be written to logs
-            request.SetResolvedRemoteHost(Aws::String(session->getResolvedAddress()));
+            const std::string resolved_address = session->getResolvedAddress();
+            request.SetResolvedRemoteHost(Aws::String(resolved_address));
+
+            if (enable_s3_requests_logging)
+                LOG_TEST(log, "Send S3 request to: {} (IP: {})", target_uri.toString(), resolved_address);
 
             Poco::Net::HTTPRequest poco_request(Poco::Net::HTTPRequest::HTTP_1_1);
 
