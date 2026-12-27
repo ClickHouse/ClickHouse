@@ -241,7 +241,7 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
             log, "Adaptive aggregation: the tables start thawed, because a prior run measured the staged streams as repeat-dominated");
     return std::make_shared<AdaptiveAggregationSession>(
         producers,
-        AdaptivePartitionLayout::forProducers(producers, params.max_bytes_before_external_group_by),
+        AdaptivePartitionLayout::forProducers(producers, params.max_bytes_before_external_group_by, params.adaptiveMayRelearn()),
         tmp_data,
         params.max_bytes_before_external_group_by,
         params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>(bucket_top_k_rank == BucketTopKRank::Extremum) : nullptr,
