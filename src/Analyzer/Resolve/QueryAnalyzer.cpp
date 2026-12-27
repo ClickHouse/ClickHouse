@@ -4700,23 +4700,18 @@ bool containsMatcherNode(const QueryTreeNodePtr & node)
     return false;
 }
 
-/** Whether the expression consists only of constants and functions, as `1 = 1`.
-  * Such an expression does not depend on the GROUP BY keys and can be resolved before them.
-  * `try_get_called_lambda` returns the lambda that `resolveFunction` calls instead of the function with this name,
-  * or nothing if the name refers to a function. A call of a lambda is self-contained if the body of the lambda is,
-  * where the identifiers of the lambda arguments are allowed. `lambda_arguments` are the arguments visible at `node`.
-  */
-bool isSelfContainedConstantExpression(
+/// The results of `isSelfContainedConstantExpression` for the bodies of the called lambdas, by the name of the called function.
+/// The name is looked up in the same way everywhere in one expression, so each body is checked once, and a chain of lambdas
+/// calling each other several times is not checked exponentially many times. A body being checked is not self-contained,
+/// so a recursive lambda is not.
+using CalledLambdaBodiesSelfContained = std::unordered_map<std::string, bool>;
+
+bool isSelfContainedConstantExpressionImpl(
     const QueryTreeNodePtr & node,
     const std::function<QueryTreeNodePtr(const FunctionNode &)> & try_get_called_lambda,
     const std::unordered_set<std::string> & lambda_arguments,
-    size_t depth = 0)
+    CalledLambdaBodiesSelfContained & called_lambda_bodies)
 {
-    /// Recursive lambdas are not self-contained.
-    static constexpr size_t max_depth = 32;
-    if (depth > max_depth)
-        return false;
-
     if (node->getNodeType() == QueryTreeNodeType::CONSTANT)
         return true;
 
@@ -4739,11 +4734,15 @@ bool isSelfContainedConstantExpression(
 
     auto is_self_contained = [&](const QueryTreeNodePtr & child)
     {
-        return isSelfContainedConstantExpression(child, try_get_called_lambda, lambda_arguments, depth + 1);
+        return isSelfContainedConstantExpressionImpl(child, try_get_called_lambda, lambda_arguments, called_lambda_bodies);
     };
     if (!std::ranges::all_of(function_node->getParameters().getNodes(), is_self_contained)
         || !std::ranges::all_of(function_node->getArguments().getNodes(), is_self_contained))
         return false;
+
+    const auto & function_name = function_node->getFunctionName();
+    if (auto it = called_lambda_bodies.find(function_name); it != called_lambda_bodies.end())
+        return it->second;
 
     auto lambda = try_get_called_lambda(*function_node);
     if (!lambda)
@@ -4753,10 +4752,30 @@ bool isSelfContainedConstantExpression(
     if (!lambda_node)
         return false;
 
+    called_lambda_bodies.emplace(function_name, false);
+
     /// The body of the lambda sees only its own arguments.
     const auto & argument_names = lambda_node->getArguments().getNames();
     std::unordered_set<std::string> body_arguments(argument_names.begin(), argument_names.end());
-    return isSelfContainedConstantExpression(lambda_node->getExpression(), try_get_called_lambda, body_arguments, depth + 1);
+    bool result = isSelfContainedConstantExpressionImpl(lambda_node->getExpression(), try_get_called_lambda, body_arguments, called_lambda_bodies);
+    called_lambda_bodies[function_name] = result;
+    return result;
+}
+
+/** Whether the expression consists only of constants and functions, as `1 = 1`.
+  * Such an expression does not depend on the GROUP BY keys and can be resolved before them.
+  * `try_get_called_lambda` returns the lambda that `resolveFunction` calls instead of the function with this name,
+  * or nothing if the name refers to a function. A call of a lambda is self-contained if the body of the lambda is,
+  * where the identifiers of the lambda arguments are allowed. `lambda_arguments` are the arguments visible at `node`.
+  * There is no limit on the depth: the expression is resolved anyway, and its depth is limited by the parser.
+  */
+bool isSelfContainedConstantExpression(
+    const QueryTreeNodePtr & node,
+    const std::function<QueryTreeNodePtr(const FunctionNode &)> & try_get_called_lambda,
+    const std::unordered_set<std::string> & lambda_arguments)
+{
+    CalledLambdaBodiesSelfContained called_lambda_bodies;
+    return isSelfContainedConstantExpressionImpl(node, try_get_called_lambda, lambda_arguments, called_lambda_bodies);
 }
 
 /** The order in which `resolveFunction` resolves the arguments of `if` or `multiIf` with constant conditions,
@@ -5683,22 +5702,43 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
     /** The matchers of an argument that `resolveFunction` rewrites to a lambda belong to the body of the lambda,
       * as for an explicit lambda, so the argument is kept as it is, see `getArgumentsLiftedToLambdas`.
       */
+    /** The window functions and the calls of lambdas in the body of a lambda argument, as `x -> f()` in `arrayMap(x -> f(), arr)`,
+      * are resolved later as well, and they get the definitions of the named windows as of now, as the calls below.
+      * The same for an argument that becomes a lambda in `resolveFunction`: an identifier of a lambda alias, as `f` in `arrayMap(f, arr)`,
+      * and an argument lifted to a lambda, as `tuple(_1, count() OVER w)` in `arrayMap(tuple(_1, count() OVER w), arr)`.
+      * `resolveFunction` passes the snapshots of such an argument to the lambda it becomes.
+      */
+    auto take_lambda_argument_window_snapshots = [&](const QueryTreeNodePtr & argument)
+    {
+        if (lambda_call_window_snapshots.contains(argument))
+            return;
+        if (auto snapshots = getNamedWindowSnapshots(scope))
+            lambda_call_window_snapshots[argument] = std::move(snapshots);
+    };
+
     {
         const auto becomes_lambda = getArgumentsLiftedToLambdas(*function_node, scope);
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            if (becomes_lambda[i])
+                take_lambda_argument_window_snapshots(arguments[i]);
+        }
         std::erase_if(arguments_order, [&](size_t i) { return becomes_lambda[i]; });
     }
+
+    const bool is_higher_order_function = !is_lambda_call && [&]
+    {
+        auto resolver = FunctionFactory::instance().tryGet(function_node->getFunctionName(), scope.context);
+        return resolver && resolver->isHigherOrderFunction();
+    }();
 
     auto expand_matchers_in_node = [&](QueryTreeNodePtr & list_node, bool drops_unqualified, QueryTreeNodes & expanded_nodes)
     {
         const auto * matcher_node = list_node->as<MatcherNode>();
 
-        /// The window functions and the calls of lambdas in the body of a lambda argument, as `x -> f()` in `arrayMap(x -> f(), arr)`,
-        /// are resolved later as well, and they get the definitions of the named windows as of now, as the calls above.
-        if (list_node->getNodeType() == QueryTreeNodeType::LAMBDA && !lambda_call_window_snapshots.contains(list_node))
-        {
-            if (auto snapshots = getNamedWindowSnapshots(scope))
-                lambda_call_window_snapshots[list_node] = std::move(snapshots);
-        }
+        if (list_node->getNodeType() == QueryTreeNodeType::LAMBDA
+            || (is_higher_order_function && list_node->getNodeType() == QueryTreeNodeType::IDENTIFIER))
+            take_lambda_argument_window_snapshots(list_node);
 
         if (matcher_node && !(drops_unqualified && matcher_node->isUnqualified()))
         {
@@ -5913,9 +5953,23 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
 
     bool expanded = false;
 
-    /// The definition may be a named window, see `named_window_snapshots_cache`.
-    ++named_windows_generation;
-    SCOPE_EXIT({ ++named_windows_generation; });
+    /** The definition may be a named window, see `named_window_snapshots_cache`. The snapshots are invalidated
+      * only when the definition changes, so that an unchanged window, as `OVER ()`, keeps them shared.
+      * The `REPLACE` transformers invalidate them by themselves, see `resolveMatcher`.
+      */
+    auto note_expanded = [&](bool expanded_now)
+    {
+        if (!expanded_now)
+            return;
+        expanded = true;
+        ++named_windows_generation;
+    };
+    /// A part of the definition may be changed before an exception.
+    bool completed = false;
+    SCOPE_EXIT({
+        if (!completed)
+            ++named_windows_generation;
+    });
 
     /** As with the projection items, the entries of the definition are resolved in order, `PARTITION BY` before `ORDER BY`,
       * so the following matchers must not rewrite the entries already passed. The guard is scoped to this definition:
@@ -5950,11 +6004,11 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
                 for (const auto & matched_node : matched_nodes)
                     mark_passed(matched_node);
                 expanded_partition_by_nodes.insert(expanded_partition_by_nodes.end(), matched_nodes.begin(), matched_nodes.end());
-                expanded = true;
+                note_expanded(true);
                 continue;
             }
 
-            expanded |= expandMatchersInsideProjectionExpression(partition_by_node, scope);
+            note_expanded(expandMatchersInsideProjectionExpression(partition_by_node, scope));
             mark_passed(partition_by_node);
             expanded_partition_by_nodes.push_back(partition_by_node);
         }
@@ -5969,7 +6023,7 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
 
         if (sort_expression->getNodeType() != QueryTreeNodeType::MATCHER)
         {
-            expanded |= expandMatchersInsideProjectionExpression(sort_expression, scope);
+            note_expanded(expandMatchersInsideProjectionExpression(sort_expression, scope));
         }
         else
         {
@@ -5985,7 +6039,7 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
                     sort_expression->formatASTForErrorMessage());
 
             sort_expression = matched_nodes.front();
-            expanded = true;
+            note_expanded(true);
         }
 
         mark_passed(order_by_node);
@@ -5997,7 +6051,7 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
         for (auto * fill_expression : {&sort_node.getFillFrom(), &sort_node.getFillTo(), &sort_node.getFillStep(), &sort_node.getFillStaleness()})
         {
             if (*fill_expression)
-                expanded |= expandMatchersInsideProjectionExpression(*fill_expression, scope);
+                note_expanded(expandMatchersInsideProjectionExpression(*fill_expression, scope));
         }
     }
 
@@ -6005,17 +6059,18 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
     if (window_node->hasFrameBeginOffset())
     {
         auto & frame_begin_offset_node = window_node->getFrameBeginOffsetNode();
-        expanded |= expandMatchersInsideProjectionExpression(frame_begin_offset_node, scope);
+        note_expanded(expandMatchersInsideProjectionExpression(frame_begin_offset_node, scope));
         mark_passed(frame_begin_offset_node);
     }
 
     if (window_node->hasFrameEndOffset())
     {
         auto & frame_end_offset_node = window_node->getFrameEndOffsetNode();
-        expanded |= expandMatchersInsideProjectionExpression(frame_end_offset_node, scope);
+        note_expanded(expandMatchersInsideProjectionExpression(frame_end_offset_node, scope));
         mark_passed(frame_end_offset_node);
     }
 
+    completed = true;
     return expanded;
 }
 

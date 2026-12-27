@@ -2375,6 +2375,22 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
       * before the arguments are resolved, so downstream only the standard lambda machinery is
       * involved and no runtime support is needed.
       */
+    /** The snapshots of the named windows taken for the arguments by `expandMatchersInsideProjectionExpression`.
+      * An argument that becomes a lambda, as the identifier `f` of a lambda alias in `arrayMap(f, arr)` or an argument
+      * lifted to a lambda below, is replaced by another node, so its snapshots are passed to the lambda by position.
+      */
+    std::vector<std::shared_ptr<const NamedWindowSnapshotsByName>> argument_window_snapshots;
+    if (!lambda_call_window_snapshots.empty())
+    {
+        const auto & argument_nodes = function_node_ptr->getArguments().getNodes();
+        argument_window_snapshots.resize(argument_nodes.size());
+        for (size_t i = 0; i < argument_nodes.size(); ++i)
+        {
+            if (auto snapshots_it = lambda_call_window_snapshots.find(argument_nodes[i]); snapshots_it != lambda_call_window_snapshots.end())
+                argument_window_snapshots[i] = snapshots_it->second;
+        }
+    }
+
     {
         auto & argument_nodes = function_node_ptr->getArguments().getNodes();
 
@@ -3526,7 +3542,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             auto & lambda_argument = function_arguments[function_lambda_argument_index];
             auto lambda_to_resolve = lambda_argument->clone();
             /// See `expandMatchersInsideProjectionExpression`.
-            if (auto snapshots_it = lambda_call_window_snapshots.find(lambda_argument); snapshots_it != lambda_call_window_snapshots.end())
+            if (argument_window_snapshots.size() == function_arguments.size() && argument_window_snapshots[function_lambda_argument_index])
+                takeLambdaCallWindowSnapshots(lambda_to_resolve, argument_window_snapshots[function_lambda_argument_index]);
+            else if (auto snapshots_it = lambda_call_window_snapshots.find(lambda_argument); snapshots_it != lambda_call_window_snapshots.end())
                 takeLambdaCallWindowSnapshots(lambda_to_resolve, snapshots_it->second);
             auto & lambda_to_resolve_typed = lambda_to_resolve->as<LambdaNode &>();
             validateLambdaArgumentNames(lambda_to_resolve_typed, scope);
