@@ -47,9 +47,8 @@ WHERE window_start >= '2020-01-01 00:01:00' LIMIT 2;
 -- max_rows_to_group_by limits the keys of the windows that are still open.
 SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k LIMIT 1 SETTINGS max_rows_to_group_by = 1, max_threads = 1; -- { serverError TOO_MANY_ROWS }
 
--- An aggregation needs a TUMBLE window, and takes no GROUP BY modifier or overflow mode that depends on the end of the input.
+-- An aggregation needs a window, and takes no GROUP BY modifier or overflow mode that depends on the end of the input.
 SELECT count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts; -- { serverError ILLEGAL_STREAM }
-SELECT count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts HOP INTERVAL 2 MINUTE EVERY INTERVAL 1 MINUTE; -- { serverError ILLEGAL_STREAM }
 SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k WITH TOTALS; -- { serverError ILLEGAL_STREAM }
 SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k WITH ROLLUP; -- { serverError ILLEGAL_STREAM }
 SELECT k, count() FROM t_tumble_aggregation STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE GROUP BY k SETTINGS group_by_overflow_mode = 'any'; -- { serverError ILLEGAL_STREAM }
