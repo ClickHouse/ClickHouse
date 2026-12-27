@@ -327,18 +327,55 @@ inline DecimalComponents<DecimalType> split(const DecimalType & decimal, UInt32 
     return splitWithScaleMultiplier(decimal, scaleMultiplier<typename DecimalType::NativeType>(scale));
 }
 
+/// 10^19 is the largest power of ten that fits in 64 bits.
+inline constexpr UInt32 max_scale_of_64_bit_multiplier = 19;
+
+/// Whether the multiplier of a `Decimal128` scale takes more than 64 bits. The 128-bit division by such a divisor
+/// is a loop over the bits of the quotient (`__udivmodti4`), which takes tens of nanoseconds, while the division
+/// by a divisor of 64 bits is one or two `div` instructions.
+inline constexpr bool hasWideMultiplier128(UInt32 scale)
+{
+    return scale > max_scale_of_64_bit_multiplier && scale <= max_precision<Decimal128>;
+}
+
+/// `value / 10^scale` for a `Decimal128` scale with a wide multiplier (see `hasWideMultiplier128`).
+/// Truncating divisions by positive numbers compose, and both of these multipliers fit in 64 bits.
+/// Out of line, so that `getWholePart` and `getFractionalPart` stay small in the loops they are inlined into.
+NO_INLINE inline Int128 divideByWideMultiplier128(Int128 value, UInt32 scale)
+{
+    return value / scaleMultiplier<Int128>(max_scale_of_64_bit_multiplier)
+        / scaleMultiplier<Int128>(scale - max_scale_of_64_bit_multiplier);
+}
+
 /** Get whole part from decimal.
  *
  * Sign of result follows sign of `decimal` value.
  * If scale is to big, result is undefined.
+ *
+ * With `may_have_wide_scale`, a `Decimal128` scale with a wide multiplier (see `hasWideMultiplier128`) takes two
+ * 64-bit divisions instead. It is for the callers that branch on the scale already, so that the other scales run
+ * the same code as without it.
  */
-template <typename DecimalType>
+template <typename DecimalType, bool may_have_wide_scale = false>
 inline typename DecimalType::NativeType getWholePart(const DecimalType & decimal, UInt32 scale)
 {
     if (scale == 0)
         return decimal.value;
 
-    return decimal.value / scaleMultiplier<typename DecimalType::NativeType>(scale);
+    using T = typename DecimalType::NativeType;
+    if constexpr (may_have_wide_scale)
+    {
+        static_assert(std::is_same_v<T, Int128>);
+        if (hasWideMultiplier128(scale))
+        {
+            const T multiplier = scaleMultiplier<T>(scale);
+            if (decimal.value < multiplier && decimal.value > -multiplier)
+                return T(0);
+            return divideByWideMultiplier128(decimal.value, scale);
+        }
+    }
+
+    return decimal.value / scaleMultiplier<T>(scale);
 }
 
 
@@ -374,7 +411,8 @@ inline typename DecimalType::NativeType getFractionalPart(const DecimalType & de
 }
 
 /// Decimal to integer/float conversion
-template <typename To, typename DecimalType, typename ReturnType>
+/// `may_have_wide_scale`: see `getWholePart`.
+template <typename To, typename DecimalType, typename ReturnType, bool may_have_wide_scale = false>
 ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
 {
     using DecimalNativeType = typename DecimalType::NativeType;
@@ -388,7 +426,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
     }
     else if constexpr (is_integer<To> && (sizeof(To) >= sizeof(DecimalNativeType)))
     {
-        DecimalNativeType whole = getWholePart(decimal, scale);
+        DecimalNativeType whole = getWholePart<DecimalType, may_have_wide_scale>(decimal, scale);
 
         if constexpr (is_unsigned_v<To>)
         {
@@ -407,7 +445,7 @@ ReturnType convertToImpl(const DecimalType & decimal, UInt32 scale, To & result)
     {
         using CastTo = std::conditional_t<(is_big_int_v<DecimalNativeType> && std::is_same_v<To, UInt8>), uint8_t, To>;
 
-        const DecimalNativeType whole = getWholePart(decimal, scale);
+        const DecimalNativeType whole = getWholePart<DecimalType, may_have_wide_scale>(decimal, scale);
 
         static const constexpr CastTo min_to = std::numeric_limits<To>::min();
         static const constexpr CastTo max_to = std::numeric_limits<To>::max();
