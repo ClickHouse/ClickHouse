@@ -820,6 +820,8 @@ function insertChart(i) {
     };
 
     function dragStop(e) {
+        if (!drag_state.is_dragging) return;
+
         drag_state.is_dragging = false;
         chart.className = 'chart';
         chart.style.left = null;
@@ -830,7 +832,11 @@ function insertChart(i) {
             queries.splice(drag_state.idx, 1);
             queries.splice(drag_state.displace_idx, 0, elem);
 
-            drag_state.displace_chart.className = 'chart';
+            /// Move the chart with its query so maximized charts keep showing the same data.
+            const target = drag_state.displace_chart;
+            target.className = 'chart';
+            charts.insertBefore(chart, drag_state.idx < drag_state.displace_idx ? target.nextSibling : target);
+            drag_state.displace_idx = null;
             drawAll();
         }
     }
@@ -849,7 +855,7 @@ function insertChart(i) {
         let current_idx = -1;
         for (const elem of charts.querySelectorAll('.chart')) {
             ++current_idx;
-            if (current_idx == drag_state.idx) {
+            if (current_idx == drag_state.idx || elem.classList.contains('chart-maximized')) {
                 continue;
             }
 
@@ -873,6 +879,7 @@ function insertChart(i) {
 
     function dragStart(e) {
         if (e.button !== 0) return; /// left button only
+        if (move.hidden) return;
         move.setPointerCapture(e.pointerId);
 
         drag_state.is_dragging = true;
@@ -895,8 +902,7 @@ function insertChart(i) {
     maximize.appendChild(maximize_text);
 
     maximize.addEventListener('click', e => {
-        const idx = getCurrentIndex();
-        chart.className = (chart.className == 'chart' ? 'chart chart-maximized' : 'chart');
+        move.hidden = chart.classList.toggle('chart-maximized');
         resize();
     });
 
