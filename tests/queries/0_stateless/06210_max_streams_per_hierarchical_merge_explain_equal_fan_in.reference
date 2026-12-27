@@ -1,0 +1,7 @@
+-- 4 streams, at most 2 per merger --
+MergingSortedTransform 2 → 1
+MergingSortedTransform × 2 2 → 1
+-- 8 streams, at most 2 per merger --
+MergingSortedTransform 2 → 1
+MergingSortedTransform × 2 2 → 1
+MergingSortedTransform × 4 2 → 1

@@ -154,6 +154,11 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUER
 /// First query-plan serialization version that carries the `enable_amac_in_hash_join` plan setting. Older plans use
 /// ordinary hash join lookups.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that knows the `max_streams_per_hierarchical_merge_for_validation` plan
+/// setting. The hierarchical-merge fan-in remains local and is reset to `0` after deserialization; only the original
+/// value is carried, so a worker that actually builds a full sort can reject the invalid value `1`. Serializing such a
+/// value to an older version fails closed, because that version cannot carry it.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HIERARCHICAL_MERGE_VALIDATION = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `min_bytes_before_external_sort` plan setting.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `read_in_order_use_buffering` and
