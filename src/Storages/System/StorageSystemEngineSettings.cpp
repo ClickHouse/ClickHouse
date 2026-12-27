@@ -64,20 +64,34 @@ void StorageSystemEngineSettings::fillData(MutableColumns & res_columns, Context
                 disallowed_values.emplace_back(value);
 
             size_t col = 0;
-            res_columns[col++]->insert(engine_name);
-            res_columns[col++]->insert(setting.name);
-            res_columns[col++]->insert(setting.value);
-            res_columns[col++]->insert(setting.default_value);
-            res_columns[col++]->insert(setting.changed);
-            res_columns[col++]->insert(setting.comment);
-            res_columns[col++]->insert(setting.min_value ? Field(*setting.min_value) : Field());
-            res_columns[col++]->insert(setting.max_value ? Field(*setting.max_value) : Field());
-            res_columns[col++]->insert(disallowed_values);
-            res_columns[col++]->insert(setting.readonly);
-            res_columns[col++]->insert(setting.type);
-            res_columns[col++]->insert(setting.tier == SettingsTierType::OBSOLETE);
-            res_columns[col++]->insert(setting.tier);
-            res_columns[col++]->insert(inherited);
+            res_columns[col]->insert(engine_name);
+            ++col;
+            res_columns[col]->insert(setting.name);
+            ++col;
+            res_columns[col]->insert(setting.value);
+            ++col;
+            res_columns[col]->insert(setting.default_value);
+            ++col;
+            res_columns[col]->insert(setting.changed);
+            ++col;
+            res_columns[col]->insert(setting.comment);
+            ++col;
+            res_columns[col]->insert(setting.min_value ? Field(*setting.min_value) : Field());
+            ++col;
+            res_columns[col]->insert(setting.max_value ? Field(*setting.max_value) : Field());
+            ++col;
+            res_columns[col]->insert(disallowed_values);
+            ++col;
+            res_columns[col]->insert(setting.readonly);
+            ++col;
+            res_columns[col]->insert(setting.type);
+            ++col;
+            res_columns[col]->insert(setting.tier == SettingsTierType::OBSOLETE);
+            ++col;
+            res_columns[col]->insert(setting.tier);
+            ++col;
+            res_columns[col]->insert(inherited);
+            ++col;
         }
     }
 }
