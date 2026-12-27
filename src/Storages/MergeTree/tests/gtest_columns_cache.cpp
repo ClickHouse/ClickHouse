@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <functional>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -702,4 +703,49 @@ TEST(ColumnsCache, EvictedDictionariesOfAHeldEntryAreNotCounted)
     /// The amount is subtracted once, not again with the entry.
     held.reset();
     EXPECT_EQ(CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes), metric_before);
+}
+
+TEST(ColumnsCache, DictionariesOfAHeldEntryAreNotCountedOnceItLeftTheCache)
+{
+    auto cache = makeCache();
+    TestColumn low_cardinality(UUIDHelpers::generateV4(), "part_1", "low_cardinality");
+    const ColumnPtr dictionary = makeDictionary();
+    const auto dictionary_bytes = static_cast<CurrentMetrics::Value>(dictionary->allocatedBytes());
+
+    /// The metric and not `releasableSizeInBytes`, which hides an excess when the cache is empty.
+    const auto metric_before = CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes);
+    auto counted_bytes = [&] { return CurrentMetrics::get(CurrentMetrics::ColumnsCacheDictionaryBytes) - metric_before; };
+
+    /// An entry of the granules [0, end_mark) of stripe 0.
+    auto insert = [&](size_t end_mark)
+    {
+        auto entry = makeEntry(low_cardinality, 0, 0, end_mark);
+        entry->column = ColumnLowCardinality::create(dictionary, ColumnUInt8::create(entry->rows, UInt8(1)), /*is_shared=*/ true);
+        EXPECT_GT(cache.setMany({entry}, cache.getInvalidationGeneration(low_cardinality.table_uuid)), 0u);
+    };
+
+    auto check = [&](const char * name, CurrentMetrics::Value counted_after, const std::function<void(const ColumnsCache::MappedPtr &)> & take_out)
+    {
+        SCOPED_TRACE(name);
+        insert(4);
+        auto held = getOne(cache, low_cardinality, 0);
+        ASSERT_TRUE(held);
+        EXPECT_EQ(counted_bytes(), dictionary_bytes);
+
+        take_out(held);
+        EXPECT_NE(getOne(cache, low_cardinality, 0), held);
+        EXPECT_EQ(counted_bytes(), counted_after);
+
+        /// The amount is subtracted once, not again with the entry.
+        held.reset();
+        EXPECT_EQ(counted_bytes(), counted_after);
+    };
+
+    check("replaced by a longer run", dictionary_bytes, [&](const auto &) { insert(8); });
+    cache.removePart(low_cardinality.table_uuid, low_cardinality.part);
+
+    check("part removed", 0, [&](const auto &) { cache.removePart(low_cardinality.table_uuid, low_cardinality.part); });
+    check("table removed", 0, [&](const auto &) { cache.removeTable(low_cardinality.table_uuid); });
+    check("entry taken back", 0, [&](const auto & held) { cache.removeEntries({held}); });
+    check("cache dropped", 0, [&](const auto &) { cache.clearAll(); });
 }

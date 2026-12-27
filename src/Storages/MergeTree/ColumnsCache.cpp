@@ -528,13 +528,17 @@ size_t ColumnsCache::setManyImpl(
     std::vector<bool> resident(keys.size());
     for (size_t i = 0; i < keys.size(); ++i)
     {
-        resident[i] = shardOf(keys[i]).setAndContains(keys[i], to_store[i], [&]
-        {
-            auto & entry = *to_store[i];
-            if (!entry.owned_by_server.exchange(true, std::memory_order_relaxed))
-                bytes_to_hand_over += chargedBytesOfColumn(*entry.column);
-            entry.dictionary_bytes.changeTo(static_cast<CurrentMetrics::Value>(dictionaryBytesOfColumn(*entry.column)));
-        });
+        resident[i] = shardOf(keys[i]).setAndContains(
+            keys[i],
+            to_store[i],
+            [](const MappedPtr & replaced) { replaced->dictionary_bytes.changeTo(0); },
+            [&]
+            {
+                auto & entry = *to_store[i];
+                if (!entry.owned_by_server.exchange(true, std::memory_order_relaxed))
+                    bytes_to_hand_over += chargedBytesOfColumn(*entry.column);
+                entry.dictionary_bytes.changeTo(static_cast<CurrentMetrics::Value>(dictionaryBytesOfColumn(*entry.column)));
+            });
     }
 
     if (on_entries_inserted_for_test)
@@ -598,7 +602,6 @@ void ColumnsCache::Shard::onEntryRemoval(size_t weight_loss, const MappedPtr & m
     if (!mapped)
         return;
 
-    /// A reader can hold the entry long after this.
     mapped->dictionary_bytes.changeTo(0);
 
     if (!mapped->used.load(std::memory_order_relaxed))
@@ -636,7 +639,13 @@ void ColumnsCache::forgetStripe(const PartIdentifier & part, const UInt128 & col
 void ColumnsCache::removeFromShards(const std::vector<Key> & keys)
 {
     for (const auto & key : keys)
-        shardOf(key).remove(key);
+    {
+        shardOf(key).removeIfMatches(key, [](const MappedPtr & resident)
+        {
+            resident->dictionary_bytes.changeTo(0);
+            return true;
+        });
+    }
 }
 
 void ColumnsCache::removeStaleEntries(const std::vector<Key> & keys, const std::vector<MappedPtr> & entries)
@@ -657,6 +666,8 @@ void ColumnsCache::removeStaleEntries(const std::vector<Key> & keys, const std::
         {
             if (resident != entries[i])
                 return false;
+
+            resident->dictionary_bytes.changeTo(0);
 
             std::lock_guard lock(index_mutex);
             forgetStripe(PartIdentifier{entries[i]->table_uuid, entries[i]->part_name}, keys[i].column_identity, keys[i].stripe);
@@ -905,7 +916,13 @@ void ColumnsCache::clearAll()
     /// A write that started before the stamp was advanced cannot land after this point:
     /// `setMany` checks the stamp again once its entries are in and removes them if it changed.
     for (auto & shard : shards)
-        shard->clear();
+    {
+        shard->remove([](const Key &, const MappedPtr & resident)
+        {
+            resident->dictionary_bytes.changeTo(0);
+            return true;
+        });
+    }
 }
 
 void ColumnsCache::setShardsMaxSize(size_t total_max_size_in_bytes)
