@@ -1469,6 +1469,15 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
         expr->execute(block);
     }
 
+    /// A mutation may leave a column out of the rebuilt projection, and the part then has no index over it either.
+    std::erase_if(indices, [&](const auto & index)
+    {
+        return std::ranges::any_of(index->index.expression->getRequiredColumns(), [&](const auto & name)
+        {
+            return metadata_snapshot->getColumns().hasPhysical(name) && !columns.contains(name);
+        });
+    });
+
     Names sort_columns = metadata_snapshot->getSortingKeyColumns();
     std::vector<bool> reverse_flags = metadata_snapshot->getSortingKeyReverseFlags();
     SortDescription sort_description;
