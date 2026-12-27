@@ -73,7 +73,11 @@ class Handler(BaseHTTPRequestHandler):
         if path.endswith("/config"):
             out = b'{"defaults":{},"overrides":{}}'
         elif path.endswith("/tables/tbl"):
+            # The table that is read: its lookup has to sign `X-Iceberg-Access-Delegation`. An empty body means "no such table".
             need, out = "x-iceberg-access-delegation", b""
+        elif path.endswith("/tables/created"):
+            # The table that is created: the existence check before the create does not add `X-Iceberg-Access-Delegation`.
+            out = b""
         elif self.command == "POST":
             # Only the namespace creation posts; 409 means "another client created it", i.e. accepted.
             need, status, out = "content-type", 409, b"{}"
@@ -115,4 +119,4 @@ ${CLICKHOUSE_CLIENT} --query "
 err_code "SELECT count() FROM ${DB}.\`nspace.tbl\`"
 
 # A table without a location creates the namespace: a GET answered 404, then a POST with a body.
-err_code "CREATE TABLE ${DB}.\`nspace.tbl\` (x UInt8)"
+err_code "CREATE TABLE ${DB}.\`nspace.created\` (x UInt8)"

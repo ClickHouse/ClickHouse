@@ -367,6 +367,7 @@ namespace DB
     REGULAR(slowdown_index_analysis_per_part) \
     REGULAR(slowdown_vector_similarity_index_load) \
     ONCE(iceberg_writes_cleanup) \
+    ONCE(iceberg_create_fail_after_version_hint_write) \
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \
     ONCE(iceberg_writes_lose_metadata_commit_response) \
     ONCE(iceberg_writes_lose_metadata_commit_request) \

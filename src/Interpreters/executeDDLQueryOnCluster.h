@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Access/Common/AccessRightsElement.h>
+#include <Core/Types.h>
 #include <QueryPipeline/BlockIO.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/IAST_fwd.h>
@@ -22,6 +23,8 @@ struct DDLLogEntry;
 struct StorageID;
 class Cluster;
 using ClusterPtr = std::shared_ptr<Cluster>;
+class IDatabase;
+using DatabasePtr = std::shared_ptr<IDatabase>;
 
 /// Expands the macros in a string. Returns nothing if it has a macro that the user cannot read with `getMacro`.
 std::optional<String> tryExpandReadableMacros(const String & str, const ContextPtr & context);
@@ -33,6 +36,13 @@ ClusterPtr getClusterExpandingMacros(String & cluster_name, const ContextPtr & c
 /// Returns true if provided ALTER type can be executed ON CLUSTER
 bool isSupportedAlterTypeForOnClusterDDLQuery(int type);
 
+/// Throws if DDL against this database's tables does not support `ON CLUSTER`.
+void checkDatabaseSupportsOnClusterDDL(const DatabasePtr & database);
+
+/// Same, for every database the query targets, including the databases an `Alias` forwards the query to.
+/// A bare table name is checked against each of `default_databases`, the databases the hosts resolve it to.
+/// Following an `Alias` requires `SHOW TABLES` on its target in `context`.
+void checkQueryDatabasesSupportOnClusterDDL(const ASTPtr & query_ptr, const Strings & default_databases, const ContextPtr & context);
 /// A partition value is evaluated where the partition command is executed. A host that does not execute a query with
 /// `ON CLUSTER` as the initiating user would evaluate it with full access, e.g. a scalar subquery reading a table the user
 /// cannot read, so only a value that needs no privilege to evaluate is allowed then. Throws for another one.

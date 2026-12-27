@@ -140,24 +140,22 @@ void assignIdAndAppendSchema(Poco::JSON::Object::Ptr & metadata, Poco::JSON::Arr
 
 }
 
-void appendToMetadataLog(Poco::JSON::Object::Ptr metadata_object, const String & metadata_file, Int64 timestamp, std::optional<UInt64> max_entries)
+/// Drops the oldest `metadata-log` entries so that at most `max_entries` remain. `logs_written_file` tells whether the
+/// log holds the entry of the metadata file being written, besides the previous ones.
+static void trimMetadataLog(Poco::JSON::Object::Ptr metadata_object, std::optional<UInt64> max_entries, bool logs_written_file)
 {
     if (!metadata_object->has(Iceberg::f_metadata_log))
-        metadata_object->set(Iceberg::f_metadata_log, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
+        return;
     auto metadata_log = metadata_object->getArray(Iceberg::f_metadata_log);
 
-    Poco::JSON::Object::Ptr new_metadata_item = new Poco::JSON::Object;
-    new_metadata_item->set(Iceberg::f_metadata_file, metadata_file);
-    new_metadata_item->set(Iceberg::f_timestamp_ms, timestamp);
-    metadata_log->add(new_metadata_item);
-
     /// Like the Java implementation, the table property counts the previous versions and keeps at least one.
-    /// The log also holds the entry of the metadata file being written, so the property allows one entry more.
+    /// If the log also holds the entry of the metadata file being written, the property allows one entry more.
     if (metadata_object->has(Iceberg::f_properties))
     {
         auto properties = metadata_object->getObject(Iceberg::f_properties);
         if (properties && properties->has(Iceberg::f_metadata_previous_versions_max))
-            max_entries = static_cast<UInt64>(std::max<Int64>(1, parse<Int64>(properties->getValue<String>(Iceberg::f_metadata_previous_versions_max)))) + 1;
+            max_entries = static_cast<UInt64>(std::max<Int64>(1, parse<Int64>(properties->getValue<String>(Iceberg::f_metadata_previous_versions_max))))
+                + (logs_written_file ? 1 : 0);
     }
 
     if (!max_entries || metadata_log->size() <= *max_entries)
@@ -174,6 +172,23 @@ void appendToMetadataLog(Poco::JSON::Object::Ptr metadata_object, const String &
     for (auto it = metadata_log->begin() + excess; it != metadata_log->end(); ++it)
         trimmed_metadata_log->add(*it);
     metadata_object->set(Iceberg::f_metadata_log, trimmed_metadata_log);
+}
+
+static void addMetadataLogEntry(Poco::JSON::Object::Ptr metadata_object, const String & metadata_file, Int64 timestamp)
+{
+    if (!metadata_object->has(Iceberg::f_metadata_log))
+        metadata_object->set(Iceberg::f_metadata_log, Poco::JSON::Array::Ptr(new Poco::JSON::Array));
+
+    Poco::JSON::Object::Ptr new_metadata_item = new Poco::JSON::Object;
+    new_metadata_item->set(Iceberg::f_metadata_file, metadata_file);
+    new_metadata_item->set(Iceberg::f_timestamp_ms, timestamp);
+    metadata_object->getArray(Iceberg::f_metadata_log)->add(new_metadata_item);
+}
+
+void appendToMetadataLog(Poco::JSON::Object::Ptr metadata_object, const String & metadata_file, Int64 timestamp, std::optional<UInt64> max_entries)
+{
+    addMetadataLogEntry(metadata_object, metadata_file, timestamp);
+    trimMetadataLog(metadata_object, max_entries, /* logs_written_file */ true);
 }
 
 /// `last-column-id` written by some writers does not count nested field ids, so the ids of all schemas are taken into account too.
@@ -232,7 +247,7 @@ Int64 MetadataGenerator::generateSnapshotId()
 
 MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     FileNamesGenerator & generator,
-    const Iceberg::IcebergPathFromMetadata & metadata_file_path,
+    const Iceberg::IcebergPathFromMetadata & previous_metadata_file_path,
     Int64 parent_snapshot_id,
     Int64 added_files,
     Int64 added_records,
@@ -278,12 +293,15 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
 
     auto manifest_list_path = generator.generateManifestListName(snapshot_id, format_version);
     new_snapshot->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
-    new_snapshot->set(Iceberg::f_parent_snapshot_id, parent_snapshot_id);
+    if (parent_snapshot_id != -1)
+        new_snapshot->set(Iceberg::f_parent_snapshot_id, parent_snapshot_id);
 
     auto now = std::chrono::system_clock::now();
     auto ms = duration_cast<std::chrono::milliseconds>(now.time_since_epoch());
     Int64 timestamp = user_defined_timestamp.value_or(ms.count());
     new_snapshot->set(Iceberg::f_timestamp_ms, timestamp);
+    /// The `metadata-log` entry of the previous file records when that file was written.
+    const Int64 previous_last_updated_ms = metadata_object->getValue<Int64>(Iceberg::f_last_updated_ms);
     metadata_object->set(Iceberg::f_last_updated_ms, timestamp);
 
     auto parent_snapshot = getParentSnapshot(parent_snapshot_id);
@@ -386,7 +404,25 @@ MetadataGenerator::NextMetadataResult MetadataGenerator::generateNextMetadata(
     else
         metadata_object->getObject(Iceberg::f_refs)->getObject(Iceberg::f_main)->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
 
-    appendToMetadataLog(metadata_object, metadata_file_path.serialize(), timestamp, metadata_previous_versions_max);
+    if (!previous_metadata_file_path.empty())
+    {
+        /// Some writers, including the commits here that add no snapshot, log the metadata file they write,
+        /// so the previous file may already be the last entry.
+        const String & previous_metadata_file = previous_metadata_file_path.serialize();
+        bool already_logged = false;
+        if (metadata_object->has(Iceberg::f_metadata_log))
+        {
+            const auto metadata_log = metadata_object->getArray(Iceberg::f_metadata_log);
+            if (metadata_log && metadata_log->size() > 0)
+                already_logged = metadata_log->getObject(static_cast<UInt32>(metadata_log->size() - 1))->getValue<String>(Iceberg::f_metadata_file)
+                    == previous_metadata_file;
+        }
+        if (!already_logged)
+            addMetadataLogEntry(metadata_object, previous_metadata_file, previous_last_updated_ms);
+    }
+    /// The log holds only the previous metadata files. It is trimmed even if nothing was added: the limit may
+    /// have been lowered since the commit that logged the previous file.
+    trimMetadataLog(metadata_object, metadata_previous_versions_max, /* logs_written_file */ false);
     {
         Poco::JSON::Object::Ptr new_snapshot_item = new Poco::JSON::Object;
         new_snapshot_item->set(Iceberg::f_metadata_snapshot_id, snapshot_id);
