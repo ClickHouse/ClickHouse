@@ -280,10 +280,16 @@ class Targeting:
         Tests address such a table by its directory
         (`icebergS3(s3_conn, filename = 'merged_several_tables_test')`), so look
         up the directories between the top-level data directory and the file in
-        the test sources, and take the one referenced by the fewest tests: the
-        table directory, not a generic level like `metadata` or `trino`. Return
-        an empty list when no directory is referenced or the best one is still
-        referenced by more than `_MAX_TESTS_PER_FIXTURE_DIRECTORY` tests.
+        the test sources, outermost first, and take the first one referenced by
+        at most `_MAX_TESTS_PER_FIXTURE_DIRECTORY` tests: the table directory,
+        skipping a generic level like `trino` or `delta` above it. Deeper levels
+        (`metadata`, `bucket-0`, a partition directory such as `qd`) are not
+        considered once the table directory is found, even when fewer tests
+        mention them: the token index also contains SQL identifiers, comments
+        and paths of other tables, so a rarer token there is usually an
+        unrelated test, while the consumers of the table reference the table
+        directory itself. Return an empty list when no directory is referenced
+        by at most `_MAX_TESTS_PER_FIXTURE_DIRECTORY` tests.
         """
         parts = Path(fpath.removeprefix("./")).parts
         test_dir_parts = Path("tests/queries/0_stateless").parts
@@ -292,14 +298,11 @@ class Targeting:
         # Skip the top-level data directory (`data_minio`) and the file name.
         directories = parts[len(test_dir_parts) + 1 : -1]
         index = cls._stateless_test_tokens()
-        best = None
         for directory in directories:
             owners = index.get(directory)
-            if owners and (best is None or len(owners) <= len(best)):
-                best = owners
-        if best is None or len(best) > cls._MAX_TESTS_PER_FIXTURE_DIRECTORY:
-            return []
-        return sorted(best)
+            if owners and len(owners) <= cls._MAX_TESTS_PER_FIXTURE_DIRECTORY:
+                return sorted(owners)
+        return []
 
     # Submodules with test data, the same as `test_data_submodules` in `ci/defs/job_configs.py`.
     TEST_DATA_SUBMODULES = ("contrib/arrow-testing", "contrib/parquet-testing")
