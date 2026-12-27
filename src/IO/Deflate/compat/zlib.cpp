@@ -267,7 +267,8 @@ void writeFlushTail(DeflateStream & s, int flush, OutputBitstream & os)
         os.bitcount += count;
         while (os.bitcount >= 8)
         {
-            *os.next++ = static_cast<UInt8>(os.bitbuf);
+            *os.next = static_cast<UInt8>(os.bitbuf);
+            ++os.next;
             os.bitbuf >>= 8;
             os.bitcount -= 8;
         }

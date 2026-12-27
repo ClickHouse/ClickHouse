@@ -96,7 +96,7 @@ void HiddenSecretsCollector::addJSONString(std::string_view value)
     }
 }
 
-bool HiddenSecretsCollector::addJSONMembers([[maybe_unused]] std::string_view text)
+bool HiddenSecretsCollector::addJSONMembers(std::string_view text)
 {
 #if USE_SIMDJSON
     SimdJSONParser parser;
@@ -131,6 +131,7 @@ bool HiddenSecretsCollector::addJSONMembers([[maybe_unused]] std::string_view te
     }
     return true;
 #else
+    UNUSED(text);
     return false;
 #endif
 }
