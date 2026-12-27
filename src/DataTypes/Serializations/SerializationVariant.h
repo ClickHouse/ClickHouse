@@ -267,7 +267,8 @@ private:
         IColumn & column,
         const String & field,
         std::function<bool(IColumn & variant_column, const SerializationPtr & variant_serialization, ReadBuffer &, const FormatSettings &)> try_deserialize_nested,
-        const FormatSettings & settings) const;
+        const FormatSettings & settings,
+        bool skip_numbers = false) const;
 
     bool tryDeserializeTextQuotedImpl(IColumn & column, const String & field, const FormatSettings & settings) const;
     bool tryDeserializeWholeTextImpl(IColumn & column, const String & field, const FormatSettings & settings) const;
