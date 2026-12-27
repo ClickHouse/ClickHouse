@@ -144,7 +144,8 @@ public:
     UInt64 issue()
     {
         std::lock_guard l(mutex);
-        UInt64 result = next_seq++;
+        UInt64 result = next_seq;
+        ++next_seq;
         in_progress.insert(result);
         return result;
     }
@@ -176,7 +177,8 @@ public:
         {
             std::lock_guard lock(mutex);
             chassert(remaining > 0);
-            if (--remaining > 0)
+            --remaining;
+            if (remaining > 0)
                 return;
         }
         cv.notify_all();
@@ -686,7 +688,7 @@ private:
             element.is_internal = true;
 
             if (settings[Setting::log_query_settings])
-                element.query_settings = settings.changedToFlatMap(/* show_secrets */ false);
+                element.query_settings = settings.changedToPackedString();
 
             if (type == QueryLogElementType::EXCEPTION_WHILE_PROCESSING)
             {
@@ -977,6 +979,7 @@ void registerStorageQueryRunner(StorageFactory & factory)
         .supports_sql_security = true,
         .has_builtin_setting_fn = QueryRunnerSettings::hasBuiltin,
         .get_create_access_fn = getQueryRunnerCreateAccess,
+        .stores_no_table_data = true,
     },
     Documentation{.description = R"DOC(A table engine whose write path runs queries instead of storing data. Rows inserted into a `QueryRunner` table are dispatched as queries to be executed (synchronously or asynchronously); it is used to orchestrate and run queries through an `INSERT` interface.)DOC"});
 }

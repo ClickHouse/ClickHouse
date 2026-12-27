@@ -1,0 +1,11 @@
+1. one key column: type, inputs, keys, sharding
+INNER	3	[['__table1.k'],['__table2.k'],['__table3.k']]	[['k','k']]
+2. two key columns: every input has both, the sharding has both
+INNER	3	[['__table1.g','__table1.h'],['__table2.g','__table2.h'],['__table3.g','__table3.h']]	[['g','g'],['h','h']]
+3. sharding off: the step has no Sharding key
+INNER	3	[['__table1.k'],['__table2.k'],['__table3.k']]	0
+4. the described join returns the same rows with and without the sharding
+200	15000456462132018371
+200	15000456462132018371
+200	906360382109484037
+200	906360382109484037

@@ -385,6 +385,8 @@ public:
         std::shared_future<MergeTreeIndexReadResultPtr> future;
         /// Set whenever there is a projection index reader.
         std::shared_ptr<ProjectionIndexReadSharing> sharing;
+        /// The value of `future` once it is set, unless the result may have to be built again with the JOIN runtime filters.
+        MergeTreeIndexReadResultPtr result;
 
         explicit IndexReadResultEntry(std::shared_ptr<ProjectionIndexReadSharing> sharing_)
             : promise(std::make_shared<std::promise<MergeTreeIndexReadResultPtr>>())
@@ -437,6 +439,9 @@ public:
     void cancel() noexcept;
 
 private:
+    void keepBuiltResult(
+        size_t part_index, const std::shared_ptr<std::promise<MergeTreeIndexReadResultPtr>> & promise, const MergeTreeIndexReadResultPtr & result);
+
     MergeTreeSkipIndexReaderPtr skip_index_reader;
     MergeTreeProjectionIndexReaderPtr projection_index_reader;
 
