@@ -1511,8 +1511,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     /// A table function inherited by `CREATE TABLE copy AS src` from `src` keeps the values of its arguments too, as one written
     /// in the query does (see `execute`): `src` can be older than that and still have the expressions in its definition.
+    /// Before the arguments are replaced with their values, which hides the functions that computed them.
     if (create.as_table_function && !isReplayedTableDefinition(mode, create, getContext()))
+    {
+        checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
         evaluateArgumentsOfTableFunction(create, getContext());
+    }
 
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
     /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which
@@ -1541,10 +1545,6 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 getAttachContext(create, getContext()),
                 isReplayedTableDefinition(mode, create, getContext())))
             getContext()->checkAccess(*access);
-
-    /// Before the structure is inferred below, because parsing a table function can replace its arguments with their values.
-    if (create.as_table_function && !isReplayedTableDefinition(mode, create, getContext()))
-        checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
     if (create.is_time_series_table && (isFreshDefinition(mode) || !expectsExistingState(mode)))
@@ -5044,8 +5044,13 @@ BlockIO InterpreterCreateQuery::execute()
 
     /// So are the arguments of the table function that a table is created from: the access to its source is checked for
     /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
+    /// The arguments are checked to be deterministic before they are replaced with their values, which hides the
+    /// functions that computed them.
     if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
+    {
+        checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
         evaluateArgumentsOfTableFunction(create, getContext());
+    }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
