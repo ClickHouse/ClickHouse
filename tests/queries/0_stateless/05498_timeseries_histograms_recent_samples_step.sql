@@ -11,9 +11,9 @@ SET session_timezone = 'UTC';
 
 DROP TABLE IF EXISTS ts;
 
--- Hourly buckets in the samples table, one-minute buckets in the recent samples table. Its TTL is 50 years, so the samples of
--- 2024 stay in it and the test doesn't depend on now().
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 3600, recent_samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 1576800000;
+-- Hourly buckets in the samples table, one-minute buckets in the recent samples table. Its TTL is 70 years, so the samples of
+-- 2024 stay in it (until 2094) at any current time the tests run with.
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 3600, recent_samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 2207520000;
 
 -- Unsorted; sorted, the counts go 1, 3, 2: the third sample is a counter reset.
 INSERT INTO ts (metric_name, tags, samples, histograms)
@@ -32,13 +32,13 @@ FROM merge(currentDatabase(), '^\\.inner_id\\.recentsamples\\.') ORDER BY bucket
 SELECT '-- the selector returns the same samples from either table, with its hints: a row per bucket of the table read';
 SET time_series_prefer_recent_samples_table = 0;
 SELECT count(), arraySort(groupArrayArray(arrayMap(h -> (h.timestamp, h.count_int, h.counter_reset_hint), histograms))), groupArrayArray(samples)
-FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm', toDateTime64('2024-08-20 00:00:00', 3), toDateTime64('2024-08-20 00:05:00', 3), 'samples_and_histograms');
+FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm', min_time = toDateTime64('2024-08-20 00:00:00', 3), max_time = toDateTime64('2024-08-20 00:05:00', 3), return_columns = 'samples_and_histograms');
 SET time_series_prefer_recent_samples_table = 1;
 SELECT count(), arraySort(groupArrayArray(arrayMap(h -> (h.timestamp, h.count_int, h.counter_reset_hint), histograms))), groupArrayArray(samples)
-FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm', toDateTime64('2024-08-20 00:00:00', 3), toDateTime64('2024-08-20 00:05:00', 3), 'samples_and_histograms');
+FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm', min_time = toDateTime64('2024-08-20 00:00:00', 3), max_time = toDateTime64('2024-08-20 00:05:00', 3), return_columns = 'samples_and_histograms');
 
 SELECT '-- a time range within one minute: the row of that bucket, sliced';
 SELECT arrayMap(h -> (h.timestamp, h.count_int), histograms), samples
-FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm', toDateTime64('2024-08-20 00:01:00', 3), toDateTime64('2024-08-20 00:01:59', 3), 'samples_and_histograms');
+FROM timeSeriesSelector({CLICKHOUSE_DATABASE:Identifier}.ts, 'm', min_time = toDateTime64('2024-08-20 00:01:00', 3), max_time = toDateTime64('2024-08-20 00:01:59', 3), return_columns = 'samples_and_histograms');
 
 DROP TABLE ts;

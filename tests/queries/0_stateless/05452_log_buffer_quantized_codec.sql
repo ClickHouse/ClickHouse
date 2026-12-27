@@ -6,7 +6,9 @@ CREATE TABLE t_mt (id UInt32, vec Array(Float32) CODEC(Quantized('product', 8, 2
 
 CREATE TABLE t_log (id UInt32, vec Array(Float32) CODEC(Quantized('int8', 8))) ENGINE = Log; -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_tinylog AS t_mt ENGINE = TinyLog; -- { serverError ILLEGAL_COLUMN }
-CREATE TABLE t_buffer ENGINE = Buffer(currentDatabase(), t_mt, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_buffer_inferred ENGINE = Buffer(currentDatabase(), t_mt, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
+SELECT name, compression_codec = '' FROM system.columns WHERE database = currentDatabase() AND table = 't_buffer_inferred' AND name = 'vec';
+DROP TABLE t_buffer_inferred;
 
 CREATE TABLE t_buffer (id UInt32, vec Array(Float32)) ENGINE = Buffer(currentDatabase(), t_mt, 1, 1000, 1000, 1000000, 1000000, 100000000, 100000000);
 ALTER TABLE t_buffer MODIFY COLUMN vec CODEC(Quantized('rabitq', 8)); -- { serverError ILLEGAL_COLUMN }

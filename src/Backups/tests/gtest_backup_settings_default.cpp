@@ -227,13 +227,14 @@ TEST(BackupSettingsDefault, RestoreCopySettingsToQueryForwardsCreationModesAsStr
     const String queries[] = {
         "RESTORE TABLE t FROM Disk('d', 'b') SETTINGS create_table = 'must-exist', create_database = 'create', "
         "create_access = 'create', create_function = 'create', create_named_collection = 'create', "
-        "create_workloads_and_resources = 'create'",
+        "create_workloads_and_resources = 'create', create_handler = 'create'",
         "RESTORE TABLE t FROM Disk('d', 'b') SETTINGS create_table = false, create_database = true, "
         "create_access = true, create_function = true, create_named_collection = true, "
-        "create_workloads_and_resources = true"};
+        "create_workloads_and_resources = true, create_handler = true"};
     const std::pair<const char *, const char *> expected[] = {
         {"create_table", "must-exist"}, {"create_database", "create"}, {"create_access", "create"},
-        {"create_function", "create"}, {"create_named_collection", "create"}, {"create_workloads_and_resources", "create"}};
+        {"create_function", "create"}, {"create_named_collection", "create"}, {"create_workloads_and_resources", "create"},
+        {"create_handler", "create"}};
 
     for (const auto & query : queries)
     {
@@ -265,6 +266,7 @@ TEST(BackupSettingsDefault, RestoreCopySettingsToQueryForwardsCreationModesAsStr
         EXPECT_EQ(RestoreUDFCreationMode::kCreate, received.create_function);
         EXPECT_EQ(RestoreNamedCollectionCreationMode::kCreate, received.create_named_collection);
         EXPECT_EQ(RestoreWorkloadsAndResourcesCreationMode::kCreate, received.create_workloads_and_resources);
+        EXPECT_EQ(RestoreHandlerCreationMode::kCreate, received.create_handler);
     }
 }
 

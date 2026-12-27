@@ -38,7 +38,7 @@ static std::unique_ptr<MergeTreeReaderStream> makeIndexReaderStream(
     const MarkRanges & all_mark_ranges,
     MarkCache * mark_cache,
     UncompressedCache * uncompressed_cache,
-    MergeTreeReaderSettings settings,
+    const MergeTreeReaderSettings & settings,
     bool interruptible_marks_read)
 {
     auto file_size = getIndexStreamFileSize(*data_part_info, stream_name, extension);
@@ -53,7 +53,7 @@ static std::unique_ptr<MergeTreeReaderStream> makeIndexReaderStream(
             marks_count,
             /// The reader's own ranges repeat the single mark once per selected data range.
             MarkRanges{{0, marks_count}},
-            std::move(settings),
+            settings,
             uncompressed_cache,
             file_size,
             /*marks_loader=*/ nullptr,
@@ -89,7 +89,7 @@ static std::unique_ptr<MergeTreeReaderStream> makeIndexReaderStream(
         extension,
         marks_count,
         all_mark_ranges,
-        std::move(settings),
+        settings,
         uncompressed_cache,
         file_size,
         std::move(marks_loader),
@@ -120,6 +120,7 @@ MergeTreeIndexReader::MergeTreeIndexReader(
     , vector_similarity_index_cache(vector_similarity_index_cache_)
     , settings(std::move(settings_))
     , interruptible_marks_read(interruptible_marks_read_)
+    , is_vector_similarity_index(index->isVectorSimilarityIndex())
 {
 }
 
@@ -170,7 +171,7 @@ void MergeTreeIndexReader::read(
     const MarkRanges * readable_ranges,
     const IndexReadTask * index_read_task)
 {
-    auto load_func = [this, mark, condition, readable_ranges, index_read_task](auto & res)
+    auto load_func = [this, mark, condition, readable_ranges, index_read_task](auto & res) ALWAYS_INLINE
     {
         initStreamIfNeeded();
 
@@ -210,10 +211,9 @@ void MergeTreeIndexReader::read(
     /// Also note that the cache key must use `getPathForCacheKey` (not `getFullPath`) to match the key used during eviction in
     /// `IMergeTreeDataPart::removeFromVectorIndexCache` and `MergeTreeData::clearVectorSimilarityIndexCache`.
     /// The cache key needs the part itself; without one the granule is loaded directly.
-    auto concrete_part = data_part_info->getDataPart();
-
-    if (index->isVectorSimilarityIndex())
+    if (is_vector_similarity_index)
     {
+        auto concrete_part = data_part_info->getDataPart();
         if (concrete_part && concrete_part->getState() == MergeTreeDataPartState::Active)
         {
             VectorSimilarityIndexCacheKey key{concrete_part->getPathForCacheKey(), index->getFileName(), mark};
@@ -248,6 +248,26 @@ void MergeTreeIndexReader::read(size_t mark, size_t current_granule_num, MergeTr
 
     granules->deserializeBinary(current_granule_num, *stream->getDataBuffer(), version);
     stream_mark = mark + 1;
+}
+
+size_t MergeTreeIndexReader::readRange(size_t mark_begin, size_t max_granules, size_t first_granule_num, IMergeTreeIndexBulkGranules & granules)
+{
+    chassert(max_granules > 0);
+
+    initStreamIfNeeded();
+    if (streams.size() != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Bulk range read is not supported for indexes with multiple streams. Have {} streams for index {}", streams.size(), index->getFileName());
+
+    auto * stream = streams.at(MergeTreeIndexSubstream::Type::Regular);
+    if (stream_mark != mark_begin)
+        stream->seekToMark(mark_begin);
+
+    const size_t granules_read = granules.deserializeBinaryBulk(first_granule_num, max_granules, *stream->getDataBuffer(), version);
+    if (granules_read == 0 || granules_read > max_granules)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Bulk range read of index {} returned {} granules, expected from 1 to {} granules starting from mark {}", index->getFileName(), granules_read, max_granules, mark_begin);
+
+    stream_mark = mark_begin + granules_read;
+    return granules_read;
 }
 
 void MergeTreeIndexReader::adjustRightMark(size_t right_mark)

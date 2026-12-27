@@ -72,6 +72,8 @@ ClickHouse では、データはブロック単位で処理されます。ブロ
 
 圧縮用のブロック (バイトで構成されるメモリの chunk) と、クエリ処理用のブロック (テーブルの行の集合) を混同しないでください。
 
+1 つの圧縮ブロックに格納できる非圧縮データは最大 256 MiB であるため、256 MiB を超える値を指定しても 256 MiB として扱われます。また、コーデックによる圧縮後のサイズが 512 MiB を超えうる場合は、ブロックはさらに小さく分割されます。ただし、これが起こるのはデータを膨張させるコーデックをチェーンした場合のみです。古いバージョンでこれより大きなブロックとして書き込まれたデータは読み取れません。
+
 ## max_consume_snapshots {#max_consume_snapshots}
 
 <ExperimentalBadge />
@@ -102,6 +104,18 @@ ClickHouse では、データはブロック単位で処理されます。ブロ
 
 この上限は、`WITH` 要素 (共通テーブル式およびエイリアス付きの式) をクエリ内に置換することで生成されるノード数にも適用されます。これは `WITH` 要素が置換されるすべての箇所が対象で、`SELECT` クエリ、`CREATE VIEW` および `CREATE MATERIALIZED VIEW`、完全な定義を伴う `ATTACH`、`ALTER TABLE ... MODIFY QUERY`、`ALTER TABLE ... UPDATE/DELETE` および論理更新 `UPDATE` におけるミューテーションの式、分散 `INSERT ... SELECT`、さらに `UNION` を構成するすべてのクエリへの `WITH` 要素の伝播が含まれます。上限を超えた場合、クエリは `TOO_BIG_AST` エラーで失敗します。
 
+## max_external_merge_fan_in {#max_external_merge_fan_in}
+
+<SettingsInfoBlock type="UInt64ZeroOrAtLeastTwo" default_value="64" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "64"},{"label": "外部ソート（`full_sorting_merge` JOIN のためのソート、外部 `DISTINCT`、外部 `LIMIT BY` を含む）で同時にマージされる一時ファイルの数を制限する新しい設定です。残っているインメモリの並びは最終マージにのみ参加し、この制限の対象にはなりません。`0` を指定すると、従来どおりファンインは無制限になります。"}]}]} />
+
+外部ソート (`full_sorting_merge` 結合のためのソート、外部 `DISTINCT`、外部 `LIMIT BY` を含む) で同時にマージされる一時ファイルの数を制限します。残っているインメモリの並びは最終マージにのみ参加し、この制限の対象にはなりません。ファイル数がこれを超える場合は、ディスク上での中間マージによって削減されます。中間マージでは、書き換えられるデータ量を最小限に抑えるため、サイズの小さいファイルから順に結合します。
+
+0 以外の小さい値を指定するとアクティブなリーダーの数は減りますが、ディスク I/O が増える可能性があります。この設定は、スピル threshold を変更するものでも、クエリ全体のメモリ使用量を制限するものでもありません。
+
+設定可能な値は、ファンイン無制限を表す `0`、または `2` 以上の整数です。`0` の場合、すべての一時ファイルは中間マージを経ずに直接最終マージに入ります。
+
 ## max_fetch_partition_retries_count {#max_fetch_partition_retries_count}
 
 <SettingsInfoBlock type="UInt64" default_value="5" />
@@ -118,6 +132,26 @@ ClickHouse では、データはブロック単位で処理されます。ブロ
 
 * 正の整数。
 * 0 または 1 — 無効。`SELECT`クエリは単一スレッドで実行されます。
+
+## max_generic_compression_threads {#max_generic_compression_threads}
+
+<SettingsInfoBlock type="MaxThreads" default_value="auto(N)" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "gzip 出力ストリームを複数のスレッドで圧縮する新しい設定。デフォルトは `auto` (CPU コア数) です。以前のバージョンでは 1 つのスレッドで圧縮していました。"}]}]} />
+
+出力フォーマット、ファイル、またはストレージへの書き込み時、および HTTP クエリの応答を圧縮する際 (`Content-Encoding: gzip` を使用する場合と、`compression` 設定で選択されたレスポンスボディのコーデックを使用する場合の両方) に、汎用ストリーム圧縮された出力 (現在は `gzip`) の圧縮に使用するスレッドの最大数です。
+
+出力は標準の `gzip` フォーマットのままであり、任意の伸長ツールで読み取ることができます。並列化されるのは書き込み側のみです。独立したブロックが、共有の I/O スレッドプール上で並列に圧縮されます。この設定は、将来ほかのストリーム圧縮方式でも利用できるよう、汎用的な名前が付けられています。
+
+設定可能な値:
+
+* 0 または `auto` - CPU コア数 (デフォルト) 。`clickhouse-client` および `clickhouse-local` が自身で圧縮を行う `INTO OUTFILE` の場合は、クライアントマシンの CPU コア数になります。
+* 1 - シングルスレッドで圧縮します。
+* 1 より大きい正の整数 - 最大でこの数のスレッドを使用して圧縮します。
+
+各圧縮ストリームは、256 KiB のブロックを最大でこの数 (上限 256) までバッファします。最初は 1 ブロックから始まり、出力量に応じて増えていくため、値を大きくするほど、大きな出力に対するメモリ使用量が増加します。`9` を超える `gzip` レベルは常に 1 つのスレッドで圧縮されます。
+
+HTTP クエリの応答では、他の HTTP 応答整形設定 (`enable_http_compression`、`http_zlib_compression_level`、`compression`) と同様に、圧縮用バッファはクエリの実行前に構成されます。そのため、この設定は HTTP URL パラメーターまたはユーザープロファイルで指定する必要があります。クエリ内の `SETTINGS` 句は HTTP 応答自体の圧縮には影響しません (ただし、`INSERT INTO FUNCTION file(...)` や `SELECT ... INTO OUTFILE` など、クエリによって書き込まれるファイルやストレージには引き続き適用されます) 。
 
 ## max_http_get_redirects {#max_http_get_redirects}
 

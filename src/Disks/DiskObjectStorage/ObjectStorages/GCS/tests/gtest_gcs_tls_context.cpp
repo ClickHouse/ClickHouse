@@ -13,12 +13,8 @@
 #include <poco_rest_options.h>
 
 #include <Poco/Net/Context.h>
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/SecureServerSocket.h>
 
 #include <fmt/format.h>
@@ -33,26 +29,26 @@ namespace gc = ::google::cloud;
 namespace
 {
 
-class ObjectMetadataHandler : public Poco::Net::HTTPRequestHandler
+class ObjectMetadataHandler : public DB::HTTPRequestHandler
 {
 public:
-    void handleRequest(Poco::Net::HTTPServerRequest &, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest &, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         const std::string body = R"({"kind":"storage#object","bucket":"test-bucket","name":"key",)"
                                  R"("generation":"1","size":"4","updated":"2026-01-01T00:00:00Z"})";
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
         response.setContentType("application/json");
         response.setContentLength(static_cast<std::streamsize>(body.size()));
-        response.send() << body;
+        DB::sendResponse(response, body);
     }
 };
 
-class ObjectMetadataHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
+class ObjectMetadataHandlerFactory : public DB::HTTPRequestHandlerFactory
 {
 public:
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new ObjectMetadataHandler;
+        return std::make_unique<ObjectMetadataHandler>();
     }
 };
 
@@ -76,7 +72,7 @@ bool fetchMetadataOverTLS(const EphemeralCert & cert, std::optional<Poco::Net::C
 {
     Poco::Net::SecureServerSocket server_socket(
         Poco::Net::SocketAddress("127.0.0.1", 0), 64, cert.makeContext(Poco::Net::Context::SERVER_USE));
-    DB::TestHTTPServer server(new ObjectMetadataHandlerFactory, server_socket, new Poco::Net::HTTPServerParams);
+    DB::TestHTTPServer server(std::make_shared<ObjectMetadataHandlerFactory>(), server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 
     gc::Options options;
@@ -88,6 +84,8 @@ bool fetchMetadataOverTLS(const EphemeralCert & cert, std::optional<Poco::Net::C
     gcs::Client client(std::move(options));
 
     const bool ok = client.GetObjectMetadata("test-bucket", "key").ok();
+    /// The server waits for the connections that the client keeps, until their keep-alive timeout.
+    ClickHouse::dropPocoRestIdleSessions();
     server.stop();
     return ok;
 }

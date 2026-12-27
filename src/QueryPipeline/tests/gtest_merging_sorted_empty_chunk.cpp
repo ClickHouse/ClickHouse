@@ -16,7 +16,7 @@ namespace
 
 Block getHeader()
 {
-    return Block{{ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x"}};
+    return Block{{ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x"}};
 }
 
 Chunk getChunk(const std::vector<UInt64> & values)

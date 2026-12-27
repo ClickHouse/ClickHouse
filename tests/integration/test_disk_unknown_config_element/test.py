@@ -23,7 +23,7 @@ CONFIG_TEMPLATE = """<clickhouse>
                     <main>
                         <object_storage_type>local</object_storage_type>
                         <path>/var/lib/clickhouse/disks/locations_disk/</path>
-                        <local>1</local>
+                        <local>{location_local}</local>
                         <enabled>1</enabled>
                         {location_extra}
                     </main>
@@ -76,6 +76,7 @@ def write_disk_configuration(
     location_extra="",
     encrypted_keys=DEFAULT_ENCRYPTED_KEYS,
     s3_extra="",
+    location_local="1",
 ):
     node.exec_in_container(
         [
@@ -89,6 +90,7 @@ def write_disk_configuration(
                     location_extra=location_extra,
                     encrypted_keys=encrypted_keys,
                     s3_extra=s3_extra,
+                    location_local=location_local,
                 ),
             ),
         ]
@@ -197,6 +199,32 @@ def test_unknown_element_inside_existing_section(start_cluster):
     )
     node.query("SYSTEM RELOAD CONFIG")
     assert "locations_disk" in node.query("SELECT name FROM system.disks")
+
+
+def test_reload_without_local_location_is_rejected(start_cluster):
+    node = cluster.instances["node"]
+    node.query(
+        "CREATE TABLE no_local_location (x UInt32) ENGINE = MergeTree ORDER BY x SETTINGS disk = 'locations_disk'"
+    )
+    node.query("INSERT INTO no_local_location VALUES (1)")
+
+    # A reload that leaves the disk without a local location is rejected, and the disk keeps working.
+    write_disk_configuration(
+        node,
+        "<keep_free_space_bytes>1024</keep_free_space_bytes>",
+        location_local="0",
+    )
+    error = node.query_and_get_error("SYSTEM RELOAD CONFIG")
+    assert "INVALID_CONFIG_PARAMETER" in error
+    assert "has no local location" in error
+    node.query("INSERT INTO no_local_location VALUES (2)")
+    assert node.query("SELECT sum(x) FROM no_local_location") == "3\n"
+
+    write_disk_configuration(
+        node, "<keep_free_space_bytes>1024</keep_free_space_bytes>"
+    )
+    node.query("SYSTEM RELOAD CONFIG")
+    node.query("DROP TABLE no_local_location SYNC")
 
 
 def test_unknown_element_next_to_encryption_keys(start_cluster):

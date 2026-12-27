@@ -21,7 +21,7 @@ TEST(SetMemoryStats, BuiltSetReservesDiskSetMemory)
 
     auto disk = createDisk("set_memory_stats");
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = DB::make_intrusive<DataTypeUInt64>();
         Set set(SizeLimits{}, /*max_elements_to_fill_=*/ 0, /*transform_null_in_=*/ false);
         set.setHeader({ColumnWithTypeAndName(type->createColumn(), type, "x")});
         SetSpillSettings spill_settings;

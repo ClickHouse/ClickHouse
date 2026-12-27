@@ -193,10 +193,9 @@ last ~8 hours**, and routes each by whether it also carries the **`infrastructur
   These do **not** match by `Test name:`. They match a failure when **all** of the present fields
   hold: `Failure reason:` is a substring of the output; every `Failure flags:` value (e.g.
   `retry_ok`) is a label on the result; `Test pattern:` matches the test name; and `Job pattern:`
-  matches the **job** name. Note the pattern matching is **not** true SQL `LIKE`: the pattern is
-  split on `%`, empty fragments are dropped, and it matches if **any** remaining fragment is a plain
-  substring (so it is OR-across-fragments, order is not enforced, and a bare `%` — like an empty
-  field — is treated as no constraint). Examples:
+  matches the **job** name. The patterns are SQL `LIKE` patterns with `%` as the only wildcard
+  (`Issue.matches_like_pattern`): the fragments must occur in order, and the name must start and end
+  as the pattern does. A bare `%`, like an empty field, is no constraint. Examples:
   [#87123](https://github.com/ClickHouse/ClickHouse/issues/87123) (`Job pattern: Unit%`),
   [#91410](https://github.com/ClickHouse/ClickHouse/issues/91410),
   [#92089](https://github.com/ClickHouse/ClickHouse/issues/92089) (`Job pattern: Stateless tests (amd_msan%`,

@@ -8,9 +8,11 @@
     "at_modifier.test",
     "collision.test",
     "functions.test",
+    "histograms.test",
     "limit.test",
     "literals.test",
     "name_label_dropping.test",
+    "native_histograms.test",
     "operators.test",
     "range_queries.test",
     "selectors.test",
@@ -20,8 +22,6 @@
     "trig_functions.test"
   ],
   "excluded_files": [
-    "histograms.test",
-    "native_histograms.test",
     "info.test",
     "type_and_unit.test",
     "fill-modifier.test",
@@ -51,6 +51,11 @@
       "bytes": 84377
     },
     {
+      "name": "histograms.test",
+      "sha256": "9b9ba67ba0c9903b6396f79d1abe6b7b63bfee129b37d5c5a4ad9ea245ad5df4",
+      "bytes": 44871
+    },
+    {
       "name": "limit.test",
       "sha256": "0cfb243dc626f9253523820d3bc871a9712d88a66c9936acbb99ec52f109d338",
       "bytes": 7741
@@ -64,6 +69,11 @@
       "name": "name_label_dropping.test",
       "sha256": "8149d92f071f057c7484a8e8409d52bf639a79cb1bfba3ecb7a6a0006e6095c2",
       "bytes": 5230
+    },
+    {
+      "name": "native_histograms.test",
+      "sha256": "569c05e6c22394654ab3f75238225d37ca5efd2be96557a4fec65dba166f95fb",
+      "bytes": 117929
     },
     {
       "name": "operators.test",

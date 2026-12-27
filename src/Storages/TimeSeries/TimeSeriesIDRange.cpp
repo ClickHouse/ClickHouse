@@ -60,7 +60,7 @@ namespace
     }
 
     /// Constant ASTs for the minimum and the maximum value of one component of a multi-component
-    /// series id. The supported types are the ones `TimeSeriesIDGenerator` can generate hashes for.
+    /// series id. The supported types are the ones `TimeSeriesID::getDefaultExpression` can generate hashes for.
     std::optional<std::pair<ASTPtr, ASTPtr>> makeMinMaxLiteralsForIDComponent(const IDataType & type)
     {
         /// A LowCardinality component has the value space of its dictionary type: the range bounds

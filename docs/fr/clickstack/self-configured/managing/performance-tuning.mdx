@@ -806,15 +806,13 @@ Le service détecte le paramètre à partir de l&#39;instruction `CREATE` de la 
 automatiquement une clause WHERE allégée lorsque les deux colonnes sont activées. Aucune
 modification de la configuration de l&#39;application n&#39;est nécessaire.
 
-Pour activer cette optimisation sur une table de logs ou de traces existante :
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-Les paramètres s’appliquent aux données écrites après l’`ALTER`. Les parties de données existantes continuent
-d’utiliser l’ancien lookup ligne par ligne jusqu’à ce qu’elles soient réécrites lors d’une fusion.
+Ces deux paramètres ne peuvent être définis qu&#39;à la création de la table. Il est impossible de les
+modifier sur une table existante avec `ALTER TABLE ... MODIFY SETTING` : les parties de données
+existantes conservent les colonnes avec lesquelles elles ont été écrites, si bien que les paires
+`(_block_number, _block_offset)` qu&#39;elles contiennent ne seraient pas uniques. Pour activer
+cette optimisation sur une table de logs ou de traces existante, créez une nouvelle table avec
+les deux paramètres activés, puis copiez-y les données avec `INSERT ... SELECT`.
+La seule modification autorisée sur une table existante consiste à désactiver les deux paramètres simultanément.
 
 ## Optimisation 5. Exploiter les vues matérialisées {#exploiting-materialized-views}
 

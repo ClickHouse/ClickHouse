@@ -1,3 +1,4 @@
+#include <base/getOSUserName.h>
 #include <Coordination/FourLetterCommand.h>
 
 #include <Coordination/CoordinationSettings.h>
@@ -565,12 +566,7 @@ String EnviCommand::run()
     buf << "os.version=" << Environment::osVersion() << '\n';
     buf << "cpu.count=" << Environment::processorCount() << '\n';
 
-    String os_user;
-    os_user.resize(256, '\0');
-    if (0 == getlogin_r(os_user.data(), static_cast<int>(os_user.size() - 1)))
-        os_user.resize(strlen(os_user.c_str()));
-    else
-        os_user.clear();    /// Don't mind if we cannot determine user login.
+    String os_user = getOSUserName();
 
     buf << "user.name=" << os_user << '\n';
 
@@ -610,7 +606,7 @@ String LogInfoCommand::run()
     KeeperLogInfo log_info = keeper_dispatcher.getKeeperLogInfo();
     StringBuffer ret;
 
-    auto append = [&ret] (String key, uint64_t value) -> void
+    auto append = [&ret] (const String & key, uint64_t value) -> void
     {
         writeText(key, ret);
         writeText('\t', ret);
@@ -794,9 +790,7 @@ String ReconfigureCommand::runWithArgument(const std::string & argument)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Reconfiguration is not enabled on this keeper server");
 
     auto result = keeper_dispatcher.reconfigureClusterFromReconfigureCommand(json);
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::JSON::Stringifier::stringify(result, oss, 4);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(result, 4);
 }
 
 }

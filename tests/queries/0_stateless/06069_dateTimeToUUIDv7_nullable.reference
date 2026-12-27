@@ -1,0 +1,8 @@
+\N	Nullable(Nothing)
+\N	Nullable(Nothing)
+\N	Nullable(UUID)
+2024-01-02 03:04:05	Nullable(UUID)	1	1
+0	0	1	0
+1	1	\N	1
+2	0	1	0
+3	1	\N	1

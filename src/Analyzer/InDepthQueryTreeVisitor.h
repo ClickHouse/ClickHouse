@@ -3,7 +3,9 @@
 #include <base/scope_guard.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 
+#include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/UnionNode.h>
@@ -55,6 +57,8 @@ public:
 
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
+        checkStackSize();
+
         bool traverse_top_to_bottom = getDerived().shouldTraverseTopToBottom();
         if (!traverse_top_to_bottom)
             visitChildren(query_tree_node);
@@ -134,11 +138,29 @@ public:
         return subquery_depth;
     }
 
+    /// set to true in a visitor that calls readsGroupByKey
+    static constexpr bool collects_group_by_key_readers = false;
+
+    /// true if node reads a group by key after aggregation, where the arguments of the key are gone
+    [[nodiscard]] bool readsGroupByKey(const QueryTreeNodePtr & node) const
+    {
+        static_assert(Derived::collects_group_by_key_readers);
+        return !group_by_key_readers.empty() && group_by_key_readers.back().contains(node);
+    }
+
     void visit(VisitQueryTreeNodeType & query_tree_node)
     {
+        checkStackSize();
+
         /// Only a query or a union node changes the context and the subquery depth.
         if (auto * query_node = query_tree_node->template as<QueryNode>())
+        {
+            /// before the visit: collecting can replace where and prewhere
+            group_by_key_readers.emplace_back(
+                Derived::collects_group_by_key_readers ? collectGroupByKeyReaders(*query_node) : std::unordered_set<QueryTreeNodePtr>{});
+            SCOPE_EXIT(group_by_key_readers.pop_back());
             visitSubqueryNode(query_tree_node, query_node->getContext());
+        }
         else if (auto * union_node = query_tree_node->template as<UnionNode>())
             visitSubqueryNode(query_tree_node, union_node->getContext());
         else
@@ -225,6 +247,8 @@ private:
 
     ContextPtr current_context;
     size_t subquery_depth = 0;
+    /// readers of the enclosing queries, innermost last
+    std::vector<std::unordered_set<QueryTreeNodePtr>> group_by_key_readers;
 };
 
 }

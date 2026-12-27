@@ -18,8 +18,6 @@
 #define Foundation_ConsoleChannel_INCLUDED
 
 
-#include <ostream>
-
 #include <Poco/Channel.h>
 #include <Poco/Foundation.h>
 #include <Poco/Mutex.h>
@@ -31,44 +29,41 @@ namespace Poco
 
 
 class Foundation_API ConsoleChannel : public Channel
-/// A channel that writes to an ostream.
+/// A channel that writes to the standard error
+/// (the file descriptor 2), without iostreams.
 ///
 /// Only the message's text is written, followed
-/// by a newline.
+/// by a newline, with a single write.
 ///
 /// Chain this channel to a FormattingChannel with an
 /// appropriate Formatter to control what is contained
 /// in the text.
 ///
-/// Similar to StreamChannel, except that a static
-/// mutex is used to protect against multiple
+/// A static mutex is used to protect against multiple
 /// console channels concurrently writing to the
-/// same stream.
+/// standard error.
 {
 public:
     ConsoleChannel();
-    /// Creates the channel and attaches std::clog.
-
-    ConsoleChannel(std::ostream & str);
-    /// Creates the channel using the given stream.
+    /// Creates the channel.
 
     void log(const Message & msg);
-    /// Logs the given message to the channel's stream.
+    /// Logs the given message to the standard error.
 
 protected:
     ~ConsoleChannel();
 
 private:
-    std::ostream & _str;
     static FastMutex _mutex;
 };
 
 
 class Foundation_API ColorConsoleChannel : public Channel
-/// A channel that writes to an ostream.
+/// A channel that writes to the standard error
+/// (the file descriptor 2), without iostreams.
 ///
 /// Only the message's text is written, followed
-/// by a newline.
+/// by a newline, with a single write.
 ///
 /// Messages can be colored depending on priority.
 /// The console device must support ANSI escape codes
@@ -112,20 +107,16 @@ class Foundation_API ColorConsoleChannel : public Channel
 /// appropriate Formatter to control what is contained
 /// in the text.
 ///
-/// Similar to StreamChannel, except that a static
-/// mutex is used to protect against multiple
+/// A static mutex is used to protect against multiple
 /// console channels concurrently writing to the
-/// same stream.
+/// standard error.
 {
 public:
     ColorConsoleChannel();
-    /// Creates the channel and attaches std::clog.
-
-    ColorConsoleChannel(std::ostream & str);
-    /// Creates the channel using the given stream.
+    /// Creates the channel.
 
     void log(const Message & msg);
-    /// Logs the given message to the channel's stream.
+    /// Logs the given message to the standard error.
 
     void setProperty(const std::string & name, const std::string & value);
     /// Sets the property with the given name.
@@ -176,7 +167,6 @@ protected:
     void initColors();
 
 private:
-    std::ostream & _str;
     bool _enableColors;
     Color _colors[Poco::Message::PRIO_END];
     static FastMutex _mutex;

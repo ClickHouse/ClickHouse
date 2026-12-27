@@ -24,6 +24,7 @@ public:
 
         /// Internal steps serialize these settings through `updatePlanSettings` even when both thresholds
         /// are zero. Defaults match the query settings, including the required nonzero buffer size.
+        size_t max_external_merge_fan_in = 64;
         size_t min_free_disk_space = 0;
         String temporary_files_codec = "LZ4";
         UInt64 temporary_files_buffer_size = DBMS_DEFAULT_BUFFER_SIZE;

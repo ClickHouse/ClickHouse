@@ -64,67 +64,67 @@ private:
 StorageSystemPartsColumns::StorageSystemPartsColumns(const StorageID & table_id_)
     : StorageSystemPartsBase(table_id_,
     ColumnsDescription{
-        {"partition",                                  std::make_shared<DataTypeString>(), "The partition name."},
-        {"name",                                       std::make_shared<DataTypeString>(), "Name of the data part."},
-        {"uuid",                                       std::make_shared<DataTypeUUID>(), "The parts UUID."},
-        {"part_type",                                  std::make_shared<DataTypeString>(), "The data part storing format. "
+        {"partition",                                  make_intrusive<DataTypeString>(), "The partition name."},
+        {"name",                                       make_intrusive<DataTypeString>(), "Name of the data part."},
+        {"uuid",                                       make_intrusive<DataTypeUUID>(), "The parts UUID."},
+        {"part_type",                                  make_intrusive<DataTypeString>(), "The data part storing format. "
             "Possible values: Wide — Each column is stored in a separate file in a filesystem, Compact — All columns are stored in one file in a filesystem."},
-        {"active",                                     std::make_shared<DataTypeUInt8>(), "Flag that indicates whether the data part is active. If a data part is active, it's used in a table. Otherwise, it's deleted. Inactive data parts remain after merging."},
-        {"marks",                                      std::make_shared<DataTypeUInt64>(), "The number of marks. To get the approximate number of rows in a data part, multiply marks by the index granularity (usually 8192) (this hint does not work for adaptive granularity)."},
-        {"rows",                                       std::make_shared<DataTypeUInt64>(), "The number of rows."},
-        {"bytes_on_disk",                              std::make_shared<DataTypeUInt64>(), "Total size of all the data part files in bytes."},
-        {"data_compressed_bytes",                      std::make_shared<DataTypeUInt64>(), "Total size of compressed data in the data part. All the auxiliary files (for example, files with marks) are not included."},
-        {"data_uncompressed_bytes",                    std::make_shared<DataTypeUInt64>(), "Total size of uncompressed data in the data part. All the auxiliary files (for example, files with marks) are not included."},
-        {"marks_bytes",                                std::make_shared<DataTypeUInt64>(),"The size of the file with marks."},
-        {"modification_time",                          std::make_shared<DataTypeDateTime>(), "The time the directory with the data part was modified. This usually corresponds to the time of data part creation."},
-        {"remove_time",                                std::make_shared<DataTypeDateTime>(), "The time when the data part became inactive."},
-        {"refcount",                                   std::make_shared<DataTypeUInt32>(), "The number of places where the data part is used. A value greater than 2 indicates that the data part is used in queries or merges."},
-        {"min_date",                                   std::make_shared<DataTypeDate>(), "The minimum value for the Date column if that is included in the partition key."},
-        {"max_date",                                   std::make_shared<DataTypeDate>(), "The maximum value for the Date column if that is included in the partition key."},
-        {"min_time",                                   std::make_shared<DataTypeDateTime>(), "The minimum value for the DateTime column if that is included in the partition key."},
-        {"max_time",                                   std::make_shared<DataTypeDateTime>(), "The maximum value for the DateTime column if that is included in the partition key."},
-        {"partition_id",                               std::make_shared<DataTypeString>(), "ID of the partition."},
-        {"min_block_number",                           std::make_shared<DataTypeInt64>(),  "The minimum number of data parts that make up the current part after merging."},
-        {"max_block_number",                           std::make_shared<DataTypeInt64>(),  "The maximum number of data parts that make up the current part after merging."},
-        {"level",                                      std::make_shared<DataTypeUInt32>(), "Depth of the merge tree. Zero means that the current part was created by insert rather than by merging other parts."},
-        {"data_version",                               std::make_shared<DataTypeUInt64>(), "Number that is used to determine which mutations should be applied to the data part (mutations with a version higher than data_version)."},
-        {"primary_key_bytes_in_memory",                std::make_shared<DataTypeUInt64>(), "The amount of memory (in bytes) used by primary key values."},
-        {"primary_key_bytes_in_memory_allocated",      std::make_shared<DataTypeUInt64>(), "The amount of memory (in bytes) reserved for primary key values."},
+        {"active",                                     make_intrusive<DataTypeUInt8>(), "Flag that indicates whether the data part is active. If a data part is active, it's used in a table. Otherwise, it's deleted. Inactive data parts remain after merging."},
+        {"marks",                                      make_intrusive<DataTypeUInt64>(), "The number of marks. To get the approximate number of rows in a data part, multiply marks by the index granularity (usually 8192) (this hint does not work for adaptive granularity)."},
+        {"rows",                                       make_intrusive<DataTypeUInt64>(), "The number of rows."},
+        {"bytes_on_disk",                              make_intrusive<DataTypeUInt64>(), "Total size of all the data part files in bytes."},
+        {"data_compressed_bytes",                      make_intrusive<DataTypeUInt64>(), "Total size of compressed data in the data part. All the auxiliary files (for example, files with marks) are not included."},
+        {"data_uncompressed_bytes",                    make_intrusive<DataTypeUInt64>(), "Total size of uncompressed data in the data part. All the auxiliary files (for example, files with marks) are not included."},
+        {"marks_bytes",                                make_intrusive<DataTypeUInt64>(),"The size of the file with marks."},
+        {"modification_time",                          make_intrusive<DataTypeDateTime>(), "The time the directory with the data part was modified. This usually corresponds to the time of data part creation."},
+        {"remove_time",                                make_intrusive<DataTypeDateTime>(), "The time when the data part became inactive."},
+        {"refcount",                                   make_intrusive<DataTypeUInt32>(), "The number of places where the data part is used. A value greater than 2 indicates that the data part is used in queries or merges."},
+        {"min_date",                                   make_intrusive<DataTypeDate>(), "The minimum value for the Date column if that is included in the partition key."},
+        {"max_date",                                   make_intrusive<DataTypeDate>(), "The maximum value for the Date column if that is included in the partition key."},
+        {"min_time",                                   make_intrusive<DataTypeDateTime>(), "The minimum value for the DateTime column if that is included in the partition key."},
+        {"max_time",                                   make_intrusive<DataTypeDateTime>(), "The maximum value for the DateTime column if that is included in the partition key."},
+        {"partition_id",                               make_intrusive<DataTypeString>(), "ID of the partition."},
+        {"min_block_number",                           make_intrusive<DataTypeInt64>(),  "The minimum number of data parts that make up the current part after merging."},
+        {"max_block_number",                           make_intrusive<DataTypeInt64>(),  "The maximum number of data parts that make up the current part after merging."},
+        {"level",                                      make_intrusive<DataTypeUInt32>(), "Depth of the merge tree. Zero means that the current part was created by insert rather than by merging other parts."},
+        {"data_version",                               make_intrusive<DataTypeUInt64>(), "Number that is used to determine which mutations should be applied to the data part (mutations with a version higher than data_version)."},
+        {"primary_key_bytes_in_memory",                make_intrusive<DataTypeUInt64>(), "The amount of memory (in bytes) used by primary key values."},
+        {"primary_key_bytes_in_memory_allocated",      make_intrusive<DataTypeUInt64>(), "The amount of memory (in bytes) reserved for primary key values."},
 
-        {"database",                                   std::make_shared<DataTypeString>(), "Name of the database."},
-        {"table",                                      std::make_shared<DataTypeString>(), "Name of the table."},
-        {"engine",                                     std::make_shared<DataTypeString>(), "Name of the table engine without parameters."},
-        {"disk_name",                                  std::make_shared<DataTypeString>(), "Name of a disk that stores the data part."},
-        {"path",                                       std::make_shared<DataTypeString>(), "Absolute path to the folder with data part files."},
+        {"database",                                   make_intrusive<DataTypeString>(), "Name of the database."},
+        {"table",                                      make_intrusive<DataTypeString>(), "Name of the table."},
+        {"engine",                                     make_intrusive<DataTypeString>(), "Name of the table engine without parameters."},
+        {"disk_name",                                  make_intrusive<DataTypeString>(), "Name of a disk that stores the data part."},
+        {"path",                                       make_intrusive<DataTypeString>(), "Absolute path to the folder with data part files."},
 
-        {"column",                                     std::make_shared<DataTypeString>(), "Name of the column."},
-        {"type",                                       std::make_shared<DataTypeString>(), "Column type."},
-        {"column_position",                            std::make_shared<DataTypeUInt64>(), "Ordinal position of a column in a table starting with 1."},
-        {"default_kind",                               std::make_shared<DataTypeString>(), "Expression type (DEFAULT, MATERIALIZED, ALIAS) for the default value, or an empty string if it is not defined."},
-        {"default_expression",                         std::make_shared<DataTypeString>(), "Expression for the default value, or an empty string if it is not defined."},
-        {"column_bytes_on_disk",                       std::make_shared<DataTypeUInt64>(), "Total size of the column in bytes."},
-        {"column_data_compressed_bytes",               std::make_shared<DataTypeUInt64>(), "Total size of the compressed data in the column, in bytes."},
-        {"column_data_uncompressed_bytes",             std::make_shared<DataTypeUInt64>(), "Total size of the decompressed data in the column, in bytes."},
-        {"column_marks_bytes",                         std::make_shared<DataTypeUInt64>(), "The size of the marks for column, in bytes."},
-        {"column_modification_time",                   std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "The last time the column was modified."},
-        {"column_ttl_min",                             std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "The minimum value of the calculated TTL expression of the column."},
-        {"column_ttl_max",                             std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime>()), "The maximum value of the calculated TTL expression of the column."},
-        {"statistics",                                 std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The statistics of the column."},
-        {"estimates.min",                              std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Estimated minimum value of the column."},
-        {"estimates.max",                              std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Estimated maximum value of the column."},
-        {"estimates.cardinality",                      std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Estimated cardinality of the column."},
-        {"estimates.null_count",                       std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Estimated number of NULL values in the column."},
-        {"estimates.default_count",                    std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>()), "Estimated number of rows equal to the column's storage default value (NULL for Nullable columns, 0 / '' / [] / ... for non-Nullable). NULL when no basic statistic is available."},
-        {"serialization_kind",                         std::make_shared<DataTypeString>(), "Kind of serialization of a column"},
-        {"substreams",                                 std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Names of substreams to which column is serialized"},
-        {"filenames",                                  std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Names of files for each substream of a column respectively"},
-        {"subcolumns.names",                           std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Names of subcolumns of a column"},
-        {"subcolumns.types",                           std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Types of subcolumns of a column"},
-        {"subcolumns.serializations",                  std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Kinds of serialization of subcolumns of a column"},
-        {"subcolumns.bytes_on_disk",                   std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Sizes in bytes for each subcolumn"},
-        {"subcolumns.data_compressed_bytes",           std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Sizes of the compressed data for each subcolumn, in bytes"},
-        {"subcolumns.data_uncompressed_bytes",         std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Sizes of the decompressed data for each subcolumn, in bytes"},
-        {"subcolumns.marks_bytes",                     std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Sizes of the marks for each subcolumn of a column, in bytes"},
+        {"column",                                     make_intrusive<DataTypeString>(), "Name of the column."},
+        {"type",                                       make_intrusive<DataTypeString>(), "Column type."},
+        {"column_position",                            make_intrusive<DataTypeUInt64>(), "Ordinal position of a column in a table starting with 1."},
+        {"default_kind",                               make_intrusive<DataTypeString>(), "Expression type (DEFAULT, MATERIALIZED, ALIAS) for the default value, or an empty string if it is not defined."},
+        {"default_expression",                         make_intrusive<DataTypeString>(), "Expression for the default value, or an empty string if it is not defined."},
+        {"column_bytes_on_disk",                       make_intrusive<DataTypeUInt64>(), "Total size of the column in bytes."},
+        {"column_data_compressed_bytes",               make_intrusive<DataTypeUInt64>(), "Total size of the compressed data in the column, in bytes."},
+        {"column_data_uncompressed_bytes",             make_intrusive<DataTypeUInt64>(), "Total size of the decompressed data in the column, in bytes."},
+        {"column_marks_bytes",                         make_intrusive<DataTypeUInt64>(), "The size of the marks for column, in bytes."},
+        {"column_modification_time",                   make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "The last time the column was modified."},
+        {"column_ttl_min",                             make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "The minimum value of the calculated TTL expression of the column."},
+        {"column_ttl_max",                             make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime>()), "The maximum value of the calculated TTL expression of the column."},
+        {"statistics",                                 make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The statistics of the column."},
+        {"estimates.min",                              make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Estimated minimum value of the column."},
+        {"estimates.max",                              make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Estimated maximum value of the column."},
+        {"estimates.cardinality",                      make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "Estimated cardinality of the column."},
+        {"estimates.null_count",                       make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "Estimated number of NULL values in the column."},
+        {"estimates.default_count",                    make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "Estimated number of rows equal to the column's storage default value (NULL for Nullable columns, 0 / '' / [] / ... for non-Nullable). NULL when no basic statistic is available."},
+        {"serialization_kind",                         make_intrusive<DataTypeString>(), "Kind of serialization of a column"},
+        {"substreams",                                 make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Names of substreams to which column is serialized"},
+        {"filenames",                                  make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Names of files for each substream of a column respectively"},
+        {"subcolumns.names",                           make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Names of subcolumns of a column"},
+        {"subcolumns.types",                           make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Types of subcolumns of a column"},
+        {"subcolumns.serializations",                  make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Kinds of serialization of subcolumns of a column"},
+        {"subcolumns.bytes_on_disk",                   make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Sizes in bytes for each subcolumn"},
+        {"subcolumns.data_compressed_bytes",           make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Sizes of the compressed data for each subcolumn, in bytes"},
+        {"subcolumns.data_uncompressed_bytes",         make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Sizes of the decompressed data for each subcolumn, in bytes"},
+        {"subcolumns.marks_bytes",                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Sizes of the marks for each subcolumn of a column, in bytes"},
     }
     )
 {
@@ -234,138 +234,334 @@ void StorageSystemPartsColumns::processPart(
         /// Returns the next output column, or nullptr if it is not selected.
         auto next_column = [&]() -> IColumn *
         {
-            return columns_mask[src_index++] ? columns[res_index++].get() : nullptr;
+            IColumn * res = nullptr;
+            if (columns_mask[src_index])
+            {
+                res = columns[res_index].get();
+                ++res_index;
+            }
+            ++src_index;
+            return res;
         };
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(partition_str);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->name);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->uuid);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->getTypeName());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part_state == State::Active);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->getMarksCount());
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(partition_str);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->name);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->uuid);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->getTypeName());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part_state == State::Active);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->getMarksCount());
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->rows_count);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->getBytesOnDisk());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(columns_size.data_compressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(columns_size.data_uncompressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(columns_size.marks);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(UInt64(part->modification_time));
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(UInt64(part->remove_time.load(std::memory_order_relaxed)));
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->rows_count);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->getBytesOnDisk());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(columns_size.data_compressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(columns_size.data_uncompressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(columns_size.marks);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(UInt64(part->modification_time));
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            time_t remove_time = part->remove_time.load(std::memory_order_relaxed);
+            columns[res_index]->insert(static_cast<UInt64>(remove_time == std::numeric_limits<time_t>::max() ? 0 : remove_time));
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(UInt64(use_count));
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(UInt64(use_count));
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(min_max_date.first);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(min_max_date.second);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(static_cast<UInt32>(min_max_time.first));
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(static_cast<UInt32>(min_max_time.second));
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(min_max_date.first);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(min_max_date.second);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(static_cast<UInt32>(min_max_time.first));
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(static_cast<UInt32>(min_max_time.second));
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->info.getPartitionId());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->info.min_block);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->info.max_block);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->info.level);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(UInt64(part->info.getDataVersion()));
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(index_size_in_bytes);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(index_size_in_allocated_bytes);
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->info.getPartitionId());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->info.min_block);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->info.max_block);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->info.level);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(UInt64(part->info.getDataVersion()));
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(index_size_in_bytes);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(index_size_in_allocated_bytes);
+            ++res_index;
+        }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(info.database);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(info.table);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(info.engine);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(part->getDataPartStorage().getDiskName());
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(info.database);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(info.table);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(info.engine);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(part->getDataPartStorage().getDiskName());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
         {
             /// The full path changes at clean up thread, so do not read it if parts can be deleted or renamed, avoid the race.
             if (part_state != State::Deleting && part_state != State::DeleteOnDestroy && part_state != State::Temporary && part_state != State::PreActive)
-                columns[res_index++]->insert(part->getDataPartStorage().getFullPath());
+            {
+                columns[res_index]->insert(part->getDataPartStorage().getFullPath());
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
+        ++src_index;
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column.name);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column.type->getName());
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_position);
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column.name);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column.type->getName());
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_position);
+            ++res_index;
+        }
+        ++src_index;
 
         auto column_info_it = columns_info.find(column.name);
         if (column_info_it != columns_info.end())
         {
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column_info_it->second.default_kind);
-            if (columns_mask[src_index++])
-                columns[res_index++]->insert(column_info_it->second.default_expression);
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insert(column_info_it->second.default_kind);
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insert(column_info_it->second.default_expression);
+                ++res_index;
+            }
+            ++src_index;
         }
         else
         {
-            if (columns_mask[src_index++])
-                columns[res_index++]->insertDefault();
-            if (columns_mask[src_index++])
-                columns[res_index++]->insertDefault();
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
+            ++src_index;
+            if (columns_mask[src_index])
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
+            ++src_index;
         }
 
         ColumnSize column_size;
         if (columns_mask[src_index] || columns_mask[src_index + 1] || columns_mask[src_index + 2] || columns_mask[src_index + 3])
             column_size = part->getColumnSize(column.name);
 
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_size.data_compressed + column_size.marks);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_size.data_compressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_size.data_uncompressed);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(column_size.marks);
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_size.data_compressed + column_size.marks);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_size.data_compressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_size.data_uncompressed);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(column_size.marks);
+            ++res_index;
+        }
+        ++src_index;
+        if (columns_mask[src_index])
         {
             if (auto column_modification_time = part->getColumnModificationTime(column.name))
-                columns[res_index++]->insert(UInt64(column_modification_time.value()));
+            {
+                columns[res_index]->insert(UInt64(column_modification_time.value()));
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
+        ++src_index;
         bool column_has_ttl = part->ttl_infos.columns_ttl.contains(column.name);
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
         {
             if (column_has_ttl)
-                columns[res_index++]->insert(static_cast<UInt32>(part->ttl_infos.columns_ttl[column.name].min));
+            {
+                columns[res_index]->insert(static_cast<UInt32>(part->ttl_infos.columns_ttl[column.name].min));
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
-        if (columns_mask[src_index++])
+        ++src_index;
+        if (columns_mask[src_index])
         {
             if (column_has_ttl)
-                columns[res_index++]->insert(static_cast<UInt32>(part->ttl_infos.columns_ttl[column.name].max));
+            {
+                columns[res_index]->insert(static_cast<UInt32>(part->ttl_infos.columns_ttl[column.name].max));
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
+        ++src_index;
 
         if (ArrayColumnWriter<ColumnString> statistics(next_column()); statistics)
         {
@@ -379,54 +575,93 @@ void StorageSystemPartsColumns::processPart(
             statistics.finishRow();
         }
 
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
         {
             auto estimate_it = find_estimate(column.name);
             if (estimate_it != estimates->end() && estimate_it->second.estimated_min.has_value())
-                columns[res_index++]->insert(applyVisitor(FieldVisitorToString(), estimate_it->second.estimated_min.value()));
+            {
+                columns[res_index]->insert(applyVisitor(FieldVisitorToString(), estimate_it->second.estimated_min.value()));
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
+        ++src_index;
 
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
         {
             auto estimate_it = find_estimate(column.name);
             if (estimate_it != estimates->end() && estimate_it->second.estimated_max.has_value())
-                columns[res_index++]->insert(applyVisitor(FieldVisitorToString(), estimate_it->second.estimated_max.value()));
+            {
+                columns[res_index]->insert(applyVisitor(FieldVisitorToString(), estimate_it->second.estimated_max.value()));
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
+        ++src_index;
 
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
         {
             auto estimate_it = find_estimate(column.name);
             if (estimate_it != estimates->end() && estimate_it->second.estimated_cardinality.has_value())
-                columns[res_index++]->insert(estimate_it->second.estimated_cardinality.value());
+            {
+                columns[res_index]->insert(estimate_it->second.estimated_cardinality.value());
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
+        ++src_index;
 
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
         {
             auto estimate_it = find_estimate(column.name);
             if (estimate_it != estimates->end() && estimate_it->second.estimated_null_count.has_value())
-                columns[res_index++]->insert(estimate_it->second.estimated_null_count.value());
+            {
+                columns[res_index]->insert(estimate_it->second.estimated_null_count.value());
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
+        ++src_index;
 
-        if (columns_mask[src_index++])
+        if (columns_mask[src_index])
         {
             auto estimate_it = find_estimate(column.name);
             if (estimate_it != estimates->end() && estimate_it->second.estimated_default_count.has_value())
-                columns[res_index++]->insert(estimate_it->second.estimated_default_count.value());
+            {
+                columns[res_index]->insert(estimate_it->second.estimated_default_count.value());
+                ++res_index;
+            }
             else
-                columns[res_index++]->insertDefault();
+            {
+                columns[res_index]->insertDefault();
+                ++res_index;
+            }
         }
+        ++src_index;
 
         auto serialization = part->getSerialization(column.name);
-        if (columns_mask[src_index++])
-            columns[res_index++]->insert(ISerialization::kindStackToString(serialization->getKindStack()));
+        if (columns_mask[src_index])
+        {
+            columns[res_index]->insert(ISerialization::kindStackToString(serialization->getKindStack()));
+            ++res_index;
+        }
+        ++src_index;
 
         ArrayColumnWriter<ColumnString> substreams(next_column());
         ArrayColumnWriter<ColumnString> filenames(next_column());
@@ -523,7 +758,10 @@ void StorageSystemPartsColumns::processPart(
         }
 
         if (has_state_column)
-            columns[res_index++]->insert(part->stateString());
+        {
+            columns[res_index]->insert(IMergeTreeDataPart::stateString(part_state));
+            ++res_index;
+        }
     }
 }
 

@@ -5,3 +5,4 @@ has 0 leading zero bits and 0 data bits
 CANNOT_DECOMPRESS
 9 data bits, which is not a valid split of 8 bits
 CANNOT_DECOMPRESS
+ATTEMPT_TO_READ_AFTER_EOF

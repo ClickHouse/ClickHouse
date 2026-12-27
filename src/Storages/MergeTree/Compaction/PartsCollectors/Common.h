@@ -20,7 +20,8 @@ std::vector<std::vector<Part>> splitRangeByPredicate(std::vector<Part> && parts,
 
         while (parts_it != parts.end())
         {
-            Part part = std::move(*parts_it++);
+            Part part = std::move(*parts_it);
+            ++parts_it;
 
             /// Close current range if next part can't be used.
             if (auto result = predicate(part); !result)

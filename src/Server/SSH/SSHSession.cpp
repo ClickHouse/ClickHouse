@@ -55,7 +55,7 @@ void SSHSession::connect()
 {
     int rc = ssh_connect(session);
     if (rc != SSH_OK)
-        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed connecting in ssh session due due to {}", getError());
+        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed connecting in ssh session due to {}", getError());
 
 }
 
@@ -64,21 +64,21 @@ void SSHSession::disableDefaultConfig()
     bool enable = false;
     int rc = ssh_options_set(session, SSH_OPTIONS_PROCESS_CONFIG, &enable);
     if (rc != SSH_OK)
-        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed disabling default config for ssh session due due to {}", getError());
+        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed disabling default config for ssh session due to {}", getError());
 }
 
 void SSHSession::setPeerHost(const String & host)
 {
     int rc = ssh_options_set(session, SSH_OPTIONS_HOST, host.c_str());
     if (rc != SSH_OK)
-        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting peer host option for ssh session due due to {}", getError());
+        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting peer host option for ssh session due to {}", getError());
 }
 
 void SSHSession::setFd(int fd)
 {
     int rc = ssh_options_set(session, SSH_OPTIONS_FD, &fd);
     if (rc != SSH_OK)
-        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting fd option for ssh session due due to {}", getError());
+        throw DB::Exception(DB::ErrorCodes::SSH_EXCEPTION, "Failed setting fd option for ssh session due to {}", getError());
 }
 
 void SSHSession::setTimeout(int timeout, int timeout_usec)

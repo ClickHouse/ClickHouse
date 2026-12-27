@@ -107,12 +107,18 @@ Setting fields:
         : dict_struct{dict_struct_}
         , configuration(configuration_)
         , pool(std::make_shared<RedisPool>(configuration.pool_size))
-        , sample_block{sample_block_}
+        , sample_block{std::move(sample_block_)}
     {
         if (dict_struct.attributes.size() != 1)
             throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
                 "Invalid number of non key columns for Redis source: {}, expected 1",
                 dict_struct.attributes.size());
+
+        /// The source returns the key and one value. There is nothing in Redis to fill the columns of a range from,
+        /// and `RedisSource` relies on the block having only the key columns and the value.
+        if (dict_struct.range_min || dict_struct.range_max)
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "Redis source does not support dictionaries with a range ('range_min' and 'range_max')");
 
         if (configuration.storage_type == RedisStorageType::HASH_MAP)
         {

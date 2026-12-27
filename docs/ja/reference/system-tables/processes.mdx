@@ -28,6 +28,7 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 * `initial_address` ([IPv6](/ja/reference/data-types/ipv6)) — 同じクエリチェーン内の初期クエリの送信元IPアドレス。
 * `initial_port` ([UInt16](/ja/reference/data-types/int-uint)) — 同じクエリチェーン内の初期クエリの送信元クライアントポート。
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/ja/reference/data-types/enum)) — クライアントから報告された、クエリの送信に使用されたインターフェイス。報告されたインターフェイスがこのサーバーで認識されないものである場合は `Unknown` になります。
+* `tls_sni` ([String](/ja/reference/data-types/string)) — TLSハンドシェイクのServer Name Indication (SNI) 拡張でクライアントが要求したサーバー名。クライアントがどのホスト名でサーバーに接続したかを示します。分散クエリの場合は、初期クエリの値になります。接続がセキュアでない場合、またはクライアントがSNIを送信しなかった場合は空です。
 * `os_user` ([String](/ja/reference/data-types/string)) — clickhouse-clientを実行しているオペレーティングシステムのユーザー名。
 * `client_hostname` ([String](/ja/reference/data-types/string)) — clickhouse-clientまたは別のTCPクライアントが実行されているクライアントマシンのホスト名。
 * `client_name` ([String](/ja/reference/data-types/string)) — clickhouse-clientまたは別のTCPクライアントの名前。
@@ -37,6 +38,7 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 * `client_version_minor` ([UInt64](/ja/reference/data-types/int-uint)) — clickhouse-clientまたは別のTCPクライアントのマイナーバージョン。
 * `client_version_patch` ([UInt64](/ja/reference/data-types/int-uint)) — clickhouse-clientまたは別のTCPクライアントのバージョンのパッチ番号。
 * `http_method` ([Enum8(&#39;UNKNOWN&#39; = 0, &#39;GET&#39; = 1, &#39;POST&#39; = 2, &#39;OPTIONS&#39; = 3, &#39;PUT&#39; = 4, &#39;DELETE&#39; = 5, &#39;HEAD&#39; = 6)](/ja/reference/data-types/enum)) — クエリを開始したHTTPメソッド。クエリがHTTP経由で到着しなかった場合、または報告されたメソッドがこのサーバーで認識されないものである場合は `UNKNOWN` になります。
+* `http_host` ([String](/ja/reference/data-types/string)) — HTTPクエリで渡された `Host` HTTPヘッダー。クライアントがサーバーへのアクセスに使用したホスト名 (および場合によってはポート) を示します。クエリがHTTP経由で到着しなかった場合は空です。
 * `http_user_agent` ([String](/ja/reference/data-types/string)) — HTTPクエリで渡されたUserAgent HTTPヘッダー。
 * `http_referer` ([String](/ja/reference/data-types/string)) — HTTPクエリで渡されたReferer HTTPヘッダー (クエリを実行するページの絶対アドレスまたは部分アドレスを含みます) 。
 * `forwarded_for` ([String](/ja/reference/data-types/string)) — HTTPクエリで渡されたX-Forwarded-For HTTPヘッダー。

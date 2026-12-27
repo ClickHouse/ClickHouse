@@ -63,12 +63,12 @@ WITH refused AS
 (
     SELECT DISTINCT query_id
     FROM system.text_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES') AND (logger_name = 'AutoParallelReplicas')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES') AND (logger_name = 'AutoParallelReplicas')
       AND (message LIKE '%The plan builds a set, its root must be preserved%')
 )
 SELECT log_comment, query_id IN (SELECT query_id FROM refused) AS set_plan_left_alone
 FROM system.query_log
-WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
   AND (current_database = currentDatabase()) AND startsWith(log_comment, '05218_autopr_set_root_global_in')
   AND (type = 'QueryFinish')
 ORDER BY log_comment

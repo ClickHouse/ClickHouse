@@ -175,7 +175,9 @@ public:
         const std::optional<String> & seal_gate = std::nullopt,
         Processors * collected_processors = nullptr);
 
-    /// Join the shards of two pipelines, port by port, each by its own join.
+    /// Join the shards of two pipelines, each by its own join. The shards are groups of consecutive
+    /// ports, the same in both pipelines: `shard_streams` has the number of ports of each, and if it is
+    /// empty, every port is a shard. A shard is joined as a join which is not sharded is.
     /// With `wait_for_all_shards` the left side of every shard is read only after the right side of all
     /// the shards is built, as in a join which is not sharded: it is needed for the runtime filters of
     /// the join, which are complete only then.
@@ -185,6 +187,9 @@ public:
         JoinPtr join,
         SharedHeader & output_header,
         size_t max_block_size,
+        size_t min_block_size_rows,
+        size_t min_block_size_bytes,
+        const VectorWithMemoryTracking<size_t> & shard_streams,
         bool wait_for_all_shards,
         IQueryPlanStep * join_step,
         Processors * collected_processors = nullptr);
