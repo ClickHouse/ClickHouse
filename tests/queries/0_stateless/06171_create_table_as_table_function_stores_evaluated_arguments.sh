@@ -34,6 +34,10 @@ $CLICKHOUSE_CLIENT -q "
 # For the user the expression is an HTTP URL, for anybody else it is the file.
 url="if(currentUser() = '${user}', 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1', 'file://${data_file}')"
 
+# The expression depends on the user, which `allow_nondeterministic_engine_arguments` has to allow. The value is what
+# the definition keeps, so it is not evaluated again when the table is loaded.
+allow="--allow_nondeterministic_engine_arguments 1"
+
 # The engine, whether the definition still has the expression of the URL, and whether it still has the expression of a header.
 function describe()
 {
@@ -51,13 +55,13 @@ echo "--- the file is not available to the user"
 $CLICKHOUSE_CLIENT --user "${user}" -q "CREATE TABLE direct AS url('file://${data_file}', 'CSV', 'x String')" 2>&1 | grep -o -m1 "ACCESS_DENIED" | head -n1
 
 echo "--- the definition keeps the URL of the query after the table is attached again"
-$CLICKHOUSE_CLIENT --user "${user}" -q "CREATE TABLE attached AS url(${url}, 'CSV', 'x String')"
+$CLICKHOUSE_CLIENT --user "${user}" ${allow} -q "CREATE TABLE attached AS url(${url}, 'CSV', 'x String')"
 describe attached
 reattach attached
 describe attached
 
 echo "--- so does a list of headers"
-$CLICKHOUSE_CLIENT --user "${user}" -q "CREATE TABLE with_headers AS url(${url}, 'CSV', 'x String', headers(concat('X-', 'Test') = concat('a', 'b')))"
+$CLICKHOUSE_CLIENT --user "${user}" ${allow} -q "CREATE TABLE with_headers AS url(${url}, 'CSV', 'x String', headers(concat('X-', 'Test') = concat('a', 'b')))"
 describe with_headers
 reattach with_headers
 describe with_headers

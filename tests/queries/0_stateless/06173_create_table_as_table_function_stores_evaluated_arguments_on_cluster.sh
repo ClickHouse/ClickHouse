@@ -36,7 +36,11 @@ $CLICKHOUSE_CLIENT -q "
 # For the user the expression is an HTTP URL, for anybody else it is the file.
 url="if(currentUser() = '${user}', 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+1', 'file://${data_file}')"
 
-$CLICKHOUSE_CLIENT --user "${user}" --distributed_ddl_output_mode=none -q "
+# The expression depends on the user, which `allow_nondeterministic_engine_arguments` has to allow. The value is what
+# the definition keeps, so it is not evaluated again when the table is loaded.
+allow="--allow_nondeterministic_engine_arguments 1"
+
+$CLICKHOUSE_CLIENT --user "${user}" ${allow} --distributed_ddl_output_mode=none -q "
     CREATE TABLE without_columns ON CLUSTER test_shard_localhost AS url(${url}, 'CSV', 'x String');
     CREATE TABLE with_columns ON CLUSTER test_shard_localhost (x String) AS url(${url}, 'CSV', 'x String');
 "
