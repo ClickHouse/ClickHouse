@@ -50,6 +50,8 @@ export OTEL_EXPORTER_OTLP_PROTOCOL='http/protobuf'
 export OTEL_EXPORTER_OTLP_HEADERS='authorization=Bearer%20YOUR_API_KEY'
 ```
 
+Trace-specific variables take precedence over these generic ones. If an application sets `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL`, or `OTEL_EXPORTER_OTLP_TRACES_HEADERS` to reach Jaeger, unset them or point them at ClickHouse Observability too, otherwise spans keep going to Jaeger. A trace-specific endpoint is used as is, so include the `/v1/traces` path, for example `https://YOUR_OTEL_ENDPOINT:4318/v1/traces`.
+
 If an application still sets `OTEL_TRACES_EXPORTER=jaeger`, change it to `otlp`. The OpenTelemetry SDKs deprecated their Jaeger exporters, and most have removed them.
 
 ## From Jaeger v2 {#from-jaeger-v2}
