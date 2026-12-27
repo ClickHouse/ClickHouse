@@ -4,7 +4,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/DDLGuard.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/SharedMutex.h>
@@ -252,8 +252,8 @@ public:
     String getPathForDroppedMetadata(const StorageID & table_id) const;
     String getPathForMetadata(const StorageID & table_id) const;
     void enqueueDroppedTableCleanup(
-        StorageID table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
-    void undropTable(StorageID table_id, std::function<void()> throw_if_cancelled = {});
+        const StorageID & table_id, StoragePtr table, DiskPtr db_disk, String dropped_metadata_path, bool ignore_delay = false);
+    void undropTable(const StorageID & table_id, std::function<void()> throw_if_cancelled = {});
 
     void waitTableFinallyDropped(const UUID & uuid, std::function<void()> throw_if_cancelled = {});
 
@@ -287,6 +287,12 @@ public:
         DiskPtr db_disk;
         String metadata_path;
         time_t drop_time{};
+        /// Set when the storage object could not be materialized but the metadata
+        /// signals that table data lives on shared object storage (for example,
+        /// `MergeTree` with `leader_election = 1`). In that case `dropTableFinally`
+        /// must fail close: it must not run `removeRecursive` against disks because
+        /// the data is shared with another node that still owns the lease.
+        bool skip_disk_cleanup = false;
     };
     using TablesMarkedAsDropped = std::list<TableMarkedAsDropped>;
 

@@ -5,6 +5,8 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Types.h>
 #include <fmt/format.h>
+#include <fmt/ranges.h>
+#include <ranges>
 #include <Poco/Net/HTTPRequest.h>
 #include <optional>
 
@@ -27,6 +29,8 @@ struct IYTsaurusQuery
     virtual ~IYTsaurusQuery() = default;
     /// Follows: https://ytsaurus.tech/docs/en/user-guide/proxy/http-reference#http_method
     [[nodiscard]] virtual String getHTTPMethod() const = 0;
+    [[nodiscard]] virtual std::string_view getYsonParameters() const { return {}; }
+    [[nodiscard]] virtual std::optional<std::string_view> getApiVersion() const { return std::nullopt; }
     virtual bool isHeavyQuery() { return false; }
 };
 
@@ -82,10 +86,37 @@ struct YTsaurusGetQuery : public IYTsaurusQuery
     String cypress_path;
 };
 
+struct YTsaurusGenerateTimestampQuery : public IYTsaurusQuery
+{
+    [[nodiscard]] String getQueryName() const override { return "generate_timestamp"; }
+    [[nodiscard]] String getHTTPMethod() const override { return Poco::Net::HTTPRequest::HTTP_GET; }
+    [[nodiscard]] QueryParameters getQueryParameters() const override { return {}; }
+};
+
+struct YTsaurusGetTabletInfosQuery : public YTsaurusGetQuery
+{
+    YTsaurusGetTabletInfosQuery(const String & path, size_t count)
+        : YTsaurusGetQuery(path)
+        , parameters(fmt::format("{{tablet_indexes=[{}];}}", fmt::join(std::views::iota(size_t{0}, count), ";")))
+    {
+    }
+
+    [[nodiscard]] std::optional<std::string_view> getApiVersion() const override { return "v4"; }
+    [[nodiscard]] std::string_view getYsonParameters() const override { return parameters; }
+
+    [[nodiscard]] String getQueryName() const override { return "get_tablet_infos"; }
+    [[nodiscard]] String getHTTPMethod() const override { return Poco::Net::HTTPRequest::HTTP_POST; }
+
+    String parameters;
+};
+
 struct YTsaurusSelectRowsOptions
 {
     std::optional<UInt64> input_row_limit;
     std::optional<UInt64> output_row_limit;
+    std::optional<UInt64> timestamp = std::nullopt;
+    String query_suffix{};
+    String yson_parameters{};
 };
 
 // https://ytsaurus.tech/docs/en/api/commands#select_rows
@@ -105,12 +136,14 @@ struct YTsaurusSelectRowsQuery : public IYTsaurusHeavyQuery
 
     [[nodiscard]] String getHTTPMethod() const override
     {
-        return Poco::Net::HTTPRequest::HTTP_GET;
+        return options.yson_parameters.empty() ? Poco::Net::HTTPRequest::HTTP_GET : Poco::Net::HTTPRequest::HTTP_POST;
     }
+
+    [[nodiscard]] std::string_view getYsonParameters() const override { return options.yson_parameters; }
 
     [[nodiscard]] String constructQuery() const
     {
-        return fmt::format("{} from [{}]", column_names_str, table_path);
+        return fmt::format("{} from [{}]{}", column_names_str, table_path, options.query_suffix);
     }
 
     [[nodiscard]] QueryParameters getQueryParameters() const override
@@ -119,6 +152,8 @@ struct YTsaurusSelectRowsQuery : public IYTsaurusHeavyQuery
             {.name = "query", .value = constructQuery()},
             {.name = "fail_on_incomplete_result", .value = "true"},
         };
+        if (options.timestamp)
+            parameters.push_back({.name = "timestamp", .value = std::to_string(*options.timestamp)});
         if (options.input_row_limit)
             parameters.push_back({.name = "input_row_limit", .value = std::to_string(*options.input_row_limit)});
         if (options.output_row_limit)

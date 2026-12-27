@@ -28,6 +28,9 @@ struct MergeTreeDataPartTTLInfo
     /// to select such parts for TTL again. But make sense to recalculate TTL
     /// again for merge with multiple parts.
     std::optional<bool> ttl_finished;
+
+    /// A zero TTL never expires. Once one is seen, `max` stays zero so the part is not treated as fully expired.
+    bool has_zero_ttl = false;
     [[nodiscard]] bool finished() const { return ttl_finished.value_or(false); }
     [[nodiscard]] bool initialized() const { return min != 0 || max != 0; }
 
