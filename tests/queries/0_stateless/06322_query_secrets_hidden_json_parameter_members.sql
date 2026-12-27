@@ -1,7 +1,3 @@
--- Tags: no-fasttest
--- Tag justification:
---   no-fasttest: `encrypt` needs OpenSSL, and the members are found with simdjson; a build without libraries has neither.
-
 -- A member of a `JSON` query parameter in a hidden position is hidden in the messages of the query on its own.
 
 SET param_p = '{"user":"K06322_STRING_01","nested":{"list":["K06322_NESTED_02"]},"pin":6322006322006322}';

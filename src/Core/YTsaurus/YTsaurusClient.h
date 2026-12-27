@@ -133,7 +133,7 @@ private:
     /// `request_throttler` (if set) is consumed once per actual HTTP attempt, i.e. also for every retry against
     /// another http proxy, so a configured requests-per-second limit holds under proxy failover as well.
     ReadBufferPtr executeQuery(
-        YTsaurusQueryPtr query, const ReadWriteBufferFromHTTP::OutStreamCallback && out_callback = nullptr, const ThrottlerPtr & request_throttler = nullptr);
+        const YTsaurusQueryPtr & query, const ReadWriteBufferFromHTTP::OutStreamCallback && out_callback = nullptr, const ThrottlerPtr & request_throttler = nullptr);
 
     URI getHeavyProxyURI(const URI& uri);
 
@@ -141,7 +141,7 @@ private:
 
     const ConnectionInfo connection_info;
     LoggerPtr log;
-    /// `CacheDictionary` can call `loadIds` / `loadKeys` concurrently on the same `YTsarususDictionarySource`,
+    /// `CacheDictionary` can call `loadIds` / `loadKeys` concurrently on the same `YTsaurusDictionarySource`,
     /// so a single `YTsaurusClient` can be used by several threads at once. This index is only a round-robin hint
     /// for proxy selection, but it must still be accessed atomically to avoid a data race.
     std::atomic<size_t> recently_used_url_index = 0;
