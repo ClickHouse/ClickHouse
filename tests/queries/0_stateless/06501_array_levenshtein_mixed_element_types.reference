@@ -8,7 +8,6 @@
 0
 0
 0
-0
 --- arrayLevenshteinDistanceWeighted ---
 0
 2
@@ -20,3 +19,11 @@
 --- No common type ---
 1
 1
+--- Decimals and DateTime64 are not cast, because a cast to a common scale can overflow ---
+1
+0
+1
+0
+1
+1
+0

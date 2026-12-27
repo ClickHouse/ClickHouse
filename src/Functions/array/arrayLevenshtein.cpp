@@ -338,6 +338,27 @@ private:
     Array to;
 };
 
+/// Returns true if the elements of the arrays can be compared as they are, without a cast to the common type.
+/// `Nullable` does not change the type of the `Field` of an element. Decimals and `DateTime64` are never cast, because a cast to
+/// a common scale can overflow, for example for `Decimal32(2)` and `Decimal32(6)`. Decimals of one type with different scales are
+/// equal when they have the same value, see `alignScale`.
+bool canCompareWithoutCast(DataTypePtr from_type, DataTypePtr to_type)
+{
+    while (true)
+    {
+        from_type = removeNullable(from_type);
+        to_type = removeNullable(to_type);
+        if ((isDecimal(from_type) && isDecimal(to_type)) || (isDateTime64(from_type) && isDateTime64(to_type)))
+            return true;
+        if (from_type->getTypeId() != to_type->getTypeId())
+            return false;
+        if (!isArray(from_type))
+            return from_type->equals(*to_type);
+        from_type = assert_cast<const DataTypeArray &>(*from_type).getNestedType();
+        to_type = assert_cast<const DataTypeArray &>(*to_type).getNestedType();
+    }
+}
+
 std::unique_ptr<IElementsOfArrays> createElementsOfArrays(const ColumnArray & from_array, const ColumnArray & to_array)
 {
     std::unique_ptr<IElementsOfArrays> res;
@@ -664,12 +685,9 @@ public:
         ArrayColumns columns(num_arguments);
 
         /// `Field`s of different types are never equal, so arrays with different element types, for example `Array(UInt8)` and `Array(Int64)`,
-        /// are cast to their common type. Decimals of one type with different scales are compared without a cast, see `alignScale`.
+        /// are cast to their common type.
         DataTypePtr common_type;
-        const DataTypePtr & from_type = assert_cast<const DataTypeArray &>(*arguments[0].type).getNestedType();
-        const DataTypePtr & to_type = assert_cast<const DataTypeArray &>(*arguments[1].type).getNestedType();
-        if (!from_type->equals(*to_type)
-            && !((isDecimal(from_type) || isDateTime64(from_type)) && from_type->getTypeId() == to_type->getTypeId()))
+        if (!canCompareWithoutCast(arguments[0].type, arguments[1].type))
             common_type = tryGetLeastSupertype(DataTypes{arguments[0].type, arguments[1].type});
 
         for (size_t i = 0; i < num_arguments; ++i)
