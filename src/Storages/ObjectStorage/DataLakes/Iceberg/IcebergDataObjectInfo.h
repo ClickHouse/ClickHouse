@@ -62,8 +62,19 @@ struct IcebergDataObjectInfo : public ObjectInfo, std::enable_shared_from_this<I
 
     void addPositionDeleteObject(Iceberg::ProcessedManifestFileEntryPtr position_delete_object);
 
+    std::optional<size_t> getNumRowsHint() const override
+    {
+        if (record_count.has_value() && *record_count >= 0)
+            return static_cast<size_t>(*record_count);
+        return std::nullopt;
+    }
+
     void addEqualityDeleteObject(const Iceberg::ProcessedManifestFileEntryPtr & equality_delete_object);
     Iceberg::IcebergObjectSerializableInfo info;
+
+    /// Number of records in the data file from the manifest entry. Only used as a hint for `total_rows_approx`,
+    /// so it is not a part of `info` and is not sent to the replicas of cluster table functions.
+    std::optional<Int64> record_count;
 };
 
 using IcebergDataObjectInfoPtr = std::shared_ptr<IcebergDataObjectInfo>;
