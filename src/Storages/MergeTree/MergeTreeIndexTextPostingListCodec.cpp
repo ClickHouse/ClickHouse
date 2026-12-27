@@ -91,7 +91,8 @@ public:
         {
             setKey(row_id >> 16);
             chassert(window_size < window.size());
-            window[window_size++] = static_cast<UInt16>(row_id);
+            window[window_size] = static_cast<UInt16>(row_id);
+            ++window_size;
         }
     }
 
@@ -370,7 +371,9 @@ void SegmentedPostingListCodec::decodeSelectedBlocks(const PostingListSegment & 
                 i, end - begin, row_ids.back(), consumed_bytes, segment.block_last_row_ids[i]);
         }
 
-        builder.add(row_ids);
+        const auto needed_row_ids = filter.filterRowIds(row_ids);
+        if (!needed_row_ids.empty())
+            builder.add(needed_row_ids);
     }
 
     builder.finish();
