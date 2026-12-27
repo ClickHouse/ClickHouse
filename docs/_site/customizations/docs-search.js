@@ -93,7 +93,7 @@
     if (!peers.length) return name;
     const part = path.split('/').reverse().find(segment =>
       peers.every(other => !other.split('/').includes(segment)));
-    return `${name} (${part || path.slice('/docs/'.length)})`;
+    return `${name} (${part || path.slice(1)})`;
   }
 
   function mount(panel, section = '') {
@@ -162,10 +162,11 @@
       for (const row of results) {
         const link = resultLink(id, row.url);
         link.className = 'ch-search-result';
-        const path = row.url.split('#')[0].replace(locale, '/docs/').slice('/docs/'.length);
-        const parts = path.split('/');
+        const parts = row.url.split('#')[0].replace(locale, '/docs/').split('/').slice(2);
         const heading = element('strong', resultTitle(row, results));
-        const trail = parts.slice(0, -1).map(part => part.replaceAll('-', ' ')).join(' / ');
+        const trail = row.url.startsWith('/docs/')
+          ? parts.slice(0, -1).map(part => part.replaceAll('-', ' ')).join(' / ')
+          : row.url.includes('/blog/') ? 'ClickHouse Blog' : 'ClickHouse website';
         link.append(element('small', trail || parts[0]), heading, excerpt(row.snippet, query));
         content.append(link);
       }
@@ -183,8 +184,9 @@
     }
 
     function inScope(row) {
-      if (!row?.url?.startsWith('/docs/')) return false;
+      if (typeof row?.url !== 'string' || !/^\/(?![\\/])/.test(row.url)) return false;
       if (!section) return true;
+      if (!row.url.startsWith('/docs/')) return false;
       const path = row.url.split('#')[0].replace(locale, '/docs/').slice('/docs'.length);
       return path === section || path.startsWith(section + '/');
     }
