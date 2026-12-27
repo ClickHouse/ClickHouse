@@ -62,6 +62,38 @@ for top_k in 1 0; do
         SELECT t FROM file('${WORKING_DIR}/{data,copy}.vortex', 'Vortex', 't DateTime(''UTC'')') ORDER BY t LIMIT 3 FORMAT Null
         SETTINGS use_top_k_dynamic_filtering = $top_k, max_threads = 1, input_format_vortex_preserve_order = 0, $SETTINGS"
 done
+# Read two files sequentially. The first sets the threshold. The second has a better
+# key, ties that win on the secondary sort key, and many splits entirely beyond the threshold.
+for utf8 in 0 1; do
+    for part in 0 1; do
+        file="${WORKING_DIR}/strings_${utf8}_$part.vortex"
+        $CLICKHOUSE_CLIENT -q "
+            INSERT INTO FUNCTION file('$file', 'Vortex')
+            SELECT number + $part * 500000 AS i, multiIf(
+                i = 999998, unhex('6100'), i = 999999, unhex('C3A900'),
+                i < 10 OR i >= 999988, if(i % 2 = 0, unhex('610001'), unhex('C3A9')),
+                'middle') AS s
+            FROM numbers(500000)
+            SETTINGS output_format_vortex_string_as_string = $utf8, engine_file_truncate_on_insert = 1, max_threads = 1"
+    done
+    for direction in ASC DESC; do
+        id="${query_id}_string_${utf8}_$direction"
+        for top_k in 1 0; do
+            $CLICKHOUSE_CLIENT --query_id="${id}_$top_k" -q "
+                SELECT hex(s), i FROM file('${WORKING_DIR}/strings_${utf8}_{0,1}.vortex', 'Vortex') ORDER BY s $direction, i DESC LIMIT 3
+                SETTINGS use_top_k_dynamic_filtering = $top_k, use_top_k_dynamic_filtering_for_variable_length_types = 1,
+                    max_threads = 1, input_format_vortex_preserve_order = 0, $SETTINGS" > "${WORKING_DIR}/result_$top_k"
+        done
+        diff -u "${WORKING_DIR}/result_0" "${WORKING_DIR}/result_1"
+        cat "${WORKING_DIR}/result_1"
+    done
+done
+$CLICKHOUSE_CLIENT --query_id="${query_id}_stats" -q "
+    SELECT s FROM file('$file', 'Vortex') ORDER BY s LIMIT 3 FORMAT Null
+    SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_variable_length_types = 0, $SETTINGS"
+$CLICKHOUSE_CLIENT --query_id="${query_id}_collate" -q "
+    SELECT s FROM file('$file', 'Vortex') ORDER BY s COLLATE 'en' LIMIT 3 FORMAT Null
+    SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_variable_length_types = 1, $SETTINGS"
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 echo "Scans that compare the threshold, with the filter and without, and whether the second copy is skipped:"
 $CLICKHOUSE_CLIENT -q "
@@ -71,5 +103,22 @@ $CLICKHOUSE_CLIENT -q "
         1.5 * sumIf(ProfileEvents['VortexScanSplits'], query_id = '${query_id}_1') < sumIf(ProfileEvents['VortexScanSplits'], query_id = '${query_id}_0')
     FROM system.query_log
     WHERE event_date >= yesterday() AND query_id LIKE '${query_id}_%' AND type = 'QueryFinish' AND current_database = currentDatabase()"
+
+echo "String thresholds skip splits for both encodings and directions:"
+$CLICKHOUSE_CLIENT -q "
+    SELECT
+        countIf(query_id LIKE '%_1' AND ProfileEvents['VortexTopKFilterPushdown'] > 0),
+        countIf(query_id LIKE '%_0' AND ProfileEvents['VortexTopKFilterPushdown'] = 0),
+        sumIf(ProfileEvents['VortexScanSplits'], query_id LIKE '%_1') < sumIf(ProfileEvents['VortexScanSplits'], query_id LIKE '%_0')
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND startsWith(query_id, '${query_id}_string_') AND type = 'QueryFinish' AND current_database = currentDatabase()
+    GROUP BY substring(query_id, 1, length(query_id) - 2)
+    ORDER BY substring(query_id, 1, length(query_id) - 2)"
+echo "No String threshold for statistics only or a collated sort:"
+$CLICKHOUSE_CLIENT -q "
+    SELECT count(), sum(ProfileEvents['VortexTopKFilterPushdown'])
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND query_id IN ('${query_id}_stats', '${query_id}_collate')
+        AND type = 'QueryFinish' AND current_database = currentDatabase()"
 
 rm -rf "${WORKING_DIR}"

@@ -90,6 +90,9 @@ public:
     Int64 position() const;
     /// Returns the position of the descriptor, or -1 if it has none.
 
+    bool isRegular() const;
+    /// Returns true if the descriptor is a regular file, not a pipe, a terminal or a device.
+
     bool truncate(UInt64 size);
     /// Sets the size of the file. Returns false on failure, with the reason in errno.
 

@@ -114,7 +114,7 @@ TEST(CopyS3FileBody, BodyIsMemoryBackedAndSurvivesRewind)
     };
 
     /// Build the body via the real production path. With the in-memory body this reads the source
-    /// once into an owned string; a LimitSeekableReadBuffer body would defer reads to send time.
+    /// once into owned memory; a LimitSeekableReadBuffer body would defer reads to send time.
     auto body = createS3UploadBody(create_read_buffer, offset, size);
     ASSERT_TRUE(body);
 
@@ -168,6 +168,32 @@ TEST(CopyS3FileBody, BodyForPartAtOffsetIsMemoryBacked)
     /// the `size` bytes of the part are read. The point is the source is read ONCE: rewinding the
     /// body rereads nothing from the source.
     EXPECT_EQ(source_bytes_read, size);
+}
+
+/// An empty object is uploaded with one request too. Its body owns no memory, and is still a stream that
+/// can be rewound and read to its end.
+TEST(CopyS3FileBody, EmptyBodySurvivesRewind)
+{
+    size_t source_bytes_read = 0;
+
+    CreateReadBuffer create_read_buffer = [&]() -> std::unique_ptr<SeekableReadBuffer>
+    {
+        return std::make_unique<ReadOnceThenFailSource>(std::string{}, &source_bytes_read);
+    };
+
+    auto body = createS3UploadBody(create_read_buffer, 0, 0);
+    ASSERT_TRUE(body);
+
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        body->clear();
+        body->seekg(0);
+        EXPECT_TRUE(body->good()) << "rewind attempt " << attempt;
+        EXPECT_EQ(drainBody(*body, 1), "") << "rewind attempt " << attempt;
+        EXPECT_TRUE(body->eof()) << "rewind attempt " << attempt;
+    }
+
+    EXPECT_EQ(source_bytes_read, 0u);
 }
 
 #endif

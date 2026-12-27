@@ -63,7 +63,10 @@ public:
         size_t polygon = 0;
         for (size_t i = 0; i < parts.size(); ++i)
             if (i == 0 || parts[i].starts_polygon)
-                first_parts[polygon++] = static_cast<UInt32>(i);
+            {
+                first_parts[polygon] = static_cast<UInt32>(i);
+                ++polygon;
+            }
     }
 
     PolygonIndex(const PolygonIndex &) = delete;
@@ -169,13 +172,19 @@ public:
         if (is_inline)
         {
             if (count < inline_capacity)
-                return *::new (static_cast<void *>(turns + count++)) Turn();
+            {
+                Turn & res = *::new (static_cast<void *>(turns + count)) Turn();
+                ++count;
+                return res;
+            }
             reserve(2 * inline_capacity);
         }
 
         heap.emplace_back();
         turns = heap.data();
-        return turns[count++];
+        Turn & res = turns[count];
+        ++count;
+        return res;
     }
 
     [[nodiscard]] TurnsView view() const { return TurnsView(turns, count); }
