@@ -74,32 +74,24 @@ function wait_until_gone()
 # One server thread sleeps or sends the result, so another one must read the data.
 several_threads="--max_threads 4 --max_threads_min_free_memory_per_thread 0 --use_concurrency_control 0"
 
-# The input is still open when the signal is sent, so the client has not sent all the data: it receives the result between
-# reading a block of the data and sending it. The client is slower than the server here, so there is always a next packet.
+# The input never ends, so the data is still being sent at the signal. The client is slower than the server, so it does not
+# leave the loop that receives the result between two blocks.
 function case_sending_data()
 {
-    local query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_sending_data"
-    local fifo="${prefix}.fifo" started="${prefix}.started"
-    mkfifo "$fifo"
+    local query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_sending_data" started="${prefix}.started"
     # shellcheck disable=SC2086
-    $CLICKHOUSE_CLIENT $no_limits $several_threads --query_id "$query_id" --output_format_parallel_formatting 0 \
-        --input_format_parallel_parsing 0 --max_insert_block_size 1 -q "
+    yes 1 | $CLICKHOUSE_CLIENT $no_limits $several_threads --query_id "$query_id" --output_format_parallel_formatting 0 \
+        --input_format_parallel_parsing 0 --max_insert_block_size 1 --max_block_size 1000 -q "
         INSERT INTO FUNCTION null('x UInt64')
-        RETURNING (SELECT number, repeat('\t', 1000) FROM numbers(1000000000000)) FORMAT TSV" < "$fifo" > >(head -c 1 > "$started"; cat > /dev/null) &
+        RETURNING (SELECT number, repeat('\t', 1000) FROM numbers(1000000000000)) FORMAT TSV" > >(head -c 1 > "$started"; cat > /dev/null) &
     local client_pid=$!
-    # Let bash pick the descriptor: under CI, shell_config.sh sends the xtrace to fd 3.
-    local fifo_fd
-    exec {fifo_fd}>"$fifo"
-    echo 1 1>&"${fifo_fd}"
-    wait_for_query "query_id = '$query_id' AND elapsed > 1"
-    echo 2 1>&"${fifo_fd}"
     wait_for_output "$started"
+    # The unread result packets pile up.
+    wait_for_query "query_id = '$query_id' AND elapsed > 1"
     kill -INT "$client_pid"
-    # The client waits for its thread that reads the input.
-    exec {fifo_fd}>&-
     wait_for_exit "sending data" "$client_pid"
     wait_until_gone "sending data" "$query_id"
-    rm -f "$fifo" "$started"
+    rm -f "$started"
 }
 
 # All data is sent, and there is no result yet.
@@ -130,6 +122,21 @@ function case_partial_result()
     interrupt_before_result "waiting for result, partial_result_on_first_cancel" partial_result --partial_result_on_first_cancel 1
 }
 
+# The same for a `Cancel` during the upload. `Memory` publishes the rows only when the query finishes.
+function case_partial_result_upload()
+{
+    local name="sending data for input, partial_result_on_first_cancel" query_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_partial_result_upload"
+    yes 1 | $CLICKHOUSE_CLIENT --query_id "$query_id" --partial_result_on_first_cancel 1 \
+        --input_format_parallel_parsing 0 --max_insert_block_size 1 -q "
+        INSERT INTO t_06493 SELECT x FROM input('x UInt64') FORMAT TSV" &
+    local client_pid=$!
+    wait_for_query "query_id = '$query_id' AND elapsed > 1"
+    kill -INT "$client_pid"
+    wait_for_exit "$name" "$client_pid"
+    wait_until_gone "$name" "$query_id"
+    echo "$name: rows inserted: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM t_06493")"
+}
+
 function case_local()
 {
     local result="${prefix}.local"
@@ -154,7 +161,9 @@ function case_early_end()
     echo "early end: client exited with $?"
 }
 
-cases="sending_data waiting_for_result partial_result local early_end"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE t_06493 (x UInt64) ENGINE = Memory"
+
+cases="sending_data waiting_for_result partial_result partial_result_upload local early_end"
 for name in $cases; do
     "case_$name" > "${prefix}_${name}.out" &
 done
@@ -163,4 +172,5 @@ for name in $cases; do
     cat "${prefix}_${name}.out"
     rm -f "${prefix}_${name}.out"
 done
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_06493"
 rm -f "${prefix}.tsv"

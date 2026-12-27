@@ -4,6 +4,9 @@ waiting for result: client exited with 0
 waiting for result: query stopped
 waiting for result, partial_result_on_first_cancel: client exited with 0
 waiting for result, partial_result_on_first_cancel: query stopped
+sending data for input, partial_result_on_first_cancel: client exited with 0
+sending data for input, partial_result_on_first_cancel: query stopped
+sending data for input, partial_result_on_first_cancel: rows inserted: 0
 clickhouse-local: client exited with 0
 1
 early end: client exited with 0
