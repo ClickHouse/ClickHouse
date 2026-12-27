@@ -7959,7 +7959,8 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
 
     waitForOutdatedPartsToBeLoaded();
     const DataPartsVector all_parts = getAllDataPartsVector();
-    Strings active_parts_names;
+    /// The directory an active part is moved to can differ from its name (a "_tryN" suffix), so attach from it.
+    std::vector<std::pair<String, String>> active_parts_names_and_dirs;
 
     /// Find the max metadata_version across all active parts.
     /// Parts preserve their metadata_version.txt which records the table schema version
@@ -7975,9 +7976,9 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
     {
         if (part->getState() == DataPartState::Active)
         {
-            active_parts_names.push_back(part->name);
             max_parts_metadata_version = std::max(max_parts_metadata_version, part->getMetadataVersion());
             forcefullyMovePartToDetachedAndRemoveFromMemory(part);
+            active_parts_names_and_dirs.emplace_back(part->name, part->getDataPartStorage().getPartDirectory());
         }
         else
         {
@@ -8057,9 +8058,10 @@ void StorageReplicatedMergeTree::restoreMetadataInZooKeeper(
 
     if (is_first_replica)
     {
-        for (const auto & part_name : active_parts_names)
+        for (const auto & [part_name, part_dir] : active_parts_names_and_dirs)
         {
             command.partition = make_intrusive<ASTLiteral>(part_name);
+            command.from_path = part_dir;
             attachPartitionImpl(
                 command,
                 metadata_snapshot,
