@@ -9,6 +9,7 @@ a field becomes a plain column
 a column of the table gets into a matcher
 a position in a matcher or in a Nested becomes another column
 a name with and without the table is one of two columns
+from_field	alias
 a field becomes a column of the same name
 a name in a subquery
 a condition that is constant now hides that the name loses its column
@@ -50,6 +51,7 @@ accepted: the column keeps its name or is renamed
 i	length(public)
 i	length(public)
 i	length(tup.p)
+ALIAS	B
 accepted: APPLY gets a new column, or the definition is written again
 1	a	this value is too long for the constraint	b
 accepted: a list has its own order

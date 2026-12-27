@@ -3,6 +3,9 @@
 -- either, because it would read the next column with this name. For the same reason a name that means nothing, or that is an alias, may not
 -- get a column. A `Nested`, `*` and `COLUMNS` keep the same columns in the same order.
 
+-- Decides which one an `INSERT` reads if a name can mean two columns.
+SET analyzer_compatibility_prefer_alias_over_subcolumn = 0;
+
 SELECT 'a column becomes a Nested';
 
 CREATE TABLE t_index (id UInt64, o String, nw String, INDEX i length(concat(toString(nw), o)) TYPE minmax) ENGINE = MergeTree ORDER BY id;
@@ -257,6 +260,17 @@ CREATE TABLE t_exact_or_field (id UInt64, tup Tuple(p String), `dummy.tup.p` Str
 ALTER TABLE t_exact_or_field DROP COLUMN tup; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 CREATE TABLE t_exact_or_nested (id UInt64, `dummy.nw` String, c String DEFAULT toTypeName(dummy.nw)) ENGINE = MergeTree ORDER BY id;
 ALTER TABLE t_exact_or_nested ADD COLUMN `nw.a` Array(String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+-- An `INSERT` that does not get the column `dummy.x` reads the field or the `Nested`.
+CREATE TABLE t_alias_or_field (id UInt64, dummy Tuple(secret String), `dummy.secret` String ALIAS 'alias', c String DEFAULT dummy.secret) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_alias_or_field MODIFY COLUMN dummy Tuple(zz String); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_alias_or_field DROP COLUMN dummy; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+INSERT INTO t_alias_or_field (id, dummy) VALUES (1, tuple('from_field'));
+SELECT c, dummy.secret FROM t_alias_or_field;
+CREATE TABLE t_alias_or_nested (id UInt64, `nw.a` Array(String), `dummy.nw` String ALIAS 'alias', c String DEFAULT toString(dummy.nw)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_alias_or_nested DROP COLUMN `nw.a`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+CREATE TABLE t_default_or_nested (id UInt64, `nw.a` Array(String), `dummy.nw` String DEFAULT 'default', c String DEFAULT toString(dummy.nw)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_default_or_nested DROP COLUMN `nw.a`; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
 SELECT 'a field becomes a column of the same name';
 
@@ -578,6 +592,11 @@ ALTER TABLE t_field_renamed RENAME COLUMN q TO `tup.p`;
 ALTER TABLE t_field_renamed DROP INDEX i, DROP COLUMN `tup.p`, ADD INDEX i length(tup.p) TYPE minmax;
 SELECT name, expr FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't_field_renamed' AND creation = 'Explicit';
 
+CREATE TABLE t_exact_alias (id UInt64, tup Tuple(p String), `tup.p` String ALIAS 'alias', `other.p` String ALIAS 'a', x String ALIAS upper(tup.p), y String DEFAULT upper(other.p)) ENGINE = MergeTree ORDER BY id;
+ALTER TABLE t_exact_alias DROP COLUMN tup, MODIFY COLUMN `other.p` String DEFAULT 'b';
+INSERT INTO t_exact_alias (id, `other.p`) VALUES (1, 'b');
+SELECT x, y FROM t_exact_alias;
+
 SELECT 'accepted: APPLY gets a new column, or the definition is written again';
 
 CREATE TABLE t_matcher_add (id UInt64, open String, secret String, PROJECTION p (SELECT id, COLUMNS('^open') APPLY (length) ORDER BY id),
@@ -643,4 +662,5 @@ DROP TABLE t_index, t_projection, t_projection_index, t_default, t_member, t_ren
     t_matcher_projection_index, t_matcher_check, t_matcher_add, t_matcher_copy,
     t_alias_same_alter, t_type_of_alias, t_type_of_alias_default, t_type_of_alias_nested, t_type_in_matcher, t_type_in_matcher_alias, t_type_in_matcher_lambda,
     t_type_from_matcher, t_type_from_matcher_lambda, t_type_from_matcher_apply, t_except, t_subquery_table,
-    t_position_matcher, t_position_matcher_check, t_position_index, t_position_default, t_position_projection, t_exact_or_qualified, t_exact_or_field, t_exact_or_nested, t_type_of_two, t_position_list, t_position_list_check;
+    t_position_matcher, t_position_matcher_check, t_position_index, t_position_default, t_position_projection, t_exact_or_qualified, t_exact_or_field, t_exact_or_nested, t_alias_or_field, t_alias_or_nested, t_default_or_nested,
+    t_exact_alias, t_type_of_two, t_position_list, t_position_list_check;

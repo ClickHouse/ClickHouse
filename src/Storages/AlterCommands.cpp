@@ -2036,7 +2036,7 @@ struct ColumnsOfName
 {
     /// The longer names first.
     Names columns;
-    /// One of them has exactly this name, and the name does not mean another column if its first part is the table.
+    /// One of them has exactly this name, every analysis finds it, and the name does not mean another column if its first part is the table.
     bool is_exact = false;
     /// Of the `Nested` that the last part of the name names.
     ColumnsOfNested nested;
@@ -2184,6 +2184,9 @@ ColumnsOfName getColumnsOfName(
         result.nested = nested->second;
     if (result.columns.size() == 1 && !result.isNested())
         result.not_stored.clear();
+    /// A default is computed in an `INSERT` that possibly does not have the column with exactly this name. Then it reads the other one.
+    else if (result.is_exact && name_parts.size() > 1)
+        result.is_exact = visible_columns != GetColumnsOptions::All && columns.tryGetColumn(visible_columns, result.columns.front()).has_value();
     return result;
 }
 
