@@ -141,6 +141,7 @@ namespace Setting
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsBool optimize_trivial_view_pushdown_to_distributed;
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool optimize_skip_unused_shards;
@@ -3123,7 +3124,16 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                     }
                     else if (table_function_node)
                     {
-                        auto table_function_ast = table_function_node->toAST();
+                        /// A serialized `ReadFromTableFunctionStep` carries only the function AST and modifiers,
+                        /// and the receiving shard resolves it in the outer query context (`QueryPlan::resolveStorages`).
+                        /// Encode typed `DateTime64` leaves in `JSON` constants using that outer format rather than
+                        /// a nested subquery's `effective_context`.
+                        const auto date_time_input_format = select_query_options.logical_plan_date_time_input_format
+                            .value_or(effective_context->getSettingsRef()[Setting::date_time_input_format].value);
+                        auto table_function_ast = table_function_node->toAST({
+                            .date_time_input_format = date_time_input_format,
+                            .used_date_time_input_format = select_query_options.logical_plan_used_date_time_input_format.get(),
+                        });
                         table_function_ast->setAlias({});
 
                         WriteBufferFromOwnString out;

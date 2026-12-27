@@ -76,6 +76,7 @@ namespace Setting
     extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
     extern const SettingsBool async_insert_select_as_async_insert;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsUInt64 force_optimize_skip_unused_shards;
     extern const SettingsUInt64 force_optimize_skip_unused_shards_nesting;
     extern const SettingsBool http_allow_database_as_path;
@@ -1210,7 +1211,8 @@ void executeQueryWithParallelReplicas(
     PlannerContextPtr planner_context,
     ContextPtr context,
     std::shared_ptr<const StorageLimitsList> storage_limits,
-    QueryPlanStepPtr analyzed_read_from_merge_tree)
+    QueryPlanStepPtr analyzed_read_from_merge_tree,
+    bool force_send_date_time_input_format)
 {
     auto logger = getLogger("executeQueryWithParallelReplicas");
     LOG_DEBUG(logger, "Executing read from {}, header {}, query ({}), stage {} with parallel replicas",
@@ -1225,6 +1227,16 @@ void executeQueryWithParallelReplicas(
 
     auto [cluster, shard_num] = prepareClusterForParallelReplicas(logger, context);
     auto new_context = updateContextForParallelReplicas(logger, context, shard_num);
+    auto mark_date_time_input_format_changed = [&new_context]()
+    {
+        if (new_context->getSettingsRef()[Setting::date_time_input_format].changed)
+            return;
+        Settings updated_settings = new_context->getSettingsCopy();
+        updated_settings[Setting::date_time_input_format].changed = true;
+        new_context->setSettings(updated_settings);
+    };
+    if (force_send_date_time_input_format)
+        mark_date_time_input_format_changed();
     auto [connection_pools, max_replicas_to_use] = prepareConnectionPoolsForParallelReplicas(logger, new_context, cluster);
 
     auto external_tables = new_context->getExternalTables();
@@ -1260,7 +1272,11 @@ void executeQueryWithParallelReplicas(
         std::shared_ptr<const QueryPlan> remote_query_plan;
         if (new_context->getSettingsRef()[Setting::serialize_query_plan])
         {
-            remote_query_plan = createRemotePlanForParallelReplicas(query_tree, *header, new_context, processed_stage);
+            bool remote_plan_used_date_time_input_format = false;
+            remote_query_plan = createRemotePlanForParallelReplicas(
+                query_tree, *header, new_context, processed_stage, &remote_plan_used_date_time_input_format);
+            if (remote_plan_used_date_time_input_format)
+                mark_date_time_input_format_changed();
             /// A null plan means the coordinated read could not be marked in it; fall back to sending the
             /// query text, which every replica plans for itself (see `createRemotePlanForParallelReplicas`).
             if (remote_query_plan)
@@ -1437,7 +1453,8 @@ void executeQueryWithParallelReplicas(
         = InterpreterSelectQueryAnalyzer::getSampleBlockAndPlannerContext(modified_query_tree, context, SelectQueryOptions(processed_stage).analyze());
     auto modified_query_tree_for_ast = modified_query_tree->clone();
     removeGroupingFunctionSpecializations(modified_query_tree_for_ast);
-    auto modified_query_ast = queryNodeToDistributedSelectQuery(modified_query_tree_for_ast);
+    bool used_date_time_input_format = false;
+    auto modified_query_ast = queryNodeToDistributedSelectQuery(modified_query_tree_for_ast, &used_date_time_input_format);
 
     executeQueryWithParallelReplicas(
         query_plan,
@@ -1449,7 +1466,8 @@ void executeQueryWithParallelReplicas(
         new_planner_context,
         context,
         storage_limits,
-        std::move(analyzed_read_from_merge_tree));
+        std::move(analyzed_read_from_merge_tree),
+        used_date_time_input_format);
 }
 
 void executeQueryWithParallelReplicasCustomKey(
@@ -1829,7 +1847,14 @@ std::optional<QueryPipeline> executeInsertSelectWithParallelReplicas(
         InterpreterSelectQueryAnalyzer analyzer(query_ast.select, new_context, {});
         auto query_tree = analyzer.getQueryTree()->clone();
         removeGroupingFunctionSpecializations(query_tree, /*keep_ordinary=*/ true);
-        auto select_ast = query_tree->toAST();
+        bool used_date_time_input_format = false;
+        auto select_ast = query_tree->toAST({.used_date_time_input_format = &used_date_time_input_format});
+        if (used_date_time_input_format && !new_context->getSettingsRef()[Setting::date_time_input_format].changed)
+        {
+            Settings updated_settings = new_context->getSettingsCopy();
+            updated_settings[Setting::date_time_input_format].changed = true;
+            new_context->setSettings(updated_settings);
+        }
 
         auto new_query_ast = query_ast.clone();
         auto * insert_ast = new_query_ast->as<ASTInsertQuery>();

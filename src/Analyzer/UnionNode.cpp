@@ -48,6 +48,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsDateTimeInputFormat date_time_input_format;
     extern const SettingsBool use_variant_as_common_type;
 }
 
@@ -346,6 +347,10 @@ QueryTreeNodePtr UnionNode::cloneImpl() const
 
 ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
 {
+    ConvertToASTOptions node_options = options;
+    if (const auto & union_context = getContext())
+        node_options.date_time_input_format = union_context->getSettingsRef()[Setting::date_time_input_format].value;
+
     /// The union's own query-level `SETTINGS` clause is intentionally NOT serialized onto the
     /// `ASTSelectWithUnionQuery` here. The SQL grammar has no place for it on a *nested* union: the
     /// parser attaches a trailing `SETTINGS` clause of a union to its LAST arm (only the top-level
@@ -357,7 +362,7 @@ ASTPtr UnionNode::toASTImpl(const ConvertToASTOptions & options) const
     auto select_with_union_query = make_intrusive<ASTSelectWithUnionQuery>();
     select_with_union_query->union_mode = union_mode;
     select_with_union_query->is_normalized = true;
-    select_with_union_query->children.push_back(getQueriesNode()->toAST(options));
+    select_with_union_query->children.push_back(getQueriesNode()->toAST(node_options));
     select_with_union_query->list_of_selects = select_with_union_query->children.back();
 
     /// Every `QueryNode` is converted to a `ASTSelectWithUnionQuery` wrapping its `ASTSelectQuery`, which is

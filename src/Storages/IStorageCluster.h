@@ -125,7 +125,8 @@ public:
         ASTPtr query_to_send_,
         QueryProcessingStage::Enum processed_stage_,
         ClusterPtr cluster_,
-        LoggerPtr log_)
+        LoggerPtr log_,
+        bool force_send_date_time_input_format_ = false)
         : SourceStepWithFilter(
             std::move(sample_block),
             column_names_,
@@ -137,6 +138,7 @@ public:
         , processed_stage(processed_stage_)
         , cluster(std::move(cluster_))
         , log(log_)
+        , force_send_date_time_input_format(force_send_date_time_input_format_)
     {
     }
 
@@ -147,6 +149,7 @@ private:
     QueryProcessingStage::Enum processed_stage;
     ClusterPtr cluster;
     LoggerPtr log;
+    bool force_send_date_time_input_format = false;
 
     std::optional<RemoteQueryExecutor::Extension> extension;
 

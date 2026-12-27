@@ -907,7 +907,8 @@ JoinTreeQueryPlan buildQueryPlanForParallelReplicas(
 
     auto modified_query_tree_for_ast = modified_query_tree->clone();
     removeGroupingFunctionSpecializations(modified_query_tree_for_ast);
-    ASTPtr modified_query_ast = queryNodeToDistributedSelectQuery(modified_query_tree_for_ast);
+    bool used_date_time_input_format = false;
+    ASTPtr modified_query_ast = queryNodeToDistributedSelectQuery(modified_query_tree_for_ast, &used_date_time_input_format);
 
     const auto * table_expression_node = findTableForParallelReplicas(modified_query_tree.get(), context);
     if (!table_expression_node)
@@ -924,7 +925,8 @@ JoinTreeQueryPlan buildQueryPlanForParallelReplicas(
         std::move(new_planner_context),
         context,
         storage_limits,
-        nullptr);
+        nullptr,
+        used_date_time_input_format);
 
     auto converting = ActionsDAG::makeConvertingActions(
         header->getColumnsWithTypeAndName(),

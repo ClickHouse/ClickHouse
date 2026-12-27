@@ -46,10 +46,10 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     ContextPtr context);
 
 /// Convert query node to ASTSelectQuery
-ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name = true);
+ASTPtr queryNodeToSelectQuery(const QueryTreeNodePtr & query_node, bool set_subquery_cte_name = true, bool * used_date_time_input_format = nullptr);
 
 /// Convert query node to ASTSelectQuery for distributed processing
-ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node);
+ASTPtr queryNodeToDistributedSelectQuery(const QueryTreeNodePtr & query_node, bool * used_date_time_input_format = nullptr);
 
 /// Build context for subquery execution
 ContextPtr buildSubqueryContext(const ContextPtr & context);

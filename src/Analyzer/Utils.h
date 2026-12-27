@@ -351,10 +351,17 @@ bool constantNeedsExactLiteralSerialization(const IColumn & column, const IDataT
 /// `DateTime` text-parsing heuristics. `Date32`/`Time` values past the range of their type are serialized exactly too.
 /// Values with none of those types and no `Variant`, `Dynamic`, `QBit`, `Date32` or `Time` use the
 /// same representation as `getFieldFromColumnForASTLiteral`. `date_time_as_numbers` is forwarded to it.
+/// `date_time_input_format` is the format the consumer parses a `JSON` constant with (see `ConvertToASTOptions`).
 /// The active member of a `Variant`, and of a `Dynamic` when `date_time_as_numbers` is set, reached through
 /// `Nullable`/`Array`/`Tuple`/`Map`/`Variant`/`Dynamic` is named by its own type; under any other wrapper, and
 /// below an `Object` whose JSON text carries no discriminator, it is not.
-ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
+ASTPtr columnConstantToExactLiteralAST(
+    const ColumnPtr & column,
+    size_t row,
+    const DataTypePtr & type,
+    bool date_time_as_numbers,
+    FormatSettings::DateTimeInputFormat date_time_input_format,
+    bool * used_date_time_input_format = nullptr);
 
 /// A cheaper exact form for a value in which `Decimal` is the only type without an exact literal: the whole value
 /// as one `Field` with each `Decimal` as its text, to be cast to `type` as a whole (`String` -> `Decimal` reads the

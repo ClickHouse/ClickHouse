@@ -1,0 +1,24 @@
+explicit UTC -0.001 does not emit quoted -0.001
+1	0
+explicit UTC -0.001 remote, basic
+-1
+explicit UTC -0.001 remote, basic, compatibility 26.7
+-1
+explicit UTC -0.000000001 remote, basic
+-1
+explicit Europe/Berlin -0.001 remote, basic
+-1
+implicit zone -0.001 emits bare number, not quoted -0.001
+1	0
+implicit zone -0.001 remote, basic
+-1
+implicit zone -0.001 remote, basic, compatibility 26.7, Asia/Kolkata
+-1
+implicit zone -0.000000001 and -0.123456789 remote, basic and best_effort
+-1
+-123456789
+pre-1970 DST overlap America/New_York, basic and best_effort
+-5769000000
+-5765400000
+-5769000000
+-5765400000

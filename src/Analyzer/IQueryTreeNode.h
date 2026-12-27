@@ -1,9 +1,11 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <DataTypes/DataTypePtr_fwd.h>
+#include <Formats/FormatSettings.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/Exception.h>
 #include <Common/TypePromotion.h>
@@ -81,6 +83,16 @@ struct ConvertToASTOptions
     /// instants share across a DST overlap. Valid wherever the consumer re-applies the literal's declared
     /// type; clear it for a consumer that parses the text itself, such as an external database.
     bool date_time_constants_as_numbers = true;
+
+    /// The `date_time_input_format` the consumer parses a `JSON` constant with. A typed `DateTime64` leaf that
+    /// not every format reads back from the same text is written in the form this one reads exactly.
+    /// When unset, `ConstantNode::toASTImpl` falls back to the active query context's setting (or `BestEffort`).
+    std::optional<FormatSettings::DateTimeInputFormat> date_time_input_format = std::nullopt;
+
+    /// Set to `true` when `toAST` emits a typed `DateTime64` `JSON` leaf whose text depends on
+    /// `date_time_input_format`, so a remote receiver must apply that format even when it is an unchanged
+    /// initiator default.
+    bool * used_date_time_input_format = nullptr;
 
     bool use_source_expression_for_constants = false;
 

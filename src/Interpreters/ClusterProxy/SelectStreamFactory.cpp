@@ -92,7 +92,15 @@ void SelectStreamFactory::createForShard(
         auto query_tree_for_ast = query_tree->clone();
         removeGroupingFunctionSpecializations(query_tree_for_ast);
 
-        query = {.tree = query_tree, .ast = queryNodeToDistributedSelectQuery(query_tree_for_ast), .header = {}, .planner_context = {}};
+        bool used_date_time_input_format = false;
+        auto ast = queryNodeToDistributedSelectQuery(query_tree_for_ast, &used_date_time_input_format);
+        query = {
+            .tree = query_tree,
+            .ast = std::move(ast),
+            .used_date_time_input_format = used_date_time_input_format,
+            .header = {},
+            .planner_context = {},
+        };
     }
 
     ContextPtr context_without_parallel_replicas;
@@ -132,12 +140,14 @@ void SelectStreamFactory::createForShard(
 
         const auto & settings = context->getSettingsRef();
 
+        bool logical_plan_used_date_time_input_format = false;
         /// Disable for distributed_group_by_no_merge now, because distributed-over-distributed only works up to FetchColumns,
         /// But distributed_group_by_no_merge requires Complete.
         if (settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge])
         {
             query_plan = createLocalPlan(
-                query.ast->clone(), *header, context, processed_stage, shard_info.shard_num, shard_count, true, shard_info.default_database);
+                query.ast->clone(), *header, context, processed_stage, shard_info.shard_num, shard_count, true, shard_info.default_database,
+                &logical_plan_used_date_time_input_format);
 
             shard_header = query_plan->getCurrentHeader();
         }
@@ -169,6 +179,7 @@ void SelectStreamFactory::createForShard(
             .header = shard_header,
             .shard_info = shard_info,
             .lazy = lazy,
+            .force_send_date_time_input_format = query.used_date_time_input_format || logical_plan_used_date_time_input_format,
             .shard_filter_generator = std::move(shard_filter_generator),
         });
     };

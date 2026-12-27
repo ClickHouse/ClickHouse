@@ -7,8 +7,10 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Common/CurrentThread.h>
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
+#include <Core/Settings.h>
 #include <DataTypes/FieldToDataType.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -22,6 +24,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/convertFieldToType.h>
 
 #include <DataTypes/DataTypeTuple.h>
@@ -40,6 +43,11 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+namespace Setting
+{
+    extern const SettingsDateTimeInputFormat date_time_input_format;
 }
 
 namespace
@@ -676,8 +684,14 @@ ASTPtr ConstantNode::toASTImpl(const ConvertToASTOptions & options) const
                 return makeASTFunction("_CAST", std::move(literal), make_intrusive<ASTLiteral>(constant_value_type->getName()));
         }
 
+        FormatSettings::DateTimeInputFormat date_time_input_format = FormatSettings::DateTimeInputFormat::BestEffort;
+        if (options.date_time_input_format)
+            date_time_input_format = *options.date_time_input_format;
+        else if (auto query_context = CurrentThread::tryGetQueryContext())
+            date_time_input_format = query_context->getSettingsRef()[Setting::date_time_input_format];
+
         auto exact_ast = columnConstantToExactLiteralAST(
-            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers);
+            getColumn(), 0, constant_value_type, options.date_time_constants_as_numbers, date_time_input_format, options.used_date_time_input_format);
         if (!options.add_cast_for_constants)
             return exact_ast;
         /// columnConstantToExactLiteralAST already casts a scalar Decimal/DateTime64/Time64 value to its
