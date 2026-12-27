@@ -1,3 +1,4 @@
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
@@ -9,6 +10,7 @@
 #include <Common/findExtreme.h>
 #include <Core/AccurateComparison.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
@@ -580,6 +582,54 @@ void checkFunctionArgumentSizes(const ColumnsWithTypeAndName & arguments, size_t
     }
 }
 
+/// A cast to String trims FixedString padding. Copy these fields before casting the
+/// enclosing nullable tuple so that Enum values under NULL still use the outer null map.
+static ColumnWithTypeAndName preserveTuplePadding(const ColumnWithTypeAndName & argument, const DataTypePtr & target)
+{
+    const auto * from = typeid_cast<const DataTypeTuple *>(removeNullable(argument.type).get());
+    const auto * to = typeid_cast<const DataTypeTuple *>(removeNullable(target).get());
+    if (!from || !to || from->getElements().size() != to->getElements().size())
+        return argument;
+
+    auto types = from->getElements();
+    const auto & targets = to->getElements();
+    bool changed = false;
+    for (size_t i = 0; i < types.size(); ++i)
+    {
+        if (isFixedString(types[i]) && isString(targets[i]))
+        {
+            types[i] = targets[i];
+            changed = true;
+        }
+    }
+    if (!changed)
+        return argument;
+
+    const auto column = recursiveRemoveSparse(argument.column);
+    const auto * constant = typeid_cast<const ColumnConst *>(column.get());
+    const auto & nullable = assert_cast<const ColumnNullable &>(constant ? constant->getDataColumn() : *column);
+    auto fields = assert_cast<const ColumnTuple &>(nullable.getNestedColumn()).getColumnsCopy();
+    for (size_t i = 0; i < types.size(); ++i)
+    {
+        if (types[i] == from->getElements()[i])
+            continue;
+        auto strings = ColumnString::create();
+        strings->reserve(fields[i]->size());
+        for (size_t row = 0; row < fields[i]->size(); ++row)
+        {
+            const auto bytes = fields[i]->getDataAt(row);
+            strings->insertData(bytes.data(), bytes.size());
+        }
+        fields[i] = std::move(strings);
+    }
+
+    ColumnPtr result = ColumnNullable::create(ColumnTuple::create(fields), nullable.tryGetNullMapColumnPtr());
+    if (constant)
+        result = ColumnConst::create(result, column->size());
+    auto type = from->hasExplicitNames() ? make_intrusive<DataTypeTuple>(types, from->getElementNames()) : make_intrusive<DataTypeTuple>(types);
+    return {result, makeNullable(type), argument.name};
+}
+
 ColumnWithTypeAndName castNullableEnumToResultType(const ColumnWithTypeAndName & argument, const DataTypePtr & result_type)
 {
     if (!argument.type->isNullable() || removeNullable(argument.type)->isDefaultInsertTrivial())
@@ -590,7 +640,7 @@ ColumnWithTypeAndName castNullableEnumToResultType(const ColumnWithTypeAndName &
     if (!target_type->isNullable())
         return argument;
 
-    return {castColumn(argument, target_type), target_type, argument.name};
+    return {castColumn(preserveTuplePadding(argument, target_type), target_type), target_type, argument.name};
 }
 
 static std::optional<UInt64> findValueAboveInt64(PaddedSpan<const UInt64> data)
