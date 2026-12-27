@@ -16,6 +16,19 @@ SELECT number % 10 AS k, count() FROM remote('127.0.0.2', numbers(20000000)) GRO
 SETTINGS workload = '05406_sync_remote_wl', max_threads = 1, use_concurrency_control = 1, async_socket_for_remote = 0,
          use_hedged_requests = 0, max_execution_time = 60;
 
+-- The shard returns several blocks, and each of them costs it more than one CPU quantum, so it needs the slot again
+-- after the initiator has received the first rows. `interactive_delay` stops the progress packets: they would wake the
+-- initiator, and it would slowly use up its slot.
+SELECT count(), sum(number)
+FROM (SELECT number FROM remote('127.0.0.2', numbers(4000)) WHERE NOT ignore(arrayMap(i -> sipHash64(number, i), range(4000))))
+SETTINGS workload = '05406_sync_remote_wl', max_block_size = 1000, max_threads = 1, use_concurrency_control = 1,
+         async_socket_for_remote = 0, use_hedged_requests = 1, interactive_delay = 1000000000, max_execution_time = 60;
+
+SELECT count(), sum(number)
+FROM (SELECT number FROM remote('127.0.0.2', numbers(4000)) WHERE NOT ignore(arrayMap(i -> sipHash64(number, i), range(4000))))
+SETTINGS workload = '05406_sync_remote_wl', max_block_size = 1000, max_threads = 1, use_concurrency_control = 1,
+         async_socket_for_remote = 0, use_hedged_requests = 0, interactive_delay = 1000000000, max_execution_time = 60;
+
 -- One shard, read from two replicas: the initiator waits for either of them. The filter makes the first block cost
 -- the replicas more than one CPU quantum.
 DROP TABLE IF EXISTS t_sampled;
