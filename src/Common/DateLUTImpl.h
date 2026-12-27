@@ -621,6 +621,9 @@ public:
     /// reduces to arithmetic on the unix timestamp.
     [[nodiscard]] bool hasFixedOffset() const { return offset_is_fixed; }
 
+    /// Whether the UTC offset is constant over all timestamps representable by `DateTime`.
+    [[nodiscard]] bool hasFixedOffsetForDateTime() const;
+
     /// Whether both t and t shifted by `days` days stay inside the LUT, so that in a fixed-offset
     /// time zone addDays(t, days) equals t + days * 86400 (outside the LUT addDays takes the cctz
     /// escape path, which saturates to the representable calendar [0000, 9999] and truncates the

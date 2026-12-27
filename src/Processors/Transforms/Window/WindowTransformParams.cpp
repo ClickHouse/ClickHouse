@@ -266,7 +266,7 @@ VectorWithMemoryTracking<bool> markColumnsToMaterialize(
 /// Converts an INTERVAL offset into the units of the ORDER BY key: days for Date/Date32, seconds for DateTime.
 /// MONTH/QUARTER/YEAR have no fixed length: they set `is_calendar` and are converted to months, for Date keys only,
 /// see compareCalendarRangeOffset.
-/// DAY/WEEK on a DateTime key are converted to seconds, which is exact only in a fixed-offset time zone. Elsewhere
+/// `DAY` and `WEEK` convert exactly to seconds when the offset is fixed throughout the `DateTime` range. Elsewhere
 /// `ts - INTERVAL 1 DAY` is 23 or 25 hours across a DST switch, and it is not monotone in `ts` around the switch:
 /// in Europe/Berlin, 2024-10-27 02:30 CEST minus a day is 2024-10-26 02:30, but the later 2024-10-27 02:00 CET
 /// minus a day is 2024-10-26 02:00. The frame search moves the bounds only forward, so such offsets are rejected.
@@ -301,7 +301,7 @@ Field convertIntervalOffset(const Field & offset, IntervalKind kind, const DataT
         case IntervalKind::Kind::Week:
             if (!which.isDateTime())
                 units_per_interval = kind.getKind() == IntervalKind::Kind::Day ? 1 : 7;
-            else if (time_zone.hasFixedOffset())
+            else if (time_zone.hasFixedOffsetForDateTime())
                 units_per_interval = kind.toAvgSeconds();
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,

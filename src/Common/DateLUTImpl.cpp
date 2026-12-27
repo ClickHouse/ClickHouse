@@ -573,6 +573,28 @@ DateLUTImpl::DateLUTImpl(std::string_view time_zone_) // NOLINT(cppcoreguideline
 
 DateLUTImpl::~DateLUTImpl() = default;
 
+bool DateLUTImpl::hasFixedOffsetForDateTime() const
+{
+    /// `next_transition` searches strictly after its argument. A transition at zero already
+    /// determines the initial offset, while one at the last `UInt32` second still matters.
+    cctz::time_point<cctz::seconds> cursor{};
+    const auto local_epoch = cctz_time_zone->lookup(cursor).cs;
+    cctz::time_zone::civil_transition transition{};
+    while (cctz_time_zone->next_transition(cursor, &transition))
+    {
+        /// Until the first offset change, local and UTC elapsed seconds coincide.
+        const auto seconds = transition.from - local_epoch;
+        if (seconds > std::numeric_limits<UInt32>::max())
+            break;
+        if (transition.from != transition.to)
+            return false;
+
+        /// Skip transitions that only change the abbreviation or DST designation.
+        cursor = cctz::time_point<cctz::seconds>{cctz::seconds{seconds}};
+    }
+    return true;
+}
+
 namespace
 {
 
