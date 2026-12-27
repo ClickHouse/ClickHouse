@@ -8,4 +8,6 @@
     <query>SELECT substringUTF8(materialize(repeat('界', 1024)), -512, 1) FROM numbers(200000) FORMAT Null</query>
     <query>SELECT substringUTF8(materialize(repeat('界', 1024)), -512, 256) FROM numbers(200000) FORMAT Null</query>
     <query>SELECT rightUTF8(materialize(repeat('界', 1024)), 512 + number % 2) FROM numbers(200000) FORMAT Null</query>
+    <!-- A negative offset shorter than 8 code points. -->
+    <query>SELECT substringUTF8(materialize('hello 世界'), -5, 3) FROM numbers(30000000) FORMAT Null</query>
 </test>
