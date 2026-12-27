@@ -6,5 +6,5 @@
 ----- 4294967296, 2 -----
 ----- ERRORS -----
 ----- SIGNATURE -----
-(NativeUInt...{1..2}) -> UInt64 OR (Tuple(NativeUInt), NativeUInt) -> UInt64 OR (Tuple(NativeUInt, NativeUInt), NativeUInt, NativeUInt) -> UInt64
+(NativeUInt...{1..2}) -> UInt64 OR (Tuple(NativeUInt), NativeUInt) -> UInt64 OR (Tuple(NativeUInt, NativeUInt), NativeUInt, NativeUInt) -> UInt64 OR (NativeFloat, NativeFloat) -> UInt64 OR (NativeFloat, NativeFloat, const Tuple(NativeNumber, NativeNumber, NativeNumber, NativeNumber)) -> UInt64
 ----- END -----
