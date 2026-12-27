@@ -104,7 +104,6 @@ namespace Setting
     extern const SettingsBool check_conversion_from_numbers_to_enum;
     extern const SettingsBool precise_float_parsing;
     extern const SettingsBool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
-    extern const SettingsBool validate_mutation_query;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 
@@ -144,7 +143,8 @@ struct FunctionConvertSettings
     const bool check_conversion_from_numbers_to_enum;
     const bool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
     const bool cast_keep_nullable;
-    const bool inside_validated_mutation;
+    /// The conversion is a part of a mutation, see `FunctionCast::prevent_dropping_nulls`.
+    const bool inside_mutation;
     const bool json_use_optimized_type_conversion;
     const FormatSettings::DateTimeInputFormat cast_string_to_date_time_mode;
     FormatSettings format_settings;
@@ -167,7 +167,7 @@ struct FunctionConvertSettings
         , check_conversion_from_numbers_to_enum(context ? context->getSettingsRef()[Setting::check_conversion_from_numbers_to_enum] : internal_settings.check_conversion_from_numbers_to_enum)
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(context && context->getSettingsRef()[Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands])
         , cast_keep_nullable(context && context->getSettingsRef()[Setting::cast_keep_nullable])
-        , inside_validated_mutation(context && context->isMutation() && context->getSettingsRef()[Setting::validate_mutation_query])
+        , inside_mutation(context && context->isMutation())
         , json_use_optimized_type_conversion(!context || context->getSettingsRef()[Setting::json_use_optimized_type_conversion])
         , cast_string_to_date_time_mode(context ? context->getSettingsRef()[Setting::cast_string_to_date_time_mode] : FormatSettings::DateTimeInputFormat::Basic)
         , format_settings(context ? getFormatSettings(context) : FormatSettings{})
@@ -209,7 +209,7 @@ struct FunctionConvertSettings
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(
               base.date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
         , cast_keep_nullable(cast_keep_nullable_)
-        , inside_validated_mutation(base.inside_validated_mutation)
+        , inside_mutation(base.inside_mutation)
         , json_use_optimized_type_conversion(base.json_use_optimized_type_conversion)
         , cast_string_to_date_time_mode(cast_string_to_date_time_mode_)
         , format_settings(normalizeNestedConversionFormatSettings(base.format_settings))
@@ -239,7 +239,7 @@ struct FunctionConvertSettings
         hash.update(check_conversion_from_numbers_to_enum);
         hash.update(date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands);
         hash.update(cast_keep_nullable);
-        hash.update(inside_validated_mutation);
+        hash.update(inside_mutation);
         hash.update(json_use_optimized_type_conversion);
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
@@ -6496,7 +6496,8 @@ public:
             , const DataTypePtr & return_type_
             , std::optional<CastDiagnostic> diagnostic_
             , CastType cast_type_
-            , bool nulls_from_source_only_)
+            , bool nulls_from_source_only_
+            , bool prevent_dropping_nulls_)
         : settings(settings_)
         , cast_name(cast_name_)
         , monotonicity_for_range(std::move(monotonicity_for_range_))
@@ -6505,6 +6506,7 @@ public:
         , diagnostic(std::move(diagnostic_))
         , cast_type(cast_type_)
         , nulls_from_source_only(nulls_from_source_only_)
+        , prevent_dropping_nulls(prevent_dropping_nulls_)
     {
     }
 
@@ -6519,6 +6521,7 @@ public:
     {
         settings.updateHash(hash);
         hash.update(nulls_from_source_only);
+        hash.update(prevent_dropping_nulls);
     }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
@@ -6552,6 +6555,13 @@ private:
     std::optional<CastDiagnostic> diagnostic;
     CastType cast_type;
     bool nulls_from_source_only;
+
+    /// Reject a conversion from `Nullable` to a non-`Nullable` type (at any nesting level), which throws on NULL
+    /// at execution, when the function is prepared. It is set inside a mutation, so a mutation that would fail
+    /// in the background on NULL is rejected before it is accepted. It is not set for a constant source: its
+    /// conversion is evaluated while the mutation is analysed, and a scalar subquery is a non-NULL placeholder
+    /// until the mutation runs, so rejecting it by type would reject every `UPDATE x = (SELECT ...)`.
+    bool prevent_dropping_nulls;
 
     static WrapperType createFunctionAdaptor(FunctionPtr function, const DataTypePtr & from_type)
     {
