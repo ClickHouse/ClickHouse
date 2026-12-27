@@ -90,7 +90,7 @@ private:
                 && part_size_ratio >= min_part_size_ratio;
         }
 
-        /// Throws for an unknown, column-level only or lossy method and for a wrong level.
+        /// Throws for an unknown or column-level only method and for a wrong level.
         [[nodiscard]] CompressionCodecPtr getCodec() const { return CompressionCodecFactory::instance().get(family_name, level); }
 
         [[nodiscard]] bool isTypeSpecific() const

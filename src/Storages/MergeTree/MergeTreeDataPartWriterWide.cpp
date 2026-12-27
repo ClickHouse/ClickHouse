@@ -839,20 +839,6 @@ void MergeTreeDataPartWriterWide::writeColumn(
 
     const auto & resolved_streams = getResolvedStreams(name);
 
-    /// Some vector codecs (e.g., SZ3) used for compressing arrays like Array<Float> require the array
-    /// dimension to be set before compression starts (for 1D arrays it's simply the length). The dimension
-    /// is a property of the whole column, so compute it once here rather than rescanning the entire column
-    /// on every granule below - the per-granule scan would make SZ3 writes O(rows * granules) in the
-    /// insert/merge hot path. This must run before serializing any granule, because serialization may
-    /// already fill a compressed buffer and trigger compression.
-    for (const auto & resolved_stream : resolved_streams)
-    {
-        if (resolved_stream.is_offsets && offset_substreams.contains(resolved_stream.stream->escaped_column_name))
-            continue;
-
-        setVectorDimensionsIfNeeded(resolved_stream.stream->compressor.getCodec(), &column);
-    }
-
     for (const auto & granule : granules)
     {
         CurrentThread::checkIfNotCancelled();

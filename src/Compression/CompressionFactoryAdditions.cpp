@@ -17,7 +17,6 @@
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/Exception.h>
@@ -183,22 +182,6 @@ bool innerDataTypeIsFloat(const DataTypePtr & type)
     return false;
 }
 
-/// Whether a value of the type contains, or may contain, a `Map`. All the statically nested types are traversed
-/// (including the alternatives of a `Variant`), and a type with dynamic subcolumns (`Dynamic`, `JSON`) may hold a
-/// `Map` whose streams become known only at insertion time, after the metadata has been validated.
-bool typeContainsMap(const DataTypePtr & type)
-{
-    if (typeid_cast<const DataTypeMap *>(type.get()))
-        return true;
-    if (type->hasDynamicSubcolumnsData())
-        return true;
-    const size_t num_children = type->getNumberOfChildren();
-    for (size_t i = 0; i < num_children; ++i)
-        if (typeContainsMap(type->getChild(i)))
-            return true;
-    return false;
-}
-
 }
 
 void CompressionCodecFactory::checkCodecIsEnabled(const String & family_name, const ICompressionCodec & codec, const Settings * settings)
@@ -237,7 +220,7 @@ void CompressionCodecFactory::checkCodecIsEnabled(const String & family_name, co
         check_gate(String(variant_gate_setting_name), codec.getCodecDescription()->formatForErrorMessage());
 }
 
-void CompressionCodecFactory::validateFirstApplicableAlternative(const ASTPtr & element, const Settings * settings, bool reject_lossy) const
+void CompressionCodecFactory::validateFirstApplicableAlternative(const ASTPtr & element, const Settings * settings) const
 {
     const auto [name, arguments] = getCodecNameAndArguments(element);
 
@@ -246,7 +229,7 @@ void CompressionCodecFactory::validateFirstApplicableAlternative(const ASTPtr & 
         if (!arguments || arguments->children.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec {} requires at least one codec as an argument", name);
         for (const auto & codec : arguments->children)
-            validateFirstApplicableAlternative(codec, settings, reject_lossy);
+            validateFirstApplicableAlternative(codec, settings);
         return;
     }
 
@@ -265,13 +248,6 @@ void CompressionCodecFactory::validateFirstApplicableAlternative(const ASTPtr & 
     /// other codecs of a chain, apply to the chains resolved for the data types.
     const CompressionCodecPtr codec = getImpl(name, arguments, nullptr);
     checkCodecIsEnabled(name, *codec, settings);
-
-    if (reject_lossy && codec->isLossyCompression())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Codec {} is lossy and cannot be an alternative of {} where the data type is unknown, e.g. as a default or "
-            "TTL recompression codec, or for a column with dynamic subcolumns (Dynamic, JSON): it would be selected for the type of every column, including the ones where lossy "
-            "compression is not allowed (a sorting key, the keys of a Map or a LowCardinality dictionary)",
-            name, FIRST_APPLICABLE_CODEC_NAME);
 }
 
 void CompressionCodecFactory::validateCodecWithFirstApplicable(
@@ -279,12 +255,8 @@ void CompressionCodecFactory::validateCodecWithFirstApplicable(
 {
     /// The combinator itself is validated as an alternative, so that all of its alternatives are.
     for (const auto & element : ast->as<const ASTFunction &>().arguments->children)
-    {
-        /// The streams of the dynamic subcolumns (of `Dynamic` or `JSON`) and their types become known only at
-        /// insertion time, after this validation, and may include a `Map` or a sorting key: the same as without a type.
         if (CompressionCodecFirstApplicable::isFirstApplicable(element))
-            validateFirstApplicableAlternative(element, settings, /*reject_lossy=*/ !column_type || column_type->hasDynamicSubcolumns());
-    }
+            validateFirstApplicableAlternative(element, settings);
 
     if (!column_type)
     {
@@ -303,13 +275,6 @@ void CompressionCodecFactory::validateCodecWithFirstApplicable(
         const auto & substream_type = substream_path.back().data.type;
         const ASTPtr resolved = CompressionCodecFirstApplicable::resolveInChain(ast, substream_type.get());
         validateCodecAndGetPreprocessedASTImpl(resolved, substream_type, settings, sanity_check);
-
-        /// See the same check in `validateCodecAndGetPreprocessedASTImpl`, which does not see the whole column here.
-        if (typeContainsMap(column_type) && get(resolved, substream_type.get())->isLossyCompression())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Codec {} selects a lossy codec, which cannot be applied to a column of type {} because it contains (or may contain) a Map, "
-                "whose keys would be corrupted by lossy compression",
-                ast->formatForErrorMessage(), column_type->getName());
     };
     column_type->getDefaultSerialization()->enumerateStreams(callback, column_type);
 
@@ -433,31 +398,6 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedASTImpl(
                 }
 
                 checkCodecIsEnabled(codec_family_name, *result_codec, settings);
-
-                /// Lossy codecs must not be applied to Map columns: a Map exposes its keys as a substream
-                /// (a float key would be accepted by a float-only codec like SZ3), and lossily compressing
-                /// the keys would round them on disk and break lookups, grouping and ordering. SZ3 (the only
-                /// lossy codec) is documented for Float*/Array(Float*) columns only, so reject Map entirely.
-                if (result_codec->isLossyCompression() && column_type && typeContainsMap(column_type))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Codec {} is lossy and cannot be applied to a column of type {} because it contains (or may contain) a Map, "
-                        "whose keys would be corrupted by lossy compression",
-                        codec_family_name, column_type->getName());
-
-                /// Lossy codecs (e.g. SZ3) reinterpret the raw bytes as floating-point values, so they can only
-                /// be applied to a known floating-point column. The marks, primary key, default and TTL
-                /// recompression codec settings all validate with a null data type; reject a lossy codec here so
-                /// the misconfiguration is reported when the metadata is created, instead of being accepted and
-                /// then failing later in a background merge or part write.
-                /// This is a sanity check, so it is not enforced when `allow_suspicious_codecs` is set, nor on the
-                /// metadata-load path (`ATTACH`), where `sanity_check` is disabled so that a table stored on an
-                /// earlier version does not become unloadable after an upgrade.
-                if (sanity_check && result_codec->isLossyCompression() && !column_type)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Codec {} is lossy and can only be applied to Float32/Float64 columns (or arrays/tuples/"
-                        "nullables of them); it cannot be used as a marks, primary key, default or TTL recompression "
-                        "codec, or in any other context where the column data type is unknown",
-                        codec_family_name);
 
                 /// A codec that needs the column type to compress (e.g. `PCO`) cannot be used where the codec is
                 /// resolved without one: the marks, primary key, default and TTL recompression codecs.

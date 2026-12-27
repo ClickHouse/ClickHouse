@@ -1,8 +1,7 @@
 # RAPIDS Memory Manager: the allocator cuDF works through.
 #
 # The two headers upstream generates into its binary include dir are checked in under
-# include/rmm/ instead, following contrib/sz3-cmake. Both have to be regenerated when the
-# submodule moves:
+# include/rmm/ instead. Both have to be regenerated when the submodule moves:
 #   - version_config.hpp, from rapids-cmake's cmake/template/version.h.in. Keep the numbers
 #     unpadded, since `08` is not a valid C literal and the RMM_VERSION_GT/LT macros do
 #     arithmetic on them.

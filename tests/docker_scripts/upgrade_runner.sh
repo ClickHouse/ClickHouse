@@ -233,7 +233,13 @@ mkdir tmp_stress_output
 # 05082 is skipped: on the previous release its `KILL PART_MOVE_TO_SHARD ... ON CLUSTER` can fail with a
 # Keeper error on every retry, and the DDL worker never moves past it, so the `ON CLUSTER` queries queued
 # behind it would run only on the upgraded server, after their initiators are gone.
-stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
+skipped_tests="05082_kill_and_system_on_cluster_access_types"
+# The new server has no `SZ3` codec, so it cannot load the tables that these tests of the previous release leave.
+if previous_release_at_most 26.12 "the skip of the tests of the removed SZ3 codec"
+then
+    skipped_tests+=" sz3 04791_lossy_codec_key_column 05407_subcolumn_codecs_lossy 05493_first_applicable_codec_lossy"
+fi
+stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip $skipped_tests" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
     && echo -e "Test script exit code$OK" >> /test_output/test_results.tsv \
     || echo -e "Test script failed$FAIL script exit code: $?" >> /test_output/test_results.tsv
 

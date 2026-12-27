@@ -28,7 +28,7 @@ check() {
 }
 
 # 16 bytes of payload, 16 bytes declared uncompressed.
-for codec in 'SZ3 \x9d' 'Quantized \x9e' 'ZXC \x9f' 'PCO \xa0' 'GDeflate \xa1' 'Wallaby \xa2' 'MinLZ \xa3'
+for codec in 'Quantized \x9e' 'ZXC \x9f' 'PCO \xa0' 'GDeflate \xa1' 'Wallaby \xa2' 'MinLZ \xa3'
 do
     read -r name method <<< "$codec"
     check "$name" "$CHECKSUM$method"'\x19\x00\x00\x00\x10\x00\x00\x00payloadpayloadxx'

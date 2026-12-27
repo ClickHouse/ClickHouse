@@ -54,8 +54,7 @@ add_library (_kvikio
 
 gpu_island_target (_kvikio)
 
-# include/kvikio/logger_macros.hpp is checked in, generated from rapids-logger's template
-# the way contrib/sz3-cmake keeps its version.hpp.
+# include/kvikio/logger_macros.hpp is checked in, generated from rapids-logger's template.
 target_include_directories (_kvikio SYSTEM PUBLIC
     "${KVIKIO_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"

@@ -850,10 +850,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
     }
 
-    /// Like the check above: a replayed definition with such a column stays loadable.
-    if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
-        MergeTreeData::checkLossyCodecOnLowCardinality(columns);
-
     const auto & initial_storage_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
     std::unique_ptr<MergeTreeSettings> storage_settings = std::make_unique<MergeTreeSettings>(initial_storage_settings);
 

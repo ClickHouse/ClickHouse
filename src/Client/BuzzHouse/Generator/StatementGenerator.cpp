@@ -2217,7 +2217,7 @@ std::optional<String> StatementGenerator::alterSingleTable(
                  const bool sub_codec = is_mt && rcs->property() == RemoveColumnProperty_ColumnProperties_CODEC;
                  pick_column_path(rcs->mutable_col(), sub_codec ? codec_paths : flat_nested);
              }},
-            /// Not in the dump oracle: a lossy codec such as `SZ3` lets a merge change the values between the dumps
+            /// Not in the dump oracle: a lossy codec such as `Quantized` lets a merge change the values between the dumps
             {3 * static_cast<uint32_t>(no_oracle && is_mt),
              [&]
              {

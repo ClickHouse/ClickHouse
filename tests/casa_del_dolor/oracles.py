@@ -107,7 +107,7 @@ class ElOraculoDeTablas:
                 AND NOT is_temporary
                 AND match(engine, '^(Shared|Replicated)?(|Replacing|Coalescing)MergeTree$|^(Log|TinyLog|StripeLog)$')
                 AND position(create_table_query, ' TTL ') = 0
-                AND NOT match(create_table_query, '[^A-Za-z0-9_](SZ3|Quantized)[^A-Za-z0-9_]')
+                AND NOT match(create_table_query, '[^A-Za-z0-9_]Quantized[^A-Za-z0-9_]')
                 AND (NOT startsWith(engine, 'Replicated') OR database IN (SELECT name FROM system.databases WHERE engine = 'Replicated'))
                 AND NOT startsWith(name, '.inner')
                 AND NOT arrayExists(q -> position(q, name) > 0, (SELECT groupArray(create_table_query) FROM system.tables
@@ -268,12 +268,10 @@ class ElOraculoDeTablas:
     # Also `ILLEGAL_TYPE_OF_ARGUMENT`: a value in a `Variant` or `Dynamic` column has a type that the function does not take
     DATA_FUNCTION_ERRORS = "(32, 43, 69, 117, 128, 131, 190)"
     # A codec in `TTL ... RECOMPRESS` or `default_compression_codec`, or on a `Dynamic` or `JSON` column, meets the data types only when a part
-    # is written. `allow_suspicious_codecs` accepts one that does not fit them, or `SZ3` after another codec in a chain, and then the merges
-    # and mutations fail on every retry
+    # is written. `allow_suspicious_codecs` accepts one that does not fit them, and then the merges and mutations fail on every retry
     CODEC_TYPE_MISMATCH = (
         "'^Code: (36|270|431)[.] DB::Exception: ("
-        "Codec [^ ]+ (is not applicable for|is only applicable for|cannot be applied to column|is lossy and can only be applied to) |"
-        "The SZ3 codec compresses whole [0-9]+-byte floating-point values|"
+        "Codec [^ ]+ (is not applicable for|is only applicable for|cannot be applied to column) |"
         "T64 codec (is not supported for specified type|doesn.t support compression without information about column type)|"
         "Cannot compress with ALP codec, data size [0-9]+ is not aligned to)'"
     )

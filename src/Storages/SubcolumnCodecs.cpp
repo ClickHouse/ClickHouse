@@ -1,10 +1,8 @@
 #include <Storages/SubcolumnCodecs.h>
 
 #include <Compression/CompressionFactory.h>
-#include <Compression/ICompressionCodec.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/Serializations/SerializationMap.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
@@ -80,35 +78,6 @@ bool isInsideDynamicType(const ISerialization::SubstreamPath & substream_path)
     return false;
 }
 
-/// True when the subcolumn is the keys of a `Map` or something inside them.
-bool isInsideMapKeys(const ISerialization::SubstreamPath & substream_path)
-{
-    ISerialization::SubstreamPath prefix;
-    for (const auto & elem : substream_path)
-    {
-        prefix.push_back(elem);
-        if (SerializationMap::isKeysSubcolumn(prefix))
-            return true;
-    }
-    return false;
-}
-
-/// True when `codec`, applied to all streams of a value of type `type`, is lossy for any of them,
-/// e.g. `SZ3` for `Array(Float64)`: it rounds the floats of the values stream.
-/// A codec is instantiated per stream, so the question is asked for each value stream of `type` with the type of
-/// that stream; the structural streams are skipped, because they get only the generic part of the codec.
-bool isLossyCodec(const ASTPtr & codec, const DataTypePtr & type)
-{
-    bool is_lossy = false;
-    ISerialization::StreamCallback callback = [&](const auto & substream_path)
-    {
-        if (!is_lossy && ISerialization::isSpecialCompressionAllowed(substream_path))
-            is_lossy = CompressionCodecFactory::instance().get(codec, substream_path.back().data.type.get())->isLossyCompression();
-    };
-    type->getDefaultSerialization()->enumerateStreams(callback, type);
-    return is_lossy;
-}
-
 /// Returns the path without the `Map` buckets, which the subcolumn codec declarations don't use.
 /// For example, the path of the stream `attrs.1.values` becomes the path of `attrs.values`.
 ISerialization::SubstreamPath getSubstreamPathWithoutBuckets(const ISerialization::SubstreamPath & substream_path)
@@ -181,14 +150,6 @@ void validateColumnCodecs(ColumnDescription & column, const CodecValidationSetti
                 "while validating the codec of subcolumn {} of column {}", backQuote(subcolumn_name), backQuote(column.name));
             throw;
         }
-
-        /// The factory rejects a lossy codec for a subcolumn that is or contains a Map. The keys of a Map the subcolumn
-        /// is inside of are not visible in its type, so they are checked here; the values of a Map may be lossy.
-        if (isInsideMapKeys(subcolumn->substreams_path) && isLossyCodec(subcolumn_codec, subcolumn->data.type))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Codec declared for subcolumn {} of column {} is lossy and cannot be applied to the keys of a Map, "
-                "which would be corrupted by lossy compression",
-                backQuote(subcolumn_name), backQuote(column.name));
     }
 }
 

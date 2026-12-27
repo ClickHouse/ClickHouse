@@ -39,7 +39,6 @@ protected:
     [[nodiscard]] bool isCompression() const override;
     [[nodiscard]] bool isGenericCompression() const override { return false; }
     [[nodiscard]] bool isEncryption() const override;
-    [[nodiscard]] bool isLossyCompression() const override;
 
     [[nodiscard]] String getDescription() const override { return "Apply multiple codecs consecutively defined by user."; }
 

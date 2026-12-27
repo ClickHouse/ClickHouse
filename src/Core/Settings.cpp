@@ -12317,10 +12317,6 @@ Enables the `PCO` compression codec.
 Enables the `Quantized` compression codec.
 )", EXPERIMENTAL, \
         {"26.8", false, false, "New setting to enable the experimental `Quantized` compression codec individually, without the `allow_experimental_codecs`."}) \
-    DECLARE(Bool, enable_sz3_codec, false, R"(
-Enables the `SZ3` compression codec.
-)", EXPERIMENTAL, \
-        {"26.8", false, false, "New setting to enable the experimental `SZ3` compression codec individually, without the `allow_experimental_codecs`."}) \
     DECLARE(Bool, enable_wallaby_codec, false, R"(
 Allows using the experimental `Wallaby` compression codec.
 )", EXPERIMENTAL, \
@@ -13353,6 +13349,9 @@ grouping lanes on the device as there are readers, up to eight.
     MAKE_OBSOLETE(M, Bool, enable_alp_codec, true, \
         {"26.11", false, true, "Obsolete setting: the `ALP` compression codec is generally available and no longer needs to be enabled."}, \
         {"26.8", false, false, "New setting to enable the experimental `ALP` compression codec individually, without the `allow_experimental_codecs`."}) \
+    MAKE_OBSOLETE(M, Bool, enable_sz3_codec, false, \
+        {"27.1", false, false, "Obsolete setting: the experimental `SZ3` compression codec was removed."}, \
+        {"26.8", false, false, "New setting to enable the experimental `SZ3` compression codec individually, without the `allow_experimental_codecs`."}) \
     MAKE_OBSOLETE(M, UInt64, s3_max_connections, 1024) \
 \
     /* moved to config.xml: see also src/Core/ServerSettings.h */ \

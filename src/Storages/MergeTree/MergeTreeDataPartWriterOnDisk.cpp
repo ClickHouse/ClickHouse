@@ -816,24 +816,4 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
     return codec;
 }
 
-void MergeTreeDataPartWriterOnDisk::setVectorDimensionsIfNeeded(CompressionCodecPtr codec, const IColumn * column)
-{
-    if (codec->needsVectorDimensionUpfront())
-    {
-        Field sample_field;
-        column->get(0, sample_field);
-        /// Only arrays carry a vector dimension here. A `Tuple` is serialized as one stream per element,
-        /// so each element stream is scalar; using the tuple arity as the dimension would make the codec
-        /// read several values from a single-value stream.
-        if (sample_field.getType() == Field::Types::Array)
-        {
-            for (size_t j = 0; j < column->size(); ++j)
-            {
-                column->get(j, sample_field);
-                codec->setAndCheckVectorDimension(sample_field.safeGet<Array>().size());
-            }
-        }
-    }
-}
-
 }

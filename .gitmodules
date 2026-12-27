@@ -234,9 +234,6 @@
 [submodule "contrib/double-conversion"]
 	path = contrib/double-conversion
 	url = https://github.com/google/double-conversion
-[submodule "contrib/sz3"]
-	path = contrib/sz3
-	url = https://github.com/ClickHouse/SZ3.git
 [submodule "contrib/postgres"]
 	path = contrib/postgres
 	url = https://github.com/ClickHouse/postgres.git

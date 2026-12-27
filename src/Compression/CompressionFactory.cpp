@@ -31,7 +31,6 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNEXPECTED_AST_STRUCTURE;
     extern const int DATA_TYPE_CANNOT_HAVE_ARGUMENTS;
-    extern const int BAD_ARGUMENTS;
     extern const int OPENSSL_ERROR;
 }
 
@@ -94,12 +93,11 @@ CompressionCodecPtr CompressionCodecFactory::get(const String & compression_code
     ParserCodec codec_parser;
     auto ast = parseQuery(codec_parser, "(" + compression_codec + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
     checkCodecChainIsNotColumnLevelOnly(ast);
-    /// A codec given as a string (e.g. `default_compression_codec`) has no data type, and `FirstApplicable` in it is
-    /// selected again for the type of every column, where the restrictions of lossy codecs are not checked.
+    /// `FirstApplicable` creates only the alternative it selects, so check the other ones too.
     if (CompressionCodecFirstApplicable::isInChain(ast))
         for (const auto & element : ast->as<const ASTFunction &>().arguments->children)
             if (CompressionCodecFirstApplicable::isFirstApplicable(element))
-                validateFirstApplicableAlternative(element, /*settings=*/ nullptr, /*reject_lossy=*/ true);
+                validateFirstApplicableAlternative(element, /*settings=*/ nullptr);
     return CompressionCodecFactory::instance().get(ast, nullptr);
 }
 
@@ -146,13 +144,6 @@ CompressionCodecPtr CompressionCodecFactory::get(
             {
                 if (only_generic && !expanded_codec->isGenericCompression() && !expanded_codec->isEncryption())
                     continue;
-
-                if (!column_type && expanded_codec->isLossyCompression())
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "Codec {} is lossy and can only be applied to Float32/Float64 columns (or arrays/tuples/nullables "
-                        "of them); it can not be used as a marks, primary key or default compression codec, or in any "
-                        "other context where the column data type is unknown",
-                        codec_family_name);
 
                 codecs.emplace_back(expanded_codec);
             }
@@ -416,9 +407,6 @@ CompressionCodecFactory::CompressionCodecFactory()
     registerCodecGCD(*this);
     registerCodecALP(*this);
     registerCodecQuantized(*this);
-#if USE_SZ3
-    registerCodecSZ3(*this);
-#endif
     registerCodecZXC(*this);
     registerCodecGDeflate(*this);
 #if USE_PCO

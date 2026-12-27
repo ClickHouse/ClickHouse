@@ -3259,7 +3259,6 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
            "FPC",
            "ALP",
            "PCO",
-           "SZ3",
            "Wallaby",
            "Quantized"};
 
@@ -3340,19 +3339,6 @@ void QueryFuzzer::fuzzCodecFunction(ASTFunction & codec_fn, bool always)
             /// Optional encoding variant; must be a bare identifier, not a literal.
             static const char * alp_variants[] = {"AUTO", "STD", "RD"};
             return makeASTFunction("ALP", make_intrusive<ASTIdentifier>(String(alp_variants[fuzz_rand() % std::size(alp_variants)])));
-        }
-        else if (chosen == "SZ3" && fuzz_rand() % 2 == 0)
-        {
-            /// Lossy float-only codec: SZ3('<algorithm>', '<error_bound_mode>', <error_value>).
-            /// All three arguments are required together; the value must be finite and positive.
-            static const char * sz3_algorithms[] = {"ALGO_LORENZO_REG", "ALGO_INTERP_LORENZO", "ALGO_INTERP"};
-            static const char * sz3_error_modes[] = {"ABS", "REL", "PSNR", "ABS_AND_REL"};
-            static const Float64 sz3_error_values[] = {0.0001, 0.001, 0.01, 0.1, 1.0};
-            return makeASTFunction(
-                "SZ3",
-                make_intrusive<ASTLiteral>(String(sz3_algorithms[fuzz_rand() % std::size(sz3_algorithms)])),
-                make_intrusive<ASTLiteral>(String(sz3_error_modes[fuzz_rand() % std::size(sz3_error_modes)])),
-                make_intrusive<ASTLiteral>(sz3_error_values[fuzz_rand() % std::size(sz3_error_values)]));
         }
         else if (chosen == "Quantized")
         {

@@ -220,10 +220,8 @@ private:
     void validateCodecWithFirstApplicable(
         const ASTPtr & ast, const DataTypePtr & column_type, const Settings * settings, bool sanity_check) const;
 
-    /// Validates an alternative of `FirstApplicable` by itself, without a data type. With `reject_lossy`, throws if it
-    /// has a lossy codec: where the data type is unknown, the combinator is selected again for the type of every column,
-    /// so a lossy alternative would bypass the checks that keep lossy codecs away from a sorting key, a Map or a LowCardinality.
-    void validateFirstApplicableAlternative(const ASTPtr & element, const Settings * settings, bool reject_lossy) const;
+    /// Validates an alternative of `FirstApplicable` by itself, without a data type.
+    void validateFirstApplicableAlternative(const ASTPtr & element, const Settings * settings) const;
 
     /// Throws if the codec family, or the variant of it that `codec` is, is gated by a setting that is disabled in
     /// `settings` (nullptr: accepts every codec).
