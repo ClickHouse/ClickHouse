@@ -77,6 +77,9 @@ struct AIChatRequest : AIRequest
 
     /// Maximum number of tokens the model may generate in its response. This is a per-request limit, not a per-query limit.
     UInt64 max_tokens = 0;
+
+    /// The `openai` provider sends `max_tokens` as `max_completion_tokens`. Anthropic ignores it.
+    bool use_max_completion_tokens = false;
 };
 
 /// Canonical, provider-independent reason the model stopped generating. Each provider maps its
