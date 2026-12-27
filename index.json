@@ -1,11 +1,25 @@
 {
  "runs": [
   {
+   "file": "viz3_fail_n0100.json.gz",
+   "title": "100 replicas, three copies of every part, ten replicas are killed",
+   "default": true,
+   "note": "15.6 billion rows are inserted by all replicas at once. Then ten replicas are killed: their parts lack a copy (see the Copies color), after 30 seconds the table stops counting on them, and the other replicas take copies. The killed replicas are started again at the end.",
+   "bytes": 690153
+  },
+  {
+   "file": "viz2_roles_n0100.json.gz",
+   "title": "100 replicas, two copies, three zones, 25 replicas without parts",
+   "default": false,
+   "note": "Every fourth replica does not store parts: what it inserts is fetched by two replicas of different zones, and then it removes its copy. For a short time such a part has three copies.",
+   "bytes": 598206
+  },
+  {
    "file": "viz3_fail_n0010.json.gz",
    "title": "10 replicas, three copies of every part, one replica is killed",
-   "default": true,
-   "note": "",
-   "bytes": 78824
+   "default": false,
+   "note": "The smallest run: every brick and every line can be followed by eye.",
+   "bytes": 78917
   }
  ]
 }
