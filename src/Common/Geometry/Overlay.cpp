@@ -37,8 +37,7 @@ bool isSingle(GeometryType type)
 /// One overlay of two geometries, appending to `result`.
 /// With `reverse2`, the rings of the second geometry are read backwards: this is how the difference is calculated.
 template <typename CS>
-void overlay(
-    OverlayType type, const GeometryView & a, const GeometryView & b, bool reverse2, FlatMultiPolygon & result,
+void overlay(OverlayType type, const GeometryView & a, const GeometryView & b, bool reverse2, FlatMultiPolygon & result,
     CancellationBudget * cancellation)
 {
     const bool reverse1 = false;
@@ -49,7 +48,7 @@ void overlay(
     const ArealGeometry geometry1(a);
     const ArealGeometry geometry2(b);
 
-    if (overlayWithEmptyInput<CS>(type, geometry1, geometry2, reverse1, reverse2, result))
+    if (overlayWithEmptyInput<CS>(type, geometry1, geometry2, reverse1, reverse2, result, cancellation))
         return;
 
     /// The turns are looked for with the geometries in the order of their types, whatever the order of the arguments is:
@@ -90,9 +89,9 @@ void overlay(
     }
 
     TurnClusters clusters;
-    enrichTurns<CS>(type, geometry1, geometry2, reverse1, reverse2, turns, clusters);
+    enrichTurns<CS>(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, cancellation);
     traverseAndAssemble<CS>(type, geometry1, geometry2, reverse1, reverse2, turns, clusters, result,
-        OverlayInputKinds{isSingle(a.type), isSingle(b.type)});
+        OverlayInputKinds{isSingle(a.type), isSingle(b.type)}, cancellation);
 }
 
 }

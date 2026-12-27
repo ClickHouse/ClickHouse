@@ -184,8 +184,7 @@ bool turnsInSections(const Section & section1, const Section & section2, TurnSea
                 --window_begin;
         }
 
-        if (search.cancellation)
-            search.cancellation->chargeUnits(1 + window_end - window_begin);
+        charge(search.cancellation, 1 + window_end - window_begin);
 
         for (size_t index2 = window_begin; index2 < window_end; ++index2)
         {

@@ -53,7 +53,7 @@ public:
 
         for (size_t i = 0; i < sections.size(); ++i)
         {
-            charge(sections.size() - i);
+            charge(cancellation, sections.size() - i);
             const Box box = sections[i].bounding_box;
             for (size_t j = i + 1; j < sections.size(); ++j)
                 if (!SegmentEnvelope<CS>::disjoint(box, sections[j].bounding_box) && !visitor(sections[i], sections[j]))
@@ -79,7 +79,7 @@ public:
 
         for (const Section & section1 : sections1)
         {
-            charge(sections2.size());
+            charge(cancellation, sections2.size());
             const Box box = section1.bounding_box;
             for (const Section & section2 : sections2)
                 if (!SegmentEnvelope<CS>::disjoint(box, section2.bounding_box) && !visitor(section1, section2))
@@ -112,16 +112,10 @@ private:
     Visitor & visitor;
     /// Used as a stack of lists of section numbers. Its size only grows; `top` is the end of the used part.
     PartitionScratch & scratch;
-    CancellationBudget * cancellation;
+    CancellationBudget * const cancellation;
     size_t top = 0;
     const Section * items1 = nullptr;
     const Section * items2 = nullptr;
-
-    void charge(size_t units) const
-    {
-        if (cancellation)
-            cancellation->chargeUnits(units);
-    }
 
     void reserve(size_t size)
     {
@@ -168,7 +162,7 @@ private:
         /// Each subset is collected in a place for all the sections, then the subsets are moved together.
         /// So every section number is written to all three places, and only the place of its subset advances:
         /// there are no branches on which half a section is in, as it is not predictable.
-        charge(input.size);
+        charge(cancellation, input.size);
         const size_t base = top;
         reserve(base + 3 * input.size);
         const UInt32 * indexes = scratch.data() + input.offset;
@@ -224,7 +218,7 @@ private:
 
     Box boxOf(const Section * items, Subset input, Box box = inverseBox()) const
     {
-        charge(input.size);
+        charge(cancellation, input.size);
         const UInt32 * indexes = scratch.data() + input.offset;
         for (size_t i = 0; i < input.size; ++i)
             SegmentEnvelope<CS>::expandBox(box, items[indexes[i]].bounding_box);
@@ -244,7 +238,7 @@ private:
         const UInt32 * indexes = scratch.data() + input.offset;
         for (size_t i = 0; i < input.size; ++i)
         {
-            charge(input.size - i);
+            charge(cancellation, input.size - i);
             const Section & section1 = items1[indexes[i]];
             const Box box = section1.bounding_box;
             for (size_t j = i + 1; j < input.size; ++j)
@@ -264,7 +258,7 @@ private:
         const UInt32 * indexes2 = scratch.data() + input2.offset;
         for (size_t i = 0; i < input1.size; ++i)
         {
-            charge(input2.size);
+            charge(cancellation, input2.size);
             const Section & section1 = items1[indexes1[i]];
             const Box box = section1.bounding_box;
             for (size_t j = 0; j < input2.size; ++j)
