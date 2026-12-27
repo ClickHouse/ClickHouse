@@ -32,7 +32,8 @@ TEST(CompressionCodecMultiple, ExactBuffersAndTails)
             for (const char * method : methods)
                 codecs.push_back(CompressionCodecFactory::instance().get(method, {}));
             CompressionCodecMultiple encoder(std::move(codecs));
-            std::vector<char> raw(size, ++value);
+            ++value;
+            std::vector<char> raw(size, value);
             std::vector<char> compressed(encoder.getCompressedReserveSize(static_cast<UInt32>(size)));
             compressed.resize(encoder.compress(raw.data(), static_cast<UInt32>(size), compressed.data()));
 

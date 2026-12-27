@@ -1705,8 +1705,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             scope.scope_node->formatASTForErrorMessage());
 
     //// If function node is not window function try to lookup function node name as lambda identifier.
+    /// A resolved function is not a call of a lambda, its name must not be looked up again.
     QueryTreeNodePtr lambda_expression_untyped;
-    if (!function_node_ptr->isWindowCall())
+    if (!function_node_ptr->isWindowCall() && !function_node_ptr->isResolved())
     {
         auto function_lookup_result = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope, { .allow_to_resolve_niladic_functions =  allow_niladic_functions });
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
@@ -2422,6 +2423,11 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             return resolver && resolver->isHigherOrderFunction();
         };
 
+        CountLambdaCopy count_lambda_copy = [&](const QueryTreeNodePtr & tree, size_t created_nodes)
+        {
+            countLambdaCopy(tree, scope, created_nodes);
+        };
+
         /// Resolves an identifier operand of a composition: a lambda bound to the name in an
         /// enclosing scope (WITH (x -> x + 1) AS f SELECT arrayMap(f | f, ...)) or the name of
         /// a registered function, for which (x1, ..., xn) -> name(x1, ..., xn) is synthesized.
@@ -2433,7 +2439,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             auto function_lookup = tryResolveIdentifier({operand_identifier, IdentifierLookupContext::FUNCTION}, scope, {});
             if (function_lookup.resolved_identifier && function_lookup.resolved_identifier->getNodeType() == QueryTreeNodeType::LAMBDA)
+            {
+                countLambdaCopy(function_lookup.resolved_identifier, scope);
                 return function_lookup.resolved_identifier->clone();
+            }
 
             /// Mirroring the bare-function-name rewrite above, a column or an alias with the same
             /// name keeps priority over a registered function (and over the placeholder syntax):
@@ -2492,7 +2501,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         for (auto & argument_node : argument_nodes)
         {
             if (isFunctionComposition(*argument_node))
-                argument_node = fuseCompositionToLambda(argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function);
+                argument_node = fuseCompositionToLambda(
+                    argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function, count_lambda_copy);
         }
 
         /// Free placeholders in the lambda position of a higher-order function lift the
@@ -2572,7 +2582,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// constant inside it so no fragment of the secret leaks; returns whether any literal was
             /// hidden. A slot that carries no literal (a plaintext like `toString(number)` or a key
             /// held in a column) exposes nothing in the query text, so it is left as is.
-            std::function<bool(const QueryTreeNodePtr &)> mask_secret_constants = [&](const QueryTreeNodePtr & subtree)
+            auto mask_secret_constants = [&](this const auto& self, const QueryTreeNodePtr & subtree)
             {
                 if (auto * constant = subtree->as<ConstantNode>())
                 {
@@ -2582,7 +2592,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 bool masked_any = false;
                 for (const auto & child : subtree->getChildren())
                     if (child)
-                        masked_any |= mask_secret_constants(child);
+                        masked_any |= self(child);
                 return masked_any;
             };
 

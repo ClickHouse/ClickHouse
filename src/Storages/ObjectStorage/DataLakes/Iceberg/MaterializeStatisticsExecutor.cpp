@@ -158,7 +158,6 @@ MaterializeStatisticsExecutor::SnapshotState MaterializeStatisticsExecutor::fetc
             components.metadata_cache,
             context,
             log,
-            latest_metadata.compression_method,
             components.table_uuid),
         .storage_metadata = metadata.buildStorageMetadataFromState(DataLakeTableStateSnapshot{table_state}, context),
         .schema_fields = components.schema_processor->getIcebergTableSchemaById(table_state.schema_id)->getArray(f_fields),
@@ -350,7 +349,7 @@ bool MaterializeStatisticsExecutor::tryCommit(
         components.table_uuid,
         components.metadata_compression_method);
     auto metadata_object = deepCopy(getMetadataJSONObject(
-        metadata_path, object_storage, components.metadata_cache, context, log, compression_method, components.table_uuid));
+        metadata_path, object_storage, components.metadata_cache, context, log, components.table_uuid));
 
     FileNamesGenerator generator(resolver.getTableLocation(), /*use_uuid_in_metadata=*/ catalog != nullptr, compression_method, write_format);
     generator.setVersion(last_version + 1);
