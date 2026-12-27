@@ -8,9 +8,13 @@
 
 #include <Analyzer/QueryNode.h>
 
+#include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/SelectQueryOptions.h>
+
+#include <Common/typeid_cast.h>
 
 namespace DB
 {
@@ -36,7 +40,23 @@ void buildStreamingPlan(
         addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets, /*allow_in_to_join=*/ false);
 
     if (expression_analysis_result.hasAggregation())
-        addStreamingAggregationStep(query_plan, expression_analysis_result, planner_context, select_query_options, useful_sets, query_node);
+    {
+        if (tryGetPaneGrid(query_node))
+        {
+            addStreamingAggregationStep(query_plan, expression_analysis_result, planner_context, select_query_options, useful_sets, query_node);
+        }
+        else
+        {
+            /// Without a window, an aggregation is allowed only if it emits every group as soon as the time changes:
+            /// a key of `GROUP BY` is the current time computed for every block (see `applyCurrentTimeOrderToAggregation`).
+            auto & aggregation = expression_analysis_result.getAggregation();
+            if (aggregation.before_aggregation_actions)
+                addExpressionStep(planner_context, query_plan, aggregation.before_aggregation_actions, {}, select_query_options, "Before GROUP BY", useful_sets, /*allow_in_to_join=*/ false);
+
+            addAggregationStep(query_plan, query_node, expression_analysis_result, query_analysis_result, planner_context, planner_context->getQueryContext()->getSettingsRef(), {});
+            typeid_cast<AggregatingStep &>(*query_plan.getRootNode()->step).requireFlushOnOrderKeyChange();
+        }
+    }
 
     if (expression_analysis_result.hasHaving())
         addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets, /*allow_in_to_join=*/ false);

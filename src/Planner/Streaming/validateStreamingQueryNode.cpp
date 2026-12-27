@@ -64,7 +64,18 @@ void validateStreamingAggregation(const QueryTreeNodePtr & query_tree)
         return;
 
     const auto grid = tryGetPaneGrid(query_node);
-    rejectIf(!grid, "GROUP BY, HAVING or an aggregate function without a window");
+    if (!grid)
+    {
+        /// Without a window, an aggregation is supported only if it emits every group as soon as it is complete, which is
+        /// the case when a key of `GROUP BY` is the current time computed for every block. This is decided by the plan
+        /// optimization (see `applyCurrentTimeOrderToAggregation`) and checked by `AggregatingStep::requireFlushOnOrderKeyChange`.
+        /// Here only the constructs that cannot be aggregated in this way are rejected.
+        rejectIf(query_node.isGroupByWithTotals(), "WITH TOTALS");
+        rejectIf(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets(), "ROLLUP, CUBE or GROUPING SETS");
+        rejectIf(!query_node.hasGroupBy(), "HAVING or an aggregate function without GROUP BY and without a window");
+        return;
+    }
+
     rejectIf(query_node.isGroupByWithTotals(), "WITH TOTALS");
     rejectIf(query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets(), "ROLLUP, CUBE or GROUPING SETS");
     rejectIf(hasStreamColumnInGroupBy(query_node), "A stream column in a GROUP BY key");
