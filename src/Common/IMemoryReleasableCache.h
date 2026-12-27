@@ -12,8 +12,8 @@ namespace DB
 /// the queries, and on a server whose queries use most of its memory they fail where they succeeded
 /// without the cache. A cache implementing this interface is asked periodically by `MemoryWorker`,
 /// and by `MemoryTracker` when an allocation is about to exceed the limit, to shrink to what fits
-/// next to the rest of the server, and grows back once the rest needs less. So the memory it can give
-/// back counts as free memory. See `PageCache::autoResize` for the first cache doing so.
+/// next to the rest of the server, and grows back once the rest needs less. See `PageCache::autoResize`
+/// for the first cache doing so.
 class IMemoryReleasableCache
 {
 public:

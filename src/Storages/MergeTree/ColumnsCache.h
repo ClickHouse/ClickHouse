@@ -429,8 +429,7 @@ public:
     /// that a configuration surface does not fluctuate with the memory pressure of the moment.
     size_t configuredMaxSizeInBytes() const { return configured_max_size_in_bytes.load(std::memory_order_relaxed); }
     size_t sizeInBytes() const;
-    /// The size without the `LowCardinality` dictionaries: every entry that shares one is charged for it, but it is
-    /// freed only once, with the last of them. The cache has no minimum size, so all the rest can be given back.
+    /// Without the `LowCardinality` dictionaries: every entry that shares one is charged for it, but it is freed only once.
     [[nodiscard]] size_t releasableSizeInBytes() const override;
     size_t count() const;
 

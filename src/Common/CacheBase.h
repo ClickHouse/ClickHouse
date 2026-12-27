@@ -183,8 +183,8 @@ public:
     }
 
     /// `set`, and whether `mapped` is in the cache right after it: the policy can refuse it or evict it at once.
-    /// Calls `on_replaced` with the value that `mapped` replaces, if there is one, and `on_resident` if `mapped` is in the
-    /// cache, both under the same lock, so nothing else can replace it before the call returns.
+    /// If it is, calls `on_resident` under the same lock, so nothing else can replace it before the call returns.
+    /// `on_replaced` gets the previous value of the key, if there is one, under the same lock.
     template <typename OnReplaced, typename OnResident>
     bool setAndContains(const Key & key, const MappedPtr & mapped, OnReplaced && on_replaced, OnResident && on_resident)
     {

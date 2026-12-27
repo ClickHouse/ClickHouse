@@ -15,7 +15,7 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-/// The memory the tracker holds without what `MemoryTracker::allocImpl` can evict from the caches before it refuses an allocation.
+/// `MemoryTracker::allocImpl` evicts the releasable caches before it refuses an allocation.
 static Int64 getUsedMemoryWithoutReleasableCaches(const MemoryTracker & memory_tracker)
 {
     Int64 used = memory_tracker.get();
