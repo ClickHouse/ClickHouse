@@ -2954,6 +2954,8 @@ static void addInnerTableIds(
             bool check_ref_deps = settings[Setting::check_referential_table_dependencies];
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(
                 ids.back(), check_ref_deps, !check_ref_deps && settings[Setting::check_table_dependencies]);
+            /// Unlike the check above, it does not depend on the settings.
+            StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(ids.back(), context, /*is_drop_database*/ false);
             if (new_table_dependencies.contains(ids.back().getQualifiedName()))
                 throw Exception(ErrorCodes::HAVE_DEPENDENT_OBJECTS, "Cannot drop {}, because the new table depends on it", ids.back());
             addInnerTableIds(*inner_table, context, add_not_attached, new_table_dependencies, ids);
@@ -2995,6 +2997,12 @@ void DatabaseReplicated::renameTable(ContextPtr local_context, const String & ta
             new_table_dependencies = getDependenciesFromCreateQuery(global_context, new_table, new_table_query, local_context->getCurrentDatabase()).dependencies;
         else if (settings[Setting::check_table_dependencies])
             new_table_dependencies = getLoadingDependenciesFromCreateQuery(global_context, new_table, new_table_query);
+        /// The implicit drop also refuses to drop the source of an incremental refreshable view regardless of the settings.
+        if (const auto * new_view = typeid_cast<const StorageMaterializedView *>(getTable(table_name, local_context).get()))
+        {
+            if (auto source_id = new_view->tryGetIncrementalRefreshSourceId(local_context))
+                new_table_dependencies.insert(source_id->getQualifiedName());
+        }
         addInnerTableIds(
             *getTable(to_table_name, local_context), local_context, tables_being_restarted.load() == 0, new_table_dependencies, replaced_inner_tables);
     }

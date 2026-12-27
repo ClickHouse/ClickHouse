@@ -34,4 +34,23 @@ ${CLIENT} -q "DROP DICTIONARY ${DB}.dict SYNC"
 check_replace --check_referential_table_dependencies=1 -q "
     CREATE OR REPLACE MATERIALIZED VIEW ${DB}.mv ENGINE = MergeTree ORDER BY x AS SELECT x FROM ${DB}.\`${INNER}\`"
 
+# The inner table is the source of an incremental refreshable view, which is checked regardless of the settings.
+INC_SETTINGS="enable_block_number_column = 1, enable_block_offset_column = 1, add_minmax_index_for_block_number_column = 1, add_minmax_index_for_block_offset_column = 1, part_minmax_index_columns = 'with_block_number_offset'"
+${CLIENT} -q "CREATE MATERIALIZED VIEW ${DB}.owner ENGINE = MergeTree ORDER BY x SETTINGS ${INC_SETTINGS} AS SELECT x FROM ${DB}.src"
+INC_INNER=$(${CLIENT} -q "SELECT '.inner_id.' || toString(uuid) FROM system.tables WHERE database = '${DB}' AND name = 'owner'")
+${CLIENT} -q "CREATE TABLE ${DB}.dst (x Int64) ENGINE = MergeTree ORDER BY x"
+${CLIENT} -q "CREATE MATERIALIZED VIEW ${DB}.consumer REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO ${DB}.dst EMPTY AS SELECT x FROM ${DB}.\`${INC_INNER}\`"
+check_replace --check_referential_table_dependencies=0 --check_table_dependencies=1 -q "
+    CREATE OR REPLACE MATERIALIZED VIEW ${DB}.owner ENGINE = MergeTree ORDER BY x AS SELECT x FROM ${DB}.src"
+${CLIENT} -q "DROP VIEW ${DB}.consumer SYNC"
+
+# The new table itself is an incremental refreshable view reading the replaced inner table.
+check_replace --check_referential_table_dependencies=0 --check_table_dependencies=1 -q "
+    CREATE OR REPLACE MATERIALIZED VIEW ${DB}.owner REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO ${DB}.dst EMPTY
+    AS SELECT x FROM ${DB}.\`${INC_INNER}\`"
+
+# Without dependents the replacement succeeds and removes the inner table with its node.
+${CLIENT} -q "CREATE OR REPLACE MATERIALIZED VIEW ${DB}.owner ENGINE = MergeTree ORDER BY x AS SELECT x FROM ${DB}.src"
+check_replace -q "SELECT 1 FORMAT Null"
+
 ${CLIENT} -q "DROP DATABASE ${DB} SYNC"
