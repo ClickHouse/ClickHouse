@@ -488,6 +488,11 @@ public:
     /// then infer it, so the initiator does as well.
     bool is_structure_not_overridable = false;
 
+    /// Whether the storage loads with its format unresolved when it cannot be detected: only a stored definition that is loaded.
+    /// The other builds from a replayed definition are retried when they fail: a new definition on a secondary replica
+    /// (see `isReplayedNewTableDefinition`), and a table function that `StorageTableFunctionProxy` builds on first use.
+    bool may_keep_format_unresolved = false;
+
     /// Set by `initialize` to the named collection the arguments come from.
     String named_collection_name;
     /// The named collection, with the overrides of the engine arguments.
