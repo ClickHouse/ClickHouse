@@ -52,6 +52,7 @@ pipeline:
       host: YOUR_OTEL_HOST
       port: YOUR_OTEL_PORT
       tls: on
+      http2: off
       header: Authorization Bearer YOUR_API_KEY
       logs_uri: /v1/logs
       metrics_uri: /v1/metrics
@@ -59,7 +60,7 @@ pipeline:
       logs_body_key_attributes: true
 ```
 
-Fluent Bit takes the host name and port as separate settings. Set `host` to the endpoint's host name, without `https://`, and `port` to its port. Keep `tls` on, because the endpoint accepts HTTPS only. `match: "*"` sends records from every input. To send only some, set `match` to their tags.
+Fluent Bit takes the host name and port as separate settings. Set `host` to the endpoint's host name, without `https://`, and `port` to its port. Keep `tls` on, because the endpoint accepts HTTPS only. `http2: off` keeps the output on OTLP/HTTP: with HTTP/2 enabled, which is the default in older Fluent Bit releases such as 3.2, the output switches to gRPC when the endpoint negotiates HTTP/2, and the endpoint doesn't accept those requests. `match: "*"` sends records from every input. To send only some, set `match` to their tags.
 
 The output turns each log record into an OTLP log record. It uses the record's `log` field, which the `tail` input sets, or its `message` field as the log body. `logs_body_key_attributes: true` sends the record's other fields as log attributes. Without it, the output drops them. If your records keep the message under another key, add `logs_body_key` with that key, for example `logs_body_key: $msg`. It replaces the `log` and `message` defaults.
 
@@ -73,6 +74,6 @@ Open **Chart Explorer** and select your **Metrics** source. Metrics keep the nam
 
 ## Troubleshooting {#troubleshooting}
 
-- **Fluent Bit logs `could not flush records`.** Check that `host` holds only the host name, without `https://` or a port, that `port` matches the endpoint, and that `tls` is `on`.
+- **Fluent Bit logs `could not flush records`.** Check that `host` holds only the host name, without `https://` or a port, that `port` matches the endpoint, that `tls` is `on`, and that `http2` is `off`.
 - **Fluent Bit logs `HTTP status=401`.** Check that the `header` line reads `Authorization Bearer` followed by your API key.
 - **Log bodies contain the whole record.** The records have no `log` or `message` field. Set `logs_body_key` to the field that holds the message.
