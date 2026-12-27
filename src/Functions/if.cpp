@@ -1003,16 +1003,13 @@ private:
         return result_column;
     }
 
-    /// Cast `arg` to `result_type`, but keep the padding of a `FixedString` that becomes a `String`, also in a `Tuple`:
-    /// `castColumn` trims it, while `executeString` copies all `N` bytes and `executeTuple` selects each element separately.
-    /// The paths that cast a whole branch use this helper, so neither the constness of the condition nor the type of the
-    /// other branch changes the bytes.
+    /// Keeps the padding of a `FixedString` that becomes a `String`, also in a `Tuple`: `castColumn` trims it,
+    /// while `executeString` copies all `N` bytes and `executeTuple` selects each element separately.
     static ColumnPtr castForIf(const ColumnWithTypeAndName & arg, const DataTypePtr & result_type)
     {
         return castColumn(convertFixedStringsToStrings(arg, result_type), result_type);
     }
 
-    /// Returns `arg` itself if there is nothing to convert.
     static ColumnWithTypeAndName convertFixedStringsToStrings(const ColumnWithTypeAndName & arg, const DataTypePtr & result_type)
     {
         if (const auto * column_const = checkAndGetColumn<ColumnConst>(arg.column.get()))
