@@ -1,5 +1,8 @@
 -- Tags: no-parallel
 
+-- A remote replica of a query can load the primary index after the query has finished, and after the cache was cleared.
+SET enable_parallel_replicas = 0;
+
 DROP TABLE IF EXISTS t_primary_index_cache;
 
 CREATE TABLE t_primary_index_cache (a UInt64, b UInt64)
