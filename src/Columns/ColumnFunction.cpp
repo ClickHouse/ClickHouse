@@ -571,10 +571,13 @@ struct ColumnFunction::ReplacedColumns
     UnorderedMapWithMemoryTracking<const IColumn *, ColumnPtr> columns;
 };
 
+static constexpr size_t lambda_batch_budget = 8 * 1024 * 1024;
+using CaptureCharges = VectorWithMemoryTracking<std::pair<const IColumn *, size_t>>;
+
 /// Match direct gathers from a replicated array. Check every
 /// use of this input: a second consumer (including a nested lambda) may expand it.
 static bool onlyUsedForArrayLookup(
-    const FunctionExpression & expression, size_t position, const ColumnsWithTypeAndName & captures)
+    const FunctionExpression & expression, size_t position, const ColumnsWithTypeAndName & captures, CaptureCharges & charged)
 {
     const auto * array = typeid_cast<const ColumnArray *>(captures[position].column.get());
     if (!array || array->getData().lowCardinality() || typeid_cast<const ColumnMap *>(&array->getData()))
@@ -609,8 +612,6 @@ static bool onlyUsedForArrayLookup(
         const auto name = node.function_base->getName();
         if (name == "arraySlice" && node.children.size() == 3)
         {
-            /// ReplicatedSource reads the array lazily, but the slice itself is
-            /// materialized. Only exempt a single numeric element per index.
             const auto * length = node.children[2];
             const IColumn * size_column = length->column.get();
             /// The analyzer may pass a literal as a constant lambda capture.
@@ -620,8 +621,17 @@ static bool onlyUsedForArrayLookup(
                         size_column = captures[i].column.get();
 
             if (!array->getData().isNumeric() || !isNativeInteger(length->result_type)
-                || !size_column || !size_column->isConst() || size_column->getInt(0) != 1)
+                || !size_column || !size_column->isConst())
                 return false;
+
+            /// Each slice materializes an offset and at most the requested number
+            /// of elements. Negative lengths can return the entire source row.
+            const Int64 count = size_column->getInt(0);
+            const size_t element_size = array->getData().sizeOfValueIfFixed();
+            const size_t limit = (lambda_batch_budget - sizeof(IColumn::Offset)) / element_size;
+            const size_t bytes = count < 0 || static_cast<size_t>(count) > limit
+                ? lambda_batch_budget + 1 : sizeof(IColumn::Offset) + static_cast<size_t>(count) * element_size;
+            charged.emplace_back(array, bytes);
         }
         else if (node.children.size() != 2 || (name != "arrayElement" && name != "arrayElementOrNull"))
             return false;
@@ -647,18 +657,23 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
         return evaluate(*this, offsets, arguments);
 
     const auto * expression = allow_lazy_replicated_captures ? typeid_cast<const FunctionExpression *>(function.get()) : nullptr;
-    VectorWithMemoryTracking<const IColumn *> charged;
+    CaptureCharges charged;
     for (size_t i = 0; i < captured_columns.size(); ++i)
     {
         const auto & column = captured_columns[i].column;
-        if (column->isConst() || (expression && isLazyReplicationUseful(column) && onlyUsedForArrayLookup(*expression, i, captured_columns)))
+        if (column->isConst())
             continue;
-        charged.push_back(column.get());
+        const size_t previous_size = charged.size();
+        if (expression && isLazyReplicationUseful(column) && onlyUsedForArrayLookup(*expression, i, captured_columns, charged))
+            continue;
+        /// A mixed consumer requires the full row regardless of traversal order.
+        charged.resize(previous_size);
+        charged.emplace_back(column.get(), lambda_batch_budget + 1);
     }
     if (charged.empty())
         return evaluate(*this, offsets, arguments);
 
-    constexpr size_t budget = 8 * 1024 * 1024;
+    constexpr size_t budget = lambda_batch_budget;
     MutableColumnPtr result;
     Offsets local_offsets;
     size_t row = 0;
@@ -677,8 +692,8 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
             {
                 /// A split row retains its width until all its elements are consumed.
                 if (!width)
-                    for (const auto * column : charged)
-                        width += std::min(column->byteSizeAt(row), budget + 1 - width);
+                    for (const auto & [column, limit] : charged)
+                        width += std::min({column->byteSizeAt(row), limit, budget + 1 - width});
 
                 if (width && count > remaining / width)
                 {

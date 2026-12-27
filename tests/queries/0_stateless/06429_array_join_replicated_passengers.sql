@@ -57,6 +57,16 @@ FROM aj_sort_work LEFT ARRAY JOIN items AS item
 SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
     log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_left_sort';
 
+SELECT sum(arrayReverseSort(a)[1] + x + y)
+FROM aj_multi LEFT ARRAY JOIN a AS x, b AS y
+SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
+    log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_multi_left';
+
+SELECT sum(arrayReverseSort(a)[1] + x + y)
+FROM aj_multi ARRAY JOIN a AS x, b AS y
+SETTINGS enable_unaligned_array_join = 1, max_threads = 1, log_queries = 1, log_queries_probability = 1,
+    log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_multi_unaligned';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
@@ -72,7 +82,7 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 
 SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06429_multi', '06429_multi_mixed')
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06429_multi', '06429_multi_mixed', '06429_multi_left', '06429_multi_unaligned')
 GROUP BY log_comment ORDER BY log_comment;
 
 CREATE TEMPORARY TABLE aj_multi_empty (a Array(UInt64), b Array(UInt64), keys Array(UInt64));
@@ -97,6 +107,24 @@ SELECT sum(arrayMax(keys) + x + y) FROM aj_multi_empty ARRAY JOIN a AS x, b AS y
 SELECT sum(arrayMax(keys) + x + y)
 FROM aj_multi_empty ARRAY JOIN a AS x, b AS y
 SETTINGS enable_unaligned_array_join = 1;
+
+SELECT sum(arrayMax(keys) + x + y)
+FROM aj_multi_empty LEFT ARRAY JOIN a AS x, b AS y
+SETTINGS enable_unaligned_array_join = 1;
+
+-- Only the all-empty row has a throwing key. Either array can supply the output.
+CREATE TEMPORARY TABLE aj_ragged (a Array(UInt64), b Array(UInt64), keys Array(UInt64));
+INSERT INTO aj_ragged VALUES ([], [], [0]), ([], [3, 4], [2]), ([5], [], [1]);
+SELECT sum(arrayMap(k -> intDiv(10, k), keys)[1] + x + y)
+FROM aj_ragged ARRAY JOIN a AS x, b AS y
+SETTINGS enable_unaligned_array_join = 1;
+
+SELECT sum(if(y = 0, 0, arrayMap(k -> intDiv(10, k), keys)[1] + x))
+FROM aj_ragged LEFT ARRAY JOIN a AS x, b AS y
+SETTINGS enable_unaligned_array_join = 1, short_circuit_function_evaluation = 'force_enable';
+
+SELECT sum(arrayMax(keys) + x + y)
+FROM aj_ragged LEFT ARRAY JOIN a AS x, b AS y; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
 
 -- A joined element captured by the lambda still requires bounded windows.
 CREATE TEMPORARY TABLE aj_dependent (items Array(UInt64));
@@ -207,3 +235,11 @@ SETTINGS max_threads = 1;
 SELECT arraySum(v -> intDiv(length(substring(s, v % 256 + 1, 1)), n - v - 1), range(n))
 FROM aj_generated ARRAY JOIN r AS item WHERE n = 40000 AND item = 1
 SETTINGS max_threads = 1; -- { serverError ILLEGAL_DIVISION }
+
+-- Length validation precedes projection errors, after LEFT inserts default elements.
+SELECT sum(arrayMax(k -> intDiv(10, k), keys) + x + y)
+FROM aj_ragged LEFT ARRAY JOIN a AS x, b AS y; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+
+CREATE TEMPORARY TABLE aj_single (a Array(UInt64), b Array(UInt64));
+INSERT INTO aj_single VALUES ([], [3]), ([4], []), ([], []);
+SELECT sum(arrayMax(b) + x + y) FROM aj_single LEFT ARRAY JOIN a AS x, b AS y;

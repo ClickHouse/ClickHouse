@@ -26,7 +26,7 @@ static bool consumesArray(const ActionsDAG::Node & node)
 static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & dag, NodeSet & split_nodes, bool & filter_empty)
 {
     const auto & columns = step.getColumns();
-    if (step.getElementFilter() || columns.empty() || (columns.size() > 1 && (step.isLeft() || step.isUnaligned())))
+    if (step.getElementFilter() || columns.empty())
         return false;
 
     const auto & header = step.getInputHeaders().front();
@@ -69,7 +69,8 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
     };
 
     /// LEFT ARRAY JOIN emits a default element even for empty arrays.
-    const bool needs_filter = has_non_const_array && !step.isLeft();
+    /// Validate aligned lengths before evaluating a potentially throwing projection.
+    const bool needs_filter = has_non_const_array && (!step.isLeft() || (columns.size() > 1 && !step.isUnaligned()));
 
     /// Leave short-circuit dependencies intact when the whole projection can move.
     const bool mixed = std::ranges::any_of(dag.getNodes(), [&](const auto & node)
@@ -174,12 +175,29 @@ size_t tryLiftUpArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         for (const auto & name : pinned_columns)
             arrays.push_back(&actions.findInOutputs(name));
 
-        /// arrayZip checks equal offsets before notEmpty can discard a mismatched row.
-        /// For aligned arrays it shares the nested columns and offsets.
-        const auto & joined = arrays.size() == 1 ? *arrays.front()
-            : actions.addFunction(FunctionFactory::instance().get("arrayZip", nullptr), std::move(arrays), {});
-        const auto & predicate = actions.addFunction(FunctionFactory::instance().get("notEmpty", nullptr), {&joined}, filter_name);
-        actions.getOutputs().push_back(&predicate);
+        auto not_empty = FunctionFactory::instance().get("notEmpty", nullptr);
+        if (array_join_step->isUnaligned() && arrays.size() > 1)
+        {
+            /// Any nonempty array produces rows. Check offsets without padding the arrays.
+            for (auto & array : arrays)
+                array = &actions.addFunction(not_empty, {array}, {});
+            const auto & predicate = actions.addFunction(FunctionFactory::instance().get("or", nullptr), std::move(arrays), filter_name);
+            actions.getOutputs().push_back(&predicate);
+        }
+        else
+        {
+            if (array_join_step->isLeft())
+            {
+                /// LEFT compares lengths after replacing empty arrays with one default element.
+                auto to_single = FunctionFactory::instance().get("emptyArrayToSingle", nullptr);
+                for (auto & array : arrays)
+                    array = &actions.addFunction(to_single, {array}, {});
+            }
+            /// arrayZip checks equal offsets before notEmpty can discard a mismatched row.
+            const auto & joined = arrays.size() == 1 ? *arrays.front()
+                : actions.addFunction(FunctionFactory::instance().get("arrayZip", nullptr), std::move(arrays), {});
+            actions.getOutputs().push_back(&actions.addFunction(not_empty, {&joined}, filter_name));
+        }
         filter.step = std::make_unique<FilterStep>(header, std::move(actions), filter_name, /*remove_filter_column=*/ true);
     }
 

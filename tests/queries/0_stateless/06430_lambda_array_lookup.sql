@@ -23,11 +23,16 @@ SETTINGS log_comment = '06430_string';
 SELECT arraySum(arrayMap(i -> arraySlice(a, i, 1)[1], range(1, 100001))) FROM captured_array
 SETTINGS log_comment = '06430_slice';
 
+SELECT arraySum(arrayMap(i -> arraySlice(a, i, 2)[1], range(1, 100001))) FROM captured_array
+SETTINGS log_comment = '06430_slice_two';
+SELECT arraySum(arrayMap(i -> arraySlice(a, i, 7)[1] + arraySlice(a, i, 3)[1], range(1, 100001))) FROM captured_array
+SETTINGS log_comment = '06430_slice_multiple';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('06430_computed', '06430_numeric', '06430_slice', '06430_stride', '06430_string')
+    AND log_comment IN ('06430_computed', '06430_numeric', '06430_slice', '06430_slice_two', '06430_slice_multiple', '06430_stride', '06430_string')
 GROUP BY log_comment ORDER BY log_comment;
 
 -- A second use of the same capture can materialize it for each generated index.
@@ -39,5 +44,13 @@ FROM captured_array SETTINGS max_memory_usage = '100Mi';
 -- The slice result itself or a second consumer can still expand the capture.
 SELECT arraySum(arrayMap(i -> arraySlice(a, i, 90000)[1], range(1, 501)))
 FROM captured_array SETTINGS max_memory_usage = '100Mi';
-SELECT arraySum(arrayMap(i -> arraySlice(a, i, 1)[1] + length(arrayConcat(a, [i])), range(1, 501)))
+SELECT arraySum(arrayMap(i -> arraySlice(a, i, 2)[1] + length(arrayConcat(a, [i])), range(1, 501)))
 FROM captured_array SETTINGS max_memory_usage = '100Mi';
+
+-- Multiplying the length by sizeof(UInt64) would wrap to 16 bytes.
+SELECT arraySum(arrayMap(i -> arraySlice(a, i, 2305843009213693954)[1], range(1, 501)))
+FROM captured_array SETTINGS max_memory_usage = '100Mi';
+SELECT arraySum(arrayMap(i -> arraySlice(a, i, -1)[1], range(1, 501)))
+FROM captured_array SETTINGS max_memory_usage = '100Mi';
+SELECT arraySum(arrayMap(i -> length(arraySlice(a, i, 0)), range(1, 501)))
+FROM captured_array;
