@@ -256,6 +256,8 @@ private:
     /// used directly as a condition or compared with a constant so that the comparison rejects the zero result.
     bool traverseSubstringSearchNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
 
+    bool tryNormalizedPosition(const RPNBuilderTreeNode & haystack, const String & needle, RPNElement & out) const;
+
     [[nodiscard]] TextIndexDirectReadMode getHintOrNoneMode() const;
 
     bool traverseMapElementKeyNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;

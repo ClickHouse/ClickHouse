@@ -47,6 +47,26 @@ namespace
 constexpr char preprocessor_lambda_arg[] = "__text_index_x";
 constexpr char preprocessor_column_name[] = "__text_index_column";
 
+bool matchesWordNormalizer(const ASTFunction & function, const IAST & index_expression)
+{
+    const auto * column = index_expression.as<ASTIdentifier>();
+    if (!column || !function.arguments || function.arguments->children.size() != 3
+        || getFunctionCanonicalNameIfAny(function.name) != "replaceRegexpAll")
+        return false;
+
+    const auto & args = function.arguments->children;
+    const auto * lower = args[0]->as<ASTFunction>();
+    if (!lower || !lower->arguments || lower->arguments->children.size() != 1 || getFunctionCanonicalNameIfAny(lower->name) != "lowerUTF8")
+        return false;
+
+    const auto * input = lower->arguments->children.front()->as<ASTIdentifier>();
+    const auto * pattern = args[1]->as<ASTLiteral>();
+    const auto * replacement = args[2]->as<ASTLiteral>();
+    return input && input->name() == column->name()
+        && pattern && pattern->value.getType() == Field::Types::String && pattern->value.safeGet<String>() == R"([^\p{L}\p{N}]+)"
+        && replacement && replacement->value.getType() == Field::Types::String && replacement->value.safeGet<String>() == " ";
+}
+
 /// A null `index_expression` reads the index column through a placeholder identifier.
 ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & expression_ast, const ASTPtr & index_expression)
 {
@@ -170,12 +190,15 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
 {
     if (expression_ast)
     {
+        const auto * func = expression_ast->as<ASTFunction>();
+        if (func && isString(index_column_type))
+            is_lower_utf8_word_normalizer = matchesWordNormalizer(*func, *index_expression_ast);
+
         /// Only ASCII lower/upper applied directly to the index column maps 1:1 by byte, so a token contains
         /// the same substrings as the original string and an ILIKE served from the dictionary agrees with
         /// ILIKE on the column. Nested expressions and lowerUTF8/upperUTF8 do not: ICU full case mapping turns
         /// non-ASCII characters into ASCII letters (`ß` into `SS`), inventing tokens that contain a needle
         /// which ILIKE never finds in the row, so the index would report rows the predicate rejects.
-        const auto * func = expression_ast->as<ASTFunction>();
         if (func && func->arguments && func->arguments->children.size() == 1)
         {
             const auto & name = getFunctionCanonicalNameIfAny(func->name);
