@@ -50,10 +50,23 @@ DROP TABLE IF EXISTS t_limit_by_rn;
 CREATE TABLE t_limit_by_rn (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_limit_by_rn SELECT intDiv(number, 100), number FROM numbers(300);
 -- `rowNumberInAllBlocks` counts all rows, so the replicas do not run a local `LIMIT BY` below it.
-SELECT k, v, rowNumberInAllBlocks() AS rn FROM t_limit_by_rn ORDER BY v, k LIMIT 1 BY k SETTINGS max_threads = 1, max_block_size = 1;
+SELECT k, v, rowNumberInAllBlocks() AS rn FROM (SELECT k, v FROM t_limit_by_rn ORDER BY v, k) LIMIT 1 BY k
+SETTINGS max_threads = 1, max_block_size = 1;
 SELECT trimLeft(explain) AS step FROM (EXPLAIN actions = 0, pretty = 0, description = 0
-    SELECT k, v, rowNumberInAllBlocks() AS rn FROM t_limit_by_rn ORDER BY v, k LIMIT 1 BY k)
+    SELECT k, v, rowNumberInAllBlocks() AS rn FROM (SELECT k, v FROM t_limit_by_rn ORDER BY v, k) LIMIT 1 BY k)
 WHERE step IN ('Union', 'Sorting', 'LimitBy');
 DROP TABLE t_limit_by_rn;
+
+SELECT 'LIMIT BY a column computed above the sort under the name of another column';
+DROP VIEW IF EXISTS v_limit_by_pages;
+DROP TABLE IF EXISTS t_limit_by_visits;
+CREATE TABLE t_limit_by_visits (ts DateTime, host String, path String) ENGINE = MergeTree ORDER BY ts;
+INSERT INTO t_limit_by_visits SELECT toDateTime('2026-01-01 00:00:00') + number, 'h' || toString(number % 50),
+    '/p' || toString(cityHash64(number) % 20) FROM numbers(100000);
+-- Inside the view, `path` is the column of the table; above the sort, it is `host || path`.
+CREATE VIEW v_limit_by_pages AS SELECT ts, host || path AS path FROM t_limit_by_visits ORDER BY ts, t_limit_by_visits.path;
+SELECT count() FROM (SELECT ts, path FROM v_limit_by_pages LIMIT 1 BY path);
+DROP VIEW v_limit_by_pages;
+DROP TABLE t_limit_by_visits;
 
 DROP TABLE t_limit_by;

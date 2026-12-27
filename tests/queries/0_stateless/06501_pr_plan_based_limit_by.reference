@@ -57,3 +57,5 @@ LimitBy
 Sorting
 Union
 Sorting
+LIMIT BY a column computed above the sort under the name of another column
+1000

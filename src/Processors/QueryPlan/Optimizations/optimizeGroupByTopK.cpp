@@ -18,6 +18,7 @@
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
 #include <Processors/QueryPlan/ReadFromParallelReplicas.h>
@@ -79,23 +80,6 @@ static AggregatingStep * validateAggregatingStep(QueryPlan::Node * node, bool fi
     return aggregating_step;
 }
 
-
-/// The input column an output of the DAG is a plain copy of, through aliases only (the analyzer renames
-/// `a` to `__table1.a` this way); nothing if the output is computed.
-static std::optional<String> findPassedThroughInput(const ActionsDAG & dag, const String & output_name)
-{
-    const auto * node = dag.tryFindInOutputs(output_name);
-    if (!node)
-        return std::nullopt;
-
-    while (node->type == ActionsDAG::ActionType::ALIAS)
-        node = node->children.front();
-
-    if (node->type != ActionsDAG::ActionType::INPUT)
-        return std::nullopt;
-
-    return node->result_name;
-}
 
 static NameSet inputsOfOutputs(const ActionsDAG & dag, const NameSet & names)
 {

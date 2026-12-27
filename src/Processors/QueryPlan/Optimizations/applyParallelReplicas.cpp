@@ -793,7 +793,7 @@ private:
     /// `limit_by_index`, as query-based parallel replicas do: each replica keeps its first `n + m` rows of each key, and these
     /// include every row of the key that the query returns. The query's `LIMIT BY` stays on the initiator. `sort_description`
     /// is the order of the rows when the `LIMIT BY` follows `ORDER BY`; a step that spills keeps it. Returns the top node of
-    /// the added steps, or nullptr if `n + m` overflows or is zero, or if the fragment does not return a column of the `LIMIT BY`.
+    /// the added steps, or nullptr if `n + m` overflows or is zero, or if a column of the `LIMIT BY` is not a column of the fragment.
     ///
     /// A `LIMIT k OFFSET l` above `LIMIT n BY` also gets a local `LIMIT k + l` above the local `LIMIT BY`, under the same
     /// conditions as the preliminary `LIMIT` of query-based parallel replicas (see `addPreliminarySortOrDistinctOrLimitStepsIfNeeded`):
@@ -806,13 +806,21 @@ private:
         if (length > std::numeric_limits<UInt64>::max() - offset || length + offset == 0)
             return nullptr;
 
+        /// Each column of the `LIMIT BY` is followed through the expression below it to the fragment column it copies, so the
+        /// replicas group by the same values, also when the expression reuses a name of the fragment for a new column.
+        const auto * expression = typeid_cast<const ExpressionStep *>(stack[limit_by_index + 1].node->step.get());
         const auto & header = child->step->getOutputHeader();
+        Names columns;
         for (const auto & column : limit_by.getColumns())
-            if (!header->has(column))
+        {
+            const auto fragment_column = expression ? findPassedThroughInput(expression->getExpression(), column) : std::optional<String>(column);
+            if (!fragment_column || !header->has(*fragment_column))
                 return nullptr;
+            columns.push_back(*fragment_column);
+        }
 
         auto local_limit_by_step = std::make_unique<LimitByStep>(
-            header, limit_by.getSettings(), length + offset, 0, limit_by.getColumns(), limit_by.alwaysReadTillEnd());
+            header, limit_by.getSettings(), length + offset, 0, std::move(columns), limit_by.alwaysReadTillEnd());
         if (sort_description)
             local_limit_by_step->preserveInputOrder(*sort_description);
 

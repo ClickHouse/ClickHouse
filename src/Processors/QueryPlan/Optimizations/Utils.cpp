@@ -55,6 +55,21 @@ bool isPassthroughActions(const ActionsDAG & actions_dag)
     return actions_dag.getOutputs() == actions_dag.getInputs() && actions_dag.trivial();
 }
 
+std::optional<String> findPassedThroughInput(const ActionsDAG & dag, const String & output_name)
+{
+    const auto * node = dag.tryFindInOutputs(output_name);
+    if (!node)
+        return std::nullopt;
+
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+
+    if (node->type != ActionsDAG::ActionType::INPUT)
+        return std::nullopt;
+
+    return node->result_name;
+}
+
 template <typename Step, typename ...Args>
 bool makeExpressionNodeOnTopOfImpl(
     QueryPlan::Node & node, ActionsDAG actions_dag, QueryPlan::Nodes & nodes,
