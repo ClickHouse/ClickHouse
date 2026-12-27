@@ -17,6 +17,7 @@ namespace DB
 
 class Context;
 class ASTCreateQuery;
+class ASTFunction;
 class ASTStorage;
 class IDisk;
 using DiskPtr = std::shared_ptr<IDisk>;
@@ -50,6 +51,9 @@ public:
     /// The grants that settings of a new table require of the user who creates it. They are checked before a distributed or
     /// replicated `CREATE` is queued, because the hosts that run it may not have the user's grants.
     using GetCreateAccessFn = AccessRightsElements(const SettingsChanges & changes);
+
+    /// Whether the engine argument at `position` is evaluated on every insert or read, like the `Distributed` sharding key.
+    using IsExpressionArgumentFn = bool(const ASTs & arguments, size_t position);
 
     struct Arguments
     {
@@ -115,11 +119,19 @@ public:
 
         /// Static over-approximation of IStorage::storesDataOnDisk(): set if the engine can ever store data locally.
         bool stores_data_on_disk = false;
+        /// Whether the engine compresses the data it stores with the column codecs.
+        bool applies_column_codecs = false;
+        /// Whether the engine stores no table data of its own, e.g. it reads other tables or keeps data only in memory.
+        /// Other engines that don't apply column codecs refuse them.
+        bool stores_no_table_data = false;
         /// Whether the engine may back a temporary table (opt-in).
         bool supports_temporary = false;
         /// Whether a column may have the `Quantized` codec. Checked before construction, so a table function and
         /// `Alias` (which has no columns of its own) are answered after it by IStorage::supportsQuantizedCodec().
         bool supports_quantized_codec = false;
+        /// A table of this engine that failed to load can be dropped by its metadata: its DROP involves only its data directory (opt-in).
+        bool supports_drop_without_loading = false;
+        IsExpressionArgumentFn * is_expression_argument_fn = nullptr;
     };
 
     using CreatorFn = std::function<StoragePtr(const Arguments & arguments)>;
@@ -147,6 +159,19 @@ public:
     void checkEngineFeatures(
         const ASTCreateQuery & query, const ColumnsDescription & columns, LoadingStrictnessLevel mode, const ContextPtr & local_context) const;
 
+    /// Whether the engine stores table data without applying column codecs, so it refuses them.
+    [[nodiscard]] bool refusesColumnCodecs(const String & engine_name) const;
+
+    /// Whether `engine_name` is a registered engine that compresses the data it stores with the column codecs.
+    [[nodiscard]] bool appliesColumnCodecs(const String & engine_name) const;
+
+    /// Throw if a stored column has a codec and the engine refuses column codecs.
+    void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns) const;
+
+    /// The same for a fresh definition: a replayed one is not checked.
+    void checkColumnCodecsAreApplied(const String & engine_name, const ColumnsDescription & columns, LoadingStrictnessLevel mode,
+        const ASTCreateQuery & query, const ContextPtr & local_context) const;
+
     /// Register a table engine by its name.
     /// No locking, you must register all engines before usage of get.
     void registerStorage(const std::string & name, CreatorFn creator_fn, SecretArgumentsSpec secret_arguments, StorageFeatures features = StorageFeatures{
@@ -168,8 +193,12 @@ public:
         .get_export_access_fn = nullptr,
         .get_create_access_fn = nullptr,
         .stores_data_on_disk = false,
+        .applies_column_codecs = false,
+        .stores_no_table_data = false,
         .supports_temporary = false,
         .supports_quantized_codec = false,
+        .supports_drop_without_loading = false,
+        .is_expression_argument_fn = nullptr,
     }, Documentation documentation = {});
 
     [[nodiscard]] const Storages & getAllStorages() const
@@ -217,6 +246,8 @@ public:
     [[nodiscard]] AccessRightsElements getExportAccess(const ASTCreateQuery & create) const;
     /// See `GetCreateAccessFn`. For the same engines as `getExportAccess`.
     [[nodiscard]] AccessRightsElements getCreateAccess(const ASTCreateQuery & create) const;
+    /// For the engine of the table and the inner engines of a materialized view or a `TimeSeries` table.
+    void checkEngineArgumentsAreDeterministic(const ASTCreateQuery & create, const ContextPtr & context) const;
     /// For `changes` of a table with `engine`: the destinations of every engine, as below, and the source files of `engine` only.
     [[nodiscard]] AccessRightsElements getExportAccess(const SettingsChanges & changes, const String & engine) const;
     /// The grants of every engine for which `changes` send the data elsewhere. It does not depend on the engine of the table,
@@ -232,12 +263,23 @@ private:
 
 void checkAllTypesAreAllowedInTable(const NamesAndTypesList & names_and_types);
 
+/// Throws if an argument of `engine`, a table engine, a database engine or a table function as told by `kind`, calls a
+/// non-deterministic function other than `currentDatabase`, unless `allow_nondeterministic_engine_arguments` is set. Skips
+/// the arguments for which `is_expression_argument` returns true. `object` is what the definition creates.
+void checkEngineArgumentsAreDeterministic(
+    const ASTFunction & engine, std::string_view kind, std::string_view object,
+    StorageFactory::IsExpressionArgumentFn * is_expression_argument, const ContextPtr & context);
+
 /// Rejects a `SETTINGS` name that is neither a setting of this engine nor a query setting. Judges only a fresh definition.
 void checkStorageSettingNames(const StorageFactory::Arguments & args);
 
 /// Whether the definition is replayed (attach, DDL replay, Keeper recovery, Shared Catalog replay)
 /// rather than written by the user now. Refusing a replayed definition would block loading or retry forever.
 bool isReplayedTableDefinition(LoadingStrictnessLevel mode, const ASTCreateQuery & query, const ContextPtr & local_context);
+
+/// Whether a secondary replica replays a new definition: it retries the query until it makes the table its initiator made.
+/// `ATTACH TABLE t` and the recovery from Keeper only load a definition that is already stored.
+bool isReplayedNewTableDefinition(const ASTCreateQuery & query, const ContextPtr & local_context);
 
 /// Rejects columns that conflict with the virtual columns of the storage. Engines that know their virtual columns
 /// from the definition call it before construction, so that a rejected definition leaves no state behind.

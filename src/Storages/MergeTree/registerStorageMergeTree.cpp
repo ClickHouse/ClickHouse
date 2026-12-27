@@ -21,6 +21,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/typeid_cast.h>
+#include <Functions/TypeMismatchStrictness.h>
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -458,13 +459,17 @@ std::optional<StoredExpressions> collectStoredExpressions(
     else
     {
         String date_column_name;
-        if (!tryGetIdentifierNameInto(args.engine_args[arg_num++], date_column_name))
+        if (!tryGetIdentifierNameInto(args.engine_args[arg_num], date_column_name))
             return {};
+        ++arg_num;
 
         result.partition_by = makeASTFunction("toYYYYMM", make_intrusive<ASTIdentifier>(date_column_name));
 
         if (arg_cnt - arg_num == 3)
-            result.sample_by = args.engine_args[arg_num++];
+        {
+            result.sample_by = args.engine_args[arg_num];
+            ++arg_num;
+        }
 
         result.order_by = args.engine_args[arg_num];
     }
@@ -489,6 +494,12 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
     auto context = Context::createCopy(args.getLocalContext());
     context->setAnalyzingBackgroundExpressions(true);
 
+    /// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
+    /// `dynamic_throw_on_type_mismatch`. The keys, skip indices and projections are built the same way here,
+    /// or the table could not be loaded after a restart. TTL keeps its own handling and is outside of this mode.
+    std::optional<TypeMismatchStrictnessOverride> strictness_of_loading;
+    strictness_of_loading.emplace(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
+
     const auto partition_key = KeyDescription::getKeyFromAST(expressions->partition_by, columns, MergeTreeData::createVirtuals(nullptr), context);
     const auto virtuals = MergeTreeData::createVirtuals(&partition_key);
     const auto sorting_key = KeyDescription::getKeyFromAST(expressions->order_by, columns, virtuals, context);
@@ -501,6 +512,9 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
             index, columns, /* is_implicitly_created */ false, /* escape_filenames */ true, context, /* validate_expressions = */ false);
     for (const auto & projection : expressions->projections)
         ProjectionDescription::getProjectionFromAST(projection, columns, &partition_key, context);
+
+    strictness_of_loading.reset();
+
     for (const auto & column_ttl : expressions->column_ttls)
         TTLDescription::getTTLFromAST(column_ttl, columns, context, primary_key, TTLValidationMode::SkipValidation);
 
@@ -1081,11 +1095,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
 
         /// We use the local (query) context here so that user-level settings profiles can control
-        /// what a dynamic disk may do, such as using the server's own credentials
-        /// (setting `s3_allow_server_credentials_in_user_queries`).
+        /// what a dynamic disk may do, such as using an `include` (setting `dynamic_disk_allow_include`)
+        /// or the server's own credentials (setting `s3_allow_server_credentials_in_user_queries`).
         /// When loading from existing metadata (`FORCE_ATTACH` / `FORCE_RESTORE`, e.g. server
         /// restart or `UNDROP TABLE`), security checks inside `getDiskConfigurationFromAST` are
-        /// intentionally relaxed because the disk configuration was already validated when the
+        /// intentionally skipped or relaxed because the disk configuration was already validated when the
         /// table was originally created.
         /// User-initiated `ATTACH TABLE` queries, with a definition or in the short form, use
         /// an `ATTACH` level and must still be subject to these checks.
@@ -1519,8 +1533,13 @@ void registerStorageMergeTree(StorageFactory & factory)
         .supports_unique_key = true,
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
+        .applies_column_codecs = true,
         .supports_temporary = true,
         .supports_quantized_codec = true,
+        .supports_drop_without_loading = true,
+        /// Only the first argument, the name of a Graphite config, can be computed. Then come column names and the key
+        /// expressions over the columns of the deprecated syntax, which the engine does not evaluate.
+        .is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 1; },
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
@@ -2087,8 +2106,8 @@ Indexes of type `set` can be utilized by all functions. The other index types ar
 | [like](/reference/functions/regular-functions/string-search-functions#like)                                                              | ✔           | ✔      | ✔          | ✔          | ✗            | ✔            | ✔    |
 | [notLike](/reference/functions/regular-functions/string-search-functions#notLike)                                                        | ✔           | ✔      | ✔          | ✔          | ✗            | ✔            | ✗    |
 | [match](/reference/functions/regular-functions/string-search-functions#match)                                                            | ✗           | ✗      | ✔          | ✔          | ✗            | ✔            | ✔    |
-| [startsWith](/reference/functions/regular-functions/string-functions#startsWith)                                                         | ✔           | ✔      | ✔          | ✔          | ✗            | ✔            | ✔    |
-| [endsWith](/reference/functions/regular-functions/string-functions#endsWith)                                                             | ✗           | ✗      | ✔          | ✔          | ✗            | ✔            | ✔    |
+| [startsWith](/reference/functions/regular-functions/string-functions#startsWith)                                                         | ✔           | ✔      | ✔          | ✔          | ✔ (**)       | ✔            | ✔    |
+| [endsWith](/reference/functions/regular-functions/string-functions#endsWith)                                                             | ✗           | ✗      | ✔          | ✔          | ✔ (**)       | ✔            | ✔    |
 | [multiSearchAny](/reference/functions/regular-functions/string-search-functions#multiSearchAny)                                          | ✗           | ✗      | ✔          | ✗          | ✗            | ✗            | ✔    |
 | [multiSearchAnyUTF8](/reference/functions/regular-functions/string-search-functions#multiSearchAnyUTF8)                                  | ✗           | ✗      | ✗          | ✗          | ✗            | ✗            | ✔    |
 | [multiSearchAnyCaseInsensitive](/reference/functions/regular-functions/string-search-functions#multiSearchAnyCaseInsensitive)            | ✗           | ✗      | ✗          | ✗          | ✗            | ✗            | ✔    |
@@ -2105,6 +2124,7 @@ Indexes of type `set` can be utilized by all functions. The other index types ar
 | [has](/reference/functions/regular-functions/array-functions#has)                                                                            | ✔           | ✔      | ✔          | ✔          | ✔            | ✔            | ✔    |
 | [hasAny](/reference/functions/regular-functions/array-functions#hasAny)                                                                      | ✗           | ✗      | ✔          | ✔          | ✔            | ✔            | ✗    |
 | [hasAll](/reference/functions/regular-functions/array-functions#hasAll)                                                                      | ✗           | ✗      | ✔          | ✔          | ✔            | ✔            | ✗    |
+| [hasSubstr](/reference/functions/regular-functions/array-functions#hasSubstr)                                                                | ✗           | ✗      | ✗          | ✗          | ✔            | ✗            | ✗    |
 | [hasToken](/reference/functions/regular-functions/string-search-functions#hasToken)                                                      | ✗           | ✗      | ✗          | ✔          | ✗            | ✗            | ✔    |
 | [hasTokenOrNull](/reference/functions/regular-functions/string-search-functions#hasTokenOrNull)                                          | ✗           | ✗      | ✗          | ✔          | ✗            | ✗            | ✔    |
 | [hasTokenCaseInsensitive (`*`)](/reference/functions/regular-functions/string-search-functions#hasTokenCaseInsensitive)                  | ✗           | ✗      | ✗          | ✔          | ✗            | ✗            | ✗    |
@@ -2121,6 +2141,8 @@ Indexes of type `set` can be utilized by all functions. The other index types ar
 Functions with a constant argument that is less than ngram size can't be used by `ngrambf_v1` for query optimization.
 
 (*) For `hasTokenCaseInsensitive` and `hasTokenCaseInsensitiveOrNull` to be effective, the `tokenbf_v1` index must be created on lowercased data, for example `INDEX idx (lower(str_col)) TYPE tokenbf_v1(512, 3, 0)`.
+
+(**) For `bloom_filter`, only supported on `Array` columns.
 
 <Note>
 Bloom filters can have false positive matches, so the `ngrambf_v1`, `tokenbf_v1`, `sparse_grams`, and `bloom_filter` indexes can not be used for optimizing queries where the result of a function is expected to be false.
@@ -4737,11 +4759,14 @@ This is a very inefficient way to select data. Don't use it for large tables.
         .related = {"MergeTree", "CollapsingMergeTree", "ReplicatedVersionedCollapsingMergeTree"}});
 
     features.supports_replication = true;
+    features.supports_drop_without_loading = false;
     features.supports_deduplication = true;
     features.supports_schema_inference = true;
     features.supports_unique_key = false;
     /// A replicated/shared MergeTree is not a lightweight session object and must not be a temporary table.
     features.supports_temporary = false;
+    /// The same after the ZooKeeper path and the replica name.
+    features.is_expression_argument_fn = [](const ASTs &, size_t position) { return position >= 3; };
 
     factory.registerStorage("ReplicatedMergeTree", create, SecretArgumentsSpec{}, features, Documentation{
         .description = R"DOCS_MD(
