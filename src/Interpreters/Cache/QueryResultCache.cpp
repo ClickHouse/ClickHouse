@@ -1,12 +1,14 @@
 #include <Interpreters/Cache/QueryResultCache.h>
 
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Interpreters/ProcessList.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -27,18 +29,25 @@
 #include <Columns/IColumn.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
+#include <Common/FailPoint.h>
 #include <Common/SipHash.h>
 #include <Common/TTLCachePolicy.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
+#include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
+#include <future>
 #include <base/defines.h> /// chassert
+#include <base/scope_guard.h>
 
 
 namespace ProfileEvents
 {
     extern const Event QueryCacheHits;
     extern const Event QueryCacheMisses;
+    extern const Event QueryCacheWaits;
     extern const Event QueryCacheOnDiskHits;
     extern const Event QueryCacheOnDiskMisses;
     extern const Event QueryCacheOnDiskReadBytes;
@@ -60,13 +69,24 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_writes_to_query_cache;
+    extern const SettingsBool enable_reads_from_query_cache;
     extern const SettingsBool extremes;
     extern const SettingsString obfuscate_seed;
     extern const SettingsUInt64 max_result_bytes;
     extern const SettingsUInt64 max_result_rows;
     extern const SettingsQueryResultCacheNondeterministicFunctionHandling query_cache_nondeterministic_function_handling;
     extern const SettingsQueryResultCacheSystemTableHandling query_cache_system_table_handling;
+    extern const SettingsSeconds query_cache_herd_wait_timeout;
+    extern const SettingsMilliseconds query_cache_min_query_duration;
+    extern const SettingsUInt64 query_cache_min_query_runs;
+    extern const SettingsString query_cache_on_disk_cache_name;
+    extern const SettingsBool query_cache_share_between_users;
     extern const SettingsString query_cache_tag;
+}
+
+namespace FailPoints
+{
+    extern const char query_result_cache_before_buffer[];
 }
 
 namespace ErrorCodes
@@ -93,6 +113,12 @@ struct HasNonDeterministicFunctionsMatcher
         if (data.has_non_deterministic_functions)
             return;
 
+        if (const auto * function = node->as<ASTFunction>(); function && !canBeUserDefinedSQLFunctionCall(*function))
+        {
+            visitFunction(function->name, data, /*can_be_user_defined_sql_function_call=*/ false);
+            return;
+        }
+
         if (const auto * select = node->as<ASTSelectQuery>(); select && select->shuffle)
         {
             data.has_non_deterministic_functions = true;
@@ -100,14 +126,17 @@ struct HasNonDeterministicFunctionsMatcher
         }
 
         if (const auto * function = node->as<ASTFunction>())
-            visitFunction(function->name, data);
+        {
+            if (!isFunctionComposition(*function))
+                visitFunction(function->name, data);
+        }
         /// The function of `APPLY(f)` is a name in the transformer, as the name of a function is in `ASTFunction`:
         /// there is no node of this function among the children. The function of `APPLY(x -> f(x))` is.
         else if (const auto * apply = node->as<ASTColumnsApplyTransformer>(); apply && !apply->func_name.empty())
             visitFunction(apply->func_name, data);
     }
 
-    static void visitFunction(const String & name, Data & data)
+    static void visitFunction(const String & name, Data & data, bool can_be_user_defined_sql_function_call = true)
     {
         /// The `eval` table function hides its real query inside an opaque string argument, so the
         /// generated query cannot be inspected here. Treat it as non-deterministic (and, in
@@ -124,7 +153,7 @@ struct HasNonDeterministicFunctionsMatcher
                 data.has_non_deterministic_functions = true;
             return;
         }
-        if (const auto udf_sql = UserDefinedSQLFunctionFactory::instance().tryGet(name))
+        if (const auto udf_sql = can_be_user_defined_sql_function_call ? UserDefinedSQLFunctionFactory::instance().tryGet(name) : nullptr)
         {
             /// Driver-created executable functions are also persisted in the SQL-object storage,
             /// but their determinism is described by the generated executable UDF configuration checked below.
@@ -135,9 +164,9 @@ struct HasNonDeterministicFunctionsMatcher
                 return;
             }
         }
-        if (const auto udf_executable = UserDefinedExecutableFunctionFactory::tryGet(name, data.context))
+        if (const auto is_deterministic = UserDefinedExecutableFunctionFactory::tryGetIsDeterministic(name, data.context))
         {
-            if (!udf_executable->isDeterministic())
+            if (!*is_deterministic)
                 data.has_non_deterministic_functions = true;
             return;
         }
@@ -555,17 +584,51 @@ ASTPtr removeTableAliases(ASTPtr ast)
     return ast;
 }
 
-/// When `pre_cleaned` is true, the caller has already cloned the AST and stripped planner table
-/// aliases (`removeTableAliases`). Skip both steps to avoid mutating the original AST or running
-/// `removeTableAliases` twice (which would over-strip chains like `__table1.__table2.x` -> `x`).
-IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Settings & settings, const bool is_subquery, const bool pre_cleaned = false)
+/// A subquery can override `max_rows_to_read` and `read_overflow_mode` in its own settings,
+/// but `ReadProgressCallback` still checks limits from the enclosing queries. With `break`
+/// the source can finish successfully after a prefix, which is only reusable under the same limits.
+void hashStorageLimits(SipHash & hash, const StorageLimitsList & storage_limits)
 {
-    if (!pre_cleaned)
+    UInt64 count = 0;
+    for (const auto & limits : storage_limits)
     {
-        ast = ast->clone();
-        if (is_subquery)
-            ast = removeTableAliases(ast);
+        const auto & local = limits.local_limits;
+        const auto & speed = local.speed_limits;
+        /// An extra nesting level without limits should not prevent a cache hit.
+        if (!local.size_limits.hasLimits() && !limits.leaf_limits.hasLimits()
+            && !speed.min_execution_rps && !speed.max_execution_rps && !speed.min_execution_bps && !speed.max_execution_bps
+            && speed.max_execution_time == 0 && speed.max_estimated_execution_time == 0)
+            continue;
+
+        ++count;
+        hash.update(local.mode);
+        hash.update(local.size_limits.max_rows);
+        hash.update(local.size_limits.max_bytes);
+        hash.update(local.size_limits.overflow_mode);
+        hash.update(limits.leaf_limits.max_rows);
+        hash.update(limits.leaf_limits.max_bytes);
+        hash.update(limits.leaf_limits.overflow_mode);
+        hash.update(speed.min_execution_rps);
+        hash.update(speed.max_execution_rps);
+        hash.update(speed.min_execution_bps);
+        hash.update(speed.max_execution_bps);
+        hash.update(speed.max_execution_time.totalMicroseconds());
+        hash.update(speed.max_estimated_execution_time.totalMicroseconds());
+        hash.update(speed.timeout_before_checking_execution_speed.totalMicroseconds());
+        hash.update(local.timeout_overflow_mode);
     }
+    /// Include zero too, so an unrestricted lookup cannot reuse an old on-disk entry that omitted limits.
+    hash.update(count);
+}
+
+std::pair<IASTHash, String> calculateASTHashAndQueryString(
+    ASTPtr ast, const String & current_database, const Settings & settings, const StorageLimitsList * subquery_limits)
+{
+    ast = ast->clone();
+    if (subquery_limits)
+        ast = removeTableAliases(ast);
+    /// Keep the cache-related `SETTINGS` in the query displayed by `system.query_cache`.
+    auto query_string = ast->formatForLogging();
     ast = removeQueryResultCacheSettings(ast);
 
     /// Hash the AST, we must consider aliases (issue #56258)
@@ -592,7 +655,7 @@ IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Set
     /// appear in `settings.changes()`. Non-subquery executions of the same AST typically don't have these in their
     /// changed settings. To ensure cache hits between subquery writes and subquery reads, normalize by always
     /// including the default values of these settings for subqueries.
-    if (is_subquery)
+    if (subquery_limits)
     {
         if (!changed_settings.tryGet("extremes"))
             changed_settings_sorted.push_back({"extremes", settings[Setting::extremes].toString()});
@@ -611,30 +674,10 @@ IASTHash calculateASTHash(ASTPtr ast, const String & current_database, const Set
         hash.update(setting.second);
     }
 
-    return getSipHash128AsPair(hash);
-}
+    if (subquery_limits)
+        hashStorageLimits(hash, *subquery_limits);
 
-String queryStringFromAST(ASTPtr ast)
-{
-    return ast->formatForLogging();
-}
-
-/// For subqueries, clones the AST once, strips aliases, and returns both hash and query string from the cleaned AST.
-/// For non-subqueries, computes hash (which clones internally) and query string from the original AST.
-std::pair<IASTHash, String> calculateASTHashAndQueryString(
-    ASTPtr ast, const String & current_database, const Settings & settings, bool is_subquery)
-{
-    if (is_subquery)
-    {
-        auto cleaned = removeTableAliases(ast->clone());
-        /// Get the query string before `calculateASTHash` mutates the AST (it strips cache-related SETTINGS).
-        auto qs = queryStringFromAST(cleaned);
-        auto hash = calculateASTHash(cleaned, current_database, settings, is_subquery, /*pre_cleaned=*/ true);
-        return {hash, std::move(qs)};
-    }
-    auto hash = calculateASTHash(ast, current_database, settings, is_subquery);
-    auto qs = queryStringFromAST(ast);
-    return {hash, std::move(qs)};
+    return {getSipHash128AsPair(hash), std::move(query_string)};
 }
 
 }
@@ -651,8 +694,8 @@ QueryResultCache::Key::Key(
     std::chrono::time_point<std::chrono::system_clock> created_at_,
     std::chrono::time_point<std::chrono::system_clock> expires_at_,
     bool is_compressed_,
-    bool is_subquery_)
-    : header(header_)
+    const StorageLimitsList * subquery_limits)
+    : header(std::move(header_))
     , user_id(user_id_)
     , current_user_roles(current_user_roles_)
     , is_shared(is_shared_)
@@ -661,11 +704,9 @@ QueryResultCache::Key::Key(
     , is_compressed(is_compressed_)
     , query_id(query_id_)
     , tag(settings[Setting::query_cache_tag])
-    , is_subquery(is_subquery_)
+    , is_subquery(subquery_limits != nullptr)
 {
-    /// For subqueries, both hashing and display need a cloned AST with table aliases stripped.
-    /// Compute both from a single clone via `calculateASTHashAndQueryString`.
-    auto [hash, qs] = calculateASTHashAndQueryString(ast_, current_database, settings, is_subquery_);
+    auto [hash, qs] = calculateASTHashAndQueryString(ast_, current_database, settings, subquery_limits);
     ast_hash = hash;
     query_string = std::move(qs);
 }
@@ -677,7 +718,7 @@ QueryResultCache::Key::Key(
     const String & query_id_,
     std::optional<UUID> user_id_,
     const std::vector<UUID> & current_user_roles_,
-    bool is_subquery_)
+    const StorageLimitsList * subquery_limits)
     : QueryResultCache::Key(
             ast_,
             current_database,
@@ -690,7 +731,7 @@ QueryResultCache::Key::Key(
             std::chrono::system_clock::from_time_t(1),
             std::chrono::system_clock::from_time_t(1),
             false,
-            is_subquery_)
+            subquery_limits)
     /// ^^ dummy values for everything except AST, current database, query_id, user name/roles
 {
 }
@@ -792,6 +833,7 @@ QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & ot
     /// that is ever finalized on the successful in-place build path - buffer the whole result just to
     /// discard it in `finalizeWrite`.
     , skip_insert(other.skip_insert.load())
+    , insert_token(other.insert_token)
 {
 }
 
@@ -799,6 +841,11 @@ void QueryResultCacheWriter::buffer(Chunk && chunk, ChunkType chunk_type)
 {
     if (skip_insert)
         return;
+
+    fiu_do_on(FailPoints::query_result_cache_before_buffer,
+    {
+        FailPointInjection::notifyPauseAndWaitForResume(FailPoints::query_result_cache_before_buffer);
+    });
 
     /// Reading from the query result cache is implemented using processor `SourceFromChunks` which inherits from `ISource`. The latter has
     /// logic which finishes processing (= calls `.finish()` on the output port + returns `Status::Finished`) when the derived class returns
@@ -848,17 +895,21 @@ void QueryResultCacheWriter::markResultIncomplete()
 
 void QueryResultCacheWriter::finalizeWrite()
 {
-    if (skip_insert)
-        return;
-
-    /// Multiple StreamInQueryResultCacheTransform instances (for Main/Totals/Extremes streams) share
-    /// the same writer. The first call finalizes; subsequent calls are no-ops. This is correct because
-    /// all transforms buffer into the same query_result before any of them calls finalizeWrite.
-    /// Early-exit paths below (min_query_runtime, duplicate key, max size) are intentional rejections
-    /// that should not be retried by another transform.
+    /// The main, totals and extremes streams share a writer. All chunks are buffered before
+    /// the first call to `finalizeWrite`, which attempts the insert once for all streams.
     if (was_finalized.exchange(true))
         return;
 
+    /// Release only after the existing pipeline finalization path has attempted the write.
+    /// If the pipeline fails or is discarded, destruction of the last token reports failure.
+    if (!skip_insert)
+        finalizeWriteImpl();
+    if (insert_token)
+        insert_token->finish(true);
+}
+
+void QueryResultCacheWriter::finalizeWriteImpl()
+{
     std::lock_guard lock(mutex);
 
     /// Check some reasons why the entry must not be cached:
@@ -1276,6 +1327,158 @@ QueryResultCacheWriter QueryResultCache::createWriter(
         write_to_memory_cache, on_disk_cache);
 }
 
+struct QueryResultCache::InsertToken::State
+{
+    String subquery_owner;
+    std::promise<bool> result;
+    std::shared_future<bool> completed = result.get_future().share();
+};
+
+void QueryResultCache::InsertToken::finish(bool success) noexcept
+{
+    if (!cache)
+        return;
+    std::lock_guard lock(cache->mutex);
+    if (!state)
+        return;
+
+    /// A clear may have detached this computation and a new query may already own the same key.
+    if (auto it = cache->pending_inserts.find(id); it != cache->pending_inserts.end() && it->second == state)
+        cache->pending_inserts.erase(it);
+    if (!state->subquery_owner.empty())
+    {
+        auto it = cache->subquery_inserts_by_query.find(state->subquery_owner);
+        chassert(it != cache->subquery_inserts_by_query.end() && it->second > 0);
+        if (--it->second == 0)
+            cache->subquery_inserts_by_query.erase(it);
+    }
+    state->result.set_value(success);
+    state.reset();
+}
+
+bool QueryResultCache::waitForInsert(
+    const Key & key, const ASTPtr & ast, const ContextPtr & context, const QueryResultCacheOnDiskPtr & on_disk_cache,
+    std::shared_ptr<InsertToken> & owner)
+{
+    const auto & settings = context->getSettingsRef();
+    /// Run-count and duration thresholds can prevent a write. In particular, each run must still count toward the threshold.
+    const auto timeout = saturatedMicroseconds(settings[Setting::query_cache_herd_wait_timeout].totalMicroseconds());
+    if (timeout.count() == 0 || settings[Setting::query_cache_min_query_runs] != 0
+        || settings[Setting::query_cache_min_query_duration].totalMilliseconds() != 0)
+        return false;
+
+    const auto query_context = key.is_subquery && context->hasQueryContext() ? context->getQueryContext() : context;
+    const auto process = query_context->getProcessListElement();
+    const auto & query_id = query_context->getClientInfo().current_query_id;
+    if (key.is_subquery)
+    {
+        /// Plans built for `EXPLAIN` and `DESCRIBE` do not execute the subquery. Only the initial query
+        /// thread can poll the client for cancellation while planning.
+        const auto group = CurrentThread::getGroup();
+        if (!process || process->getQueryKind() != IAST::QueryKind::Select || query_id.empty()
+            || !group || group->master_thread_id != CurrentThread::get().thread_id)
+            return false;
+    }
+
+    /// Only wait for an execution that can populate a backend we read from.
+    const bool memory = settings[Setting::enable_reads_from_query_cache] && canWriteToQueryResultCacheInMemory(context);
+    const bool disk = on_disk_cache && on_disk_cache->readsEnabled() && canWriteToQueryResultCacheOnDisk(context, on_disk_cache);
+    if (!memory && !disk)
+        return false;
+
+    /// Skip queries known to be uncacheable. Leave errors to `checkCanWriteQueryResultCache` after planning.
+    if (settings[Setting::query_cache_nondeterministic_function_handling] != QueryResultCacheNondeterministicFunctionHandling::Save
+        && astContainsNonDeterministicFunctions(ast, context))
+        return false;
+    if (settings[Setting::query_cache_system_table_handling] != QueryResultCacheSystemTableHandling::Save
+        && astContainsSystemTables(ast, context))
+        return false;
+
+    /// The result hash omits the backend and access metadata. Keep unrelated misses independent.
+    SipHash hash;
+    hash.update(key.ast_hash.low64);
+    hash.update(key.ast_hash.high64);
+    hash.update(key.is_subquery);
+    hash.update(memory);
+    hash.update(disk);
+    const bool shared = settings[Setting::query_cache_share_between_users];
+    hash.update(shared);
+    if (!shared)
+    {
+        hash.update(key.user_id.has_value());
+        if (key.user_id)
+            hash.update(*key.user_id);
+        hash.update(key.current_user_roles.size());
+        for (const auto & role : key.current_user_roles)
+            hash.update(role);
+    }
+    if (disk)
+        hash.update(settings[Setting::query_cache_on_disk_cache_name].value);
+    const auto id = hash.get128();
+
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto connected = query_context->getClientConnectedCallback();
+    const auto cancel = query_context->getInteractiveCancelCallback();
+    auto self = context->getQueryResultCache();
+    chassert(self.get() == this && !owner);
+    while (std::chrono::steady_clock::now() < deadline)
+    {
+        std::shared_future<bool> completed;
+        {
+            std::lock_guard lock(mutex);
+            auto it = pending_inserts.find(id);
+            if (it == pending_inserts.end())
+            {
+                owner = std::make_shared<InsertToken>();
+                owner->id = id;
+                owner->state = std::make_shared<InsertToken::State>();
+                pending_inserts.emplace(id, owner->state);
+                if (key.is_subquery)
+                {
+                    auto rollback = make_scope_fail([&] TSA_REQUIRES(mutex)
+                    {
+                        pending_inserts.erase(id);
+                    });
+                    owner->state->subquery_owner = query_id;
+                    ++subquery_inserts_by_query[query_id];
+                }
+                /// Arm cleanup only after the last potentially throwing allocation.
+                owner->cache = std::move(self);
+                return true;
+            }
+            /// Planning cannot finish if we wait on ourselves, or if two queries plan the same
+            /// subqueries in opposite orders and each waits for the other's first subquery.
+            if (key.is_subquery && subquery_inserts_by_query.contains(query_id))
+                return false;
+            completed = it->second->completed;
+        }
+
+        ProfileEvents::increment(ProfileEvents::QueryCacheWaits);
+        while (true)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                return false;
+            const auto status = completed.wait_until(std::min(deadline, now + std::chrono::milliseconds(100)));
+
+            /// Native cancellation packets and HTTP disconnects need polling even before the pipeline starts.
+            if (connected && !connected())
+                query_context->killCurrentQuery();
+            if (process && !process->checkTimeLimit())
+                return false;
+            if (cancel && cancel())
+                return false;
+            if (status == std::future_status::ready)
+                break;
+        }
+        /// Retry ownership only after failure. A successful but uncacheable result (e.g. too large)
+        /// would otherwise serialize the waiters behind executions that cannot populate the cache.
+        if (completed.get())
+            return true;
+    }
+    return false;
+}
+
 void QueryResultCache::clear(const std::optional<String> & tag)
 {
     if (tag)
@@ -1290,6 +1493,9 @@ void QueryResultCache::clear(const std::optional<String> & tag)
 
     std::lock_guard lock(mutex);
     times_executed.clear();
+    /// Existing waiters retain their state and the owners must still avoid circular waits.
+    /// The tokens themselves remove their counts from `subquery_inserts_by_query` on completion.
+    pending_inserts.clear();
 }
 
 bool QueryResultCache::canStoreEntries() const
@@ -1332,7 +1538,9 @@ size_t QueryResultCache::count() const
 size_t QueryResultCache::recordQueryRun(const Key & key)
 {
     std::lock_guard lock(mutex);
-    size_t times = ++times_executed[key];
+    size_t & key_times = times_executed[key];
+    ++key_times;
+    size_t times = key_times;
     // Regularly drop times_executed to avoid DOS-by-unlimited-growth.
     static constexpr auto TIMES_EXECUTED_MAX_SIZE = 10'000uz;
     if (times_executed.size() > TIMES_EXECUTED_MAX_SIZE)

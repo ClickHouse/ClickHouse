@@ -283,6 +283,7 @@ StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_datab
 
     const auto access = context->getAccess();
     const bool check_access_for_tables = !access->isGranted(AccessType::SHOW_TABLES);
+    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
 
     {
         Databases databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
@@ -296,6 +297,9 @@ StoragesInfoStream::StoragesInfoStream(std::optional<ActionsDAG> filter_by_datab
             if (database.second->isExternal())
                 continue;
             if (database_name_filter && !database_name_filter(database.first))
+                continue;
+            /// Names the user may not SHOW never reach the query's condition.
+            if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database.first))
                 continue;
             database_column_mut->insert(database.first);
         }
@@ -497,7 +501,8 @@ Chunk SystemPartsSource::generate()
         }
         else
         {
-            const size_t part_index = next_part++;
+            const size_t part_index = next_part;
+            ++next_part;
             storage->processPart(context, columns, columns_mask, info, parts[part_index], parts_states[part_index], has_state_column, *storage_state);
         }
 

@@ -1,0 +1,12 @@
+left	a	2	10
+left_desc	b	1	20
+right	a	2	10
+collate	a	2	10
+same_type_plan	2
+same_type	a	10	100
+widened_key_plan	1
+other_column_plan	2
+read_in_order	a	2	10
+read_in_order_no_top_k	a	2	10
+read_in_order_default	a	2	10
+chain	a	2	10

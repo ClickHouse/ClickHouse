@@ -15,6 +15,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 
 
@@ -252,7 +253,7 @@ std::optional<MutationCommand> MutationCommand::parse(
 
         res.type = FREEZE_COLUMN_DEFAULT;
         res.column_name = frozen_column.name;
-        res.data_type = DataTypeFactory::instance().get(frozen_column.getType());
+        res.data_type = getStoredDataType(frozen_column.getType());
         if (auto default_expression = frozen_column.getDefaultExpression())
             res.default_expression = default_expression->formatWithSecretsOneLine();
         return res;
@@ -268,7 +269,7 @@ std::optional<MutationCommand> MutationCommand::parse(
         {
             res.type = MutationCommand::Type::READ_COLUMN;
             res.column_name = ast_col_decl.name;
-            res.data_type = DataTypeFactory::instance().get(ast_col_decl.getType());
+            res.data_type = getStoredDataType(ast_col_decl.getType());
             return res;
         }
 

@@ -129,7 +129,7 @@ Range HiveORCFile::buildRange(const ORC::Proto::ColumnStatistics * col_stats)
 
 void HiveORCFile::prepareReader()
 {
-    in = std::make_unique<ReadBufferFromHDFS>(createHDFSClient(namenode_url, getContext()->getGlobalContext()->getConfigRef()), namenode_url, path, getContext()->getReadSettings());
+    in = std::make_unique<ReadBufferFromHDFS>(createHDFSClient(namenode_url, getContext()->getGlobalContext()->getConfigRefSlow()), namenode_url, path, getContext()->getReadSettings());
     auto format_settings = getFormatSettings(getContext());
     std::atomic<int> is_stopped{0};
     reader = createORCReader(asORCInputStream(*in, format_settings, /*use_prefetch=*/false, is_stopped), ORC::ReaderOptions{});
@@ -245,7 +245,7 @@ bool HiveParquetFile::useSplitMinMaxIndex() const
 
 void HiveParquetFile::prepareReader()
 {
-    in = std::make_unique<ReadBufferFromHDFS>(createHDFSClient(namenode_url, getContext()->getGlobalContext()->getConfigRef()), namenode_url, path, getContext()->getReadSettings());
+    in = std::make_unique<ReadBufferFromHDFS>(createHDFSClient(namenode_url, getContext()->getGlobalContext()->getConfigRefSlow()), namenode_url, path, getContext()->getReadSettings());
     metadata = Parquet::FooterMetadata::read(*in, getFormatSettings(getContext()));
 }
 

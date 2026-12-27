@@ -16,7 +16,10 @@ using IColumnPermutation = PaddedPODArray<size_t>;
 size_t estimateSortingWorkspace(size_t rows);
 
 /// Sort one block by `description`. If limit != 0, then the partial sort of the first `limit` rows is produced.
-void sortBlock(Block & block, const SortDescription & description, UInt64 limit = 0, IColumn::PermutationSortStability stability = IColumn::PermutationSortStability::Unstable);
+/// with_ties also keeps the rows equal to the last of the first limit rows
+void sortBlock(
+    Block & block, const SortDescription & description, UInt64 limit = 0,
+    IColumn::PermutationSortStability stability = IColumn::PermutationSortStability::Unstable, bool with_ties = false);
 
 /// Sorts the block by `description` and keeps the first `group_limit` rows of each sort key, which must be
 /// positive. Stable sorting retains the earliest input rows of each key. Dropped rows are removed from the

@@ -277,7 +277,7 @@ static void testServerSideEncryption(
     RequestFn do_request,
     String server_side_encryption_customer_key_base64,
     DB::S3::ServerSideEncryptionKMSConfig sse_kms_config,
-    String expected_headers,
+    const String & expected_headers,
     bool is_s3express_bucket = false)
 {
     TestPocoHTTPServer http;
@@ -1030,7 +1030,7 @@ void validateCredential(const std::string_view credential_string, const std::str
 }
 
 void validateAssumeRoleQueryParams(
-    const Poco::URI::QueryParameters query_params,
+    const Poco::URI::QueryParameters & query_params,
     const std::string_view expected_role_arn,
     const std::string_view expected_role_session_name,
     const std::string_view expected_external_id = "",
@@ -1537,9 +1537,10 @@ TEST(IOTestAwsS3Client, WebIdentityStsClientUsesClientRegion)
 {
     /// The provider is cached per process, so use a new role each time to make the constructor run.
     static int run = 0;
+    ++run;
     /// The token file is only read on the first request, which this test does not make.
     ScopedEnvVarForAwsS3ClientTests role_env(
-        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_region_" + std::to_string(++run));
+        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_region_" + std::to_string(run));
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_sts_region");
     ScopedEnvVarForAwsS3ClientTests region_env("AWS_DEFAULT_REGION", "");
 
@@ -1616,8 +1617,9 @@ TEST(IOTestAwsS3Client, WebIdentityStsRegionOfClientIsUsedOnlyWhileItsEndpointIs
 
     /// The provider is cached per process, so use a new role each time to make the constructor run.
     static int run = 0;
+    ++run;
     ScopedEnvVarForAwsS3ClientTests role_env(
-        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_allowed_hosts_" + std::to_string(++run));
+        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_allowed_hosts_" + std::to_string(run));
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_sts_allowed_hosts");
     ScopedEnvVarForAwsS3ClientTests region_env("AWS_DEFAULT_REGION", "");
     ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", "");
@@ -1661,8 +1663,9 @@ TEST(IOTestAwsS3Client, WebIdentityStsConfiguredRegionDoesNotDependOnAllowedHost
     using Provider = DB::S3::AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider;
 
     static int run = 0;
+    ++run;
     ScopedEnvVarForAwsS3ClientTests role_env(
-        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_configured_region_" + std::to_string(++run));
+        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_configured_region_" + std::to_string(run));
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_sts_configured_region");
     ScopedEnvVarForAwsS3ClientTests region_env("AWS_DEFAULT_REGION", "eu-central-1");
     ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", "");
@@ -1684,8 +1687,9 @@ TEST(IOTestAwsS3Client, WebIdentityStsProvidersAreNotSharedBetweenRemoteHostFilt
 
     /// The provider is cached per process, so use a new role each time to make the constructor run.
     static int run = 0;
+    ++run;
     ScopedEnvVarForAwsS3ClientTests role_env(
-        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_two_filters_" + std::to_string(++run));
+        "AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/clickhouse_web_identity_sts_two_filters_" + std::to_string(run));
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_sts_two_filters");
     ScopedEnvVarForAwsS3ClientTests region_env("AWS_DEFAULT_REGION", "");
     ScopedEnvVarForAwsS3ClientTests sts_endpoint_env("AWS_ENDPOINT_URL_STS", "");
@@ -2566,7 +2570,6 @@ void runFibersAndReleaseWhenAllStarted(size_t fiber_count, Poco::Event & release
 /// `SetNeedRefresh` waits for the refresh, so the next lookup asks STS again.
 TEST(IOTestAwsS3Client, WebIdentityInvalidationDuringRefreshIsKept)
 {
-    /// The provider is created after the scheduler, so its `Silk::FiberMutex` is a fiber mutex.
     initializeFiberSchedulerForTests();
 
     Poco::Event sts_entered(/* autoReset = */ false);
@@ -2703,7 +2706,6 @@ namespace DB::ErrorCodes
 /// an unsigned request would be answered with `AccessDenied`, which hides the real cause.
 TEST(IOTestAwsS3Client, WebIdentityRefreshWithoutTokenFileFailsOnlyInFiber)
 {
-    /// `Silk::FiberMutex` of the provider is chosen when it is constructed.
     initializeFiberSchedulerForTests();
 
     static const DB::RemoteHostFilter remote_host_filter;
@@ -2911,7 +2913,6 @@ std::shared_ptr<DB::S3::Client> createAssumeRoleTestClient(
 /// The client gets the first credentials when it is created; a refresh from a fiber is covered by the `ExpiredToken` test.
 TEST(IOTestAwsS3Client, AssumeRoleSignsRequestFromFiber)
 {
-    /// Providers and clients are created after the scheduler, so their `Silk::FiberMutex` is a fiber mutex.
     initializeFiberSchedulerForTests();
 
     /// A server thread writes it and the test reads it, so it is guarded: a fiber does its socket I/O through the
@@ -3085,7 +3086,7 @@ std::unique_ptr<DB::S3::AWSInstanceProfileCredentialsProvider> createInstancePro
 
 }
 
-/// EC2 IMDS in fibers: concurrent callers wait on the provider's `Silk::FiberMutex` while the first one is suspended in
+/// EC2 IMDS in fibers: concurrent callers wait on the provider's mutex while the first one is suspended in
 /// IMDS I/O, which is held until all fibers have started, and all of them get the credentials of one refresh.
 TEST(IOTestAwsS3Client, InstanceProfileCredentialsInConcurrentFibers)
 {

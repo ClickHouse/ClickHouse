@@ -12,7 +12,7 @@
 #include <Access/Role.h>
 #include <Access/User.h>
 #include <Interpreters/Context.h>
-#include <boost/range/algorithm_ext/push_back.hpp>
+#include <algorithm>
 
 
 namespace DB
@@ -49,17 +49,23 @@ void StorageSystemRoleGrants::fillData(MutableColumns & res_columns, ContextPtr 
         context->checkAccess(AccessType::SHOW_USERS | AccessType::SHOW_ROLES);
 
     std::vector<UUID> ids = access_control.findAll<User>();
-    boost::range::push_back(ids, access_control.findAll<Role>());
+    ids.append_range(access_control.findAll<Role>());
 
     size_t column_index = 0;
     auto & column_user_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_user_name_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
+    auto & column_user_name_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
     auto & column_role_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
-    auto & column_role_name_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
-    auto & column_granted_role_name = assert_cast<ColumnString &>(*res_columns[column_index++]);
-    auto & column_granted_role_id = assert_cast<ColumnUUID &>(*res_columns[column_index++]).getData();
-    auto & column_is_default = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
-    auto & column_admin_option = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_role_name_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index]).getNullMapData();
+    ++column_index;
+    auto & column_granted_role_name = assert_cast<ColumnString &>(*res_columns[column_index]);
+    ++column_index;
+    auto & column_granted_role_id = assert_cast<ColumnUUID &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_is_default = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
+    auto & column_admin_option = assert_cast<ColumnUInt8 &>(*res_columns[column_index]).getData();
+    ++column_index;
 
     auto add_row = [&](const String & grantee_name,
                        AccessEntityType grantee_type,

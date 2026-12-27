@@ -31,7 +31,8 @@ void CodecSelectorSampled::beginBlock(UInt32 source_size_)
     std::ranges::fill(sizes, 0u);
     source_size = source_size_;
 
-    const UInt64 block = block_index++;
+    const UInt64 block = block_index;
+    ++block_index;
     /// intHash64(block / selection_period) s.t. we get same hash for each block in the window.
     in_sample = block % selection_period == intHash64(block / selection_period) % selection_period;
 }

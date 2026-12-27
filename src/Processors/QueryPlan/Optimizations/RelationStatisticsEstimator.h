@@ -21,6 +21,9 @@ struct RelationStatsOptions
     /// finds already has, or from that read's last `selectRangesToReadForEstimation`, and without either it has no
     /// estimate.
     const FindSingleNodeRead * find_single_node_read = nullptr;
+    /// If false, a read without an analysis of its own is not analyzed here either: its statistics come from the parts
+    /// that partition pruning keeps.
+    bool analyze_reads = true;
 };
 
 /// Estimate the number of rows and per-column statistics of the relation produced by the subtree

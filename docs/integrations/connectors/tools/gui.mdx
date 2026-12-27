@@ -1,7 +1,6 @@
 ---
 description: 'List of third-party GUI tools and applications for working with ClickHouse'
 sidebarTitle: 'Visual Interfaces'
-slug: /interfaces/third-party/gui
 title: 'Visual Interfaces from Third-party Developers'
 doc_type: 'reference'
 ---
@@ -324,7 +323,7 @@ Features:
 
 <Accordion title="clickhouse-plantuml">
 
-[cickhouse-plantuml](https://pypi.org/project/clickhouse-plantuml/) is a script to generate [PlantUML](https://plantuml.com/) diagram of tables' schemes.
+[clickhouse-plantuml](https://pypi.org/project/clickhouse-plantuml/) is a script to generate [PlantUML](https://plantuml.com/) diagram of tables' schemes.
 
 </Accordion>
 
@@ -839,5 +838,55 @@ Features:
 - MCP server and plugin for coding agents such as Claude Code, Codex, and Cursor, with read-only reads and production changes staged for review.
 
 A free 7-day trial is available, followed by a one-time license.
+
+</Accordion>
+
+<Accordion title="Termalin">
+
+[Termalin](https://termal.in/database-client/) is an SSH client for Windows, macOS, and Linux with a built-in database client; ClickHouse is one of the thirteen engines it supports, alongside PostgreSQL, MySQL, MongoDB, Redis, and others.
+
+Features:
+
+- Connects over the HTTP interface (port `8123` by default), with HTTPS when TLS is required.
+- Lists databases, tables with their engine and row count from `system.tables`, and columns from `system.columns`.
+- SQL editor with results in a grid.
+- Pre-1.0 software (version 0.1.x).
+- A ClickHouse server bound to localhost on a remote machine is reached through an SSH tunnel that the app opens itself, or through Termalin's Connector agent with no inbound port.
+- Optional MCP server for AI assistants such as Claude Code, Codex, and Cursor. By default their queries run with `readonly=2`, and only `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXISTS`, and `EXPLAIN` statements are passed; writes are possible only where the owner has given the assistant full access to that server.
+
+The desktop app, database client included, is free. Opening the same connections in a browser through Termalin's web cabinet needs a paid plan.
+
+</Accordion>
+
+<Accordion title="ZephyrQL">
+
+[ZephyrQL](https://zephyrql.com/clickhouse-gui-client/) is a native desktop SQL client for Windows, with a Linux preview. It supports ClickHouse alongside PostgreSQL, MySQL, MariaDB, SQL Server, Firebird, and SQLite.
+
+Features:
+
+- Connects over the HTTP interface, with HTTPS, a CA file, and a client certificate.
+- Shows the engine, sorting, primary, partition, and sampling keys, sizes, and the `CREATE` statement of a table in one view.
+- Lists parts by partition, and detaches, attaches, and drops partitions with the statements shown first.
+- Edits rows of `MergeTree` tables in a grid. Cell edits use lightweight `UPDATE` and need two table settings.
+- Sends `KILL QUERY` when a query is stopped.
+- Copies tables or query results between ClickHouse and the other databases, with a preview of every column type.
+- Optional MCP server for AI assistants, off by default and set per connection. Read-only access runs with `readonly=1`.
+
+SSH tunnels and macOS are not supported yet. A free 7-day trial is available, followed by a yearly license.
+
+</Accordion>
+
+<Accordion title="DbSchema">
+
+[DbSchema](https://dbschema.com/databases/clickhouse/) is a desktop database design tool and SQL client for Windows, macOS, and Linux with ClickHouse support, alongside many other SQL and NoSQL databases.
+
+Features:
+
+- Connects over JDBC using the HTTP interface, and to ClickHouse Cloud through its HTTPS endpoint. The ClickHouse JDBC driver downloads itself on the first connection.
+- Reverse-engineers tables and materialized views into an ER diagram.
+- SQL editor with syntax highlighting and results in a grid.
+- Query Builder that generates ClickHouse-compatible SQL.
+
+A free Community Edition is available, with paid editions for additional features such as schema synchronization and documentation generation. All features can be tried for 15 days.
 
 </Accordion>
