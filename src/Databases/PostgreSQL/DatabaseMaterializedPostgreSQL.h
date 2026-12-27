@@ -110,6 +110,9 @@ public:
     /// database resumes replicating instead of staying mounted but silently dead. Idempotent.
     void onDropDatabaseFailed(ContextPtr local_context) override;
 
+    /// A DROP must also drop the nested table and update the replication state, which needs the storage.
+    ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & /*name*/) const override { return nullptr; }
+
     void drop(ContextPtr local_context) override;
 
     bool hasReplicationThread() const override { return true; }

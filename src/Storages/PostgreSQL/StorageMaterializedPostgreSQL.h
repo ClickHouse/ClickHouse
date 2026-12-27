@@ -89,6 +89,7 @@ public:
     String getName() const override { return "MaterializedPostgreSQL"; }
     bool hasUnreplicatedTableDataOnDisk() const override { return true; }
 
+    void startup() override;
     void shutdown(bool is_drop) override;
 
     /// In a coordinated MaterializedPostgreSQL database, dynamically adding/removing a table mutates the

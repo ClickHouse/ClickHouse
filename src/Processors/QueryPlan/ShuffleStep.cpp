@@ -174,7 +174,9 @@ void ShuffleStep::transformPipeline(QueryPipelineBuilder & pipeline, const Build
         {
             if (stream_type != QueryPipelineBuilder::StreamType::Main)
                 return totals_transform(header);
-            return std::make_shared<ShuffleTransform>(header, output_header, key_description, max_block_size, range_index++, num_ranges);
+            const size_t current_range_index = range_index;
+            ++range_index;
+            return std::make_shared<ShuffleTransform>(header, output_header, key_description, max_block_size, current_range_index, num_ranges);
         });
 
     if (pipeline.getNumStreams() > 1)

@@ -13,7 +13,7 @@
             l_shipdate Date, l_commitdate Date, l_receiptdate Date,
             l_shipinstruct String, l_shipmode String, l_comment String
         )
-        ENGINE = {engine_function_wr_large}
+        ENGINE = {engine_function_wr_large} SETTINGS compatibility = '26.11'
     </create_query>
     <create_query>INSERT INTO {database}.wr_large SELECT * FROM tpch10.lineitem LIMIT 100000 SETTINGS max_threads = 1, max_insert_threads = 1, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0</create_query>
 
@@ -36,7 +36,7 @@
             l_shipdate Date, l_commitdate Date, l_receiptdate Date,
             l_shipinstruct String, l_shipmode String, l_comment String
         )
-        ENGINE = {engine_function_wr_small}
+        ENGINE = {engine_function_wr_small} SETTINGS compatibility = '26.11'
     </create_query>
     <create_query>INSERT INTO {database}.wr_small SELECT * FROM tpch10.lineitem LIMIT 100000 SETTINGS max_threads = 1, max_insert_threads = 1, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0</create_query>
 
@@ -55,7 +55,7 @@
             l_shipdate Date, l_commitdate Date, l_receiptdate Date,
             l_shipinstruct String, l_shipmode String, l_comment String
         )
-        ENGINE = {engine_function_wr_planned}
+        ENGINE = {engine_function_wr_planned} SETTINGS compatibility = '26.11'
     </create_query>
     <create_query>INSERT INTO {database}.wr_planned SELECT * FROM tpch10.lineitem LIMIT 0, 100000 SETTINGS max_threads = 1, max_insert_threads = 1, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0</create_query>
     <create_query>INSERT INTO {database}.wr_planned SELECT * FROM tpch10.lineitem LIMIT 100000, 100000 SETTINGS max_threads = 1, max_insert_threads = 1, min_insert_block_size_rows = 100000, min_insert_block_size_bytes = 0</create_query>
