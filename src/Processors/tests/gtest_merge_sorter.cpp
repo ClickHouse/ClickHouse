@@ -859,9 +859,8 @@ TEST(MergeSorter, ReplicatedSparsePayloadKeepsReusingItsRows)
 
 TEST(MergeSorter, InterleavedSparsePayloadRowsGoInOrder)
 {
-    /// Every chunk holds the same keys, so the merge takes one row of a chunk after another, as a top-N sort with
-    /// a limit almost as large as the input does. A value tells its key and its chunk; every third row of a chunk
-    /// has one.
+    /// Every chunk holds the same keys, so the merge takes one row of a chunk after another. A value tells its key
+    /// and its chunk; every third row of a chunk has one.
     constexpr size_t keys = 40;
     constexpr size_t chunks_number = 8;
     constexpr size_t limit = keys * chunks_number - 7;

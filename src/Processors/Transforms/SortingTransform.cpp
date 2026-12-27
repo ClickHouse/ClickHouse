@@ -59,10 +59,8 @@ void insertDefaults(IColumn & merged, size_t & defaults)
     defaults = 0;
 }
 
-/// Appends the rows [start, start + length) of a column holding a sparse one to `merged`, a full column of the same
-/// structure, with no temporary: the default rows of a sparse column are counted up in `defaults` for one call, its
-/// other rows are copied in the stretches they come in; the fields of a `Tuple` the same way, the full ones with one
-/// call each.
+/// Appends the rows [start, start + length) of a column holding a sparse one to the full column `merged`, with no
+/// temporary: the default rows are counted up in `defaults`, the other rows are copied as they come.
 void insertRowsFromSparse(IColumn & merged, const IColumn & column, size_t start, size_t length, size_t & defaults)
 {
     if (const auto * sparse = checkAndGetColumn<ColumnSparse>(&column))
