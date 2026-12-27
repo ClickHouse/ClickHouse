@@ -76,7 +76,10 @@ public:
     [[nodiscard]] String getName() const override { return "groupUniqArray"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     /// `final` devirtualizes the per-row call in addBatchSinglePlace (this class has subclasses).
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const final
@@ -214,7 +217,10 @@ public:
     [[nodiscard]] String getName() const override { return "groupUniqArray"; }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -312,7 +318,11 @@ public:
         size_t old_size = data_to.size();
         data_to.resize(old_size + size);
         T * out = data_to.data() + old_size;
-        data.forEach([&](UInt8 idx) { *out++ = static_cast<T>(idx); });
+        data.forEach([&](UInt8 idx)
+        {
+            *out = static_cast<T>(idx);
+            ++out;
+        });
     }
 };
 
@@ -358,7 +368,10 @@ public:
     {
         return true;
     }
-    [[nodiscard]] bool ignoresRepeatedValues() const override { return true; }
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
@@ -497,7 +510,7 @@ IAggregateFunction * createWithExtraTypes(const DataTypePtr & argument_type, TAr
 }
 
 template <typename HasLimit, typename ... TArgs>
-inline AggregateFunctionPtr createAggregateFunctionGroupUniqArrayImpl(const std::string & name, const DataTypePtr & argument_type, TArgs ... args)
+inline AggregateFunctionPtr createAggregateFunctionGroupUniqArrayImpl(const std::string & name, const DataTypePtr & argument_type, const TArgs &... args)
 {
     /// Must precede createWithNumericType, which also matches these types.
     WhichDataType which(argument_type);

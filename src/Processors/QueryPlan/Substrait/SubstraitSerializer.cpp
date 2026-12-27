@@ -14,7 +14,7 @@
 #include <Interpreters/JoinExpressionActions.h>
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/JoinUtils.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -376,7 +376,8 @@ std::expected<substrait::Plan, SubstraitBlockingSteps> SubstraitPlanSerializer::
     {
         if (auto & top = stack.back(); top.next_child < top.node->children.size())
         {
-            const auto * child = top.node->children[top.next_child++];
+            const auto * child = top.node->children[top.next_child];
+            ++top.next_child;
             stack.push_back({.node = child});
             continue;
         }
