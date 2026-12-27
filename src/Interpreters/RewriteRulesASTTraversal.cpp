@@ -1,4 +1,9 @@
 #include <Interpreters/RewriteRulesASTTraversal.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/forEachNonChildSemanticAST.h>
 #include <Parsers/ASTLiteral.h>
@@ -11,6 +16,7 @@
 #include <Interpreters/ClientInfo.h>
 #include <Common/StringUtils.h>
 #include <Core/Settings.h>
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <optional>
@@ -50,10 +56,11 @@ namespace
 /// `Int64` field, `{p:UInt128}` a `UInt128` one), while the parser gives an integer literal the
 /// narrowest kind: `UInt64` if it is not negative, `Int64` otherwise. The tree hash folds in the kind,
 /// so a rule written against `42` would not match `42` supplied as `{p:Int64}`. An integer value
-/// that a written literal could have is therefore given the kind the parser would give it.
-ASTPtr normalizeIntegerLiteral(const ASTPtr & node)
+/// that a written literal could have is therefore given the kind the parser would give it, also
+/// inside the elements of an `Array` or a `Tuple` (`{a:Array(Int64)}` must match `[42]`).
+/// Returns nothing if the value is already in that form.
+std::optional<Field> normalizeIntegerField(const Field & value)
 {
-    const Field & value = node->as<ASTLiteral>()->value;
     std::optional<Field> normalized;
     auto normalize = [&]<typename T>(const T & x)
     {
@@ -68,6 +75,21 @@ ASTPtr normalizeIntegerLiteral(const ASTPtr & node)
         else if (x < 0 && x >= T(std::numeric_limits<Int64>::min()))
             normalized = Field(static_cast<Int64>(x));
     };
+    auto normalize_elements = [&]<typename Container>(const Container & elements)
+    {
+        std::optional<Container> res;
+        for (size_t i = 0; i < elements.size(); ++i)
+        {
+            auto element = normalizeIntegerField(elements[i]);
+            if (!element)
+                continue;
+            if (!res)
+                res.emplace(elements);
+            (*res)[i] = std::move(*element);
+        }
+        if (res)
+            normalized = Field(std::move(*res));
+    };
     switch (value.getType())
     {
         case Field::Types::Int64: normalize(value.safeGet<Int64>()); break;
@@ -77,13 +99,45 @@ ASTPtr normalizeIntegerLiteral(const ASTPtr & node)
         case Field::Types::Int256: normalize(value.safeGet<Int256>()); break;
         case Field::Types::UInt512: normalize(value.safeGet<UInt512>()); break;
         case Field::Types::Int512: normalize(value.safeGet<Int512>()); break;
+        case Field::Types::Array: normalize_elements(value.safeGet<Array>()); break;
+        case Field::Types::Tuple: normalize_elements(value.safeGet<Tuple>()); break;
         default: break;
     }
-    if (!normalized || normalized->getType() == value.getType())
+    return normalized;
+}
+
+ASTPtr normalizeIntegerLiteral(const ASTPtr & node)
+{
+    auto normalized = normalizeIntegerField(node->as<ASTLiteral>()->value);
+    if (!normalized)
         return node;
     ASTPtr res = node->clone();
     res->as<ASTLiteral>()->value = std::move(*normalized);
     return res;
+}
+
+/// Whether the literal of a typed query parameter of this type means the same as a written literal with
+/// the same `Field`. A `Date` is substituted as its day number, an `IPv4` or a `Bool` as its text, and so on:
+/// such a value is not the integer or the string a rule template spells, so it must not match one.
+bool isTypeOfPlainLiteral(const IDataType & type)
+{
+    if (type.getCustomName() || type.getCustomSerialization())
+        return false;
+    WhichDataType which(type);
+    if (which.isNullable())
+        return isTypeOfPlainLiteral(*assert_cast<const DataTypeNullable &>(type).getNestedType());
+    if (which.isLowCardinality())
+        return isTypeOfPlainLiteral(*assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType());
+    if (which.isArray())
+        return isTypeOfPlainLiteral(*assert_cast<const DataTypeArray &>(type).getNestedType());
+    if (which.isTuple())
+    {
+        for (const auto & element : assert_cast<const DataTypeTuple &>(type).getElements())
+            if (!isTypeOfPlainLiteral(*element))
+                return false;
+        return true;
+    }
+    return which.isInteger() || which.isFloat() || which.isDecimal() || which.isStringOrFixedString();
 }
 
 /// A typed (non-`String`) query parameter is not substituted as a bare literal: `makeASTForQueryParameter`
@@ -101,9 +155,13 @@ ASTPtr normalizeIntegerLiteral(const ASTPtr & node)
 /// e.g. `_CAST(256, 'UInt8')` or a Nullable/Enum/Date cast. Such a call therefore matches only a
 /// template that spells out the same `_CAST` call.
 ///
-/// A `DateTime64` / `Time64` parameter is substituted as two nested marked wrappers
-/// (`_CAST(_CAST(<literal>, 'Decimal(38, S)'), '<type>')`, see `needExactLiteral`), so the whole
-/// chain of marked wrappers is unwrapped down to the literal.
+/// Only a parameter of a type whose literal means the same as a written literal is unwrapped
+/// (`isTypeOfPlainLiteral`): integers, floats, decimals, strings, and `Nullable`, `LowCardinality`,
+/// `Array` and `Tuple` of them. A `{d:Date}` is substituted as its day number, and unwrapping it would
+/// let a rule for `SELECT 19723` (or `{x:Int}`) match `SELECT {d:Date}`. Such a parameter, and a
+/// `DateTime64` / `Time64` one (substituted as the chain `_CAST(_CAST(<literal>, 'Decimal(38, S)'), '<type>')`,
+/// see `needExactLiteral`), matches only an `Expression` placeholder. A chain of marked wrappers of
+/// plain types is unwrapped down to the literal.
 ASTPtr unwrapQueryParameterCast(const ASTPtr & node)
 {
     ASTPtr current = node;
@@ -111,7 +169,11 @@ ASTPtr unwrapQueryParameterCast(const ASTPtr & node)
     {
         const auto * func = current->as<ASTFunction>();
         if (!func || !func->isQueryParameterSubstitution() || func->name != "_CAST" || !func->arguments
-            || func->arguments->children.size() != 2 || !func->arguments->children[1]->as<ASTLiteral>())
+            || func->arguments->children.size() != 2)
+            break;
+        const auto * type_literal = func->arguments->children[1]->as<ASTLiteral>();
+        if (!type_literal || type_literal->value.getType() != Field::Types::String
+            || !isTypeOfPlainLiteral(*DataTypeFactory::instance().get(type_literal->value.safeGet<String>())))
             break;
         const ASTPtr & argument = func->arguments->children[0];
         if (argument->as<ASTLiteral>())
@@ -357,6 +419,17 @@ bool astTraversal(ASTPtr &ast, ContextPtr context, std::vector<String> & applied
             {
                 auto hash1 = top1->getCurrentNodeHash(true);
                 auto hash2 = top2->getCurrentNodeHash(true);
+                /// The hash of a node can fold in the text of its children (`ASTCreateRowPolicyQuery` folds the
+                /// formatted conditions), and a typed-parameter wrapper in a child would make it differ from the
+                /// template before the queue reaches the child to unwrap it. Compare the node with its whole subtree
+                /// unwrapped then. The children are still pushed as they are: an `Expression` placeholder captures
+                /// the original node.
+                if (hash1 != hash2 && std::ranges::any_of(top1->children, containsQueryParameterCast))
+                {
+                    ASTPtr unwrapped = top1->clone();
+                    unwrapQueryParameterCastsInPlace(unwrapped);
+                    hash1 = unwrapped->getCurrentNodeHash(true);
+                }
                 // Second check exists because there are situations when ASTQueryParameter is embedded into ASTExpressionList
                 if (hash1 != hash2 || (top2->as<ASTExpressionList>() && top2->children.size() == 1 && top2->children[0]->as<ASTQueryParameter>()))
                 {
