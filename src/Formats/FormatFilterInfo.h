@@ -348,7 +348,8 @@ public:
     /// nullptr if none gives an `IN` set or a range. Call after `initKeyConditionOnce`.
     std::optional<std::shared_ptr<const KeyCondition>> tryGetJoinRuntimeFilterKeyCondition(const Block & keys);
 
-    /// The condition of PREWHERE, on `keys` followed by `additional_columns` (the columns of `key_condition`).
+    /// The condition of PREWHERE, on `keys` followed by `additional_columns` and `key_condition_derived_columns`
+    /// (the columns of `key_condition`).
     /// It is built one time for all the formats that share this struct. A format does not have to run PREWHERE
     /// on the rows where the statistics show that this condition cannot be false. nullptr if PREWHERE does not
     /// filter rows, or if the condition cannot show that every row passes (see `KeyCondition::isRelaxed`).

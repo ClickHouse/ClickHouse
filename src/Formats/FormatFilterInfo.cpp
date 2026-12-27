@@ -585,9 +585,14 @@ std::shared_ptr<const KeyCondition> FormatFilterInfo::getPrewherePassCondition(c
     std::shared_ptr<const KeyCondition> condition;
     if (ctx && filter_node)
     {
+        /// The same columns in the same order as the "key" tuple of `key_condition` (and the extended sample block of
+        /// the reader): `keys`, then `additional_columns`, then `key_condition_derived_columns`.
         ColumnsWithTypeAndName columns = keys.getColumnsWithTypeAndName();
         for (const auto & column : additional_columns)
             columns.push_back(column);
+        for (const auto & column : key_condition_derived_columns)
+            if (!keys.has(column.name))
+                columns.push_back(column);
 
         Names names;
         DataTypes types;
