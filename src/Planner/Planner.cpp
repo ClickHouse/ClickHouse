@@ -334,7 +334,21 @@ public:
         }
         else if (const auto * table_function_node = node->as<TableFunctionNode>())
         {
-            query_context->addQueryAccessInfo(table_function_node->getStorageID(), /* column_names */ {});
+            if (table_function_node->isResolved())
+                query_context->addQueryAccessInfo(table_function_node->getStorageID(), /* column_names */ {});
+
+            /// Arguments the analyzer deliberately left unresolved (such as the query `view` takes) are skipped
+            /// in `needChildVisit`, because they contain unresolved nodes without storage. Visit the rest here.
+            const auto & unresolved_argument_indexes = table_function_node->getUnresolvedArgumentIndexes();
+            if (!unresolved_argument_indexes.empty())
+            {
+                const auto & arguments = table_function_node->getArguments().getNodes();
+                for (size_t i = 0; i < arguments.size(); ++i)
+                {
+                    if (arguments[i] && std::find(unresolved_argument_indexes.begin(), unresolved_argument_indexes.end(), i) == unresolved_argument_indexes.end())
+                        visit(arguments[i]);
+                }
+            }
         }
         else if (const auto * column_node = node->as<ColumnNode>())
         {
@@ -344,9 +358,23 @@ public:
 
             if (const auto * source_table_node = column_source->as<TableNode>())
                 query_context->addQueryAccessInfo(source_table_node->getStorageID(), {column_node->getColumnName()});
-            else if (const auto * source_table_function_node = column_source->as<TableFunctionNode>())
+            else if (const auto * source_table_function_node = column_source->as<TableFunctionNode>();
+                     source_table_function_node && source_table_function_node->isResolved())
                 query_context->addQueryAccessInfo(source_table_function_node->getStorageID(), {column_node->getColumnName()});
         }
+    }
+
+    bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
+    {
+        if (const auto * table_function_node = parent->as<TableFunctionNode>())
+        {
+            /// The resolved arguments of such a table function are visited in `visitImpl`.
+            if (!table_function_node->getUnresolvedArgumentIndexes().empty()
+                && child.get() == table_function_node->getArgumentsNode().get())
+                return false;
+        }
+
+        return true;
     }
 
 private:

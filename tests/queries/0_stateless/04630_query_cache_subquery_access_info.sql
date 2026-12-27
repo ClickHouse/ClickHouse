@@ -79,6 +79,26 @@ WHERE type = 'QueryFinish'
   AND event_time >= now() - INTERVAL 600 SECOND
 ORDER BY event_time_microseconds;
 
+-- `view` leaves its query argument unresolved in the query tree, so the access info collector must not
+-- descend into it. The second run of each query is answered from the query cache and used to throw `LOGICAL_ERROR`.
+SELECT sum(n) FROM (SELECT n FROM view(SELECT number AS n FROM numbers(3)) SETTINGS use_query_cache = 1);
+SELECT sum(n) FROM (SELECT n FROM view(SELECT number AS n FROM numbers(3)) SETTINGS use_query_cache = 1);
+SELECT sum(n) FROM (SELECT n FROM view(SELECT number AS n FROM numbers(4)) UNION ALL SELECT x FROM t_subquery_access SETTINGS use_query_cache = 1);
+SELECT sum(n) FROM (SELECT n FROM view(SELECT number AS n FROM numbers(4)) UNION ALL SELECT x FROM t_subquery_access SETTINGS use_query_cache = 1);
+
+SYSTEM FLUSH LOGS query_log;
+
+SELECT ProfileEvents['QueryCacheHits'] AS hits,
+       has(tables, currentDatabase() || '.t_subquery_access') AS table_ok
+FROM system.query_log
+WHERE type = 'QueryFinish'
+  AND current_database = currentDatabase()
+  AND query LIKE '%SELECT sum(n) FROM (SELECT n FROM view(%'
+  AND query NOT LIKE '%system.query_log%'
+  AND event_date >= yesterday()
+  AND event_time >= now() - INTERVAL 600 SECOND
+ORDER BY event_time_microseconds;
+
 SYSTEM CLEAR QUERY CACHE;
 
 DROP TABLE t_subquery_access;
