@@ -23,4 +23,14 @@
 
     <!-- Large String capture produced by lazy JOIN replication, then used inside the lambda. -->
     <query>SELECT sum(length(arrayMap(x -> substring(s, x, 1), range(10)))) FROM (SELECT 42 AS k FROM numbers(2000)) AS l INNER JOIN (SELECT 42 AS k, randomString(100000) AS s) AS r ON l.k = r.k SETTINGS enable_lazy_columns_replication = {lazy_replication} FORMAT Null</query>
+
+    <!-- Captured data copied for every array element does not fit into the CPU cache: the lambda is evaluated in ranges of rows. -->
+    <!-- https://github.com/ClickHouse/ClickHouse/issues/56036, then the same with the arrays swapped. -->
+    <query>SELECT sum(length(arrayFilter(x -> arrayExists(y -> position(y, x) > 0, [c0, c1, c2, c3]), arrayMap(i -> toString(1205 + i), range(64))))) FROM (SELECT repeat(toString(number), 8) AS c0, repeat(toString(number + 1), 8) AS c1, repeat(toString(number + 2), 8) AS c2, repeat(toString(number + 3), 8) AS c3 FROM numbers(65536)) SETTINGS max_threads = 1, enable_lazy_columns_replication = {lazy_replication} FORMAT Null</query>
+    <query>SELECT sum(length(arrayFilter(x -> arrayExists(y -> position(x, y) > 0, arrayMap(i -> toString(1205 + i), range(64))), [c0, c1, c2, c3]))) FROM (SELECT repeat(toString(number), 8) AS c0, repeat(toString(number + 1), 8) AS c1, repeat(toString(number + 2), 8) AS c2, repeat(toString(number + 3), 8) AS c3 FROM numbers(65536)) SETTINGS max_threads = 1, enable_lazy_columns_replication = {lazy_replication} FORMAT Null</query>
+    <query>SELECT sum(arrayCount(x -> position(s, toString(x)) > 0, range(10))) FROM (SELECT repeat(toString(number), 100) AS s FROM numbers(200000)) SETTINGS max_threads = 1, enable_lazy_columns_replication = {lazy_replication} FORMAT Null</query>
+
+    <!-- Nothing wide is copied for the elements here, so the lambda is evaluated on the whole block. -->
+    <query>SELECT sum(arraySum(arrayMap(x -> x + number, range(20)))) FROM numbers(3000000) SETTINGS max_threads = 1, enable_lazy_columns_replication = {lazy_replication} FORMAT Null</query>
+    <query>SELECT sum(arrayCount(x -> transform(x, range(1000), range(1000), 0) = 3, range(number % 5))) FROM numbers(1000000) SETTINGS max_threads = 1, enable_lazy_columns_replication = {lazy_replication} FORMAT Null</query>
 </test>

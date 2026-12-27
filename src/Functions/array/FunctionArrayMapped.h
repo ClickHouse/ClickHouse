@@ -41,6 +41,12 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
+/// Evaluates the lambda on every element of the arrays, with the captured columns replicated by the sizes of the arrays (`offsets`).
+/// If the replicated columns would be much larger than the CPU cache, the lambda is evaluated in ranges of whole rows.
+/// The column of the result is not `LowCardinality` if the lambda was evaluated in ranges, whatever its type is.
+ColumnWithTypeAndName reduceLambdaOnArrays(
+    const ColumnFunction & lambda, IColumn::OffsetsView offsets, const ColumnsWithTypeAndName & arrays, bool dry_run);
+
 /** Higher-order functions for arrays.
   * These functions optionally apply a map (transform) to array (or multiple arrays of identical size) by lambda function,
   *  and return some result based on that transformation.
@@ -461,13 +467,7 @@ public:
                 }
             }
 
-            /// Put all the necessary columns multiplied by the sizes of arrays into the columns.
-            /// column_function->replicate(offsets) =expands every captured column so each outer row's capture value appears once per array element.
-            auto replicated_column_function_ptr = IColumn::mutate(column_function->replicate(column_first_array->getOffsets()));
-            auto & replicated_column_function = typeid_cast<ColumnFunction &>(*replicated_column_function_ptr);
-            replicated_column_function.appendArguments(arrays);
-
-            auto lambda_result = replicated_column_function.reduce(dry_run);
+            auto lambda_result = reduceLambdaOnArrays(*column_function, column_first_array->getOffsets(), arrays, dry_run);
 
             /// Convert LowCardinality(T) -> T and Const(LowCardinality(T)) -> Const(T),
             /// because we removed LowCardinality from return type of lambda expression.
