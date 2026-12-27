@@ -65,9 +65,12 @@ namespace DB
   *                                    cannot be added to the table after such ALTER: the mutation of the ALTER would not be applied to it.
   *                                    So an INSERT checks that the version of this node did not change while the data was being written.
   *  {table_path}/block_number       - the last allocated block number, -1 if there were none. Block numbers are common for all partitions
-  *                                    of the table, as in a non-replicated `MergeTree` table. A block number is allocated by updating the node
-  *                                    with a check of its version, in the same transaction that adds what the number is allocated for:
-  *                                    the parts of an INSERT, a mutation or a marker of a removed range.
+  *                                    of the table, as in a non-replicated `MergeTree` table. A block number is allocated by the `Increment`
+  *                                    request of ClickHouse Keeper, in the same transaction that adds what the number is allocated for:
+  *                                    the parts of an INSERT, a mutation or a marker of a removed range. Keeper puts the number
+  *                                    into the names and the values of the nodes of the transaction, see `commitWithBlockNumbers`.
+  *                                    So the allocations of the replicas do not conflict, and the `increment` feature flag
+  *                                    of ClickHouse Keeper is required.
   *  {table_path}/lost_part_count    - the number of the parts that were removed from the common set of parts because no replica had them.
   *                                    It is incremented by the transaction that removes such a part, see `removeLostInsertedPart`.
   *                                    It is shown in the `system.replicas` table.
@@ -75,7 +78,8 @@ namespace DB
   *                                  - the common set of parts, see `SimpleReplicatedPartEntry`.
   *  {table_path}/blocks/{block_id}  - the identifiers of the recently inserted blocks for deduplication. The value is the name of the part.
   *  {table_path}/mutations/{version}
-  *                                  - the mutations. The version of a mutation is a block number: the mutation has to be applied
+  *                                  - the mutations. The version of a mutation is a block number (the name of the node is the number
+  *                                    without padding, as Keeper writes it): the mutation has to be applied
   *                                    to the parts with lesser data versions. The version of the `mutations` node itself
   *                                    is changed whenever a mutation is added or removed.
   *                                    The mutation of an ALTER of metadata also has the metadata that the ALTER has replaced:
@@ -498,12 +502,9 @@ private:
     /// It is not known until the first synchronization. Protected by `sync_mutex`.
     std::optional<time_t> reported_delay_start_time;
 
-    /// Allows only one allocation of a block number from this replica at a time.
-    /// The allocation is a compare-and-swap of the `block_number` node, so concurrent ones would only conflict with each other.
+    /// Allows only one transaction that allocates block numbers from this replica at a time: the record of the last transaction
+    /// of the replica tells the result of one transaction, see `commitWithBlockNumbers`.
     std::mutex commit_mutex;
-    /// The value and the version of the `block_number` node as of the last successful allocation from this replica,
-    /// to do the next allocation without reading the node. Protected by `commit_mutex`.
-    std::optional<std::pair<Int64, Int32>> cached_block_number;
     /// The version of the `replicas/{replica}/last_commit` node, which is written only by this replica. Protected by `commit_mutex`.
     std::optional<Int32> cached_last_commit_version;
 
@@ -528,7 +529,11 @@ private:
     time_t last_sync_time = 0;
     /// The parts that are being added to the common set by the queries on this replica
     /// and are not added to the working set of the replica yet.
-    std::multiset<String> parts_being_committed;
+    /// The name of a part has its block number, which is allocated by the transaction that adds the part to the common set,
+    /// so the name is put here after the transaction. In between, the query is counted in `commits_with_unknown_part_names`:
+    /// a part of the common set that the replica is registered for can be a part of such a query. See `mayBeBeingCommitted`.
+    SetWithMemoryTracking<String> parts_being_committed;
+    size_t commits_with_unknown_part_names = 0;
     /// The parts that are being fetched right now. A part can be needed by two tasks at once:
     /// as a part of the common set and as a source part of a merge that was assigned in the meantime.
     std::set<String> currently_fetching_parts;
@@ -551,12 +556,14 @@ private:
     MutationCounters mutation_counters;
     /// The versions of the mutations that were removed before they were done (killed).
     std::set<Int64> killed_mutations;
-    /// The mutations that the queries of this replica are creating right now: the version that the transaction of the query
-    /// can create the mutation with, and whether the mutation was loaded from Keeper. A mutation can be loaded by the synchronization,
-    /// done on all replicas and removed from Keeper before its query continues (the query can take long to find out whether
-    /// its transaction was committed, see `commitWithBlockNumbers`). Such a mutation must not look like a mutation
+    /// The number of the queries of this replica that are creating a mutation right now, and the mutations of this replica
+    /// that were loaded from Keeper in the meantime. The version of a mutation is a block number that is allocated
+    /// by the transaction that creates it, so the query knows it only after the transaction. A mutation can be loaded
+    /// by the synchronization, done on all replicas and removed from Keeper before its query continues (the query can take long
+    /// to find out whether its transaction was committed, see `commitWithBlockNumbers`). Such a mutation must not look like a mutation
     /// that was killed right after it was created, see `loadCreatedMutation`.
-    MapWithMemoryTracking<Int64, bool> mutations_being_created;
+    size_t mutations_being_created = 0;
+    SetWithMemoryTracking<Int64> mutations_loaded_while_being_created;
     Int64 mutation_pointer_in_keeper = -1;
 
     /// The value and the version of the `incompatible_alter` node. They are updated after the metadata of that ALTER is applied on this replica.
@@ -755,27 +762,33 @@ private:
     /// --- Block numbers ---
 
     /// Allocates `count` block numbers and executes the requests atomically with it.
-    /// `make_requests` is called with the first allocated block number and adds the requests (it can be called many times).
-    /// It returns false if the block numbers cannot be used, because the replica already has parts with these block numbers:
-    /// then they were allocated by another replica, the cached block number is obsolete, and it is read again.
+    ///
+    /// The block numbers are allocated by the `Increment` request of ClickHouse Keeper (the `increment` feature flag is required),
+    /// so the allocations of the replicas do not conflict, and nothing is read or retried to allocate a block number.
+    /// A block number is not known before the transaction: `make_requests` is called for every block number
+    /// (with its index from zero) and adds the requests that use it with `placeholder` instead of the block number,
+    /// in the paths and in the values of the nodes, and Keeper puts the block number there. `make_requests` can be called
+    /// again for all block numbers if the transaction is repeated.
     ///
     /// The transaction also writes its first block number to the `replicas/{replica}/last_commit` node, with a check of the version of the node.
     /// If the connection with Keeper is lost during the transaction, its result is unknown, and it is decided by a write to that node
     /// with a check of the same version: if the write succeeds, the transaction was not committed, and it cannot be committed anymore,
-    /// so it is done again. Otherwise the transaction was committed. The nodes that the transaction creates are not looked at,
-    /// because they can be removed by the other replicas right after the transaction: a part by `DROP PARTITION`,
-    /// a marker of a removed range when it is processed by all replicas.
+    /// so it is done again. Otherwise the transaction was committed, and the node has its first block number.
+    /// The nodes that the transaction creates are not looked at, because they can be removed by the other replicas
+    /// right after the transaction: a part by `DROP PARTITION`, a marker of a removed range when it is processed by all replicas.
     ///
-    /// `undo_requests` is called if the transaction is not committed, before another query can allocate block numbers:
-    /// it undoes what `make_requests` has done for the block numbers that are not allocated after all.
     /// Returns ZOK if the transaction is committed, or the error of the request that is not about the allocation of the block number
     /// (the index of the failed request among the ones added by `make_requests` is returned in `failed_request_index`).
     Coordination::Error commitWithBlockNumbers(
         size_t count,
-        const std::function<bool(Int64 first_block_number, Coordination::Requests & requests)> & make_requests,
+        const std::function<void(size_t index, const String & placeholder, Coordination::Requests & requests)> & make_requests,
         Int64 & first_block_number,
-        size_t & failed_request_index,
-        const std::function<void()> & undo_requests = {});
+        size_t & failed_request_index);
+
+    /// A name with `placeholder` instead of the block number that is allocated by the transaction, see `commitWithBlockNumbers`.
+    /// `name_with_zero` and `name_with_one` are the same name with 0 and with 1 as that block number,
+    /// so it does not depend on the format of the names.
+    [[nodiscard]] static String makeNameWithPlaceholder(const String & name_with_zero, const String & name_with_one, const String & placeholder);
 
     /// --- Obtaining the parts of the common set ---
 
@@ -807,9 +820,18 @@ private:
     bool commitRenamedPart(const DataPartPtr & part, Transaction & transaction);
 
     /// Whether the replica has a part with the name of a new part or a part with the same block numbers.
-    /// An `INSERT` chooses the name of its part by the cached block number, and if it is obsolete, the block number can belong
-    /// to a part of another replica that this replica has already fetched, or that is already merged on this replica.
+    /// It does not happen: the block number of a new part is allocated in Keeper by the transaction of the part, so it is greater
+    /// than the block numbers of all parts that exist. It is checked in case the state of Keeper was replaced with an older one.
     bool hasPartWithBlockNumbersOf(const MergeTreePartInfo & info, DataPartsLock & parts_lock) const;
+
+    /// Whether a part of the common set that this replica is registered for, while the replica does not have it in the working set,
+    /// can be a part that a query of this replica is adding to the table right now. `state_mutex` must be locked.
+    /// The order is important: a query removes the name from `parts_being_committed` after it has added the part to the working set,
+    /// so the working set is checked after this function.
+    [[nodiscard]] bool mayBeBeingCommitted(const String & part_name) const
+    {
+        return commits_with_unknown_part_names > 0 || parts_being_committed.contains(part_name);
+    }
 
     /// A part before it is renamed to its place: a temporary part of an `INSERT`, or a part in the `detached` directory that is being attached.
     struct TemporaryPartState
@@ -868,24 +890,20 @@ private:
     MutationCommandsConstPtr getMutationCommands(
         Int64 from_version, Int64 to_version, Int32 required_mutations_version, Strings & mutation_ids, Int64 & max_alter_version) const;
 
-    /// Keeps the version of a mutation that a query is creating in `mutations_being_created`.
+    /// Counts a query that is creating a mutation in `mutations_being_created`.
     class MutationBeingCreated
     {
     public:
-        explicit MutationBeingCreated(StorageSimpleReplicatedMergeTree & storage_) : storage(storage_) {}
+        explicit MutationBeingCreated(StorageSimpleReplicatedMergeTree & storage_);
         ~MutationBeingCreated();
-
-        /// The transaction is going to create the mutation with this version. The previous attempt was not committed.
-        void setVersion(Int64 version_);
 
     private:
         StorageSimpleReplicatedMergeTree & storage;
-        std::optional<Int64> version;
     };
 
     /// Returns the version of the created mutation.
     Int64 createMutation(const MutationCommands & commands);
-    /// Loads the mutation that was just created by this replica. The version must be in `mutations_being_created`.
+    /// Loads the mutation that was just created by this replica. It is called while the query is counted in `mutations_being_created`.
     void loadCreatedMutation(const zkutil::ZooKeeperPtr & zookeeper, Int64 version);
     void waitForMutation(Int64 version, size_t mutations_sync, ContextPtr query_context);
     /// Mark the mutations that are applied to all parts of the replica as done and update the pointer in Keeper.

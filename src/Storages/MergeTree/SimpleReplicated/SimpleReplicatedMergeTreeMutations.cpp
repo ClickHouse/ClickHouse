@@ -84,7 +84,9 @@ namespace ErrorCodes
 
 String StorageSimpleReplicatedMergeTree::MutationEntry::znodeName(Int64 version)
 {
-    return fmt::format("{:010}", version);
+    /// The version is a block number that is allocated by the transaction that creates the node, and Keeper puts it into the name
+    /// as it is, see `commitWithBlockNumbers`. So the name is not padded with zeros.
+    return DB::toString(version);
 }
 
 String StorageSimpleReplicatedMergeTree::MutationEntry::toString() const
@@ -268,8 +270,8 @@ void StorageSimpleReplicatedMergeTree::syncMutationsWithKeeper(const zkutil::Zoo
             mutations.emplace(version, std::move(entry));
 
             /// The query that is creating the mutation will know that the mutation existed, see `loadCreatedMutation`.
-            if (auto it = mutations_being_created.find(version); it != mutations_being_created.end())
-                it->second = true;
+            if (mutations_being_created > 0)
+                mutations_loaded_while_being_created.insert(version);
         }
 
         mutations_node_version = stat.version;
@@ -484,15 +486,13 @@ Int64 StorageSimpleReplicatedMergeTree::createMutation(const MutationCommands & 
 
     auto code = commitWithBlockNumbers(
         1,
-        [&](Int64 block_number, Coordination::Requests & ops)
+        [&](size_t, const String & placeholder, Coordination::Requests & ops)
         {
-            mutation_being_created.setVersion(block_number);
-
             /// The version of the node is changed, so the replicas that assign merges will know that their sets of mutations are obsolete.
             ops.emplace_back(zkutil::makeSetRequest(mutations_path, "", -1));
+            /// The version of the mutation is the block number, see `MutationEntry::znodeName`.
             ops.emplace_back(zkutil::makeCreateRequest(
-                zkutil::joinZooKeeperPath(mutations_path, MutationEntry::znodeName(block_number)), entry.toString(), zkutil::CreateMode::Persistent));
-            return true;
+                zkutil::joinZooKeeperPath(mutations_path, placeholder), entry.toString(), zkutil::CreateMode::Persistent));
         },
         version,
         failed_request_index);
@@ -507,25 +507,19 @@ Int64 StorageSimpleReplicatedMergeTree::createMutation(const MutationCommands & 
     return version;
 }
 
-StorageSimpleReplicatedMergeTree::MutationBeingCreated::~MutationBeingCreated()
+StorageSimpleReplicatedMergeTree::MutationBeingCreated::MutationBeingCreated(StorageSimpleReplicatedMergeTree & storage_)
+    : storage(storage_)
 {
-    if (!version)
-        return;
-
     std::lock_guard lock(storage.state_mutex);
-    storage.mutations_being_created.erase(*version);
+    ++storage.mutations_being_created;
 }
 
-void StorageSimpleReplicatedMergeTree::MutationBeingCreated::setVersion(Int64 version_)
+StorageSimpleReplicatedMergeTree::MutationBeingCreated::~MutationBeingCreated()
 {
     std::lock_guard lock(storage.state_mutex);
-
-    if (version)
-        storage.mutations_being_created.erase(*version);
-
-    version = version_;
-    /// The version is a block number that is allocated by the transaction of this query, so no other query has it.
-    storage.mutations_being_created[version_] = false;
+    --storage.mutations_being_created;
+    if (!storage.mutations_being_created)
+        storage.mutations_loaded_while_being_created.clear();
 }
 
 void StorageSimpleReplicatedMergeTree::loadCreatedMutation(const zkutil::ZooKeeperPtr & zookeeper, Int64 version)
@@ -557,8 +551,7 @@ void StorageSimpleReplicatedMergeTree::loadCreatedMutation(const zkutil::ZooKeep
             /// If the mutation was never loaded, it was killed right after it was created. Otherwise it was loaded
             /// by the synchronization before the query has got here, and it was removed after that:
             /// either it was killed, and it is already recorded, or it was done on all replicas and removed by the cleanup.
-            auto it = mutations_being_created.find(version);
-            const bool was_loaded = it != mutations_being_created.end() && it->second;
+            const bool was_loaded = mutations_loaded_while_being_created.contains(version);
             if (!was_loaded)
                 killed_mutations.insert(version);
         }
@@ -1284,14 +1277,12 @@ void StorageSimpleReplicatedMergeTree::alter(
         /// The mutation is created in the same transaction that changes the metadata.
         auto code = commitWithBlockNumbers(
             1,
-            [&](Int64 block_number, Coordination::Requests & ops)
+            [&](size_t, const String & placeholder, Coordination::Requests & ops)
             {
-                mutation_being_created.setVersion(block_number);
                 ops.insert(ops.end(), metadata_ops.begin(), metadata_ops.end());
                 ops.emplace_back(zkutil::makeSetRequest(mutations_path, "", -1));
                 ops.emplace_back(zkutil::makeCreateRequest(
-                    zkutil::joinZooKeeperPath(mutations_path, MutationEntry::znodeName(block_number)), entry.toString(), zkutil::CreateMode::Persistent));
-                return true;
+                    zkutil::joinZooKeeperPath(mutations_path, placeholder), entry.toString(), zkutil::CreateMode::Persistent));
             },
             version,
             failed_request_index);
