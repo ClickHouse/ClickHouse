@@ -381,29 +381,32 @@ void ColumnIndex::insertIndexesRangeWithShift(const IColumn & column, size_t off
     checkSizeOfType();
 }
 
-std::optional<IColumn::Filter> ColumnIndex::buildUsedRowsFilter(size_t indexed_data_size) const
+ColumnIndex::UsedRows ColumnIndex::getUsedRows(size_t indexed_data_size, bool inverted) const
 {
     size_t used_rows = 0;
-    IColumn::Filter filter(indexed_data_size, 0);
-    auto create_filter = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
+    IColumn::Filter filter(indexed_data_size, inverted);
+    visitIndexes([&](const auto & data)
     {
-        const auto & data = getIndexesData<CurIndexType>();
-        for (size_t i = 0; i != data.size(); ++i)
-            if (!filter[data[i]])
+        /// The first occurrence of a position is hard to predict. Count it without branching
+        /// and check for a complete dictionary once per batch.
+        constexpr size_t batch = 256;
+        for (size_t begin = 0; begin < data.size(); begin += batch)
+        {
+            const size_t end = std::min(begin + batch, data.size());
+            for (size_t i = begin; i < end; ++i)
             {
-                filter[data[i]] = 1;
-                ++used_rows;
-                if (used_rows == indexed_data_size)
-                    return;
+                auto & bit = filter[data[i]];
+                used_rows += bit == inverted;
+                bit = !inverted;
             }
-    };
-
-    callForType(std::move(create_filter), size_of_type);
+            if (used_rows == indexed_data_size)
+                return;
+        }
+    });
 
     if (used_rows == indexed_data_size)
-        return std::nullopt;
-
-    return filter;
+        return {used_rows, std::nullopt};
+    return {used_rows, std::move(filter)};
 }
 
 /// A selector for `index`, which sizes `String` data exactly, unlike the average-length reserve of `filter`.
@@ -435,12 +438,11 @@ ColumnPtr ColumnIndex::buildUsedRowsSelector(const IColumn::Filter & filter, siz
     return selector;
 }
 
-size_t ColumnIndex::compactIndexes(IColumn::FilterView filter, size_t indexed_data_size)
+void ColumnIndex::compactIndexes(IColumn::FilterView filter)
 {
-    size_t result_size = 0;
     auto adjust_indexes = [&]<typename CurIndexType>(CurIndexType /*type_value*/)
     {
-        PaddedPODArray<CurIndexType> indexes_remapping(indexed_data_size);
+        PaddedPODArray<CurIndexType> indexes_remapping(filter.size());
         size_t new_index = 0;
         for (size_t i = 0; i != filter.size(); ++i)
         {
@@ -453,29 +455,19 @@ size_t ColumnIndex::compactIndexes(IColumn::FilterView filter, size_t indexed_da
         auto & data = getIndexesData<CurIndexType>();
         for (size_t i = 0; i != data.size(); ++i)
             data[i] = indexes_remapping[data[i]];
-
-        result_size = new_index;
     };
 
     callForType(std::move(adjust_indexes), size_of_type);
-
-    return result_size;
 }
 
 ColumnPtr ColumnIndex::removeUnusedRowsInIndexedData(const ColumnPtr & indexed_data)
 {
-    /// First, create a filter for indexed data to filter out all unused rows.
-    size_t indexed_data_size = indexed_data->size();
-    auto filter_opt = buildUsedRowsFilter(indexed_data_size);
-    if (!filter_opt.has_value())
+    const auto used = getUsedRows(indexed_data->size());
+    if (!used.filter)
         return indexed_data;
 
-    IColumn::Filter & filter = filter_opt.value();
-
-    /// Second, adjust indexes.
-    size_t used_rows = compactIndexes(filter, indexed_data_size);
-
-    return indexed_data->index(*buildUsedRowsSelector(filter, used_rows), 0);
+    compactIndexes(*used.filter);
+    return indexed_data->index(*buildUsedRowsSelector(*used.filter, used.count), 0);
 }
 
 ColumnIndex::Compaction ColumnIndex::buildCompaction(size_t indexed_data_size) const
@@ -505,16 +497,16 @@ ColumnIndex::Compaction ColumnIndex::buildCompaction(size_t indexed_data_size) c
         });
     }
 
-    auto filter = buildUsedRowsFilter(indexed_data_size);
-    if (!filter)
+    const auto used = getUsedRows(indexed_data_size);
+    if (!used.filter)
         return keepAllValues(indexed_data_size);
 
     ColumnIndex compact_column_index(IColumn::mutate(getIndexes()));
-    const size_t compact_size = compact_column_index.compactIndexes(*filter, indexed_data_size);
+    compact_column_index.compactIndexes(*used.filter);
     return {
         .compact_indexes = compact_column_index.getIndexes(),
-        .compact_size = compact_size,
-        .selection = buildUsedRowsSelector(*filter, compact_size)};
+        .compact_size = used.count,
+        .selection = buildUsedRowsSelector(*used.filter, used.count)};
 }
 
 ColumnPtr ColumnIndex::Compaction::apply(const ColumnPtr & indexed_data) const

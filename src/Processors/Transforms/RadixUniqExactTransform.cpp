@@ -2172,9 +2172,20 @@ void RadixUniqExactRouteTransform::work()
 
     ColumnPtr column = current_chunk.getColumns()[key_position];
 
-    /// Repeated rows at one position cannot increase `uniqExact`. Route each
-    /// referenced position once when the saved lookups justify gathering the values.
-    if (auto values = IndexedBlockView(current_chunk.getColumns()).findReferencedValues(key_position, 1))
+    /// An unused string must not count towards `uniqExact`. The router already skips rows
+    /// marked in a null map, so it can skip unused positions without copying the strings.
+    std::optional<IColumn::Filter> unused;
+    if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get());
+        replicated && replicated->getNestedColumn()->size() <= column->size()
+        && typeid_cast<const ColumnString *>(replicated->getNestedColumn().get()))
+    {
+        const auto & values = replicated->getNestedColumn();
+        auto used = replicated->getIndexes().getUsedRows(values->size(), /*inverted=*/true);
+        ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, column->size() - used.count);
+        unused = std::move(used.filter);
+        column = values;
+    }
+    else if (auto values = IndexedBlockView(current_chunk.getColumns()).findReferencedValues(key_position, 1))
     {
         column = values->values.front();
         ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, current_chunk.getNumRows() - column->size());
@@ -2201,7 +2212,7 @@ void RadixUniqExactRouteTransform::work()
             state->route(stream, column_nullable->getNestedColumn(), null_map ? null_map->data() : nullptr);
         }
         else
-            state->route(stream, *column, nullptr);
+            state->route(stream, *column, unused ? unused->data() : nullptr);
     }
 
     current_chunk.clear();

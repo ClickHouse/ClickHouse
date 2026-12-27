@@ -105,6 +105,17 @@ public:
         });
     }
 
+    struct UsedRows
+    {
+        size_t count;
+        std::optional<IColumn::Filter> filter;
+    };
+
+    /// For indexes `[2, 0, 2]` and four stored values, two positions are used. The filter is
+    /// `[1, 0, 1, 0]`, or `[0, 1, 0, 1]` when the caller needs a mask of positions to skip.
+    /// If all positions are used, the count is `indexed_data_size` and the filter is absent.
+    [[nodiscard]] UsedRows getUsedRows(size_t indexed_data_size, bool inverted = false) const;
+
     /// Removes unreferenced rows and remaps the indexes to the remaining rows.
     /// Returns filtered indexed data where all rows are referenced in the indexes.
     ColumnPtr removeUnusedRowsInIndexedData(const ColumnPtr & indexed_data);
@@ -231,9 +242,8 @@ private:
     template <typename IndexType>
     void convertIndexes();
 
-    [[nodiscard]] std::optional<IColumn::Filter> buildUsedRowsFilter(size_t indexed_data_size) const;
     [[nodiscard]] ColumnPtr buildUsedRowsSelector(const IColumn::Filter & filter, size_t used_rows) const;
-    size_t compactIndexes(IColumn::FilterView filter, size_t indexed_data_size);
+    void compactIndexes(IColumn::FilterView filter);
 
     IColumn::WrappedPtr indexes;
     size_t size_of_type = 0;
