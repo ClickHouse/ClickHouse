@@ -2278,8 +2278,8 @@ public:
     /// see `filledInExpressionsHaveAnd`.
     VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
 
-    /// The constants that `and` functions were replaced with.
-    UnorderedSetWithMemoryTracking<QueryTreeNodePtr> folded_ands;
+    /// Constants produced by this pass, used by `keepTypesOfInArguments`.
+    UnorderedSetWithMemoryTracking<QueryTreeNodePtr> folded_constants;
 
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
     /// `nodes_keeping_redundant_equals`. Such a subquery is kept whole: a rewrite inside it changes the expression
@@ -2472,8 +2472,6 @@ public:
         if (function_node->getFunctionName() == "and")
         {
             tryOptimizeAndCompareNotEqualsChain(node);
-            if (node->getNodeType() == QueryTreeNodeType::CONSTANT)
-                folded_ands.insert(node);
             return;
         }
 
@@ -2481,8 +2479,9 @@ public:
     }
 
     /// The name of an `IN` set has the type of the left argument, and that type can depend on which arguments of a function are
-    /// constants: `if` over constant strings returns `LowCardinality(String)` or `String`. A shard gets a folded `and` as a constant
-    /// from the start and can find another type, so a conversion keeps the type found here. Returns whether the node has a folded `and`.
+    /// constants: `if` over constant strings returns `LowCardinality(String)` or `String`. A shard sees a folded expression
+    /// as a constant from the start and can infer a different type. Preserve the initiator's type with a conversion.
+    /// Returns whether the subtree contains a constant produced by this pass.
     bool keepTypesOfInArguments(const QueryTreeNodePtr & node, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> & visited) const
     {
         if (!node || isQueryOrUnionNode(node))
@@ -2490,14 +2489,14 @@ public:
         if (auto it = visited.find(node.get()); it != visited.end())
             return it->second;
 
-        bool has_folded_and = folded_ands.contains(node);
+        bool has_folded_constant = folded_constants.contains(node);
         for (const auto & child : node->getChildren())
-            has_folded_and |= keepTypesOfInArguments(child, visited);
-        visited.emplace(node.get(), has_folded_and);
+            has_folded_constant |= keepTypesOfInArguments(child, visited);
+        visited.emplace(node.get(), has_folded_constant);
 
         auto * function_node = node->as<FunctionNode>();
-        if (!has_folded_and || !function_node || !isNameOfInFunction(function_node->getFunctionName()))
-            return has_folded_and;
+        if (!has_folded_constant || !function_node || !isNameOfInFunction(function_node->getFunctionName()))
+            return has_folded_constant;
 
         auto & arguments = function_node->getArguments().getNodes();
         if (arguments[1]->getNodeType() != QueryTreeNodeType::CONSTANT)
@@ -2526,7 +2525,7 @@ public:
 
     void keepTypesOfInArguments(QueryNode & query_node) const
     {
-        if (folded_ands.empty() || !getContext()->isDistributed())
+        if (folded_constants.empty() || !getContext()->isDistributed())
             return;
 
         /// The header of a shard does not depend on a filter, and a conversion there can hide the primary key.
@@ -2540,7 +2539,8 @@ public:
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
-        if (node->getNodeType() == QueryTreeNodeType::QUERY)
+        const auto node_type = node->getNodeType();
+        if (node_type == QueryTreeNodeType::QUERY)
         {
             nodes_keeping_redundant_equals.pop_back();
             filled_in_expressions_have_and.pop_back();
@@ -2559,6 +2559,9 @@ public:
         if (mode == Mode::OTHER_REWRITES)
         {
             rewriteFunction(node);
+            /// Folding an `or` of two folded `and` expressions replaces both constants with a new one.
+            if (node_type == QueryTreeNodeType::FUNCTION && node->getNodeType() == QueryTreeNodeType::CONSTANT)
+                folded_constants.insert(node);
             if (auto * query_node = node->as<QueryNode>())
                 keepTypesOfInArguments(*query_node);
         }
