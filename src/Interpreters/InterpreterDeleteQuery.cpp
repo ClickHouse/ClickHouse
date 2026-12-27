@@ -160,15 +160,10 @@ BlockIO InterpreterDeleteQuery::execute()
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "DELETE ... IN PARTITION is not supported for table {}", table->getStorageID().getFullTableName());
 
-        /// This branch mutates locally and returns before the cluster-dispatch code, so an `ON
-        /// CLUSTER` clause would be silently dropped. For an external-database engine each host can
-        /// point at a different remote, so dropping it would delete from only the initiator's remote
-        /// while reporting success. Reject it rather than mutate a narrower scope than requested.
-        /// (The `ALTER TABLE ... ON CLUSTER ... DELETE` form takes the distributed path instead.)
-        /// `isExternalDatabase()` is forwarded by `StorageProxy`, so this classifies the wrapped
-        /// engine through both a `StorageTableProxy` (`ENGINE = PostgreSQL`) and a
-        /// `StorageTableFunctionProxy` (`CREATE TABLE t AS postgresql(...)`); the latter is not
-        /// unwrapped by `resolveStorageProxyLoading`, so `resolved_table` alone would miss it.
+        /// This returns after a local mutate, before cluster dispatch, so an
+        /// `ON CLUSTER` clause is dropped. For an external DB, hosts may point
+        /// at different remotes, so it deletes only the initiator's, reporting
+        /// success; reject it (`ALTER ... DELETE` takes the distributed path).
         if (!delete_query.cluster.empty() && table->isExternalDatabase())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "DELETE ... ON CLUSTER is not supported for the external-database table {}; "

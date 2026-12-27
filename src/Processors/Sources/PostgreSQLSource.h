@@ -25,9 +25,8 @@ struct PostgreSQLCancelDeleter
     void operator()(pg_cancel * cancel) const noexcept;
 };
 
-/// Builds a libpq cancellation handle for the connection a transaction runs on. The handle is a
-/// snapshot that `PQcancel` may be called on from another thread, so a blocking statement can be
-/// interrupted (used by the read sources and by `StoragePostgreSQL::mutate`).
+/// Builds a libpq cancellation handle for a transaction's connection: a
+/// snapshot that `PQcancel` may be called on from another thread to interrupt a blocking statement.
 std::unique_ptr<pg_cancel, PostgreSQLCancelDeleter> makeCancelHandle(const pqxx::dbtransaction & tx);
 
 template <typename T = pqxx::ReadTransaction>

@@ -112,8 +112,8 @@ ColumnsDescription doQueryResultStructure(pqxx::connection & connection, const S
 namespace
 {
 
-/// Stable built-in PostgreSQL type OIDs (from `pg_type.h`). Used to prove a remote column's type before
-/// a DELETE predicate that references it is pushed down.
+/// Stable built-in PostgreSQL type OIDs (from `pg_type.h`), used to vet a
+/// remote column's type before a DELETE predicate referencing it is pushed down.
 constexpr int PG_TYPE_OID_INT8 = 20;
 constexpr int PG_TYPE_OID_INT2 = 21;
 constexpr int PG_TYPE_OID_INT4 = 23;
@@ -128,13 +128,9 @@ struct RemoteColumnForMutation
     bool is_nullable = true;
 };
 
-/// Read, in the caller's transaction (so it is the same snapshot the delete runs against), the type OID
-/// and collation determinism of every column of the target table. The relation is resolved with the
-/// already-quoted identifier cast to `regclass`, exactly as the delete statement resolves it (honouring
-/// the search path), so a table that does not exist raises PostgreSQL's own `42P01` here rather than a
-/// misleading per-column error. `pg_collation.collisdeterministic` exists only in PostgreSQL 12+, but
-/// non-deterministic collations were introduced in 12 too, so on older servers every collation is
-/// deterministic and the column is simply not referenced.
+/// Read each column's type OID and collation determinism in the delete's
+/// transaction/snapshot. The relation is cast to `regclass` as the delete does,
+/// so a missing table raises `42P01`. `collisdeterministic` needs PG 12+, older servers are all-deterministic.
 std::unordered_map<String, RemoteColumnForMutation>
 fetchRemoteColumnsForMutation(pqxx::work & tx, const String & quoted_table)
 {
@@ -151,8 +147,9 @@ fetchRemoteColumnsForMutation(pqxx::work & tx, const String & quoted_table)
 
     std::unordered_map<String, RemoteColumnForMutation> columns;
     const pqxx::result rows = tx.exec(query);
-    /// The row iterator yields a lightweight `row_ref` by value, so bind it by value (a reference
-    /// would bind to a temporary, which `-Wrange-loop-bind-reference` rejects).
+    /// The row iterator yields a lightweight `row_ref` by value; bind by value
+    /// (a reference would bind a temporary, which `-Wrange-loop-bind-reference`
+    /// rejects).
     for (const auto row : rows)
         columns.emplace(
             row[0].as<std::string>(),
@@ -163,14 +160,10 @@ fetchRemoteColumnsForMutation(pqxx::work & tx, const String & quoted_table)
     return columns;
 }
 
-/// Throw unless the remote column's comparison semantics are provably identical to the ClickHouse
-/// column's for this usage, so a pushed-down DELETE removes exactly the rows the query selected. This is
-/// a deliberately small v1 allowlist (fail-closed): integer and uuid columns, and text/varchar columns
-/// used only with equality under a deterministic collation; and a nullable remote column requires a
-/// Nullable ClickHouse column. Everything else — decimals, floats, booleans, dates, timestamps, char(n),
-/// enums, text ordering/LIKE, non-deterministic collations — is rejected and left to a follow-up. See
-/// `transformMutationPredicateForExternalDatabase` for why a mutation (unlike a SELECT) cannot re-filter
-/// the remote's match locally.
+/// Throw unless the remote column's comparison is provably identical to the
+/// ClickHouse column's for this usage, so the DELETE removes exactly the
+/// selected rows. Fail-closed allowlist: integer and uuid, text/varchar under
+/// equality with a deterministic collation, nullable remote needs Nullable.
 void checkRemoteColumnEquivalenceForDelete(
     const String & column,
     ExternalDatabaseMutationColumnUsage usage,
@@ -208,22 +201,15 @@ void checkRemoteColumnEquivalenceForDelete(
 
     const auto & remote = remote_it->second;
 
-    /// A remote NULL is materialized into the column's default for a non-Nullable ClickHouse type
-    /// (see PostgreSQLSource), so a predicate on such a column — `isNull`, or a comparison whose result
-    /// differs between NULL and the default — matches different rows in the two engines. Require a
-    /// Nullable ClickHouse column whenever the remote column is nullable. Applies to every usage.
+    /// A remote NULL is read as the column default for a non-Nullable
+    /// ClickHouse type, so a predicate on it can match
+    /// different rows. Require a Nullable ClickHouse column whenever the remote
+    /// is nullable. Applies to every usage.
     if (remote.is_nullable && !isNullableOrLowCardinalityNullable(clickhouse_type))
         reject("is nullable in PostgreSQL but the ClickHouse column is not Nullable, so a remote NULL is "
                "read as the column default and the predicate can match different rows");
 
-    /// An `IS NULL` / `IS NOT NULL` test compares no values, so once nullability matches (above) it is
-    /// equivalent for the scalar types this validator supports, regardless of the ClickHouse type's width
-    /// or collation. It is NOT equivalent for a composite (row) type: PostgreSQL reports a composite whose
-    /// fields are all NULL as `IS NULL`, while ClickHouse reads that value as the non-null string `'(,)'`,
-    /// so a pushed-down `isNull` / `isNotNull` would match different rows than ClickHouse's own predicate.
-    /// Restrict the test to the supported scalar OIDs and fail-close on everything else (composite/row
-    /// types, arrays, json, …), rather than accepting every remote type as the early return here
-    /// previously did whenever the operand was a plain identifier.
+    /// Restrict IS NULL / IS NOT NULL to the scalar OIDs.
     if (usage == ExternalDatabaseMutationColumnUsage::IsNull)
     {
         switch (remote.type_oid)
@@ -259,12 +245,8 @@ void checkRemoteColumnEquivalenceForDelete(
         case PG_TYPE_OID_INT4:
         case PG_TYPE_OID_INT8:
         {
-            /// The remote value is read into the ClickHouse column with a `static_cast` to its type, so
-            /// the ClickHouse type must represent the whole range of the remote integer without narrowing
-            /// or a sign change — otherwise the row ClickHouse sees (e.g. a remote `255` as `Int8` -> -1,
-            /// or a negative value as a `UInt`) differs from the row the remote matches, and the
-            /// pushed-down predicate would delete a row ClickHouse's own predicate does not. PostgreSQL
-            /// integers are signed, so require a signed ClickHouse integer at least as wide.
+            /// The remote value is read into the CH column via `static_cast`, so the CH type must hold the whole remote int range without
+            /// narrowing or sign change; else the row CH sees (`255` as `Int8` -> -1) differs from the remote. Require a signed CH int as wide.
             if (!which.isInteger())
                 reject("is an integer in PostgreSQL but not an integer in ClickHouse");
             const int remote_bits
@@ -842,11 +824,6 @@ void StoragePostgreSQL::checkMutationIsPossible(const MutationCommands & command
     if (commands.empty())
         return;
 
-    /// A mutation on a PostgreSQL table is pushed down and committed on the remote server, a new and
-    /// destructive path (see `allow_experimental_postgresql_mutations`). It is opt-in while it
-    /// stabilises; reads and inserts do not go through here and stay available. Checked first, and here
-    /// rather than only in `mutate`, so both `DELETE FROM` and `ALTER TABLE ... DELETE` are gated at
-    /// validation time (both interpreters call `checkMutationIsPossible` before executing).
     if (!settings[Setting::allow_experimental_postgresql_mutations])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "Mutations (DELETE/UPDATE) on the PostgreSQL table engine are experimental and disabled by "
@@ -874,17 +851,18 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
     if (!alter_command || !alter_command->predicate)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The DELETE mutation command has no predicate");
 
-    /// Bound to a local: `getInMemoryMetadataPtr` returns a `StorageMetadataHandle` whose `operator->`
-    /// is deleted on an rvalue, so the handle must outlive the member access.
+    /// Bound to a local: `getInMemoryMetadataPtr` returns a handle whose
+    /// `operator->` is deleted on an rvalue, so it must outlive the member access.
     const auto metadata = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
     const NamesAndTypesList clickhouse_columns = metadata->getColumns().getAllPhysical();
 
     auto connection_holder = pool->get();
     auto & connection = connection_holder->get();
 
-    /// `pqxx::table_path` is a `std::initializer_list`, whose backing array is destroyed at the end
-    /// of the full-expression; passing the braced list straight to `quote_table` keeps it alive for
-    /// the call, where storing it in a variable first would dangle (`-Wdangling`).
+    /// `pqxx::table_path` is a `std::initializer_list` whose backing array dies
+    /// at the end of the full-expression; pass the braced list straight to
+    /// `quote_table` so it stays alive for the call, since a variable first
+    /// would dangle (`-Wdangling`).
     const String quoted_table = remote_table_schema.empty()
         ? connection.quote_table({remote_table_or_query.getTableName()})
         : connection.quote_table({remote_table_schema, remote_table_or_query.getTableName()});
@@ -892,24 +870,16 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
     /// Lets `KILL QUERY` and `max_execution_time` interrupt a statement blocked on a remote lock.
     const QueryStatusPtr query_status = local_context->getProcessListElement();
 
-    /// The statement is executed in a single transaction and the function returns only after
-    /// PostgreSQL confirms the commit. It is not retried on any failure: once the statement may
-    /// have reached the server, a retry could apply it twice.
+    /// Executed in a single transaction; returns only after PostgreSQL confirms
+    /// the commit. Never retried.
     try
     {
         pqxx::work tx(connection);
 
-        /// The `LOCK TABLE`, `exec` and `commit` below all block, and libpqxx offers no way to
-        /// interrupt them. So a watcher thread sends `PQcancel` (thread-safe, and built against this
-        /// connection before any statement starts) while the query is killed; the cancelled statement
-        /// then returns a `query_canceled` error, surfaced as the cancellation it is in the `sql_error`
-        /// handler. It is set up before the relation lock below so that a delete left waiting on that
-        /// lock (a concurrent `ACCESS EXCLUSIVE` holder) stays interruptible by `KILL QUERY` and
-        /// `max_execution_time`. It keeps re-issuing the cancel until the statement finishes rather than
-        /// sending one and stopping: a single cancel dispatched before the statement starts, or while
-        /// the server is idle after `BEGIN`, interrupts nothing (a successful dispatch is not a
-        /// guaranteed interrupt), and the statement could then run unprotected. The watcher is woken the
-        /// instant the statement finishes, so it never outlives the call.
+        /// `LOCK TABLE`, `exec` and `commit` all block and libpqxx can't
+        /// interrupt them, so a watcher thread sends `PQcancel` while the query
+        /// is killed, set up before the lock to keep a waiting delete killable.
+        /// Re-issued until done, since one early cancel interrupts nothing.
         auto cancel_handle = makeCancelHandle(tx);
         std::mutex watcher_mutex;
         std::condition_variable watcher_cv;
@@ -939,24 +909,21 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
             cancel_watcher.join();
         });
 
-        /// A kill that landed while the connection was being acquired or `BEGIN` ran must stop the
-        /// delete before anything is sent: nothing has been applied, so fail closed.
+        /// A kill that landed while acquiring the connection or running `BEGIN`
+        /// must stop before anything is sent: nothing applied yet, so fail closed.
         if (query_status)
             query_status->throwIfKilled();
 
-        /// Hold the relation against concurrent DDL for the whole transaction. `ACCESS SHARE` (what any
-        /// reader takes, and which needs only `SELECT` privilege) conflicts with the `ACCESS EXCLUSIVE`
-        /// lock an `ALTER` acquires, so the column types and collations validated below cannot change
-        /// under the delete. Taken before the catalog read, it closes the window between validating the
-        /// schema and deleting against it; a relation that does not exist raises `42P01` here. This wait
-        /// is covered by the watcher set up above.
+        /// Lock the relation against DDL for the transaction: `ACCESS SHARE`
+        /// conflicts with the `ACCESS EXCLUSIVE` an `ALTER` takes, so the
+        /// validated types/collations can't change under the delete. Taken
+        /// before the catalog read; a missing relation -> `42P01`.
         tx.exec("LOCK TABLE " + quoted_table + " IN ACCESS SHARE MODE");
 
-        /// Translate the predicate against the remote column types/collations read in THIS transaction,
-        /// so the schema the delete runs against is exactly the one that was validated. The predicate is
-        /// translated in full or the query fails (see `transformMutationPredicateForExternalDatabase`),
-        /// and each predicate column must be provably equivalent between the two engines, because a
-        /// mutation commits whatever the remote matched and cannot re-filter it locally.
+        /// Translate the predicate against the column types/collations read in
+        /// THIS transaction, so the validated schema is the one the delete runs
+        /// against. Translated in full or the query fails, and each column must
+        /// be provably equivalent.
         const auto remote_columns = fetchRemoteColumnsForMutation(tx, quoted_table);
         const String where = transformMutationPredicateForExternalDatabase(
             *alter_command->predicate,
@@ -976,8 +943,9 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
 
         const auto result = tx.exec(query);
 
-        /// A kill after the statement but before the commit must not be committed: throwing here
-        /// lets the transaction roll back, so an interrupted delete applies nothing.
+        /// A kill after the statement but before the commit must not commit:
+        /// throwing here rolls the transaction back, so an interrupted delete
+        /// applies nothing.
         if (query_status)
             query_status->throwIfKilled();
 
@@ -1006,10 +974,10 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
     }
     catch (const pqxx::sql_error & e)
     {
-        /// A statement cancelled by `KILL QUERY` or `max_execution_time` comes back here as a
-        /// `query_canceled` error (the watcher sent `PQcancel`); report it as the cancellation it
-        /// is — `QUERY_WAS_CANCELLED` / `TIMEOUT_EXCEEDED` — not a generic PostgreSQL error. The
-        /// transaction was rolled back by PostgreSQL, so nothing was applied.
+        /// A statement cancelled by `KILL QUERY` or `max_execution_time`
+        /// returns a `query_canceled` error (the watcher sent `PQcancel`);
+        /// report it as the cancellation it is, not a generic PG error.
+        /// PostgreSQL rolled the transaction back.
         if (query_status)
             query_status->throwIfKilled();
         /// Also `pqxx::transaction_rollback`: a deadlock or serialization failure ends here,
@@ -1024,9 +992,9 @@ void StoragePostgreSQL::mutate(const MutationCommands & commands, ContextPtr loc
     }
     catch (const std::logic_error & e)
     {
-        /// libpqxx errors such as `pqxx::usage_error` and `pqxx::conversion_error` derive from
-        /// `std::logic_error`, and an unhandled `std::logic_error` is treated as a logical error
-        /// of the server, so wrap them.
+        /// libpqxx errors like `pqxx::usage_error` and `pqxx::conversion_error`
+        /// derive from `std::logic_error`, which unhandled is treated as a
+        /// server logic error, so wrap them.
         connection_holder->setBroken();
         throw Exception(ErrorCodes::POSTGRESQL_QUERY_ERROR, "PostgreSQL client error: {}", e.what());
     }
