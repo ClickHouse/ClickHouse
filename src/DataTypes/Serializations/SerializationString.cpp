@@ -248,7 +248,7 @@ try
         if (size)
         {
             /// An optimistic branch in which more efficient copying is possible.
-            if (offset + copy_size <= data.capacity() && istr.position() + size + copy_size <= istr.buffer().end())
+            if (offset + copy_size <= data.capacity() && istr.available() >= size + copy_size)
             {
                 const char * src_pos = istr.position();
                 const char * src_end = src_pos + size;

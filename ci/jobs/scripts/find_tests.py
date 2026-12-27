@@ -918,11 +918,16 @@ class Targeting:
         start time, resolved once by the config job. A rerun (including a rerun
         of failed jobs only) uses the start of its attempt, so it picks up the
         failures and coverage recorded since, and its jobs agree with each other.
+
+        The merge queue keeps the workflow start time on reruns too: its targeted
+        integration check splits the selection into batches, and a rerun of only the
+        failed batch must get the same partition, otherwise a failed module could move
+        to a batch that passed in the earlier attempt and is not run again.
         """
         if not hasattr(self, "_selection_cutoff"):
             if self.info.is_local_run:
                 start = datetime.now(timezone.utc)
-            elif self.info.run_attempt > 1:
+            elif self.info.run_attempt > 1 and not self.info.is_merge_queue_event:
                 start = self._run_attempt_start_time()
             else:
                 assert (

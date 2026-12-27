@@ -449,7 +449,10 @@ protected:
         MutableDataPartPtr part;
         /// The identifiers of the blocks for deduplication.
         Strings block_ids;
-        /// The part is attached from the `detached` directory: its level and mutation version are not kept.
+        /// The part is attached from the `detached` directory or restored from a backup: its mutation version is not kept.
+        bool reset_mutation = false;
+        /// The part is attached from the `detached` directory: its level is not kept. A restored part keeps its level,
+        /// it is reset before by `MergeTreeData::restorePartsFromBackup` when the merge semantics of the backup are not known to be the same.
         bool reset_level = false;
         /// The part had exactly the data of a part of the common set that the replica did not have, and it is already in the table
         /// under the name of that part, see `ensureDuplicatesAreNotLost`. It is a duplicate as a whole, and it is not a new part anymore:
@@ -1079,6 +1082,9 @@ protected:
     /// The transaction that commits the new parts replaces the nodes of such blocks, see `ensureDuplicatesAreNotLost`.
     std::vector<Strings> commitNewParts(
         std::vector<NewPart> & parts, Int64 metadata_version_to_check, ContextPtr query_context, const NameSet & blocks_of_removed_parts = {});
+    /// The number of replicas that have to confirm that they have the parts of an `INSERT` with the settings of `query_context`,
+    /// or 0 if the `INSERT` does not need a quorum. Throws `TOO_FEW_LIVE_REPLICAS` if there are fewer active replicas.
+    size_t getInsertQuorum(const zkutil::ZooKeeperPtr & zookeeper, const ContextPtr & query_context) const;
     enum class QuorumStatus : uint8_t
     {
         Reached,

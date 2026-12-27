@@ -44,34 +44,6 @@ static ITransformingStep::Traits getTraits(const ActionsDAG & actions)
     };
 }
 
-static bool containsCompiledFunction(const ActionsDAG::Node * node)
-{
-    if (node->type == ActionsDAG::ActionType::FUNCTION && node->is_function_compiled)
-        return true;
-
-    const auto & children = node->children;
-    if (children.empty())
-        return false;
-
-    bool result = false;
-    for (const auto & child : children)
-        result |= containsCompiledFunction(child);
-    return result;
-}
-
-static NameSet getColumnsContainCompiledFunction(const ActionsDAG & actions_dag)
-{
-    NameSet result;
-    for (const auto * node : actions_dag.getOutputs())
-    {
-        if (containsCompiledFunction(node))
-        {
-            result.insert(node->result_name);
-        }
-    }
-    return result;
-}
-
 ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_dag_)
     : ITransformingStep(
         input_header_,
@@ -92,7 +64,7 @@ static bool isSameHeader(const Block & lhs, const Block & rhs)
 
 /// A header computed earlier can be stale: `IN` with a constant left side becomes a constant once its set is built
 /// (also inside a lambda), a non-deterministic constant can differ, and the JIT replaces nodes.
-static bool headerCanChange(const ActionsDAG & actions_dag)
+bool ExpressionStep::headerCanChange(const ActionsDAG & actions_dag)
 {
     for (const auto & node : actions_dag.getNodes())
     {
@@ -108,8 +80,6 @@ ExpressionStep::ExpressionStep(SharedHeader input_header_, ActionsDAG actions_da
     : ITransformingStep(input_header_, std::move(output_header_), getTraits(actions_dag_))
     , actions_dag(std::move(actions_dag_))
 {
-    if (headerCanChange(actions_dag))
-        ExpressionStep::updateOutputHeader();
     chassert(blocksHaveEqualStructure(*output_header, ExpressionTransform::transformHeader(*input_headers.front(), actions_dag)));
 }
 

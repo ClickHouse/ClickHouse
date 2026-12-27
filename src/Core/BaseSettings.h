@@ -7,6 +7,7 @@
 #include <IO/VarInt.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SettingsChanges.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -1760,6 +1761,8 @@ struct SettingFieldInfoInit
         /* Singleton pattern: initialize once, return same instance */ \
         static const Accessor the_instance = [] \
         { \
+            /* Lives as long as the process, not the query that first needs it */ \
+            ServerOwnedMemoryScope not_charged_to_the_query; \
             [[maybe_unused]] constexpr int IMPORTANT = 0x01; \
             [[maybe_unused]] constexpr int AFFECTS_CLIENT = 0x20; \
             [[maybe_unused]] constexpr int DATABASE_AND_TABLE_SETTING = 0x40; \

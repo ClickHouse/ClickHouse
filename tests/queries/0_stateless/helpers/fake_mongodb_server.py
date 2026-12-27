@@ -7,7 +7,7 @@ and the `find`, `getMore` and `killCursors` commands.
 
 The collection name of the `find` command selects the reply, see `find`. Some collections make the server
 misbehave in a way that a real server never does: this is what the tests of malformed replies need.
-The filter of `find` is applied only to the collection `dictionary`, the other collections are returned whole.
+The filter of `find` is applied only to the collections `dictionary` and `decimals`, the other collections are returned whole.
 
 Every command other than the handshake and the authentication is appended to the log file as a line of JSON,
 together with the role of the server that received it, so that a test can show what the client has sent.
@@ -32,15 +32,18 @@ to the port file, one per line:
 
 import argparse
 import base64
+import decimal
 import hashlib
 import hmac
 import json
+import math
 import os
 import socketserver
 import struct
 import sys
 import threading
 import time
+from fractions import Fraction
 
 OP_REPLY = 1
 OP_QUERY = 2004
@@ -88,9 +91,31 @@ class Int64:
 
 
 class Decimal128:
+    EXPONENT_BIAS = 6176
+
     def __init__(self, low, high):
         self.low = low
         self.high = high
+
+    @staticmethod
+    def parse(text):
+        """From the text of a number with at most 33 digits, `NaN`, `Infinity` or `-Infinity`."""
+        sign, digits, exponent = decimal.Decimal(text).as_tuple()
+        if exponent == "n":
+            return Decimal128(0, 0x1F << 58)
+        if exponent == "F":
+            return Decimal128(0, (sign << 63) | (0x1E << 58))
+        significand = int("".join(map(str, digits)))
+        biased_exponent = exponent + Decimal128.EXPONENT_BIAS
+        return Decimal128(significand & ((1 << 64) - 1), (sign << 63) | (biased_exponent << 49) | (significand >> 64))
+
+    def as_fraction(self):
+        """The exact value, or nothing if it is not finite."""
+        if (self.high >> 59) & 0xF == 0xF:
+            return None
+        significand = ((self.high & ((1 << 49) - 1)) << 64) | self.low
+        exponent = ((self.high >> 49) & 0x3FFF) - Decimal128.EXPONENT_BIAS
+        return (-1 if self.high >> 63 else 1) * significand * Fraction(10) ** exponent
 
 
 class Timestamp:
@@ -301,6 +326,28 @@ def scram_keys(mechanism, user, password):
 OID = ObjectId(bytes.fromhex("67bf6cc44ebc466d33d42fb2"))
 PADDING = "p" * 1000000
 
+# The code, and the variables that it uses: both follow the size of the whole value.
+CODE = "function() { return \"x\"; }"
+SCOPE = {"x": 1, "price": Decimal128.parse("80.00")}
+CODE_WITH_SCOPE = encode_string(CODE) + encode_document(SCOPE)
+
+# The types that have no counterpart in JSON.
+RARE_TYPES = {
+    "decimal": Decimal128.parse("80.00"),
+    "large_decimal": Decimal128.parse("-1.2E+10"),
+    "nan": Decimal128.parse("NaN"),
+    "inf": Decimal128.parse("Infinity"),
+    "minus_inf": Decimal128.parse("-Infinity"),
+    "undefined": Other(0x06),
+    "code": Raw(0x0D, encode_string(CODE)),
+    "code_with_scope": Raw(0x0F, struct.pack("<i", len(CODE_WITH_SCOPE) + 4) + CODE_WITH_SCOPE),
+    "min_key": Other(0xFF),
+    "max_key": Other(0x7F),
+    # Outside the range of `Float64` in both directions.
+    "huge_decimal": Decimal128.parse("1E+400"),
+    "tiny_decimal": Decimal128.parse("1E-400"),
+}
+
 # The elections that the primary and the former primary have won.
 ELECTION_ID = ObjectId(bytes.fromhex("7fffffff0000000000000002"))
 FORMER_ELECTION_ID = ObjectId(bytes.fromhex("7fffffff0000000000000001"))
@@ -356,10 +403,64 @@ COLLECTIONS = {
     "empty": ([], 100),
     # A number that no integer type can hold.
     "out_of_range": ([{"x": 1e300}], 100),
+    # A datetime with milliseconds, as a value and in an array.
+    "dates_ms": ([{"dt": DateTime(1704067200123), "a": [DateTime(1704067200123)]}], 100),
     # Three batches of 8 MB each. The documents share the string, so that the fixture takes no memory.
     "large_batches": ([{"x": i, "padding": PADDING} for i in range(24)], 8),
     # Numbers that only the wide integer types can hold.
     "large_double": ([{"x": 1e30, "y": -1e30, "a": [1e30, 2.5]}], 100),
+    "rare_types": (
+        [
+            {
+                **RARE_TYPES,
+                "document": RARE_TYPES,
+                "array": list(RARE_TYPES.values()),
+                "decimals": [Decimal128.parse("1.50"), None, 3, 2.5, "4.56", Decimal128.parse("0E+10")],
+                "nested_decimals": [[Decimal128.parse("1.50"), Int64(-2)], [], [Decimal128.parse("0.019")]],
+            }
+        ],
+        100,
+    ),
+    # The numbers and the other values that a `Decimal` column can hold, some with digits below its scale.
+    "decimals": (
+        [
+            {"id": 1, "price": Decimal128.parse("80.00")},
+            {"id": 2, "price": 80},
+            {"id": 3, "price": 80.0},
+            {"id": 4, "price": Decimal128.parse("1.239")},
+            {"id": 5, "price": 1.231},
+            {"id": 6, "price": Decimal128.parse("-1.239")},
+            {"id": 7, "price": Int64(7)},
+            {"id": 8, "price": "80.005"},
+            {"id": 9, "price": None},
+            {"id": 10},
+            {"id": 11, "price": True},
+            {"id": 12, "price": Decimal128.parse("1.2E+6")},
+            {"id": 13, "price": 0.29},
+            {"id": 14, "price": Decimal128.parse("0.29")},
+        ],
+        100,
+    ),
+    # The values that a `Decimal(9, 2)` column cannot hold.
+    "decimal_errors": (
+        [
+            {
+                "nan": Decimal128.parse("NaN"),
+                "inf": Decimal128.parse("-Infinity"),
+                "large": Decimal128.parse("1E+30"),
+                "large_double": 1e30,
+                "text": "abc",
+                "suffix": "1.5 USD",
+                "dash": "-",
+                "point": ".",
+                "points": "1.234.567",
+                "exponent": "e5",
+                "doc": {"a": 1},
+                "array": [1, Decimal128.parse("1E+30")],
+            }
+        ],
+        100,
+    ),
     "dictionary": ([{"id": i, "key": f"k{i}", "value": f"value {i}", "number": i * 10} for i in range(5)], 2),
 }
 
@@ -376,20 +477,38 @@ def filter_value(value):
     return value
 
 
+def exact_number(value):
+    """The exact value of a finite number of any type, or nothing for everything else. A boolean is not a number."""
+    if isinstance(value, Decimal128):
+        return value.as_fraction()
+    if isinstance(value, Int64):
+        return Fraction(value.value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return Fraction(value)
+    return None
+
+
 def same_value(left, right):
     """The equality of a filter: numbers of different types are equal, and a boolean is not a number."""
+    numbers = exact_number(left), exact_number(right)
+    if None not in numbers:
+        return numbers[0] == numbers[1]
     return isinstance(left, bool) == isinstance(right, bool) and left == right
 
 
 def matches(document, query_filter):
     """Whether a document satisfies a filter of `find`. It knows what the dictionary source sends: the equality,
-    `$in`, `$and` and `$or`. Every part of the filter is looked at, so that another operator is always noticed."""
+    `$in`, `$and` and `$or`, and what the filters of a `Decimal` column need: `$eq`, `$lt`, `$gt` and `$not`.
+    `$lt` and `$gt` with a number match only numbers, which are compared exactly.
+    Every part of the filter is looked at, so that another operator is always noticed."""
     results = [matches_condition(document, name, condition) for name, condition in query_filter.items()]
     return all(results)
 
 
 def matches_condition(document, name, condition):
     if name in ("$and", "$or"):
+        if not condition:
+            raise BadValue(f"{name} must be a nonempty array")
         results = [matches(document, item) for item in condition]
         return all(results) if name == "$and" else any(results)
     if name.startswith("$"):
@@ -400,9 +519,19 @@ def matches_condition(document, name, condition):
         return same_value(value, condition)
     results = []
     for operator, operand in condition.items():
-        if operator != "$in":
+        if operator == "$in":
+            results.append(any(same_value(value, filter_value(item)) for item in operand))
+        elif operator == "$eq":
+            results.append(same_value(value, filter_value(operand)))
+        elif operator == "$not":
+            results.append(not matches_condition(document, name, operand))
+        elif operator in ("$lt", "$gt"):
+            left, right = exact_number(value), exact_number(filter_value(operand))
+            if right is None:
+                raise BadValue(f"{operator} is known only for numbers")
+            results.append(left is not None and (left < right if operator == "$lt" else left > right))
+        else:
             raise BadValue(f"unknown operator: {operator}")
-        results.append(any(same_value(value, filter_value(item)) for item in operand))
     return all(results)
 
 
@@ -650,10 +779,10 @@ class Handler(socketserver.StreamRequestHandler):
     def find(self, collection, query_filter, request_id, operation):
         if collection in COLLECTIONS:
             documents = COLLECTIONS[collection][0]
-            if collection == "dictionary":
+            if collection in ("dictionary", "decimals"):
                 # A dictionary with the `DIRECT` layout asks the source for certain keys and expects only those back,
-                # so this collection is filtered as a real server does it. The filters of the other collections
-                # are only logged.
+                # and a filter of a `Decimal` column must not lose rows, so these collections are filtered as a real
+                # server does it. The filters of the other collections are only logged.
                 try:
                     documents = [document for document in documents if matches(document, query_filter)]
                 except BadValue as e:

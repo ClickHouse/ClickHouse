@@ -1322,8 +1322,8 @@ void LineReader::setupVimKeybindings(bool allow_editor)
         }
 
         /* Go through `historyNavigate`, so the recalled line does not pop hints. In insert mode
-         * the recalled line stays editable with the cursor at its end; in normal mode the cursor
-         * is normalized to the last character. */
+         * the recalled line stays editable with the cursor where the move has put it; in normal mode
+         * the cursor is normalized to be on a character. */
         auto history_navigate = [this, i](LineEditor::Action action, UInt32 code)
         {
             resetVim();

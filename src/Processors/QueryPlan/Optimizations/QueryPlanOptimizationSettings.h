@@ -70,7 +70,7 @@ struct QueryPlanOptimizationSettings
     QueryPlanOptimizationSettings(
         const Settings & from,
         UInt64 max_entries_for_hash_table_stats_,
-        String initial_query_id_,
+        const String & initial_query_id_,
         ExpressionActionsSettings actions_settings_,
         PreparedSetsCachePtr prepared_sets_cache_);
 
@@ -127,6 +127,7 @@ struct QueryPlanOptimizationSettings
     bool force_window_partitions_independently;
     bool creating_set_partitions_independently;
     bool remove_redundant_distinct;
+    bool convert_uniq_to_count;
     bool try_use_vector_search;
     bool convert_join_to_in;
     bool merge_filter_into_join_condition;
@@ -213,8 +214,12 @@ struct QueryPlanOptimizationSettings
     /// The query's record of resolved server-local objects (dictionaries, `Join` tables, ...): a live pointer to the
     /// query context's, read by the fallback decision. Null outside a query.
     std::shared_ptr<const DistributedPlanLocalObject> distributed_plan_local_object;
+    /// The query a distributed plan runs as a part of. Not always the query of the current thread:
+    /// e.g. the background work of `BACKUP ... ASYNC` runs on the thread group of the request.
+    ContextWeakPtr distributed_plan_query_context;
     bool serialize_query_plan = false;
     bool distributed_plan_execute_locally = false;  /// Run all distributed plan tasks locally (debugging)
+    UInt64 distributed_execution_formats_version = 0;
     bool distributed_plan_single_stage = false;  /// For debugging purposes: force distributed plan to be single-stage
     bool distributed_plan_fallback_to_local_execution
         = true; /// Fall back to local execution instead of throwing when the plan cannot be distributed
@@ -262,6 +267,7 @@ struct QueryPlanOptimizationSettings
     bool optimize_lazy_materialization_for_object_storage = false;
     bool optimize_lazy_materialization_for_file = false;
     bool lazy_materialization_for_join = false;
+    bool lazy_materialization_with_ties = false;
     size_t max_limit_for_lazy_materialization = 0;
 
     /// If lazy FINAL optimization for ReplacingMergeTree is enabled

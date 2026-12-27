@@ -404,8 +404,12 @@ public:
     static bool hasUnsafeHiddenLambdaBody(const Node & node, const std::function<bool(const IFunctionBase &)> & is_unsafe);
     /// Inputs below `root` (or `roots`, in one walk) read by a `!isDeterministic()` function, also through a lambda body: the result
     /// may depend on their representation (e.g. constness). `outermost_readers`, if set, receives each node where such a read starts.
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers = nullptr);
-    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr);
+    /// With `runtime_filters_read_value`, a JOIN runtime filter (`__applyFilter`) is not counted as such a function:
+    /// it is `!isDeterministic()` because the filter it looks up differs between executions of the plan, not because of what it reads from its key.
+    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(
+        const Node & root, NodeRawConstPtrs * outermost_readers = nullptr, bool runtime_filters_read_value = false);
+    static UnorderedSetWithMemoryTracking<const Node *> getInputsReadByRepresentation(
+        const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr, bool runtime_filters_read_value = false);
     /// A computed node reuses an input's name (`CAST(x, ...) AS x`). Names then can't identify carriers.
     [[nodiscard]] bool hasInputNameShadowedByComputedNode() const;
 
@@ -557,7 +561,7 @@ public:
     ///   initial DAG    : (a, b, c, d, e) -> (w, x, y, z)  | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 3 4 5 6 w x y z
     ///   split (first)  : (a, c, d) -> (i, j, k, w, y)     | 1 a 2 b 3 c 4 d 5 e 6      ->  1 2 b 3 4 5 e 6 i j k w y
     ///   split (second) : (i, j, k, y, b, e) -> (x, y, z)  | 1 2 b 3 4 5 e 6 i j k w y  ->  1 2 3 4 5 6 w x y z
-    [[nodiscard]] SplitResult split(UnorderedSetWithMemoryTracking<const Node *> split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
+    [[nodiscard]] SplitResult split(const UnorderedSetWithMemoryTracking<const Node *> & split_nodes, bool create_split_nodes_mapping = false, bool avoid_duplicate_inputs = false) const;
 
     /// Splits actions into two parts. Returned first half may be swapped with ARRAY JOIN.
     [[nodiscard]] SplitResult splitActionsBeforeArrayJoin(const Names & array_joined_columns) const;

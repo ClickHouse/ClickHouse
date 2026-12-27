@@ -23,7 +23,7 @@
 
 using namespace DB;
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -55,12 +55,15 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 /// The BASIC vs COMPACT discriminator serialization mode is encoded in the
 /// stream data itself (first byte of the VariantDiscriminators prefix), so
 /// both modes are naturally exercised by the fuzzer corpus.
+namespace
+{
 struct AuxiliaryRandomData
 {
     uint8_t variant_selector;
     uint8_t unused;
     uint64_t rows;
 };
+}
 
 static DataTypePtr makeVariantType(uint8_t selector)
 {

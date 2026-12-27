@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: replica, no-shared-merge-tree, no-replicated-database
+# Tags: replica, no-shared-merge-tree, no-replicated-database, no-simple-replicated-merge-tree
+# Tag no-simple-replicated-merge-tree: the test reads the nodes of `ReplicatedMergeTree` in Keeper and its replication queue
 # Tag no-shared-merge-tree: SharedMergeTree has no insert quorum.
 # Tag no-replicated-database: three explicit replicas share one ZooKeeper path.
 

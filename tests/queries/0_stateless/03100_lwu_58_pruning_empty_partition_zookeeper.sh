@@ -77,7 +77,8 @@ function run_case()
 	block_count_before=$($CLICKHOUSE_CLIENT --query "
 		SYSTEM FLUSH LOGS zookeeper_log;
 		SELECT count() FROM system.zookeeper_log
-		WHERE type = 'Response' AND op_num = 'Create' AND path = '$block_numbers_path/block-'
+		WHERE event_date >= yesterday() AND event_time >= now() - 600
+		  AND type = 'Response' AND op_num = 'Create' AND path = '$block_numbers_path/block-'
 		  AND startsWith(path_created, '$block_numbers_path/block-')")
 
 	$CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT rmt_lightweight_update_sleep_after_block_allocation"
@@ -89,7 +90,8 @@ function run_case()
 		block_count_after=$($CLICKHOUSE_CLIENT --query "
 			SYSTEM FLUSH LOGS zookeeper_log;
 			SELECT count() FROM system.zookeeper_log
-			WHERE type = 'Response' AND op_num = 'Create' AND path = '$block_numbers_path/block-'
+			WHERE event_date >= yesterday() AND event_time >= now() - 600
+			  AND type = 'Response' AND op_num = 'Create' AND path = '$block_numbers_path/block-'
 			  AND startsWith(path_created, '$block_numbers_path/block-')")
 		if [[ "$block_count_after" -gt "$block_count_before" ]]; then
 			break

@@ -30,6 +30,7 @@
 #include <Storages/MergeTree/SimpleReplicated/SimpleReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/MergeTree/checkProjectionContents.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
@@ -70,6 +71,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool check_query_verify_projection_deleted_rows;
     extern const SettingsUInt64 max_partitions_per_insert_block;
     extern const SettingsUInt64 select_sequential_consistency;
 }
@@ -82,6 +84,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 cleanup_delay_period;
     extern const MergeTreeSettingsUInt64 cleanup_delay_period_random_add;
     extern const MergeTreeSettingsBool enable_the_endpoint_id_with_zookeeper_name_prefix;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
     extern const MergeTreeSettingsUInt64 max_replicated_fetches_network_bandwidth;
     extern const MergeTreeSettingsUInt64 max_replicated_merges_in_queue;
@@ -108,6 +111,7 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int INTERSERVER_SCHEME_DOESNT_MATCH;
     extern const int LOGICAL_ERROR;
+    extern const int METADATA_MISMATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int NO_REPLICA_HAS_PART;
     extern const int NO_SUCH_DATA_PART;
@@ -561,6 +565,19 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
                 continue;
             }
 
+            /// The nodes can be a table of `ReplicatedMergeTree`: it has the same `metadata` and `replicas` nodes, but it does not have
+            /// the `block_number` node, and a replica of this engine would never work there.
+            if (!zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "block_number")))
+            {
+                if (zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "log")))
+                    throw Exception(ErrorCodes::METADATA_MISMATCH,
+                        "Cannot create a replica of `{}` for the table in Keeper at {}, because it is a table of `ReplicatedMergeTree`",
+                        getName(), zookeeper_path);
+
+                /// The removal of the table has started after the check above: the next try waits for it.
+                continue;
+            }
+
             /// The table already exists: check that its structure is the same.
             LOG_DEBUG(log, "The table already exists in Keeper at {}, will add the replica {}", zookeeper_path, replica_name);
 
@@ -634,6 +651,8 @@ void StorageSimpleReplicatedMergeTree::createTableAndReplicaInKeeper(
         replica_ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(replica_path, "last_commit"), "", zkutil::CreateMode::Persistent));
         /// The metadata must be the same as we have checked.
         replica_ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "metadata"), metadata_version_in_keeper));
+        /// The table is a table of this engine, see the check above.
+        replica_ops.emplace_back(zkutil::makeCheckRequest(zkutil::joinZooKeeperPath(zookeeper_path, "block_number"), -1));
 
         Coordination::Responses replica_responses;
         code = zookeeper->tryMulti(replica_ops, replica_responses);
@@ -1182,6 +1201,12 @@ void StorageSimpleReplicatedMergeTree::backupData(
     /// The entries are not added to the collector right away: the other replicas of the table can be backed up by the same query,
     /// and they can have the parts that cover the parts of this replica.
     auto parts_backup_entries = backupParts(data_parts, /*data_path_in_backup=*/ "", backup_settings, local_context);
+
+    /// The post task below keeps these entries until all tables are collected.
+    size_t num_backup_entries = 0;
+    for (const auto & part_backup_entries : parts_backup_entries)
+        num_backup_entries += part_backup_entries.backup_entries.size();
+    backup_entries_collector.countBackupEntriesHeldByPostTask(num_backup_entries);
 
     auto coordination = backup_entries_collector.getBackupCoordination();
     coordination->addReplicatedDataPath(zookeeper_info.full_path, data_path_in_backup);
@@ -4192,6 +4217,12 @@ void StorageSimpleReplicatedMergeTree::checkSettingsAreSupported(const MergeTree
     /// The set of parts of a replica follows the common set of parts in Keeper instead of the list of directories on disk.
     if (settings[MergeTreeSetting::refresh_parts_interval].totalSeconds() != 0)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `refresh_parts_interval` setting is not supported for {}", getEngineName());
+
+    /// The same as for `ReplicatedMergeTree`: the replicas are coordinated by Keeper.
+    if (settings[MergeTreeSetting::leader_election])
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The `leader_election` setting is only supported on the `MergeTree` engine. "
+            "`{}` already uses Keeper for the coordination of the replicas.", getEngineName());
 }
 
 void StorageSimpleReplicatedMergeTree::prewarmCachesForObtainedPart(const DataPartPtr & part) const
@@ -4788,7 +4819,12 @@ std::optional<CheckResult> StorageSimpleReplicatedMergeTree::checkDataNext(DataV
     {
         bool noop = false;
         checkDataPart(part, /*require_checksums=*/ true, noop, /*is_cancelled=*/ [] { return false; }, /*throw_on_broken_projection=*/ true);
-        return CheckResult(part->name, true, "");
+        CheckResult result(part->name, true, "");
+        const auto & local_context = data_validation_tasks->context;
+        if (local_context->getSettingsRef()[Setting::check_query_verify_projection_deleted_rows]
+            && part->getState() == MergeTreeDataPartState::Active)
+            result = addProjectionContentsCheck(part, local_context, std::move(result));
+        return result;
     }
     catch (...)
     {

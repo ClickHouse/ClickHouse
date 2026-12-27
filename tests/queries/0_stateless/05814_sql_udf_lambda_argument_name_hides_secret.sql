@@ -1,5 +1,4 @@
--- Tags: no-fasttest, no-parallel
--- no-fasttest: encrypt requires the OpenSSL-based functions, absent in the fast test build.
+-- Tags: no-parallel
 -- no-parallel: creates global SQL UDFs (CREATE FUNCTION); concurrent copies of this test would clash on the names.
 
 -- A lambda argument of a SQL UDF call is named by its text: a secret in it is masked, and two different lambdas still

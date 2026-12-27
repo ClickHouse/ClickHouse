@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypeDate32.h>
 #include <DataTypes/DataTypeDateTime.h>
 
+#include <Common/transformEndianness.h>
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
 
@@ -113,7 +114,18 @@ struct AggregateFunctionUniqUpToData
 
         /// Write values only if the state is not overflowed. Otherwise, they are not needed, and only the fact that the state is overflowed is important.
         if (count <= threshold)
-            wb.write(data_ptr, count * sizeof(T));
+        {
+            /// The values are little-endian in the state on every platform.
+            if constexpr (std::endian::native == std::endian::little)
+            {
+                wb.write(data_ptr, count * sizeof(T));
+            }
+            else
+            {
+                for (size_t i = 0; i < count; ++i)
+                    writeBinaryLittleEndian(load(i), wb);
+            }
+        }
     }
 
     void read(ReadBuffer & rb, UInt8 threshold)
@@ -121,7 +133,19 @@ struct AggregateFunctionUniqUpToData
         readBinary(count, rb);
 
         if (count <= threshold)
+        {
             rb.readStrict(data_ptr, count * sizeof(T));
+
+            if constexpr (std::endian::native != std::endian::little)
+            {
+                for (size_t i = 0; i < count; ++i)
+                {
+                    T value = load(i);
+                    transformEndianness<std::endian::native, std::endian::little>(value);
+                    store(i, value);
+                }
+            }
+        }
     }
 
     /// ALWAYS_INLINE is required to have better code layout for uniqUpTo function
