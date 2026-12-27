@@ -137,6 +137,14 @@ public:
 
     bool isInjective(const ColumnsWithTypeAndName & sample_columns) const override;
 
+    bool isIdempotent(const ColumnsWithTypeAndName & sample_columns) const override;
+    bool isInvolution(const ColumnsWithTypeAndName & sample_columns) const override;
+
+    ColumnPtr getPossibleResults(const ColumnsWithTypeAndName & arguments_, size_t input_rows_count) const override
+    {
+        return function->getPossibleResults(arguments_, input_rows_count);
+    }
+
     ComparisonOrderDomain getComparisonOrderDomain() const override
     {
         return function->getComparisonOrderDomain(arguments);
@@ -188,6 +196,8 @@ public:
     FunctionOverloadResolverPtr recreateOverloadResolver() const override;
 
 private:
+    bool canBeAppliedTwice(const ColumnsWithTypeAndName & sample_columns) const;
+
     std::shared_ptr<IFunction> function;
     DataTypes arguments;
     DataTypePtr result_type;
