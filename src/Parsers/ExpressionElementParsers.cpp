@@ -1205,7 +1205,7 @@ static String binaryToHexadecimal(const char * digits, size_t size)
     return hex;
 }
 
-/// The number as a plain decimal numeral, or nothing for a form such as a hexadecimal float or an integer wider than 256 bits.
+/// The number as a plain decimal numeral, or nothing for a form such as a hexadecimal float or an integer wider than 512 bits.
 static std::optional<String> rewriteAsPlainDecimalNumeral(std::string_view token)
 {
     String text;
@@ -1232,12 +1232,12 @@ static std::optional<String> rewriteAsPlainDecimalNumeral(std::string_view token
     if (hex.empty())
         return {};
 
-    UInt256 value = 0;
+    UInt512 value = 0;
     for (char c : hex)
     {
-        if (!isHexDigit(c) || (value >> 252) != 0)
+        if (!isHexDigit(c) || (value >> 508) != 0)
             return {};
-        value = (value << 4) | UInt256(unhex(c));
+        value = (value << 4) | UInt512(unhex(c));
     }
     return toString(value);
 }
@@ -1762,6 +1762,10 @@ bool ParserCastOperator::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     /// where a `NULL` converts, or fails to, the way it always did: the text parsers of some types
     /// would silently turn it into a default value instead.
     if ((literal.has_null || literal.rewritten) && !typeReadsLiteralExactly(*type_text, literal, pos))
+        return false;
+
+    /// None of those types reads the round bracket of `[(0x1)]`, which is the array `[1]` in an expression.
+    if (literal.rewritten && literal.has_round_bracket)
         return false;
 
     /// The text is a literal only together with the type that reads it, so it is not recorded in the
