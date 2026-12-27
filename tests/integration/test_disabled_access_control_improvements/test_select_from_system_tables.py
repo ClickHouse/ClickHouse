@@ -38,6 +38,21 @@ def reset_after_test():
         pass
 
 
+def test_system_users_with_unbuilt_subquery_set():
+    # The time limit stops the subquery before its set is built, so `system.users` reads no row.
+    # The grant must still be checked.
+    query = (
+        "SELECT * FROM system.users WHERE name IN (SELECT toString(number) FROM numbers(300000000)) "
+        "SETTINGS max_execution_time = 0.3, timeout_overflow_mode = 'break', max_rows_to_read = 0"
+    )
+    assert "necessary to have the grant SHOW USERS ON *.*" in node.query_and_get_error(
+        query, user="another"
+    )
+
+    node.query("GRANT SHOW USERS ON *.* TO sqluser")
+    node.query(query, user="sqluser")
+
+
 def test_system_db():
     assert node.query("SELECT count()>0 FROM system.settings") == "1\n"
     assert node.query("SELECT count()>0 FROM system.users") == "1\n"
@@ -98,6 +113,26 @@ def test_system_db():
     assert (
         node.query(
             "SELECT count() FROM system.tables WHERE name='table2'", user="sqluser"
+        )
+        == "1\n"
+    )
+
+
+def test_system_db_authentication_method_grants():
+    node.query(
+        "CREATE USER OR REPLACE sqluser IDENTIFIED WITH plaintext_password BY 'full', plaintext_password BY 'token' GRANTS (SELECT ON mydb.table1)"
+    )
+    node.query("SYSTEM FLUSH LOGS query_log")
+
+    # The GRANTS clause limits the implicit SELECT on the system database even with select_from_system_db_requires_grant disabled.
+    for table in ["system.query_log", "system.user_query_log"]:
+        node.query(f"SELECT count() FROM {table}", user="sqluser", password="full")
+        assert "ACCESS_DENIED" in node.query_and_get_error(
+            f"SELECT count() FROM {table}", user="sqluser", password="token"
+        )
+    assert (
+        node.query(
+            "SELECT count()>0 FROM system.settings", user="sqluser", password="token"
         )
         == "1\n"
     )

@@ -197,6 +197,11 @@ public:
         return getNestedForWrite(context)->write(query, metadata_snapshot, context, async_insert);
     }
 
+    StorageWriteSessionPtr beginWrite(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool async_insert) override
+    {
+        return getNestedForWrite(context)->beginWrite(query, metadata_snapshot, context, async_insert);
+    }
+
     void truncate(
         const ASTPtr & query,
         const StorageMetadataPtr & metadata_snapshot,
@@ -346,6 +351,9 @@ StoragePtr DatabaseURL::getTableImpl(const String & name, ContextPtr context_, b
                             backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(name));
         return {};
     }
+
+    /// Resolving fetches with the credentials of this database, so it requires a grant on the table first.
+    context_->getAccess()->checkAnyAccessToTable(getDatabaseName(), name);
 
     if (!checkFileURLExists(url, context_, throw_on_error))
         return {};
