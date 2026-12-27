@@ -51,6 +51,7 @@ echo "Slots that arrive during the analysis of the first part are used"
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT slowdown_index_analysis_per_part"
 timeout 60 $CLICKHOUSE_CLIENT --query_id "${QUERY_ID}_2" -q "
     SELECT sum(k) FROM t WHERE k > 0 SETTINGS ${SETTINGS}" || echo "The analysis has not finished" &
+wait_for_query_to_start "${QUERY_ID}_2" 60 $!
 $CLICKHOUSE_CLIENT -m -q "
     SELECT sleep(0.5) FORMAT Null;
     CREATE OR REPLACE WORKLOAD ${WORKLOAD} SETTINGS max_concurrent_threads = 4;

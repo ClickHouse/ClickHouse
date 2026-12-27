@@ -302,6 +302,9 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         CurrentMetrics::MergeTreeDataSelectExecutorThreadsScheduled,
         num_threads - 1);
 
+    /// If the calling thread throws, stop the jobs before the pool joins them.
+    SCOPE_EXIT({ stopped.store(true, std::memory_order_relaxed); });
+
     auto start_thread = [&](AcquiredSlotPtr granted_slot)
     {
         pool.scheduleOrThrowOnError(
@@ -360,9 +363,8 @@ void processPartsInParallel(size_t num_parts, size_t num_threads, bool use_concu
         /// Main thread cannot be preemptible, since we need at least one thread which will do the job and check for cancellation
         CPUSlotHolder slot_holder(std::move(calling_thread_slot), /*preemptible=*/ false);
 
-        /// Also if the calling thread throws: stop the jobs before the pool joins them.
+        /// Also if the calling thread throws.
         SCOPE_EXIT({
-            stopped.store(true, std::memory_order_relaxed);
             {
                 std::lock_guard lock(waiter->mutex);
                 waiter->finished = true;

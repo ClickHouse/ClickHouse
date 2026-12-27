@@ -4,6 +4,7 @@
     <settings>
         <max_threads>4</max_threads>
         <max_threads_for_indexes>4</max_threads_for_indexes>
+        <max_threads_min_free_memory_per_thread>0</max_threads_min_free_memory_per_thread>
         <use_query_condition_cache>0</use_query_condition_cache>
         <!-- By default the read pipeline evaluates the skip index, not the index analysis -->
         <use_skip_indexes_on_data_read>0</use_skip_indexes_on_data_read>
