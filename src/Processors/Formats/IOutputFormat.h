@@ -121,6 +121,8 @@ public:
     /// caller is responsible for calling `getFraming()->finalize()`.
     void deferFramingFinalize() { framing_finalize_deferred = true; }
 
+    bool isFinalized() const { return finalized; }
+
     size_t getResultRows() const { return result_rows; }
     size_t getResultBytes() const { return result_bytes; }
 
