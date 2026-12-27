@@ -8,6 +8,7 @@
 #include <Common/NetException.h>
 #include <Common/Throttler.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/FailPoint.h>
@@ -362,6 +363,9 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
     const Azure::Core::Context & context,
     size_t redirects_left)
 {
+    /// Each redirect is a recursive call, and `azure_max_redirects` can be any number.
+    checkStackSize();
+
     size_t sdk_retry_attempt = getSDKRetryAttempt(context);
     size_t ch_retry_attempt = getCHRetryAttempt(context);
 
