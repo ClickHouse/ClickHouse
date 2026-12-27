@@ -24,3 +24,17 @@ SELECT * FROM format(CSVWithNames, 'name String, city String', 'name;city\npablo
 
 -- Reading the columns by their positions does not use the names.
 SELECT * FROM format(CSVWithNames, 'name String', 'name;city\npablo;london\n') SETTINGS input_format_with_names_use_header = 0;
+
+-- A file written before a column was added: reading only the new column gives defaults.
+SELECT * FROM format(CSVWithNames, 'added UInt8', 'id\n1\n');
+SELECT * FROM format(TSVWithNames, 'added UInt8', 'id\n1\n');
+SELECT * FROM format(CSVWithNames, 'added UInt8, other String', 'id,name\n1,x\n');
+
+-- Through a file with schema evolution, where the format gets only the requested columns.
+INSERT INTO FUNCTION file(currentDatabase() || '_05813.csv', 'CSVWithNames', 'id UInt64') SELECT toUInt64(1) SETTINGS engine_file_truncate_on_insert = 1;
+SELECT * FROM file(currentDatabase() || '_05813.csv', 'CSVWithNames', 'id UInt64, added UInt8');
+SELECT added FROM file(currentDatabase() || '_05813.csv', 'CSVWithNames', 'id UInt64, added UInt8');
+SELECT count() FROM file(currentDatabase() || '_05813.csv', 'CSVWithNames', 'id UInt64, added UInt8');
+
+-- The wrong delimiter is detected when only some of the columns are read.
+SELECT city FROM format(CSVWithNames, 'name String, city String', 'name;city\npablo;london\n'); -- { serverError INCORRECT_DATA }

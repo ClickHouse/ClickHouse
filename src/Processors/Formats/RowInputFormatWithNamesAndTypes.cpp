@@ -102,6 +102,35 @@ template <typename FormatReaderImpl>
 RowInputFormatWithNamesAndTypes<FormatReaderImpl>::~RowInputFormatWithNamesAndTypes() = default;
 
 template <typename FormatReaderImpl>
+std::optional<char> RowInputFormatWithNamesAndTypes<FormatReaderImpl>::findDelimiterSplittingIntoKnownColumns(std::string_view name) const
+{
+    for (const char delimiter : {',', ';', '\t', '|'})
+    {
+        if (name.find(delimiter) == std::string_view::npos)
+            continue;
+
+        std::string_view rest = name;
+        while (true)
+        {
+            const size_t pos = rest.find(delimiter);
+            std::string_view part = rest.substr(0, pos);
+            while (!part.empty() && part.front() == ' ')
+                part.remove_prefix(1);
+            while (!part.empty() && part.back() == ' ')
+                part.remove_suffix(1);
+
+            if (!part.empty() && column_indexes_by_names.get(part) != CaseAwareBlockNameMap::NOT_FOUND)
+                return delimiter;
+
+            if (pos == std::string_view::npos)
+                break;
+            rest.remove_prefix(pos + 1);
+        }
+    }
+    return std::nullopt;
+}
+
+template <typename FormatReaderImpl>
 void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
 {
     /// Search and remove BOM only in textual formats (CSV, TSV etc), not in binary ones (RowBinary*).
@@ -142,17 +171,28 @@ void RowInputFormatWithNamesAndTypes<FormatReaderImpl>::readPrefix()
 
             /// If no name from the header is a column of the table, every row would be inserted as defaults.
             /// Most likely, the data is not what we think: for example, CSV with a different delimiter
-            /// looks like a single unknown column.
-            const auto & header = getPort().getHeader();
-            if (format_settings.with_names_throw_if_no_column_matches && !is_empty_input && header.columns() != 0
+            /// looks like a single unknown column `name;city`.
+            /// The header of the port contains only the columns requested from the file, not the whole table:
+            /// a file written before a column was added does not have any of the requested columns if only
+            /// the new column is requested, and it must be read with defaults. So, we throw only if a name from
+            /// the header, split by a common delimiter, contains a requested column.
+            if (format_settings.with_names_throw_if_no_column_matches && !is_empty_input
                 && std::ranges::none_of(column_mapping->column_indexes_for_input_fields, [](const auto & index) { return index.has_value(); }))
-                throw Exception(
-                    ErrorCodes::INCORRECT_DATA,
-                    "None of the column names in the header of the input data ({}) matches a column of the table ({}). "
-                    "Most likely, the format settings (for example, the delimiter) do not match the data. "
-                    "To read the columns by their positions, set `input_format_with_names_use_header = 0`, "
-                    "to read rows with default values, set `input_format_with_names_throw_if_no_column_matches = 0`",
-                    fmt::join(column_names, ", "), fmt::join(header.getNames(), ", "));
+            {
+                for (const auto & name : column_names)
+                {
+                    if (auto delimiter = findDelimiterSplittingIntoKnownColumns(name))
+                        throw Exception(
+                            ErrorCodes::INCORRECT_DATA,
+                            "None of the column names in the header of the input data ({}) matches a column of the table ({}), "
+                            "but the name '{}' split by '{}' contains a column name of the table. "
+                            "Most likely, the format settings (for example, the delimiter) do not match the data. "
+                            "To read the columns by their positions, set `input_format_with_names_use_header = 0`, "
+                            "to read rows with default values, set `input_format_with_names_throw_if_no_column_matches = 0`",
+                            fmt::join(column_names, ", "), fmt::join(getPort().getHeader().getNames(), ", "), name,
+                            *delimiter == '\t' ? String("\\t") : String(1, *delimiter));
+                }
+            }
         }
         else
             column_mapping->setupByHeader(getPort().getHeader());
