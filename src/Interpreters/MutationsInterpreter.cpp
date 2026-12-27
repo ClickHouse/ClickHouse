@@ -18,6 +18,7 @@
 #include <Interpreters/misc.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/SelectIntersectExceptQueryVisitor.h>
+#include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
@@ -2216,6 +2217,23 @@ void MutationsInterpreter::prepare(bool dry_run)
                     /// original value from the source part: the frozen previous default, or what a read returns after
                     /// the mutation (DEFAULT, Nested-sized defaults, or the type default).
                     auto col_decl = metadata_snapshot->getColumns().getPhysical(column);
+
+                    auto get_current_value = [&]
+                    {
+                        auto column_default = metadata_snapshot->getColumns().getDefault(column);
+                        ASTPtr value = make_intrusive<ASTLiteral>(col_decl.type->getDefault());
+                        if (column_default && column_default->expression)
+                            value = column_default->expression->clone();
+                        else if (auto sizes_source = isArray(col_decl.type) ? find_nested_sizes_source(column) : std::nullopt)
+                        {
+                            /// Not `<member>.size0`: that name can resolve to another column, a `Tuple` element or a `JSON` path.
+                            value = makeASTFunction("arrayResize",
+                                makeASTFunction("_CAST", std::move(value), make_intrusive<ASTLiteral>(col_decl.type->getName())),
+                                makeASTFunction("length", make_intrusive<ASTIdentifier>(*sizes_source)));
+                        }
+                        return value;
+                    };
+
                     ASTPtr cleared_value;
                     if (const auto * frozen = try_get_frozen_default_after_clear(column))
                     {
@@ -2228,20 +2246,15 @@ void MutationsInterpreter::prepare(bool dry_run)
                         cleared_value = makeASTFunction("_CAST",
                             std::move(frozen_value),
                             make_intrusive<ASTLiteral>(frozen->type->getName()));
+
+                        /// A read converts a frozen NULL to a column that is not `Nullable` into the current default
+                        /// (see `IMergeTreeReader::getColumnAndSerializationInPart`), and so does this stage.
+                        if (isFrozenDefaultConvertedFromNullable(*frozen->type, *col_decl.type))
+                            cleared_value = makeASTFunction("ifNull", std::move(cleared_value), get_current_value());
                     }
                     else
                     {
-                        auto column_default = metadata_snapshot->getColumns().getDefault(column);
-                        cleared_value = make_intrusive<ASTLiteral>(col_decl.type->getDefault());
-                        if (column_default && column_default->expression)
-                            cleared_value = column_default->expression->clone();
-                        else if (auto sizes_source = isArray(col_decl.type) ? find_nested_sizes_source(column) : std::nullopt)
-                        {
-                            /// Not `<member>.size0`: that name can resolve to another column, a `Tuple` element or a `JSON` path.
-                            cleared_value = makeASTFunction("arrayResize",
-                                makeASTFunction("_CAST", std::move(cleared_value), make_intrusive<ASTLiteral>(col_decl.type->getName())),
-                                makeASTFunction("length", make_intrusive<ASTIdentifier>(*sizes_source)));
-                        }
+                        cleared_value = get_current_value();
                     }
                     stages.back().column_to_updated.emplace(
                         column,
