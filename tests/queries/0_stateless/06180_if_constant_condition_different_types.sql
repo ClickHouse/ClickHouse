@@ -42,11 +42,12 @@ EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT if(1, arr_u16, arr_u32) FROM t_i
 EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT if(1, if(1, a_u8, a_u16), b_u32) FROM t_if_const_diff_types;
 EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT if(dictHas('d_if_const_diff_types', 1), arr_u32, arr_u16) FROM t_if_const_diff_types;
 
+-- Without parallel replicas, because the plan of `ReadFromParallelReplicas` prints the header with the original expression.
 SELECT
-    (SELECT countIf(explain LIKE '%b_u32%') FROM (EXPLAIN PLAN actions = 1 SELECT if(1, a_u16, b_u32) FROM t_if_const_diff_types)),
-    (SELECT countIf(explain LIKE '%b_u32%') FROM (EXPLAIN PLAN actions = 1 SELECT multiIf(1, a_u16, b_u32) FROM t_if_const_diff_types SETTINGS optimize_multiif_to_if = 0)),
-    (SELECT countIf(explain LIKE '%arr_u32%') FROM (EXPLAIN PLAN actions = 1 SELECT if(1, arr_u16, arr_u32) FROM t_if_const_diff_types)),
-    (SELECT countIf(explain LIKE '%a_u16%' OR explain LIKE '%b_u32%') FROM (EXPLAIN PLAN actions = 1 SELECT if(1, if(1, a_u8, a_u16), b_u32) FROM t_if_const_diff_types));
+    (SELECT countIf(explain LIKE '%b_u32%') FROM (EXPLAIN PLAN actions = 1 SELECT if(1, a_u16, b_u32) FROM t_if_const_diff_types SETTINGS enable_parallel_replicas = 0)),
+    (SELECT countIf(explain LIKE '%b_u32%') FROM (EXPLAIN PLAN actions = 1 SELECT multiIf(1, a_u16, b_u32) FROM t_if_const_diff_types SETTINGS optimize_multiif_to_if = 0, enable_parallel_replicas = 0)),
+    (SELECT countIf(explain LIKE '%arr_u32%') FROM (EXPLAIN PLAN actions = 1 SELECT if(1, arr_u16, arr_u32) FROM t_if_const_diff_types SETTINGS enable_parallel_replicas = 0)),
+    (SELECT countIf(explain LIKE '%a_u16%' OR explain LIKE '%b_u32%') FROM (EXPLAIN PLAN actions = 1 SELECT if(1, if(1, a_u8, a_u16), b_u32) FROM t_if_const_diff_types SETTINGS enable_parallel_replicas = 0));
 
 -- Folded values and result types (scalars, `Array`, `Nullable`, `LowCardinality`, `Bool -> UInt8`, `NULL`).
 SELECT
@@ -90,7 +91,7 @@ FROM t_if_const_diff_types WHERE id = 1
 SETTINGS use_variant_as_common_type = 1, cast_string_to_variant_use_inference = 1, cast_string_to_dynamic_use_inference = 1;
 
 SELECT countIf(explain LIKE '%b_u32%')
-FROM (EXPLAIN PLAN actions = 1 SELECT if(1, str, b_u32) FROM t_if_const_diff_types SETTINGS use_variant_as_common_type = 1, cast_string_to_variant_use_inference = 0);
+FROM (EXPLAIN PLAN actions = 1 SELECT if(1, str, b_u32) FROM t_if_const_diff_types SETTINGS use_variant_as_common_type = 1, cast_string_to_variant_use_inference = 0, enable_parallel_replicas = 0);
 
 -- `group_by_use_nulls` (`convertToNullable` on folded `_CAST`) and `ROLLUP` key-merge guard.
 SELECT if(1, a_u16, b_u32) AS k, toTypeName(k), count()
