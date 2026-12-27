@@ -12,10 +12,10 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=0
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&framing_output_format=Bogus" -d "CREATE TABLE t_ddl (x UInt8) ENGINE = Memory" | grep -o -m1 -F 'UNKNOWN_FORMAT'
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&framing_output_format=Bogus" -d "ALTER TABLE t ADD COLUMN y UInt8" | grep -o -m1 -F 'UNKNOWN_FORMAT'
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&run_query_in_background=1&framing_output_format=Bogus" -d "CREATE TABLE t_background (x UInt8) ENGINE = Memory" | grep -o -m1 -F 'UNKNOWN_FORMAT'
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&framing_output_format=eventstream" -d "INSERT INTO t VALUES (4)" | grep -o -m1 -F 'UNKNOWN_FORMAT'
 
-echo "A known framing format still runs:"
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=1&framing_output_format=JSONEachPacketString" --data-binary "INSERT INTO t (x) VALUES (3)" > /dev/null
+echo "Known framing formats still run regardless of case:"
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&framing_output_format=eventstream" -d "INSERT INTO t VALUES (4)" > /dev/null
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&async_insert=1&wait_for_async_insert=1&framing_output_format=jSoNEachPacketString" --data-binary "INSERT INTO t (x) VALUES (3)" > /dev/null
 
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t"
 ${CLICKHOUSE_CLIENT} -q "SELECT groupArray(x) FROM (SELECT x FROM t ORDER BY x)"
