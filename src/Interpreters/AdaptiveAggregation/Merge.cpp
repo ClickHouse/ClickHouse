@@ -888,7 +888,8 @@ size_t NO_INLINE Aggregator::drainAdaptivePartition(
                     places.push_back(it->getMapped());
                     if (records_end == records.size()) [[unlikely]]
                         records.resize(std::max<size_t>(2 * records_end, 4096));
-                    records[records_end++] = record;
+                    records[records_end] = record;
+                    ++records_end;
 
                     /// A record that combined several misses of its key stands for their rows (see
                     /// `AdaptiveMissCombiner`): each `count` takes one of them with the record's arguments
@@ -1238,8 +1239,8 @@ void Aggregator::executeStagedArgumentRecords(
     /// The arguments are rebuilt into dense columns while the records are hot, so the
     /// ordinary batch executor, and the compiled functions, apply to them as to a block.
     Columns arguments(argument_layout.num_positions);
-    /// Only a single numeric key, a fixed-width one, is an argument too (see `AdaptiveArgumentLayout::key_field`). Its
-    /// records store all of its bytes, from which the argument is read.
+    /// The argument of `AdaptiveArgumentLayout::key_field` is the key itself, whose bytes the records of a
+    /// fixed-width key store whole.
     if constexpr (Record::fixed_width_key)
     {
         if (const auto & field = argument_layout.key_field)
@@ -1512,7 +1513,8 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                 {
                     for (size_t offset : read_offsets)
                         __builtin_prefetch(mapped + offset);
-                    batch[batch_size++] = {mapped, reads_hashes ? hash_of() : 0};
+                    batch[batch_size] = {mapped, reads_hashes ? hash_of() : 0};
+                    ++batch_size;
                     if (batch_size == batch.size())
                         read_batch();
                 });
