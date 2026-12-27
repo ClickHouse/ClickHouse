@@ -31,11 +31,20 @@ SETTINGS log_comment = '06430_slice_multiple';
 SELECT arraySum(arrayMap(i -> length(arraySlice(s, i, 2)[1]), range(1, 20001))) FROM captured_array
 SETTINGS log_comment = '06430_string_slice';
 
+-- Check the second element at changing offsets, including the nullable source's null map.
+CREATE TEMPORARY TABLE fixed_slices (f Array(FixedString(16)), n Array(Nullable(UInt64)));
+INSERT INTO fixed_slices SELECT arrayMap(x -> toFixedString(toString(x), 16), range(50000)),
+    arrayMap(x -> if(x % 2, x, NULL), range(50000));
+SELECT arraySum(arrayMap(i -> arraySlice(f, i, 2)[2] = toFixedString(toString(i), 16), range(1, 50000)))
+FROM fixed_slices SETTINGS log_comment = '06430_fixed_slice';
+SELECT arraySum(arrayMap(i -> ifNull(arraySlice(n, i, 2)[2], 1), range(1, 50000)))
+FROM fixed_slices SETTINGS log_comment = '06430_nullable_slice';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('06430_computed', '06430_numeric', '06430_slice', '06430_slice_two', '06430_slice_multiple', '06430_stride', '06430_string', '06430_string_slice')
+    AND log_comment IN ('06430_computed', '06430_fixed_slice', '06430_nullable_slice', '06430_numeric', '06430_slice', '06430_slice_two', '06430_slice_multiple', '06430_stride', '06430_string', '06430_string_slice')
 GROUP BY log_comment ORDER BY log_comment;
 
 -- A second use of the same capture can materialize it for each generated index.

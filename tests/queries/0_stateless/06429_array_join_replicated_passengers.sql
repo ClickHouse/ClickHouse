@@ -30,6 +30,12 @@ FROM aj_sort_work ARRAY JOIN items AS item
 SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
     log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_reverse_sort';
 
+-- Keep the condition per element, but sort the numeric input once per row.
+SELECT sum(if(item % 2, arrayReverseSort(items)[1], 0))
+FROM aj_sort_work ARRAY JOIN items AS item
+SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
+    log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_guarded_sort';
+
 -- A reduction must run once even when another expression needs the joined element.
 SELECT sum(arrayMax(items)), sum(arrayMax(items) + item)
 FROM aj_sort_work ARRAY JOIN items AS item
@@ -75,6 +81,10 @@ SETTINGS max_threads = 1, log_queries = 1, log_queries_probability = 1,
     log_queries_min_query_duration_ms = 0, log_profile_events = 1, log_comment = '06429_map';
 
 SYSTEM FLUSH LOGS query_log;
+SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06429_guarded_sort';
+
 SELECT argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06429_left_sort';
@@ -264,3 +274,8 @@ SELECT count(), sum(arrayMax(d) + item.1 + x)
 FROM aj_map_rows ARRAY JOIN m AS item, a AS x SETTINGS enable_unaligned_array_join = 1;
 SELECT count(), sum(arrayMax(d) + item.1 + x)
 FROM aj_map_rows LEFT ARRAY JOIN m AS item, a AS x;
+
+-- A unary sort still has to stay guarded when its input can throw.
+SELECT sum(if(item = 0, 0, arrayReverseSort(arrayMap(k -> intDiv(10, k), keys))[1]))
+FROM aj_sort_empty ARRAY JOIN items AS item
+SETTINGS short_circuit_function_evaluation = 'force_enable';

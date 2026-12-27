@@ -575,11 +575,11 @@ struct ColumnFunction::ReplacedColumns
 static constexpr size_t lambda_batch_budget = 8 * 1024 * 1024;
 struct CaptureCharge
 {
-    const IColumn * column;
-    size_t limit;
+    const IColumn * column = nullptr;
+    size_t limit = 0;
     const ColumnString * strings = nullptr;
 
-    size_t bytesAt(size_t row) const
+    [[nodiscard]] size_t bytesAt(size_t row) const
     {
         if (!strings)
             return std::min(column->byteSizeAt(row), limit);
@@ -629,7 +629,15 @@ static bool onlyUsedForArrayLookup(
         /// A short-circuit branch can defer execution and filter its arguments.
         IFunctionBase::ShortCircuitSettings settings;
         if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->isShortCircuit(settings, node.children.size()))
-            return false;
+        {
+            /// A literal fallback, as in ifNull(slice[1], 0), cannot defer a lookup.
+            /// Lambda constants may also appear as inputs. Direct capture uses are checked below.
+            for (size_t i = 0; i < node.children.size(); ++i)
+                if (!settings.arguments_with_disabled_lazy_execution.contains(i)
+                    && node.children[i]->type != ActionsDAG::ActionType::COLUMN
+                    && node.children[i]->type != ActionsDAG::ActionType::INPUT)
+                    return false;
+        }
         if (!std::ranges::any_of(node.children, is_capture))
             continue;
         if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() < 2 || !is_capture(node.children[0])
@@ -658,9 +666,13 @@ static bool onlyUsedForArrayLookup(
                 found = true;
                 continue;
             }
-            if (!array->getData().isNumeric())
+            /// arraySlice uses replicated numeric and generic sources, including nullable
+            /// wrappers. The fixed width includes the null byte for nullable elements.
+            if (!array->getData().valuesHaveFixedSize())
                 return false;
             const size_t element_size = array->getData().sizeOfValueIfFixed();
+            if (!element_size)
+                return false;
             const size_t limit = (lambda_batch_budget - sizeof(IColumn::Offset)) / element_size;
             const size_t bytes = count < 0 || static_cast<size_t>(count) > limit
                 ? lambda_batch_budget + 1 : sizeof(IColumn::Offset) + static_cast<size_t>(count) * element_size;

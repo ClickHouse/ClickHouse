@@ -109,6 +109,30 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
             split_nodes.insert(node);
     }, is_short_circuit);
 
+    /// Across a short-circuit boundary lift only the complete, non-throwing
+    /// array[Reverse]Sort(input)[1] pattern. Moving just the sort would replicate
+    /// its array. Computed arguments, sort lambdas and other indexes stay guarded.
+    for (const auto & node : dag.getNodes())
+    {
+        if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2 || node.function_base->getName() != "arrayElement")
+            continue;
+        const auto * sort = node.children[0];
+        const auto * index = node.children[1];
+        if (sort->type != ActionsDAG::ActionType::FUNCTION || sort->children.size() != 1
+            || (sort->function_base->getName() != "arraySort" && sort->function_base->getName() != "arrayReverseSort"))
+            continue;
+
+        const auto * input = sort->children.front();
+        if (input->type != ActionsDAG::ActionType::INPUT || is_joined_input(input)
+            || index->type != ActionsDAG::ActionType::COLUMN || !isNativeInteger(index->result_type)
+            || !index->column || !index->column->isConst() || index->column->getInt(0) != 1)
+            continue;
+
+        const auto * array = typeid_cast<const DataTypeArray *>(input->result_type.get());
+        if (array && isNativeNumber(array->getNestedType()))
+            split_nodes.insert(&node);
+    }
+
     if (split_nodes.empty())
         return false;
     filter_empty = needs_filter;
