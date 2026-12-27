@@ -2725,6 +2725,12 @@ void ClientBase::onProfileEvents(Block & block)
             /// Keep the literal in sync with TemporaryDataOnDiskScope::USAGE_EVENT_NAME.
             else if (event_name == "TemporaryDataOnDiskUsage")
                 thread_times[host_name].temp_data_on_disk_usage = std::max(thread_times[host_name].temp_data_on_disk_usage, static_cast<UInt64>(value));
+            /// Of the device memory of a query on the GPU, see `dumpDeviceMemory` of the server. The literals are kept in sync
+            /// with it, as a client is built without the GPU too.
+            else if (event_name == "GPUMemoryUsage")
+                thread_times[host_name].gpu_memory_usage = std::max(thread_times[host_name].gpu_memory_usage, static_cast<UInt64>(value));
+            else if (event_name == "GPUMemoryPeakUsage")
+                thread_times[host_name].gpu_peak_memory_usage = std::max(thread_times[host_name].gpu_peak_memory_usage, static_cast<UInt64>(value));
         }
         progress_indication.updateThreadEventData(thread_times);
         progress_table.updateTable(block);
