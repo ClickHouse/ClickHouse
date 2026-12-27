@@ -962,9 +962,10 @@ static void splitAndModifyMutationCommands(
     /// `MODIFY COLUMN`, or a column that `MATERIALIZE INDEX` reads (see `extra_columns_for_indices` below).
     const auto stores_column = [&](const String & column_name)
     {
+        /// Not `hasNested`: a column `x.v` that the part stores is not a part of the column `x`. The columns of a `Nested` are
+        /// mutated by their full names.
         const auto name_in_part = nameInPart(column_name);
-        return part_columns.has(name_in_part) || part_columns.hasNested(name_in_part)
-            || part->getSerializationInfos().isMissingColumn(name_in_part);
+        return part_columns.has(name_in_part) || part->getSerializationInfos().isMissingColumn(name_in_part);
     };
     /// `MATERIALIZE COLUMN` also writes a column that the part stores with another type, as before a pending `MODIFY COLUMN`,
     /// which then finds the new type stored and converts nothing.
