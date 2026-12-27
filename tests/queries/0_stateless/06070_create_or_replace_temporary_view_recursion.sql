@@ -34,11 +34,13 @@ SELECT * FROM a;
 CREATE OR REPLACE TEMPORARY VIEW a AS WITH a AS (SELECT 4 AS x), c AS (SELECT * FROM a) SELECT * FROM (SELECT * FROM c);
 SELECT * FROM a;
 
--- A reference through a persistent view, qualified or not.
+-- A reference through a persistent view. The query of `v2_06070` stores the qualified name of `v_06070`.
 CREATE VIEW v_06070 AS SELECT * FROM a;
+CREATE VIEW v2_06070 AS SELECT * FROM v_06070;
 CREATE OR REPLACE TEMPORARY VIEW a AS SELECT * FROM v_06070; -- { serverError INFINITE_LOOP }
-CREATE OR REPLACE TEMPORARY VIEW a AS SELECT * FROM {CLICKHOUSE_DATABASE:Identifier}.v_06070; -- { serverError INFINITE_LOOP }
+CREATE OR REPLACE TEMPORARY VIEW a AS SELECT * FROM v2_06070; -- { serverError INFINITE_LOOP }
 SELECT * FROM a;
+DROP VIEW v2_06070;
 DROP VIEW v_06070;
 
 -- A permanent table with the same name, when no temporary object has it yet, is not a reference to the view.
