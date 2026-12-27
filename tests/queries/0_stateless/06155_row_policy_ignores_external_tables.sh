@@ -16,7 +16,7 @@ F="f_${DB}"
 POLICY="rp_${DB}"
 VB="${DB}_vb.allowed_vb"
 
-FORMS="sub tbl cte udf scalar ifscalar jg jgid alias valias glob tv tr ts mcte pvj pvt mcte2 tvs vb vbq vbs vr"
+FORMS="sub tbl cte udf scalar ifscalar jg jgid alias valias glob tv tr ts mcte pvj pvt mcte2 tvs vb vbq vbs vr vd vn"
 
 function cleanup()
 {
@@ -60,6 +60,9 @@ CREATE VIEW allowed_vr SQL SECURITY INVOKER AS WITH RECURSIVE r AS
     SELECT toUInt8(tenant + 1) FROM r WHERE tenant < 2 AND has((SELECT groupArray(tenant) FROM r), toUInt8(tenant + 1))
 )
 SELECT tenant FROM r;
+-- The query_cache_ttl of the reader applies to a subquery that these views cache.
+CREATE VIEW allowed_vd SQL SECURITY DEFINER AS SELECT tenant FROM (SELECT tenant FROM allowed SETTINGS use_query_cache = 1);
+CREATE VIEW allowed_vn SQL SECURITY NONE AS SELECT tenant FROM (SELECT tenant FROM allowed SETTINGS use_query_cache = 1);
 
 CREATE DATABASE ${DB}_other;
 CREATE TABLE ${DB}_other.allowed (tenant UInt8) ENGINE = Memory;
@@ -75,7 +78,8 @@ CREATE FUNCTION ${F} AS (t) -> t IN (SELECT tenant FROM allowed);
 CREATE USER ${U} NOT IDENTIFIED DEFAULT DATABASE ${DB};
 CREATE USER ${RO} NOT IDENTIFIED DEFAULT DATABASE ${DB} SETTINGS readonly = 1;
 GRANT SELECT ON ${DB}.allowed, SELECT ON ${DB}.allowed_dist, SELECT ON ${DB}.allowed_join, SELECT ON ${DB}.allowed_wide, SELECT ON ${DB}.allowed_ts,
-    SELECT ON ${DB}.pvj, SELECT ON ${VB}, SELECT ON ${DB}.allowed_vr, SELECT ON ${DB}_other.allowed, SELECT ON ${DB}_star.* TO ${U}, ${RO};
+    SELECT ON ${DB}.pvj, SELECT ON ${VB}, SELECT ON ${DB}.allowed_vr, SELECT ON ${DB}.allowed_vd, SELECT ON ${DB}.allowed_vn, SELECT ON ${DB}_other.allowed, SELECT ON ${DB}_star.* TO ${U}, ${RO};
+GRANT SELECT ON system.query_cache TO ${U};
 GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U};
 GRANT CREATE ARBITRARY TEMPORARY TABLE ON *.* TO ${U};
 GRANT TABLE ENGINE ON Memory, TABLE ENGINE ON Join TO ${U};
@@ -131,6 +135,8 @@ create_policy "${DB}.protected_vb" "tenant IN ${VB}"
 create_policy "${DB}.protected_vbq" "tenant IN (SELECT tenant FROM ${VB})"
 create_policy "${DB}.protected_vbs" "has((SELECT groupArray(tenant) FROM ${VB}), tenant)"
 create_policy "${DB}.protected_vr" "tenant IN allowed_vr"
+create_policy "${DB}.protected_vd" "tenant IN (SELECT tenant FROM allowed_vd)"
+create_policy "${DB}.protected_vn" "tenant IN (SELECT tenant FROM allowed_vn)"
 create_policy "${DB}.v" "tenant IN (SELECT tenant FROM allowed)"
 create_policy "${DB}_star.*" "tenant IN (SELECT tenant FROM allowed)"
 ${CLICKHOUSE_CLIENT} --multiquery --query "${POLICIES}"
@@ -326,3 +332,25 @@ native "${U}" r "SELECT secret FROM protected_vr WHERE has((SELECT groupArray(te
 echo -n "V3 the same with a temporary table (t1): "; session "
 CREATE TEMPORARY TABLE r (tenant UInt8); INSERT INTO r VALUES (2);
 SELECT secret FROM protected_vr WHERE has((SELECT groupArray(tenant) FROM r), tenant) OR tenant = 1 ORDER BY secret"
+
+echo "-- Q: the policy does not use the query result cache, which the reader fills"
+CACHE="use_query_cache = 1, query_cache_for_subqueries = 1, query_cache_ttl = 600, query_cache_nondeterministic_function_handling = 'save',
+    query_cache_system_table_handling = 'save', rewrite_in_to_join = 0"
+# A concurrent SYSTEM CLEAR QUERY CACHE may remove the entry of the reader.
+for _ in {1..10}; do
+    q1=$(session "
+CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant);
+INSERT INTO allowed_join VALUES (1, 2);
+SELECT count() FROM numbers(4) WHERE number IN (SELECT tenant FROM pvj(p = 1)) SETTINGS ${CACHE};
+SELECT count() FROM system.query_cache WHERE is_subquery AND query LIKE '%${DB}.pvj%';
+SELECT secret FROM protected_pvj ORDER BY secret SETTINGS ${CACHE}")
+    [[ "${q1}" == "1 1 "* ]] && break
+done
+echo "Q1 the reader caches the policy's subquery over its temporary table (1 1 t1): ${q1}"
+for form in sub vd vn; do
+    echo -n "Q2 ${form}, before a change of the policy's table (t1): "; session "SELECT secret FROM protected_${form} ORDER BY secret SETTINGS ${CACHE}"
+done
+${CLICKHOUSE_CLIENT} --multiquery --query "TRUNCATE TABLE allowed; INSERT INTO allowed VALUES (3)"
+for form in sub vd vn; do
+    echo -n "Q2 ${form}, after it (t3): "; session "SELECT secret FROM protected_${form} ORDER BY secret DESC SETTINGS ${CACHE}"
+done
