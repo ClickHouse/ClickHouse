@@ -55,6 +55,9 @@ public:
     static void replaceWithSubquery(ASTSelectQuery & outer_query, ASTPtr view_query, ASTPtr & view_name, bool parameterized_view);
     static ASTPtr restoreViewName(ASTSelectQuery & select_query, const ASTPtr & view_name);
 
+    /// Whether the query of the view contains a table function with credentials that `SHOW CREATE` hides.
+    static bool readsTableFunctionWithStoredCredentials(const StorageInMemoryMetadata & metadata);
+
 protected:
     bool is_parameterized_view;
     /** The columns are not the ones of the query but chosen for it, e.g. by a table created from the `view` table function,
