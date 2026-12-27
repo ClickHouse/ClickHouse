@@ -13,6 +13,8 @@ SET query_plan_join_shard_by_partitions = 1, query_plan_join_shard_by_pk_ranges 
     max_bytes_ratio_before_external_join = 0, optimize_read_in_order = 1, query_plan_read_in_order_through_join = 1,
     force_primary_key_reverse_order = 0, query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 0,
     enable_parallel_replicas = 0;
+-- The test expects the right side to exceed a threshold in bytes, and its repeated values take no memory when deduplicated.
+SET deduplicate_strings_on_read = 0;
 
 SELECT l.k, r.w FROM jbp_l AS l ANY LEFT JOIN jbp_r AS r ON l.p = r.p AND l.k = byteSize(r.k) ORDER BY l.p, l.k
 SETTINGS log_comment = '06300_join_by_partitions_spill_constant_right_key_byte_size';
