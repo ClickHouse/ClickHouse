@@ -125,55 +125,90 @@ void ZooKeeperLogElement::appendToBlock(MutableColumns & columns) const
     chassert(type != UNKNOWN);
     size_t i = 0;
 
-    columns[i++]->insert(getFQDNOrHostName());
-    columns[i++]->insert(VERSION_STRING);
-    columns[i++]->insert(SYSTEM_PROCESSOR);
-    columns[i++]->insert(type);
+    columns[i]->insert(getFQDNOrHostName());
+    ++i;
+    columns[i]->insert(VERSION_STRING);
+    ++i;
+    columns[i]->insert(SYSTEM_PROCESSOR);
+    ++i;
+    columns[i]->insert(type);
+    ++i;
     auto event_time_seconds = event_time / 1000000;
-    columns[i++]->insert(DateLUT::instance().toDayNum(event_time_seconds).toUnderType());
-    columns[i++]->insert(event_time);
-    columns[i++]->insert(thread_id);
-    columns[i++]->insert(query_id);
-    columns[i++]->insertData(IPv6ToBinary(address.host()).data(), 16);
-    columns[i++]->insert(address.port());
-    columns[i++]->insert(session_id);
-    columns[i++]->insert(duration_microseconds);
+    columns[i]->insert(DateLUT::instance().toDayNum(event_time_seconds).toUnderType());
+    ++i;
+    columns[i]->insert(event_time);
+    ++i;
+    columns[i]->insert(thread_id);
+    ++i;
+    columns[i]->insert(query_id);
+    ++i;
+    columns[i]->insertData(IPv6ToBinary(address.host()).data(), 16);
+    ++i;
+    columns[i]->insert(address.port());
+    ++i;
+    columns[i]->insert(session_id);
+    ++i;
+    columns[i]->insert(duration_microseconds);
+    ++i;
 
-    columns[i++]->insert(xid);
-    columns[i++]->insert(has_watch);
-    columns[i++]->insert(op_num);
-    columns[i++]->insert(path);
+    columns[i]->insert(xid);
+    ++i;
+    columns[i]->insert(has_watch);
+    ++i;
+    columns[i]->insert(op_num);
+    ++i;
+    columns[i]->insert(path);
+    ++i;
 
-    columns[i++]->insert(data);
+    columns[i]->insert(data);
+    ++i;
 
-    columns[i++]->insert(is_ephemeral);
-    columns[i++]->insert(is_sequential);
+    columns[i]->insert(is_ephemeral);
+    ++i;
+    columns[i]->insert(is_sequential);
+    ++i;
 
-    columns[i++]->insert(version ? Field(*version) : Field());
+    columns[i]->insert(version ? Field(*version) : Field());
+    ++i;
 
-    columns[i++]->insert(requests_size);
-    columns[i++]->insert(request_idx);
+    columns[i]->insert(requests_size);
+    ++i;
+    columns[i]->insert(request_idx);
+    ++i;
 
-    columns[i++]->insert(zxid);
-    columns[i++]->insert(error ? Field(*error) : Field());
+    columns[i]->insert(zxid);
+    ++i;
+    columns[i]->insert(error ? Field(*error) : Field());
+    ++i;
 
-    columns[i++]->insert(watch_type ? Field(*watch_type) : Field());
-    columns[i++]->insert(watch_state ? Field(*watch_state) : Field());
+    columns[i]->insert(watch_type ? Field(*watch_type) : Field());
+    ++i;
+    columns[i]->insert(watch_state ? Field(*watch_state) : Field());
+    ++i;
 
-    columns[i++]->insert(path_created);
+    columns[i]->insert(path_created);
+    ++i;
 
-    columns[i++]->insert(stat.czxid);
-    columns[i++]->insert(stat.mzxid);
-    columns[i++]->insert(stat.pzxid);
-    columns[i++]->insert(stat.version);
-    columns[i++]->insert(stat.cversion);
-    columns[i++]->insert(stat.dataLength);
-    columns[i++]->insert(stat.numChildren);
+    columns[i]->insert(stat.czxid);
+    ++i;
+    columns[i]->insert(stat.mzxid);
+    ++i;
+    columns[i]->insert(stat.pzxid);
+    ++i;
+    columns[i]->insert(stat.version);
+    ++i;
+    columns[i]->insert(stat.cversion);
+    ++i;
+    columns[i]->insert(stat.dataLength);
+    ++i;
+    columns[i]->insert(stat.numChildren);
+    ++i;
 
     Array children_array;
     for (const auto & c : children)
         children_array.emplace_back(c);
-    columns[i++]->insert(children_array);
+    columns[i]->insert(children_array);
+    ++i;
 }
 
 }

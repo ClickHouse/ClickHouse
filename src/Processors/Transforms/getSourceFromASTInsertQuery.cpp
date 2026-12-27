@@ -2,7 +2,6 @@
 #include <Formats/FormatSettings.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DatabaseCatalog.h>
 #include <IO/ConcatReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -10,7 +9,7 @@
 #include <IO/EmptyReadBuffer.h>
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 #include <Processors/Transforms/AddingDefaultsTransform.h>
-#include <Storages/IStorage.h>
+#include <Storages/ColumnsDescription.h>
 #include <QueryPipeline/Pipe.h>
 #include <IO/CompressionMethod.h>
 #include <Core/Settings.h>
@@ -84,32 +83,15 @@ InputFormatPtr getInputFormatFromASTInsertQuery(
 }
 
 Pipe getSourceFromInputFormat(
-    const ASTPtr & ast,
     InputFormatPtr format,
+    const std::shared_ptr<ColumnsDescription> & columns,
     ContextPtr context,
     const ASTPtr & input_function)
 {
     Pipe pipe(format);
 
-    const auto * ast_insert_query = ast->as<ASTInsertQuery>();
     if (context->getSettingsRef()[Setting::input_format_defaults_for_omitted_fields] && !input_function)
     {
-        /// Resolve the destination columns. For a plain table the id is in the query;
-        /// for a table function (remote(), file(), ...) the id is empty, but the resolved
-        /// storage columns (including DEFAULTs) are saved in the context by InterpreterInsertQuery.
-        StorageMetadataHandle metadata_snapshot;
-        const ColumnsDescription * columns = nullptr;
-        if (ast_insert_query->table_id)
-        {
-            StoragePtr storage = DatabaseCatalog::instance().getTable(ast_insert_query->table_id, context);
-            metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
-            columns = &metadata_snapshot->getColumns();
-        }
-        else if (const auto & insertion_columns = context->getInsertionTableColumnsDescription())
-        {
-            columns = insertion_columns.get();
-        }
-
         if (columns && columns->hasDefaults())
         {
             pipe.addSimpleTransform([&](const SharedHeader & cur_header)
@@ -130,7 +112,8 @@ Pipe getSourceFromASTInsertQuery(
     const ASTPtr & input_function)
 {
     auto format = getInputFormatFromASTInsertQuery(ast, with_buffers, header, context, input_function);
-    return getSourceFromInputFormat(ast, std::move(format), std::move(context), input_function);
+    /// The columns of the destination, which can be a table function, saved in the context by `InterpreterInsertQuery`.
+    return getSourceFromInputFormat(std::move(format), context->getInsertionTableColumnsDescription(), context, input_function);
 }
 
 std::unique_ptr<ReadBuffer> getReadBufferFromASTInsertQuery(const ASTPtr & ast, const ContextPtr & context)
