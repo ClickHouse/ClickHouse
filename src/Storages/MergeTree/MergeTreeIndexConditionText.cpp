@@ -1478,7 +1478,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     }
 
     auto index_column_name = index_column_node.getColumnName();
-    bool has_index_column = hasIndexForColumn(index_column_name);
+    const bool haystack_is_index_expression = hasIndexForColumn(index_column_name);
+    bool has_index_column = haystack_is_index_expression;
     bool has_map_keys_column = hasIndexForColumn(fmt::format("mapKeys({})", index_column_name));
     bool has_map_values_column = hasIndexForColumn(fmt::format("mapValues({})", index_column_name));
 
@@ -1652,11 +1653,15 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
         return true;
     }
+
+    /// Mirror the plan rewrite for array needles before any postprocessing.
+    if (has_preprocessor && haystack_is_index_expression && value_field.getType() == Field::Types::Array && needApplyPreprocessor(function_name))
+        preprocessor->processArrayNeedles(value_field.safeGet<Array>(), /*skip_empty=*/ function_name == "hasPhrase");
+
     if (function_name == "hasAnyTokens" || function_name == "hasAllTokens")
     {
         VectorWithMemoryTracking<String> search_tokens;
 
-        // hasAny/AllTokens funcs accept either string which will be tokenized or array of strings to be used as-is
         if (value_data_type.isString())
         {
             if (!rewrite_only)
@@ -1827,7 +1832,6 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                 direct_read_mode = TextIndexDirectReadMode::Exact;
         };
 
-        /// An Array phrase carries the tokens verbatim: neither the tokenizer nor the preprocessor applies.
         if (value_field.getType() == Field::Types::Array)
         {
             VectorWithMemoryTracking<String> phrase_tokens;

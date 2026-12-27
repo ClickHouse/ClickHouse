@@ -766,11 +766,14 @@ private:
                     new_children[0] = merged_outputs.front();
                 }
 
-                /// Needles in array are not processed and passed as is.
                 if (needles_field.getType() == Field::Types::String)
                 {
                     needles_field = preprocessor->processConstant(needles_field.safeGet<String>());
                     needles_type = make_intrusive<DataTypeString>();
+                }
+                else if (needles_field.getType() == Field::Types::Array)
+                {
+                    preprocessor->processArrayNeedles(needles_field.safeGet<Array>(), /*skip_empty=*/ function_name == "hasPhrase");
                 }
             }
         }

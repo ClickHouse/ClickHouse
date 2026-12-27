@@ -599,8 +599,8 @@ Search tokens that the postprocessor maps to an empty string are ignored, i.e. t
 | [hasToken](/reference/functions/regular-functions/string-search-functions#hasToken)                   | yes | all (designed for `splitByNonAlpha`) | yes |
 | [hasAnyTokens(col, str)](/reference/functions/regular-functions/string-search-functions#hasAnyTokens) | yes | all | yes |
 | [hasAllTokens(col, str)](/reference/functions/regular-functions/string-search-functions#hasAllTokens) | yes | all | yes |
-| [hasAnyTokens(col, arr)](/reference/functions/regular-functions/string-search-functions#hasAnyTokens) | no (array elements are tokens as-is) | all | yes |
-| [hasAllTokens(col, arr)](/reference/functions/regular-functions/string-search-functions#hasAllTokens) | no (array elements are tokens as-is) | all | yes |
+| [hasAnyTokens(col, arr)](/reference/functions/regular-functions/string-search-functions#hasAnyTokens) | yes (each element remains a single token) | all | yes |
+| [hasAllTokens(col, arr)](/reference/functions/regular-functions/string-search-functions#hasAllTokens) | yes (each element remains a single token) | all | yes |
 | [hasPhrase](/reference/functions/regular-functions/string-search-functions#hasPhrase)                 | yes | `splitByNonAlpha`, `splitByString`, `splitByRegexp`³, `ngrams`, `asciiCJK`, `icu` | yes³ |
 | [startsWith](/reference/functions/regular-functions/string-functions#startsWith)                      | yes⁴ | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴ | yes⁴ |
 | [endsWith](/reference/functions/regular-functions/string-functions#endsWith)                          | yes⁴ | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`⁴ | yes⁴ |

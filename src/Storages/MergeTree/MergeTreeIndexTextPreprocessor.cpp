@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 
 #include <Core/ColumnWithTypeAndName.h>
+#include <Core/Field.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
@@ -218,6 +219,41 @@ ASTPtr MergeTreeIndexTextPreprocessor::getExpressionAST(const String & col_name)
 ActionsDAG MergeTreeIndexTextPreprocessor::getActionsDAGForColumn(const String & col_name, const DataTypePtr & col_type) const
 {
     return buildActionsDAGFromAST(getExpressionAST(col_name), {{col_name, col_type}});
+}
+
+void MergeTreeIndexTextPreprocessor::processArrayNeedles(Array & needles, bool skip_empty) const
+{
+    if (needles.empty() || actions_for_constant.getActions().empty())
+        return;
+
+    const auto should_process = [skip_empty](const Field & element)
+    {
+        return element.getType() == Field::Types::String && (!skip_empty || !element.safeGet<String>().empty());
+    };
+
+    auto input = ColumnString::create();
+    input->reserve(needles.size());
+    for (const auto & element : needles)
+    {
+        if (should_process(element))
+        {
+            const auto & token = element.safeGet<String>();
+            input->insertData(token.data(), token.size());
+        }
+    }
+
+    if (input->empty())
+        return;
+
+    const auto output = executeUnaryExpressionActions(
+        actions_for_constant, input->getPtr(), make_intrusive<DataTypeString>(), preprocessor_column_name, input->size());
+
+    size_t row = 0;
+    for (auto & element : needles)
+    {
+        if (should_process(element))
+            element.safeGet<String>() = output->getDataAt(row++);
+    }
 }
 
 String MergeTreeIndexTextPreprocessor::processConstant(const String & input) const
