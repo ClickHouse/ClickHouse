@@ -176,6 +176,27 @@ void PostingsSerialization::serialize(PostingListBuilder & postings, TokenPostin
     }
 }
 
+/// Row ids are offsets of rows in the part, and the last row range of a token ends at its largest row id.
+static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_rows)
+{
+    if (!info.ranges.empty() && info.ranges.back().end >= part_rows)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list ends at row id {} while the part has {} rows",
+            info.ranges.back().end, part_rows);
+    }
+}
+
+/// `readSafe` bounds the bytes it reads but takes the containers as they are stored. The readers rely on strictly
+/// increasing row ids, and `toUint32Array` writes one row id per set bit of a bitset into a buffer sized by
+/// its stored cardinality.
+static void checkBitmapContainers(const PostingList & postings)
+{
+    const char * reason = nullptr;
+    if (!roaring::api::roaring_bitmap_internal_validate(&postings.roaring, &reason))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted posting list: {}", reason);
+}
+
 PostingListPtr PostingsSerialization::deserialize(ReadBuffer & istr, UInt64 header, UInt64 cardinality)
 {
     if (header & IsCompressed)
@@ -207,13 +228,16 @@ PostingListPtr PostingsSerialization::deserialize(ReadBuffer & istr, UInt64 head
         if (istr.position() && istr.position() + num_bytes <= istr.buffer().end())
         {
             auto result = std::make_shared<PostingList>(PostingList::readSafe(istr.position(), num_bytes));
+            checkBitmapContainers(*result);
             istr.position() += num_bytes;
             return result;
         }
 
         deserialization_buffer.resize(num_bytes);
         istr.readStrict(deserialization_buffer.data(), num_bytes);
-        return std::make_shared<PostingList>(PostingList::readSafe(deserialization_buffer.data(), num_bytes));
+        auto result = std::make_shared<PostingList>(PostingList::readSafe(deserialization_buffer.data(), num_bytes));
+        checkBitmapContainers(*result);
+        return result;
     }
 }
 
@@ -462,6 +486,9 @@ void MergeTreeIndexGranuleText::analyzeDictionary(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            /// Checked before caching, so the token infos from the cache need no check.
+            checkTokenRowsInPart(infos[i], state.part.rows_count);
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             auto token_info = std::make_shared<TokenPostingsInfo>(std::move(infos[i]));
             auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
