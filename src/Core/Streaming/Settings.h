@@ -7,6 +7,7 @@
 #include <Common/IntervalKind.h>
 
 #include <chrono>
+#include <optional>
 
 namespace DB
 {
@@ -17,7 +18,7 @@ struct TimeSettings
     bool proctime = false;
     String event_time_column{};
     ASTPtr watermark_expression{};
-    std::chrono::milliseconds idle_timeout{0};
+    std::optional<std::chrono::milliseconds> idle_timeout{};
 
 public:
     [[nodiscard]] std::shared_ptr<TimeSettings> clone() const;

@@ -147,7 +147,8 @@ bool parseIdleTimeoutClause(IParser::Pos & pos, Expected & expected, TimeSetting
     if (num_intervals > static_cast<UInt64>(std::numeric_limits<Int64>::max())
         || common::mulOverflow(static_cast<Int64>(num_intervals), interval_kind.toAvgMilliseconds(), idle_timeout_ms))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Watermark idle timeout {} {} is out of `Int64` milliseconds range", num_intervals, interval_kind.toKeyword());
-    time_settings.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
+    if (idle_timeout_ms > 0)
+        time_settings.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
 
     return true;
 }
@@ -230,7 +231,12 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     }
     else if (s_proctime.ignore(pos, expected))
     {
-        stream_settings->setTime(std::make_shared<TimeSettings>(TimeSettings{ .proctime = true, }));
+        TimeSettings time_settings{ .proctime = true, };
+
+        if (!parseIdleTimeoutClause(pos, expected, time_settings))
+            return false;
+
+        stream_settings->setTime(std::make_shared<TimeSettings>(std::move(time_settings)));
     }
 
     /// TUMBLE | HOP
@@ -275,7 +281,7 @@ A streaming query reads a table as a stream of rows. It returns the rows that th
 ```sql
 SELECT ...
 FROM table STREAM [BOUNDED] [UNORDERED] [CURSOR {...} | TAIL]
-    [WATERMARK FOR column AS expression [IDLE TIMEOUT INTERVAL n unit] | PROCTIME]
+    [WATERMARK FOR column AS expression | PROCTIME [IDLE TIMEOUT INTERVAL n unit]]
     [TUMBLE INTERVAL n unit | HOP INTERVAL n unit EVERY INTERVAL n unit]
 ```
 
@@ -370,9 +376,11 @@ SELECT timeAttribute(), x FROM events STREAM PROCTIME;
 
 - The time has the type `DateTime64(3)`. The [`timeAttribute`](/reference/functions/regular-functions/other-functions#timeAttribute) function returns it.
 - Rows that are read together get the same time.
-- The rows are never out of order and never late, so `PROCTIME` has no expression and no `IDLE TIMEOUT`.
+- The rows are never out of order and never late, so `PROCTIME` has no expression.
 - The time is not stored. A row gets another time each time it is read: in another query, or in a query that continues from a cursor.
 - `PROCTIME` can be used together with `UNORDERED`.
+
+When the table gets no new rows, the watermark still follows the clock. `IDLE TIMEOUT INTERVAL n unit` after `PROCTIME` tells how long the stream waits for new rows before it moves the watermark to the current time. It is one second when it is not given.
 
 ## Windows {#windows}
 
@@ -389,7 +397,7 @@ A [`GROUP BY`](/reference/statements/select/group-by), or an aggregate function 
 
 - A window without rows returns nothing.
 - The last window stays open until a later row moves the watermark past its end.
-- With `PROCTIME` the clock moves the watermark, so a window is returned when its end has passed, also when the table gets no new rows. The query looks at the clock once in `streaming_queries_proctime_watermark_interval_ms` milliseconds, which is one second by default.
+- With `PROCTIME` the clock moves the watermark, so a window is returned when its end has passed, also when the table gets no new rows: no later than the `IDLE TIMEOUT` of the stream after its end.
 - A row that arrives after the watermark has passed the end of a window is not counted in that window. With `HOP` it is still counted in the windows that cover its time and are not returned yet.
 
 ### Example {#window-aggregation-example}
@@ -442,7 +450,7 @@ However, `TUMBLE` and `HOP` are supported only on unbounded streams.
         .syntax = R"(
 SELECT ...
 FROM table STREAM [BOUNDED] [UNORDERED] [CURSOR {...} | TAIL]
-    [WATERMARK FOR column AS expression [IDLE TIMEOUT INTERVAL n unit] | PROCTIME]
+    [WATERMARK FOR column AS expression | PROCTIME [IDLE TIMEOUT INTERVAL n unit]]
     [TUMBLE INTERVAL n unit | HOP INTERVAL n unit EVERY INTERVAL n unit]
 )",
         .parent = "SELECT",

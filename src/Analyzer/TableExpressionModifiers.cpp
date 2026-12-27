@@ -67,7 +67,9 @@ void TableExpressionModifiers::updateTreeHash(SipHash & hash_state) const
         {
             hash_state.update(stream_settings->time->proctime);
             hash_state.update(stream_settings->time->event_time_column);
-            hash_state.update(stream_settings->time->idle_timeout.count());
+            hash_state.update(stream_settings->time->idle_timeout.has_value());
+            if (stream_settings->time->idle_timeout)
+                hash_state.update(stream_settings->time->idle_timeout->count());
             if (stream_settings->time->watermark_expression)
                 stream_settings->time->watermark_expression->updateTreeHash(hash_state, /*ignore_aliases=*/false);
         }

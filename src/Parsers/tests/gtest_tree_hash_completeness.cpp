@@ -771,7 +771,7 @@ TEST(TreeHashCompleteness, JSONRejectsColumnPrimaryKeyMultiTargetDetachAndOrphan
     /// would previously be dropped silently, hashing and executing as an unwatermarked stream.
     {
         String json = serializeASTToJSON(*parse("SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 IDLE TIMEOUT INTERVAL 5 SECOND"));
-        const String key = R"("watermark_column":"a",)";
+        const String key = R"("event_time_column":"a",)";
         const auto pos = json.find(key);
         ASSERT_NE(pos, String::npos);
         json.erase(pos, key.size());

@@ -27,16 +27,11 @@ $STREAMING_CLIENT -q "
     LIMIT 1
     SETTINGS max_threads = 4"
 
-$CLICKHOUSE_CLIENT -q "SELECT formatQuerySingleLine('SELECT * FROM t STREAM PROCTIME TUMBLE INTERVAL 1 SECOND')"
+# PROCTIME can have an IDLE TIMEOUT, as WATERMARK can.
+$CLICKHOUSE_CLIENT -q "SELECT formatQuerySingleLine('SELECT * FROM t STREAM PROCTIME IDLE TIMEOUT INTERVAL 1 SECOND TUMBLE INTERVAL 1 SECOND')"
 
-# PROCTIME stands in the place of WATERMARK ...
+# PROCTIME stands in the place of WATERMARK.
 $STREAMING_CLIENT -q "SELECT x FROM t_streaming_proctime STREAM WATERMARK FOR x AS x PROCTIME" 2>&1 | grep -o -m1 "Syntax error"
-
-# ... and has no IDLE TIMEOUT.
-$STREAMING_CLIENT -q "SELECT x FROM t_streaming_proctime STREAM PROCTIME IDLE TIMEOUT INTERVAL 1 SECOND" 2>&1 | grep -o -m1 "Syntax error"
-
-# The interval at which a PROCTIME stream moves its watermark cannot be zero.
-$STREAMING_CLIENT -q "SELECT x FROM t_streaming_proctime STREAM BOUNDED PROCTIME SETTINGS streaming_queries_proctime_watermark_interval_ms = 0" 2>&1 | grep -o -m1 "BAD_ARGUMENTS"
 
 # The time of a row does not depend on the order of the rows, so PROCTIME can be UNORDERED.
 $STREAMING_CLIENT -q "SELECT count() FROM t_streaming_proctime STREAM BOUNDED UNORDERED PROCTIME"

@@ -3,8 +3,6 @@
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 
-#include <Interpreters/Context_fwd.h>
-
 #include <Core/Streaming/Settings.h>
 
 #include <Processors/Chunk.h>
@@ -23,7 +21,7 @@ struct ClassifiedPartitions;
 class ReadState
 {
 public:
-    ReadState(const ContextPtr & context, const StreamSettings & stream_settings_);
+    explicit ReadState(const StreamSettings & stream_settings_);
 
     void startReadRound(const ClassifiedPartitions & partitions);
     void finishReadRound(const ClassifiedPartitions & partitions, const std::map<std::string, int64_t> & end_block_numbers);
@@ -46,7 +44,6 @@ public:
 
 private:
     const StreamSettings stream_settings;
-    const std::chrono::milliseconds proctime_watermark_interval;
 
     /// Read position.
     std::map<std::string, PartitionCursor> partition_cursors;

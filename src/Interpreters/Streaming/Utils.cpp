@@ -29,10 +29,10 @@ bool isIdleExpired(
     const std::chrono::steady_clock::time_point & last_active,
     const TimeSettingsPtr & time_settings)
 {
-    if (time_settings->idle_timeout.count() <= 0)
+    if (!time_settings->idle_timeout)
         return false;
 
-    return now > last_active + time_settings->idle_timeout;
+    return now > last_active + *time_settings->idle_timeout;
 }
 
 ActionsDAG buildWatermarkActionsDAG(
