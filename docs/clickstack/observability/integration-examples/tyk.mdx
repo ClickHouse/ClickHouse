@@ -117,7 +117,7 @@ The matching environment variables leave out `TRACES_`, for example `TYK_GW_OPEN
 ## What Tyk sends {#what-tyk-sends}
 
 - Each request produces two spans: one for the whole request and one for the upstream call. To add a span for each middleware, turn on detailed tracing for the API. Tyk OAS APIs use `server.detailedTracing`, also available as **OpenTelemetry Tracing** in the API Designer, and Tyk Classic APIs use `detailed_tracing`.
-- Tyk traces every request by default. To trace a share of requests, set `sampling.type` to `TraceIDRatioBased` and `sampling.rate` to a value from `0.0` to `1.0` under `traces`.
+- Tyk traces every request by default. To trace a share of requests, set `sampling.type` to `TraceIDRatioBased` and `sampling.rate` to a value above `0.0` and up to `1.0` under `traces`. A rate of `0.0` doesn't stop tracing: Tyk replaces it with its default of `0.5`. To send no traces, set `sampling.type` to `AlwaysOff`, or turn off trace export.
 - Tyk reads and writes W3C trace context by default, so spans from instrumented upstream services join the gateway's trace.
 - Metrics go out every 60 seconds, set by `metrics.export_interval`. They cover request rate, errors, and duration per API, plus Go runtime metrics that you can turn off with `metrics.runtime_metrics` set to `false`.
 
