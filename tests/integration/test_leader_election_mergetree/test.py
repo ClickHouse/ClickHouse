@@ -6,6 +6,7 @@ import pytest
 from minio.error import S3Error
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, write_metadata
 
 logging.basicConfig(level=logging.INFO)
 
@@ -82,14 +83,25 @@ def create_table_on_first_node(node, table_name="test_le", uuid=SHARED_UUID):
 
 
 def attach_table_on_second_node(node, table_name="test_le", uuid=SHARED_UUID):
-    """Attach the table on the second node using the same UUID (shares S3 path)."""
-    node.query(
-        f"""
-        ATTACH TABLE {table_name} UUID '{uuid}' (x UInt64)
-        ENGINE = MergeTree ORDER BY x
-        SETTINGS {TABLE_SETTINGS}
-        """
+    """Attach the table on the second node using the same UUID (shares S3 path).
+
+    A query cannot attach a table with a definition, so a detached stand-in with this UUID gets the
+    stored definition, and the short `ATTACH` loads it.
+    """
+    node.query(f"CREATE TABLE {table_name} UUID '{uuid}' (x UInt64) ENGINE = Memory")
+    node.query(f"DETACH TABLE {table_name}")
+    metadata_path = node.query(
+        f"SELECT metadata_path FROM system.detached_tables WHERE database = currentDatabase() AND table = '{table_name}'"
+    ).strip()
+    write_metadata(
+        node,
+        metadata_path,
+        f"ATTACH TABLE _ UUID '{uuid}' (x UInt64) ENGINE = MergeTree ORDER BY x SETTINGS {TABLE_SETTINGS}",
     )
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
+    node.query(f"ATTACH TABLE {table_name}")
 
 
 def is_leader(node, table_name="test_le"):

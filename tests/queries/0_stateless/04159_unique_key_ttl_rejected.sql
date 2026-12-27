@@ -1,5 +1,5 @@
 -- Tags: no-fasttest, no-parallel, no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-object-storage, no-s3-storage
--- UNIQUE KEY + TTL is rejected on every entry path, a full-definition ATTACH included.
+-- UNIQUE KEY + TTL is rejected on every entry path, and the server refuses a full-definition ATTACH.
 -- no-parallel: case 2 ATTACHes a fixed UUID, which collides across concurrent runs.
 
 SET enable_unique_key = 1;
@@ -33,7 +33,7 @@ ALTER TABLE uk_ttl MODIFY COLUMN w String DEFAULT 'w';
 
 DROP TABLE uk_ttl;
 
--- 2. ATTACH: red if a full-definition ATTACH stops being rejected like CREATE. A stored UNIQUE KEY + TTL table
+-- 2. ATTACH: red if the server stops refusing a full-definition ATTACH. A stored UNIQUE KEY + TTL table
 -- still loads, see `unique_key_ttl_stored_definition`. Fixed UUID for the Atomic database engine (cf. 04046).
 ATTACH TABLE uk_ttl_attach UUID '00000000-0000-0000-0000-000000004159'
 (id UInt64, d Date, v String)

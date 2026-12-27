@@ -89,7 +89,7 @@ run default "SELECT groupArray(x) FROM ${db}_view_1.t"
 echo '--- the storage policy outlives the Backup database, a database created again with its name cannot use it'
 run default "DROP DATABASE ${db}_view_1 SYNC"
 run default "CREATE DATABASE ${db}_view_1 ENGINE = Ordinary"
-run default "ATTACH TABLE ${db}_view_1.t ${table_definition} SETTINGS storage_policy = '${policy_1}'"
+run default "CREATE TABLE ${db}_view_1.t ${table_definition} SETTINGS storage_policy = '${policy_1}'"
 exists "${db}_view_1.t"
 
 for i in 1 2 3 4; do

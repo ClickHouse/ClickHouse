@@ -15,15 +15,6 @@ tablefunc07	Proxy		CREATE TABLE default.tablefunc07 (`x` String) AS url(\'http:/
 Proxy
 \N	\N
 x	0	0	0
-\N	\N
-5
-5	1
 0
 3
-1
-0
-5
-1
-0
-10000
 1

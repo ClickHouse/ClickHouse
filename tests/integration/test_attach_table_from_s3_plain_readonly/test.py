@@ -106,14 +106,15 @@ def test_attach_table_from_s3_plain_readonly(started_cluster):
         "create database s3_plain_test_db ENGINE = Replicated('/test/s3_plain_test_db', 'shard1', 'replica2');"
     )
 
-    # Create a MergeTree table at one node, by attaching the merge tree data
+    # Create a MergeTree table at one node, over the merge tree data
     node1.query(
         f"""
-    attach table s3_plain_test_db.test_table UUID '{table_uuid}' (num UInt32)
+    create table s3_plain_test_db.test_table UUID '{table_uuid}' (num UInt32)
     engine=MergeTree()
     order by num
     settings storage_policy = 's3_plain_readonly'
-    """
+    """,
+        settings={"database_replicated_allow_explicit_uuid": 1},
     )
 
     # Check that both nodes can query and get result.

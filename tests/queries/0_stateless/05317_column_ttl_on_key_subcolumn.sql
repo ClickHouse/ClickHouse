@@ -29,11 +29,11 @@ ALTER TABLE t_alter MODIFY COLUMN t Tuple(a UInt8) TTL d + INTERVAL 1 DAY; -- { 
 ALTER TABLE t_alter ADD COLUMN c Tuple(a UInt8) TTL d + INTERVAL 1 DAY, MODIFY ORDER BY (t.a, c.a); -- { serverError ILLEGAL_COLUMN }
 DROP TABLE t_alter;
 
--- A full-definition ATTACH states a new definition and is refused like CREATE.
+-- A full-definition ATTACH states a new definition and is refused.
 SET allow_deprecated_database_ordinary = 1;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
-ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (c0 Date, c1 Tuple(UInt8) TTL c0 + INTERVAL 8 SECOND) ENGINE = MergeTree PRIMARY KEY cityHash64(`c1.1`); -- { serverError ILLEGAL_COLUMN }
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (c0 Date, c1 Tuple(UInt8) TTL c0 + INTERVAL 8 SECOND) ENGINE = MergeTree PRIMARY KEY cityHash64(`c1.1`); -- { serverError SUPPORT_IS_DISABLED }
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 
 -- A MATERIALIZED column whose subcolumn is in the sorting key keeps its value when the TTL of its source

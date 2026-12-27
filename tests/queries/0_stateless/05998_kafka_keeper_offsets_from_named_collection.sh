@@ -65,10 +65,9 @@ $client -q "DETACH TABLE kafka_c_renamed PERMANENTLY"
 $client -q "ATTACH TABLE kafka_c_renamed"
 print_table kafka_c_renamed
 
-# A full ATTACH without a SETTINGS clause.
+# A full ATTACH is refused.
 uuid=$($client -q "SELECT generateUUIDv4()")
-$client -q "ATTACH TABLE kafka_d UUID '${uuid}' (x UInt64) ENGINE = Kafka(${name}_d)"
-print_table kafka_d
+$client -q "ATTACH TABLE kafka_d UUID '${uuid}' (x UInt64) ENGINE = Kafka(${name}_d)" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
 
 # The unfolded path would have to be stored, but the collection does not allow overriding it.
 $client -q "CREATE TABLE kafka_e (x UInt64) ENGINE = Kafka(${name}_e)" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'

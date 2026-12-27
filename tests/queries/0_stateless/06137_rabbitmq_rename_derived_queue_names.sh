@@ -37,20 +37,18 @@ $CLICKHOUSE_CLIENT -q "CREATE DATABASE $d1 ENGINE = Atomic"
 $CLICKHOUSE_CLIENT -q "CREATE DATABASE $d2 ENGINE = Atomic"
 $CLICKHOUSE_CLIENT --send_logs_level fatal --allow_deprecated_database_ordinary 1 -q "CREATE DATABASE $o ENGINE = Ordinary"
 
-# A full-definition ATTACH does not need the broker, and nothing listens on port 1.
-# The UUIDs are generated because the flaky check runs this test concurrently with itself.
+# `rabbitmq_queue_consume = 1` skips the broker setup, so `CREATE` does not need the broker, and nothing listens on port 1.
 settings="rabbitmq_host_port = '127.0.0.1:1', rabbitmq_username = 'u', rabbitmq_password = 'p',
     rabbitmq_exchange_name = 'e', rabbitmq_format = 'JSONEachRow'"
-function attach()
+function create()
 {
     local table=$1
-    local uuid=$2
-    local extra=$3
-    $CLICKHOUSE_CLIENT --send_logs_level fatal -q "ATTACH TABLE $table $uuid (c0 UInt64) ENGINE = RabbitMQ SETTINGS $settings $extra"
+    local extra=$2
+    $CLICKHOUSE_CLIENT --send_logs_level fatal -q "CREATE TABLE $table (c0 UInt64) ENGINE = RabbitMQ SETTINGS $settings, rabbitmq_queue_consume = 1 $extra"
 }
 
-attach "$d1.rmq" "UUID '$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")'" ""
-attach "$d1.rmq_base" "UUID '$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")'" ", rabbitmq_queue_base = 'q'"
+create "$d1.rmq" ""
+create "$d1.rmq_base" ", rabbitmq_queue_base = 'q'"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE $d1.other (c0 UInt64) ENGINE = Memory"
 
 run "rename table" "RENAME TABLE $d1.rmq TO $d1.rmq_renamed"
@@ -63,15 +61,14 @@ run "rename table with queue base" "RENAME TABLE $d1.rmq_base TO $d1.rmq_base_re
 run "move table with queue base" "RENAME TABLE $d1.rmq_base_renamed TO $d2.rmq_base"
 run "rename database with queue base" "RENAME DATABASE $d2 TO $d3"
 
-# `rabbitmq_queue_consume = 1` skips the broker setup, so `CREATE` does not need the broker either.
 # These statements create the table under a temporary name and publish it with a rename.
 run "create or replace table" "CREATE OR REPLACE TABLE $d1.rmq_new (c0 UInt64) ENGINE = RabbitMQ SETTINGS $settings, rabbitmq_queue_consume = 1"
 run "replace table" "REPLACE TABLE $d1.rmq (c0 UInt64) ENGINE = RabbitMQ SETTINGS $settings, rabbitmq_queue_consume = 1, rabbitmq_queue_base = 'q2'"
 run "create or replace table with queue base" "CREATE OR REPLACE TABLE $d1.rmq_new (c0 UInt64) ENGINE = RabbitMQ SETTINGS $settings, rabbitmq_queue_consume = 1, rabbitmq_queue_base = 'q3'"
 $CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = '$d1' ORDER BY name"
 
-attach "$o.rmq" "" ""
-attach "$o.rmq_base" "" ", rabbitmq_queue_base = 'q'"
+create "$o.rmq" ""
+create "$o.rmq_base" ", rabbitmq_queue_base = 'q'"
 run "ordinary: rename table" "RENAME TABLE $o.rmq TO $o.rmq_renamed"
 $CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = '$o' ORDER BY name"
 run "ordinary: rename table with queue base" "RENAME TABLE $o.rmq_base TO $o.rmq_base_renamed"

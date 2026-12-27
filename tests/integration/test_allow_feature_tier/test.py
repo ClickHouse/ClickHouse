@@ -724,8 +724,8 @@ def test_alter_preserves_aliased_merge_tree_setting(start_cluster):
 
 
 def test_attach_table_with_experimental_merge_tree_setting(start_cluster):
-    # A full-definition ATTACH states its settings itself, so it is user input like CREATE is. The short
-    # form replays the definition stored on this server and must keep working
+    # A full-definition ATTACH is refused. The short form replays the definition stored on this server
+    # and must keep working
     assert "0" == get_current_tier_value(instance)
     instance.query("DROP TABLE IF EXISTS test_attach_experimental")
     instance.query(
@@ -736,12 +736,12 @@ def test_attach_table_with_experimental_merge_tree_setting(start_cluster):
 
     set_feature_tier(instance, "0", "1")
 
-    # An `Atomic` database only accepts a full definition together with the table's UUID
-    assert_experimental_change_is_blocked(
-        instance,
+    output, error = instance.query_and_get_answer_with_error(
         "ATTACH TABLE test_attach_experimental_new UUID '5b5c1c0e-0e1d-4f0a-9d7f-6b7a4a2f1c11' "
-        f"(a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS {MERGE_TREE_EXPERIMENTAL_SETTING} = 1",
+        f"(a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS {MERGE_TREE_EXPERIMENTAL_SETTING} = 1"
     )
+    assert output == ""
+    assert "SUPPORT_IS_DISABLED" in error, error
 
     # The table detached above is attached back from its stored definition
     output, error = instance.query_and_get_answer_with_error(
@@ -1050,8 +1050,8 @@ def test_reset_of_a_merge_tree_setting_cannot_escape_its_constraint(start_cluste
 
 
 def test_old_syntax_index_granularity_cannot_escape_its_constraint(start_cluster):
-    # The old syntax states `index_granularity` as an engine argument, and a full-definition `ATTACH`
-    # is user input like `CREATE`. Either way it is a fresh definition, so the constraint applies.
+    # The old syntax states `index_granularity` as an engine argument. It is a fresh definition, so the
+    # constraint applies, and a full-definition `ATTACH` is refused.
     node = instance_with_merge_tree_constraint
     old_syntax = {"allow_deprecated_syntax_for_merge_tree": 1}
     node.query("DROP TABLE IF EXISTS test_old_syntax_granularity")
@@ -1071,7 +1071,7 @@ def test_old_syntax_index_granularity_cannot_escape_its_constraint(start_cluster
         settings=old_syntax,
     )
     assert output == ""
-    assert "shouldn't be less than" in error, error
+    assert "SUPPORT_IS_DISABLED" in error, error
 
     # A value the constraint allows is accepted
     output, error = node.query_and_get_answer_with_error(
@@ -1107,17 +1107,7 @@ def test_projection_settings_of_a_freshly_attached_table_are_checked(start_clust
         f"UUID '5b5c1c0e-0e1d-4f0a-9d7f-6b7a4a2f1c22' {definition}"
     )
     assert output == ""
-    assert "shouldn't be less than" in error, error
-
-    # A setting a projection does not accept at all is refused the same way
-    output, error = node.query_and_get_answer_with_error(
-        "ATTACH TABLE test_projection_settings "
-        "UUID '5b5c1c0e-0e1d-4f0a-9d7f-6b7a4a2f1c23' "
-        "(a UInt64, PROJECTION p (SELECT a ORDER BY a) WITH SETTINGS (merge_max_block_size = 1024)) "
-        "ENGINE = MergeTree ORDER BY a"
-    )
-    assert output == ""
-    assert "is not allowed for projections" in error, error
+    assert "SUPPORT_IS_DISABLED" in error, error
 
     node.query("DROP TABLE IF EXISTS test_projection_settings")
 

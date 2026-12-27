@@ -6,6 +6,7 @@ import uuid
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.database_disk import get_database_disk_name, write_metadata
 
 cluster = ClickHouseCluster(__file__)
 
@@ -68,6 +69,21 @@ def start_cluster():
         cluster.shutdown()
 
 
+def attach_with_definition(node, database, table, definition):
+    # A query cannot state a table definition: give a detached stand-in with a new UUID the stored definition.
+    table_uuid = uuid.uuid4()
+    node.query(f"CREATE TABLE {database}.{table} UUID '{table_uuid}' (x UInt8) ENGINE = Memory")
+    node.query(f"DETACH TABLE {database}.{table}")
+    metadata_path = node.query(
+        f"SELECT metadata_path FROM system.detached_tables WHERE database = '{database}' AND table = '{table}'"
+    ).strip()
+    write_metadata(node, metadata_path, f"ATTACH TABLE _ UUID '{table_uuid}' {definition}")
+    db_disk_name = get_database_disk_name(node)
+    if db_disk_name != "default":
+        node.query(f"SYSTEM CLEAR DISK METADATA CACHE {db_disk_name}")
+    node.query(f"ATTACH TABLE {database}.{table}")
+
+
 def test_merge_rotated_tables(start_cluster):
     node3.query("SELECT 'test_merge_marker_first'")
     node3.query("SYSTEM FLUSH LOGS query_log")
@@ -123,10 +139,13 @@ def test_recreated_on_rotation(start_cluster):
     # a user and is never replaced, see `test_preexisting_user_table_is_preserved` and
     # `test_preexisting_proxy_table_is_preserved`.
     node3.query("DROP TABLE system.all_query_log SYNC")
-    # A full `ATTACH` keeps the table function; a new `CREATE` stores a `Merge` table instead.
-    node3.query(
-        f"ATTACH TABLE system.all_query_log UUID '{uuid.uuid4()}' (dummy UInt8) AS merge('system', '^one$') "
-        "COMMENT 'Obsolete.\\n\\nIt is safe to drop this table at any time: it will be recreated automatically.'"
+    # A new `CREATE` stores a `Merge` table instead of the table function.
+    attach_with_definition(
+        node3,
+        "system",
+        "all_query_log",
+        "(dummy UInt8) AS merge('system', '^one$') "
+        "COMMENT 'Obsolete.\\n\\nIt is safe to drop this table at any time: it will be recreated automatically.'",
     )
     node3.query("SYSTEM FLUSH LOGS query_log")
     assert "'^one$'" in node3.query(
@@ -225,9 +244,9 @@ def test_preexisting_proxy_table_is_preserved(start_cluster):
     # only the tables carrying the ownership marker in the comment are replaced.
     node3.query("SYSTEM FLUSH LOGS query_log")
     node3.query("DROP TABLE IF EXISTS system.all_query_log SYNC")
-    # A full `ATTACH` keeps the table function; a new `CREATE` stores a `Merge` table instead.
-    node3.query(
-        f"ATTACH TABLE system.all_query_log UUID '{uuid.uuid4()}' (dummy UInt8) AS merge('system', '^one$') COMMENT 'my proxy'"
+    # A new `CREATE` stores a `Merge` table instead of the table function.
+    attach_with_definition(
+        node3, "system", "all_query_log", "(dummy UInt8) AS merge('system', '^one$') COMMENT 'my proxy'"
     )
 
     # Trigger a rotation, so that the union table is checked in the most aggressive way.

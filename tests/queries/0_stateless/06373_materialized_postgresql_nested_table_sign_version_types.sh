@@ -8,6 +8,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # A MaterializedPostgreSQL table declares `_sign Int8` and `_version UInt64`.
 # A read throws when the nested table has these columns with other types.
+# The server refuses a full-definition `ATTACH`, so the test runs in clickhouse-local.
 
 DB="${CLICKHOUSE_DATABASE}_1"
 UUID_S=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
@@ -15,7 +16,7 @@ UUID_V=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 UUID_C=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 ENGINE="ENGINE = MaterializedPostgreSQL('127.0.0.1:1', 'x', 'y', 'u', 'p') ORDER BY key"
 
-$CLICKHOUSE_CLIENT -nm -q "
+$CLICKHOUSE_LOCAL -nm -q "
 SET enable_materialized_postgresql_table = 1, ignore_drop_queries_probability = 0;
 DROP DATABASE IF EXISTS $DB;
 CREATE DATABASE $DB ENGINE = Atomic;

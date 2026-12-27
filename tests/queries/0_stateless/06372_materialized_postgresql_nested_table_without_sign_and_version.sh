@@ -8,6 +8,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # A MaterializedPostgreSQL table reads the table named `<uuid>_nested`, whatever its columns are.
 # `_sign` and `_version` are found by name, and a read throws when one of them is missing.
+# The server refuses a full-definition `ATTACH`, so the test runs in clickhouse-local.
 
 DB="${CLICKHOUSE_DATABASE}_1"
 UUID_A=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
@@ -15,7 +16,7 @@ UUID_D=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 UUID_C=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 ENGINE="ENGINE = MaterializedPostgreSQL('127.0.0.1:1', 'x', 'y', 'u', 'p') ORDER BY key"
 
-$CLICKHOUSE_CLIENT -nm -q "
+$CLICKHOUSE_LOCAL -nm -q "
 SET enable_materialized_postgresql_table = 1, ignore_drop_queries_probability = 0;
 DROP DATABASE IF EXISTS $DB;
 CREATE DATABASE $DB ENGINE = Atomic;

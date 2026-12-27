@@ -16,11 +16,8 @@ t_string	k
 -- RESTORE
 t_restored		
 -- the format doesn't decide: with format 'auto' and a key 'hive' can take, 'hive' refuses the format, as before
-BAD_ARGUMENTS
 -- a full ATTACH without columns: 'hive' refuses the key, as before
-UNKNOWN_IDENTIFIER
 -- an explicit 'hive' is still checked
-BAD_ARGUMENTS
 -- CREATE is unchanged
 t_create_string	k	
 BAD_ARGUMENTS

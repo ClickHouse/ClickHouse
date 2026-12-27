@@ -1,7 +1,14 @@
--- Tags: log-engine
+#!/usr/bin/env bash
+# Tags: log-engine
 
--- A full-definition ATTACH refuses a column of dynamic structure for an engine that does not support it, like CREATE does.
+# A full-definition ATTACH refuses a column of dynamic structure for an engine that does not support it, like CREATE does.
+# The server does not support such an ATTACH, so it runs in clickhouse-local.
 
+CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CURDIR"/../shell_config.sh
+
+$CLICKHOUSE_LOCAL --param_CLICKHOUSE_DATABASE_1="${CLICKHOUSE_DATABASE_1}" --queries-file /dev/stdin <<'EOF'
 SET allow_deprecated_database_ordinary = 1;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
@@ -26,3 +33,4 @@ INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.t_mt VALUES (1), ('a');
 SELECT d, dynamicType(d) FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_mt ORDER BY toString(d);
 
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+EOF

@@ -1,5 +1,5 @@
 <!--
-    The ClickBench `create.sql` attaches the `hits` table on a cached disk
+    The ClickBench `create.sql` creates the `hits` table on a cached disk
     rooted at `/dev/shm/clickhouse/`. The server validates that any
     filesystem cache path lies inside `filesystem_caches_path` /
     `custom_cached_disks_base_directory`, so point both at the same root.

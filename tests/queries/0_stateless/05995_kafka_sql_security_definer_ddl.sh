@@ -134,7 +134,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE NAMED COLLECTION ${nc}_schema AS kafka_group_name = 'g', format_schema_source = 'query', format_schema = 'SELECT 1'"
 expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_CLIENT -q "
     CREATE TABLE k_nc1 (x String) ENGINE = Kafka(${nc}_schema) SETTINGS $source DEFINER = ${u}_def4 SQL SECURITY DEFINER"
-expect_error BAD_ARGUMENTS "\`format_schema\` from the named collection" $CLICKHOUSE_CLIENT -q "
+expect_error SUPPORT_IS_DISABLED "full table definition is not supported" $CLICKHOUSE_CLIENT -q "
     ATTACH TABLE k_nc0 UUID '$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")' (x String)
     ENGINE = Kafka(${nc}_schema) SETTINGS $source DEFINER = ${u}_def4 SQL SECURITY DEFINER"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE k_nc1 (x String) ENGINE = Kafka(${nc}_schema) SETTINGS $source"

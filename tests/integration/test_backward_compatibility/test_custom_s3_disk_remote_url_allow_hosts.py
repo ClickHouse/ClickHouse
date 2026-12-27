@@ -103,10 +103,11 @@ def test_table_on_custom_s3_disk_loads_after_upgrade(started_cluster):
         f"CREATE TABLE t_new (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS disk = {s3_disk('new_disk')}"
     )
     assert "UNACCEPTABLE_URL" in error, error
+    # A full-definition ATTACH is refused.
     error = node.query_and_get_error(
         f"ATTACH TABLE t_attached UUID '{uuid.uuid4()}' (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS disk = {s3_disk('attached_disk')}"
     )
-    assert "UNACCEPTABLE_URL" in error, error
+    assert "SUPPORT_IS_DISABLED" in error, error
     # An identical definition reuses the disk built at start with only a warning, so it is checked.
     error = node.query_and_get_error(
         f"CREATE TABLE t_reuse (id UInt64) ENGINE = MergeTree ORDER BY id SETTINGS disk = {s3_disk('upgrade_disk')}"
