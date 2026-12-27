@@ -14,7 +14,8 @@
 # `CachedOnDiskReadBufferFromFile::readBigAt` left that reader in an inconsistent state.
 #
 # A small `remote_read_min_bytes_for_seek` makes the reader split the file into many small read
-# tasks, so that many file segments (1 MiB in `cache_for_readbigat`) are shared by two tasks.
+# tasks, so that many file segments (1 MiB in `cache_for_readbigat`, aligned with
+# `filesystem_cache_boundary_alignment`) are shared by two tasks.
 # The file name is unique per run, so its cache key (path + etag) is fresh and the cache starts empty
 # even when the test is rerun in the same database.
 # Parallel replicas are disabled, so that the reads (and their profile events) happen in this query.
@@ -65,7 +66,8 @@ function check()
             enable_filesystem_cache = 1,
             max_download_threads = 1,
             enable_parallel_replicas = 0,
-            remote_read_min_bytes_for_seek = 65536" 2>&1)
+            remote_read_min_bytes_for_seek = 65536,
+            filesystem_cache_boundary_alignment = 1048576" 2>&1)
     if [ "$result" == "$EXPECTED" ]; then
         echo "$name OK"
     else
