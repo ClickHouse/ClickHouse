@@ -31,6 +31,7 @@
 
 #include <Common/SharedMemoryRegion.h>
 #include <Common/FailPoint.h>
+#include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
@@ -841,7 +842,9 @@ namespace
             /// hands its rows to this buffer a second time on a flush after its finalization, so the
             /// command would get every row twice.
             {
-                auto output_format = context->getOutputFormat(format, write_buffer, input_header);
+                auto format_settings = getFormatSettings(context);
+                format_settings.write_utf8_bom = false;
+                auto output_format = context->getOutputFormat(format, write_buffer, input_header, format_settings);
                 QueryPipeline pipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(std::move(input_block))));
                 /// The input pipeline already counted this block in `SelectedRows` and `SelectedBytes`.
                 pipeline.disableProfileEventUpdate();

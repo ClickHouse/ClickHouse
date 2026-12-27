@@ -119,6 +119,7 @@ extern char ** environ;
 #include <Common/ThreadStatus.h>
 #include <Common/UDFProcessRegistry.h>
 #include <Common/PipeFDs.h>
+#include <Common/KernelFileDescriptor.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <Common/waitForPid.h>
@@ -562,8 +563,8 @@ struct CommandPipes
 /// not outlive this `exec` in any child, and they are closed in the parent once the child has run.
 struct Handover
 {
-    int child_fd;
-    int parent_fd;
+    int child_fd;  /// Kernel descriptor after `exec`.
+    int parent_fd; /// Descriptor as seen by the parent process.
     ChildSetupStep step;
 };
 
@@ -646,13 +647,14 @@ void stageHandovers(const HandoverPlan & plan, std::vector<int> & staged_fds)
 bool leaveInheritedOriginalOpen(const ShellCommand::Config & config, size_t i)
 {
     const int parent_fd = config.inherited_fds[i].second;
-    bool leave_alone = parent_fd <= STDERR_FILENO;
+    const int kernel_fd = toKernelFileDescriptor(parent_fd);
+    bool leave_alone = kernel_fd <= STDERR_FILENO;
     for (int fd : config.read_fds)
-        leave_alone |= parent_fd == fd;
+        leave_alone |= kernel_fd == fd;
     for (int fd : config.write_fds)
-        leave_alone |= parent_fd == fd;
+        leave_alone |= kernel_fd == fd;
     for (const auto & [other_child_fd, other_parent_fd] : config.inherited_fds)
-        leave_alone |= parent_fd == other_child_fd;
+        leave_alone |= kernel_fd == other_child_fd;
     for (size_t j = 0; j < i; ++j)
         leave_alone |= parent_fd == config.inherited_fds[j].second;
     return leave_alone;
@@ -739,8 +741,17 @@ pid_t spawnDarwin(
     /// never destroys a source. The result has no close-on-exec flag, so it survives the `exec`
     /// below; the staged copy does not, and neither do the pipe ends themselves.
     for (size_t i = 0; i < handovers.size(); ++i)
-        if (handovers[i].child_fd != dup2(staged_fds[i], handovers[i].child_fd))
-            reportChildSetupFailureAndExit(child_error_fd, handovers[i].step, handovers[i].child_fd);
+    {
+        const auto & handover = handovers[i];
+        const int target = fromKernelFileDescriptor(handover.child_fd);
+        if (target < 0)
+        {
+            errno = EBADF;
+            reportChildSetupFailureAndExit(child_error_fd, handover.step, handover.child_fd);
+        }
+        if (target != ::dup2(staged_fds[i], target))
+            reportChildSetupFailureAndExit(child_error_fd, handover.step, handover.child_fd);
+    }
 
     /// The originals must not reach the child either, under their own numbers: the contract
     /// is "this descriptor, under the number it is told", and an original that is not

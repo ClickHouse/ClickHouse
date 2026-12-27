@@ -15,7 +15,10 @@ shm_function stalled executable_pool \
     "<shared_memory_size>4096</shared_memory_size><command_read_timeout>60000</command_read_timeout><command_termination_timeout>60</command_termination_timeout>" \
     "shm_udf_broken.py --stall quiet" | shm_functions
 
-CLICKHOUSE_LOCAL="timeout 20 $CLICKHOUSE_LOCAL" shm_local "
+# Allow for startup under TSan with `ThreadFuzzer`, but stop before the 60-second
+# read timeout. Propagate `timeout` through the pipeline in `shm_local`.
+set -eo pipefail
+CLICKHOUSE_LOCAL="timeout 45 $CLICKHOUSE_LOCAL" shm_local "
     SELECT stalled(number) FROM numbers(1) SETTINGS max_execution_time = 0.2, timeout_before_checking_execution_speed = 0;
     SELECT 'done';
 "

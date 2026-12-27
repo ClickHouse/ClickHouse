@@ -19,7 +19,10 @@ settings='<shared_memory_size>4096</shared_memory_size><stderr_reaction>throw</s
     shm_function no_frame executable "$settings" 'shm_udf_broken.py --stall chatty'
 } | shm_functions
 
-CLICKHOUSE_LOCAL="timeout 20 $CLICKHOUSE_LOCAL" shm_local "
+# Allow for startup and three exceptions under TSan with `ThreadFuzzer`, but stop
+# before the worker's 60-second wait. Propagate `timeout` through the pipeline in `shm_local`.
+set -eo pipefail
+CLICKHOUSE_LOCAL="timeout 45 $CLICKHOUSE_LOCAL" shm_local "
     SELECT early_stderr(1);
     SELECT bad_rows(1);
     SELECT no_frame(1);

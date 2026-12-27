@@ -1,6 +1,7 @@
 #include <iostream>
 #include <base/types.h>
 #include <Common/Exception.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Common/ShellCommand.h>
 #include <IO/copyData.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
@@ -154,7 +155,8 @@ TEST(ShellCommand, InheritsADescriptorUnderItsOwnNumber)
     const int source = makeInheritableSource("same number");
     ASSERT_NE(source, -1);
 
-    EXPECT_EQ(readInheritedInChild({{source, source}}, "cat /dev/fd/" + std::to_string(source)), "same number");
+    const int target = toKernelFileDescriptor(source);
+    EXPECT_EQ(readInheritedInChild({{target, source}}, "cat /dev/fd/" + std::to_string(target)), "same number");
     ::close(source);
 }
 
@@ -168,8 +170,10 @@ TEST(ShellCommand, InheritsCrossingDescriptors)
     ASSERT_NE(second, -1);
 
     /// The child reads `first`'s number and gets `second`'s content, and the other way round.
-    const std::string script = "cat /dev/fd/" + std::to_string(first) + "; echo; cat /dev/fd/" + std::to_string(second);
-    EXPECT_EQ(readInheritedInChild({{first, second}, {second, first}}, script), "second\nfirst");
+    const int first_number = toKernelFileDescriptor(first);
+    const int second_number = toKernelFileDescriptor(second);
+    const std::string script = "cat /dev/fd/" + std::to_string(first_number) + "; echo; cat /dev/fd/" + std::to_string(second_number);
+    EXPECT_EQ(readInheritedInChild({{first_number, second}, {second_number, first}}, script), "second\nfirst");
 
     ::close(first);
     ::close(second);
@@ -187,12 +191,12 @@ TEST(ShellCommand, DoesNotLeakTheOriginalOfAnInheritedDescriptor)
 
     int probe = ::dup(source);
     ASSERT_NE(probe, -1);
-    const int target = probe + 1;
+    const int target = toKernelFileDescriptor(probe) + 1;
     ::close(probe);
 
     /// `/dev/fd` rather than `/proc/self/fd`, which only Linux has.
     const std::string script = "cat /dev/fd/" + std::to_string(target)
-        + "; echo; if [ -e /dev/fd/" + std::to_string(source) + " ]; then echo leaked; else echo closed; fi";
+        + "; echo; if [ -e /dev/fd/" + std::to_string(toKernelFileDescriptor(source)) + " ]; then echo leaked; else echo closed; fi";
     EXPECT_EQ(readInheritedInChild({{target, source}}, script), "only once\nclosed\n");
     ::close(source);
 }
@@ -206,7 +210,7 @@ TEST(ShellCommand, InheritsADescriptorUnderAnotherNumber)
     /// A number that is certainly not open here.
     int probe = ::dup(source);
     ASSERT_NE(probe, -1);
-    const int free_number = probe + 1;
+    const int free_number = toKernelFileDescriptor(probe) + 1;
     ::close(probe);
 
     EXPECT_EQ(readInheritedInChild({{free_number, source}}, "cat /dev/fd/" + std::to_string(free_number)), "relocated");
@@ -223,19 +227,20 @@ TEST(ShellCommand, KeepsAPipeInstalledOnTheNumberOfAnOriginal)
 
     int probe = ::dup(source);
     ASSERT_NE(probe, -1);
-    const int target = probe + 1;
+    const int target = toKernelFileDescriptor(probe) + 1;
     ::close(probe);
 
+    const int pipe_target = toKernelFileDescriptor(source);
     ShellCommand::Config config("/bin/sh");
-    config.arguments = {"-c", "cat /dev/fd/" + std::to_string(target) + "; echo via the pipe >/dev/fd/" + std::to_string(source)};
+    config.arguments = {"-c", "cat /dev/fd/" + std::to_string(target) + "; echo via the pipe >/dev/fd/" + std::to_string(pipe_target)};
     config.inherited_fds = {{target, source}};
-    config.read_fds = {source};
+    config.read_fds = {pipe_target};
     auto command = ShellCommand::executeDirect(config);
 
     std::string from_stdout;
     readStringUntilEOF(from_stdout, command->out);
     std::string from_pipe;
-    readStringUntilEOF(from_pipe, command->read_fds.at(source));
+    readStringUntilEOF(from_pipe, command->read_fds.at(pipe_target));
     command->wait();
 
     EXPECT_EQ(from_stdout, "via the region");
@@ -252,14 +257,14 @@ TEST(ShellCommand, InheritsOneDescriptorUnderTwoNumbers)
 
     int probe = ::dup(source);
     ASSERT_NE(probe, -1);
-    const int first = probe + 1;
-    const int second = probe + 2;
+    const int first = toKernelFileDescriptor(probe) + 1;
+    const int second = first + 1;
     ::close(probe);
 
     /// Both numbers reach the same pipe: reading through either drains it for the other, so what
     /// the child sees is the content once and then EOF, whichever number it reads first.
     const std::string script = "cat /dev/fd/" + std::to_string(first) + "; cat /dev/fd/" + std::to_string(second)
-        + "; echo; if [ -e /dev/fd/" + std::to_string(source) + " ]; then echo leaked; else echo closed; fi";
+        + "; echo; if [ -e /dev/fd/" + std::to_string(toKernelFileDescriptor(source)) + " ]; then echo leaked; else echo closed; fi";
     EXPECT_EQ(readInheritedInChild({{first, source}, {second, source}}, script), "twice\nclosed\n");
     ::close(source);
 }
@@ -276,8 +281,9 @@ int lowestFreeFd()
     int probe = ::dup(STDOUT_FILENO);
     if (probe == -1)
         return -1;
+    const int kernel_fd = toKernelFileDescriptor(probe);
     ::close(probe);
-    return probe;
+    return kernel_fd;
 }
 
 }
@@ -339,7 +345,7 @@ TEST(ShellCommand, RefusesADescriptorNumberClaimedTwice)
 {
     const int source = makeInheritableSource("twice");
     ASSERT_NE(source, -1);
-    const int target = source + 1;
+    const int target = toKernelFileDescriptor(source) + 1;
 
     ShellCommand::Config pipe_and_inherited("cat");
     pipe_and_inherited.read_fds = {target};
@@ -513,7 +519,8 @@ TEST(ShellCommand, WaitDrainingOutputCanCancelAfterOutputCloses)
             .unbounded_status_wait = true,
             .check_cancelled = [&]
             {
-                if (++checks == 3)
+                ++checks;
+                if (checks == 3)
                     throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Cancelled shell command wait");
             },
         });

@@ -1,5 +1,6 @@
 #include <Common/SharedMemoryRegion.h>
 #include <Common/Exception.h>
+#include <Common/KernelFileDescriptor.h>
 #include <Common/MemoryStatisticsOS.h>
 #include <base/defines.h>
 #include <base/getPageSize.h>
@@ -301,7 +302,7 @@ TEST(SharedMemoryRegion, OpenableThroughProcSelfFd)
     const std::string payload = "through-proc";
     memcpy(region.data(), payload.data(), payload.size());
 
-    int fd = ::open(SharedMemoryRegion::pathForChildFd(region.fd()).c_str(), O_RDWR);
+    int fd = ::open(SharedMemoryRegion::pathForChildFd(toKernelFileDescriptor(region.fd())).c_str(), O_RDWR);
     ASSERT_NE(fd, -1);
     {
         OtherMapping other(fd);

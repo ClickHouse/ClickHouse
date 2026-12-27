@@ -16,6 +16,7 @@
 #include <vector>
 
 #if defined(OS_LINUX)
+#include <Common/KernelFileDescriptor.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -356,7 +357,7 @@ void probePunchHole(int fd)
 /// `/proc/self/fd` entry and check that this leads to the same file.
 void probeReopenThroughProcSelfFd(int fd)
 {
-    int reopened = ::open(SharedMemoryRegion::pathForChildFd(fd).c_str(), O_RDWR | O_CLOEXEC);
+    int reopened = ::open(SharedMemoryRegion::pathForChildFd(toKernelFileDescriptor(fd)).c_str(), O_RDWR | O_CLOEXEC);
     if (reopened == -1)
     {
         const int saved_errno = errno;
