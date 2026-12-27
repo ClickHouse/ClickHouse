@@ -30,10 +30,11 @@ EXPLAIN ESTIMATE SELECT sum(x) FROM t_one WHERE v = 1000 SETTINGS merge_tree_min
 SELECT 'step limit';
 SELECT sum(x) FROM t_one WHERE v = 1000 SETTINGS merge_tree_generic_exclusion_search_max_steps = 5000, max_rows_to_read = 2862;
 EXPLAIN ESTIMATE SELECT sum(x) FROM t_one WHERE v = 1000 SETTINGS merge_tree_generic_exclusion_search_max_steps = 5000, max_rows_to_read = 2861; -- { serverError TOO_MANY_ROWS }
+SELECT sum(x) FROM t_one WHERE v = 1000 SETTINGS merge_tree_generic_exclusion_search_max_steps = 100000, max_rows_to_read = 100, log_comment = '06502_steps'; -- { serverError TOO_MANY_ROWS }
 
 SELECT 'max_rows_to_read_leaf';
 SELECT sum(x) FROM remote('127.0.0.1', currentDatabase(), t_one) WHERE v = 1000 SETTINGS max_rows_to_read_leaf = 1999;
-SELECT sum(x) FROM remote('127.0.0.1', currentDatabase(), t_one) WHERE v = 1000 SETTINGS max_rows_to_read_leaf = 100; -- { serverError TOO_MANY_ROWS }
+SELECT sum(x) FROM remote('127.0.0.1', currentDatabase(), t_one) WHERE v = 1000 SETTINGS max_rows_to_read_leaf = 100, prefer_localhost_replica = 1, log_comment = '06502_leaf'; -- { serverError TOO_MANY_ROWS }
 
 SELECT 'projection';
 CREATE TABLE t_proj (id UInt64, v UInt64, x UInt64, PROJECTION p (SELECT id, v, x ORDER BY v)) ENGINE = MergeTree ORDER BY (id, v)
@@ -57,7 +58,7 @@ INSERT INTO t_two SELECT 0, 1000, number FROM numbers(200000);
 SELECT 'two parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_two' AND active;
 SELECT sum(x) FROM t_two WHERE v = 1000 AND id > 0 SETTINGS max_rows_to_read = 100000;
 
-SET max_threads = 2, max_threads_for_indexes = 2, use_concurrency_control = 0;
+SET max_threads = 2, max_threads_min_free_memory_per_thread = 0, max_threads_for_indexes = 2, use_concurrency_control = 0;
 
 SELECT sum(x) FROM t_two WHERE v = 1000 SETTINGS max_rows_to_read = 100000, log_comment = '06502_two'; -- { serverError TOO_MANY_ROWS }
 SELECT sum(x) FROM t_two WHERE v = 1000 SETTINGS max_rows_to_read = 100000, log_comment = '06502_two'; -- { serverError TOO_MANY_ROWS }
@@ -75,9 +76,10 @@ SELECT sum(x) FROM t_two WHERE v = 1000 AND x < 1000000 SETTINGS max_rows_to_rea
 SYSTEM FLUSH LOGS query_log;
 
 -- `IndexGenericExclusionSearchAlgorithm` counts only the searches that ran to their end.
-SELECT 'one part, searches', ProfileEvents['IndexGenericExclusionSearchAlgorithm'], 'of', ProfileEvents['FilteringMarksWithPrimaryKeyProcessedMarks'], 'marks'
+SELECT log_comment, ProfileEvents['IndexGenericExclusionSearchAlgorithm'], 'of', ProfileEvents['FilteringMarksWithPrimaryKeyProcessedMarks'], 'marks'
 FROM system.query_log
-WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND log_comment = '06502_one';
+WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type != 'QueryStart' AND log_comment IN ('06502_leaf', '06502_one', '06502_steps')
+ORDER BY log_comment;
 
 -- A thread can start too late to analyze its part at the same time, so one such run is enough.
 SELECT log_comment, count(), countIf(ProfileEvents['IndexGenericExclusionSearchAlgorithm'] = 1 AND ProfileEvents['FilteringMarksWithPrimaryKeyProcessedMarks'] = 400000) > 0 AS long_part_stopped
