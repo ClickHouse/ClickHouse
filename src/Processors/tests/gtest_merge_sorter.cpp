@@ -45,7 +45,8 @@ Chunk makeChunk(const Block & header, const Array & keys, UInt64 first_payload)
     for (const auto & key : keys)
     {
         columns[0]->insert(key);
-        columns[1]->insert(first_payload++);
+        columns[1]->insert(first_payload);
+        ++first_payload;
     }
     return Chunk(std::move(columns), keys.size());
 }
