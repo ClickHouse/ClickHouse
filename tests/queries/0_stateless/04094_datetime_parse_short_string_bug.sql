@@ -1,36 +1,43 @@
 -- Test for https://github.com/ClickHouse/ClickHouse/issues/30383
--- A 5-character string after a date-only DateTime value caused wrong parsing
--- because the optimistic path in readDateTimeTextImpl could misinterpret
--- unrelated data beyond the value as part of the datetime.
+-- The optimistic path of the basic `DateTime` parser peeks at the data after the value, which may belong to
+-- the next field, and must not take it for the time of day or accept non-digits as the digits of a date.
+
+SET date_time_input_format = 'basic', cast_string_to_date_time_mode = 'basic';
 
 DROP TABLE IF EXISTS t_datetime_short_string;
-CREATE TABLE t_datetime_short_string (timestamp DateTime, name String, device_id UInt8) ENGINE = MergeTree ORDER BY timestamp;
+CREATE TABLE t_datetime_short_string (timestamp DateTime('UTC'), name String, device_id UInt8) ENGINE = MergeTree ORDER BY device_id;
 
--- The original failing case: 5-char string with space before it
+-- The case from the issue: a 5-character string after a date-only value.
 INSERT INTO t_datetime_short_string VALUES ('2021-10-12', 'aaaaa', 4);
-
--- Variations with different string lengths (these always worked, included for regression coverage)
-INSERT INTO t_datetime_short_string VALUES ('2021-10-12', 'a', 1);
-INSERT INTO t_datetime_short_string VALUES ('2021-10-12', 'aa', 2);
-INSERT INTO t_datetime_short_string VALUES ('2021-10-12', 'aaa', 3);
-INSERT INTO t_datetime_short_string VALUES ('2021-10-12', 'aaaa', 5);
-INSERT INTO t_datetime_short_string VALUES ('2021-10-12', 'aaaaaa', 6);
-
--- Without space before the string (this always worked)
+INSERT INTO t_datetime_short_string VALUES ('2021-10-12', 'a', 1), ('2021-10-12', 'aa', 2), ('2021-10-12', 'aaa', 3);
+INSERT INTO t_datetime_short_string VALUES ('2021-10-12', 'aaaa', 5), ('2021-10-12', 'aaaaaa', 6);
 INSERT INTO t_datetime_short_string VALUES ('2021-10-12','aaaaa', 7);
-
--- Full datetime format should still work
 INSERT INTO t_datetime_short_string VALUES ('2021-10-12 01:02:03', 'aaaaa', 8);
 
 SELECT timestamp, name, device_id FROM t_datetime_short_string ORDER BY device_id;
-
 DROP TABLE t_datetime_short_string;
 
--- Also test with inline format parsing
-SELECT * FROM format(CSV, 'timestamp DateTime, name String, device_id UInt8', '2021-10-12,aaaaa,4');
-SELECT * FROM format(TSV, 'timestamp DateTime, name String, device_id UInt8', '2021-10-12\taaaaa\t4');
+SELECT * FROM format(CSV, 'timestamp DateTime(\'UTC\'), name String, device_id UInt8', '2021-10-12,aaaaa,4');
+SELECT * FROM format(TSV, 'timestamp DateTime(\'UTC\'), name String, device_id UInt8', '2021-10-12\taaaaa\t4');
 
--- A value that is not `YYYY-MM-DD` must be parsed the same way whether or not enough data follows it
--- to take the optimistic path
-SELECT * FROM format(CSV, 'timestamp DateTime(\'UTC\'), name String', '1234,a');
-SELECT * FROM format(CSV, 'timestamp DateTime(\'UTC\'), name String', '1234,aaaaaaaaaaaaaaaaaaaa');
+-- A date-only value followed by a space and the next field: the next field is not the time of day.
+SELECT * FROM format(CustomSeparated, 'timestamp DateTime(\'UTC\'), name String', '2021-10-12 aaaaaaaaaaaa\n')
+SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
+SELECT * FROM format(CustomSeparated, 'timestamp DateTime64(3, \'UTC\'), name String', '2021-10-12 aaaaaaaaaaaa\n')
+SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
+SELECT * FROM format(CustomSeparated, 'timestamp DateTime(\'UTC\'), name String', '2021-10-12 01:02:03 aaaaaaaaaaaa\n')
+SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ' ', input_format_custom_detect_header = 0;
+
+-- Non-digits in the year, month or day are rejected, with and without the data that the optimistic path needs.
+SELECT toDateTime('2021-0:-12 01:02:03', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT toDateTime('2021-10-0: 01:02:03', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT toDateTime('2021-0:-12', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT toDateTime('2021-10-0:', 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT toDateTime64('2021-0:-12 01:02:03', 3, 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT toDateTime64('2021-10-0: 01:02:03', 3, 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT toDateTime64('2021-10-0:', 3, 'UTC'); -- { serverError CANNOT_PARSE_DATETIME }
+SELECT toDateTime('2021-10-12 0a:02:03', 'UTC'); -- { serverError CANNOT_PARSE_TEXT }
+
+-- Valid values and Unix timestamps are still parsed.
+SELECT toDateTime('2021-10-12', 'UTC'), toDateTime('2021-10-12 01:02:03', 'UTC'), toDateTime('1634000523', 'UTC');
+SELECT toDateTime64('2021-10-12', 3, 'UTC'), toDateTime64('2021-10-12 01:02:03.456', 3, 'UTC');
