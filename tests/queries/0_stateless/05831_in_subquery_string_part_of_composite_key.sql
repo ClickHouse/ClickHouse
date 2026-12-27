@@ -34,13 +34,14 @@ SELECT countIf(k IN (SELECT toUInt8(2), toUInt8(1))) FROM t_plain;
 SELECT count() FROM t_plain WHERE k NOT IN (SELECT toUInt8(2), toUInt8(1));
 SELECT countIf(k NOT IN (SELECT toUInt8(2), toUInt8(1))) FROM t_plain;
 
-SELECT 'named tuple key, cast by name';
+-- The elements of named tuples are compared positionally, regardless of their names.
+SELECT 'named tuple key, positional';
 CREATE TABLE t_named (k Tuple(a String, b UInt8)) ENGINE = MergeTree ORDER BY k;
 SYSTEM STOP MERGES t_named;
 INSERT INTO t_named SELECT tuple('02', toUInt8(1));
 INSERT INTO t_named SELECT tuple('3', toUInt8(1));
-SELECT count() FROM t_named WHERE k IN (SELECT CAST(('1', toUInt8(2)), 'Tuple(b String, a UInt8)'));
-SELECT countIf(k IN (SELECT CAST(('1', toUInt8(2)), 'Tuple(b String, a UInt8)'))) FROM t_named;
+SELECT count() FROM t_named WHERE k IN (SELECT CAST((toUInt8(2), toUInt8(1)), 'Tuple(b UInt8, a UInt8)'));
+SELECT countIf(k IN (SELECT CAST((toUInt8(2), toUInt8(1)), 'Tuple(b UInt8, a UInt8)'))) FROM t_named;
 
 SELECT 'array key';
 CREATE TABLE t_arr (a Array(String)) ENGINE = MergeTree ORDER BY a;

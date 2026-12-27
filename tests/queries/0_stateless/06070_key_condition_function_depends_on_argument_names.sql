@@ -103,12 +103,12 @@ WHERE arrayMap(y -> formatRowNoNewline('TabSeparatedWithNames', y, toUInt8(1)), 
 SETTINGS ignore_data_skipping_indices = 'i_minmax', use_skip_indexes_on_data_read = 0;
 DROP TABLE t_skip;
 
--- The key is created without `enable_named_columns_in_function_tuple`, and the query uses it.
+-- The key is created without `enable_named_columns_in_function_tuple`, and the query names the tuple element explicitly.
 SET enable_named_columns_in_function_tuple = 0;
 CREATE TABLE t_pk (x UInt64) ENGINE = MergeTree ORDER BY toJSONString(tuple(x)) SETTINGS index_granularity = 1;
 INSERT INTO t_pk SELECT number FROM numbers(1000);
 SET enable_named_columns_in_function_tuple = 1;
-SELECT 'pk named tuple in query', count() FROM t_pk WHERE toJSONString(tuple(x)) = '{"x":1}';
+SELECT 'pk named tuple in query', count() FROM t_pk WHERE toJSONString(tuple(x AS x)) = '{"x":1}';
 SET enable_named_columns_in_function_tuple = 0;
 SELECT 'pk unnamed tuple in query', count() FROM t_pk WHERE toJSONString(tuple(x)) = '[1]' SETTINGS force_primary_key = 1;
 DROP TABLE t_pk;

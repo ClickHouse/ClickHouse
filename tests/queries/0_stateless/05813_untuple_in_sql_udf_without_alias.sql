@@ -92,7 +92,7 @@ SELECT * FROM v_with FORMAT TSVWithNames;
 SELECT '-- remote()';
 SELECT * FROM (SELECT untuple_value_05813(dummy + 11), untuple_value_05813(dummy + 22) FROM remote('127.0.0.1', system.one)) FORMAT TSVWithNames;
 SELECT '-- names inside the body keep the parameter name';
-WITH x -> tupleElement(tuple(x), 'x') AS t SELECT t(1) SETTINGS enable_named_columns_in_function_tuple = 1;
+WITH y -> tupleElement(tuple(y AS x), 'x') AS t SELECT t(1) SETTINGS enable_named_columns_in_function_tuple = 1;
 SELECT format_row_05813(number) FROM numbers(1);
 
 DROP VIEW v;

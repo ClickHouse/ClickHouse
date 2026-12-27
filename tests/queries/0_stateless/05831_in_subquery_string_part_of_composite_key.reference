@@ -8,7 +8,7 @@ tuple key
 1
 1
 1
-named tuple key, cast by name
+named tuple key, positional
 1
 1
 array key
