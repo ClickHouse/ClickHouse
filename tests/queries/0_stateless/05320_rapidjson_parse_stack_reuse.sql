@@ -21,3 +21,24 @@ FROM
     FROM numbers(8)
 )
 ORDER BY number;
+
+-- Small documents must not allocate their parse stacks: with every tracked allocation of at least 200 bytes sampled,
+-- the samples are the few hundred of the query itself, not at least one for each of the 3000 documents.
+SET make_distributed_plan = 0;
+SELECT count() FROM numbers(3000) WHERE NOT ignore(JSONExtractInt(concat('{"a":', toString(number), '}'), 'a'))
+SETTINGS log_comment = '05320_small_documents', log_queries = 1,
+    max_untracked_memory = 0, memory_profiler_sample_probability = 1, memory_profiler_sample_min_allocation_size = 200;
+
+SYSTEM FLUSH LOGS query_log, trace_log;
+
+SELECT 'small documents', count() > 0, count() < 3000
+FROM system.trace_log
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND trace_type = 'MemorySample' AND size > 0
+    AND query_id =
+    (
+        SELECT query_id FROM system.query_log
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
+            AND type = 'QueryFinish' AND log_comment = '05320_small_documents'
+        ORDER BY event_time_microseconds DESC LIMIT 1
+    )
+SETTINGS max_rows_to_read = 0;
