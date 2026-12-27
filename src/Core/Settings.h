@@ -6,7 +6,6 @@
 #include <Core/SettingsFields.h>
 #include <Core/SettingsTierType.h>
 #include <base/types.h>
-#include <Common/FlatStringMap.h>
 #include <Common/SettingsChanges.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -140,6 +139,7 @@ class WriteBuffer;
     M(CLASS_NAME, DeduplicateInsertSelectMode) \
     M(CLASS_NAME, DeduplicateInsertMode) \
     M(CLASS_NAME, FileLikeEngineDefaultPartitionStrategy) \
+    M(CLASS_NAME, FramingOutputFormat) \
     M(CLASS_NAME, UniqueKeyProbeImplementation) \
     M(CLASS_NAME, SkipUnavailableShardsMode) \
     M(CLASS_NAME, VortexCompression)
@@ -212,7 +212,11 @@ struct Settings
 
     void dumpToSystemSettingsColumns(MutableColumnsAndConstraints & params, bool show_secrets) const;
     void dumpToMapColumn(IColumn * column, bool changed_only, bool show_secrets) const;
-    [[nodiscard]] FlatStringMap changedToFlatMap(bool show_secrets) const;
+
+    /// The changed settings in a compact form without the secrets, for the logs that keep them in memory for every query:
+    /// `compatibility` alone changes hundreds of settings. It refers to the settings of this process, so it is valid only here.
+    [[nodiscard]] String changedToPackedString() const;
+    static void insertPackedStringIntoMapColumn(std::string_view packed, IColumn & column);
 
     void write(WriteBuffer & out) const;
     void read(ReadBuffer & in, bool skip_invalid_values = false);
