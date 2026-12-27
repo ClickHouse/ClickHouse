@@ -91,6 +91,25 @@ SELECT count() FROM atf_p AS a SETTINGS additional_table_filters = {'a': 'x <= 2
     parallel_replicas_prefer_local_replica = 1, -- pin: the local-plan exemption requires it
     log_comment = '04207_atf_alias_local_plan';
 
+-- The plan of the local replica and the plan shipped to the followers are built separately, so both
+-- must have the filter: the count above is also correct when only the local replica reads.
+SELECT count() FROM
+(
+    EXPLAIN PLAN distributed = 1
+    SELECT count() FROM atf_p AS a SETTINGS additional_table_filters = {'a': 'x <= 2'},
+        enable_analyzer = 1,
+        enable_parallel_replicas = 2,
+        automatic_parallel_replicas_mode = 0,
+        max_parallel_replicas = 3,
+        cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+        parallel_replicas_for_non_replicated_merge_tree = 1,
+        parallel_replicas_local_plan = 1,
+        serialize_query_plan = 1,
+        parallel_replicas_plan_based = 0,
+        parallel_replicas_prefer_local_replica = 1
+)
+WHERE explain ILIKE '%(additional filter)%';
+
 -- On the query-shipping path nothing is serialized: the followers get the rewritten `SELECT`, whose
 -- table alias is the generated one, so an alias key cannot be resolved there at all. Parallel
 -- replicas is disabled (best-effort) or rejected (strict) instead of dropping the filter.
