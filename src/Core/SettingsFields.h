@@ -413,20 +413,23 @@ struct SettingFieldSecretString final
     void readBinary(ReadBuffer & in);
 };
 
-struct SettingFieldMap final
+/// A `Map(String, String)` setting. `Syntax` decides which forms of the value are accepted.
+template <typename Syntax>
+struct SettingFieldMapWithSyntax final
 {
 public:
     Map value;
     bool changed = false;
 
-    explicit SettingFieldMap(const Map & map = {}) : value(map) {}
-    explicit SettingFieldMap(Map && map) : value(std::move(map)) {}
-    explicit SettingFieldMap(const Field & f);
-    SettingFieldMap(const SettingFieldMap &) = default;
-    SettingFieldMap & operator=(const SettingFieldMap &) = default;
+    explicit SettingFieldMapWithSyntax(const Map & map = {}) : value(map) {}
+    explicit SettingFieldMapWithSyntax(Map && map) : value(std::move(map)) {}
+    explicit SettingFieldMapWithSyntax(const Field & f);
+    SettingFieldMapWithSyntax(const SettingFieldMapWithSyntax &) = default;
+    SettingFieldMapWithSyntax & operator=(const SettingFieldMapWithSyntax &) = default;
 
-    SettingFieldMap & operator =(const Map & map) { value = map; changed = true; return *this; }
-    SettingFieldMap & operator =(const Field & f);
+    SettingFieldMapWithSyntax & operator =(const Map & map) { value = map; changed = true; return *this; }
+    SettingFieldMapWithSyntax & operator =(Map && map) { value = std::move(map); changed = true; return *this; }
+    SettingFieldMapWithSyntax & operator =(const Field & f);
 
     [[nodiscard]] bool isChanged() const { return changed; }
     void setChanged(bool changed_) { changed = changed_; }
@@ -439,6 +442,19 @@ public:
     void writeBinary(WriteBuffer & out) const;
     void readBinary(ReadBuffer & in);
 };
+
+namespace SettingFieldMapSyntax
+{
+    struct MapLiteral;
+    struct MapLiteralOrKeysAsValues;
+}
+
+/// The map literal only: `{'a':'x','b':'y'}`.
+using SettingFieldMap = SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLiteral>;
+
+/// The map literal: `{'a':'x','b':'y'}`,
+/// or an array of keys which become the values too: `['a', 'b']` is read as `{'a':'a','b':'b'}`.
+using SettingFieldMapOrKeysAsValues = SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLiteralOrKeysAsValues>;
 
 struct SettingFieldChar final
 {
