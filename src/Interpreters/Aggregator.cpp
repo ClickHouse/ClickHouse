@@ -3264,6 +3264,10 @@ bool Aggregator::executeOnBlock(Columns columns,
     AdaptiveAggregationProducer * adaptive,
     const std::atomic<bool> * is_cancelled) const
 {
+    /// A replacement pays off only if another block arrives. A spill between blocks may already
+    /// have emptied the table and put the producer back into its learning phase.
+    if (adaptive && adaptive->relearningPending())
+        startNewAdaptiveTable(active_table, *adaptive);
     auto & result = *active_table;
 
     std::optional<MemoryTrackerSwitcher> memory_tracker_switcher;
@@ -3491,6 +3495,9 @@ bool Aggregator::executeOnBlock(Columns columns,
         {
             std::optional<MemoryTrackerSwitcher> scope;
             aggregator_scope(scope, /*reports_table_memory=*/true);
+
+            /// Only the prefix of this block contributed to the density of the learning table.
+            std::get<AdaptiveAggregationProducer::LearningState>(adaptive->phase).rows += split - row_begin;
             freezeAdaptive(result, *adaptive);
             executeFrozen(
                 columns,

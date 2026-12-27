@@ -1,0 +1,87 @@
+-- A single stream sees each change of keys in order.
+SET max_threads = 1, max_block_size = 8192, enable_parallel_replicas = 0, compile_aggregate_expressions = 0,
+    enable_adaptive_aggregator = 1, adaptive_aggregator_disable_thaw = 1,
+    adaptive_aggregator_freeze_threshold = 4096, adaptive_aggregator_freeze_threshold_bytes = 0,
+    collect_hash_table_stats_during_aggregation = 0, optimize_aggregation_in_order = 0,
+    group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000,
+    max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+
+-- Two sites fill the table and keep it busy. The third site gets a new table after a window
+-- of misses. The first site returns at the end, so its groups span both tables.
+SELECT count(), sum(site), sum(region), min(c), max(c)
+FROM
+(
+    SELECT toUInt16(intDiv(number, 131072) % 3) AS site, toUInt32(number % 1024) AS region, count() AS c
+    FROM numbers(401408)
+    GROUP BY site, region
+)
+SETTINGS adaptive_aggregator_freeze_threshold = 2048, log_comment = '06426_packed';
+
+-- The first table gets no hits. After bypass, the same keys repeat across many partitions for
+-- two full windows. The `NULL` group spans both tables, and the first table retains its strings and states.
+SELECT count(), sum(n), sum(u), sum(length(a)), max(n), sumIf(n, isNull(k))
+FROM
+(
+    WITH if(number < 8192, number, 8192 + number % 8192) AS id
+    SELECT if(number % 1024 = 0, NULL, concat(repeat('x', 32), toString(id))) AS k,
+        count() AS n, uniqExact(number) AS u, groupArray(number) AS a
+    FROM numbers(237568)
+    GROUP BY k
+)
+SETTINGS log_comment = '06426_states';
+
+-- The top group comes from a completed table.
+SELECT toUInt32(if(number < 262144, 0, number)) AS k, count() AS c
+FROM numbers(352256)
+GROUP BY k ORDER BY c DESC LIMIT 1
+SETTINGS query_plan_aggregation_bucket_top_k = 1, log_comment = '06426_top';
+
+-- After bypass, half the rows have key zero. Its partition stays hot across spills of the
+-- buffered rows. The new table freezes in its first block, so only the previous table spills.
+SELECT count(), sum(s), max(s)
+FROM
+(
+    SELECT toUInt32(if(number >= 73728 AND number % 2 = 0, 0, number + 1)) AS k, sum(number) AS s
+    FROM numbers(163840) GROUP BY k
+)
+SETTINGS max_bytes_before_external_group_by = 65536, min_bytes_before_external_group_by = 0,
+    max_untracked_memory = 65536, use_aggregation_memory_tracker = 1, log_comment = '06426_skew';
+
+-- With `count`, combining the same alternating keys avoids a new table.
+SELECT count(), sum(c), max(c)
+FROM
+(
+    SELECT toUInt32(if(number >= 73728 AND number % 2 = 0, 0, number + 1)) AS k, count() AS c
+    FROM numbers(196608) GROUP BY k
+)
+SETTINGS log_comment = '06426_combine';
+
+-- Consecutive repeats already leave just one record per run when probing stops.
+SELECT count(), min(c), max(c)
+FROM (SELECT toUInt32(intDiv(number, 32)) AS k, count() AS c FROM numbers(229376) GROUP BY k)
+SETTINGS log_comment = '06426_runs';
+
+-- A hot key that disappears after one window does not trigger relearning.
+SELECT count(), sum(s), max(s)
+FROM
+(
+    SELECT toUInt32(if(number >= 73728 AND number < 139264, 0, number + 1)) AS k, sum(number) AS s
+    FROM numbers(172032) GROUP BY k
+)
+SETTINGS log_comment = '06426_burst';
+
+SYSTEM FLUSH LOGS query_log;
+
+-- Without spilling, a single thread can index several tables only if it relearns. A cached thaw
+-- verdict lets the thread start thawed, so it never freezes on a repeated run.
+SELECT DISTINCT log_comment, multiIf(
+    ProfileEvents['AdaptiveAggregationSpills'] > 0 AND ProfileEvents['AdaptiveAggregationTableSpills'] > 0
+        AND ProfileEvents['AdaptiveAggregationLocalFreezes'] > 1, 'relearned and spilled',
+    ProfileEvents['AggregationIndexedTables'] > 1, 'relearned',
+    ProfileEvents['AdaptiveAggregationThaws'] > 0 OR ProfileEvents['AdaptiveAggregationLocalFreezes'] = 0, 'thawed',
+    ProfileEvents['AdaptiveAggregationProbeBypasses'] > 0 AND ProfileEvents['AdaptiveAggregationCombinedRows'] > 0, 'combined',
+    ProfileEvents['AdaptiveAggregationProbeBypasses'] > 0, 'bypassed', 'probing')
+FROM system.query_log
+WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
+    AND startsWith(log_comment, '06426_')
+ORDER BY log_comment;

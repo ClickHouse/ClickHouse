@@ -242,6 +242,13 @@ public:
         /// `Aggregator::adaptiveTopKPruningFreesStaging`).
         [[nodiscard]] bool adaptiveMayThaw() const { return !adaptive_aggregator_disable_thaw; }
 
+        /// With a zero key threshold each new table would freeze immediately. A top-K heap keeps
+        /// its ordering boundary in the current table.
+        [[nodiscard]] bool adaptiveMayRelearn() const
+        {
+            return enable_adaptive_aggregator && adaptive_aggregator_freeze_threshold && !top_k;
+        }
+
         /// Top-K threshold merge (Fagin's Threshold Algorithm), set by the same plan optimization
         /// as `bucket_top_k` (never by users) when the plan proves this aggregation feeds
         /// `ORDER BY <the output of a single aggregate with a declared MergedValueBound> LIMIT n`.
@@ -1227,12 +1234,12 @@ private:
         bool all_keys_are_const,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
-    /// Advances an adaptive producer's phase between blocks, in place of the baseline's conversion: writes
-    /// its staged records to disk when the query is `over_external_threshold`, thaws a frozen table whose
-    /// staged stream repeats, drops the distinct key counter of a thawed producer whose table holds nearly
-    /// all of its keys, and freezes a learning table at its bounds. A learning table counts the block's
-    /// `rows` toward the end of its slicing (see `adaptiveLearningSlices`). Returns false once the producer
-    /// is on the baseline path, whose checks then apply.
+    /// Advances the producer between blocks. Over the external threshold it spills staged records and
+    /// completed tables. A frozen producer can request a fresh table for the next block or thaw if its
+    /// staged stream repeats. A thawed producer drops the distinct key counter once its table holds nearly
+    /// all of its keys. A learning producer counts the block's `rows` toward the end of slicing
+    /// (see `adaptiveLearningSlices`) and freezes its table at its bounds. Returns false once the
+    /// producer is on the baseline path, whose checks then apply.
     bool advanceAdaptiveProducer(
         AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, size_t rows, bool over_external_threshold) const;
 
@@ -1473,7 +1480,7 @@ private:
 
     /// Accounts the producer's batch of misses, which `appendDelayedRecords` staged with `staged`, then clears the
     /// batch: adds the batch's rows to the count bins, its records to the merge-work estimate and to the profile events,
-    /// and its footprint and sampled hashes to the thaw evidence (see `adaptiveStagingRepeats`).
+    /// and its footprint and sampled hashes to the evidence for relearning and thawing.
     void accountStagedBatch(const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const;
 
     void addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const;
