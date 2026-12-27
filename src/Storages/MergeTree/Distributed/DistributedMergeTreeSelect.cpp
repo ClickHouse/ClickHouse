@@ -222,7 +222,7 @@ MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessFor
     for (const auto & part_name_and_place : part_names)
     {
         /// A part on a disk that is shared between the replicas is processed by any replica: it reads the part from the disk.
-        if (part_name_and_place.find(PART_PLACE_SEPARATOR) != String::npos)
+        if (part_name_and_place.contains(PART_PLACE_SEPARATOR))
         {
             Strings fields;
             boost::split(fields, part_name_and_place, [](char c) { return c == PART_PLACE_SEPARATOR; });
@@ -248,6 +248,12 @@ MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessFor
         /// The replica that has sent the query has decided what to read by the common set of parts as it was at some moment.
         /// A part could be replaced after that: then it is outdated, and it is still on the disk for some time.
         auto part = getPartIfExists(part_name, {DataPartState::Active, DataPartState::Outdated});
+        if (!part)
+        {
+            /// The replica that has sent the query can know about a part that an `INSERT` of this replica is adding right now.
+            waitForPartBeingAdded(part_name, /*until_in_working_set=*/ true);
+            part = getPartIfExists(part_name, {DataPartState::Active, DataPartState::Outdated});
+        }
         if (!part)
             throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
                 "The replica {} of the table {} does not have the part {} that it is asked to process: the part was removed. "

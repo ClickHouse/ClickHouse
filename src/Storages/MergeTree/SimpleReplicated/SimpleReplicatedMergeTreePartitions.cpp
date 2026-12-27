@@ -45,6 +45,7 @@ namespace FailPoints
 {
     extern const char simple_replicated_merge_tree_fail_after_registering_duplicate[];
     extern const char simple_replicated_merge_tree_insert_fail_after_commit[];
+    extern const char simple_replicated_merge_tree_insert_pause_after_commit[];
     extern const char simple_replicated_merge_tree_insert_lose_parts_after_commit[];
     extern const char simple_replicated_merge_tree_insert_fail_between_parts[];
     extern const char simple_replicated_merge_tree_keeper_error_while_waiting_for_quorum[];
@@ -480,6 +481,10 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
 
         throw Coordination::Exception::fromMessage(code, "Cannot add parts to the common set of parts");
     }
+
+    /// The other replicas and the queries of this replica can see the parts in the common set from this moment,
+    /// while the parts are not in the working set of this replica yet.
+    FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_insert_pause_after_commit);
 
     /// The parts are in the common set of parts, and the replica is registered for them. Nothing fails here because of a memory limit:
     /// a part that is not moved to its place is lost by the replica.

@@ -983,6 +983,28 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
         if (entry.type == PartEntry::Type::Drop)
             continue;
 
+        /// A query of this replica is adding the part to the table right now: its transaction has registered the replica for the part,
+        /// and the part gets to the working set after the transaction (the name of the part has the block number that the transaction
+        /// allocates, so the part is moved to its place after it). That query has not finished, so the rows of the part are not read.
+        if (entry.type == PartEntry::Type::Insert && entry.creator == replica_name && get_other_replicas(entry.replicas).empty())
+        {
+            bool may_be_being_committed = false;
+            {
+                std::lock_guard lock(state_mutex);
+                may_be_being_committed = mayBeBeingCommitted(name);
+            }
+
+            /// The order is important: a query removes the name from `parts_being_committed` after it has added the part to the working set.
+            if (auto part = getPartIfExists(info, {DataPartState::Active}))
+            {
+                res.local.push_back(std::move(part));
+                continue;
+            }
+
+            if (may_be_being_committed)
+                continue;
+        }
+
         const bool has_source_parts = entry.type == PartEntry::Type::Merge || entry.type == PartEntry::Type::Mutate;
 
         /// The replica has the rows of the part as the source parts of a merge. It is not so for a mutation:

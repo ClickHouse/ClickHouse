@@ -177,7 +177,9 @@ public:
 
     /// A replica is registered for a part that it inserts by the transaction that tells the name of the part,
     /// and the part is moved to its place right after it. Another replica can ask for the part in between.
-    void waitForPartBeingAdded(const String & part_name) override;
+    /// It waits while the part can be a part that a query of this replica is adding to the table right now:
+    /// as long as a transaction in Keeper and a rename of a directory, and the wait is limited.
+    void waitForPartBeingAdded(const String & part_name, bool until_in_working_set) override;
     bool supportsDeduplication() const override { return true; }
 
     CursorPromotersMap buildPromoters() override;

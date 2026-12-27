@@ -293,6 +293,12 @@ MergeTreeData::DataPartPtr DistributedMergeTreeRemoteIOService::getPart(const St
     /// as it was at some moment, and the part could be replaced after that.
     auto part = data.getPartIfExists(part_name, {MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
     if (!part)
+    {
+        /// The replica that reads the part can know about a part that an `INSERT` of this replica is adding right now.
+        data.waitForPartBeingAdded(part_name, /*until_in_working_set=*/ true);
+        part = data.getPartIfExists(part_name, {MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
+    }
+    if (!part)
         throw Exception(ErrorCodes::NO_SUCH_DATA_PART, "The replica does not have the part {}", part_name);
 
     std::lock_guard lock(mutex);
