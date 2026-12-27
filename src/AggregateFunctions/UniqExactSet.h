@@ -217,6 +217,13 @@ public:
         }
     }
 
+    /// Prefetches the cell of a value that is inserted soon. Only a two-level set is large enough to need it.
+    void ALWAYS_INLINE prefetch(const value_type & value) const
+    {
+        if (const auto * two_level = std::get_if<TwoLevelPtr>(&storage))
+            (*two_level)->set.prefetch(value);
+    }
+
     /// Batch-inserts a run of keys.
     ///
     /// Once the set spills out of L2 the inserts become cache-miss bound and mutually independent, so
@@ -238,7 +245,8 @@ public:
 
             while (n && std::holds_alternative<InlineSet>(storage))
             {
-                insertSingleLevel(*values++);
+                insertSingleLevel(*values);
+                ++values;
                 --n;
             }
             if (!n)
@@ -702,7 +710,10 @@ private:
 
         res.keys.resize(size);
         for (i = 0; i < size; ++i)
-            res.keys[positions[buckets[i]]++] = keys[i];
+        {
+            res.keys[positions[buckets[i]]] = keys[i];
+            ++positions[buckets[i]];
+        }
     }
 
     /// Merge the sets of `places` into the first one in parallel, when some of them are single-level.

@@ -26,6 +26,8 @@ bool ParserShowTablesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     ParserKeyword s_clusters(Keyword::CLUSTERS);
     ParserKeyword s_cluster(Keyword::CLUSTER);
     ParserKeyword s_dictionaries(Keyword::DICTIONARIES);
+    ParserKeyword s_materialized(Keyword::MATERIALIZED);
+    ParserKeyword s_views(Keyword::VIEWS);
     ParserKeyword s_caches(Keyword::FILESYSTEM_CACHES);
     ParserKeyword s_settings(Keyword::SETTINGS);
     ParserKeyword s_merges(Keyword::MERGES);
@@ -169,6 +171,17 @@ bool ParserShowTablesQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         {
             if (s_dictionaries.ignore(pos, expected))
                 query->dictionaries = true;
+            else if (query->temporary)
+                return false;
+            else if (s_materialized.ignore(pos, expected))
+            {
+                query->views = true;
+                query->materialized = true;
+                if (!s_views.ignore(pos, expected))
+                    return false;
+            }
+            else if (s_views.ignore(pos, expected))
+                query->views = true;
             else
                 return false;
         }
@@ -494,6 +507,40 @@ SHOW DICTIONARIES FROM db LIKE '%reg%' LIMIT 2
 │ regions      │
 │ region_names │
 └──────────────┘
+```
+
+## SHOW VIEWS {#show-views}
+
+The `SHOW VIEWS` statement displays a list of [views](/reference/statements/create/view), both normal and materialized.
+`SHOW MATERIALIZED VIEWS` displays only the materialized views.
+
+### Syntax {#syntax-show-views}
+
+```sql title="Syntax"
+SHOW [FULL] [MATERIALIZED] VIEWS [{FROM | IN} <db>] [{[NOT] LIKE | ILIKE '<pattern>' | WHERE <expr>}] [LIMIT <N>] [INTO OUTFILE <filename>] [FORMAT <format>]
+```
+
+If the `FROM` clause is not specified, the query returns the list of views from the current database.
+
+With the `FULL` keyword, the result also contains the `engine` column, which is `View` or `MaterializedView`.
+
+This statement is identical to the query:
+
+```sql
+SELECT name FROM system.tables WHERE database = <db> AND engine IN ('View', 'MaterializedView') [AND name [NOT] LIKE | ILIKE '<pattern>'] [LIMIT <N>] [INTO OUTFILE <filename>] [FORMAT <format>]
+```
+
+### Examples {#examples-show-views}
+
+```sql title="Query"
+SHOW FULL VIEWS FROM db
+```
+
+```text title="Response"
+┌─name──────────┬─engine───────────┐
+│ daily_mv      │ MaterializedView │
+│ recent_events │ View             │
+└───────────────┴──────────────────┘
 ```
 
 ## SHOW INDEX {#show-index}

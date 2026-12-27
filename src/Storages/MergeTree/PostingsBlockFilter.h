@@ -58,7 +58,10 @@ public:
 
             /// The found row ids are written before `it` or in its place, so the search does not see them.
             if (*it == row)
-                row_ids[num_found++] = row;
+            {
+                row_ids[num_found] = row;
+                ++num_found;
+            }
         }
 
         return row_ids.first(num_found);

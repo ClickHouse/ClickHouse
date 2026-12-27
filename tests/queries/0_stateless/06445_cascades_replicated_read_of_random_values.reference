@@ -1,0 +1,78 @@
+-- a random default: each row of the right table has one value
+1024	0	1
+1024	0	1
+Output: count(), countIf(min(z) != max(z)), max(max(payload))
+
+MergingAggregated
+│  Keys:
+│  Aggregates: count(), countIf(min(z) != max(z)), max(max(payload))
+│  Mode: memory-efficient
+└──GatherExchange
+   └──Aggregating
+      │  Keys:
+      │  Aggregates: count(), countIf(min(z) != max(z)), max(max(payload))
+      │  Skip merging: 0
+      └──MergingAggregated
+         │  Keys: y
+         │  Aggregates: min(z), max(z), max(payload)
+         └──ShuffleExchange
+            └──Aggregating
+               │  Keys: y
+               │  Aggregates: min(z), max(z), max(payload)
+               │  Skip merging: 0
+               └──JoinLogical (Broadcast HashJoin )
+                  │  Join: replicated_read_left[hint~100000000] ⋈ replicated_read_right[hint~1024]
+                  │  ResultRows: ~~100000000
+                  │  Type: INNER
+                  │  Strictness: ALL
+                  │  Locality: UNSPECIFIED
+                  │  Expression: equals(modulo(__table2.x, 1024_UInt16), __table3.y)
+                  ├──ReadFromMergeTree (ParallelRead default.replicated_read_left)
+                  │     Read type: Default
+                  │     Parts: 1 | Granules: 160
+                  │     Output: payload, x
+                  └──BroadcastExchange
+                     └──ReadFromMergeTree (default.replicated_read_right)
+                           Read type: Default
+                           Parts: 1 | Granules: 1
+                           Output: z, y
+-- a random `PREWHERE`: a row of the right table matches all its 20 rows of the left table or none
+[20]	1
+-- the same with a random row policy
+[20]	1
+-- the column is in the part, so the read can be replicated
+Output: count(), countIf(min(z) != max(z)), max(max(payload))
+
+MergingAggregated
+│  Keys:
+│  Aggregates: count(), countIf(min(z) != max(z)), max(max(payload))
+│  Mode: memory-efficient
+└──GatherExchange
+   └──Aggregating
+      │  Keys:
+      │  Aggregates: count(), countIf(min(z) != max(z)), max(max(payload))
+      │  Skip merging: 0
+      └──MergingAggregated
+         │  Keys: y
+         │  Aggregates: min(z), max(z), max(payload)
+         └──ShuffleExchange
+            └──Aggregating
+               │  Keys: y
+               │  Aggregates: min(z), max(z), max(payload)
+               │  Skip merging: 0
+               └──JoinLogical (Broadcast HashJoin )
+                  │  Join: replicated_read_left[hint~100000000] ⋈ replicated_read_right[hint~1024]
+                  │  ResultRows: ~~100000000
+                  │  Type: INNER
+                  │  Strictness: ALL
+                  │  Locality: UNSPECIFIED
+                  │  Expression: equals(modulo(__table2.x, 1024_UInt16), __table3.y)
+                  ├──ReadFromMergeTree (ParallelRead default.replicated_read_left)
+                  │     Read type: Default
+                  │     Parts: 1 | Granules: 160
+                  │     Output: payload, x
+                  └──ReadFromMergeTree (ReplicatedRead default.replicated_read_right)
+                        Read type: Default
+                        Parts: 1 | Granules: 1
+                        Output: z, y
+1024	0	1

@@ -21,6 +21,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/typeid_cast.h>
+#include <Functions/TypeMismatchStrictness.h>
 #include <Common/logger_useful.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -458,13 +459,17 @@ std::optional<StoredExpressions> collectStoredExpressions(
     else
     {
         String date_column_name;
-        if (!tryGetIdentifierNameInto(args.engine_args[arg_num++], date_column_name))
+        if (!tryGetIdentifierNameInto(args.engine_args[arg_num], date_column_name))
             return {};
+        ++arg_num;
 
         result.partition_by = makeASTFunction("toYYYYMM", make_intrusive<ASTIdentifier>(date_column_name));
 
         if (arg_cnt - arg_num == 3)
-            result.sample_by = args.engine_args[arg_num++];
+        {
+            result.sample_by = args.engine_args[arg_num];
+            ++arg_num;
+        }
 
         result.order_by = args.engine_args[arg_num];
     }
@@ -489,6 +494,12 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
     auto context = Context::createCopy(args.getLocalContext());
     context->setAnalyzingBackgroundExpressions(true);
 
+    /// A table is loaded without a query context, so with the strict defaults of `variant_throw_on_type_mismatch` and
+    /// `dynamic_throw_on_type_mismatch`. The keys, skip indices and projections are built the same way here,
+    /// or the table could not be loaded after a restart. TTL keeps its own handling and is outside of this mode.
+    std::optional<TypeMismatchStrictnessOverride> strictness_of_loading;
+    strictness_of_loading.emplace(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
+
     const auto partition_key = KeyDescription::getKeyFromAST(expressions->partition_by, columns, MergeTreeData::createVirtuals(nullptr), context);
     const auto virtuals = MergeTreeData::createVirtuals(&partition_key);
     const auto sorting_key = KeyDescription::getKeyFromAST(expressions->order_by, columns, virtuals, context);
@@ -501,6 +512,9 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
             index, columns, /* is_implicitly_created */ false, /* escape_filenames */ true, context, /* validate_expressions = */ false);
     for (const auto & projection : expressions->projections)
         ProjectionDescription::getProjectionFromAST(projection, columns, &partition_key, context);
+
+    strictness_of_loading.reset();
+
     for (const auto & column_ttl : expressions->column_ttls)
         TTLDescription::getTTLFromAST(column_ttl, columns, context, primary_key, TTLValidationMode::SkipValidation);
 
