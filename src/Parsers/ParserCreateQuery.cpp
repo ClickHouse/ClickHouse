@@ -3103,15 +3103,18 @@ This codec is experimental and requires `SET enable_gdeflate_codec = 1` to use.
 ### Obsolete: SZ3 {#sz3}
 
 The experimental `SZ3` codec was removed in version 27.1.
-Version 27.1 and later do not read data compressed with it, and do not load a table that declares it.
+Version 27.1 and later do not read data compressed with it, including detached parts and backups.
+They also do not load a table or a view that declares it.
 
 Before you upgrade:
 
-1. Find the tables that declare the codec: `SELECT database, name FROM system.tables WHERE create_table_query ILIKE '%SZ3%'`.
+1. Find the tables that declare the codec: `SELECT database, name FROM system.tables WHERE create_table_query ILIKE '%SZ3%'`. Include the tables that used the codec in the past, because a change of the codec does not rewrite the existing parts.
 2. Change the codec with `ALTER TABLE ... MODIFY COLUMN ... CODEC(...)`. If a `TTL ... RECOMPRESS` clause names the codec, change it with `ALTER TABLE ... MODIFY TTL`.
 3. Rewrite the existing parts with `OPTIMIZE TABLE ... FINAL SETTINGS optimize_skip_merged_partitions = 0, optimize_throw_if_noop = 1`.
 
-`Log`, `TinyLog` and `StripeLog` tables do not support these `ALTER` and `OPTIMIZE` queries. Copy their data into a new table instead.
+For replicated tables, run `SET alter_sync = 2` before these queries, so that they wait for all replicas.
+
+If a table or a view does not support these `ALTER` and `OPTIMIZE` queries, create it again without the codec and copy its data. This applies to `Log`, `TinyLog` and `StripeLog` tables, and to materialized views that declare the codec in their own columns.
 
 ### Choosing between LZ4, ZXC and ZSTD {#choosing-between-lz4-zxc-and-zstd}
 
