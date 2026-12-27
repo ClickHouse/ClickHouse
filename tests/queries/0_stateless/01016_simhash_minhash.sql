@@ -113,3 +113,14 @@ SELECT wordShingleSimHash('foobar', 1001); -- { serverError ARGUMENT_OUT_OF_BOUN
 SELECT wordShingleSimHash('foobar', 0); -- { serverError ARGUMENT_OUT_OF_BOUND }
 
 DROP TABLE defaults;
+
+-- UTF-8 n-grams must include the first complete window.
+SELECT
+    ngramSimHashUTF8('ab', 3) = ngramSimHash('ab', 3),
+    ngramSimHashUTF8('abc', 3) = ngramSimHash('abc', 3),
+    ngramSimHashCaseInsensitiveUTF8('AbC', 3) = ngramSimHashCaseInsensitive('AbC', 3),
+    ngramMinHashUTF8('abc', 3) = ngramMinHash('abc', 3),
+    ngramMinHashCaseInsensitiveUTF8('AbC', 3) = ngramMinHashCaseInsensitive('AbC', 3);
+
+WITH ngramMinHashArgUTF8('a猫bc', 3, 2) AS windows
+SELECT arraySort([windows.1.1, windows.1.2]), arraySort([windows.2.1, windows.2.2]);
