@@ -766,6 +766,20 @@ TEST(Common, PODArrayGuards)
     EXPECT_EQ(other.size(), 100000);
 }
 
+TEST(Common, PODArrayElementMinusOneZeroedOnGrowth)
+{
+    /// Only the word of the element -1 next to the elements is checked. A damaged byte before it is not found,
+    /// but it does not stay in the element -1 when the array grows.
+    using Array = PaddedPODArray<ItemWithSize<16>>;
+    Array arr(size_t{1});
+    reinterpret_cast<volatile char *>(arr.data())[-16] = 1;
+    arr.reserve_exact(arr.capacity() + 1);
+
+    const char * element_minus_one = reinterpret_cast<const char *>(arr.data()) - sizeof(ItemWithSize<16>);
+    for (size_t i = 0; i < sizeof(ItemWithSize<16>); ++i)
+        EXPECT_EQ(element_minus_one[i], 0) << i;
+}
+
 TEST(CommonDeathTest, PODArrayLeftGuard)
 {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";

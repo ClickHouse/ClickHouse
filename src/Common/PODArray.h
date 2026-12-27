@@ -243,8 +243,13 @@ protected:
             throw;
         }
 
-        /// The left padding with the element -1 is copied.
-        writeGuardWords(allocated + pad_left, allocated + new_size - right_reserved_size);
+        /// Only the word of the element -1 next to the elements is checked, so the element is zeroed again: a damaged
+        /// byte before that word would be copied otherwise.
+        char * start = allocated + pad_left;
+        if constexpr (left_zero_size > 0)
+            memset(start - left_zero_size, 0, left_zero_size);
+
+        writeGuardWords(start, allocated + new_size - right_reserved_size);
         return allocated;
     }
 
