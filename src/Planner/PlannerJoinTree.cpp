@@ -541,8 +541,9 @@ NameAndTypePair chooseSmallestColumnToReadFromStorage(
         }
     }
 
+    /// The snapshot of `mergeTreeProjection` holds the parts of the parent table instead of the projection parts to read.
     if (const auto * snapshot_data = dynamic_cast<const MergeTreeData::SnapshotData *>(storage_snapshot->data.get());
-        snapshot_data && snapshot_data->parts)
+        snapshot_data && snapshot_data->parts && dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
     {
         auto readable_columns = MergeTreeData::getColumnsReadableWithoutOtherColumns(
             column_names_and_types, storage_snapshot->metadata->getColumns(), *snapshot_data->parts, snapshot_data->mutations_snapshot,

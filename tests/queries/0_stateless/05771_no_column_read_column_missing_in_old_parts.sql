@@ -250,3 +250,15 @@ SELECT count() FROM t_nested_prefix SETTINGS query_plan_remove_unused_columns = 
 ALTER TABLE t_nested_prefix DROP COLUMN c, ADD COLUMN c UInt8 DEFAULT toUInt8(n[1].a) SETTINGS alter_sync = 0;
 SELECT count() FROM t_nested_prefix WHERE _part_offset = 0;
 DROP TABLE t_nested_prefix;
+
+-- `mergeTreeProjection` reads the column that the projection stores, although the part of the table does not store it.
+DROP TABLE IF EXISTS t_projection;
+CREATE TABLE t_projection (s String) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+INSERT INTO t_projection SELECT repeat(hex(sipHash128(number)), 30) FROM numbers(1000);
+ALTER TABLE t_projection ADD COLUMN c UInt8 DEFAULT toUInt8(length(s) % 2);
+ALTER TABLE t_projection ADD PROJECTION pr (SELECT s, c ORDER BY c);
+ALTER TABLE t_projection MATERIALIZE PROJECTION pr SETTINGS mutations_sync = 2;
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_projection, pr) SETTINGS query_plan_remove_unused_columns = 1, optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, max_bytes_to_read = 100000;
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_projection, pr) SETTINGS query_plan_remove_unused_columns = 0, optimize_trivial_count_query = 0, optimize_use_implicit_projections = 0, max_bytes_to_read = 100000;
+DROP TABLE t_projection;
