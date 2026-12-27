@@ -78,7 +78,8 @@ stats t "id s n"
 
 echo "OPTIMIZE MANIFEST keeps it incremental"
 insert t 1500 300
-local_query "OPTIMIZE TABLE t MANIFEST SETTINGS iceberg_manifest_min_count_to_compact = 1" t --allow_experimental_iceberg_compaction=1
+# In the cloud build the query setting also enables background compaction, which merges the data files; the table setting stops that.
+TABLE_SETTINGS="SETTINGS allow_experimental_iceberg_compaction = 0" local_query "OPTIMIZE TABLE t MANIFEST SETTINGS iceberg_manifest_min_count_to_compact = 1" t --allow_experimental_iceberg_compaction=1
 materialize t ALL
 stats t "id s n"
 
