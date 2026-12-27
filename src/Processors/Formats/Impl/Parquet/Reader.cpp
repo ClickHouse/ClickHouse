@@ -4358,6 +4358,15 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
     /// The estimate is of the decoded values, as for the block size. When it is only a guess, the write stays planned.
     const ColumnsCache & cache = *options.columns_cache->cache;
     const size_t chunk_rows = std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(std::max<Int64>(0, row_group.meta->num_rows)));
+    /// The estimate comes from the metadata of the file, e.g. `num_values`, which a malformed file can make negative or
+    /// beyond `size_t`: such a chunk has no room, and is not converted to `size_t`.
+    auto has_room = [&](double bytes_per_row)
+    {
+        const double bytes = bytes_per_row * static_cast<double>(chunk_rows);
+        return bytes >= 0 && bytes < static_cast<double>(std::numeric_limits<size_t>::max())
+            && cache.hasRoomForEntry(static_cast<size_t>(bytes));
+    };
+
     bool any_write = false;
     bool any_dropped = false;
     for (size_t idx = 0; idx < row_group.columns_cache_writes.size(); ++idx)
@@ -4376,7 +4385,7 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
             size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
         }
 
-        if (!size_unknown && !cache.hasRoomForEntry(static_cast<size_t>(bytes_per_row * static_cast<double>(chunk_rows))))
+        if (!size_unknown && !has_room(bytes_per_row))
         {
             write.active = false;
             any_dropped = true;
@@ -4408,7 +4417,7 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
                 size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
             }
 
-            if (!size_unknown && !cache.hasRoomForEntry(static_cast<size_t>(bytes_per_row * static_cast<double>(chunk_rows))))
+            if (!size_unknown && !has_room(bytes_per_row))
                 any_dropped = true;
         }
     }
