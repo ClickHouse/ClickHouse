@@ -24,6 +24,9 @@ enum class MovePartsOutcome : uint8_t
 /// Active part from storage and destination reservation where it has to be moved
 struct MergeTreeMoveEntry
 {
+    /// Counts the part as being moved off its disk while the entry lives. Declared first,
+    /// so it is released after `part`, whose release frees the space.
+    scope_guard moving_off_disk;
     std::shared_ptr<const IMergeTreeDataPart> part;
     ReservationPtr reserved_space;
 
@@ -59,14 +62,18 @@ public:
     };
 
     /// Select parts for background moves according to storage_policy configuration.
+    /// The parts that any table is moving off a disk count as free space of that disk.
     /// Returns true if at least one part was selected for move.
     bool selectPartsForMove(
         MergeTreeMovingParts & parts_to_move,
         const AllowedMovingPredicate & can_move,
         const std::lock_guard<std::mutex> & moving_parts_lock);
 
+    /// Counts the parts as moving off their disks while their entries live (for `ALTER TABLE ... MOVE`).
+    static void countPartsMovingOffDisks(MergeTreeMovingParts & parts_to_move);
+
     /// Copies part to selected reservation in detached folder. Throws exception if part already exists.
-    TemporaryClonedPart clonePart(const MergeTreeMoveEntry & moving_part, const ReadSettings & read_settings, const WriteSettings & write_settings) const;
+    [[nodiscard]] TemporaryClonedPart clonePart(const MergeTreeMoveEntry & moving_part, const ReadSettings & read_settings, const WriteSettings & write_settings) const;
 
     /// Replaces cloned part from detached directory into active data parts set.
     /// Replacing part changes state to DeleteOnDestroy and will be removed from disk after destructor of

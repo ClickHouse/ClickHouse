@@ -22,6 +22,7 @@ namespace
             , in(in_)
             , custom_data(std::move(custom_data_))
         {
+            setWorkingBuffer(in.buffer(), in.offset());
         }
 
     private:
@@ -36,7 +37,9 @@ namespace
                 set(in.position(), 0);
                 return false;
             }
-            BufferBase::set(in.buffer().begin(), in.buffer().size(), in.offset());
+            setWorkingBuffer(in.buffer(), in.offset());
+            /// `next` sets the position from it after `nextImpl`: without it, the position is at the beginning of the working buffer.
+            nextimpl_working_buffer_offset = in.offset();
             return true;
         }
 
@@ -44,7 +47,7 @@ namespace
         {
             in.position() = position();
             off_t new_pos = in.seek(off, whence);
-            BufferBase::set(in.buffer().begin(), in.buffer().size(), in.offset());
+            setWorkingBuffer(in.buffer(), in.offset());
             return new_pos;
         }
 

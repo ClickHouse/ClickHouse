@@ -18,8 +18,10 @@
 
 #include <base/types.h>
 #include <base/sleep.h>
+#include <Core/Field.h>
 #include <Common/Exception.h>
 #include <Common/AsyncLoader.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/randomSeed.h>
 #include <Common/ThreadPool.h>
@@ -73,7 +75,7 @@ struct AsyncLoaderTest
     pcg64 rng{randomSeed()};
 
     explicit AsyncLoaderTest(std::vector<Initializer> initializers)
-        : loader(getPoolInitializers(initializers), /* log_failures = */ false, /* log_progress = */ false, /* log_events = */ false)
+        : loader(getPoolInitializers(std::move(initializers)), /* log_failures = */ false, /* log_progress = */ false, /* log_events = */ false)
     {
         loader.pause(); // All tests call `unpause()` manually to better control ordering
     }
@@ -577,6 +579,51 @@ TEST(AsyncLoader, ScheduleJobWithCanceledDependencies)
     }
 }
 
+namespace
+{
+
+/// Destroying the returned function allocates: its array has more non-empty nested arrays than the inline
+/// worklist of `Field::destroyContainerIteratively` holds.
+auto jobFuncThatAllocatesOnDestruction()
+{
+    Array wide;
+    for (UInt64 i = 0; i < 32; ++i)
+        wide.emplace_back(Array{Field(i)});
+    return [captured = Field(std::move(wide))] (AsyncLoader &, const LoadJobPtr &) {};
+}
+
+}
+
+TEST(AsyncLoader, ExecutedJobFunctionMayAllocateOnDestruction)
+{
+    AsyncLoaderTest t;
+    auto job = makeLoadJob({}, "job", jobFuncThatAllocatesOnDestruction());
+    auto task = t.schedule({job});
+    t.loader.unpause();
+    t.loader.wait(job);
+    ASSERT_EQ(job->status(), LoadStatus::OK);
+}
+
+TEST(AsyncLoader, RemovedJobFunctionMayAllocateOnDestruction)
+{
+    AsyncLoaderTest t;
+    auto job = makeLoadJob({}, "job", jobFuncThatAllocatesOnDestruction());
+    auto task = t.schedule({job});
+    task->remove();
+    ASSERT_EQ(job->status(), LoadStatus::CANCELED);
+}
+
+TEST(AsyncLoader, CanceledOnScheduleJobFunctionMayAllocateOnDestruction)
+{
+    AsyncLoaderTest t;
+    auto canceled_job = makeLoadJob({}, "canceled_job", [] (AsyncLoader &, const LoadJobPtr &) {});
+    auto canceled_task = t.schedule({canceled_job});
+    canceled_task->remove();
+    auto job = makeLoadJob({canceled_job}, "job", jobFuncThatAllocatesOnDestruction());
+    auto task = t.schedule({job});
+    ASSERT_EQ(job->status(), LoadStatus::CANCELED);
+}
+
 TEST(AsyncLoader, IgnoreDependencyFailure)
 {
     AsyncLoaderTest t;
@@ -630,7 +677,8 @@ TEST(AsyncLoader, CustomDependencyFailure)
         FAIL(); // job should be canceled, so we never get here
     };
     auto fail_after_two = [&] (const LoadJobPtr & self, const LoadJobPtr &, std::exception_ptr & cancel) {
-        if (++error_count == 2)
+        ++error_count;
+        if (error_count == 2)
             cancel = std::make_exception_ptr(Exception(ErrorCodes::ASYNC_LOAD_CANCELED,
                 "Load job '{}' canceled: too many dependencies have failed",
                 self->name));
@@ -1265,8 +1313,9 @@ TEST(AsyncLoader, RandomDependentTasks)
 
     int tasks_left = 1000;
     tasks.reserve(tasks_left);
-    while (tasks_left-- > 0)
+    while (tasks_left > 0)
     {
+        --tasks_left;
         cv.wait(lock, [&] { return t.loader.getScheduledJobCount() < 100; });
 
         // Add one new task
@@ -1679,7 +1728,9 @@ TEST(AsyncLoader, SpawnIsRequiredWhileNoWorkerHasStarted)
     // No worker has started, so every spawn here runs with injections blocked and succeeds. One that
     // counted a queued worker as a drainer would call `trySchedule`, which the injector fails.
     const auto failures_before = spawnFailures();
-    const auto submitted_before = limits.pool.active();
+    // The global pool also counts threads of earlier tests that are still exiting, so workers are counted in the loader's pool.
+    auto submitted_workers = [] { return CurrentMetrics::get(CurrentMetrics::TablesLoaderBackgroundThreadsScheduled); };
+    const auto submitted_before = submitted_workers();
     {
         AlwaysFailToAllocateThread always_fail;
         for (size_t i = 0; i < 4; i++)
@@ -1688,7 +1739,7 @@ TEST(AsyncLoader, SpawnIsRequiredWhileNoWorkerHasStarted)
     const auto failures = spawnFailures() - failures_before;
     // Zero failures alone would also hold if no spawn had been attempted, so require that each of the
     // four enqueues submitted a worker of its own.
-    const auto submitted = limits.pool.active() - submitted_before;
+    const auto submitted = submitted_workers() - submitted_before;
 
     limits.restore(); // Let the submitted workers start and drain everything
     waitLoad(tasks);

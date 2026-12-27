@@ -20,15 +20,16 @@ class FunctionDateOrDateTimeToSomething final : public IFunctionDateOrDateTime<T
 public:
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionDateOrDateTimeToSomething>(); }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
+        const String arg{firstArgumentTypeClass<Transform>()};
         if constexpr (std::is_same_v<ToDataType, DataTypeDateTime>)
         {
             /// Timezone is optional. When the 2nd argument is present it is attached to the
             /// return type; otherwise the source argument's own time zone is propagated
             /// (e.g. `toStartOfHour(x::DateTime('UTC'))` stays `DateTime('UTC')`).
-            return "(T : DateOrDateTime) -> DateTime(timezoneOf(T))"
-                   " OR (T : DateOrDateTime, const tz String) -> DateTime(tz)";
+            return "(T : " + arg + ") -> DateTime(timezoneOf(T))"
+                   " OR (T : " + arg + ", const tz String) -> DateTime(tz)";
         }
         else if constexpr (std::is_same_v<ToDataType, DataTypeDateTime64>)
         {
@@ -46,8 +47,8 @@ public:
                 ? "scaleOf(T)"
                 : "max(scaleOf(T), " + min_scale + ")";
 
-            return "(T : DateOrDateTime) -> DateTime64(" + scale_expr + ", timezoneOf(T))"
-                   " OR (T : DateOrDateTime, const tz String) -> DateTime64(" + scale_expr + ", tz)";
+            return "(T : " + arg + ") -> DateTime64(" + scale_expr + ", timezoneOf(T))"
+                   " OR (T : " + arg + ", const tz String) -> DateTime64(" + scale_expr + ", tz)";
         }
         else if constexpr (std::is_same_v<ToDataType, DataTypeTime64>)
         {
@@ -65,11 +66,11 @@ public:
 
             /// DataTypeTime64 doesn't carry a timezone of its own, but the 2nd arg is still
             /// accepted. Since both branches return the same shape, an optional group works.
-            return "(T : DateOrDateTime, [const tz String]) -> Time64(" + scale_expr + ")";
+            return "(T : " + arg + ", [const tz String]) -> Time64(" + scale_expr + ")";
         }
         else
         {
-            return "(DateOrDateTime, [String]) -> " + ToDataType{}.getName();
+            return "(" + arg + ", [String]) -> " + ToDataType{}.getName();
         }
     }
 
@@ -78,7 +79,7 @@ public:
     /// Route the types-only path to it as well, so the base
     /// `IFunction::getReturnTypeImpl(DataTypes)` never applies the documentation string (which
     /// would reject valid calls or evaluate an uncaptured return-type name).
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         ColumnsWithTypeAndName columns;
         columns.reserve(arguments.size());
@@ -87,7 +88,7 @@ public:
         return getReturnTypeImpl(columns);
     }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         /// For Interval operands, validate the kind match here (at type
         /// analysis) rather than only in `executeImpl`, so an invalid
@@ -120,7 +121,7 @@ public:
                     required.toLowercasedKeyword(),
                     interval_type.getName());
 
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         }
 
         /// Preserve the legacy rejection of an explicitly provided empty timezone for the
@@ -139,10 +140,10 @@ public:
         return result;
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
         /// If result type is DateTime or DateTime64 we don't know the timezone and scale without argument types.
-        /// Keep this branch as the `if constexpr` so `std::make_shared<ToDataType>()` is not instantiated
+        /// Keep this branch as the `if constexpr` so `make_intrusive<ToDataType>()` is not instantiated
         /// for types without a default constructor (e.g. DataTypeDateTime64).
         if constexpr (std::is_same_v<ToDataType, DataTypeDateTime> || std::is_same_v<ToDataType, DataTypeTime> || std::is_same_v<ToDataType, DataTypeDateTime64> || std::is_same_v<ToDataType, DataTypeTime64>)
             return nullptr;
@@ -151,33 +152,33 @@ public:
             /// Extract-capable functions widen to Int64 for Interval; the narrow `ToDataType`
             /// would wrap an out-of-range interval. Int64 fits every supported result.
             if (this->acceptsIntervalArgument())
-                return std::make_shared<DataTypeInt64>();
-            return std::make_shared<ToDataType>();
+                return make_intrusive<DataTypeInt64>();
+            return make_intrusive<ToDataType>();
         }
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IDataType * from_type = arguments[0].type.get();
 
-        if (isInterval(from_type))
+        if (isInterval(*from_type))
             return executeOnInterval(arguments, result_type, input_rows_count);
-        if (isDate(from_type))
+        if (isDate(*from_type))
             return DateTimeTransformImpl<DataTypeDate, ToDataType, Transform>::execute(arguments, result_type, input_rows_count);
-        if (isDate32(from_type))
+        if (isDate32(*from_type))
             return DateTimeTransformImpl<DataTypeDate32, ToDataType, Transform>::execute(arguments, result_type, input_rows_count);
-        if (isTime(from_type))
+        if (isTime(*from_type))
             return DateTimeTransformImpl<DataTypeTime, ToDataType, Transform>::execute(arguments, result_type, input_rows_count);
-        if (isTime64(from_type))
+        if (isTime64(*from_type))
         {
             const auto scale = static_cast<const DataTypeTime64 *>(from_type)->getScale();
             const TransformTime64<Transform> transformer(scale);
             return DateTimeTransformImpl<DataTypeTime64, ToDataType, decltype(transformer)>::execute(
                 arguments, result_type, input_rows_count, transformer);
         }
-        if (isDateTime(from_type))
+        if (isDateTime(*from_type))
             return DateTimeTransformImpl<DataTypeDateTime, ToDataType, Transform>::execute(arguments, result_type, input_rows_count);
-        if (isDateTime64(from_type))
+        if (isDateTime64(*from_type))
         {
             const auto scale = static_cast<const DataTypeDateTime64 *>(from_type)->getScale();
             const TransformDateTime64<Transform> transformer(scale);
@@ -195,15 +196,15 @@ private:
     /// PostgreSQL-style `EXTRACT(<unit> FROM INTERVAL ...)`: kind matching is
     /// validated in `getReturnTypeImpl`, so here we just return the underlying
     /// Int64 values cast to the function's result type.
-    ColumnPtr executeOnInterval(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const
+    [[nodiscard]] ColumnPtr executeOnInterval(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t /*input_rows_count*/) const
     {
         return castColumn(arguments[0], result_type);
     }
 
 public:
-    bool hasInformationAboutPreimage() const override { return Transform::hasPreimage(); }
+    [[nodiscard]] bool hasInformationAboutPreimage() const override { return Transform::hasPreimage(); }
 
-    FieldIntervalPtr getPreimage(const IDataType & type, const Field & point) const override
+    [[nodiscard]] FieldIntervalPtr getPreimage(const IDataType & type, const Field & point) const override
     {
         if constexpr (Transform::hasPreimage())
             return Transform::getPreimage(type, point);

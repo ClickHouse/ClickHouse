@@ -90,7 +90,7 @@ using ModelPtr = std::unique_ptr<IModel>;
 
 
 template <typename... Ts>
-static UInt64 hash(Ts... xs)
+static UInt64 hash(const Ts &... xs)
 {
     SipHash hash;
     (hash.update(xs), ...);
@@ -192,9 +192,9 @@ static Int64 transformSigned(Int64 x, UInt64 seed)
     if (x == std::numeric_limits<Int64>::min())
         return x;
 
-    /// Negate using unsigned arithmetic to obtain the magnitude;
-    /// `-x` on the signed integer would be undefined behavior on the boundary value.
-    return -transform(-static_cast<UInt64>(x), seed);
+    /// `-x` is representable, because the minimum value is handled above. The permutation keeps
+    /// the highest bit of the magnitude, so the result is below 2^63 and can be negated as `Int64`.
+    return -static_cast<Int64>(transform(static_cast<UInt64>(-x), seed));
 }
 
 
@@ -700,9 +700,9 @@ public:
 
             /// Wrapping arithmetic: the values of arbitrary decimals may be far outside the range of the
             /// date lookup table, and the result is only required to be deterministic.
-            const Int64 src_diff = static_cast<Int64>(static_cast<UInt64>(src_whole) - static_cast<UInt64>(src_prev_value));
+            const Int64 src_diff = static_cast<Int64>(common::subIgnoreOverflow(static_cast<UInt64>(src_whole), static_cast<UInt64>(src_prev_value)));
             const Int64 res_diff = transformSigned(src_diff, seed);
-            const Int64 new_datetime = static_cast<Int64>(static_cast<UInt64>(res_prev_value) + static_cast<UInt64>(res_diff));
+            const Int64 new_datetime = static_cast<Int64>(common::addIgnoreOverflow(static_cast<UInt64>(res_prev_value), static_cast<UInt64>(res_diff)));
 
             Int64 res_whole = makeDateTimeOnDayOf(
                 date_lut,
@@ -750,7 +750,7 @@ private:
     UInt64 seed;
     std::optional<Integer> max_abs_value;
 
-    bool isInRange(Integer x) const
+    [[nodiscard]] bool isInRange(Integer x) const
     {
         if constexpr (is_unsigned_v<Integer>)
             return x <= *max_abs_value;
@@ -758,7 +758,7 @@ private:
             return x <= *max_abs_value && x >= -*max_abs_value;
     }
 
-    Integer transformValue(Integer x) const
+    [[nodiscard]] Integer transformValue(Integer x) const
     {
         Integer res = transformInteger(x, seed);
         if (max_abs_value && isInRange(x))
@@ -952,13 +952,26 @@ private:
             ++count_end;
         }
 
-        CodePoint sample(UInt64 random, double end_multiplier) const
+        [[nodiscard]] CodePoint sample(UInt64 random, double end_multiplier) const
         {
-            UInt64 range = total + static_cast<UInt64>(static_cast<double>(count_end) * end_multiplier);
-            if (range == 0)
-                return END;
+            /// A histogram without `END` keeps a zero weight, also for an infinite multiplier (`0 * inf` is NaN).
+            const double end_weight = count_end ? static_cast<double>(count_end) * end_multiplier : 0.0;
 
-            random %= range;
+            UInt64 range = 0;
+            if (end_weight < 0x1p64 && !common::addOverflow(total, static_cast<UInt64>(end_weight), range))
+            {
+                if (range == 0)
+                    return END;
+                random %= range;
+            }
+            else
+            {
+                /// The weight of `END` grows exponentially past the desired size and may not fit in `UInt64`.
+                const double point = static_cast<double>(random) * 0x1p-64 * (static_cast<double>(total) + end_weight);
+                if (!(point < static_cast<double>(total)))
+                    return END;
+                random = static_cast<UInt64>(point);
+            }
 
             UInt64 sum = 0;
             for (const auto & elem : buckets)
@@ -1028,7 +1041,7 @@ private:
     {
         size_t length = UTF8::seqLength(*pos);
 
-        if (pos + length > end)
+        if (static_cast<size_t>(end - pos) < length)
             length = end - pos;
         length = std::min(length, sizeof(CodePoint));
 
@@ -1046,7 +1059,7 @@ private:
             : (code & 0xFFFFFF00) ? 2
             : 1;
 
-        if (pos + length > end)
+        if (static_cast<size_t>(end - pos) < length)
             return false;
 
         memcpy(pos, &code, length);
@@ -1171,18 +1184,18 @@ public:
             }
         }
 
+        /// The additions below are on unvalidated user input (`frequency_add` is unbounded), so do them
+        /// with checked arithmetic and fail closed: a silent `UInt64` wrap would corrupt the histogram
+        /// counters and could degenerate the model into sampling only `END` instead of lowering skew.
+        auto throw_overflow = [&]
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The frequency-add parameter value {} is too large: it overflows the frequency counters of the trained Markov model",
+                params.frequency_add);
+        };
+
         if (params.frequency_add)
         {
-            /// The additions below are on unvalidated user input (`frequency_add` is unbounded), so do them
-            /// with checked arithmetic and fail closed: a silent `UInt64` wrap would corrupt the histogram
-            /// counters and could degenerate the model into sampling only `END` instead of lowering skew.
-            auto throw_overflow = [&]
-            {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The frequency-add parameter value {} is too large: it overflows the frequency counters of the trained Markov model",
-                    params.frequency_add);
-            };
-
             /// `frequency_add` is `size_t`, which is a type distinct from `UInt64` on some platforms
             /// (e.g. Darwin), and the checked arithmetic functions require identical operand types.
             const UInt64 frequency_add = params.frequency_add;
@@ -1218,8 +1231,13 @@ public:
                 UInt64 new_total = 0;
                 for (auto & bucket : histogram.buckets)
                 {
-                    bucket.second = static_cast<UInt64>(static_cast<double>(bucket.second) * (1.0 - params.frequency_desaturate) + average * params.frequency_desaturate);
-                    new_total += bucket.second;
+                    const double desaturated = static_cast<double>(bucket.second) * (1.0 - params.frequency_desaturate) + average * params.frequency_desaturate;
+                    /// Only a huge `frequency_add` brings the counters close enough to 2^64 for the rounding to overflow.
+                    if (!(desaturated < 0x1p64))
+                        throw_overflow();
+                    bucket.second = static_cast<UInt64>(desaturated);
+                    if (common::addOverflow(new_total, bucket.second, new_total))
+                        throw_overflow();
                 }
 
                 histogram.total = new_total;
@@ -1244,7 +1262,7 @@ public:
             while (true)
             {
                 it = table.find(hashContext(code_points.data() + code_points.size() - context_size, code_points.data() + code_points.size()));
-                if (it && it->getMapped().total + it->getMapped().count_end != 0)
+                if (it && (it->getMapped().total != 0 || it->getMapped().count_end != 0))
                     break;
 
                 if (context_size == 0)
@@ -1271,7 +1289,10 @@ public:
 
             /// If string is greater than desired_size, increase probability of end.
             double end_probability_multiplier = 0;
-            Int64 num_bytes_after_desired_size = (pos - data) - desired_size;
+            /// `pos - data` is signed but `desired_size` is not, so without the cast the whole
+            /// subtraction happens in `size_t` and only the assignment back to `Int64` recovers the
+            /// negative value for a string that is still shorter than desired.
+            Int64 num_bytes_after_desired_size = (pos - data) - static_cast<Int64>(desired_size);
 
             if (num_bytes_after_desired_size > 0)
                 end_probability_multiplier = std::pow(1.25, num_bytes_after_desired_size);
@@ -1450,7 +1471,7 @@ public:
 
         ColumnPtr new_nested_column = nested_model->generate(nested_column);
 
-        return ColumnNullable::create(IColumn::mutate(std::move(new_nested_column)), IColumn::mutate(column_nullable.getNullMapColumnPtr()));
+        return ColumnNullable::create(new_nested_column, column_nullable.tryGetNullMapColumnPtr());
     }
 
     void updateSeed() override
@@ -1630,7 +1651,7 @@ private:
     }
 
 public:
-    ModelPtr get(const IDataType & data_type, UInt64 seed, MarkovModelParameters markov_model_params) const
+    [[nodiscard]] ModelPtr get(const IDataType & data_type, UInt64 seed, MarkovModelParameters markov_model_params) const
     {
         WhichDataType which(data_type);
 
@@ -1644,6 +1665,10 @@ public:
             return std::make_unique<UnderlyingIntegerModel<ColumnUInt256, UInt256>>(seed);
         if (which.isInt256())
             return std::make_unique<UnderlyingIntegerModel<ColumnInt256, Int256>>(seed);
+        if (which.isUInt512())
+            return std::make_unique<UnderlyingIntegerModel<ColumnUInt512, UInt512>>(seed);
+        if (which.isInt512())
+            return std::make_unique<UnderlyingIntegerModel<ColumnInt512, Int512>>(seed);
 
         if (isInteger(data_type))
         {
@@ -1678,6 +1703,8 @@ public:
             return getDecimalModel<Decimal128>(data_type, seed);
         if (which.isDecimal256())
             return getDecimalModel<Decimal256>(data_type, seed);
+        if (which.isDecimal512())
+            return getDecimalModel<Decimal512>(data_type, seed);
 
         if (typeid_cast<const DataTypeDate *>(&data_type) || typeid_cast<const DataTypeDate32 *>(&data_type))
             return std::make_unique<IdentityModel>();
