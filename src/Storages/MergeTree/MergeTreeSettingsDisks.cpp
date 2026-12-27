@@ -99,8 +99,11 @@ CustomDiskRegistrationPtr MergeTreeSettings::getRegistrationOfDefaultDisk(
     if (changes.tryGet("disk"))
         return nullptr;
     /// A `disk` takes precedence over `storage_policy`, even an explicit one, as in `MergeTreeData::getStoragePolicy`.
+    /// The disk and its registration are looked up together. A disk that does not exist yet is an error here, as it is
+    /// for the table later: if it was skipped here, a table defining the disk could create it before the table looks the
+    /// disk up, and the table would use it unregistered.
     if (!effective_disk.empty())
-        return context->tryGetCustomDiskRegistration(effective_disk);
+        return context->getDiskWithCustomDiskRegistration(effective_disk).second;
     if (changes.tryGet("storage_policy") || !effective_storage_policy.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
         return nullptr;
     return context->getCustomDiskRegistrationOfStoragePolicy(effective_storage_policy);
