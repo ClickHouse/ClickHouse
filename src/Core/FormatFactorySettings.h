@@ -573,6 +573,8 @@ Enabled by default.
 If enabled, during schema inference ClickHouse will try to infer named Tuple from JSON objects.
 The resulting named Tuple will contain all elements from all corresponding JSON objects from sample data.
 
+A `Tuple` element cannot have an empty name or the name `null`. Since version 27.1, an object with such a key is inferred as `JSON`.
+
 Example:
 
 ```sql

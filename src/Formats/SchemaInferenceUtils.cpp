@@ -15,6 +15,7 @@
 #include <DataTypes/transformTypesRecursively.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeObject.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/parseDateTimeBestEffort.h>
@@ -30,7 +31,11 @@
 #include <Poco/String.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <algorithm>
+#include <ranges>
 
 namespace DB
 {
@@ -48,6 +53,7 @@ namespace
 {
     /// Special data type that represents JSON object as a set of paths and their types.
     /// It supports merging two JSON objects and creating Named Tuple from itself.
+    /// An object with a key that cannot be a name of a Tuple element becomes JSON.
     /// It's used only for schema inference of Named Tuples from JSON objects.
     /// Example:
     /// JSON objects:
@@ -86,6 +92,12 @@ namespace
 
         explicit DataTypeJSONPaths(Paths paths_) : paths(std::move(paths_))
         {
+            for (const auto & [path, _] : paths)
+            {
+                auto it = std::ranges::find_if_not(path, DataTypeTuple::isValidElementName);
+                if (it != path.end())
+                    json_objects.emplace(path.begin(), it);
+            }
         }
 
         DataTypeJSONPaths() = default;
@@ -123,6 +135,8 @@ namespace
 
         bool merge(const DataTypeJSONPaths & rhs, std::function<void(DataTypePtr & type1, DataTypePtr & type2)> transform_types)
         {
+            json_objects.insert(rhs.json_objects.begin(), rhs.json_objects.end());
+
             for (const auto & [rhs_path, rhs_type] : rhs.paths)
             {
                 auto [it, inserted] = paths.insert({rhs_path, rhs_type});
@@ -134,8 +148,8 @@ namespace
                     {
                         auto rhs_type_copy = rhs_type;
                         transform_types(type, rhs_type_copy);
-                        /// If types for the same path are different even after transform, we cannot merge these objects.
-                        if (!type->equals(*rhs_type_copy))
+                        /// If types for the same path are different even after transform, we cannot merge these objects, except inside JSON.
+                        if (!type->equals(*rhs_type_copy) && !isInsideJSON(rhs_path))
                             return false;
                     }
                 }
@@ -181,6 +195,21 @@ namespace
         }
 
     private:
+        bool isInsideJSON(const VectorWithMemoryTracking<String> & path) const
+        {
+            if (json_objects.empty())
+                return false;
+
+            VectorWithMemoryTracking<String> object;
+            for (const auto & name : path)
+            {
+                if (json_objects.contains(object))
+                    return true;
+                object.push_back(name);
+            }
+            return false;
+        }
+
         struct PathNode
         {
             /// Use just map to have result tuple with names in lexicographic order.
@@ -195,17 +224,26 @@ namespace
                 if (nodes.empty())
                     return leaf_type;
 
-                Names node_names;
-                node_names.reserve(nodes.size());
-                DataTypes node_types;
-                node_types.reserve(nodes.size());
-                for (const auto & [name, node] : nodes)
+                DataTypePtr object_type;
+                if (std::ranges::all_of(nodes | std::views::keys, DataTypeTuple::isValidElementName))
                 {
-                    node_names.push_back(name);
-                    node_types.push_back(node.getType(use_string_type_for_ambiguous_paths));
-                }
+                    Names node_names;
+                    node_names.reserve(nodes.size());
+                    DataTypes node_types;
+                    node_types.reserve(nodes.size());
+                    for (const auto & [name, node] : nodes)
+                    {
+                        node_names.push_back(name);
+                        node_types.push_back(node.getType(use_string_type_for_ambiguous_paths));
+                    }
 
-                auto tuple_type = make_intrusive<DataTypeTuple>(std::move(node_types), std::move(node_names));
+                    object_type = make_intrusive<DataTypeTuple>(std::move(node_types), std::move(node_names));
+                }
+                else
+                {
+                    /// JSON can hold values of different types in one path.
+                    object_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+                }
 
                 /// Check if we have ambiguous paths.
                 /// For example:
@@ -225,14 +263,16 @@ namespace
                         "JSON objects have ambiguous data: in some objects path '{}' has type '{}' and in some - '{}'. You can enable setting "
                         "input_format_json_use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects to use String type "
                         "for path '{}'",
-                        path, leaf_type->getName(), tuple_type->getName(), path);
+                        path, leaf_type->getName(), object_type->getName(), path);
                 }
 
-                return tuple_type;
+                return object_type;
             }
         };
 
         Paths paths;
+        /// Paths of the objects that become JSON.
+        UnorderedSetWithMemoryTracking<VectorWithMemoryTracking<String>, PathHash> json_objects;
     };
 
     void updateTypeIndexes(DataTypes & data_types, TypeIndexesSet & type_indexes)
@@ -654,6 +694,26 @@ namespace
         }
     }
 
+    /// If we have both JSON and named Tuples, change the Tuples to JSON. Only JSON without parameters can hold any object.
+    void transformJSONAndNamedTuplesToJSON(DataTypes & data_types, TypeIndexesSet & type_indexes)
+    {
+        if (!type_indexes.contains(TypeIndex::Object) || !type_indexes.contains(TypeIndex::Tuple))
+            return;
+
+        DataTypePtr json_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+        if (std::ranges::none_of(data_types, [&](const auto & type) { return type->equals(*json_type); }))
+            return;
+
+        for (auto & type : data_types)
+        {
+            const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get());
+            if (tuple_type && tuple_type->hasExplicitNames())
+                type = json_type;
+        }
+
+        updateTypeIndexes(data_types, type_indexes);
+    }
+
     void mergeNamedTuples(DataTypes & data_types, TypeIndexesSet & type_indexes, const FormatSettings & settings, JSONInferenceInfo * json_info)
     {
         if (!type_indexes.contains(TypeIndex::Tuple))
@@ -781,7 +841,10 @@ namespace
                 transformMapsAndStringsToStrings(data_types, type_indexes);
 
             if (json_info && json_info->allow_merging_named_tuples)
+            {
+                transformJSONAndNamedTuplesToJSON(data_types, type_indexes);
                 mergeNamedTuples(data_types, type_indexes, settings, json_info);
+            }
 
             if (settings.try_infer_variant)
                 transformVariant(data_types, type_indexes);

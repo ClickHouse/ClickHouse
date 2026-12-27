@@ -577,7 +577,7 @@ String getAdditionalFormatInfoByEscapingRule(const FormatSettings & settings, Fo
                 "read_numbers_as_strings={}, "
                 "read_arrays_as_strings={}, try_infer_objects_as_tuples={}, infer_incomplete_types_as_strings={}, "
                 "use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects={}, "
-                "infer_array_of_dynamic_from_array_of_different_values={}",
+                "infer_array_of_dynamic_from_array_of_different_values={}, schema_inference_make_json_columns_nullable={}",
                 settings.json.try_infer_numbers_from_strings,
                 settings.json.read_bools_as_numbers,
                 settings.json.read_bools_as_strings,
@@ -587,7 +587,8 @@ String getAdditionalFormatInfoByEscapingRule(const FormatSettings & settings, Fo
                 settings.json.try_infer_objects_as_tuples,
                 settings.json.infer_incomplete_types_as_strings,
                 settings.json.use_string_type_for_ambiguous_paths_in_named_tuples_inference_from_objects,
-                settings.json.infer_array_of_dynamic_from_array_of_different_values);
+                settings.json.infer_array_of_dynamic_from_array_of_different_values,
+                settings.schema_inference_make_json_columns_nullable);
             break;
         default:
             break;
