@@ -77,7 +77,8 @@ SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_p
 INSERT INTO tab SELECT intDiv(number, 10), 'old' FROM numbers(1000);
 
 ALTER TABLE tab ADD COLUMN k UInt64, MODIFY ORDER BY (a, k);
-ALTER TABLE tab MODIFY COLUMN k UInt64 DEFAULT a + 100;
+-- With `freeze_column_defaults_on_alter = 0` the rows of the old parts take the new default expression.
+ALTER TABLE tab MODIFY COLUMN k UInt64 DEFAULT a + 100 SETTINGS freeze_column_defaults_on_alter = 0;
 ALTER TABLE tab ADD COLUMN from_k UInt64 DEFAULT k + 1, ADD COLUMN from_v String DEFAULT concat(v, '!');
 
 UPDATE tab SET v = 'new' WHERE a >= 50;

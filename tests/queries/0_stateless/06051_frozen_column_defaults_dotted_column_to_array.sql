@@ -74,24 +74,6 @@ SELECT 'the mutation is done', * FROM t_frozen_to_array;
 
 DROP TABLE t_frozen_to_array;
 
-SELECT '-- Another array of the structure is stored in the part';
-
-CREATE TABLE t_frozen_to_array (x UInt8, `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY x
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-
-INSERT INTO t_frozen_to_array VALUES (1, [7, 8]);
-ALTER TABLE t_frozen_to_array ADD COLUMN `n.a` String DEFAULT '[1,2]';
-ALTER TABLE t_frozen_to_array MODIFY COLUMN `n.a` DEFAULT '[9,10]';
-SYSTEM STOP MERGES t_frozen_to_array;
-ALTER TABLE t_frozen_to_array MODIFY COLUMN `n.a` Array(UInt8) SETTINGS alter_sync = 0, mutations_sync = 0;
-SELECT 'pending', * FROM t_frozen_to_array;
-SELECT 'pending', `n.a` FROM t_frozen_to_array;
-SYSTEM START MERGES t_frozen_to_array;
-ALTER TABLE t_frozen_to_array DELETE WHERE 0;
-SELECT 'the mutation is done', * FROM t_frozen_to_array;
-
-DROP TABLE t_frozen_to_array;
-
 SELECT '-- A recorded default of a Nullable column';
 
 CREATE TABLE t_frozen_to_array (x UInt8) ENGINE = MergeTree ORDER BY x
@@ -139,23 +121,25 @@ SELECT 'pending', `n.a.b`, `n.a.b`.size0 FROM t_frozen_to_array;
 SYSTEM START MERGES t_frozen_to_array;
 ALTER TABLE t_frozen_to_array DELETE WHERE 0;
 SELECT 'the mutation is done', * FROM t_frozen_to_array;
-ALTER TABLE t_frozen_to_array MODIFY COLUMN `n.c` Array(UInt8);
-SELECT 'both are arrays', * FROM t_frozen_to_array;
 
 DROP TABLE t_frozen_to_array;
 
 SELECT '-- The mutation of the type change is killed, and a merge writes the column';
 
-CREATE TABLE t_frozen_to_array (x UInt8, `n.b` Array(UInt8)) ENGINE = MergeTree ORDER BY x
+CREATE TABLE t_frozen_to_array (x UInt8) ENGINE = MergeTree ORDER BY x
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
-INSERT INTO t_frozen_to_array VALUES (1, [7, 8]);
+INSERT INTO t_frozen_to_array VALUES (1);
 ALTER TABLE t_frozen_to_array ADD COLUMN `n.a` String DEFAULT '[1,2]';
 ALTER TABLE t_frozen_to_array MODIFY COLUMN `n.a` DEFAULT '[9,10]';
 SYSTEM STOP MERGES t_frozen_to_array;
 ALTER TABLE t_frozen_to_array MODIFY COLUMN `n.a` Array(UInt8) SETTINGS alter_sync = 0, mutations_sync = 0;
 KILL MUTATION WHERE database = currentDatabase() AND table = 't_frozen_to_array' AND NOT is_done FORMAT Null;
 SYSTEM START MERGES t_frozen_to_array;
+-- Another array of the structure is stored in the part. It is added after the conversion: the conversion of a column
+-- next to a stored array of the structure is refused.
+ALTER TABLE t_frozen_to_array ADD COLUMN `n.b` Array(UInt8) DEFAULT [7, 8];
+ALTER TABLE t_frozen_to_array MATERIALIZE COLUMN `n.b`;
 INSERT INTO t_frozen_to_array (x, `n.b`) VALUES (2, [5, 6]);
 SELECT 'killed', * FROM t_frozen_to_array ORDER BY x;
 OPTIMIZE TABLE t_frozen_to_array FINAL;

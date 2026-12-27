@@ -18,10 +18,6 @@ PREWHERE	1
 PREWHERE, the current default	0
 mutations in progress	1
 the mutation is done	1	[1,2]
--- Another array of the structure is stored in the part
-pending	1	[7,8]	[1,2]
-pending	[1,2]
-the mutation is done	1	[7,8]	[1,2]
 -- A recorded default of a Nullable column
 1	[1,2]
 -- The column is renamed before the type is changed
@@ -32,12 +28,11 @@ the mutation is done	1	[1,2]
 pending	1	[1,2]	[3,4]
 pending	[1,2]	2
 the mutation is done	1	[1,2]	[3,4]
-both are arrays	1	[1,2]	[3,4]
 -- The mutation of the type change is killed, and a merge writes the column
-killed	1	[7,8]	[1,2]
-killed	2	[5,6]	[9,10]
-merged	1	[7,8]	[1,2]
-merged	2	[5,6]	[9,10]
+killed	1	[1,2]	[7,8]
+killed	2	[9,10]	[5,6]
+merged	1	[1,2]	[7,8]
+merged	2	[9,10]	[5,6]
 parts	1
 -- The default of another column reads the array
 pending	102

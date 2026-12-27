@@ -17,7 +17,8 @@ INSERT INTO tab SELECT intDiv(number, 10), number, 'x', 'old' FROM numbers(100);
 INSERT INTO tab SELECT intDiv(number, 10), number, 'x', 'old' FROM numbers(100, 100);
 
 ALTER TABLE tab ADD COLUMN k UInt64, MODIFY ORDER BY (a, k);
-ALTER TABLE tab MODIFY COLUMN k UInt64 DEFAULT length(w), ADD COLUMN from_k UInt64 DEFAULT k + 1;
+-- With `freeze_column_defaults_on_alter = 0` the rows of the old parts take the new default expression.
+ALTER TABLE tab MODIFY COLUMN k UInt64 DEFAULT length(w), ADD COLUMN from_k UInt64 DEFAULT k + 1 SETTINGS freeze_column_defaults_on_alter = 0;
 
 UPDATE tab SET w = 'xxx' WHERE id % 10 < 5;
 UPDATE tab SET v = 'new' WHERE w = 'xxx';
