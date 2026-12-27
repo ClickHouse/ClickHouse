@@ -31,3 +31,16 @@ Override not allowed
 Override not allowed
 0
 1
+--- a setting reset with DEFAULT, whose engine default violates the constraints: the named collection sets it, or does not
+1
+1
+1
+1
+SETTING_CONSTRAINT_VIOLATION
+0
+SETTING_CONSTRAINT_VIOLATION
+0
+SETTING_CONSTRAINT_VIOLATION
+0
+SETTING_CONSTRAINT_VIOLATION
+0

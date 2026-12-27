@@ -26,7 +26,7 @@ BACKUP_PREFIX="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 function cleanup()
 {
-    for suffix in settings other override plain computed restored locked; do
+    for suffix in settings other override plain computed restored locked reset; do
         ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${DB}_${suffix}"
     done
     ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${USER}"
@@ -185,3 +185,30 @@ done
 ${CLICKHOUSE_CLIENT} --query "
     RESTORE DATABASE ${DB}_locked, TABLE system.named_collections FROM $(backup_of locked) FORMAT Null"
 exists locked
+
+echo "--- a setting reset with DEFAULT, whose engine default violates the constraints: the named collection sets it, or does not"
+${CLICKHOUSE_CLIENT} --query "
+    DROP DATABASE ${DB}_locked;
+    DROP NAMED COLLECTION ${NC_RESTORED};
+    GRANT CREATE DATABASE ON ${DB}_reset.* TO ${USER};
+    GRANT CREATE NAMED COLLECTION ON * TO ${USER};
+    GRANT NAMED COLLECTION ON ${NC_RESTORED} TO ${USER};"
+for pool_size in ", postgresql_connection_pool_size = 4" ""; do
+    ${CLICKHOUSE_CLIENT} --query "
+        CREATE NAMED COLLECTION ${NC_RESTORED} AS ${NC_KEYS}${pool_size};
+        CREATE DATABASE ${DB}_reset ENGINE = PostgreSQL(${NC_RESTORED}) SETTINGS postgresql_connection_pool_size = DEFAULT;
+        BACKUP DATABASE ${DB}_reset, TABLE system.named_collections TO $(backup_of "reset${pool_size:+_with_key}") FORMAT Null;
+        DROP DATABASE ${DB}_reset;"
+    for restored in "" ", TABLE system.named_collections"; do
+        # The collection is the one of the server first, and then the one that the restore installs.
+        [ -n "${restored}" ] && ${CLICKHOUSE_CLIENT} --query "DROP NAMED COLLECTION ${NC_RESTORED}"
+        for on_cluster in "" "ON CLUSTER test_shard_localhost"; do
+            ${CLICKHOUSE_CLIENT} --user "${USER}" --query "
+                RESTORE DATABASE ${DB}_reset${restored} ${on_cluster} FROM $(backup_of "reset${pool_size:+_with_key}") FORMAT Null" 2>&1 \
+                | grep -o -m1 -E 'SETTING_CONSTRAINT_VIOLATION|ACCESS_DENIED'
+            exists reset
+            ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${DB}_reset"
+            [ -n "${restored}" ] && ${CLICKHOUSE_CLIENT} --query "DROP NAMED COLLECTION IF EXISTS ${NC_RESTORED}"
+        done
+    done
+done

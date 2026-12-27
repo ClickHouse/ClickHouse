@@ -44,6 +44,7 @@
 #include <Common/FailPoint.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/NamedCollections/NamedCollectionsBackup.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersBackup.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/escapeForFileName.h>
@@ -804,6 +805,14 @@ void RestorerFromBackup::checkDefinitionsOfDatabasesToCreate()
     /// The named collections are restored after the checks and before the databases are created, so a definition is checked with
     /// a collection that the restore installs. The backup is read only when a definition first names such a collection.
     std::optional<NamedCollectionsInBackup> named_collections_to_restore;
+    const GetNamedCollectionFn get_restored_named_collection = [&](const String & collection_name) -> NamedCollectionPtr
+    {
+        if (!doesRestoreInstallNamedCollection(restore_settings, collection_name))
+            return nullptr;
+        if (!named_collections_to_restore)
+            named_collections_to_restore = readNamedCollectionsToRestore(*this, findNamedCollectionsDataPathInBackup());
+        return getNamedCollectionInBackup(*named_collections_to_restore, collection_name);
+    };
     const GetNamedCollectionFn get_named_collection = [&](const String & collection_name) -> NamedCollectionPtr
     {
         /// The initiating host of `ON CLUSTER` may have other collections than the hosts, and may not have the key to decrypt those
@@ -816,12 +825,21 @@ void RestorerFromBackup::checkDefinitionsOfDatabasesToCreate()
             create_query.collection_name = collection_name;
             return NamedCollectionFromSQL::create(create_query);
         }
-        if (!doesRestoreInstallNamedCollection(restore_settings, collection_name))
-            return nullptr;
-        if (!named_collections_to_restore)
-            named_collections_to_restore = readNamedCollectionsToRestore(*this, findNamedCollectionsDataPathInBackup());
-        return getNamedCollectionInBackup(*named_collections_to_restore, collection_name);
+        return get_restored_named_collection(collection_name);
     };
+    /// Only the initiating host needs the keys separately: a setting reset with `name = DEFAULT` gets the value of the collection,
+    /// if it has one, so a default of the engine that the constraints forbid is not an error then. The collection is the one that
+    /// the restore installs or that this host has, as for `CREATE DATABASE ... ON CLUSTER`.
+    GetNamedCollectionFn get_named_collection_with_keys;
+    if (mode == Mode::CHECK_ACCESS_ONLY)
+    {
+        get_named_collection_with_keys = [&](const String & collection_name) -> NamedCollectionPtr
+        {
+            if (auto collection = get_restored_named_collection(collection_name))
+                return collection;
+            return NamedCollectionFactory::instance().tryGet(collection_name, context);
+        };
+    }
 
     for (auto & [database_name, definition] : definitions_to_check)
     {
@@ -842,7 +860,7 @@ void RestorerFromBackup::checkDefinitionsOfDatabasesToCreate()
         const ASTPtr definition_in_backup = definition->clone();
         try
         {
-            features->check_definition_fn(*create.storage, context, get_named_collection);
+            features->check_definition_fn(*create.storage, context, get_named_collection, get_named_collection_with_keys);
         }
         catch (Exception & e)
         {

@@ -718,8 +718,13 @@ namespace
 /// Checks the `SETTINGS` clause of a definition that a user gives against the constraints of the user: its values, which are
 /// settings of the engine, not query settings that `applySettingsFromQuery` checks, as a `SET` would check them, and the value
 /// that a setting reset with `name = DEFAULT` gets, the default of the engine instead of the value of the session, unless the
-/// named collection sets it.
-void checkSettingsOfDefinition(const ASTStorage & engine_define, const NamedCollection * named_collection, const ContextPtr & context)
+/// named collection sets it. If `named_collection` is known without its keys, `get_named_collection_with_keys` returns it with them:
+/// it is called only if the default of the engine violates the constraints, so that the answer depends on the keys.
+void checkSettingsOfDefinition(
+    const ASTStorage & engine_define,
+    const NamedCollection * named_collection,
+    const ContextPtr & context,
+    const std::function<NamedCollectionPtr()> & get_named_collection_with_keys = {})
 {
     const auto * settings = engine_define.settings;
     if (!settings)
@@ -749,8 +754,23 @@ void checkSettingsOfDefinition(const ASTStorage & engine_define, const NamedColl
     const PostgreSQLSettings engine_defaults;
     for (const auto & name : settings->default_settings)
     {
-        if (PostgreSQLSettings::hasBuiltin(name) && !(named_collection && named_collection->has(name)))
-            constraints->constraints.check(query_settings, SettingChange{name, engine_defaults.get(name)}, SettingSource::QUERY);
+        if (!PostgreSQLSettings::hasBuiltin(name) || (named_collection && named_collection->has(name)))
+            continue;
+
+        const SettingChange change{name, engine_defaults.get(name)};
+        if (named_collection && get_named_collection_with_keys)
+        {
+            SettingsChanges allowed_changes{change};
+            constraints->constraints.clampRejectingInvalidChanges(query_settings, allowed_changes, SettingSource::QUERY);
+            const bool is_allowed = allowed_changes.size() == 1 && allowed_changes.front().value == change.value;
+            if (!is_allowed)
+            {
+                const auto named_collection_with_keys = get_named_collection_with_keys();
+                if (named_collection_with_keys && named_collection_with_keys->has(name))
+                    continue;
+            }
+        }
+        constraints->constraints.check(query_settings, change, SettingSource::QUERY);
     }
 }
 
@@ -777,7 +797,11 @@ void replaceComputedOverrideKeys(ASTs & engine_args, const ContextPtr & context)
 /// collection, the override of its keys by the engine arguments and by the `SETTINGS` clause (`NOT OVERRIDABLE`,
 /// `SHOW NAMED COLLECTIONS SECRETS`), and the constraints. A definition without a `SETTINGS` clause is checked too, as the
 /// creator checks it.
-void checkDefinition(ASTStorage & engine_define, const ContextPtr & context, const GetNamedCollectionFn & get_named_collection)
+void checkDefinition(
+    ASTStorage & engine_define,
+    const ContextPtr & context,
+    const GetNamedCollectionFn & get_named_collection,
+    const GetNamedCollectionFn & get_named_collection_with_keys)
 {
     if (!engine_define.engine || !engine_define.engine->arguments)
         return;
@@ -787,7 +811,11 @@ void checkDefinition(ASTStorage & engine_define, const ContextPtr & context, con
     const auto named_collection = tryGetNamedCollectionWithOverrides(
         engine_args, context, mysqlPostgreSQLSecretArguments(3), /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr,
         /*dependent_table_id=*/ nullptr, engine_define.settings, /*is_replayed_definition=*/ false, get_named_collection);
-    checkSettingsOfDefinition(engine_define, named_collection.get(), context);
+
+    std::function<NamedCollectionPtr()> get_with_keys;
+    if (named_collection && get_named_collection_with_keys)
+        get_with_keys = [&] { return get_named_collection_with_keys(*getNamedCollectionName(engine_args)); };
+    checkSettingsOfDefinition(engine_define, named_collection.get(), context, get_with_keys);
 }
 
 }
