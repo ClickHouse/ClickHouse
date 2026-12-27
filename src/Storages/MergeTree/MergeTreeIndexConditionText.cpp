@@ -268,7 +268,6 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     bool has_positions_,
     IsShadowingColumn is_column_shadowing_map_subcolumn_,
     JSONIndexArgumentTypes json_argument_types_,
-    NamesAndTypesList index_input_columns_,
     TextIndexAutomatonBudgetPtr automaton_budget_)
     : WithContext(context_)
     , header(index_sample_block)
@@ -276,7 +275,6 @@ MergeTreeIndexConditionText::MergeTreeIndexConditionText(
     , indexed_fixed_string_size(tryGetIndexedFixedStringSize(header))
     , normalized_index_column_name(normalized_index_column_name_)
     , is_column_shadowing_map_subcolumn(std::move(is_column_shadowing_map_subcolumn_))
-    , index_input_columns(std::move(index_input_columns_))
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
     , preprocessor(preprocessor_)
@@ -1220,24 +1218,6 @@ static RPNBuilderTreeNode getJSONPathNode(const RPNBuilderTreeNode & node)
     return isCastFunction(node) ? node.toFunctionNode().getArgumentAt(0) : node;
 }
 
-static std::shared_ptr<const DataTypeObject> tryGetJSONColumnType(const NamesAndTypesList & columns, const String & name)
-{
-    for (const auto & column : columns)
-        if (column.name == name)
-            return typeid_cast<std::shared_ptr<const DataTypeObject>>(removeNullable(column.type));
-
-    for (const auto & column : columns)
-    {
-        if (!name.starts_with(column.name + "."))
-            continue;
-
-        const auto subcolumn_type = column.type->tryGetSubcolumnType(std::string_view(name).substr(column.name.size() + 1));
-        return subcolumn_type ? typeid_cast<std::shared_ptr<const DataTypeObject>>(removeNullable(subcolumn_type)) : nullptr;
-    }
-
-    return nullptr;
-}
-
 /// Whether `JSONAllValues` writes one text for a value of the type: a `DateTime` without a time zone is written
 /// in `session_timezone`, and a nested `JSON` holds values of runtime types.
 static bool hasStableText(const IDataType & type)
@@ -1306,11 +1286,11 @@ bool MergeTreeIndexConditionText::readsStoredJSONValue(const RPNBuilderTreeNode 
     if (!info)
         return false;
 
-    const auto object_type = tryGetJSONColumnType(index_input_columns, info->json_column_name);
-    if (!object_type)
+    const auto json_type = json_argument_types.find(info->header_position);
+    if (json_type == json_argument_types.end())
         return false;
 
-    const auto & typed_paths = object_type->getTypedPaths();
+    const auto & typed_paths = typeid_cast<const DataTypeObject &>(*json_type->second).getTypedPaths();
     const std::string_view subcolumn = std::string_view(name).substr(info->json_column_name.size() + 1);
     if (subcolumn == info->path)
         return typed_paths.contains(info->path);
@@ -1322,10 +1302,7 @@ bool MergeTreeIndexConditionText::readsStoredJSONValue(const RPNBuilderTreeNode 
     if (is_type_hint)
         *is_type_hint = true;
 
-    return std::ranges::none_of(typed_paths, [&](const auto & typed_path)
-    {
-        return info->path == typed_path.first || info->path.starts_with(typed_path.first + ".");
-    });
+    return !typed_paths.contains(info->path);
 }
 
 std::optional<String> MergeTreeIndexConditionText::tryGetTextOfJSONTypeHintDefault(const RPNBuilderTreeNode & node) const
@@ -1680,7 +1657,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
                     return false;
 
                 value_field = std::move(*text);
-                value_type = std::make_shared<DataTypeString>();
+                value_type = make_intrusive<DataTypeString>();
             }
             else if (!isFixedString(path_type))
             {
