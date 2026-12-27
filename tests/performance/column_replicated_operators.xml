@@ -14,6 +14,9 @@
     </settings>
 
     <create_query>CREATE TABLE replicated_insert_sink (URL String, Title String, r UInt64) ENGINE = Null</create_query>
+    <create_query>CREATE TABLE replicated_merge_payload (n UInt64, s String) ENGINE = Memory</create_query>
+    <fill_query>INSERT INTO replicated_merge_payload SELECT number, leftPad(toString(number), 4096, 'x') FROM numbers(8192)</fill_query>
+    <fill_query>INSERT INTO replicated_merge_payload SELECT number + 8192, leftPad(toString(number), 32, 'y') FROM numbers(8192)</fill_query>
 
     <!-- GROUP BY replicated keys: a lone count, two keys, keys only, and the adaptive aggregator's staging and merge. -->
     <query>SELECT URL, count() FROM hits_10m_single ARRAY JOIN range(4) AS r GROUP BY URL FORMAT Null</query>
@@ -45,6 +48,12 @@
     <query>SELECT Title, r FROM hits_10m_single ARRAY JOIN range(4) AS r WHERE CounterID &lt; 10000 ORDER BY Title FORMAT Null</query>
     <query>SELECT big, r FROM (SELECT WatchID, concat(repeat('x', 1024), Title) AS big FROM hits_10m_single WHERE CounterID &lt; 2000) ARRAY JOIN range(4) AS r ORDER BY WatchID, r FORMAT Null</query>
     <query>SELECT big, r FROM (SELECT repeat(Title, 20) AS big FROM hits_10m_single WHERE CounterID &lt; 2000) ARRAY JOIN range(4) AS r ORDER BY big LIMIT 10000 WITH TIES FORMAT Null</query>
+
+    <!-- Merge the two input blocks in one stream. Copies of a long value can be separated by short strings. -->
+    <query>
+        SELECT s FROM replicated_merge_payload ARRAY JOIN range(8) AS r ORDER BY cityHash64(n, r)
+        FORMAT Null SETTINGS max_threads = 1, max_block_size = 65536
+    </query>
 
     <!-- Functions: a filter keeps the columns' shared indexes, so a function of two replicated columns runs on their
          values; functions with a full argument make a replicated one full once per block; a lazy argument of `if` and
@@ -92,4 +101,5 @@
     </query>
 
     <drop_query>DROP TABLE IF EXISTS replicated_insert_sink</drop_query>
+    <drop_query>DROP TABLE IF EXISTS replicated_merge_payload</drop_query>
 </test>

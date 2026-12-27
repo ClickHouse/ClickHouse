@@ -35,7 +35,7 @@ namespace FailPoints
 class MergeSorter::ColumnWriter
 {
 public:
-    ColumnWriter(const Chunks & inputs_, size_t total_rows);
+    ColumnWriter(const Chunks & inputs_, size_t total_rows, size_t max_block_rows);
     [[nodiscard]] size_t estimateOutputBytes() const;
     void beginBlock(size_t max_rows);
     void appendRange(size_t source, size_t start, size_t length);
@@ -90,14 +90,16 @@ private:
     size_t num_runs = 0;
 
     static bool canCopyIndexes(const ColumnReplicated & first, const Sources & sources);
+    static const IColumn * directCopyPrototype(const Sources & sources, double block_fraction);
     void addFixedColumn(size_t position, const Sources & sources);
-    void addDeferredColumn(size_t position, Sources sources);
+    void addDeferredColumn(size_t position, Sources sources, double block_fraction);
     void flushRuns();
 };
 
-MergeSorter::ColumnWriter::ColumnWriter(const Chunks & inputs_, size_t total_rows)
+MergeSorter::ColumnWriter::ColumnWriter(const Chunks & inputs_, size_t total_rows, size_t max_block_rows)
     : inputs(inputs_), prototypes(inputs.front().getNumColumns())
 {
+    const double block_fraction = static_cast<double>(std::min(max_block_rows, total_rows)) / static_cast<double>(total_rows);
     MapWithMemoryTracking<Sources, size_t> shared_mappings;
     for (size_t position = 0; position < prototypes.size(); ++position)
     {
@@ -129,7 +131,7 @@ MergeSorter::ColumnWriter::ColumnWriter(const Chunks & inputs_, size_t total_row
             && std::ranges::all_of(sources, [&](const IColumn * source) { return sources.front()->structureEquals(*source); }))
             addFixedColumn(position, sources);
         else
-            addDeferredColumn(position, std::move(sources));
+            addDeferredColumn(position, std::move(sources), block_fraction);
     }
 }
 
@@ -154,34 +156,62 @@ void MergeSorter::ColumnWriter::addFixedColumn(size_t position, const Sources & 
     fixed_columns.push_back(std::move(fixed));
 }
 
-void MergeSorter::ColumnWriter::addDeferredColumn(size_t position, Sources sources)
+const IColumn * MergeSorter::ColumnWriter::directCopyPrototype(const Sources & sources, double block_fraction)
 {
-    auto & column = deferred_columns.emplace_back(DeferredColumn{position, std::move(sources), {}});
-    /// A replicated destination accepts both ordinary and replicated inputs. Keep
-    /// it when the insertion cache can reuse large values from every replicated source.
-    const IColumn * prototype = column.sources.front();
-    for (const auto * source : column.sources)
+    const ColumnReplicated * large_values = nullptr;
+    bool has_short_values = false;
+    for (const auto * source : sources)
     {
         const auto * replicated = typeid_cast<const ColumnReplicated *>(source);
         if (!replicated)
             continue;
 
-        if (!replicated->insertsKeepOneCopyOfNestedRows())
-        {
-            column.indexes.resize(column.sources.size());
-            break;
-        }
-        prototype = replicated;
+        if (replicated->insertsKeepOneCopyOfNestedRows())
+            large_values = replicated;
+        else
+            has_short_values = true;
     }
 
-    if (column.indexes.empty())
+    if (!has_short_values)
+        return large_values ? large_values : sources.front();
+    if (!large_values)
+        return nullptr;
+
+    /// A replicated destination accepts both plain and indexed sources. For example,
+    /// a block of short strings should not force the merge to copy a 4 KiB value
+    /// hundreds of times. Keep indexes when the bytes saved by the insertion cache
+    /// outweigh the payload that could otherwise use the faster bulk copy.
+    double saved = 0;
+    double copied = 0;
+    for (const auto * source : sources)
+    {
+        const auto * replicated = typeid_cast<const ColumnReplicated *>(source);
+        const double expanded = static_cast<double>(source->estimateByteSizeOfFull());
+
+        /// The cache starts empty for each output block. If a merge scatters eight
+        /// copies over sixteen blocks, most blocks will see at most one of them.
+        const double rows_per_block = block_fraction * static_cast<double>(source->size());
+        if (replicated && replicated->insertsKeepOneCopyOfNestedRows()
+            && rows_per_block >= static_cast<double>(replicated->getNestedColumn()->size()))
+            saved += expanded - static_cast<double>(replicated->getNestedColumn()->byteSize());
+        else
+            copied += expanded;
+    }
+    return saved > copied ? large_values : nullptr;
+}
+
+void MergeSorter::ColumnWriter::addDeferredColumn(size_t position, Sources sources, double block_fraction)
+{
+    auto & column = deferred_columns.emplace_back(DeferredColumn{position, std::move(sources), {}});
+    if (const auto * prototype = directCopyPrototype(column.sources, block_fraction))
     {
         prototypes[position] = prototype;
         return;
     }
 
-    /// Gather short values into a plain output column. Only the selected rows
+    /// Gather values into a plain output column. Only the selected rows
     /// are expanded, even when the merge stops early because of a `LIMIT`.
+    column.indexes.resize(column.sources.size());
     for (size_t i = 0; i < column.sources.size(); ++i)
     {
         if (const auto * indexed = typeid_cast<const ColumnReplicated *>(column.sources[i]))
@@ -203,13 +233,18 @@ size_t MergeSorter::ColumnWriter::estimateOutputBytes() const
     /// a 512-byte string repeated eight times becomes 4096 bytes of string data.
     for (const auto & column : deferred_columns)
     {
-        for (size_t i = 0; i < column.indexes.size(); ++i)
+        const bool replicated_output = prototypes[column.position]->isReplicated();
+        if (column.indexes.empty() && !replicated_output)
+            continue;
+
+        for (const auto & input : inputs)
         {
-            if (!column.indexes[i])
+            const auto * source = typeid_cast<const ColumnReplicated *>(input.getColumns()[column.position].get());
+            if (!source || (replicated_output && source->insertsKeepOneCopyOfNestedRows()))
                 continue;
 
-            const auto & source = inputs[i].getColumns()[column.position];
-            bytes -= source->allocatedBytes();
+            /// A mixed replicated output still copies short values, but keeps the indexes.
+            bytes -= replicated_output ? source->getNestedColumn()->allocatedBytes() : source->allocatedBytes();
             if (common::addOverflow(bytes, source->estimateByteSizeOfFull(), bytes))
                 return std::numeric_limits<size_t>::max();
         }
@@ -361,7 +396,8 @@ MergeSorter::MergeSorter(
     const bool has_replicated_keys = prepareSortKeys(*header, description);
     queue_variants = SortQueueVariants(*header, description, has_replicated_keys);
 
-    writer = std::make_unique<ColumnWriter>(chunks, total_input_rows);
+    const size_t max_output_rows = limit && mode != Mode::WithTies ? std::min<size_t>(limit, max_merged_block_size) : max_merged_block_size;
+    writer = std::make_unique<ColumnWriter>(chunks, total_input_rows, max_output_rows);
     if (preferred_block_bytes)
         max_merged_block_size = calculateMaxMergedBlockSize(
             max_merged_block_size, preferred_block_bytes, total_input_rows, writer->estimateOutputBytes());

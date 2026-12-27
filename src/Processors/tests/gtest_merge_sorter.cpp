@@ -391,6 +391,39 @@ TEST(MergeSorter, MixedPayloadAcrossOutputBlocks)
     EXPECT_EQ(row, 601);
 }
 
+TEST(MergeSorter, MixedReplicatedPayloadSizes)
+{
+    const auto header = std::make_shared<const Block>(Block{
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "payload")});
+
+    /// Alternate the sources. Reusing the long value requires finding it again
+    /// after inserting a short value. When both sizes are close, bulk copies win.
+    for (size_t short_size : {16, 768})
+    {
+        const String short_value(short_size, 's');
+        const String long_value(1024, 'l');
+        Chunks chunks;
+        for (UInt64 source : {0u, 1u})
+        {
+            auto keys = ColumnUInt64::create();
+            keys->getData() = {source, source + 2};
+            auto values = ColumnString::create();
+            values->insert(source ? long_value : short_value);
+            auto payload = ColumnReplicated::create(MutableColumnPtr(std::move(values)), ColumnUInt8::create(2, UInt8{0}));
+            chunks.emplace_back(Columns{std::move(keys), std::move(payload)}, 2);
+        }
+
+        MergeSorter sorter(header, std::move(chunks), ascending(), 4, 0);
+        auto chunk = sorter.read();
+        ASSERT_EQ(chunk.getNumRows(), 4);
+        const auto & payload = chunk.getColumns().back();
+        EXPECT_EQ(payload->isReplicated(), short_size == 16);
+        for (size_t row = 0; row < 4; ++row)
+            EXPECT_EQ(payload->getDataAt(row), row % 2 ? long_value : short_value);
+    }
+}
+
 TEST(MergeSorter, ConstantSparseAndReplicatedColumns)
 {
     const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
@@ -424,22 +457,29 @@ TEST(MergeSorter, PreferredBytesAccountForExpandedPayload)
         ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
         ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "payload")});
 
-    /// Each input stores one 512-byte value. The merged payload stores a copy per
-    /// row, so a 64 KiB target should produce a block of about 128 rows.
-    Chunks chunks;
-    for (char value : {'a', 'b'})
+    /// Two short inputs expand to about 512 bytes per row, so a 64 KiB block
+    /// holds about 128 rows. With one large input the short one still expands,
+    /// even though the output can retain indexes for the large values.
+    for (const size_t second_width : {512, 4096})
     {
-        auto strings = ColumnString::create();
-        strings->insert(String(512, value));
-        auto payload = ColumnReplicated::create(MutableColumnPtr(std::move(strings)), ColumnUInt8::create(1024, UInt8{0}));
-        chunks.emplace_back(Columns{ColumnUInt64::create(1024, 1), std::move(payload)}, 1024);
-    }
+        Chunks chunks;
+        for (char value : {'a', 'b'})
+        {
+            auto strings = ColumnString::create();
+            strings->insert(String(value == 'a' ? 512 : second_width, value));
+            auto payload = ColumnReplicated::create(MutableColumnPtr(std::move(strings)), ColumnUInt8::create(1024, UInt8{0}));
+            chunks.emplace_back(Columns{ColumnUInt64::create(1024, value == 'a' ? 1 : 2), std::move(payload)}, 1024);
+        }
 
-    MergeSorter sorter(header, std::move(chunks), ascending(), 1024, 0, MergeSorter::Mode::PreserveRows, 64 * 1024);
-    EXPECT_EQ(sorter.getMaxMergedBlockSize(), MergeSorter::MIN_BYTE_SIZED_BLOCK_ROWS);
-    const auto first = sorter.read();
-    ASSERT_EQ(first.getNumRows(), MergeSorter::MIN_BYTE_SIZED_BLOCK_ROWS);
-    EXPECT_EQ(first.getColumns().back()->getDataAt(0), String(512, 'a'));
+        MergeSorter sorter(header, std::move(chunks), ascending(), 1024, 0, MergeSorter::Mode::PreserveRows, 64 * 1024);
+        if (second_width == 512)
+            EXPECT_EQ(sorter.getMaxMergedBlockSize(), MergeSorter::MIN_BYTE_SIZED_BLOCK_ROWS);
+        else
+            EXPECT_LE(sorter.getMaxMergedBlockSize(), 256);
+        const auto first = sorter.read();
+        ASSERT_EQ(first.getNumRows(), sorter.getMaxMergedBlockSize());
+        EXPECT_EQ(first.getColumns().back()->getDataAt(0), String(512, 'a'));
+    }
 }
 
 TEST(MergeSorter, PreferredBytesRespectTheRowLimit)
