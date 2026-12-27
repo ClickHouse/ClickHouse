@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -72,11 +73,10 @@ enum class Stage : uint8_t
 constexpr size_t stages_count = 4;
 
 /// Whether the predicate holds for the storage of a table or of a table function in the tree, the subqueries included.
-template <typename Predicate>
-class AnyStorageVisitor : public InDepthQueryTreeVisitor<AnyStorageVisitor<Predicate>, true>
+class AnyStorageVisitor : public InDepthQueryTreeVisitor<AnyStorageVisitor, true>
 {
 public:
-    explicit AnyStorageVisitor(Predicate predicate_)
+    explicit AnyStorageVisitor(std::function<bool(const IStorage &)> predicate_)
         : predicate(std::move(predicate_))
     {
     }
@@ -98,7 +98,7 @@ public:
     bool found = false;
 
 private:
-    Predicate predicate;
+    std::function<bool(const IStorage &)> predicate;
 };
 
 /// Whether an expression of a key of a table calls a function that can be fused.
