@@ -6,6 +6,9 @@
 -- `CREATE TABLE ... CLONE AS` and `CREATE TABLE ... AS SELECT` populate a table under a temporary name.
 -- The table must get the same path in Keeper as if it was created under its final name.
 
+-- `CLONE AS` requires the same sorting key, and this setting would reverse only the key of `src`.
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS src;
 DROP TABLE IF EXISTS cloned;
 DROP TABLE IF EXISTS selected;
