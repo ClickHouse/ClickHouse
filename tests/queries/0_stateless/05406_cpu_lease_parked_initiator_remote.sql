@@ -1,9 +1,9 @@
 -- Tags: no-parallel
--- no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time.
+-- no-parallel: the server allows only one CPU resource at a time.
 
 DROP WORKLOAD IF EXISTS 05406_wl;
 DROP RESOURCE IF EXISTS 05406_cpu;
-CREATE RESOURCE 05406_cpu (MASTER THREAD, WORKER THREAD);
+CREATE RESOURCE 05406_cpu (CONSUME CPU);
 CREATE WORKLOAD 05406_wl SETTINGS max_concurrent_threads = 1;
 
 -- The shard runs on this server under the same workload. While the initiator waits for it, its parked threads must

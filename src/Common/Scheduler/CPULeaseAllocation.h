@@ -91,10 +91,6 @@ using CPULeaseAllocationPtr = std::shared_ptr<CPULeaseAllocation>;
  *    - Master threads is never downscaled, but can be preempted.
  *    - When resource request is done for a renewal, the thread can still run for
  *      a while without an acquired slot to avoid unnecessary preemptions.
- *  - Although master thread is never downscaled, its request follows the same logic
- *    as worker requests and lives in the same circular buffer. It has a marker meaning
- *    that is should be enqueued into its own queue (which may be the same of different
- *    from queue for worker requests).
  *  - Thread acquired though acquire() call is granted immediately (master thread)
  *    to avoid delay, request is enqueued in the background.
  *  - If consumed CPU exceeds granted and requests (not yet granted) CPU,
@@ -153,8 +149,6 @@ private:
 
         CPULeaseAllocation * lease = nullptr;
         ResourceCost max_consumed = 0; /// Maximum consumption value for this request before it should be finished
-        bool is_master_slot = false; /// (true) master or (false) worker slot
-        bool is_noncompeting = false; /// Noncompeting slot has `ResourceLink::queue == nullptr` and is granted immediately w/o scheduling
     };
 
 public:
@@ -164,8 +158,7 @@ public:
     /// the master thread count (typically 1) and grow the ceiling later via `setMax`.
     CPULeaseAllocation(
         SlotCount max_threads_,
-        ResourceLink master_link_,
-        ResourceLink worker_link_,
+        ResourceLink link_,
         CPULeaseSettings settings = {},
         SlotCount initial_max_slots_ = 0);
     ~CPULeaseAllocation() override;
@@ -258,8 +251,7 @@ private:
     void finishConsumedRequests(std::unique_lock<std::mutex> & lock);
 
     /// Enqueue a resource request to the scheduler if necessary.
-    /// Returns true if request is enqueued, false if it is noncompeting and should be granted immediately.
-    bool schedule(std::unique_lock<std::mutex> & lock);
+    void schedule(std::unique_lock<std::mutex> & lock);
 
     /// Thread stops and completely releases its lease.
     void release(Lease & lease);
@@ -267,9 +259,6 @@ private:
     /// Configuration
     const SlotCount max_threads; /// Max number of threads (and allocated slots)
     const CPULeaseSettings settings;
-    /// Parking gives back the oldest request, which may be a master or a worker one,
-    /// so it requires the master and worker threads to use the same resource
-    const bool parking_supported;
     LoggerPtr log;
 
     /// Protects all the fields below
@@ -383,13 +372,13 @@ private:
     class RequestChain
     {
     public:
-        RequestChain(CPULeaseAllocation * lease, size_t max_threads_, ResourceLink master_link_, ResourceLink worker_link_);
+        RequestChain(CPULeaseAllocation * lease, size_t max_threads_, ResourceLink link_);
         void finish();
         /// Finishes the oldest of `consuming` requests in consumption state, but gives back the latest expiry:
         /// the remaining requests take the earliest ones
         void finishKeepingEarliest(size_t consuming);
         void granted();
-        bool enqueue(ResourceCost cost, ResourceCost max_consumed_);
+        void enqueue(ResourceCost cost, ResourceCost max_consumed_);
         /// Returns true if the pending request was removed before the scheduler processed it
         bool cancel(std::unique_lock<std::mutex> & lock);
         void scheduled();
@@ -401,8 +390,7 @@ private:
 
     private:
         // Configuration
-        const ResourceLink master_link; /// Resource link to use for master thread resource requests
-        const ResourceLink worker_link; /// Resource link to use for worker threads resource requests
+        const ResourceLink link; /// Resource link to use for resource requests of all threads
 
         // Current state
         using Requests = std::vector<Request>;
@@ -410,7 +398,6 @@ private:
         Requests::iterator head; /// Next request to be enqueued
         Requests::iterator tail; /// Next request to be finished
         bool enqueued = false; /// True if the next request is already enqueued to the scheduler
-        bool request_master_slot = true; /// The next request should use (true) master_link or (false) worker_link
 
         // Bumped on every detach; several parking threads may wait in `cancel` at once
         std::condition_variable cancel_cv;

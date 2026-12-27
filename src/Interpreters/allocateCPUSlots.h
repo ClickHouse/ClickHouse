@@ -16,7 +16,7 @@ struct CPUSlotPreemptionCallbacks
 };
 
 /// Allocates CPU slots for `num_threads` threads of the current query: from the workload scheduler if a CPU resource
-/// is defined (`CREATE RESOURCE ... (MASTER THREAD | WORKER THREAD)`), from `ConcurrencyControl` otherwise.
+/// is defined (`CREATE RESOURCE ... (CONSUME CPU)`), from `ConcurrencyControl` otherwise.
 /// The first slot, taken with `acquire`, is the one of the master thread, the others are taken with `tryAcquire`.
 ///
 /// `lazy_allocation`: request only the slot of the master thread, the others are requested with `setMax`.

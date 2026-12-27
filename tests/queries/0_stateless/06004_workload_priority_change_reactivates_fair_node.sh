@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-parallel
-# no-parallel: the server allows only one MASTER THREAD / WORKER THREAD resource at a time
+# no-parallel: the server allows only one CPU resource at a time
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -53,7 +53,7 @@ function print_priority_active_children()
 }
 
 timeout $CALL_TIMEOUT $CLICKHOUSE_CLIENT -nm -q "
-CREATE RESOURCE $resource (MASTER THREAD, WORKER THREAD);
+CREATE RESOURCE $resource (CONSUME CPU);
 CREATE WORKLOAD $all SETTINGS max_concurrent_threads = 1;
 CREATE WORKLOAD $a IN $all;
 CREATE WORKLOAD $b IN $all;
