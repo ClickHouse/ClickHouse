@@ -2638,20 +2638,23 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
 
     std::erase_if(detached_parts, [&](const DetachedPartInfo & detached_part_info)
     {
-        const auto volume = std::make_shared<SingleDiskVolume>("volume_" + detached_part_info.dir_name, detached_part_info.disk);
-        auto part = getDataPartBuilder(entry.new_part_name, volume, pathToGenericString(fs::path(DETACHED_DIR_NAME) / detached_part_info.dir_name), getReadSettings(), PartDirIntent::OpenExisting)
-                    .withPartFormatFromDisk()
-                    .build();
-
+        MutableDataPartPtr part;
         try
         {
+            /// Opening the part already reads from it (e.g. the index of a packed part), so a damaged
+            /// candidate must be excluded here as well, to let the entry fall back to a fetch.
+            const auto volume = std::make_shared<SingleDiskVolume>("volume_" + detached_part_info.dir_name, detached_part_info.disk);
+            part = getDataPartBuilder(entry.new_part_name, volume, pathToGenericString(fs::path(DETACHED_DIR_NAME) / detached_part_info.dir_name), getReadSettings(), PartDirIntent::OpenExisting)
+                       .withPartFormatFromDisk()
+                       .build();
+
             Expect404ResponseScope scope; // 404 is not an error
             part->loadChecksums(true);
         }
         catch (...)
         {
             tryLogCurrentException(log,
-                fmt::format("data race is possible when reading checksums.txt from detached part or part does not have a file checksums.txt, part {} is ignored", detached_part_info.dir_name));
+                fmt::format("data race is possible when reading checksums.txt from detached part or the part cannot be opened, part {} is ignored", detached_part_info.dir_name));
             return true;
         }
 
@@ -2689,9 +2692,16 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
             .withPartFormatFromDisk()
             .build();
 
+        /// A replica-local entry (queued by `cloneReplica` for a fresh or restored replica) asks for the part
+        /// registered in Keeper under this very name. A candidate stored under that name with matching checksums
+        /// is that part, so it keeps its `_block_number` and `_block_offset`: patch parts of lightweight updates
+        /// address rows by them. Other entries (`ALTER TABLE ATTACH`, moves between shards) give the part
+        /// a new identity, so these columns are invalidated, as on the replica which created the entry.
+        const bool keeps_registered_identity = isReplicaLocalAttachEntry(entry) && detached_part_info.dir_name == entry.new_part_name;
+
         try
         {
-            loadPartAndFixMetadataImpl(part, getContext());
+            loadPartAndFixMetadataImpl(part, getContext(), /* invalidate_system_columns= */ !keeps_registered_identity);
             bool is_broken_projection = false;
             checkDataPart(
                 part, /* require_checksums= */ true, is_broken_projection,
@@ -2754,6 +2764,12 @@ MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFo
     }
 
     return {};
+}
+
+bool StorageReplicatedMergeTree::isReplicaLocalAttachEntry(const LogEntry & entry)
+{
+    /// Entries of `ALTER TABLE ATTACH` have `source_replica`, entries of moves between shards have `log_entry_id`.
+    return entry.type == LogEntry::ATTACH_PART && entry.source_replica.empty() && entry.log_entry_id.empty();
 }
 
 bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
@@ -2859,7 +2875,7 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
                 /// Keep the backup candidate on a failed commit instead of scheduling it for deletion.
                 transaction.rollbackPartsToTemporaryState();
                 if (part->getDataPartStorage().getParentDirectory() != DETACHED_DIR_NAME)
-                    part->renameTo(fs::path(DETACHED_DIR_NAME) / renamed_parts.old_and_new_names.front().new_dir, false);
+                    part->renameTo(pathToGenericString(fs::path(DETACHED_DIR_NAME) / renamed_parts.old_and_new_names.front().new_dir), false);
                 throw;
             }
 
@@ -2872,6 +2888,11 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
 
             return true;
         }
+
+        /// A replica-local entry is queued instead of `GET_PART`, so the fallback fetch obeys the same policy.
+        String postpone_reason;
+        if (isReplicaLocalAttachEntry(entry) && queue.isFetchPostponedByMinPartLevel(entry, postpone_reason))
+            throw Exception(ErrorCodes::ABORTED, "Didn't find valid local part for {}. {}", entry.new_part_name, postpone_reason);
 
         LOG_TRACE(log, "Didn't find valid local part for {} ({}), will fetch it from other replica",
             entry.new_part_name,

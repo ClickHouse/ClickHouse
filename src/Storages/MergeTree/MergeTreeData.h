@@ -2061,7 +2061,9 @@ private:
     mutable IndexSize primary_index_size;
 
 protected:
-    void loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr local_context) const;
+    /// `invalidate_system_columns` is false only when the part keeps its original identity, so its stored
+    /// `_block_number` and `_block_offset` stay valid.
+    void loadPartAndFixMetadataImpl(MergeTreeData::MutableDataPartPtr part, ContextPtr local_context, bool invalidate_system_columns = true) const;
 
     void unregisterFromMergeSelection(const MergeTreeSettingsPtr & settings);
 

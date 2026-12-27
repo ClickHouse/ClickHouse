@@ -200,3 +200,84 @@ def test_bootstrap_after_all_existing_replicas_die(started_cluster):
         node.start_clickhouse()
     for node in (*old_nodes, *new_nodes):
         node.query(f"DROP TABLE {table} SYNC")
+
+
+def create_seed_pair(table, zk_path, settings):
+    source, destination = old_nodes[1], new_nodes[1]
+    source.query(
+        f"CREATE TABLE {table} (k UInt64, v UInt64) "
+        f"ENGINE = ReplicatedMergeTree('{zk_path}', 'source') ORDER BY k SETTINGS {settings};"
+        f"SYSTEM STOP MERGES {table}"
+    )
+    return source, destination
+
+
+def create_seeded_destination(destination, table, zk_path, settings, parts, backup):
+    destination.query(
+        f"CREATE TABLE {table} (k UInt64, v UInt64) "
+        f"ENGINE = ReplicatedMergeTree('{zk_path}', 'destination') ORDER BY k "
+        f"SETTINGS {settings}, max_postpone_time_for_failed_replicated_tasks_ms = 0;"
+        f"SYSTEM STOP FETCHES {table};"
+        f"SYSTEM STOP MERGES {table}"
+    )
+    assert_eq_with_retry(
+        destination,
+        f"SELECT count() FROM system.replication_queue WHERE database = 'default' AND table = '{table}'",
+        f"{len(parts)}",
+        retry_count=120,
+    )
+    stage_backup(destination, table, parts, backup)
+
+
+def test_seed_keeps_row_identity(started_cluster):
+    # A merged seed keeps its `_block_number` and `_block_offset`, so later lightweight updates apply to it.
+    table = "seed_identity"
+    zk_path = "/clickhouse/tables/reuse_detached_seed_identity"
+    settings = "enable_block_number_column = 1, enable_block_offset_column = 1, min_bytes_for_wide_part = 0"
+    source, destination = create_seed_pair(table, zk_path, settings)
+    source.query(f"INSERT INTO {table} VALUES (1, 10)")
+    source.query(f"INSERT INTO {table} VALUES (2, 20)")
+    source.query(f"SYSTEM START MERGES {table}")
+    source.query(f"OPTIMIZE TABLE {table} FINAL")
+    source.query(f"SYSTEM STOP MERGES {table}; SYSTEM STOP REPLICATED SENDS {table}")
+    parts = active_parts(source, table)
+    assert len(parts) == 1
+    backup = backup_parts(source, table, parts)
+
+    create_seeded_destination(destination, table, zk_path, settings, parts, backup)
+    fetches = successful_fetches(destination)
+    destination.query(f"SYSTEM START FETCHES {table}; SYSTEM SYNC REPLICA {table}")
+    assert active_parts(destination, table) == parts
+    assert successful_fetches(destination) == fetches
+
+    source.query(
+        f"UPDATE {table} SET v = 200 WHERE k = 2 SETTINGS enable_lightweight_update = 1;"
+        f"SYSTEM START REPLICATED SENDS {table}"
+    )
+    destination.query(f"SYSTEM SYNC REPLICA {table}")
+    assert destination.query(f"SELECT k, v FROM {table} ORDER BY k") == "1\t10\n2\t200\n"
+
+    for node in (source, destination):
+        node.query(f"DROP TABLE {table} SYNC")
+
+
+def test_unreadable_seed_falls_back_to_fetch(started_cluster):
+    # A seed that cannot even be opened (a truncated packed part) is skipped, and the part is fetched.
+    table = "seed_unreadable"
+    zk_path = "/clickhouse/tables/reuse_detached_seed_unreadable"
+    settings = "min_bytes_for_full_part_storage = 1073741824"
+    source, destination = create_seed_pair(table, zk_path, settings)
+    source.query(f"INSERT INTO {table} VALUES (1, 10); SYSTEM STOP REPLICATED SENDS {table}")
+    parts = active_parts(source, table)
+    backup = backup_parts(source, table, parts)
+
+    create_seeded_destination(destination, table, zk_path, settings, parts, backup)
+    packed = os.path.join(table_path(destination, table), "detached", parts[0], "data.packed")
+    destination.exec_in_container(["truncate", "--size=0", packed], user="root")
+    source.query(f"SYSTEM START REPLICATED SENDS {table}")
+    destination.query(f"SYSTEM START FETCHES {table}; SYSTEM SYNC REPLICA {table}")
+    assert destination.query(f"SELECT k, v FROM {table}") == "1\t10\n"
+    assert active_parts(destination, table) == parts
+
+    for node in (source, destination):
+        node.query(f"DROP TABLE {table} SYNC")

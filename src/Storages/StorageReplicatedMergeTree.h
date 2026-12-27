@@ -689,6 +689,10 @@ private:
     MutableDataPartPtr attachPartHelperFoundValidPart(
         const LogEntry & entry, PartsTemporaryRename & rename_parts, bool exact_part_name = false) const;
 
+    /// Whether `entry` is an `ATTACH_PART` queued by this replica itself (by `cloneReplica`) for a part registered
+    /// in Keeper under the same name, rather than one from the shared log which gives the part a new identity.
+    static bool isReplicaLocalAttachEntry(const LogEntry & entry);
+
     void executeDropRange(const LogEntry & entry);
 
     /// Wait for parts in PreActive state within the drop range to finish committing.
