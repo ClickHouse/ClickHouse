@@ -1044,7 +1044,8 @@ static bool writeMetadataFiles(
     std::optional<ChunkPartitioner> & chunk_partitioner,
     SharedHeader data_sample_block,
     const DeletionVectors * deletion_vectors,
-    const PersistentTableComponents & persistent_table_components)
+    const PersistentTableComponents & persistent_table_components,
+    const Iceberg::IcebergPathFromMetadata & previous_metadata_file_path)
 {
     auto delete_sample_block = std::make_shared<const Block>(getPositionDeleteFileSampleBlock());
 
@@ -1107,7 +1108,7 @@ static bool writeMetadataFiles(
 
     auto result = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
         filename_generator,
-        metadata_info.path,
+        previous_metadata_file_path,
         parent_snapshot,
         /* added_files */ data_files_count,
         /* added_records */ data_rows,
@@ -1469,6 +1470,7 @@ void mutate(
         filename_generator.setCompressionMethod(compression_method);
 
         auto metadata = deepCopy(getMetadataJSONObject(metadata_path, object_storage, persistent_table_components.metadata_cache, context, log, persistent_table_components.table_uuid));
+        auto previous_metadata_path = persistent_table_components.path_resolver.reverseResolve(metadata_path);
         const bool write_statistics
             = shouldWriteIcebergTableStatisticsNdv(context, catalog) && canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(metadata);
 
@@ -1594,7 +1596,8 @@ void mutate(
                     chunk_partitioner,
                     addRowLineageColumns(sample_block),
                     &deletion_vectors,
-                    persistent_table_components))
+                    persistent_table_components,
+                    previous_metadata_path))
                 continue;
             break;
         }
@@ -1651,7 +1654,8 @@ void mutate(
                 chunk_partitioner,
                 sample_block,
                 /* deletion_vectors */ nullptr,
-                persistent_table_components))
+                persistent_table_components,
+                previous_metadata_path))
             continue;
         break;
     }

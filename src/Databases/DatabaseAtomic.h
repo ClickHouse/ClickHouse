@@ -48,7 +48,7 @@ public:
             bool exchange,
             bool dictionary) override;
 
-    void dropTable(ContextPtr context, const String & table_name, bool sync) override;
+    void dropTable(ContextPtr context, const String & table_name, bool sync, bool if_exists) override;
     void dropTableImpl(ContextPtr context, const String & table_name, bool sync);
 
     ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & name) const override;

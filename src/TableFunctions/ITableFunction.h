@@ -145,6 +145,8 @@ public:
     /// query do not register anything.
     virtual String getUsedNamedCollectionName() const { return {}; }
 
+    /// Whether `DROP TABLE` can delete the data of the returned storage (see `data_lake_delete_data_on_drop`).
+    [[nodiscard]] virtual bool canDeleteDataOnDrop() const { return false; }
     /// The `ASTStorage` (`ENGINE = E(...)`) that creates the same table as `CREATE TABLE ... AS` this call, built from
     /// the values `parseArguments` resolved; nullptr if there is none.
     virtual ASTPtr getTableEngineDefinition() const { return nullptr; }

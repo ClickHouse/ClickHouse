@@ -27,8 +27,9 @@ struct SnapshotRemovals
 
 Int32 getLastAssignedFieldId(const Poco::JSON::Object::Ptr & metadata_object);
 
-/// Appends `metadata_file` to `metadata-log` and drops the oldest entries so that at most `max_entries` remain.
-/// The table property `write.metadata.previous-versions-max` takes precedence over `max_entries`.
+/// Appends `metadata_file`, the metadata file being written, to `metadata-log` and drops the oldest entries so that
+/// at most `max_entries` remain. The table property `write.metadata.previous-versions-max` takes precedence over
+/// `max_entries`; as it counts the previous metadata files, the log keeps one entry more than its value.
 void appendToMetadataLog(Poco::JSON::Object::Ptr metadata_object, const String & metadata_file, Int64 timestamp, std::optional<UInt64> max_entries);
 
 class MetadataGenerator
@@ -54,7 +55,7 @@ public:
 
     NextMetadataResult generateNextMetadata(
         FileNamesGenerator & generator,
-        const Iceberg::IcebergPathFromMetadata & metadata_file_path,
+        const Iceberg::IcebergPathFromMetadata & previous_metadata_file_path,
         Int64 parent_snapshot_id,
         Int64 added_files,
         Int64 added_records,

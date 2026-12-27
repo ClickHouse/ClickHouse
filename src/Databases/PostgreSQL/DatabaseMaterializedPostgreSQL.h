@@ -68,7 +68,7 @@ public:
 
     StoragePtr detachTable(ContextPtr context, const String & table_name) override;
 
-    void dropTable(ContextPtr local_context, const String & name, bool sync) override;
+    void dropTable(ContextPtr local_context, const String & name, bool sync, bool if_exists) override;
 
     /// A DROP must also drop the nested table and update the replication state, which needs the storage.
     ASTPtr tryGetCreateQueryOfTableFailedToLoad(const String & /*name*/) const override { return nullptr; }
