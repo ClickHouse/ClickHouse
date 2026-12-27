@@ -154,22 +154,22 @@ def test_async_insert_acknowledged_after_flush():
     assert get_async_insert_query_count() == async_insert_queries_before + 2
 
 
-def test_async_insert_no_acknowledgement_on_failure():
-    # Every bucket of samples goes to its own partition of the samples table, and the request limits
-    # an insert block to one partition, so a request with two samples in different buckets fails.
-    node.query(
-        "CREATE TABLE prometheus ENGINE=TimeSeries "
-        "SAMPLES INNER ENGINE=AggregatingMergeTree PARTITION BY bucket ORDER BY (id, bucket)"
-    )
+@pytest.mark.parametrize("wait_for_async_insert", [0, 1])
+def test_async_insert_no_acknowledgement_on_failure(wait_for_async_insert):
+    create_table_with_partition_per_bucket()
+    before = get_async_insert_query_count()
 
-    time_series = [({"__name__": "async_metric"}, {1724112000: 1.5, 1724115601: 2.5})]
+    time_series = [({"__name__": "async_metric"}, TWO_BUCKETS)]
     response = get_response_to_remote_write(
         node.ip_address,
         9093,
-        "/write?async_insert=1&max_partitions_per_insert_block=1",
+        f"/write?async_insert=1&wait_for_async_insert={wait_for_async_insert}"
+        "&max_partitions_per_insert_block=1",
         convert_time_series_to_protobuf(time_series),
     )
 
+    # Remote write must report a failed flush even with wait_for_async_insert=0.
+    assert get_async_insert_query_count() == before + 1
     assert not response.ok
     assert "TOO_MANY_PARTS" in response.text
     assert node.query("SELECT count() FROM timeSeriesSamples(prometheus)") == "0\n"
