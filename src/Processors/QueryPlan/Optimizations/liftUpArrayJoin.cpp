@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
+#include <Functions/FunctionsMiscellaneous.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -22,6 +23,54 @@ static bool consumesArray(const ActionsDAG::Node & node)
 {
     return node.type == ActionsDAG::ActionType::FUNCTION && !WhichDataType(node.result_type).isFunction()
         && std::ranges::any_of(node.children, [](const auto * child) { return isArray(child->result_type); });
+}
+
+/// A lambda with only constant captures can also be folded into a constant ColumnFunction.
+/// Check the original body, before compilation hides individual operations.
+static bool isSafeArrayLambda(const ActionsDAG::Node & lambda)
+{
+    if (!std::ranges::all_of(lambda.children, [](const auto * child) { return child->type == ActionsDAG::ActionType::COLUMN; }))
+        return false;
+
+    const ActionsDAG * body = nullptr;
+    if (const auto * capture = typeid_cast<const FunctionCapture *>(lambda.function_base.get()))
+        body = &capture->getActionsDAGForSemanticAnalysis();
+    else if (const auto * constant = typeid_cast<const ColumnConst *>(lambda.column.get()))
+    {
+        const auto * function = typeid_cast<const ColumnFunction *>(&constant->getDataColumn());
+        if (function && std::ranges::all_of(function->getCapturedColumns(), [](const auto & arg) { return arg.column->isConst(); }))
+        {
+            if (const auto * expression = typeid_cast<const FunctionExpression *>(function->getFunction().get()))
+                body = &expression->getActionsDAGForSemanticAnalysis();
+        }
+    }
+
+    if (!body)
+        return false;
+    for (const auto & node : body->getNodes())
+    {
+        if (!isNativeNumber(node.result_type) && !isString(node.result_type))
+            return false;
+        if (node.type == ActionsDAG::ActionType::INPUT || node.type == ActionsDAG::ActionType::COLUMN || node.type == ActionsDAG::ActionType::ALIAS)
+            continue;
+        if (node.type != ActionsDAG::ActionType::FUNCTION)
+            return false;
+
+        /// canThrow can fall back to a short-circuit heuristic. Restrict it to
+        /// simple arithmetic, and handle ordinary integer conversions explicitly.
+        const auto name = node.function_base->getName();
+        if (node.children.size() == 1 && isNativeInteger(node.children.front()->result_type)
+            && isNativeInteger(node.result_type) && name == "to" + node.result_type->getName())
+            continue;
+        if (name == "length" && node.children.size() == 1 && isString(node.children.front()->result_type))
+            continue;
+        /// Native negation wraps without throwing, unlike decimal negation.
+        if (name == "negate" && node.children.size() == 1 && isNativeNumber(node.children.front()->result_type))
+            continue;
+        if ((name != "plus" && name != "minus" && name != "multiply") || node.functionCanThrow())
+            return false;
+    }
+    return true;
 }
 
 static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & dag, NodeSet & split_nodes, bool & filter_empty)
@@ -109,27 +158,35 @@ static bool findProjectionToLift(const ArrayJoinStep & step, const ActionsDAG & 
             split_nodes.insert(node);
     }, is_short_circuit);
 
-    /// Across a short-circuit boundary lift only the complete, non-throwing
-    /// array[Reverse]Sort(input)[1] pattern. Moving just the sort would replicate
-    /// its array. Computed arguments, sort lambdas and other indexes stay guarded.
+    /// Across a guard only lift a complete scalar result. A computed array
+    /// could throw, and multiple arrays could fail length validation.
     for (const auto & node : dag.getNodes())
     {
-        if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2 || node.function_base->getName() != "arrayElement")
+        if (node.type != ActionsDAG::ActionType::FUNCTION)
             continue;
-        const auto * sort = node.children[0];
-        const auto * index = node.children[1];
-        if (sort->type != ActionsDAG::ActionType::FUNCTION || sort->children.size() != 1
-            || (sort->function_base->getName() != "arraySort" && sort->function_base->getName() != "arrayReverseSort"))
+        const auto * operation = &node;
+        const auto name = node.function_base->getName();
+        if (name == "arrayElement" && node.children.size() == 2)
+        {
+            operation = node.children.front();
+            const auto * index = node.children.back();
+            if (operation->type != ActionsDAG::ActionType::FUNCTION
+                || (operation->function_base->getName() != "arraySort" && operation->function_base->getName() != "arrayReverseSort")
+                || index->type != ActionsDAG::ActionType::COLUMN || !isNativeInteger(index->result_type)
+                || !index->column || !index->column->isConst() || index->column->getInt(0) == 0)
+                continue;
+        }
+        else if (name != "arrayMin" && name != "arrayMax" && name != "arraySum" && name != "arrayAvg")
             continue;
 
-        const auto * input = sort->children.front();
-        if (input->type != ActionsDAG::ActionType::INPUT || is_joined_input(input)
-            || index->type != ActionsDAG::ActionType::COLUMN || !isNativeInteger(index->result_type)
-            || !index->column || !index->column->isConst() || index->column->getInt(0) != 1)
+        const auto & args = operation->children;
+        if (args.size() != 1 && (args.size() != 2 || !isSafeArrayLambda(*args.front())))
             continue;
-
+        const auto * input = args.back();
+        if (input->type != ActionsDAG::ActionType::INPUT || is_joined_input(input))
+            continue;
         const auto * array = typeid_cast<const DataTypeArray *>(input->result_type.get());
-        if (array && isNativeNumber(array->getNestedType()))
+        if (array && (isNativeNumber(array->getNestedType()) || isString(array->getNestedType())))
             split_nodes.insert(&node);
     }
 

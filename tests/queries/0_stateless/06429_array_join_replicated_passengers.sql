@@ -279,3 +279,35 @@ FROM aj_map_rows LEFT ARRAY JOIN m AS item, a AS x;
 SELECT sum(if(item = 0, 0, arrayReverseSort(arrayMap(k -> intDiv(10, k), keys))[1]))
 FROM aj_sort_empty ARRAY JOIN items AS item
 SETTINGS short_circuit_function_evaluation = 'force_enable';
+
+-- Each guarded expression should run in a bounded number of calls even on a large row.
+SET max_threads = 1;
+SET log_queries = 1;
+SET log_queries_probability = 1;
+SET log_queries_min_query_duration_ms = 0;
+SET log_profile_events = 1;
+SET short_circuit_function_evaluation = 'force_enable';
+SELECT sum(if(item % 2, arrayMax(items), 0))
+FROM aj_sort_work ARRAY JOIN items AS item SETTINGS log_comment = '06429_guarded_max';
+SELECT sum(if(item % 2, arraySort(x -> -toInt64(x), items)[1], 0))
+FROM aj_sort_work ARRAY JOIN items AS item SETTINGS log_comment = '06429_guarded_lambda';
+CREATE TEMPORARY TABLE aj_strings (items Array(UInt64), keys Array(String));
+INSERT INTO aj_strings SELECT range(50000), arrayMap(x -> toString(x), range(50000));
+SELECT countIf(if(item % 2, arraySort(keys)[1], '') = '0')
+FROM aj_strings ARRAY JOIN items AS item SETTINGS log_comment = '06429_guarded_string';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+    AND log_comment IN ('06429_guarded_max', '06429_guarded_lambda', '06429_guarded_string')
+GROUP BY log_comment ORDER BY log_comment;
+
+-- A skipped row has a zero key. Selecting that row must still throw.
+SELECT sum(if(item = 0, 0, arrayMax(k -> intDiv(10, k), keys)))
+FROM aj_sort_empty ARRAY JOIN items AS item;
+SELECT sum(if(item = 0, arrayMax(k -> intDiv(10, k), keys), 0))
+FROM aj_sort_empty ARRAY JOIN items AS item; -- { serverError ILLEGAL_DIVISION }
+INSERT INTO aj_strings VALUES ([0], ['bad']);
+SELECT sum(if(item = 0, 0, toUInt64(arraySort(k -> toUInt64(k), keys)[1])))
+FROM aj_strings ARRAY JOIN items AS item WHERE length(items) = 1;

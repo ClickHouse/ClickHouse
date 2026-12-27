@@ -8,9 +8,13 @@
 88890
 49999
 625024999
+4999950000
+50000
 06430_computed	1
 06430_fixed_slice	1
+06430_nested_slice	1
 06430_nullable_slice	1
+06430_nullable_string_slice	1
 06430_numeric	1
 06430_slice	1
 06430_slice_multiple	1
@@ -28,3 +32,5 @@
 134217728
 [[],[],[]]
 [['bbb'],['a','bbb'],[]]
+16777216
+134217728

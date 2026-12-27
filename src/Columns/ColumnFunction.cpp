@@ -2,7 +2,6 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnMap.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/validateColumnType.h>
@@ -577,24 +576,33 @@ struct CaptureCharge
 {
     const IColumn * column = nullptr;
     size_t limit = 0;
-    const ColumnString * strings = nullptr;
+    bool variable_slice = false;
 
     [[nodiscard]] size_t bytesAt(size_t row) const
     {
-        if (!strings)
+        if (!variable_slice)
             return std::min(column->byteSizeAt(row), limit);
 
         /// Arbitrary indexes can repeatedly select the largest contiguous slice.
-        /// For strings limit is an element count. Scan once per source row, including both offset columns.
-        const auto & rows = assert_cast<const ColumnArray &>(*column).getOffsets();
-        const auto & chars = strings->getOffsets();
+        /// Slide once per source row. byteSizeAt includes nested offsets and null maps.
+        const auto & array = assert_cast<const ColumnArray &>(*column);
+        const auto & rows = array.getOffsets();
+        const auto & data = array.getData();
         const size_t begin = rows[static_cast<ssize_t>(row) - 1];
         const size_t end = rows[row];
         const size_t count = std::min(limit, end - begin);
-        size_t largest = 0;
-        for (size_t i = begin; i <= end - count; ++i)
-            largest = std::max<size_t>(largest, chars[static_cast<ssize_t>(i + count) - 1] - chars[static_cast<ssize_t>(i) - 1]);
-        return sizeof(IColumn::Offset) + count * sizeof(chars[0]) + largest;
+        size_t bytes = sizeof(IColumn::Offset);
+        size_t largest = bytes;
+        for (size_t i = begin; count && i < end; ++i)
+        {
+            if (i - begin >= count)
+                bytes -= data.byteSizeAt(i - count);
+            bytes += data.byteSizeAt(i);
+            largest = std::max(largest, bytes);
+            if (largest > lambda_batch_budget)
+                break;
+        }
+        return largest;
     }
 };
 
@@ -660,16 +668,13 @@ static bool onlyUsedForArrayLookup(
             /// Each slice materializes an offset and at most the requested number
             /// of elements. Negative lengths can return the entire source row.
             const Int64 count = size_column->getInt(0);
-            if (const auto * strings = typeid_cast<const ColumnString *>(&array->getData()))
+            /// Replicated generic sources support nested arrays and nullable elements too.
+            if (!array->getData().valuesHaveFixedSize())
             {
-                charged.emplace_back(array, static_cast<size_t>(count), strings);
+                charged.emplace_back(array, static_cast<size_t>(count), true);
                 found = true;
                 continue;
             }
-            /// arraySlice uses replicated numeric and generic sources, including nullable
-            /// wrappers. The fixed width includes the null byte for nullable elements.
-            if (!array->getData().valuesHaveFixedSize())
-                return false;
             const size_t element_size = array->getData().sizeOfValueIfFixed();
             if (!element_size)
                 return false;

@@ -40,11 +40,20 @@ FROM fixed_slices SETTINGS log_comment = '06430_fixed_slice';
 SELECT arraySum(arrayMap(i -> ifNull(arraySlice(n, i, 2)[2], 1), range(1, 50000)))
 FROM fixed_slices SETTINGS log_comment = '06430_nullable_slice';
 
+CREATE TEMPORARY TABLE variable_slices (a Array(Array(UInt64)), s Array(Nullable(String)));
+INSERT INTO variable_slices SELECT arrayMap(x -> [x], range(100000)),
+    arrayMap(x -> if(x % 2, toString(x), NULL), range(100000));
+SELECT arraySum(arrayMap(i -> arraySlice(a, i, 2)[2][1], range(1, 100000)))
+FROM variable_slices SETTINGS log_comment = '06430_nested_slice';
+SELECT arraySum(arrayMap(i -> ifNull(arraySlice(s, i, 2)[2], '') = toString(i), range(1, 100000)))
+FROM variable_slices SETTINGS log_comment = '06430_nullable_string_slice';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, argMax(ProfileEvents['FunctionExecute'], event_time_microseconds) BETWEEN 1 AND 100
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
-    AND log_comment IN ('06430_computed', '06430_fixed_slice', '06430_nullable_slice', '06430_numeric', '06430_slice', '06430_slice_two', '06430_slice_multiple', '06430_stride', '06430_string', '06430_string_slice')
+    AND log_comment IN ('06430_computed', '06430_fixed_slice', '06430_nested_slice', '06430_nullable_slice',
+        '06430_nullable_string_slice', '06430_numeric', '06430_slice', '06430_slice_two', '06430_slice_multiple', '06430_stride', '06430_string', '06430_string_slice')
 GROUP BY log_comment ORDER BY log_comment;
 
 -- A second use of the same capture can materialize it for each generated index.
@@ -75,3 +84,12 @@ FROM skewed_strings SETTINGS max_memory_usage = '100Mi';
 INSERT INTO skewed_strings VALUES ([]), (['a', 'bbb']);
 SELECT arrayMap(i -> arraySlice(s, i, 2), [-1, 1, 3])
 FROM skewed_strings WHERE length(s) < 3 ORDER BY length(s);
+
+-- Repeated overlapping slices include the same large entry, even with many tiny neighbors.
+CREATE TEMPORARY TABLE skewed_variable (a Array(Array(UInt64)), s Array(Nullable(String)));
+INSERT INTO skewed_variable SELECT arrayPushBack(arrayWithConstant(10000, emptyArrayUInt64()), range(131072)),
+    arrayPushBack(arrayWithConstant(10000, CAST(NULL AS Nullable(String))), repeat('xx', 524288));
+SELECT arraySum(arrayMap(i -> length(arraySlice(a, 10001 - i % 2, 2)[1]), range(256)))
+FROM skewed_variable SETTINGS max_memory_usage = '100Mi';
+SELECT arraySum(arrayMap(i -> length(ifNull(arraySlice(s, 10001 - i % 2, 2)[1], '')), range(256)))
+FROM skewed_variable SETTINGS max_memory_usage = '100Mi';
