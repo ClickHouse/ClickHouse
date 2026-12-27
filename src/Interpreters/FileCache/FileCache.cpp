@@ -1,3 +1,4 @@
+#include <base/scope_guard.h>
 #include <Interpreters/FileCache/FileCache.h>
 
 #include <IO/Operators.h>
@@ -309,6 +310,7 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     , write_cache_per_user_directory(isOvercommitPolicy(settings[FileCacheSetting::cache_policy]))
     , allow_dynamic_cache_resize(settings[FileCacheSetting::allow_dynamic_cache_resize])
     , dynamic_resize_lock_wait_ms(settings[FileCacheSetting::dynamic_resize_lock_wait_ms])
+    , size_limit_metric(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size])
     , keep_current_size_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_size_ratio])
     , keep_current_elements_to_max_ratio(1 - settings[FileCacheSetting::keep_free_space_elements_ratio])
     , keep_up_free_space_remove_batch(settings[FileCacheSetting::keep_free_space_remove_batch])
@@ -446,8 +448,6 @@ FileCache::FileCache(const std::string & cache_name, const FileCacheSettings & s
     if (settings[FileCacheSetting::idle_client_ttl_sec].changed && idle_client_ttl_sec.load() > 0 && !is_overcommit_policy)
         LOG_WARNING(log, "idle_client_ttl_sec is set but the cache policy does not track "
                          "per-client usage; idle-client eviction is disabled");
-
-    CurrentMetrics::add(CurrentMetrics::FilesystemCacheSizeLimit, settings[FileCacheSetting::max_size]);
 }
 
 const FileCache::OriginInfo & FileCache::getCommonOrigin()
@@ -3073,6 +3073,9 @@ FileCache::SizeLimits FileCache::doDynamicResize(const SizeLimits & prev_limits,
         if (prev_limits.max_elements != main_priority->getElementsLimit(cache_lock))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Current limits inconsistency in elements number");
     }
+
+    /// Account for the effective limit after any rollback, while still holding the resize lock.
+    SCOPE_EXIT({ size_limit_metric.changeTo(getMaxCacheSize()); });
 
     SizeLimits result_limits;
     bool modified_size_limit = false;
