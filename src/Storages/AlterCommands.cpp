@@ -2069,7 +2069,8 @@ void AlterCommands::apply(
             /// in a changed alias would already read that table. A secondary replay of a committed `Replicated`
             /// database entry was already validated by its initiator (possibly an older server), so it is exempt.
             auto expanded_expression_list = IndexDescription::getExpandedExpressionList(index.definition_ast, columns_with_virtuals, index_context);
-            const bool validate_expressions = !is_secondary_ddl_replay
+            /// An automatic index is not in the entry and never refuses it, so every replica checks its own.
+            const bool validate_expressions = (!is_secondary_ddl_replay || index.isImplicitlyCreated())
                 && (!index.expression_list_ast || !expanded_expression_list
                     || expanded_expression_list->getTreeHash(/* ignore_aliases = */ false)
                         != index.expression_list_ast->getTreeHash(/* ignore_aliases = */ false));
