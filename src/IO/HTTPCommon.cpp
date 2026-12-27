@@ -5,8 +5,10 @@
 #include <Common/Exception.h>
 #include <Common/HiddenSecret.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/escapeString.h>
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/maskURIPassword.h>
+#include <Common/quoteString.h>
 
 #include "config.h"
 
@@ -188,6 +190,13 @@ Strings collectRequestCredentials(const std::string & uri, const Strings & reque
 std::string scrubRequestCredentials(std::string_view text, const std::string & uri, const Strings & request_secrets)
 {
     return scrubSecrets(text, collectRequestCredentials(uri, request_secrets));
+}
+
+String quoteURIForMessage(std::string_view uri)
+{
+    String masked(uri);
+    maskURICredentials(masked);
+    return escapeNonPrintableCharacters(quoteString(masked));
 }
 
 Exception HTTPException::makeExceptionMessage(

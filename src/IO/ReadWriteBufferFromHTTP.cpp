@@ -47,6 +47,19 @@ Poco::URI getUriAfterRedirect(const Poco::URI & prev_uri, Poco::Net::HTTPRespons
     return resolved_uri;
 }
 
+/// Where a redirect leads to, for an exception message. A location that is not a valid URI is returned as the server sent it.
+std::string getRedirectLocationForMessage(const Poco::URI & prev_uri, Poco::Net::HTTPResponse & response, bool enable_url_encoding)
+{
+    try
+    {
+        return getUriAfterRedirect(prev_uri, response, enable_url_encoding).toString();
+    }
+    catch (const Poco::SyntaxException &)
+    {
+        return response.get("Location");
+    }
+}
+
 /// A URI that ends up in a log line or an exception message must never carry credentials. Convenience
 /// overload for a `Poco::URI`: masks the userinfo and presigned-URL parameters via the shared helper.
 std::string maskedURI(const Poco::URI & uri)
@@ -418,17 +431,20 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callWithRedirects(
 
     while (isRedirect(response.getStatus()))
     {
-        Poco::URI uri_redirect = getUriAfterRedirect(current_uri, response, enable_url_encoding);
         ++redirects;
         if (redirects > max_redirects)
             throw Exception(
                 ErrorCodes::TOO_MANY_REDIRECTS,
                 "Too many redirects while trying to access {}."
+                " The last redirect, which was not followed, is to {}."
                 " You can {} redirects by changing the setting 'max_http_get_redirects'."
                 " Example: `SET max_http_get_redirects = 10`."
                 " Redirects are restricted to prevent possible attack when a malicious server redirects to an internal resource, bypassing the authentication or firewall.",
-                maskedURI(initial_uri), max_redirects ? "increase the allowed maximum number of" : "allow");
+                quoteURIForMessage(initial_uri.toString()),
+                quoteURIForMessage(getRedirectLocationForMessage(current_uri, response, enable_url_encoding)),
+                max_redirects ? "increase the allowed maximum number of" : "allow");
 
+        Poco::URI uri_redirect = getUriAfterRedirect(current_uri, response, enable_url_encoding);
         if (redirect_callback)
             redirect_callback(current_uri, uri_redirect);
 
