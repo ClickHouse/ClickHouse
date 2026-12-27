@@ -503,6 +503,8 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
         auto & stream = *streams[stream_idx];
         uint64_t digest = 0;
         size_t nodes_read = 0;
+        /// Each node is a child of at most one other node, so the counters of a correct snapshot add up to less than `node_count`.
+        size_t children_to_reserve = reader.node_count;
         size_t path_size = 0;
         const int exceptions_at_start = std::uncaught_exceptions();
         SCOPE_EXIT({
@@ -525,9 +527,13 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
                 node.data = std::unique_ptr<char[]>(new char[node.stats.data_size]);
             stream.readNodeDataAndStats(path, node.data.get(), data_size, node.stats);
 
-            /// The counter can be wrong. All the children are in the snapshot too.
+            /// The counter can be wrong.
             if (node.stats.getNumChildren() > 0)
-                node.getChildren().reserve(std::min<size_t>(node.stats.getNumChildren(), reader.node_count));
+            {
+                const size_t num_reserved = std::min<size_t>(node.stats.getNumChildren(), children_to_reserve);
+                node.getChildren().reserve(num_reserved);
+                children_to_reserve -= num_reserved;
+            }
 
             if (out_digest)
                 addToDigest(digest, node.getDigest(path));

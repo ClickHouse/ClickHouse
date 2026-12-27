@@ -3373,6 +3373,24 @@ TEST_P(CoordinationTest, MalformedSnapshotNodeIsCorruptedData)
         }
     }
 
+    /// Many wrong counters together do not reserve more than one of them.
+    if (!num_children_is_checked && !use_lsmt_storage)
+    {
+        static constexpr size_t num_nodes = 100;
+        const auto loaded = load_snapshot(write_snapshot([&](auto & nodes)
+        {
+            Stats stats;
+            stats.num_children = max_num_children;
+            for (size_t i = 0; i < num_nodes; ++i)
+                add_node(nodes, fmt::format("/node{}", i), stats);
+        }));
+        const auto & container = dynamic_cast<const DB::KeeperMemNodesStorage &>(*loaded->nodes_storage).container;
+        size_t reserved_bytes = 0;
+        for (size_t i = 0; i < num_nodes; ++i)
+            reserved_bytes += container.getValue(fmt::format("/node{}", i)).getChildren().heapSizeInBytes();
+        EXPECT_LT(reserved_bytes, 8192);
+    }
+
     /// Without `/keeper` in the snapshot, the loader adds it to the children of the root.
     const auto snapshot_with_root_children = [&](int32_t num_children)
     {
