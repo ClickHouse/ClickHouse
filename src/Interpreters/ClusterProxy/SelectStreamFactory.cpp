@@ -1,3 +1,7 @@
+#include <Access/AccessControl.h>
+#include <Access/EnabledRolesInfo.h>
+#include <Access/SettingsProfilesInfo.h>
+#include <Access/User.h>
 #include <Client/IConnections.h>
 #include <Core/Settings.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -60,6 +64,54 @@ namespace FailPoints
 namespace ClusterProxy
 {
 
+static String getSessionDefaultDatabase(const Cluster::Address & replica, const ContextPtr & context)
+{
+    const auto & access_control = context->getAccessControl();
+    const String & user_name = replica.cluster_secret.empty() ? replica.user : context->getClientInfo().initial_user;
+    auto user_id = access_control.find<User>(user_name);
+    if (auto user = user_id ? access_control.tryRead<User>(*user_id) : nullptr)
+    {
+        if (!user->default_database.empty())
+            return user->default_database;
+        /// `executeQuery` applies a `database` setting from the user's profiles when the user has no default database.
+        auto enabled_roles = access_control.getEnabledRolesInfo(user->granted_roles.findGranted(user->default_roles), {});
+        auto enabled_profiles = access_control.getEnabledSettingsInfo(
+            *user_id, user->settings, enabled_roles->enabled_roles, enabled_roles->settings_from_enabled_roles);
+        String profile_database;
+        for (const auto & change : enabled_profiles->settings)
+            if (change.name == "database")
+                profile_database = change.value.safeGet<String>();
+        if (!profile_database.empty())
+            return profile_database;
+    }
+    return context->getGlobalContext()->getCurrentDatabase();
+}
+
+/// A TCP connection can still read a table on this server. Only those replicas have a schema we can check.
+static VectorWithMemoryTracking<String> getDatabasesOnThisServer(
+    const Cluster::Addresses & replicas,
+    const StorageID & main_table,
+    const Cluster::ShardInfo & shard_info,
+    bool serialize_plan,
+    const ContextPtr & context)
+{
+    VectorWithMemoryTracking<String> databases;
+    for (const auto & replica : replicas)
+    {
+        if (!replica.is_this_server)
+            continue;
+        if (main_table.hasDatabase())
+            return {main_table.database_name};
+
+        /// A serialized plan uses the first replica's database. `RemoteQueryExecutor::sendQueryUnlocked`
+        /// can fall back to SQL, which resolves the table in the actual replica's TCP session.
+        if (serialize_plan && databases.empty())
+            databases.push_back(shard_info.default_database.empty() ? context->getCurrentDatabase() : shard_info.default_database);
+        databases.push_back(replica.default_database.empty() ? getSessionDefaultDatabase(replica, context) : replica.default_database);
+    }
+    return databases;
+}
+
 SelectStreamFactory::SelectStreamFactory(
     SharedHeader header_,
     const StorageSnapshotPtr & storage_snapshot_,
@@ -79,7 +131,7 @@ void SelectStreamFactory::createForShard(
     QueryPlanPtrs & local_plans,
     Shards & remote_shards,
     UInt32 shard_count,
-    bool parallel_replicas_enabled,
+    const Cluster::Addresses & replicas,
     AdditionalShardFilterGenerator shard_filter_generator,
     const UnavailableShardTrackerPtr & unavailable_shard_tracker)
 {
@@ -97,9 +149,20 @@ void SelectStreamFactory::createForShard(
 
     ContextPtr context_without_parallel_replicas;
 
+    auto check_database = [&](const String & database)
+    {
+        if (checked_databases.insert(database).second)
+            check_local_table(database);
+    };
+
+    auto local_database = [&] { return main_table.hasDatabase() ? main_table.database_name : context->getCurrentDatabase(); };
+
     /// `local_storage` is the table the local plan will read, null when it is not resolved.
     auto emplace_local_stream = [&](const StoragePtr & local_storage)
     {
+        if (check_local_table)
+            check_database(local_database());
+
         /// A local plan does not go through `ReadFromRemote`, so nothing sets `cluster_for_parallel_replicas`
         /// to this hop's cluster and the read would be scoped by another one. Keep parallel replicas only
         /// for a nested `Distributed`, which sets up its own cluster. A `View` over a `Distributed` is left
@@ -134,7 +197,30 @@ void SelectStreamFactory::createForShard(
 
         /// Disable for distributed_group_by_no_merge now, because distributed-over-distributed only works up to FetchColumns,
         /// But distributed_group_by_no_merge requires Complete.
-        if (settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge])
+        const bool serialize_plan = settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge];
+        std::function<void(bool)> check_lazy_read;
+        if (check_local_table)
+        {
+            auto databases = getDatabasesOnThisServer(replicas, main_table, shard_info, serialize_plan, context);
+            if (lazy)
+            {
+                check_lazy_read = [check = check_local_table, local_db = local_database(), remote_dbs = std::move(databases)](bool local)
+                {
+                    if (local)
+                        check(local_db);
+                    else
+                        for (const auto & database : remote_dbs)
+                            check(database);
+                };
+            }
+            else
+            {
+                for (const auto & database : databases)
+                    check_database(database);
+            }
+        }
+
+        if (serialize_plan)
         {
             query_plan = createLocalPlan(
                 query.ast->clone(), *header, context, processed_stage, shard_info.shard_num, shard_count, true, shard_info.default_database);
@@ -169,6 +255,7 @@ void SelectStreamFactory::createForShard(
             .header = shard_header,
             .shard_info = shard_info,
             .lazy = lazy,
+            .check_lazy_read = std::move(check_lazy_read),
             .shard_filter_generator = std::move(shard_filter_generator),
         });
     };
@@ -184,6 +271,7 @@ void SelectStreamFactory::createForShard(
     // prefer_localhost_replica is not effective in case of parallel replicas
     // (1) prefer_localhost_replica is about choosing one replica on a shard
     // (2) parallel replica coordinator has own logic to choose replicas to read from
+    const bool parallel_replicas_enabled = replicas.size() > 1 && context->canUseTaskBasedParallelReplicas();
     if (settings[Setting::prefer_localhost_replica] && shard_info.isLocal() && !parallel_replicas_enabled)
     {
         StoragePtr main_table_storage;

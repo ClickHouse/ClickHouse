@@ -853,6 +853,9 @@ void ReadFromRemote::addLazyPipe(
 
             if (try_results.empty() || (local_delay < max_remote_delay && local_delay < max_allowed_delay))
             {
+                if (my_shard.check_lazy_read)
+                    my_shard.check_lazy_read(/* local */ true);
+
                 /// We are falling back from a remote replica to the local one. A shard limit drops
                 /// rows before they reach DelayedSource, but `rows_before_limit_at_least` must include
                 /// those rows. DelayedSource cannot place the counter before a plan that does not exist
@@ -873,6 +876,9 @@ void ReadFromRemote::addLazyPipe(
         /// so we need to rethrow exception here, to avoid creating connections with zero replicas
         if (exception_ptr)
             std::rethrow_exception(exception_ptr);
+
+        if (my_shard.check_lazy_read)
+            my_shard.check_lazy_read(/* local */ false);
 
         ConnectionPoolEntries connections;
         connections.reserve(try_results.size());
