@@ -141,14 +141,15 @@ void registerDictionaryXGBoost(DictionaryFactory & factory);
 void registerDictionaryXGBoost(DictionaryFactory & factory)
 {
     auto create_layout = [](const std::string & /* full_name */,
-                            [[maybe_unused]] const DictionaryStructure & dict_struct,
-                            [[maybe_unused]] const Poco::Util::AbstractConfiguration & config,
-                            [[maybe_unused]] const std::string & config_prefix,
-                            [[maybe_unused]] DictionarySourcePtr source_ptr,
-                            [[maybe_unused]] ContextPtr global_context,
-                            [[maybe_unused]] bool created_from_ddl) -> DictionaryPtr
+                            const DictionaryStructure & dict_struct,
+                            const Poco::Util::AbstractConfiguration & config,
+                            const std::string & config_prefix,
+                            DictionarySourcePtr source_ptr,
+                            ContextPtr /* global_context */,
+                            bool created_from_ddl) -> DictionaryPtr
     {
 #if !USE_XGBOOST
+        UNUSED(dict_struct, config, config_prefix, source_ptr, created_from_ddl);
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Dictionary layout `xgboost` is disabled because ClickHouse was built without XGBoost support");
