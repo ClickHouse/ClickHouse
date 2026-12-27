@@ -575,6 +575,7 @@
     M(GPUAggregationMicroseconds, "Total time spent transferring batches of rows to a GPU and aggregating them there.", ValueType::Microseconds) \
     M(GPUDecompressionBytes, "Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggregation.", ValueType::Bytes) \
     M(GPUDecompressionHostBytes, "Bytes the host expanded for the experimental GPU aggregation, of blocks of a codec the GPU does not expand, as a part written before an `ALTER` of the codec of a column holds.", ValueType::Bytes) \
+    M(GPUQueryMemoryPeakBytes, "The most device memory that a query of the experimental GPU aggregation held at once. Of the server, the sum of those of its queries.", ValueType::Bytes) \
     M(ExternalJoinWritePart, "Number of times a temporary file was written to disk for JOIN in external memory.", ValueType::Number) \
     M(ExternalJoinMerge, "Number of times temporary files were merged for JOIN in external memory.", ValueType::Number) \
     M(ExternalJoinCompressedBytes, "Number of compressed bytes written for JOIN in external memory.", ValueType::Bytes) \

@@ -278,7 +278,10 @@ void HTTPRequestBodyWriteBuffer::nextImpl()
             char * header = data - chunk_footer_size;
             memcpy(header, "\r\n", chunk_footer_size);
             for (size_t rest = size; rest != 0; rest /= 16)
-                *--header = hexDigitLowercase(rest % 16);
+            {
+                --header;
+                *header = hexDigitLowercase(rest % 16);
+            }
             chassert(header >= memory.data());
 
             memcpy(data + size, "\r\n", chunk_footer_size);
