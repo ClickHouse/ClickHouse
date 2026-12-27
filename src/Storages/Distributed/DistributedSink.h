@@ -95,6 +95,9 @@ private:
 
     void waitForJobs(size_t scheduled_jobs);
 
+    /// Waits without a CPU slot: the writing jobs may need it.
+    void waitForPool();
+
     /// Returns the number of blocks was written for each cluster node. Uses during exception handling.
     std::string getCurrentStateDescription();
 
