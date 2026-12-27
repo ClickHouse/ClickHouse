@@ -398,6 +398,24 @@ public:
         addBatchSinglePlaceToNested(row_begin, row_end, place, columns, nullptr, arena, if_argument_pos);
     }
 
+    /// The first occurrences of the values are passed to the nested function in the order of the rows, which matters for an
+    /// order-dependent nested function (e.g. `groupConcat`), while the inherited implementation adds the non-default values
+    /// before the default ones.
+    void addBatchSparseSinglePlace(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        Arena * arena) const override
+    {
+        const auto & column_sparse = assert_cast<const ColumnSparse &>(*columns[0]);
+        const auto * values = &column_sparse.getValuesColumn();
+        auto offset_it = column_sparse.getIterator(row_begin);
+
+        for (size_t row = row_begin; row < row_end; ++row, ++offset_it)
+            add(place, &values, offset_it.getValueIndex(), arena);
+    }
+
     void addBatchSinglePlaceNotNull(
         size_t row_begin, size_t row_end,
         AggregateDataPtr __restrict place,

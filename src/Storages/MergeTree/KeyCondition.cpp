@@ -2903,8 +2903,8 @@ static bool valueMayHaveNestedFixedString(const DataTypePtr & type, const Field 
 }
 
 /// Whether a conversion of a value of `from` to `to` (without `Nullable` and `LowCardinality` at every level) changes an
-/// aligned pair of leaves for which `leaf_changes(from_leaf, to_leaf, nested)` is true. Tuples with the same element names,
-/// arrays and maps are compared element by element, so that a `FixedString` element that stays the same does not make an
+/// aligned pair of leaves for which `leaf_changes(from_leaf, to_leaf, nested)` is true. Tuples that the cast matches by
+/// position (see `tupleCastIsPositional`), arrays and maps are compared element by element, so that a `FixedString` element that stays the same does not make an
 /// unrelated element that is only widened (e.g. `UInt8` to `UInt64` in `Tuple(FixedString(2), UInt64)`) count as a change
 /// of the string bytes. A pair of different types that are not aligned this way is a leaf. `nested` is true for a leaf
 /// inside a composite type.
@@ -2918,7 +2918,7 @@ static bool conversionChangesAlignedLeaves(const DataTypePtr & from, const DataT
 
     const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from_not_null.get());
     const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to_not_null.get());
-    if (from_tuple && to_tuple && from_tuple->getElementNames() == to_tuple->getElementNames())
+    if (from_tuple && to_tuple && tupleCastIsPositional(*from_tuple, *to_tuple))
     {
         for (size_t i = 0; i < from_tuple->getElements().size(); ++i)
             if (conversionChangesAlignedLeaves(from_tuple->getElement(i), to_tuple->getElement(i), true, leaf_changes))

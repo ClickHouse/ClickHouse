@@ -446,6 +446,32 @@ public:
 
             ColumnPtr left_element = get_element(left_tuple, element);
             ColumnPtr right_element = get_element(right_tuple, element);
+            const DataTypePtr & left_element_type = left_tuple_type->getElement(element);
+            const DataTypePtr & right_element_type = right_tuple_type->getElement(element);
+
+            /// The elements without a `FixedString` are compared in the common type at the positions of the undecided rows,
+            /// as at the top of `executeNotDistinctWithFixedString`: filtering them would copy their values, e.g. long strings
+            /// that `compareAt` decides by their lengths, and an unchanged column is not copied by the cast.
+            if (!left_element_type->onlyNull() && !right_element_type->onlyNull()
+                && (left_element_type->equals(*right_element_type) || (!hasFixedString(left_element_type) && !hasFixedString(right_element_type))))
+            {
+                DataTypePtr common_type = getLeastSupertype(DataTypes{left_element_type, right_element_type});
+                ColumnPtr left_converted = castToCompareAtType({left_element, left_element_type, ""}, common_type);
+                ColumnPtr right_converted = castToCompareAtType({right_element, right_element_type, ""}, common_type);
+                const bool left_is_const = unwrap_const(left_converted);
+                const bool right_is_const = unwrap_const(right_converted);
+                for (size_t i = 0; i < input_rows_count; ++i)
+                {
+                    if (undecided[i]
+                        && left_converted->compareAt(left_is_const ? 0 : i, right_is_const ? 0 : i, *right_converted, 1) != 0)
+                    {
+                        res_data[i] = 0;
+                        undecided[i] = 0;
+                    }
+                }
+                continue;
+            }
+
             if (undecided_rows != input_rows_count)
             {
                 left_element = left_element->filter(undecided, undecided_rows);
