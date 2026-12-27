@@ -1590,11 +1590,7 @@ private:
 
         if (item_arg_const)
         {
-            /// executeNothing already answered a constant NULL needle, so what remains holds a value.
-            const IColumn * unwrapped = &item_arg_const->getDataColumn();
-            if (const auto * needle_nullable = checkAndGetColumn<ColumnNullable>(unwrapped))
-                unwrapped = &needle_nullable->getNestedColumn();
-            const auto & needle_data = *unwrapped;
+            const auto & needle_data = item_arg_const->getDataColumn();
 
             if (const auto * item_const_string = checkAndGetColumn<ColumnString>(&needle_data))
             {
