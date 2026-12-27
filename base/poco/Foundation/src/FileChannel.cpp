@@ -118,7 +118,7 @@ void FileChannel::log(const Message& msg)
 	{
 		unsafeOpen();
 
-		if (_pRotateStrategy && _pArchiveStrategy && _pRotateStrategy->mustRotate(_pFile))
+		if (_pFile->isRegular() && _pRotateStrategy && _pArchiveStrategy && _pRotateStrategy->mustRotate(_pFile))
 		{
 			unsafeRotate();
 			// we must call mustRotate() again to give the
@@ -347,7 +347,7 @@ void FileChannel::unsafeOpen()
 	if (!_pFile)
 	{
 		_pFile = newLogFile();
-		if (_rotateOnOpen && _pFile->size() > 0)
+		if (_rotateOnOpen && _pFile->isRegular() && _pFile->size() > 0)
 			unsafeRotate();
 	}
 }
