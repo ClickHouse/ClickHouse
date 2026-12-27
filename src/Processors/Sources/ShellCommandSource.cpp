@@ -1022,6 +1022,7 @@ Pipe ShellCommandSourceCoordinator::createPipe(
         /// for an empty result would not pass through `SendingChunkHeaderTransform`, so it would come without its row count.
         auto format_settings = getFormatSettings(context);
         format_settings.native.write_header_for_empty_result = false;
+        format_settings.write_utf8_bom = false;
         auto out = context->getOutputFormat(
             configuration.format, *timeout_write_buffer, materializeBlock(input_pipes[i].getHeader()), format_settings);
         out->setAutoFlush();

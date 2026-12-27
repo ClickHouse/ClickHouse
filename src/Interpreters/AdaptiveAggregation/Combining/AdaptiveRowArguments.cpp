@@ -47,7 +47,8 @@ void AdaptiveRowArguments::addParts(const IColumn & column, const UInt32 * value
         chassert(!value_rows);
         if (used_sparse_rows == sparse_rows.size())
             sparse_rows.emplace_back();
-        SparseRows & rows = sparse_rows[used_sparse_rows++];
+        SparseRows & rows = sparse_rows[used_sparse_rows];
+        ++used_sparse_rows;
         rows.column = sparse;
         /// The indexes take their final place now, so that the parts may point to them through the block.
         rows.value_rows.resize(row_end);
