@@ -86,7 +86,8 @@ PrincipalName::PrincipalName(String principal)
     if (it != st.end())
     {
         name = *it;
-        instances.assign(++it, st.end());
+        ++it;
+        instances.assign(it, st.end());
     }
 }
 

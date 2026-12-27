@@ -555,7 +555,7 @@ namespace
         MemoryBackup(
             ContextPtr context_,
             const StorageMetadataPtr & metadata_snapshot_,
-            const std::shared_ptr<const Blocks> blocks_,
+            const std::shared_ptr<const Blocks> & blocks_,
             const String & data_path_in_backup,
             const TemporaryDataOnDiskScopePtr & tmp_data_,
             const ReadSettings & read_settings_)
@@ -900,7 +900,9 @@ void registerStorageMemory(StorageFactory & factory)
         .supports_settings = true,
         .supports_parallel_insert = true,
         .has_builtin_setting_fn = MemorySettings::hasBuiltin,
+        .stores_no_table_data = true,
         .supports_temporary = true,
+        .supports_drop_without_loading = true,
     },
     Documentation{
         .description = R"DOCS_MD(
