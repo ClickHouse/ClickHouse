@@ -1613,6 +1613,14 @@ bool StorageBuffer::flushBuffer(Buffer & buffer, bool check_thresholds, bool loc
 }
 
 
+ContextPtr StorageBuffer::getDestinationWriteContext(const ContextPtr & insert_context) const
+{
+    auto write_context = Context::createCopy(getContext());
+    restoreWriteIdentity(write_context, *captureWriteIdentity(insert_context));
+    return write_context;
+}
+
+
 void StorageBuffer::writeBlockToDestination(
     const Block & block,
     StoragePtr table,

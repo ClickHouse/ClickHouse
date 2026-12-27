@@ -94,8 +94,9 @@ public:
     bool readRequiresAnalyzedQuery() const override;
     bool readsFromOtherTables() const override { return static_cast<bool>(destination_id); }
     StoragePtr getDestinationTable() const;
-    /// The context the nested INSERT into the destination table runs with (a copy of it), see `writeBlockToDestination`.
-    ContextPtr getDestinationWriteContext() const { return getContext(); }
+    /// The context the nested INSERT into the destination table runs with for the rows inserted with `insert_context`
+    /// (a copy of it): the context of the buffer with the identity of the inserting user, see `writeBlockToDestination`.
+    ContextPtr getDestinationWriteContext(const ContextPtr & insert_context) const;
 
     bool supportsParallelInsert() const override { return true; }
 

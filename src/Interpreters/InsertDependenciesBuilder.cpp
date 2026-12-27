@@ -1143,7 +1143,7 @@ void registerHiddenPreWriteChecksImpl(
         /// of the nested INSERT into the buffer, when it writes into the destination, and not by the outer
         /// sink. It registers the same checks once more, and observes their outcome if the decision has been
         /// made by then, see `InsertStartGate::addCheck`.
-        const auto destination_context = buffer->getDestinationWriteContext();
+        const auto destination_context = buffer->getDestinationWriteContext(context);
         const auto buffer_columns = getForwardedColumns(*buffer, destination_context, /* allow_materialized= */ true);
         registerHiddenPreWriteChecks(
             buffer->getDestinationTable(),
@@ -1286,7 +1286,7 @@ VectorWithMemoryTracking<SinkToStorage::HiddenPreWriteCheck> collectHiddenPreWri
     }
     else if (const auto * buffer = dynamic_cast<const StorageBuffer *>(forwarding.get()))
     {
-        const auto destination_context = buffer->getDestinationWriteContext();
+        const auto destination_context = buffer->getDestinationWriteContext(context);
         const auto buffer_columns = getForwardedColumns(*buffer, destination_context, /* allow_materialized= */ true);
         add_forwarded_to(buffer->getDestinationTable(), destination_context, &buffer_columns);
     }
@@ -1939,7 +1939,7 @@ bool InsertDependenciesBuilder::mayCreateSequentialQuorumPart(const StoragePtr &
     if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
         return forwarded_to(alias->tryGetTargetTable(), context);
     if (const auto * buffer = dynamic_cast<const StorageBuffer *>(storage.get()))
-        return forwarded_to(buffer->getDestinationTable(), buffer->getDestinationWriteContext());
+        return forwarded_to(buffer->getDestinationTable(), buffer->getDestinationWriteContext(context));
     if (const auto * distributed = dynamic_cast<const StorageDistributed *>(storage.get()))
         return forwarded_to(tryGetDistributedLocalTarget(*distributed, context), context);
     if (const auto * time_series = dynamic_cast<const StorageTimeSeries *>(storage.get()))
