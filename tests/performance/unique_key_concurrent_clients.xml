@@ -57,6 +57,22 @@
         DROP TABLE concurrent_clients SYNC"
 ]]></query>
 
+<!-- 10 000 rows per insert -->
+<query type="shell"><![CDATA[
+    ${CLICKHOUSE_CLIENT} --enable_unique_key 1 --query "
+        DROP TABLE IF EXISTS concurrent_clients SYNC;
+        CREATE TABLE concurrent_clients (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k UNIQUE KEY (k);
+        INSERT INTO concurrent_clients SELECT number, 0 FROM numbers(1000000)"
+
+    for i in {0..47}; do
+        echo "INSERT INTO concurrent_clients SELECT number * 618033 % 1000000, 1 FROM numbers(${i}0000, 10000)"
+    done | ${CLICKHOUSE_BINARY} benchmark --host ${CLICKHOUSE_HOST} --port ${CLICKHOUSE_PORT_TCP} --delay 0 -c 32 -i 48 --async_insert 0 > /dev/null
+
+    ${CLICKHOUSE_CLIENT} --query "
+        SELECT throwIf((count(), uniqExact(k), countIf(v != 0)) != (1000000, 1000000, 480000)) FROM concurrent_clients;
+        DROP TABLE concurrent_clients SYNC"
+]]></query>
+
 <!-- 100 000 rows per insert -->
 <query type="shell"><![CDATA[
     ${CLICKHOUSE_CLIENT} --enable_unique_key 1 --query "
