@@ -2001,7 +2001,7 @@ NameSet AlterCommands::getAddedIndexNames(const IndicesDescription & existing) c
 namespace
 {
 
-/// What an expression is stored for, as the message of the exception names it, and the name of that column, index, projection or constraint.
+/// The kind of the definition, and the name of its column, index, projection or constraint.
 using StoredExpressionID = std::pair<std::string_view, String>;
 
 constexpr std::string_view COLUMN_DEFAULT = "the default expression of column";
@@ -2035,8 +2035,7 @@ struct ColumnsOfName
 /// In the order of the traversal: a `RENAME` changes the names, but not their number and order.
 using NamesInExpression = std::vector<const ASTIdentifier *>;
 
-/// A parameter of a lambda is not a column. In a `TTL` neither is the name of a table (`t` of `x IN t`), nor a name in a subquery: a `TTL`
-/// executes its subqueries on their own, so it is a column of the tables that the subquery reads.
+/// A `TTL` executes its subqueries on their own, so a name in one is a column of the tables that the subquery reads.
 void collectIdentifiers(const IAST & ast, const NameSet & lambda_parameters, bool is_ttl, NamesInExpression & names)
 {
     checkStackSize();
@@ -2098,7 +2097,7 @@ ColumnsOfName getColumnsOfName(
 {
     ColumnsOfName result;
     bool is_physical = false;
-    /// The first parts can be a name of the table (`dummy.n`). They are tried only if nothing has the longer name.
+    /// The first parts can be a name of the table (`dummy.n`), but the longer name wins.
     for (size_t qualifier = 0; qualifier < name_parts.size() && result.columns.empty(); ++qualifier)
     {
         const String name = fmt::format("{}", fmt::join(name_parts.begin() + qualifier, name_parts.end(), "."));
@@ -2190,7 +2189,6 @@ bool hasNode(const IAST & ast, const Predicate & predicate)
     return predicate(ast) || std::ranges::any_of(ast.children, [&](const auto & child) { return hasNode(*child, predicate); });
 }
 
-/// The name can start with an alias of the expression, then it reads the alias.
 bool startsWithAlias(const IAST & expression, const ASTIdentifier & name)
 {
     return hasNode(expression, [&](const IAST & node) { return node.tryGetAlias() == name.name_parts.front(); });
@@ -2203,22 +2201,19 @@ bool isTTLWithoutSubquery(const StoredExpressionID & id, const IAST & expression
     return isTTL(id) && !hasNode(expression, [](const IAST & node) { return node.as<ASTSubquery>() != nullptr; });
 }
 
-/// Whether a name in a stored expression may lose its column.
 bool mayMeanNothing(const StoredExpressionID & id, const IAST & expression, const ASTIdentifier & name)
 {
     return startsWithAlias(expression, name) || isTTLWithoutSubquery(id, expression);
 }
 
-/// Whether a name in a stored expression that means no column may get one. Not a name that reads an alias: it reads the column instead
-/// with `prefer_column_name_to_alias`, or where it stands inside that alias.
+/// A name of an alias reads the column instead with `prefer_column_name_to_alias`, or where it stands inside that alias.
 bool mayGetColumn(const StoredExpressionID & id, const IAST & expression, const ASTIdentifier & name)
 {
     return isTTLWithoutSubquery(id, expression) && !startsWithAlias(expression, name);
 }
 
-/// A stored expression keeps its text. When a column that the text names goes away, the same text can start to read a field of another
-/// column (`a.b` of the `Tuple` `a`), or a whole `Nested` with the columns that are added to it later. The access check of the query does
-/// not see it, because such an `ALTER` contains no expression. So a name in the text must keep its columns until the end of the `ALTER`.
+/// A stored expression keeps its text, so after a change of columns it can read a field of another column (`a.b` of the `Tuple` `a`) or
+/// a whole `Nested`. The access check of the query does not see it, because such an `ALTER` contains no expression.
 class ColumnsOfStoredExpressions
 {
 public:
@@ -2276,7 +2271,6 @@ public:
 
                 /// A `RENAME` changes the name in the text too.
                 const bool is_column_itself = before.is_exact && after.is_exact && after.columns.size() == 1 && !after.is_nested;
-                /// A later command of the same `ALTER` can add the column. Otherwise the name was an alias, or was hidden from the analysis.
                 const bool is_new_name = before.empty() && !after.is_nested
                     && (entry.mapped().is_new || mayGetColumn(id, expression, *names[i]));
                 if (before == after || is_column_itself || is_new_name)
