@@ -275,7 +275,8 @@ String fuzzString(UInt64 min_length, UInt64 max_length, pcg64 & rnd, const Strin
         switch (action)
         {
             case FA::Skip: {
-                result.push_back(source[i++]);
+                result.push_back(source[i]);
+                ++i;
             }
             break;
             case FA::Edit: {
@@ -791,6 +792,7 @@ void registerStorageFuzzJSON(StorageFactory & factory)
         StorageFactory::StorageFeatures{
             .supports_named_collections = true,
             .named_collection_argument = true,
+            .stores_no_table_data = true,
         },
         Documentation{
             .description = "Generates random JSON strings by mutating a supplied JSON template. Useful for producing fuzzed JSON input for testing. The table must consist solely of columns of type `String`.",
