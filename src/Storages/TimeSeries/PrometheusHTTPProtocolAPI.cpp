@@ -1,5 +1,7 @@
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 
+#include <algorithm>
+
 #include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
 #include <Common/Hex.h>
@@ -238,6 +240,14 @@ bool limitsPartitionsToRead(const StorageTimeSeries & storage, const ContextPtr 
             }
             if (auto distributed = castStorage<StorageDistributed>(target, DeferredTable::Load))
             {
+                /// A same-named local table proves nothing about the remote table's settings: only look it
+                /// up when this server is one of the cluster's shards, and treat remote-only targets as limited.
+                auto cluster = distributed->tryGetCluster();
+                const bool is_local_cluster = cluster && std::any_of(
+                    cluster->getShardsInfo().begin(), cluster->getShardsInfo().end(),
+                    [](const auto & shard) { return shard.isLocal(); });
+                if (!is_local_cluster)
+                    return true;
                 auto remote = DatabaseCatalog::instance().tryGetTable(
                     StorageID{distributed->getRemoteDatabaseName(), distributed->getRemoteTableName()}, context);
                 if (auto remote_merge_tree = remote ? castStorage<MergeTreeData>(remote, DeferredTable::Load) : nullptr)

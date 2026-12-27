@@ -556,7 +556,7 @@ def test_split_disabled_by_distributed_target_partition_limit():
             "enable_time_series_table": 1,
         }
         url_params.update(params or {})
-        url = f"http://{node.ip_address}:9093/api/v1/query_range_limited?{urllib.parse.urlencode(url_params)}"
+        url = f"http://{node.ip_address}:9093/api/v1/ts_limited/query_range?{urllib.parse.urlencode(url_params)}"
         return requests.get(url, headers={"X-ClickHouse-Query-Id": query_id} if query_id else {})
 
     expected = send_limited()
