@@ -19,7 +19,7 @@ WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, b FROM t1 WHERE k != 5) WHERE b = 1) AS s INNER JOIN t2 ON s.k = t2.k
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_filters = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
-SELECT merged != '' AND merged = stacked;
+SELECT toUInt64OrZero(merged) BETWEEN 1 AND 10 AND merged = stacked;
 
 SELECT '-- filters with a stateful function are not merged, and the stacked ones keep at most the rows of the outer one';
 WITH
@@ -29,7 +29,7 @@ WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, b FROM t1 WHERE rowNumberInAllBlocks() >= 0) WHERE b = 1 AND rowNumberInAllBlocks() >= 0) AS s
         INNER JOIN t2 ON s.k = t2.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
-SELECT outer_alone != '' AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(outer_alone);
+SELECT toUInt64OrZero(outer_alone) BETWEEN 1 AND 10 AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(outer_alone);
 
 SELECT '-- filters with a stateful function are not merged, and the stacked ones keep at most the rows of the inner one';
 WITH
@@ -39,7 +39,7 @@ WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, b FROM t1 WHERE b = 1) WHERE rowNumberInAllBlocks() >= 0) AS s
         INNER JOIN t2 ON s.k = t2.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
-SELECT inner_alone != '' AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(inner_alone);
+SELECT toUInt64OrZero(inner_alone) BETWEEN 1 AND 10 AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(inner_alone);
 
 SELECT '-- a filter above an expression is estimated as the filter the expression is merged into';
 WITH
@@ -49,7 +49,7 @@ WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, b AS a FROM t1) WHERE a = 1) AS s INNER JOIN t2 ON s.k = t2.k
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
-SELECT merged != '' AND merged = over_expression;
+SELECT toUInt64OrZero(merged) BETWEEN 1 AND 10 AND merged = over_expression;
 
 SELECT '-- a filter above an expression that computes the filtered column is estimated as the filter the expression is merged into';
 WITH
@@ -59,7 +59,7 @@ WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, toFloat64(b) AS a FROM t1) WHERE a > 0) AS s INNER JOIN t2 ON s.k = t2.k
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
-SELECT merged != '' AND merged = over_expression;
+SELECT toUInt64OrZero(merged) > 90000 AND merged = over_expression;
 
 SELECT '-- a filter above an expression that compares two names of one column passes every row, as when merged';
 WITH
@@ -69,7 +69,7 @@ WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, b AS a, b FROM t1) WHERE a = b) AS s INNER JOIN t2 ON s.k = t2.k
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
-SELECT merged != '' AND merged = over_expression;
+SELECT toUInt64OrZero(merged) > 90000 AND merged = over_expression;
 
 SELECT '-- a filter that compares equal expressions computed by different steps passes every row, as when merged';
 WITH
@@ -81,7 +81,7 @@ WITH
         SELECT count() FROM (SELECT k FROM (SELECT k, y1, x2 * 2 AS y2 FROM (SELECT k, y1, b + 1 AS x2 FROM (SELECT k, b, x1 * 2 AS y1 FROM (SELECT k, b, b + 1 AS x1 FROM t1)))) WHERE y1 = y2) AS s
         INNER JOIN t2 ON s.k = t2.k
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
-SELECT merged != '' AND merged = over_expression;
+SELECT toUInt64OrZero(merged) > 90000 AND merged = over_expression;
 
 SELECT '-- a filter that reads a constant flag computed below passes every row, as when merged';
 WITH
@@ -91,7 +91,7 @@ WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, materialize(1) AS keep FROM t1 WHERE b != 5) WHERE keep) AS s INNER JOIN t2 ON s.k = t2.k
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
-SELECT merged != '' AND merged = over_expression;
+SELECT toUInt64OrZero(merged) > 90000 AND merged = over_expression;
 
 SELECT '-- the same without statistics: the row count stays known';
 WITH
@@ -101,7 +101,7 @@ WITH
     (SELECT extract(explain, 's\\[([^\\]]+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, materialize(1) AS keep FROM t2) WHERE keep) AS s INNER JOIN t1 ON s.k = t1.k
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
-SELECT merged != '' AND merged = over_expression;
+SELECT merged = 'no_stats~100' AND merged = over_expression;
 
 SELECT '-- the filtered input builds the hash table: stacked filters, and a filter above an expression';
 SELECT countIf(explain LIKE '%⋈ s[%') FROM (EXPLAIN PLAN
@@ -119,7 +119,7 @@ WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, b, row_number() OVER (PARTITION BY k % 100 ORDER BY k) AS rn FROM t1 WHERE k != 5) WHERE rn = 1 AND b = 1) AS s
         INNER JOIN t2 ON s.k = t2.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
-SELECT outer_alone != '' AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(outer_alone);
+SELECT toUInt64OrZero(outer_alone) BETWEEN 1 AND 10 AND stacked != '' AND toUInt64OrZero(stacked) <= toUInt64OrZero(outer_alone);
 SELECT countIf(explain LIKE '%⋈ s[%') FROM (EXPLAIN PLAN
     SELECT count() FROM (SELECT k FROM (SELECT k, b, row_number() OVER (PARTITION BY k % 100 ORDER BY k) AS rn FROM t1 WHERE k != 5) WHERE rn = 1 AND b = 1) AS s
     INNER JOIN t2 ON s.k = t2.k);
@@ -132,7 +132,7 @@ WITH
     (SELECT extract(explain, 's\\[([^\\]]+)\\]') FROM (EXPLAIN PLAN
         SELECT count() FROM (SELECT k FROM (SELECT k, row_number() OVER (PARTITION BY k % 10 ORDER BY k) AS rn FROM t2 WHERE k = k) WHERE rn = 1) AS s
         INNER JOIN t1 ON s.k = t1.k) WHERE explain LIKE '%⋈%' LIMIT 1) AS stacked
-SELECT outer_alone != '' AND outer_alone = stacked;
+SELECT outer_alone = 'no_stats~?' AND outer_alone = stacked;
 
 DROP TABLE t1;
 DROP TABLE t2;
