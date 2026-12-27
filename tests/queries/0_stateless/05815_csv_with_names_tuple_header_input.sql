@@ -68,6 +68,12 @@ SELECT t FROM file(currentDatabase() || '_05815_names.csv', 'CSVWithNames', 'id 
 SELECT t FROM file(currentDatabase() || '_05815_names.csv', 'CustomSeparatedWithNames', 'id UInt64, t Tuple(UInt64, String), `t.1` UInt64') SETTINGS format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ',';
 INSERT INTO FUNCTION file(currentDatabase() || '_05815_names_types.csv', 'LineAsString', 'line String') SELECT arrayJoin(['id,t.1,t.2', 'UInt64,UInt64,String', '1,5,"x"']) SETTINGS engine_file_truncate_on_insert = 1;
 SELECT t FROM file(currentDatabase() || '_05815_names_types.csv', 'CSVWithNamesAndTypes', 'id UInt64, t Tuple(UInt64, String), `t.1` UInt64');
+-- With `aggregate_function_input_format` = 'value' an AggregateFunction column can be read as a Tuple.
+SELECT finalizeAggregation(t), `t.1` FROM file(currentDatabase() || '_05815_names.csv', 'CSVWithNames', 'id UInt64, t AggregateFunction(any, Tuple(UInt64, String)), `t.1` UInt64') SETTINGS aggregate_function_input_format = 'value';
+SELECT finalizeAggregation(t) FROM file(currentDatabase() || '_05815_names.csv', 'CSVWithNames', 'id UInt64, t AggregateFunction(any, Tuple(UInt64, String)), `t.1` UInt64') SETTINGS aggregate_function_input_format = 'value';
+SELECT finalizeAggregation(t) FROM file(currentDatabase() || '_05815_names.csv', 'CSVWithNames', 'id UInt64, t AggregateFunction(argMin, UInt64, String), `t.1` UInt64') SETTINGS aggregate_function_input_format = 'value';
+SELECT finalizeAggregation(t) FROM file(currentDatabase() || '_05815_names.csv', 'CustomSeparatedWithNames', 'id UInt64, t AggregateFunction(any, Tuple(UInt64, String)), `t.1` UInt64') SETTINGS aggregate_function_input_format = 'value', format_custom_escaping_rule = 'CSV', format_custom_field_delimiter = ',';
+SELECT finalizeAggregation(t) FROM file(currentDatabase() || '_05815_names.csv', 'CSVWithNames', 'id UInt64, t AggregateFunction(any, Tuple(UInt64, String))') SETTINGS aggregate_function_input_format = 'value';
 INSERT INTO FUNCTION file(currentDatabase() || '_05815_ambiguous.csv', 'LineAsString', 'line String') SELECT arrayJoin(['ta.a', '1']) SETTINGS engine_file_truncate_on_insert = 1;
 SELECT Ta FROM file(currentDatabase() || '_05815_ambiguous.csv', 'CSVWithNames', 'Ta Tuple(a UInt8), tA Tuple(a UInt8)'); -- { serverError INCORRECT_DATA }
 -- Otherwise only the selected columns are read: the malformed values of the others are not parsed.

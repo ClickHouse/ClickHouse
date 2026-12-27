@@ -4,6 +4,7 @@
 
 #include <Core/Block.h>
 #include <Core/NamesAndTypes.h>
+#include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Common/isValidUTF8.h>
 
 namespace DB
@@ -46,9 +47,17 @@ void markFormatWithNamesAndTypesSupportsSamplingColumns(
             return false;
         if (!columns_in_file || !header_flattens_tuples || !header_flattens_tuples(settings))
             return true;
+
+        Block header;
+        for (const auto & column : *columns_in_file)
+            header.insert({column.type, column.name});
+        /// Take the types the format parses (see `FormatFactory::getInput`).
+        const auto header_to_parse
+            = AggregateFunctionStatesFromValuesInputFormat::getHeaderToParse(header, settings.aggregate_function_input_format);
+
         const bool ignore_case = settings.input_format_column_matching_case_sensitivity
             != FormatSettings::InputFormatColumnMatchingCaseSensitivity::MATCH_CASE;
-        return !csvHeaderTupleNamesCollide(*columns_in_file, ignore_case);
+        return !csvHeaderTupleNamesCollide(header_to_parse ? *header_to_parse : header, ignore_case);
     };
     factory.registerSubsetOfColumnsSupportChecker(base_format_name + "WithNames", checker);
     factory.registerSubsetOfColumnsSupportChecker(base_format_name + "WithNamesAndTypes", checker);

@@ -2,7 +2,6 @@
 
 #include <Core/Block.h>
 #include <Core/CaseAwareBlockNameMap.h>
-#include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Formats/FormatSettings.h>
@@ -250,15 +249,15 @@ void collapseCSVHeaderTupleNames(
         type_names = std::move(collapsed_type_names);
 }
 
-bool csvHeaderTupleNamesCollide(const NamesAndTypesList & columns, bool ignore_case)
+bool csvHeaderTupleNamesCollide(const Block & header, bool ignore_case)
 {
     auto normalize = [&](const String & name) { return ignore_case ? Poco::toLower(name) : name; };
 
-    UnorderedMapWithMemoryTracking<String, const NameAndTypePair *> name_owners;
-    for (const auto & column : columns)
+    UnorderedMapWithMemoryTracking<String, const ColumnWithTypeAndName *> name_owners;
+    for (const auto & column : header)
         name_owners.emplace(normalize(column.name), &column);
 
-    for (const auto & column : columns)
+    for (const auto & column : header)
     {
         if (!typeid_cast<const DataTypeTuple *>(column.type.get()))
             continue;

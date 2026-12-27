@@ -9,7 +9,6 @@ namespace DB
 
 class Block;
 class CaseAwareBlockNameMap;
-class NamesAndTypesList;
 struct FormatSettings;
 
 /// Builds the names and type names for a CSV-family WithNames(AndTypes) header.
@@ -42,8 +41,8 @@ void collapseCSVHeaderTupleNames(
     bool check_types,
     bool header_detection);
 
-/// Whether a flattened element name of a Tuple column is also the name, or an element name, of another column.
-/// Such a header is read with all of `columns`: a subset of them could resolve the name differently.
-bool csvHeaderTupleNamesCollide(const NamesAndTypesList & columns, bool ignore_case);
+/// Whether a flattened element name of a Tuple column of `header` is also the name, or an element name, of another column.
+/// Then all the columns have to be read: a subset of them could resolve the name differently.
+bool csvHeaderTupleNamesCollide(const Block & header, bool ignore_case);
 
 }
