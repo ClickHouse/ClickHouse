@@ -38,7 +38,7 @@ struct ObjectInfo
         : relative_path_with_metadata(RelativePathWithMetadata(relative_path_))
     {
     }
-    explicit ObjectInfo(RelativePathWithMetadata relative_path_with_metadata_)
+    explicit ObjectInfo(const RelativePathWithMetadata & relative_path_with_metadata_)
         : relative_path_with_metadata(relative_path_with_metadata_)
     {
     }
@@ -240,7 +240,11 @@ public:
         {
             std::lock_guard lock(mutex);
             if (next_peeked_object < peeked_objects.size())
-                return peeked_objects[next_peeked_object++];
+            {
+                ObjectInfoPtr res = peeked_objects[next_peeked_object];
+                ++next_peeked_object;
+                return res;
+            }
         }
         return iterator->next(id);
     }

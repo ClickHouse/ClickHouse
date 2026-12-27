@@ -1,4 +1,5 @@
 #include <Access/ContextAccess.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -65,7 +66,7 @@ namespace DB::QueryPlanOptimizations
 namespace
 {
 
-using NodesReplacementMap = absl::flat_hash_map<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+using NodesReplacementMap = AbslFlatHashMap<const ActionsDAG::Node *, const ActionsDAG::Node *>;
 
 struct TextIndexReadInfo
 {
@@ -77,7 +78,7 @@ struct TextIndexReadInfo
     bool is_fully_materialized = false;
 };
 
-using TextIndexReadInfos = absl::flat_hash_map<String, TextIndexReadInfo>;
+using TextIndexReadInfos = AbslFlatHashMap<String, TextIndexReadInfo>;
 
 /// A rebuilt node keeps its name, because the steps above look it up by name.
 const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, NodesReplacementMap & replacements)
@@ -133,7 +134,8 @@ String optimizationInfoToString(const IndexReadTasks & index_read_tasks, const N
     {
         for (const auto & added_virtual_column : index_read_task.columns)
         {
-            if (++idx > 1)
+            ++idx;
+            if (idx > 1)
                 result += ", ";
             result += added_virtual_column.name;
         }
@@ -984,6 +986,10 @@ private:
                     function_node.result_name);
                 return &function_node;
             }
+
+            /// The index reader fills 0 for the rows where the predicate is NULL.
+            if (canContainNull(*function_node.result_type))
+                exact_default_expression = makeASTFunction("ifNull", exact_default_expression, make_intrusive<ASTLiteral>(Field(0)));
         }
 
         auto add_condition_to_input = [&](SelectedCondition & condition)
