@@ -1467,6 +1467,12 @@ public:
     {
         const GeometryFunctionScaling & scaling = *options.scaling;
 
+        /// A function that takes a collection itself and multiplies coordinates only from some dimension
+        /// (`multiplies_from`) copies the members below it, or compares them with each other: they are given
+        /// as they are, and the geometries of the result that are below the dimension, which are made of them,
+        /// are left as they are. So a point of a collection is returned with the coordinates it has, as a point is.
+        bool has_members_apart = false;
+
         holders.clear();
         for (size_t position = 0; position < arity; ++position)
         {
@@ -1475,7 +1481,12 @@ public:
                 case GeometryFunctionArgument::Geometry:
                     if ((overload.collection_positions >> position) & 1)
                     {
-                        copyArray(row.collections[position].members, shift, array_copies[position]);
+                        const bool is_apart = row.collections[position].is_collection && scaling.multiplies_from && position < 8
+                            && ((scaling.multiplied_positions >> position) & 1);
+                        has_members_apart |= is_apart;
+                        copyArray(
+                            row.collections[position].members, shift, array_copies[position],
+                            is_apart ? scaling.multiplies_from : std::nullopt);
                         collections[position] = Geo::CollectionView{
                             std::span<const Geo::GeometryView>(array_copies[position].views), row.collections[position].is_collection};
                     }
@@ -1559,6 +1570,8 @@ public:
                     for (Geo::Geometry & member : row.result_collection->collection())
                     {
                         Geo::checkInterrupt();
+                        if (has_members_apart && Geo::dimensionOf(member.type) < *scaling.multiplies_from)
+                            continue;
                         shiftResultPoints(member.points, -shift, function_name);
                     }
                 }
@@ -1628,7 +1641,9 @@ private:
         correctRings(result, buffer, options.correction);
     }
 
-    void copyArray(std::span<const Geo::GeometryView> source, int shift, ArrayCopy & result)
+    /// The geometries below the dimension `as_it_is_below`, if it is given, are not moved to the other unit.
+    void copyArray(
+        std::span<const Geo::GeometryView> source, int shift, ArrayCopy & result, std::optional<Geo::Dimension> as_it_is_below = {})
     {
         /// The views refer to the geometries and to the lists of their parts, so these do not move below.
         if (result.geometries.size() < source.size())
@@ -1641,7 +1656,7 @@ private:
         for (size_t i = 0; i < source.size(); ++i)
         {
             Geo::checkInterrupt();
-            copy(source[i], shift, result.geometries[i]);
+            copy(source[i], as_it_is_below && source[i].dimension < *as_it_is_below ? 0 : shift, result.geometries[i]);
             result.views.push_back(result.geometries[i].view(result.parts[i]));
         }
     }
@@ -2004,6 +2019,8 @@ public:
 
         /// The geometry of a constant argument that is a collection stays one in every row.
         const bool has_constant_collections = has_collections;
+        /// The geometries of one call of the function in a row of extreme magnitude that has a collection.
+        VectorWithMemoryTracking<Geo::CollectionView> collections_of_call;
         /// The arguments of a row that are collections where the function takes one geometry.
         VectorWithMemoryTracking<size_t> expanded_positions;
         VectorWithMemoryTracking<size_t> member_indices;
@@ -2061,21 +2078,64 @@ public:
                 else if (result_kind == GeometryFunctionResult::String)
                     result_string.clear();
 
+                /// With a collection in the row the function can be called for every member, or for a geometry that is made
+                /// of some of the members: then every call is in the unit of its own geometries, so that a member
+                /// is computed as the same geometry alone is, whatever the other members are.
                 int shift = 0;
+                bool is_shift_of_call = false;
                 if (has_scaling && !isOfUsualMagnitude(magnitude)) [[unlikely]]
                 {
-                    if (!isComputedAsItIs(*options.scaling, overload, geometry_positions, array_positions, collections, arrays, columns, i))
+                    is_shift_of_call = has_collections;
+                    if (!is_shift_of_call
+                        && !isComputedAsItIs(*options.scaling, overload, geometry_positions, array_positions, collections, arrays, columns, i))
                         shift = Geo::TopologyDetail::extremeShiftOfTwo(std::bit_cast<Float64>(magnitude));
                 }
+
+                /// The geometries of a call are the members of an argument that the function takes as a collection,
+                /// and the geometry that is in `views` for another one.
+                auto shift_of_call = [&]
+                {
+                    if (options.scaling->collections_as_they_are)
+                        return 0;
+
+                    collections_of_call.resize(collections.size());
+                    Float64 largest = 0;
+                    for (const size_t position : geometry_positions)
+                    {
+                        collections_of_call[position] = ((overload.collection_positions >> position) & 1)
+                            ? collections[position]
+                            : Geo::CollectionView{std::span<const Geo::GeometryView>(&views[position], 1), false};
+                        for (const Geo::GeometryView & member : collections_of_call[position].members)
+                        {
+                            Geo::checkInterrupt();
+                            largest = std::max(largest, Geo::TopologyDetail::magnitudeOf(member));
+                        }
+                    }
+                    for (const size_t position : array_positions)
+                    {
+                        for (const Geo::GeometryView & element : arrays[position])
+                        {
+                            Geo::checkInterrupt();
+                            largest = std::max(largest, Geo::TopologyDetail::magnitudeOf(element));
+                        }
+                    }
+
+                    if (isOfUsualMagnitude(std::bit_cast<UInt64>(largest))
+                        || isComputedAsItIs(
+                            *options.scaling, overload, geometry_positions, array_positions, collections_of_call, arrays, columns, i))
+                        return 0;
+                    return Geo::TopologyDetail::extremeShiftOfTwo(largest);
+                };
 
                 /// Calls the function for the geometries that are in `views` and `collections` now.
                 auto invoke = [&]
                 {
-                    if (shift == 0) [[likely]]
+                    const int shift_now = is_shift_of_call ? shift_of_call() : shift;
+                    if (shift_now == 0) [[likely]]
                         return overload.invoke(row);
                     if (!shifted_row)
                         shifted_row.emplace(overload, options, definition->name);
-                    return shifted_row->invoke(row, shift);
+                    return shifted_row->invoke(row, shift_now);
                 };
 
                 /// What the function does with the arguments of the row that are collections where it takes one geometry.

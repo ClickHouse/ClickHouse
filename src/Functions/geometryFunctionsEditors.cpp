@@ -300,7 +300,7 @@ If `geometry` is of a geometry data type, such as `LineString`, and no argument 
               "SELECT asText(geometryNormalize('POLYGON((10 10,0 0,10 0,10 10),(2 1,8 7,8 1,2 1))'))",
               "POLYGON((0 0,10 10,10 0,0 0),(2 1,8 1,8 7,2 1))"},
              {"A multi-point", "SELECT asText(geometryNormalize('MULTIPOINT(1 2,3 4,0 5)'))", "MULTIPOINT((3 4),(1 2),(0 5))"}}),
-        withCollectionOnlyForCollections(withScalingOfLinesAndAreas(closed_same_type)));
+        withCollectionOnlyForCollections(withCollectionsAsTheyAre(withScalingOfLinesAndAreas(closed_same_type))));
     registerPostGISAliases(factory, "geometryNormalize", {"ST_Normalize"});
 
     /// Without a positive tolerance the points are only compared with each other.

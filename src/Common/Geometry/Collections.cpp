@@ -7,6 +7,7 @@
 #include <Common/Geometry/Interrupt.h>
 #include <Common/Geometry/InterruptibleSort.h>
 #include <Common/Geometry/TopologyOverlay.h>
+#include <Common/Geometry/TopologyScaling.h>
 
 #include <fmt/format.h>
 
@@ -662,6 +663,29 @@ Int64 coordDimOfCollection(const CollectionView &)
     return 2;
 }
 
+namespace
+{
+
+/// A member of a collection is normalized as the same geometry alone is: in the unit of its own coordinates,
+/// if they are of an extreme magnitude (the direction of a ring is the sign of an area, which is made of products
+/// of coordinates; see `TopologyScaling.h`). The points are only compared with each other.
+void normalizeMember(const GeometryView & member, Geometry & result)
+{
+    if (member.dimension != Dimension::Pointlike)
+    {
+        if (const int shift = TopologyDetail::extremeShiftOfTwo(TopologyDetail::magnitudeOf(member)); shift != 0) [[unlikely]]
+        {
+            const TopologyDetail::ShiftedGeometry shifted(member, shift);
+            normalize(shifted.view, result);
+            TopologyDetail::shiftPoints(result.points, -shift);
+            return;
+        }
+    }
+    normalize(member, result);
+}
+
+}
+
 void normalizeOfCollection(const CollectionView & geometry, GeometryOrCollection & result)
 {
     if (!geometry.is_collection)
@@ -674,7 +698,7 @@ void normalizeOfCollection(const CollectionView & geometry, GeometryOrCollection
     for (const GeometryView & member : geometry.members)
     {
         checkInterrupt();
-        normalize(member, result.addMember(member.type));
+        normalizeMember(member, result.addMember(member.type));
     }
 
     /// The descending order; the members that compare equal keep their order.

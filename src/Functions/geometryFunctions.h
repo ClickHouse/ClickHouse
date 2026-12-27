@@ -289,6 +289,10 @@ struct GeometryFunctionScaling
     /// at another position is only compared with, whatever it is: the rectangle of `clipByBox2D`.
     UInt8 multiplied_positions = 0xFF;
 
+    /// The function takes a collection itself and computes every member of it as a geometry alone is computed,
+    /// in the unit of the member: a row with a collection is given to the function as it is.
+    bool collections_as_they_are = false;
+
     /// The function multiplies coordinates only if an argument that is a length is positive: without a tolerance
     /// it only compares the points with each other. A row without a positive length is computed as it is.
     bool only_with_positive_length = false;
@@ -409,6 +413,14 @@ inline GeometryFunctionOptions withScalingOfAreas(GeometryFunctionOptions option
 {
     options = withScaling(std::move(options));
     options.scaling->multiplies_from = Geo::Dimension::Areal;
+    return options;
+}
+
+/// The options of a function with a scaling that looks after the units of the members of a collection itself:
+/// see `GeometryFunctionScaling::collections_as_they_are`.
+inline GeometryFunctionOptions withCollectionsAsTheyAre(GeometryFunctionOptions options)
+{
+    options.scaling->collections_as_they_are = true;
     return options;
 }
 

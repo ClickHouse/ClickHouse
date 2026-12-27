@@ -97,6 +97,8 @@ What is done without a calculation does not depend on it. Where a function only 
 - `removeRepeatedPoints` without a positive tolerance, for every geometry;
 - the points and the sets of points in `geometryNormalize`, `makeValid`, `subdivide`, `clipByBox2D` (the points are compared with the bounds of the rectangle), `segmentizeCartesian`, `simplifyVW` and `simplifyPreserveTopology`, and the points and the lines in `forcePolygonCW`, `forcePolygonCCW` and `forceRHR`.
 
+A member of a collection is taken as the same geometry alone is. A function that is applied to every member calculates a member in the unit of its own coordinates, whatever the other members are, and the functions of this list return a point of a collection with the coordinates it has. `simplifyPreserveTopology` compares the lines and the rings of all the members with each other, so these are calculated in one unit.
+
 The relation of a point and a line or an area is a calculation: the point (1e-170, 0) is on the line between the points (0, -1e308) and (0, 1e308) for `intersectsCartesian`.
 
 A distance, a length or an area that is larger than the largest number of `Float64` is infinite (the area of a square with the side 1e200), and one that is less than the smallest number is zero (the area of a square with the side 1e-200).
