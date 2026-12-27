@@ -47,7 +47,6 @@ Poco::URI getUriAfterRedirect(const Poco::URI & prev_uri, Poco::Net::HTTPRespons
     return resolved_uri;
 }
 
-/// Where a redirect leads to, for an exception message. A location that is not a valid URI is returned as the server sent it.
 std::string getRedirectLocationForMessage(const Poco::URI & prev_uri, Poco::Net::HTTPResponse & response, bool enable_url_encoding)
 {
     try

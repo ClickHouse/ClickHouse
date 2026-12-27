@@ -194,6 +194,7 @@ std::string scrubRequestCredentials(std::string_view text, const std::string & u
 
 String quoteURIForMessage(std::string_view uri)
 {
+    /// Hide the credentials before the escaping: `maskSecretsInText` ends a URL at the backslash of an escape.
     String masked(uri);
     maskURICredentials(masked);
     return escapeNonPrintableCharacters(quoteString(masked));
