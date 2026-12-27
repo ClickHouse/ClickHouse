@@ -143,9 +143,9 @@ namespace
             return nullptr;
 
         /// The groups of `topk` are ordered by their tags, which is exact when each group of `avg` is inside one of them.
-        bool metric_name_dropped = false;
+        MetricNameCount metric_name_count = argument.metric_name_count;
         ASTPtr inner_group = transformGroupASTForAggregationOperator(
-            inner, make_intrusive<ASTIdentifier>(ColumnNames::Group), /*drop_metric_name=*/true, metric_name_dropped);
+            inner, make_intrusive<ASTIdentifier>(ColumnNames::Group), metric_name_count, /*drop_metric_name=*/true);
 
         ASTPtr values = make_intrusive<ASTIdentifier>(ColumnNames::Values);
         if (is_topk != negated)

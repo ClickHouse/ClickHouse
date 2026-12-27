@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
@@ -131,7 +132,7 @@ public:
 
     explicit AggregateFunctionTimeSeriesAvgOverGroup(const DataTypes & argument_types_)
         : IAggregateFunctionDataHelper<TimeSeriesAvgOverGroupData, AggregateFunctionTimeSeriesAvgOverGroup>(
-            argument_types_, {}, std::make_shared<DataTypeArray>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFloat64>())))
+            argument_types_, {}, make_intrusive<DataTypeArray>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>())))
         , key_type(argument_types_[0])
         , key_serialization(key_type->getDefaultSerialization())
     {
@@ -148,10 +149,10 @@ public:
         const size_t end = array.getOffsets()[row_num];
 
         const IColumn * nested = &array.getData();
-        const NullMap * null_map = nullptr;
+        const ColumnUInt8 * null_map_column = nullptr;
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(nested))
         {
-            null_map = &nullable->getNullMapData();
+            null_map_column = nullable->tryGetNullMapColumn();
             nested = &nullable->getNestedColumn();
         }
         const auto & input_values = assert_cast<const ColumnFloat64 &>(*nested).getData();
@@ -163,9 +164,10 @@ public:
 
         const size_t old_size = state.values.size();
         state.values.insert(input_values.begin() + begin, input_values.begin() + end);
-        if (null_map)
+        if (null_map_column)
         {
-            state.is_null.insert(null_map->begin() + begin, null_map->begin() + end);
+            const auto & null_map = null_map_column->getData();
+            state.is_null.insert(null_map.begin() + begin, null_map.begin() + end);
             for (size_t i = old_size; i != state.values.size(); ++i)
                 if (state.is_null[i])
                     state.values[i] = 0;
