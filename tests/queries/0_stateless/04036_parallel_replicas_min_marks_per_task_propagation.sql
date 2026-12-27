@@ -45,6 +45,8 @@ FORMAT Null;
 -- Use a small `merge_tree_min_bytes_per_task_for_remote_reading` (48Ki) so that the bytes-based estimate
 -- for light parts is meaningful: 48Ki / (small avg_mark_bytes) → large `min_marks_per_task`.
 SET max_threads = 2, merge_tree_min_read_task_size = 1;
+-- The minimum size of a task in bytes is a floor too: it would raise the tasks of the heavy parts.
+SET parallel_replicas_min_bytes_per_task = 0;
 
 SET merge_tree_min_bytes_per_task_for_remote_reading = '48Ki';
 SET merge_tree_min_bytes_for_concurrent_read=0, merge_tree_min_rows_for_concurrent_read=0;
