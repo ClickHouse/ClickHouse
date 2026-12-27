@@ -3108,13 +3108,14 @@ They also do not load a table or a view that declares it.
 
 Before you upgrade:
 
-1. Find the tables that declare the codec: `SELECT database, name FROM system.tables WHERE create_table_query ILIKE '%SZ3%'`. Include the tables that used the codec in the past, because a change of the codec does not rewrite the existing parts.
-2. Change the codec with `ALTER TABLE ... MODIFY COLUMN ... CODEC(...)`. If a `TTL ... RECOMPRESS` clause names the codec, change it with `ALTER TABLE ... MODIFY TTL`.
-3. Rewrite the existing parts with `OPTIMIZE TABLE ... FINAL SETTINGS optimize_skip_merged_partitions = 0, optimize_throw_if_noop = 1`.
+1. Find the tables that declare the codec: `SELECT database, name FROM system.tables WHERE create_table_query ILIKE '%SZ3%'`.
+2. Add the tables that used the codec in the past, because a change of the codec does not rewrite the existing parts. If you do not know which tables did, add every `MergeTree` table that stores `Float32` or `Float64` values. The codec accepted no other types.
+3. Where the codec is still declared, change it with `ALTER TABLE ... MODIFY COLUMN ... CODEC(...)`. If a `TTL ... RECOMPRESS` clause names the codec, change it with `ALTER TABLE ... MODIFY TTL`.
+4. Rewrite the existing parts of all these tables with `OPTIMIZE TABLE ... FINAL SETTINGS optimize_skip_merged_partitions = 0, optimize_throw_if_noop = 1`.
 
 For replicated tables, run `SET alter_sync = 2` before these queries, so that they wait for all replicas.
 
-If a table or a view does not support these `ALTER` and `OPTIMIZE` queries, create it again without the codec and copy its data. This applies to `Log`, `TinyLog` and `StripeLog` tables, and to materialized views that declare the codec in their own columns.
+If a table or a view does not support these `ALTER` and `OPTIMIZE` queries, create it again without the codec and copy its data. This applies to `Log`, `TinyLog` and `StripeLog` tables, and to materialized views that declare the codec in their own columns. Do this before the upgrade: the new version cannot detach or drop such a view.
 
 ### Choosing between LZ4, ZXC and ZSTD {#choosing-between-lz4-zxc-and-zstd}
 
