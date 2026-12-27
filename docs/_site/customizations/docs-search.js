@@ -32,6 +32,7 @@
   }
 
   const api = 'https://docsearch.clickhouse.com/v1';
+  const theater = 'https://presentations.clickhouse.com/';
   let retryAt = 0;
   const preconnect = document.createElement('link');
   preconnect.rel = 'preconnect';
@@ -131,7 +132,7 @@
 
     function resultLink(id, url) {
       const link = element('a');
-      link.href = 'https://clickhouse.com' + url;
+      link.href = url.startsWith(theater) ? url : 'https://clickhouse.com' + url;
       function feedback() {
         fetch(api + '/click', {
           method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
@@ -166,6 +167,7 @@
         const heading = element('strong', resultTitle(row, results));
         const trail = row.url.startsWith('/docs/')
           ? parts.slice(0, -1).map(part => part.replaceAll('-', ' ')).join(' / ')
+          : row.url.startsWith(theater) ? 'ClickHouse Theater'
           : row.url.includes('/blog/') ? 'ClickHouse Blog' : 'ClickHouse website';
         link.append(element('small', trail || parts[0]), heading, excerpt(row.snippet, query));
         content.append(link);
@@ -184,7 +186,9 @@
     }
 
     function inScope(row) {
-      if (typeof row?.url !== 'string' || !/^\/(?![\\/])/.test(row.url)) return false;
+      if (typeof row?.url !== 'string') return false;
+      if (row.url.startsWith(theater)) return !section;
+      if (!/^\/(?![\\/])/.test(row.url)) return false;
       if (!section) return true;
       if (!row.url.startsWith('/docs/')) return false;
       const path = row.url.split('#')[0].replace(locale, '/docs/').slice('/docs'.length);
