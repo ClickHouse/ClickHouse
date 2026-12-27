@@ -146,6 +146,8 @@ private:
 
         /// Whether this range can be piggy-backed to nearby other reads.
         std::atomic<bool> allow_incidental_read {true};
+        /// Whether the reads of this range may fetch ahead over the following ranges in `read_ahead_ranges`. Protected by `mutex`
+        /// after `finalizeRanges`.
         bool read_ahead = false;
 
         /// Whether the data of this range was handed out by getRangeData. To count used bytes once (introspection only).
@@ -188,7 +190,8 @@ private:
         size_t offset{};
         size_t length{};
         double memory_amplification = 1;
-        /// Whether the read may fetch ahead to the end of the range in `read_ahead_ranges` (in mode SeekAndRead).
+        /// Whether the read may fetch ahead to the end of the range in `read_ahead_ranges` (in mode SeekAndRead), as the request
+        /// that created the task.
         bool read_ahead = false;
 
         /// TODO [parquet]: If the range is long, it may make sense to have multiple subtasks reading parts of

@@ -593,9 +593,17 @@ VectorWithMemoryTracking<PrefetchHandle> Prefetcher::splitRange(
                 subrange_end = std::max(subrange_end, start + length);
             }
 
+            /// The range is in `read_ahead_ranges` as a whole. If pages were pruned from it, reading ahead from a subrange would fetch
+            /// them, so the subranges read ahead only if they cover the range up to gaps shorter than a seek.
+            bool read_ahead = parent_req->read_ahead && !gapAtLeast(range.start, subrange_start, min_bytes_for_seek)
+                && !gapAtLeast(subrange_end, range.end, min_bytes_for_seek);
+            for (size_t i = 1; read_ahead && i < subranges.size(); ++i)
+                read_ahead = !gapAtLeast(subranges[i - 1].first + subranges[i - 1].second, subranges[i].first, min_bytes_for_seek);
+
             /// If the request is already short, don't split it, and try to coalesce with other ranges.
             if (range.length() < min_bytes_for_page_read)
             {
+                parent_req->read_ahead = read_ahead;
                 pickRangesAndCreateTaskIfNotExists(parent_req, request, /*splitting=*/ true, subrange_start, subrange_end, std::move(lock));
             }
             else
@@ -619,6 +627,7 @@ VectorWithMemoryTracking<PrefetchHandle> Prefetcher::splitRange(
                     req->range_set_idx = new_range_set_idx;
                     req->range_idx = i;
                     req->length = length;
+                    req->read_ahead = read_ahead;
 
                     RangeState & r = new_ranges.emplace_back();
                     r.start = start;
@@ -779,9 +788,7 @@ Prefetcher::Task * Prefetcher::pickRangesAndCreateTaskLocked(RequestState * init
     Task & task = tasks.emplace_back();
     task.offset = picked.start_offset;
     task.length = picked.end_offset - task.offset;
-    /// The pages of a split range, or a subrange of a short one, are what remained after pruning the range. The range is still in
-    /// `read_ahead_ranges`, and reading ahead would fetch the pruned pages.
-    task.read_ahead = !splitting && initial_req->range_set_idx == 0;
+    task.read_ahead = initial_req->read_ahead;
     /// All covered ranges can be empty, e.g. column chunks with zero length in a malformed file. Then
     /// the ratio would be NaN or infinity, which is UB to convert to size_t in `startPrefetch`. The
     /// memory usage of such requests is their length, i.e. zero.
