@@ -6727,10 +6727,15 @@ def test_kill_waiter_on_shared_snapshot_load(started_cluster):
     instance.query(f"DROP TABLE {TABLE_NAME}")
 
 
-def test_latest_snapshot_load_shared(started_cluster):
+@pytest.mark.parametrize("read_through_object_storage", [False, True])
+def test_latest_snapshot_load_shared(started_cluster, read_through_object_storage):
     """Latest-version queries share one in-flight snapshot load, also when their query-level S3
     settings differ: the build uses the storage's S3 settings at the time it starts. Killing the
-    query which started it leaves the build to the other waiter."""
+    query which started it leaves the build to the other waiter.
+
+    With `delta_lake_read_through_object_storage` the build reads the log through `ReadBufferFromS3`,
+    which checks for cancellation before retrying an error. A retryable error after the kill must
+    not throw the killed starter's `QUERY_WAS_CANCELLED` into the shared build."""
     from concurrent.futures import ThreadPoolExecutor
 
     instance = started_cluster.instances["node1"]
@@ -6741,7 +6746,14 @@ def test_latest_snapshot_load_shared(started_cluster):
     write_delta_from_df(spark, spark.range(10).selectExpr("id as a"), delta_path)
     default_upload_directory(started_cluster, "s3", delta_path, "")
     engine_args = f"s3, filename = '{TABLE_NAME}/', url = 'http://minio1:9001/{started_cluster.minio_bucket}/'"
-    instance.query(f"CREATE TABLE {TABLE_NAME} ENGINE = DeltaLake({engine_args})")
+    table_settings = (
+        " SETTINGS delta_lake_read_through_object_storage = 1"
+        if read_through_object_storage
+        else ""
+    )
+    instance.query(
+        f"CREATE TABLE {TABLE_NAME} ENGINE = DeltaLake({engine_args}){table_settings}"
+    )
 
     # The failpoint pauses one snapshot load: the one started by the first query below.
     instance.query(f"SYSTEM ENABLE FAILPOINT {SNAPSHOT_LOAD_PAUSE_FAILPOINT}")
@@ -6809,12 +6821,21 @@ def test_latest_snapshot_load_shared(started_cluster):
             ).strip()
             == "1"
         )
+
+        if read_through_object_storage:
+            # The first read of the released build fails with a retryable error.
+            instance.query(
+                "SYSTEM ENABLE FAILPOINT s3_send_request_throw_expired_token"
+            )
     finally:
         release_paused_snapshot_load(instance)
         executor.shutdown(wait=False)
 
-    # The second query completes from the build which the first one started.
-    assert second_future.result(timeout=60).strip() == "10"
+    try:
+        # The second query completes from the build which the first one started.
+        assert second_future.result(timeout=60).strip() == "10"
+    finally:
+        instance.query("SYSTEM DISABLE FAILPOINT s3_send_request_throw_expired_token")
     instance.query(f"DROP TABLE {TABLE_NAME}")
 
 
