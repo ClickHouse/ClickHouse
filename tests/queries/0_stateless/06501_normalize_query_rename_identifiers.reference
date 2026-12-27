@@ -29,9 +29,11 @@ COPY id1 (id2) TO STDOUT WITH (FORMAT csv, HEADER true)
 COPY id1 FROM STDIN CSV
 COPY id1 (id2, id3) TO STDOUT WITH (FORMAT csv, FORCE_QUOTE (id2, id4), HEADER true)
 COPY id1 FROM STDIN CSV FORCE NOT NULL id2, id3
+COPY id1 FROM STDIN WITH (FORMAT csv) WHERE (id2 > ? AND lower(id3) = ?)
 SELECT ARRAY[id1, id2]
 CREATE TABLE id1 (id2 JSON(SHARED id3.id4 UInt8))
 CREATE WORKLOAD id1 IN id2 SETTINGS max_io_requests = ? FOR id3, weight = ?
+CREATE NAMED COLLECTION id1 AS url = ?, my_key = ?; SELECT * FROM db.v(id2 = ?)
 WITH id1 AS (SELECT ? AS id2) SELECT id1.id2, arrayMap(id3 -> id3 + id2, id4), sum(id2) OVER id5 FROM id1 JOIN (SELECT id6 FROM id7) AS id8 USING (id6) WINDOW id5 AS (PARTITION BY id9)
 SELECT {p:UInt8}, {p:Array(String)}, id1 FROM {t:Identifier} AS {a:Identifier}; SET param_p = ?
 SELECT id1 FROM id2; SELECT id3, id1

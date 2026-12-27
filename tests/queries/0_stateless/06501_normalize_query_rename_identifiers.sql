@@ -39,9 +39,11 @@ SELECT normalizeQuery('COPY t (a) TO STDOUT WITH (FORMAT csv, HEADER true)', tru
 SELECT normalizeQuery('COPY t FROM STDIN CSV', true);
 SELECT normalizeQuery('COPY t (a, b) TO STDOUT WITH (FORMAT csv, FORCE_QUOTE (a, name), HEADER true)', true);
 SELECT normalizeQuery('COPY t FROM STDIN CSV FORCE NOT NULL a, b', true);
+SELECT normalizeQuery('COPY t FROM STDIN WITH (FORMAT csv) WHERE (a > 1 AND lower(b) = ''x'')', true);
 SELECT normalizeQuery('SELECT ARRAY[a, b]', true);
 SELECT normalizeQuery('CREATE TABLE t (j JSON(SHARED a.b UInt8))', true);
 SELECT normalizeQuery('CREATE WORKLOAD w IN p SETTINGS max_io_requests = 100 FOR r, weight = 2', true);
+SELECT normalizeQuery('CREATE NAMED COLLECTION nc AS url = ''x'', my_key = 1; SELECT * FROM db.v(p = 1)', true);
 
 -- Other places where a name is declared or used.
 SELECT normalizeQuery('WITH c AS (SELECT 1 AS z) SELECT c.z, arrayMap(v -> v + z, arr), sum(z) OVER w FROM c JOIN (SELECT k FROM d) AS s USING (k) WINDOW w AS (PARTITION BY p)', true);

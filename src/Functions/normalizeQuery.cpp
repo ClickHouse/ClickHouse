@@ -175,10 +175,13 @@ These names are not replaced:
 
 - Keywords.
 - Query parameters, such as `{name:String}`.
-- Function names, including the names of user-defined functions.
+- Function names, including the names of user-defined functions, and parameterized views that are called like a function: `db.view(param = 1)`.
 - Names of data types, engines, formats, and settings, including custom settings.
+- Keys that `CREATE NAMED COLLECTION` or `ALTER NAMED COLLECTION` sets, and keys of dictionary sources and layouts.
 
-Such a name is replaced if it is written as a plain argument, for example `CSV` in `ENGINE = File(CSV)`, because there it looks like a column name.
+The name of a function, data type, engine, or format is replaced if it is written as a plain argument.
+An example is `CSV` in `ENGINE = File(CSV)`: there it looks like a column name.
+The same is true for a key in an argument, such as `url` in `s3(my_collection, url = '...')`.
 
 If the query has a syntax error or is truncated, the result is approximate after the place of the error.
 There, some of the names listed above can be replaced, and a name that is also a keyword, such as `name` or `type`, can stay as it is.

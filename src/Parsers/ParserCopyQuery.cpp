@@ -295,6 +295,8 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
     bool header_requested = false;
     bool stray_literal = false;
     String unknown_option;
+    /// Set after an unknown word outside of the brackets, such as `WHERE` in `CSV WHERE (a > 1)`: the rest is not a list of options.
+    bool after_options = false;
     /// Nesting depth of parentheses: inside the parenthesized option list (`WITH (HEADER true, ...)`)
     /// every option is a name followed by its own optional value, while the legacy unparenthesized
     /// grammar has a bare `HEADER` that takes no value and may be followed directly by another option
@@ -312,10 +314,8 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
         if (pos->type == TokenType::BareWord)
         {
             /// Only an option that is not supported has names of columns: `FORCE_QUOTE (a, b)` or, in the legacy grammar, `FORCE NOT NULL a, b`.
-            if (paren_depth > 1)
-                expected.highlight({pos->begin, pos->end, Highlight::identifier});
-            else if (paren_depth == 1 || unknown_option.empty())
-                expected.highlight({pos->begin, pos->end, Highlight::keyword});
+            if (!after_options)
+                expected.highlight({pos->begin, pos->end, paren_depth > 1 ? Highlight::identifier : Highlight::keyword});
             String word(pos->begin, pos->end);
             String lower = toLowerCopy(word);
             /// `DELIMITER`, `NULL` and `QUOTE` accept only string-literal values. In particular, do not let a
@@ -390,6 +390,8 @@ bool ParserCopyQuery::parseOptions(Pos & pos, boost::intrusive_ptr<ASTCopyQuery>
             {
                 if (unknown_option.empty())
                     unknown_option = word;
+                if (paren_depth == 0)
+                    after_options = true;
                 pending = PendingOption::None;
             }
             ++pos;
