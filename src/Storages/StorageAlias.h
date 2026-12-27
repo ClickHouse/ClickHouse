@@ -4,6 +4,9 @@
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Access/Common/AccessType.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <memory>
+#include <mutex>
 #include <optional>
 
 namespace DB
@@ -47,9 +50,10 @@ public:
     /// unique-key table read through an alias would look unconstrained to the planner.
     bool hasUniqueKey() const override;
 
-    /// Get the target storage this alias points to
+    /// Get the target storage this alias points to. Without `access_check` it is the same table in the whole query, also after
+    /// `EXCHANGE TABLES` or `DROP TABLE`. With `access_check` the target is always looked up by its name.
     StoragePtr getTargetTable(std::optional<TargetAccess> access_check = std::nullopt) const;
-    StoragePtr tryGetTargetTable() const { return DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), getContext()); }
+    StoragePtr tryGetTargetTable() const { return getTargetTableOfCurrentQuery(/*throw_if_not_found=*/ false); }
 
     /// Returns whether the current user has the specified access to every table this alias resolves
     /// through, i.e. the whole chain when the target is itself an Alias. For callers that read metadata.
@@ -80,7 +84,7 @@ public:
     /// chain when the target is itself an Alias. The chain stops at a cycle or at a target that does not exist.
     std::vector<std::pair<String, String>> getTargetChain() const;
 
-    /// Read from target table
+    /// Read from the target table that `storage_snapshot` was taken from
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -167,15 +171,10 @@ public:
     void updateExternalDynamicMetadataIfExists(ContextPtr local_context) override;
     void checkTableCanBeDropped(ContextPtr /*query_context*/) const override {}
 
-    StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const override
-    {
-        auto target = tryGetTargetTable();
-        if (!target)
-            return std::make_shared<StorageInMemoryMetadata>();
+    /// The metadata of the target. It keeps the target alive.
+    StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const override;
 
-        return target->getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
-    }
-
+    /// The snapshot of the target. It keeps the target alive and locked for share, and `read` must be given such a snapshot.
     StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
     StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
 
@@ -368,6 +367,11 @@ public:
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
 private:
+    /// The target that the current query already uses, or the one that has the name now if the query uses none yet.
+    StoragePtr getTargetTableOfCurrentQuery(bool throw_if_not_found) const;
+
+    StorageSnapshotPtr getTargetSnapshot(const StorageMetadataPtr & metadata_snapshot, const ContextPtr & query_context, bool with_data) const;
+
     /// The target, after checking the grants that `commands` need on it.
     StoragePtr getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const;
 
@@ -377,6 +381,12 @@ private:
 protected:
     String target_database;
     String target_table;
+
+private:
+    /// The target that each running query uses. The query keeps it alive with the metadata or the snapshot it got from this alias.
+    mutable std::mutex targets_of_queries_mutex;
+    mutable MapWithMemoryTracking<ContextWeakPtr, std::weak_ptr<IStorage>, std::owner_less<>> targets_of_queries
+        TSA_GUARDED_BY(targets_of_queries_mutex);
 };
 
 }

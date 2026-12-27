@@ -23,9 +23,12 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
 #include <Databases/IDatabase.h>
 #include <Common/logger_useful.h>
 
@@ -67,6 +70,14 @@ StoragePtr resolveLazyStandIn(const StoragePtr & storage)
     return storage;
 }
 
+/// What `StorageAlias` puts into its snapshots. The rest of such a snapshot is the one of `target_snapshot`.
+struct AliasSnapshotData : public StorageSnapshot::Data
+{
+    StoragePtr target;
+    TableLockHolder target_lock;
+    StorageSnapshotPtr target_snapshot;
+};
+
 }
 
 StorageAlias::StorageAlias(
@@ -97,10 +108,42 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
 {
     /// Table-level access check only. Column-level checks resolve subcolumns against the target
     /// metadata snapshot, so they are done by the caller that owns that snapshot (see `StorageAlias::read`).
-    if (access_check)
-        access_check->context->checkAccess(access_check->access_type, target_database, target_table);
+    if (!access_check)
+        return getTargetTableOfCurrentQuery(/*throw_if_not_found=*/ true);
 
+    access_check->context->checkAccess(access_check->access_type, target_database, target_table);
     return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+}
+
+StoragePtr StorageAlias::getTargetTableOfCurrentQuery(bool throw_if_not_found) const
+{
+    /// Aliases can form a cycle.
+    checkStackSize();
+
+    const auto query_context = CurrentThread::tryGetQueryContext();
+    if (query_context)
+    {
+        std::lock_guard lock(targets_of_queries_mutex);
+        if (auto it = targets_of_queries.find(query_context); it != targets_of_queries.end())
+            if (auto target = it->second.lock())
+                return target;
+    }
+
+    /// Without the mutex: the lookup can load a table or ask another server.
+    const StorageID target_id(target_database, target_table);
+    auto target = throw_if_not_found ? DatabaseCatalog::instance().getTable(target_id, getContext())
+                                     : DatabaseCatalog::instance().tryGetTable(target_id, getContext());
+    if (!target || !query_context)
+        return target;
+
+    std::lock_guard lock(targets_of_queries_mutex);
+    std::erase_if(targets_of_queries, [](const auto & entry) { return entry.first.expired() || entry.second.expired(); });
+    auto & target_of_query = targets_of_queries[query_context];
+    /// Another thread of the query can be the first.
+    if (auto first_target = target_of_query.lock())
+        return first_target;
+    target_of_query = target;
+    return target;
 }
 
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
@@ -271,7 +314,7 @@ public:
 
     void onStart() override
     {
-        StoragePtr target = storage.getTargetTable();
+        StoragePtr target = storage.getTargetTable(StorageAlias::TargetAccess{getContext(), AccessType::INSERT});
 
         std::unique_ptr<ASTInsertQuery> insert = std::make_unique<ASTInsertQuery>();
         insert->table_id = target->getStorageID();
@@ -389,7 +432,7 @@ private:
 void StorageAlias::read(
     QueryPlan & query_plan,
     const Names & column_names,
-    const StorageSnapshotPtr & /*storage_snapshot*/,
+    const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info,
     ContextPtr local_context,
     QueryProcessingStage::Enum processed_stage,
@@ -398,11 +441,10 @@ void StorageAlias::read(
 {
     FailPointInjection::pauseFailPoint(FailPoints::alias_read_pause_before_target_lookup);
 
-    /// Any grant on the target implies `SHOW_TABLES` on it, so this denies a user with no access to the target before
-    /// the lookup, which could otherwise tell them whether the target exists or fail to load its metadata.
-    /// The column-level check below needs the target's metadata, so it is done once the target is known.
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::SHOW_TABLES});
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
+    const auto & data = assert_cast<const AliasSnapshotData &>(*storage_snapshot->data);
+
+    /// Any grant on the target implies `SHOW_TABLES` on it, so a user with no access to the target is denied here.
+    local_context->checkAccess(AccessType::SHOW_TABLES, target_database, target_table);
 
     /// Resolve subcolumns against the same target metadata snapshot the read below uses, so the
     /// authorized columns are exactly the ones that are read.
@@ -413,27 +455,21 @@ void StorageAlias::read(
             AccessType::SELECT,
             target_database,
             target_table,
-            target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+            data.target_snapshot->metadata->getColumns().getColumnNamesForSelectAccessCheck(
                 column_names, local_context, StorageID(target_database, target_table)));
 
-    auto lock = target_storage->lockForShare(
-        local_context->getCurrentQueryId(),
-        local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
-
-    auto target_snapshot = target_storage->getStorageSnapshot(target_metadata, local_context);
-
-    target_storage->read(
+    data.target->read(
         query_plan,
         column_names,
-        target_snapshot,
+        data.target_snapshot,
         query_info,
         local_context,
         processed_stage,
         max_block_size,
         num_streams);
 
-    query_plan.addStorageHolder(target_storage);
-    query_plan.addTableLock(std::move(lock));
+    query_plan.addStorageHolder(data.target);
+    query_plan.addTableLock(data.target_lock);
 }
 
 SinkToStoragePtr StorageAlias::write(
@@ -781,26 +817,48 @@ std::optional<QueryPipeline> StorageAlias::distributedWrite(const ASTInsertQuery
     return getTargetTable(TargetAccess{local_context, AccessType::INSERT})->distributedWrite(query, local_context);
 }
 
+StorageMetadataHandle StorageAlias::getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const
+{
+    auto target = tryGetTargetTable();
+    if (!target)
+        return std::make_shared<StorageInMemoryMetadata>();
+
+    struct Owner
+    {
+        StoragePtr target;
+        StorageMetadataPtr metadata;
+    };
+    const auto metadata = target->getInMemoryMetadataPtr(query_context, bypass_metadata_cache);
+    auto owner = std::make_shared<Owner>(Owner{std::move(target), metadata});
+    return StorageMetadataPtr(owner, owner->metadata.get());
+}
+
+StorageSnapshotPtr StorageAlias::getTargetSnapshot(
+    const StorageMetadataPtr & metadata_snapshot, const ContextPtr & query_context, bool with_data) const
+{
+    auto data = std::make_shared<AliasSnapshotData>();
+    data->target = getTargetTable();
+    data->target_lock = data->target->lockForShare(
+        query_context->getInitialQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
+    data->target_snapshot = with_data ? data->target->getStorageSnapshot(metadata_snapshot, query_context)
+                                      : data->target->getStorageSnapshotWithoutData(metadata_snapshot, query_context);
+    return data->target_snapshot->clone(data);
+}
+
 StorageSnapshotPtr StorageAlias::getStorageSnapshot(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const
 {
-    /// Bind the target to a named local so that one owning pointer spans both calls, and hand it to the
-    /// snapshot: getTargetTable resolves through DatabaseCatalog and returns a temporary, while our
-    /// caller owns and share-locks this alias rather than the target the snapshot refers to.
-    StoragePtr target = getTargetTable();
-    auto snapshot = target->getStorageSnapshot(metadata_snapshot, query_context);
-    return snapshot->withStorageHolder(std::move(target));
+    return getTargetSnapshot(metadata_snapshot, query_context, /*with_data=*/ true);
 }
 
 StorageSnapshotPtr StorageAlias::getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const
 {
-    StoragePtr target = getTargetTable();
-    auto snapshot = target->getStorageSnapshotWithoutData(metadata_snapshot, query_context);
-    return snapshot->withStorageHolder(std::move(target));
+    return getTargetSnapshot(metadata_snapshot, query_context, /*with_data=*/ false);
 }
 
 bool StorageAlias::supportsTrivialCountOptimization(const StorageSnapshotPtr & storage_snapshot, ContextPtr query_context) const
 {
-    if (!storage_snapshot)
+    const auto * data = storage_snapshot ? typeid_cast<const AliasSnapshotData *>(storage_snapshot->data.get()) : nullptr;
+    if (!data)
         return false;
 
     bool has_select_access = false;
@@ -816,13 +874,7 @@ bool StorageAlias::supportsTrivialCountOptimization(const StorageSnapshotPtr & s
     if (!has_select_access)
         return false;
 
-    /// Ask the storage the snapshot was taken from instead of resolving the target again: a storage
-    /// can only interpret its own snapshot, and the target may have been replaced in between, e.g.
-    /// the proxy of a lazily loaded table by the loaded table.
-    const IStorage & target = storage_snapshot->storage;
-    if (&target == this)
-        return false;
-    return target.supportsTrivialCountOptimization(storage_snapshot, query_context);
+    return data->target->supportsTrivialCountOptimization(data->target_snapshot, query_context);
 }
 
 /// The delegation below re-enters this method on an Alias target, so each hop asks for its own declared
@@ -854,13 +906,11 @@ void StorageAlias::rename(const String & /* new_path_to_table_data */, const Sto
 QueryProcessingStage::Enum StorageAlias::getQueryProcessingStage(
     ContextPtr local_context,
     QueryProcessingStage::Enum to_stage,
-    const StorageSnapshotPtr & /* storage_snapshot */,
+    const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info) const
 {
-    auto target_storage = getTargetTable();
-    auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, false);
-    auto target_snapshot = target_storage->getStorageSnapshot(target_metadata, local_context);
-    return target_storage->getQueryProcessingStage(local_context, to_stage, target_snapshot, query_info);
+    const auto & data = assert_cast<const AliasSnapshotData &>(*storage_snapshot->data);
+    return data.target->getQueryProcessingStage(local_context, to_stage, data.target_snapshot, query_info);
 }
 
 void registerStorageAlias(StorageFactory & factory);
