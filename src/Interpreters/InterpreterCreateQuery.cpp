@@ -5060,7 +5060,7 @@ BlockIO InterpreterCreateQuery::execute()
                 if (features && features->check_definition_fn)
                 {
                     getContext()->checkAccess(getRequiredAccess());
-                    features->check_definition_fn(*create.storage, getContext(), /*get_named_collection=*/ {}, /*get_named_collection_with_keys=*/ {});
+                    features->check_definition_fn(*create.storage, getContext(), /*get_named_collection=*/ {}, /*is_on_cluster=*/ true);
                 }
             }
 

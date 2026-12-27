@@ -31,3 +31,10 @@ necessary to have the grant CREATE DATABASE
 --- the override is allowed with SHOW NAMED COLLECTIONS SECRETS
 SETTINGS postgresql_connection_pool_size = 4
 SETTINGS postgresql_connection_pool_size = 4
+--- a setting reset with DEFAULT gets the value of the named collection, which the hosts of ON CLUSTER may not have
+1
+SETTING_CONSTRAINT_VIOLATION
+0
+SETTING_CONSTRAINT_VIOLATION
+0
+1

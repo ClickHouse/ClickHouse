@@ -186,7 +186,7 @@ ${CLICKHOUSE_CLIENT} --query "
     RESTORE DATABASE ${DB}_locked, TABLE system.named_collections FROM $(backup_of locked) FORMAT Null"
 exists locked
 
-echo "--- a setting reset with DEFAULT, whose engine default violates the constraints: the named collection sets it, or does not"
+echo "--- a setting reset with DEFAULT, whose engine default violates the constraints: only a local restore gets the value of the collection"
 ${CLICKHOUSE_CLIENT} --query "
     DROP DATABASE ${DB}_locked;
     DROP NAMED COLLECTION ${NC_RESTORED};

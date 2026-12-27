@@ -24,7 +24,8 @@ PROFILE="p_pg_settings_${CLICKHOUSE_DATABASE}"
 function cleanup()
 {
     for suffix in same collection restricted restricted_attach cluster cluster_attach not_granted \
-        cluster_override cluster_override_attach cluster_other cluster_other_attach cluster_collection; do
+        cluster_override cluster_override_attach cluster_other cluster_other_attach cluster_collection \
+        default cluster_default cluster_default_attach cluster_default_override; do
         ${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${DB}_${suffix}"
     done
     ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${USER}"
@@ -136,3 +137,24 @@ ${CLICKHOUSE_CLIENT} --user "${USER}" --query "
     ATTACH DATABASE ${DB}_restricted_attach ENGINE = PostgreSQL(${NC}) SETTINGS postgresql_connection_pool_size = 4"
 settings_of restricted
 settings_of restricted_attach
+
+echo "--- a setting reset with DEFAULT gets the value of the named collection, which the hosts of ON CLUSTER may not have"
+for suffix in default cluster_default cluster_default_attach cluster_default_override; do
+    ${CLICKHOUSE_CLIENT} --query "GRANT CREATE DATABASE ON ${DB}_${suffix}.* TO ${USER}"
+done
+${CLICKHOUSE_CLIENT} --user "${USER}" --query "
+    CREATE DATABASE ${DB}_default ENGINE = PostgreSQL(${NC}) SETTINGS postgresql_connection_pool_size = DEFAULT"
+exists default
+${CLICKHOUSE_CLIENT} --user "${USER}" --query "
+    CREATE DATABASE ${DB}_cluster_default ON CLUSTER test_shard_localhost ENGINE = PostgreSQL(${NC})
+    SETTINGS postgresql_connection_pool_size = DEFAULT" 2>&1 | grep -o -m1 'SETTING_CONSTRAINT_VIOLATION'
+exists cluster_default
+${CLICKHOUSE_CLIENT} --user "${USER}" --query "
+    ATTACH DATABASE ${DB}_cluster_default_attach ON CLUSTER test_shard_localhost ENGINE = PostgreSQL(${NC})
+    SETTINGS postgresql_connection_pool_size = DEFAULT" 2>&1 | grep -o -m1 'SETTING_CONSTRAINT_VIOLATION'
+exists cluster_default_attach
+# The hosts get the value that the definition overrides.
+${CLICKHOUSE_CLIENT} --user "${USER}" --query "
+    CREATE DATABASE ${DB}_cluster_default_override ON CLUSTER test_shard_localhost
+    ENGINE = PostgreSQL(${NC}, postgresql_connection_pool_size = 4) SETTINGS postgresql_connection_pool_size = DEFAULT" > /dev/null
+exists cluster_default_override

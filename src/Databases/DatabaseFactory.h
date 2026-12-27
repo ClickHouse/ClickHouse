@@ -41,10 +41,7 @@ public:
     /// engine or to the query, before the start of the query interpretation.
     using HasBuiltinSettingFn = bool(std::string_view);
     using CheckDefinitionFn = void(
-        ASTStorage & engine_define,
-        const ContextPtr & context,
-        const GetNamedCollectionFn & get_named_collection,
-        const GetNamedCollectionFn & get_named_collection_with_keys);
+        ASTStorage & engine_define, const ContextPtr & context, const GetNamedCollectionFn & get_named_collection, bool is_on_cluster);
 
     struct Arguments
     {
@@ -98,8 +95,8 @@ public:
         /// default; the creator checks a definition of a local query itself. It replaces what the workers could evaluate otherwise
         /// in the definition that is dispatched with what it has checked. `RESTORE` calls it too for a database that it creates,
         /// see `RestorerFromBackup::checkDefinitionsOfDatabasesToCreate`, with `get_named_collection` that resolves the name of a
-        /// named collection that the restore installs before it creates the database. If that one resolves it without its keys,
-        /// `get_named_collection_with_keys` resolves it with them. It may fail, so it is called only if the check needs them.
+        /// named collection that the restore installs before it creates the database. With `is_on_cluster` other hosts create the
+        /// database, whose named collection of the same name may have other keys than the one that the definition is checked with.
         CheckDefinitionFn * check_definition_fn = nullptr;
     };
 
