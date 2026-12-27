@@ -135,11 +135,8 @@ bool largeReallocateNoMove(ThreadState * thread_state, Extent * extent, size_t u
             return false;
         }
         /// Try again, this time with usize_min.
-        /// jemalloc compatibility: the result of the second expansion attempt is inverted: when it FAILS (returns
-        /// true), the reallocation is reported as done in place (returns false) although the extent was not resized;
-        /// when it succeeds, we fall through to the checks below. Reproduced as is.
         if (usable_size_min < usable_size_max && usable_size_min > old_usable_size
-            && largeReallocateNoMoveExpand(thread_state, extent, usable_size_min, zero))
+            && !largeReallocateNoMoveExpand(thread_state, extent, usable_size_min, zero))
         {
             arenaDecayTick(thread_state, arenaGetFromExtent(extent));
             return false;

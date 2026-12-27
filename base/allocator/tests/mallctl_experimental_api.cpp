@@ -706,6 +706,58 @@ TEST(MallctlExperimentalAPI, CustomExtentHooks)
     }
 }
 
+namespace
+{
+
+extent_hooks_t * no_expand_default_hooks = nullptr;
+extent_hooks_t no_expand_hooks;
+
+/// Refuses to map memory at a given address, so a large allocation can only grow in place into the cached extents of
+/// its arena.
+void * noExpandAlloc(
+    extent_hooks_t *, void * new_addr, size_t size, size_t alignment, bool * zero, bool * commit, unsigned arena_idx)
+{
+    if (new_addr != nullptr)
+        return nullptr;
+    return no_expand_default_hooks->alloc(no_expand_default_hooks, new_addr, size, alignment, zero, commit, arena_idx);
+}
+
+}
+
+/// `xallocx` with the expansion to `size + extra` failing but the expansion to `size` succeeding: the allocation is
+/// resized in place, and the new usable size is returned (jemalloc's `large_ralloc_no_move` treats the second
+/// expansion attempt like the first one).
+TEST(MallctlExperimentalAPI, XallocxMinimumExpansion)
+{
+    size_t hooks_len = sizeof(no_expand_default_hooks);
+    REQUIRE(je_mallctl("arena.0.extent_hooks", &no_expand_default_hooks, &hooks_len, nullptr, 0) == 0);
+    no_expand_hooks = *no_expand_default_hooks;
+    no_expand_hooks.alloc = noExpandAlloc;
+    extent_hooks_t * hooks = &no_expand_hooks;
+
+    unsigned arena_idx = 0;
+    size_t len = sizeof(arena_idx);
+    REQUIRE(je_mallctl("arenas.create", &arena_idx, &len, &hooks, sizeof(hooks)) == 0);
+    int flags = MALLOCX_ARENA(arena_idx) | MALLOCX_TCACHE_NONE;
+
+    /// Shrinking leaves the trailing pages cached in the arena, right after the allocation.
+    void * p = je_mallocx(size_t(8) << 20, flags);
+    REQUIRE(p != nullptr);
+    CHECK_EQ(je_xallocx(p, size_t(1) << 20, 0, flags), size_t(1) << 20);
+    CHECK_EQ(je_sallocx(p, 0), size_t(1) << 20);
+
+    /// 64 MiB do not fit into the cached extents, 1.5 MiB do.
+    constexpr size_t size = size_t(1536) << 10;
+    size_t returned = je_xallocx(p, size, (size_t(64) << 20) - size, flags);
+    CHECK_EQ(returned, size);
+    CHECK_EQ(je_sallocx(p, 0), size);
+    je_dallocx(p, flags);
+
+    char name[64];
+    snprintf(name, sizeof(name), "arena.%u.destroy", arena_idx);
+    CHECK_EQ(je_mallctl(name, nullptr, nullptr, nullptr, 0), 0);
+}
+
 /// --- experimental.thread.activity_callback ---------------------------------------------------------------------------
 
 namespace
