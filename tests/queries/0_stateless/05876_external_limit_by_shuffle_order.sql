@@ -8,8 +8,6 @@ SET max_bytes_ratio_before_external_limit_by = 0;
 SET max_bytes_before_external_limit_by = 1;
 SET max_untracked_memory = 0;
 SET enable_parallel_replicas = 0;
-SET allow_experimental_shuffle_query = 1;
-
 SELECT length(keys), keys != arraySort(keys)
 FROM (SELECT groupArray(k) AS keys FROM (SELECT number % 1000 AS k FROM numbers(10000) SHUFFLE LIMIT 1 BY k))
 SETTINGS max_threads = 1, log_comment = '05876_external_limit_by_shuffle_order';

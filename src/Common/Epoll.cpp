@@ -244,13 +244,22 @@ void Epoll::add(int fd, void * ptr, uint32_t events)
     int n = 0;
     /// kqueue read/write filters are level-triggered like epoll.
     if (events & EPOLLIN)
-        EV_SET(&changes[n++], fd, EVFILT_READ, EV_ADD, 0, 0, reinterpret_cast<void *>(data.u64));
+    {
+        EV_SET(&changes[n], fd, EVFILT_READ, EV_ADD, 0, 0, reinterpret_cast<void *>(data.u64));
+        ++n;
+    }
     if (events & EPOLLOUT)
-        EV_SET(&changes[n++], fd, EVFILT_WRITE, EV_ADD, 0, 0, reinterpret_cast<void *>(data.u64));
+    {
+        EV_SET(&changes[n], fd, EVFILT_WRITE, EV_ADD, 0, 0, reinterpret_cast<void *>(data.u64));
+        ++n;
+    }
     /// If neither readability nor writability was requested (e.g. only EPOLLERR), watch for readability
     /// so that errors and EOF are still delivered.
     if (n == 0)
-        EV_SET(&changes[n++], fd, EVFILT_READ, EV_ADD, 0, 0, reinterpret_cast<void *>(data.u64));
+    {
+        EV_SET(&changes[n], fd, EVFILT_READ, EV_ADD, 0, 0, reinterpret_cast<void *>(data.u64));
+        ++n;
+    }
 
     ++events_count;
 
