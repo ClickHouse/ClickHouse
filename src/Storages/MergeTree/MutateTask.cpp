@@ -3465,6 +3465,7 @@ private:
     void createBuildTextIndexesTask();
     void calculateProjection(size_t projection_idx, const Block & block, UInt64 starting_offset);
     void writeTempProjectionPart(size_t projection_idx, Chunk chunk);
+    Names getColumnsToOmitFromProjection(const ProjectionDescription & projection) const;
     void finalizeTempProjectionsAndIndexes();
     bool iterateThroughAllMergeSubtasks();
     void finalize();
@@ -3500,6 +3501,8 @@ private:
     /// Post-calculate squash: accumulates calculated projection blocks before writing
     /// temporary projection parts.
     std::vector<Squashing> projection_squashes;
+    /// For each projection, the columns that its rebuilt part does not store, see `getColumnsToOmitFromProjection`.
+    std::vector<Names> projection_columns_to_omit;
     const ProjectionsDescription & projections;
 
     MutableDataPartStoragePtr temporary_text_index_storage;
@@ -3544,8 +3547,13 @@ void PartMergerWriter::prepare()
     {
         /// Post-calculate squash: accumulates calculated projection blocks before
         /// writing temporary projection parts.
+        projection_columns_to_omit.push_back(getColumnsToOmitFromProjection(*projection));
+        Block projection_header = projection->sample_block.cloneEmpty();
+        for (const auto & name : projection_columns_to_omit.back())
+            projection_header.erase(name);
+
         projection_squashes.emplace_back(
-            std::make_shared<const Block>(projection->sample_block.cloneEmpty()),
+            std::make_shared<const Block>(std::move(projection_header)),
             settings[Setting::min_insert_block_size_rows],
             settings[Setting::min_insert_block_size_bytes]);
     }
@@ -3676,6 +3684,28 @@ void PartMergerWriter::createBuildTextIndexesTask()
         ctx->data->getSettings());
 }
 
+/// A column added by `ADD COLUMN ... DEFAULT` after the part was written is stored neither by the part nor by its projection such as
+/// `SELECT *`, and both compute it from the current default when read. The rebuilt projection must not store it either if the new
+/// part does not: it would keep the values of the default of this time after a later change of the default. The projection part has
+/// the columns of the sorting key and of the `WHERE` of the projection, so none of them is omitted.
+Names PartMergerWriter::getColumnsToOmitFromProjection(const ProjectionDescription & projection) const
+{
+    const auto it = ctx->source_part->getProjectionParts().find(projection.name);
+    if (it == ctx->source_part->getProjectionParts().end() || it->second->is_broken)
+        return {};
+
+    const auto & table_columns = ctx->metadata_snapshot->getColumns();
+    Names result;
+    for (const auto & column : projection.sample_block)
+    {
+        if (table_columns.hasPhysical(column.name)
+            && !ctx->new_data_part->tryGetColumnForTable(column.name, table_columns)
+            && !it->second->tryGetColumnForTable(column.name, table_columns))
+            result.push_back(column.name);
+    }
+    return result;
+}
+
 void PartMergerWriter::calculateProjection(size_t projection_idx, const Block & block, UInt64 starting_offset)
 {
     chassert(!ctx->new_data_part->hasLightweightDelete() || block.has(RowExistsColumn::name));
@@ -3714,6 +3744,9 @@ void PartMergerWriter::calculateProjection(size_t projection_idx, const Block & 
         /// Everything is deleted by lightweight delete
         if (block_to_squash.rows() == 0)
             return;
+
+        for (const auto & name : projection_columns_to_omit[projection_idx])
+            block_to_squash.erase(name);
 
         projection_squashes[projection_idx].setHeader(block_to_squash.cloneEmpty());
         projection_squashes[projection_idx].add({block_to_squash.getColumns(), block_to_squash.rows()});
