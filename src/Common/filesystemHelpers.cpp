@@ -134,7 +134,7 @@ std::unique_ptr<Poco::TemporaryFile> createTemporaryFile(const std::string & fol
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-String getBlockDeviceId([[maybe_unused]] const String & path)
+String getBlockDeviceId(const String & path)
 {
 #if defined(OS_LINUX)
     struct stat sb{};
@@ -144,12 +144,13 @@ String getBlockDeviceId([[maybe_unused]] const String & path)
     ss << major(sb.st_dev) << ":" << minor(sb.st_dev);
     return ss.str();
 #else
+    UNUSED(path);
     throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "The function getDeviceId is supported on Linux only");
 #endif
 }
 
 
-std::optional<String> tryGetBlockDeviceId([[maybe_unused]] const String & path)
+std::optional<String> tryGetBlockDeviceId(const String & path)
 {
 #if defined(OS_LINUX)
     struct stat sb{};
@@ -159,6 +160,7 @@ std::optional<String> tryGetBlockDeviceId([[maybe_unused]] const String & path)
     ss << major(sb.st_dev) << ":" << minor(sb.st_dev);
     return ss.str();
 #else
+    UNUSED(path);
     return {};
 #endif
 
@@ -167,7 +169,7 @@ std::optional<String> tryGetBlockDeviceId([[maybe_unused]] const String & path)
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-BlockDeviceType getBlockDeviceType([[maybe_unused]] const String & device_id)
+BlockDeviceType getBlockDeviceType(const String & device_id)
 {
 #if defined(OS_LINUX)
     try
@@ -185,6 +187,7 @@ BlockDeviceType getBlockDeviceType([[maybe_unused]] const String & device_id)
         return BlockDeviceType::UNKNOWN;
     }
 #else
+    UNUSED(device_id);
     throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "The function getDeviceType is supported on Linux only");
 #endif
 }
@@ -192,7 +195,7 @@ BlockDeviceType getBlockDeviceType([[maybe_unused]] const String & device_id)
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-UInt64 getBlockDeviceReadAheadBytes([[maybe_unused]] const String & device_id)
+UInt64 getBlockDeviceReadAheadBytes(const String & device_id)
 {
 #if defined(OS_LINUX)
     try
@@ -208,6 +211,7 @@ UInt64 getBlockDeviceReadAheadBytes([[maybe_unused]] const String & device_id)
         return static_cast<UInt64>(-1);
     }
 #else
+    UNUSED(device_id);
     throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "The function getDeviceType is supported on Linux only");
 #endif
 }
@@ -256,7 +260,7 @@ std::filesystem::path getMountPoint(std::filesystem::path absolute_path)
 #if !defined(OS_LINUX)
 [[noreturn]]
 #endif
-String getFilesystemName([[maybe_unused]] const String & mount_point)
+String getFilesystemName(const String & mount_point)
 {
 #if defined(OS_LINUX)
     FILE * mounted_filesystems = setmntent("/etc/mtab", "r");
@@ -272,6 +276,7 @@ String getFilesystemName([[maybe_unused]] const String & mount_point)
         throw DB::Exception(ErrorCodes::SYSTEM_ERROR, "Cannot find name of filesystem by mount point {}", mount_point);
     return fs_info.mnt_fsname;
 #else
+    UNUSED(mount_point);
     throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "The function getFilesystemName is supported on Linux only");
 #endif
 }
