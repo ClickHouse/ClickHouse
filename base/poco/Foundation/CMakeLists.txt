@@ -33,8 +33,7 @@ set (SRCS
     src/ASCIIEncoding.cpp
     src/AsyncChannel.cpp
     src/AtomicCounter.cpp
-    src/Base64Decoder.cpp
-    src/Base64Encoder.cpp
+    src/Base64.cpp
     src/BinaryReader.cpp
     src/BinaryWriter.cpp
     src/Bugcheck.cpp
@@ -50,8 +49,6 @@ set (SRCS
     src/DateTimeFormat.cpp
     src/DateTimeFormatter.cpp
     src/DateTimeParser.cpp
-    src/Debugger.cpp
-    src/DeflatingStream.cpp
     src/DirectoryIterator.cpp
     src/Environment.cpp
     src/Error.cpp
@@ -62,8 +59,8 @@ set (SRCS
     src/Exception.cpp
     src/File.cpp
     src/FileChannel.cpp
+    src/FileDescriptor.cpp
     src/FileStream.cpp
-    src/FileStreamFactory.cpp
     src/Format.cpp
     src/Formatter.cpp
     src/FormattingChannel.cpp
@@ -108,7 +105,6 @@ set (SRCS
     src/SplitterChannel.cpp
     src/Stopwatch.cpp
     src/StreamChannel.cpp
-    src/StreamConverter.cpp
     src/StreamCopier.cpp
     src/String.cpp
     src/StringTokenizer.cpp
@@ -125,8 +121,6 @@ set (SRCS
     src/Unicode.cpp
     src/UnicodeConverter.cpp
     src/URI.cpp
-    src/URIStreamFactory.cpp
-    src/URIStreamOpener.cpp
     src/UTF16Encoding.cpp
     src/UTF32Encoding.cpp
     src/UTF8Encoding.cpp
@@ -188,7 +182,6 @@ target_compile_options (_poco_foundation
 target_compile_definitions (_poco_foundation
     PRIVATE
         POCO_UNBUNDLED
-        POCO_UNBUNDLED_ZLIB
     PUBLIC
         POCO_ENABLE_CPP11
 )
@@ -204,6 +197,8 @@ else ()
 endif ()
 
 target_include_directories (_poco_foundation SYSTEM PUBLIC "include")
+# For <base/clickhouseGetEnv.h>, the only way to read the environment (the header does not need the `common` library).
+target_include_directories (_poco_foundation PRIVATE "${ClickHouse_SOURCE_DIR}/base")
 
 target_link_libraries (_poco_foundation
     PRIVATE

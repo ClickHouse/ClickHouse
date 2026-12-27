@@ -78,6 +78,7 @@ void DatabaseMemory::dropTable(
     const String & table_name,
     bool /*sync*/)
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMemory::dropTable");
     ensurePopulated();
     StoragePtr table;
     {
@@ -139,7 +140,9 @@ ASTPtr DatabaseMemory::getCreateTableQueryImpl(const String & table_name, Contex
             throw Exception(ErrorCodes::UNKNOWN_TABLE, "There is no metadata of table {} in database {}", table_name, database_name);
         return {};
     }
-    return parseCreateQuery(it->second);
+    ASTPtr create_query = parseCreateQuery(it->second);
+    rewriteStoredDataTypes(create_query->as<ASTCreateQuery &>());
+    return create_query;
 }
 
 void DatabaseMemory::checkMetadataFilenameAvailability(const String & table_name) const

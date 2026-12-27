@@ -217,13 +217,6 @@ StreamPtr createStream()
     return StreamPtr(stream);
 }
 
-EventPtr createEvent()
-{
-    cudaEvent_t event = nullptr;
-    checkCuda(cudaEventCreateWithFlags(&event, cudaEventDisableTiming), "Cannot create a CUDA event");
-    return EventPtr(event);
-}
-
 }
 
 #endif
