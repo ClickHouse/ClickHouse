@@ -22,7 +22,7 @@ SELECT formatQuery(''); -- { serverError SYNTAX_ERROR }
 SELECT formatQuery('SEECTwrong'); -- { serverError SYNTAX_ERROR }
 
 SELECT id, query, formatQuery(query) FROM all_valid ORDER BY id;
-SELECT id, query, formatQuery(query) FROM some_invalid ORDER BY id; -- { serverError SYNTAX_ERROR }
+SELECT id, query, formatQuery(query) FROM some_invalid ORDER BY id FORMAT Null; -- { serverError SYNTAX_ERROR }
 SELECT id, query, formatQueryOrNull(query) FROM all_valid ORDER BY id;
 SELECT id, query, formatQueryOrNull(query) FROM some_invalid ORDER BY id;
 
@@ -43,7 +43,7 @@ SELECT formatQuerySingleLine(''); -- { serverError SYNTAX_ERROR }
 SELECT formatQuerySingleLine('SEECTwrong'); -- { serverError SYNTAX_ERROR }
 
 SELECT id, query, formatQuerySingleLine(query) FROM all_valid ORDER BY id;
-SELECT id, query, formatQuerySingleLine(query) FROM some_invalid ORDER BY id; -- { serverError SYNTAX_ERROR }
+SELECT id, query, formatQuerySingleLine(query) FROM some_invalid ORDER BY id FORMAT Null; -- { serverError SYNTAX_ERROR }
 SELECT id, query, formatQuerySingleLineOrNull(query) FROM all_valid ORDER BY id;
 SELECT id, query, formatQuerySingleLineOrNull(query) FROM some_invalid ORDER BY id;
 

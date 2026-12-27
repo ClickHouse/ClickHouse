@@ -141,10 +141,17 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
     PaddedPODArray<UInt32> position_first_rows;
     PaddedPODArray<UInt32> counted_positions;
 
-    ALWAYS_INLINE void setVisited(size_t index, VisitValue value)
+    /// `emplaceKey` calls this before it changes the hash table, so that if `emplaceKey` throws, the table has no key whose
+    /// insertion the caller never saw. An index left for a position that stays `Empty` is harmless to `resetCache`.
+    ALWAYS_INLINE void addFilledVisitIndex(size_t index)
     {
         if (visit_cache[index] == VisitValue::Empty)
             filled_visit_cache_indexes.push_back(index);
+    }
+
+    ALWAYS_INLINE void setVisited(size_t index, VisitValue value)
+    {
+        addFilledVisitIndex(index);
         visit_cache[index] = value;
     }
 
@@ -288,6 +295,8 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
 
         if (is_nullable && row == 0)
         {
+            if (!mappedInTableOnly())
+                addFilledVisitIndex(row);
             bool has_null_key = data.hasNullKeyData();
             data.hasNullKeyData() = true;
 
@@ -295,12 +304,12 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
             {
                 if (mappedInTableOnly())
                     return EmplaceResult(data.getNullKeyData(), data.getNullKeyData(), !has_null_key);
-                setVisited(row, VisitValue::Found);
+                visit_cache[row] = VisitValue::Found;
                 return EmplaceResult(data.getNullKeyData(), mapped_cache[0], !has_null_key);
             }
             else
             {
-                setVisited(row, VisitValue::Found);
+                visit_cache[row] = VisitValue::Found;
                 return EmplaceResult(!has_null_key);
             }
         }
@@ -313,6 +322,8 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
                 return EmplaceResult(false);
         }
 
+        if (!mappedInTableOnly())
+            addFilledVisitIndex(row);
         auto key_holder = getKeyHolder(row_, pool);
         auto key = keyHolderGetKey(key_holder);
 
@@ -332,13 +343,13 @@ struct HashMethodSingleLowCardinalityColumn : public SingleColumnMethod
             }
             if (mappedInTableOnly())
                 return EmplaceResult(mapped, mapped, inserted, std::move(key));
-            setVisited(row, VisitValue::Found);
+            visit_cache[row] = VisitValue::Found;
             mapped_cache[row] = mapped;
             return EmplaceResult(mapped, mapped_cache[row], inserted, std::move(key));
         }
         else
         {
-            setVisited(row, VisitValue::Found);
+            visit_cache[row] = VisitValue::Found;
             return EmplaceResult(inserted);
         }
     }
@@ -620,8 +631,8 @@ struct HashMethodSerialized
     bool precomputed_hashes_initialized = true;
     bool can_precompute_hashes = false;
 
-    /// Skip the precomputed-hash prefetch path when the hash table's buffer is below this size,
-    /// matching the existing `min_bytes_for_prefetch` contract used by `Aggregator::executeImpl`.
+    /// Skip the precomputed-hash prefetch path when the hash table's buffer is below a quarter of this size,
+    /// the `min_bytes_for_prefetch` threshold used by `Aggregator::executeImpl`.
     /// Holds the raw setting; `minBytesForPrefetch` adjusts it for the cell size on the first
     /// emplace/find call, once `Data` is known. Checked there as well.
     size_t min_bytes_for_prefetch = 0;
@@ -683,7 +694,7 @@ struct HashMethodSerialized
             {
                 serialized_buffer.resize(total_size);
                 serialized_keys.resize(row_sizes.size());
-                max_bytes_in_chunk = std::clamp<size_t>(getL2CacheSize() / 8, 64 * 1024, 1024 * 1024);
+                max_bytes_in_chunk = maxBytesInKeyChunk();
             }
         }
 
@@ -848,7 +859,7 @@ struct HashMethodSerialized
     /// Prepares the computation of per-row canonical hashes of the serialized keys using `Data::hash`.
     /// Called once on the first `emplaceKey`/`findKey`, when `Data` becomes known.
     /// Also applies the `min_bytes_for_prefetch` size-threshold contract: skip the precomputed-hash
-    /// + prefetch path when the hash table is small enough to fit in caches. Matches
+    /// + prefetch path when the hash table is small enough to fit in caches. Uses a quarter of the threshold of
     /// `Aggregator::executeImpl`'s `prefetch` gate, cell-size correction included.
     template <typename Data>
     NO_INLINE void initPrecomputedHashes(const Data & data, size_t first_row)
@@ -861,7 +872,8 @@ struct HashMethodSerialized
         /// to apply the same cell-size correction the gate does - see `minBytesForPrefetch`. Without
         /// it a key-only table (`GROUP BY` without aggregate functions) would wait for the byte
         /// threshold of a table twice as wide, and so start prefetching at twice the cardinality.
-        const size_t min_bytes = minBytesForPrefetch<Data, Base::has_mapped>(min_bytes_for_prefetch);
+        /// A quarter of it: unlike `Aggregator`'s look-ahead, this prefetch reuses the hash of the lookup, so it pays off sooner.
+        const size_t min_bytes = minBytesForPrefetch<Data, Base::has_mapped>(min_bytes_for_prefetch) / 4;
         if (min_bytes_for_prefetch != 0 && bytesForPrefetch(data) <= min_bytes)
         {
             can_precompute_hashes = false;
@@ -872,6 +884,14 @@ struct HashMethodSerialized
         precomputed_hashes.resize(row_sizes.size());
         /// The keys of the rows below the first one may be not serialized, see `skipRowsBefore`.
         hashed_rows = std::max(hashed_rows, first_row);
+    }
+
+    /// The top-K filter of `Aggregator` skips rows without a lookup, but the precomputed hashes would hash and prefetch them.
+    void disablePrecomputedHashes()
+        requires prealloc
+    {
+        can_precompute_hashes = false;
+        precomputed_hashes_initialized = true;
     }
 
     /// The rows below this one are not requested anymore, so they are not serialized and hashed.

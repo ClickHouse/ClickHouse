@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <Core/Block.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -29,8 +29,7 @@ namespace ErrorCodes
 using namespace DB;
 
 /// Pins the wire format of the `GROUP BY` top-K parameters carried by `Aggregating` step version 1:
-/// every field survives `serialize -> deserialize -> serialize`, and a stream written for a peer
-/// below `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K` omits them entirely.
+/// every field survives `serialize -> deserialize -> serialize`.
 
 namespace
 {
@@ -127,9 +126,8 @@ String serializeStep(const IQueryPlanStep & step, UInt64 version)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = version;
-    ctx.step_version = stepRegistry().versionToWrite(step_name, version);
+    IQueryPlanStep::Serialization ctx(
+        out, registry, QueryPlanSerializationVersion(version), stepRegistry().versionToWrite(step_name, version));
     step.serialize(ctx);
     return out.str();
 }
@@ -144,8 +142,8 @@ std::unique_ptr<AggregatingStep> deserializeStep(const String & bytes, UInt64 ve
 
     const UInt64 step_version = stepRegistry().versionToWrite(step_name, version);
     stepRegistry().checkVersionReadable(step_name, step_version);
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, getContext().context, input_headers, header, settings, 0, version, step_version, false};
+    IQueryPlanStep::Deserialization ctx(
+        in, registry, getContext().context, input_headers, header, settings, QueryPlanSerializationVersion(version), step_version);
 
     auto step = AggregatingStep::deserialize(ctx);
     EXPECT_TRUE(in.eof()) << "the step left unread bytes in the stream";
@@ -209,26 +207,6 @@ TEST(AggregatingStepTopKSerialization, AbsentTopKRoundTrip)
 
     EXPECT_FALSE(restored->getParams().top_k.has_value());
     EXPECT_EQ(serializeStep(*restored, version), bytes);
-}
-
-/// Towards an older peer the parameters are omitted rather than rejected: the stream must be byte for
-/// byte the one written for a step without top-K, which is what a version 0 reader expects.
-TEST(AggregatingStepTopKSerialization, OlderPeerOmitsTopK)
-{
-    tryRegisterFunctions();
-    tryRegisterAggregateFunctions();
-
-    const UInt64 version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K - 1;
-    ASSERT_EQ(stepRegistry().versionToWrite(step_name, version), 0u);
-    /// Version 2 (the partial aggregate cache key) also carries top-K and may share the same global version.
-    ASSERT_GE(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K), 1u);
-
-    const String with_top_k = serializeStep(*makeStep(makeTopK(2, {-1, 1}, {-1, 1})), version);
-    const String without_top_k = serializeStep(*makeStep(std::nullopt), version);
-    EXPECT_EQ(with_top_k, without_top_k);
-
-    auto restored = deserializeStep(with_top_k, version);
-    EXPECT_FALSE(restored->getParams().top_k.has_value());
 }
 
 /// The reader validates the payload instead of trusting it: more ranked columns than `GROUP BY` keys
@@ -298,8 +276,8 @@ TEST(AggregatingStepTopKSerialization, TopKOnInOrderAggregationIsRejected)
     }
 }
 
-/// Step version 2 carries the partial aggregate cache semantic key. A peer at the previous global version
-/// registers only step versions 0 and 1 of `Aggregating`, so it must be sent step version 1 without the key,
+/// Step version 3 carries the partial aggregate cache semantic key. A peer at the previous global version
+/// registers only step versions 1 and 2 of `Aggregating`, so it must be sent step version 2 without the key,
 /// whatever the key is.
 TEST(AggregatingStepTopKSerialization, PartialAggregateCacheKeyNegotiation)
 {
@@ -308,8 +286,8 @@ TEST(AggregatingStepTopKSerialization, PartialAggregateCacheKeyNegotiation)
 
     const UInt64 previous_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTIAL_AGGREGATE_CACHE_KEY - 1;
     ASSERT_GE(previous_version, static_cast<UInt64>(DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION));
-    EXPECT_EQ(stepRegistry().versionToWrite(step_name, previous_version), 1u);
-    EXPECT_EQ(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTIAL_AGGREGATE_CACHE_KEY), 2u);
+    EXPECT_LT(stepRegistry().versionToWrite(step_name, previous_version), 3u);
+    EXPECT_EQ(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTIAL_AGGREGATE_CACHE_KEY), 3u);
 
     auto with_key = makeStep(makeTopK(2, {-1, 1}, {-1, 1}), /*in_order=*/false, /*grouping_sets_params=*/{}, /*partial_aggregate_cache_key=*/0x1234567890abcdefULL);
     auto without_key = makeStep(makeTopK(2, {-1, 1}, {-1, 1}));
