@@ -804,8 +804,8 @@ String MergeTreeLeaderElection::buildLeaseContent(UInt64 reservation, UInt64 max
     writeString(R"(","timestamp":)", out);
     writeIntText(time(nullptr), out);
     writeString(R"(,"sequence":)", out);
-    ++lease_write_sequence;
-    writeIntText(lease_write_sequence, out);
+    const UInt64 sequence = ++lease_write_sequence;
+    writeIntText(sequence, out);
     writeString(R"(,"incarnation":")", out);
     writeString(incarnation, out);
     writeChar('"', out);
