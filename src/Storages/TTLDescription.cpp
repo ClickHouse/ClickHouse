@@ -41,6 +41,8 @@
 #include <Parsers/ASTSubquery.h>
 #include <Storages/ColumnsDescription.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
+#include <Storages/IStorage.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/DDLTask.h>
 
@@ -75,6 +77,13 @@ extern const int BAD_ARGUMENTS;
 extern const int BAD_TTL_EXPRESSION;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int UNKNOWN_IDENTIFIER;
+}
+
+namespace Setting
+{
+extern const SettingsUInt64 max_parser_backtracks;
+extern const SettingsUInt64 max_parser_depth;
+extern const SettingsUInt64 max_query_size;
 }
 
 
@@ -1411,6 +1420,62 @@ static void markTableNamesOfJoinGetAndDictGet(ASTPtr & ast, const std::unordered
         markTableNamesOfJoinGetAndDictGet(child, aliases);
 }
 
+/// The right side of `IN` named a table in a TTL, even when a column or a subcolumn has the same name: `TreeRewriter`
+/// (`MarkTableIdentifiersVisitor`) made it a table identifier unless it was an alias of the expression. The analyzer
+/// reads such an identifier as the column first, so `a IN rhs.arr` would check the membership in the subcolumn `arr`
+/// of a tuple column `rhs` instead of in the table `rhs.arr`, and the TTL would delete other rows. So when an existing
+/// table has this name, and a column could have it too, the identifier is replaced with a subquery reading the table.
+/// A `Set` table cannot be read by a subquery, and it is left as is.
+static void markTableNamesOfIn(
+    ASTPtr & ast, const std::unordered_set<String> & aliases, const NamesAndTypesList & columns, const ContextPtr & context)
+{
+    if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSelectQuery>())
+        return;
+
+    if (auto * function = ast->as<ASTFunction>();
+        function && function->arguments && function->arguments->children.size() == 2 && functionIsInOrGlobalInOperator(function->name))
+    {
+        auto & argument = function->arguments->children[1];
+        const auto * identifier = argument->as<ASTIdentifier>();
+        if (identifier && !aliases.contains(identifier->name()) && identifier->name_parts.size() <= 2)
+        {
+            const String & name = identifier->name();
+            const String & first_part = identifier->name_parts.front();
+            bool may_be_column = std::ranges::any_of(columns, [&](const NameAndTypePair & column)
+            {
+                return column.name == name || column.name == first_part || name.starts_with(column.name + ".");
+            });
+
+            StoragePtr table;
+            StorageID table_id = StorageID::createEmpty();
+            if (may_be_column)
+            {
+                table_id = identifier->name_parts.size() == 2
+                    ? StorageID(identifier->name_parts[0], identifier->name_parts[1])
+                    : StorageID("", identifier->name_parts[0]);
+                table_id = context->tryResolveStorageID(table_id);
+                if (table_id)
+                    table = DatabaseCatalog::instance().tryGetTable(table_id, context);
+            }
+
+            if (table && table->getName() != "Set")
+            {
+                /// The subquery is executed later, maybe in another context, so the name of the database is written explicitly.
+                String query = fmt::format("(SELECT * FROM {})", table->getStorageID().getFullTableName());
+                ParserExpression parser;
+                const auto & settings = context->getSettingsRef();
+                auto subquery = parseQuery(
+                    parser, query, settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+                subquery->setAlias(identifier->tryGetAlias());
+                argument = subquery;
+            }
+        }
+    }
+
+    for (auto & child : ast->children)
+        markTableNamesOfIn(child, aliases, columns, context);
+}
+
 /// `required_source_columns`, when given, receives the columns of `columns` that the AST refers to. Note
 /// this is deliberately taken from the syntax analysis and not from the built expression: constant folding
 /// can prune a column out of the expression (`WHERE isNull(x)` over a non-`Nullable` `x` folds to `0`),
@@ -1460,6 +1525,7 @@ static ExpressionAndSets analyzeExpressionAndSets(
         std::unordered_set<String> aliases;
         collectAliasesOutsideOfSubqueries(ast, aliases);
         markTableNamesOfJoinGetAndDictGet(ast, aliases);
+        markTableNamesOfIn(ast, aliases, columns, context);
     }
 
     if (required_source_columns)
@@ -1481,6 +1547,17 @@ static ExpressionAndSets analyzeExpressionAndSets(
     /// expression builds the sets it returns.
     auto dag = analyzeExpressionToActionsDAG(
         ast, columns, context, /*add_aliases=*/ false, /*project_result=*/ true, /*build_subquery_sets=*/ false, &result.sets);
+
+    /// The syntax analysis does not see every column of the expression: it takes an identifier on the right of `IN` for
+    /// a table (`a IN arr`), while the analyzer reads the column `arr` when there is no such table.
+    if (required_source_columns)
+    {
+        for (const auto & input : dag.getRequiredColumns())
+        {
+            if (columns.contains(input.name) && !required_source_columns->contains(input.name))
+                required_source_columns->push_back(input);
+        }
+    }
 
     const auto * col = &dag.findInOutputs(ast->getColumnName());
     if (col->result_name != ttl_string)
