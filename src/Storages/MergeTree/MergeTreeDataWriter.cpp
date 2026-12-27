@@ -465,7 +465,7 @@ MergeTreeIndices collectSkipIndicesToMaterialize(
     return indices;
 }
 
-bool typeContainsEnumOrMap(const DataTypePtr & type);
+bool typeBlocksWholesalePruning(const DataTypePtr & type);
 
 /// Recurse into the column at `path` (matching the layout of `full_type`) and add the
 /// dotted leaf-subfield names of every all-default subtree into `expired`.
@@ -521,9 +521,10 @@ void collectExpiredLeavesRecursive(
         /// `hasOnlyTypeDefaults` is true only when every row is NULL (the Nullable
         /// type-default), so the value-loss case described below cannot trigger here.
         ///
-        /// Refuse to drop the whole subtree if it contains an `Enum` or a `Map` — neither
+        /// Refuse to drop the whole subtree if it contains an `Enum`, a `Map`, or a type with
+        /// dynamic subcolumns such as `JSON` — none
         /// can be safely materialized from defaults at read time (see the discussion at
-        /// `typeContainsEnumOrMap` above). Recurse into the Tuple instead so we still get
+        /// `typeBlocksWholesalePruning` above). Recurse into the Tuple instead so we still get
         /// a chance to prune safe leaves inside.
         ///
         /// Also refuse when the type default is not the all-zero value that
@@ -533,7 +534,7 @@ void collectExpiredLeavesRecursive(
         /// its elements are, so a `Date32` leaf inside blocks the subtree and is kept.
         auto default_sample = type->createColumn();
         default_sample->insert(type->getDefault());
-        if (typeContainsEnumOrMap(type) || !default_sample->isDefaultAt(0))
+        if (typeBlocksWholesalePruning(type) || !default_sample->isDefaultAt(0))
         {
             /// Fall through to the Tuple recursion below; do not record this path.
         }
@@ -614,8 +615,16 @@ bool typeContainsNamedTuple(const DataTypePtr & type)
 /// - `Map`: bucketed map serialization (`with_buckets`) hides its payload streams behind
 ///   write state that `enumerateStreams` cannot recover from the type alone, so dropping
 ///   a `Map`-containing subtree would leave bucket payload streams orphaned on disk.
-bool typeContainsEnumOrMap(const DataTypePtr & type)
+///
+/// - Types with dynamic subcolumns (`JSON`, `Dynamic`): their type hints are not visible to
+///   the structural walk below, and inserting `getDefault` into such a column is not the same
+///   as the reconstruction of a missing element on read. For example, `JSON(e Enum8('negative' = -1,
+///   'zero' = 0))` stores `'zero'` as a physical zero that looks like a default, but a read
+///   reconstructs the missing element with the declared enum default `'negative'`.
+bool typeBlocksWholesalePruning(const DataTypePtr & type)
 {
+    if (type->hasDynamicSubcolumns())
+        return true;
     if (dynamic_cast<const IDataTypeEnum *>(type.get()))
         return true;
     if (typeid_cast<const DataTypeMap *>(type.get()))
@@ -623,14 +632,14 @@ bool typeContainsEnumOrMap(const DataTypePtr & type)
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
     {
         for (const auto & elem : tuple->getElements())
-            if (typeContainsEnumOrMap(elem))
+            if (typeBlocksWholesalePruning(elem))
                 return true;
         return false;
     }
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
-        return typeContainsEnumOrMap(array->getNestedType());
+        return typeBlocksWholesalePruning(array->getNestedType());
     if (const auto * nullable = typeid_cast<const DataTypeNullable *>(type.get()))
-        return typeContainsEnumOrMap(nullable->getNestedType());
+        return typeBlocksWholesalePruning(nullable->getNestedType());
     return false;
 }
 
