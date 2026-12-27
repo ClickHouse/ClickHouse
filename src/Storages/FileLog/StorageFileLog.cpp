@@ -538,7 +538,7 @@ void StorageFileLog::read(
     if (query_info.isStream())
     {
         const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
-        if (stream_settings.watermark)
+        if (stream_settings.time)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "WATERMARK is not supported for STREAM from a table with engine FileLog");
 
         auto source = std::make_shared<FileLogStreamSource>(

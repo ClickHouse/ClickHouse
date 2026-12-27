@@ -159,7 +159,7 @@ IProcessor::Status MergeTreeBoundedStream::handleShutdown()
             if (!subscription_updated)
                 return Status::Async;
 
-            const auto partitions = classifyPartitions(read_state, safe_block_numbers, stream_settings);
+            const auto partitions = classifyPartitions(read_state, safe_block_numbers);
             read_state.updatePartitionSet(partitions);
             read_state.finishReadRound(partitions, safe_block_numbers);
             surfaceFinalCursor();
