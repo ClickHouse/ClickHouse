@@ -193,6 +193,7 @@ struct MergeTreeWriterSettings
 
     String marks_compression_codec;
     size_t marks_compress_block_size{};
+    bool write_marks_blocks_offsets{};
 
     bool compress_primary_key{};
     String primary_key_compression_codec;

@@ -9,10 +9,12 @@
 namespace DB
 {
 
+class IDataPartStorage;
 class ReadBuffer;
 class WriteBuffer;
+struct ReadSettings;
 
-/** `marks_blocks.bin`, a file of a data part with the sizes of the compressed blocks of its marks files.
+/** `marks_blocks.dat`, a file of a data part with the sizes of the compressed blocks of its marks files.
   *
   * A compressed marks file is a sequence of compressed blocks, and nothing in it tells where a block starts, so a read
   * of a few marks has to read the file from its start. With the sizes of its blocks a marks file is loaded on demand:
@@ -39,7 +41,7 @@ class WriteBuffer;
   */
 namespace MergeTreeMarksBlocksFile
 {
-    inline constexpr auto FILE_NAME = "marks_blocks.bin";
+    inline constexpr auto FILE_NAME = "marks_blocks.dat";
     inline constexpr size_t MIN_BLOCKS = 16;
 
     using BlockSizes = VectorWithMemoryTracking<CompressedBlockSizes>;
@@ -77,6 +79,14 @@ namespace MergeTreeMarksBlocksFile
 
     /// `in` is the range of the file with the sizes of the blocks of `entry`.
     BlockSizes readBlockSizes(ReadBuffer & in, const Entry & entry);
+
+    /// Reads the sizes of the blocks of a marks file of a part from the file of the part.
+    /// Returns nullptr if the part has no such file, or if the file has no entry for the marks file.
+    BlockSizesPtr tryReadBlockSizes(
+        const IDataPartStorage & data_part_storage,
+        const MergeTreeDataPartChecksums & checksums,
+        const String & marks_file_name,
+        const ReadSettings & read_settings);
 }
 
 }

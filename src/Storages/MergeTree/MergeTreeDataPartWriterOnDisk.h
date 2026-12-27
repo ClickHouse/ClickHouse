@@ -80,6 +80,10 @@ public:
     [[nodiscard]] const ColumnsSubstreams & getColumnsSubstreams() const override { return columns_substreams; }
 
 protected:
+    /// Remembers the compressed blocks of the marks file of a stream that is finished, if they are to be written
+    /// to `marks_blocks.dat`.
+    void addMarksBlocks(MergeTreeWriterStream & stream);
+
      /// Count index_granularity for block and store in `index_granularity`
     [[nodiscard]] size_t computeIndexGranularity(const Block & block) const;
 

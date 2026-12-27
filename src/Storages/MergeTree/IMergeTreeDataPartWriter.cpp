@@ -130,6 +130,13 @@ std::optional<Columns> IMergeTreeDataPartWriter::releaseIndexColumns()
     return result;
 }
 
+MergeTreeMarksBlocksFile::MarksFiles IMergeTreeDataPartWriter::releaseMarksBlocks()
+{
+    MergeTreeMarksBlocksFile::MarksFiles res;
+    std::swap(marks_blocks, res);
+    return res;
+}
+
 PlainMarksByName IMergeTreeDataPartWriter::releaseCachedMarks()
 {
     PlainMarksByName res;

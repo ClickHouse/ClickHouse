@@ -126,6 +126,22 @@ void MergeTreeDataPartWriterOnDisk::cancel() noexcept
         skip_indices_packed_file->cancel();
 }
 
+void MergeTreeDataPartWriterOnDisk::addMarksBlocks(MergeTreeWriterStream & stream)
+{
+    if (!settings.write_marks_blocks_offsets || !stream.compress_marks)
+        return;
+
+    /// A marks file of a few blocks is as cheap to read as a whole.
+    const auto & block_sizes = stream.marks_compressor.getBlockSizes();
+    if (block_sizes.size() < MergeTreeMarksBlocksFile::MIN_BLOCKS)
+        return;
+
+    marks_blocks.push_back(MergeTreeMarksBlocksFile::MarksFile{
+        .file_hash = stream.marks_hashing.getHash(),
+        .file_size = stream.marks_hashing.count(),
+        .block_sizes = std::make_shared<const MergeTreeMarksBlocksFile::BlockSizes>(block_sizes)});
+}
+
 size_t MergeTreeDataPartWriterOnDisk::computeIndexGranularity(const Block & block) const
 {
     return DB::computeIndexGranularity(
@@ -518,6 +534,7 @@ void MergeTreeDataPartWriterOnDisk::fillSkipIndicesChecksums(MergeTreeData::Data
                 /// Emit per-file checksum entries; the underlying file will be finalized in
                 /// finishSkipIndicesSerialization below.
                 stream->addToChecksums(checksums, MergeTreeIndexSubstream::isCompressed(type));
+                addMarksBlocks(*stream);
             }
             ++substream_idx;
         }

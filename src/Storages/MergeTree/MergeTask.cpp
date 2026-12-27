@@ -2884,6 +2884,10 @@ void MergeTask::VerticalMergeStage::finalizeVerticalMergeForOneColumn() const
     const auto & columns_substreams = ctx->column_to->getColumnsSubstreams();
     global_ctx->gathered_data.columns_substreams = ColumnsSubstreams::merge(global_ctx->gathered_data.columns_substreams, columns_substreams, global_ctx->new_data_part->getColumns().getNames());
 
+    auto marks_blocks = ctx->column_to->releaseMarksBlocks();
+    for (auto & marks_file : marks_blocks)
+        global_ctx->gathered_data.marks_blocks.push_back(std::move(marks_file));
+
     auto cached_marks = ctx->column_to->releaseCachedMarks();
     for (auto & [name, marks] : cached_marks)
         global_ctx->cached_marks.emplace(name, std::move(marks));

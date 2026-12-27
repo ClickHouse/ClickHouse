@@ -1,0 +1,101 @@
+-- With `write_marks_blocks_offsets` a part has the sizes of the compressed blocks of its marks files (`marks_blocks.dat`),
+-- and a compressed marks file of the part is loaded on demand: a read reads from the file only the blocks with the
+-- marks it needs. Without them a compressed marks file is read as a whole.
+--
+-- A read of marks is 256 KiB at least, and a marks file that is not larger is read as a whole, unless a seek is said
+-- to cost less: with `remote_read_min_bytes_for_seek = 0` a read is the blocks of the marks that are needed, and the
+-- small parts of this test show what is loaded. The parts are small because merging and mutating granules is what
+-- a test pays for.
+
+DROP TABLE IF EXISTS t_marks_wide;
+DROP TABLE IF EXISTS t_marks_compact;
+DROP TABLE IF EXISTS t_marks_without_blocks;
+
+-- Blocks of 96 bytes are four marks of 24 bytes. A marks file of 16 blocks at least gets the sizes of its blocks.
+-- Without the sparse serialization a column is one file, with one file of marks.
+CREATE TABLE t_marks_wide (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
+SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    compress_marks = 1, marks_compress_block_size = 96, write_marks_blocks_offsets = 1,
+    enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1, vertical_merge_algorithm_min_columns_to_activate = 1,
+    prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
+
+CREATE TABLE t_marks_compact (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
+SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 0,
+    compress_marks = 1, marks_compress_block_size = 96, write_marks_blocks_offsets = 1,
+    prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
+
+CREATE TABLE t_marks_without_blocks (key UInt64, value UInt64) ENGINE = MergeTree ORDER BY key
+SETTINGS index_granularity = 1, index_granularity_bytes = '10M', min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    compress_marks = 1, marks_compress_block_size = 96, write_marks_blocks_offsets = 0,
+    prewarm_mark_cache = 0, ratio_of_defaults_for_sparse_serialization = 1;
+
+-- The replicas of a query with parallel replicas load the marks, and the events of this query do not have them.
+SET enable_parallel_replicas = 0;
+SET max_insert_threads = 1, max_block_size = 65536, min_insert_block_size_rows = 65536, min_insert_block_size_bytes = 0;
+
+INSERT INTO t_marks_wide SELECT number, number * 3 FROM numbers(150);
+INSERT INTO t_marks_wide SELECT number, number * 3 FROM numbers(150, 150);
+INSERT INTO t_marks_compact SELECT number, number * 3 FROM numbers(150);
+INSERT INTO t_marks_compact SELECT number, number * 3 FROM numbers(150, 150);
+INSERT INTO t_marks_without_blocks SELECT number, number * 3 FROM numbers(300);
+
+-- A vertical merge: the column that is not in the key is written by a writer of its own.
+OPTIMIZE TABLE t_marks_wide FINAL;
+OPTIMIZE TABLE t_marks_compact FINAL;
+
+SELECT table, part_type, marks FROM system.parts
+WHERE database = currentDatabase() AND table LIKE 't_marks_%' AND active ORDER BY table;
+
+SELECT 'merged parts';
+SELECT sum(cityHash64(key, value)) FROM t_marks_wide WHERE key BETWEEN 150 AND 159
+SETTINGS remote_read_min_bytes_for_seek = 0, log_comment = '06502_wide_merged';
+SELECT sum(cityHash64(key, value)) FROM t_marks_compact WHERE key BETWEEN 150 AND 159
+SETTINGS remote_read_min_bytes_for_seek = 0, log_comment = '06502_compact_merged';
+SELECT sum(cityHash64(key, value)) FROM t_marks_without_blocks WHERE key BETWEEN 150 AND 159
+SETTINGS remote_read_min_bytes_for_seek = 0, log_comment = '06502_without_blocks';
+SELECT sum(cityHash64(number, number * 3)) FROM numbers(150, 10);
+
+-- The part is loaded from the disk again, and nothing of its marks is in the cache.
+SELECT 'an attached part';
+ALTER TABLE t_marks_wide DETACH PARTITION tuple();
+ALTER TABLE t_marks_wide ATTACH PARTITION tuple();
+SELECT sum(cityHash64(key, value)) FROM t_marks_wide WHERE key BETWEEN 250 AND 259 SETTINGS log_comment = '06502_wide_default_read';
+SELECT sum(cityHash64(number, number * 3)) FROM numbers(250, 10);
+ALTER TABLE t_marks_wide DETACH PARTITION tuple();
+ALTER TABLE t_marks_wide ATTACH PARTITION tuple();
+SELECT sum(cityHash64(key, value)) FROM t_marks_wide WHERE key BETWEEN 250 AND 259
+SETTINGS remote_read_min_bytes_for_seek = 0, log_comment = '06502_wide_attached';
+
+-- A mutation that writes one column links the files of the other columns and the file with the sizes of the blocks
+-- into the new part. The marks file of the column that is not written is the same file, so it is loaded on demand.
+SELECT 'a mutated part';
+ALTER TABLE t_marks_wide UPDATE value = value + 1 WHERE 1 SETTINGS mutations_sync = 2;
+SELECT sum(cityHash64(key)) FROM t_marks_wide WHERE key BETWEEN 100 AND 109
+SETTINGS remote_read_min_bytes_for_seek = 0, log_comment = '06502_wide_mutated';
+SELECT sum(cityHash64(number)) FROM numbers(100, 10);
+SELECT sum(cityHash64(key, value)) FROM t_marks_wide WHERE key BETWEEN 100 AND 109 SETTINGS remote_read_min_bytes_for_seek = 0;
+SELECT sum(cityHash64(number, number * 3 + 1)) FROM numbers(100, 10);
+
+SELECT 'the whole tables';
+SELECT sum(cityHash64(key, value)) FROM t_marks_wide SETTINGS remote_read_min_bytes_for_seek = 0;
+SELECT sum(cityHash64(number, number * 3 + 1)) FROM numbers(300);
+SELECT sum(cityHash64(key, value)) FROM t_marks_compact SETTINGS remote_read_min_bytes_for_seek = 0;
+SELECT sum(cityHash64(number, number * 3)) FROM numbers(300);
+
+CHECK TABLE t_marks_wide SETTINGS check_query_single_value_result = 1;
+CHECK TABLE t_marks_compact SETTINGS check_query_single_value_result = 1;
+
+SYSTEM FLUSH LOGS query_log;
+
+-- The marks of the two columns are 602. A read of ten rows loads the marks of a few blocks, if the part has the
+-- sizes of the blocks, and if a read does not have to be 256 KiB.
+SELECT log_comment, ProfileEvents['LoadedMarksCount'] > 0 AS loaded, ProfileEvents['LoadedMarksCount'] < 300 AS a_part_of_the_marks
+FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
+    AND log_comment IN ('06502_wide_merged', '06502_compact_merged', '06502_without_blocks', '06502_wide_default_read', '06502_wide_attached', '06502_wide_mutated')
+    AND type = 'QueryFinish'
+ORDER BY log_comment;
+
+DROP TABLE t_marks_wide;
+DROP TABLE t_marks_compact;
+DROP TABLE t_marks_without_blocks;

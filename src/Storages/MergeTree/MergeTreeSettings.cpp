@@ -3138,6 +3138,14 @@ so the default compression is ZSTD(3).
     DECLARE(NonZeroUInt64, marks_compress_block_size, 65536, R"(
 Size, in uncompressed bytes, of blocks used when writing compressed mark files for new or rewritten data parts. Applies only when `compress_marks` is enabled. This controls compression framing and buffering; it does not change index granularity.
 )", 0) \
+    DECLARE(Bool, write_marks_blocks_offsets, false, R"(
+Write the sizes of the compressed blocks of large marks files into new data parts, in the file `marks_blocks.dat`.
+
+A compressed marks file does not tell where its blocks are, so a query that reads a few ranges of a part reads the marks files of its columns as a whole. With the sizes of the blocks a marks file is loaded on demand: a query reads only the blocks with the marks it needs. This makes cold reads of small ranges faster, especially from an object storage. The sizes are written for the marks files of 16 compressed blocks at least (about 40 thousand marks with the default [`marks_compress_block_size`](#marks_compress_block_size)).
+
+The file is one more file of a data part with a checksum. So do not enable the setting on a part of the replicas of a table: replicas compare the checksums of the parts they merge, and a replica with another value of the setting downloads the merged parts instead of merging them.
+)", 0, \
+        {"27.1", false, false, "New setting"}) \
     DECLARE(NonZeroUInt64, primary_key_compress_block_size, 65536, R"(
 Size, in uncompressed bytes, of blocks used when writing a compressed primary-key index for new or rewritten data parts. Applies only when `compress_primary_key` is enabled. This controls compression framing and buffering; it does not change the primary key or index granularity.
 )", 0) \

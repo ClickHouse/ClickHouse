@@ -9,6 +9,8 @@
 #include <Common/PODArray.h>
 #include <Common/JemallocCacheAllocator.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Compression/CompressedBlockSizes.h>
 
 
 namespace DB
@@ -54,10 +56,10 @@ struct MarkInCompressedFile
  * So no compressed block is decoded twice, and while the object is decoded on demand, it takes no more memory
  * than the bit-packed representation would, up to the marks of one compressed block.
  *
- * A file whose blocks can be found without reading it can also be loaded on demand (see `createForPlainFile`):
- * the object does not hold the file, and a read reads from the file only the blocks with the marks it needs
- * (see `isLoadedOnDemand`). The marks of these blocks are kept the same way, and when all blocks are loaded,
- * the object is to be replaced with the bit-packed representation as well.
+ * A compressed file whose blocks are known without reading it can also be loaded on demand (see
+ * `createForCompressedFile`): the object does not hold the file, and a read reads from the file only the blocks
+ * with the marks it needs (see `isLoadedOnDemand`). The marks of these blocks are kept the same way, and when all
+ * blocks are loaded, the object is to be replaced with the bit-packed representation as well.
  */
 class MarksInCompressedFile
 {
@@ -121,11 +123,12 @@ public:
         PODArray<char, 4096, JemallocCacheAllocator> && content, size_t num_rows,
         size_t num_columns, bool adaptive, const String & file_name);
 
-    /// Create for a marks file that is not compressed, with `num_rows` rows of `num_columns` marks each
-    /// (and the granularity after them, if `adaptive`). Nothing is read here: the result is loaded on demand,
-    /// in blocks of `PLAIN_FILE_BLOCK_SIZE` bytes, see `isLoadedOnDemand`.
-    static std::shared_ptr<MarksInCompressedFile> createForPlainFile(
-        size_t num_rows, size_t num_columns, bool adaptive, const String & file_name);
+    /// Create for a compressed marks file whose blocks are known without reading it: `block_sizes` are the sizes
+    /// of every block, in the file and of its data. The file has `num_rows` rows of `num_columns` marks each
+    /// (and the granularity after them, if `adaptive`). Nothing is read here: the result is loaded on demand.
+    static std::shared_ptr<MarksInCompressedFile> createForCompressedFile(
+        const VectorWithMemoryTracking<CompressedBlockSizes> & block_sizes, size_t num_rows,
+        size_t num_columns, bool adaptive, const String & file_name);
 
     /// Thread safe. For a compressed file that is decoded on demand, decodes the compressed blocks
     /// with the mark, unless they are already decoded.
@@ -192,10 +195,6 @@ public:
     [[nodiscard]] size_t getNumberOfMarks() const { return num_marks; }
 
     static constexpr size_t MARKS_PER_BLOCK = 256;
-
-    /// The size of the blocks in which a marks file that is not compressed is loaded on demand.
-    /// It is the default size of a block of a compressed marks file.
-    static constexpr size_t PLAIN_FILE_BLOCK_SIZE = 65536;
 
     /// Streaming builder that compresses marks one block at a time,
     /// avoiding the need to materialize the full plain marks array.

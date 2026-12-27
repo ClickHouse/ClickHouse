@@ -70,6 +70,8 @@ MergeTreeDataPartWriterCompact::MergeTreeDataPartWriterCompact(
             *marks_file_hashing,
              CompressionCodecFactory::instance().get(settings_.marks_compression_codec),
             settings_.marks_compress_block_size);
+        /// For `marks_blocks.dat`, see `MergeTreeMarksBlocksFile`.
+        marks_compressor->rememberBlockSizes();
 
         marks_source_hashing = std::make_unique<HashingWriteBuffer>(*marks_compressor);
     }
@@ -560,6 +562,16 @@ void MergeTreeDataPartWriterCompact::addToChecksums(MergeTreeDataPartChecksums &
 
     checksums.files[marks_file_name].file_size = marks_file_hashing->count();
     checksums.files[marks_file_name].file_hash = marks_file_hashing->getHash();
+
+    /// A marks file of a few blocks is as cheap to read as a whole.
+    if (settings.write_marks_blocks_offsets && marks_compressor
+        && marks_compressor->getBlockSizes().size() >= MergeTreeMarksBlocksFile::MIN_BLOCKS)
+    {
+        marks_blocks.push_back(MergeTreeMarksBlocksFile::MarksFile{
+            .file_hash = marks_file_hashing->getHash(),
+            .file_size = marks_file_hashing->count(),
+            .block_sizes = std::make_shared<const MergeTreeMarksBlocksFile::BlockSizes>(marks_compressor->getBlockSizes())});
+    }
 }
 
 void MergeTreeDataPartWriterCompact::ColumnsBuffer::add(MutableColumns && columns)

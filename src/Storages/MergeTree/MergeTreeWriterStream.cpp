@@ -346,6 +346,9 @@ MergeTreeWriterStream::MergeTreeWriterStream(
     marks_compressed_hashing(marks_compressor),
     compress_marks(MarkType(marks_file_extension).compressed)
 {
+    /// For `marks_blocks.dat`, see `MergeTreeMarksBlocksFile`.
+    if (compress_marks)
+        marks_compressor.rememberBlockSizes();
 }
 
 bool MergeTreeWriterStream::isPacked() const

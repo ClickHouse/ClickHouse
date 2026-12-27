@@ -620,6 +620,18 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Compression codec have to be specified for part on disk, empty for {}", new_part->name);
     }
 
+    /// The sizes of the compressed blocks of the marks files that this writer and the writers of the gathered
+    /// columns have written, see `MergeTreeMarksBlocksFile`.
+    auto marks_blocks = writer->releaseMarksBlocks();
+    marks_blocks.insert(marks_blocks.end(), gathered_data.marks_blocks.begin(), gathered_data.marks_blocks.end());
+    if (!marks_blocks.empty())
+    {
+        write_hashed_file(MergeTreeMarksBlocksFile::FILE_NAME, [&](auto & buffer)
+        {
+            MergeTreeMarksBlocksFile::write(buffer, std::move(marks_blocks));
+        });
+    }
+
     write_plain_file("checksums.txt", [&](auto & buffer)
     {
         checksums.write(buffer);

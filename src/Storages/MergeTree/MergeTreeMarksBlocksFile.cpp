@@ -1,10 +1,14 @@
 #include <Storages/MergeTree/MergeTreeMarksBlocksFile.h>
 
 #include <IO/ReadBuffer.h>
+#include <IO/ReadBufferFromFileView.h>
 #include <IO/ReadHelpers.h>
+#include <IO/ReadPipeline.h>
+#include <IO/ReadSettings.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBuffer.h>
 #include <IO/WriteHelpers.h>
+#include <Storages/MergeTree/IDataPartStorage.h>
 #include <Common/Exception.h>
 
 #include <algorithm>
@@ -27,6 +31,19 @@ namespace
     constexpr UInt64 VERSION = 1;
     constexpr size_t HEADER_SIZE = 2 * sizeof(UInt64);
     constexpr size_t ENTRY_SIZE = 6 * sizeof(UInt64);
+
+    /// The file is read from its start up to this size at once: the entries, and the sizes of the blocks as well
+    /// if the file is not larger. In a larger file the sizes of the blocks of a marks file are one more read.
+    constexpr size_t MAX_SIZE_OF_FIRST_READ = 256 * 1024;
+
+    std::unique_ptr<ReadBufferFromFileView> readFileRange(
+        const IDataPartStorage & data_part_storage, const ReadSettings & read_settings, size_t begin, size_t end)
+    {
+        ReadPipeline pipeline;
+        data_part_storage.prepareRead(FILE_NAME, read_settings.adjustBufferSize(end - begin), end - begin, pipeline);
+        pipeline.boundEncryptionHeaderRead();
+        return std::make_unique<ReadBufferFromFileView>(pipeline.build(), FILE_NAME, begin, end, /*bound_cache_reads=*/ true);
+    }
 
     auto key(MergeTreeDataPartChecksum::uint128 file_hash, UInt64 file_size)
     {
@@ -83,37 +100,50 @@ void write(WriteBuffer & out, MarksFiles marks_files)
     }
 }
 
+namespace
+{
+    UInt64 readNumberOfEntries(ReadBuffer & in)
+    {
+        UInt64 version = 0;
+        readBinaryLittleEndian(version, in);
+        if (version != VERSION)
+            throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown version {} of the file {}", version, FILE_NAME);
+
+        UInt64 num_entries = 0;
+        readBinaryLittleEndian(num_entries, in);
+        return num_entries;
+    }
+
+    Directory readEntries(ReadBuffer & in, UInt64 num_entries)
+    {
+        Directory directory;
+        UInt64 expected_offset = HEADER_SIZE + num_entries * ENTRY_SIZE;
+        for (UInt64 i = 0; i < num_entries; ++i)
+        {
+            Entry entry;
+            readBinaryLittleEndian(entry.file_hash.low64, in);
+            readBinaryLittleEndian(entry.file_hash.high64, in);
+            readBinaryLittleEndian(entry.file_size, in);
+            readBinaryLittleEndian(entry.num_blocks, in);
+            readBinaryLittleEndian(entry.offset, in);
+            readBinaryLittleEndian(entry.size, in);
+
+            /// The sizes of the blocks of the entries follow each other, and a size of a block takes two bytes at least.
+            if (entry.offset != expected_offset || entry.size < 2 * entry.num_blocks
+                || (!directory.empty() && key(directory.back().file_hash, directory.back().file_size) >= key(entry.file_hash, entry.file_size)))
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid entry {} of the file {}", i, FILE_NAME);
+
+            expected_offset += entry.size;
+            directory.push_back(entry);
+        }
+        return directory;
+    }
+}
+
 Directory readDirectory(ReadBuffer & in)
 {
-    UInt64 version = 0;
-    readBinaryLittleEndian(version, in);
-    if (version != VERSION)
-        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown version {} of the file {}", version, FILE_NAME);
-
-    UInt64 num_entries = 0;
-    readBinaryLittleEndian(num_entries, in);
-
-    Directory directory;
-    UInt64 expected_offset = HEADER_SIZE + num_entries * ENTRY_SIZE;
-    for (UInt64 i = 0; i < num_entries; ++i)
-    {
-        Entry entry;
-        readBinaryLittleEndian(entry.file_hash.low64, in);
-        readBinaryLittleEndian(entry.file_hash.high64, in);
-        readBinaryLittleEndian(entry.file_size, in);
-        readBinaryLittleEndian(entry.num_blocks, in);
-        readBinaryLittleEndian(entry.offset, in);
-        readBinaryLittleEndian(entry.size, in);
-
-        /// The sizes of the blocks of the entries follow each other, and a size of a block takes two bytes at least.
-        if (entry.offset != expected_offset || entry.size < 2 * entry.num_blocks
-            || (!directory.empty() && key(directory.back().file_hash, directory.back().file_size) >= key(entry.file_hash, entry.file_size)))
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid entry {} of the file {}", i, FILE_NAME);
-
-        expected_offset += entry.size;
-        directory.push_back(entry);
-    }
-    return directory;
+    UInt64 num_entries = readNumberOfEntries(in);
+    return readEntries(in, num_entries);
 }
 
 const Entry * findEntry(const Directory & directory, MergeTreeDataPartChecksum::uint128 file_hash, UInt64 file_size)
@@ -153,6 +183,51 @@ BlockSizes readBlockSizes(ReadBuffer & in, const Entry & entry)
             "The blocks of a marks file in the file {} take {} bytes, and the marks file is {} bytes", FILE_NAME, file_size, entry.file_size);
 
     return block_sizes;
+}
+
+BlockSizesPtr tryReadBlockSizes(
+    const IDataPartStorage & data_part_storage,
+    const MergeTreeDataPartChecksums & checksums,
+    const String & marks_file_name,
+    const ReadSettings & read_settings)
+{
+    auto file = checksums.files.find(FILE_NAME);
+    auto marks_file = checksums.files.find(marks_file_name);
+    if (file == checksums.files.end() || marks_file == checksums.files.end())
+        return nullptr;
+
+    size_t file_size = file->second.file_size;
+    size_t first_read_size = std::min(file_size, MAX_SIZE_OF_FIRST_READ);
+    auto in = readFileRange(data_part_storage, read_settings, 0, first_read_size);
+
+    UInt64 num_entries = readNumberOfEntries(*in);
+    if (num_entries > (file_size - HEADER_SIZE) / ENTRY_SIZE)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "The file {} of {} bytes cannot have {} entries", FILE_NAME, file_size, num_entries);
+
+    /// The entries of a part with thousands of large marks files do not fit into the first read.
+    size_t entries_end = HEADER_SIZE + num_entries * ENTRY_SIZE;
+    if (entries_end > first_read_size)
+    {
+        first_read_size = entries_end;
+        in = readFileRange(data_part_storage, read_settings, 0, first_read_size);
+        in->ignore(HEADER_SIZE);
+    }
+
+    auto directory = readEntries(*in, num_entries);
+    const Entry * entry = findEntry(directory, marks_file->second.file_hash, marks_file->second.file_size);
+    if (!entry)
+        return nullptr;
+
+    if (entry->offset > file_size || entry->size > file_size - entry->offset)
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "An entry of the file {} is at [{}, {}), and the file is {} bytes", FILE_NAME, entry->offset, entry->offset + entry->size, file_size);
+
+    if (entry->offset + entry->size <= first_read_size)
+        in->ignore(entry->offset - in->count());
+    else
+        in = readFileRange(data_part_storage, read_settings, entry->offset, entry->offset + entry->size);
+
+    return std::make_shared<const BlockSizes>(readBlockSizes(*in, *entry));
 }
 
 }

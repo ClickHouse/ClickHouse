@@ -58,6 +58,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool use_compact_variant_discriminators_serialization;
     extern const MergeTreeSettingsNonZeroUInt64 marks_compress_block_size;
     extern const MergeTreeSettingsString marks_compression_codec;
+    extern const MergeTreeSettingsBool write_marks_blocks_offsets;
     extern const MergeTreeSettingsString primary_key_compression_codec;
     extern const MergeTreeSettingsNonZeroUInt64 adaptive_write_buffer_initial_size;
     extern const MergeTreeSettingsFloat max_memory_ratio_to_activate_adaptive_write_buffer;
@@ -122,6 +123,7 @@ MergeTreeWriterSettings::MergeTreeWriterSettings(
         MAX_COMPRESS_BLOCK_SIZE))
     , marks_compression_codec((*storage_settings)[MergeTreeSetting::marks_compression_codec])
     , marks_compress_block_size(std::min<size_t>((*storage_settings)[MergeTreeSetting::marks_compress_block_size], MAX_COMPRESS_BLOCK_SIZE))
+    , write_marks_blocks_offsets((*storage_settings)[MergeTreeSetting::write_marks_blocks_offsets])
     , compress_primary_key((*storage_settings)[MergeTreeSetting::compress_primary_key])
     , primary_key_compression_codec((*storage_settings)[MergeTreeSetting::primary_key_compression_codec])
     , primary_key_compress_block_size(std::min<size_t>((*storage_settings)[MergeTreeSetting::primary_key_compress_block_size], MAX_COMPRESS_BLOCK_SIZE))

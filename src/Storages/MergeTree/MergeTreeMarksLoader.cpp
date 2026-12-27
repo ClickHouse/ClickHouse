@@ -9,6 +9,7 @@
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Storages/MergeTree/MarkRange.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeMarksBlocksFile.h>
 #include <Storages/MergeTree/MergeTreeMarksLoader.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Common/CurrentMetrics.h>
@@ -71,16 +72,20 @@ MergeTreeMarksFileReader::MergeTreeMarksFileReader(
 namespace
 {
     /// A read of marks that are loaded on demand is not smaller than this, so that the marks of a range of a typical
-    /// task, and of the task after it, are read at once: the request to a remote storage costs more than these bytes.
-    constexpr size_t min_marks_read_size = 4 * MarksInCompressedFile::PLAIN_FILE_BLOCK_SIZE;
+    /// task, and of the tasks after it, are read at once: a request to a remote storage costs more than these bytes.
+    /// It is smaller if a seek is said to cost less (`remote_read_min_bytes_for_seek`).
+    /// Two ranges of a marks file with less than the cost of a seek between them are read by one read.
+    constexpr size_t default_min_marks_read_size = 256 * 1024;
 
-    /// Two ranges of a marks file with less than this between them are read by one read, for the same reason.
-    constexpr size_t max_gap_between_marks_reads = 16 * MarksInCompressedFile::PLAIN_FILE_BLOCK_SIZE;
+    size_t getMinMarksReadSize(const ReadSettings & read_settings)
+    {
+        return std::min(default_min_marks_read_size, read_settings.remote_fs_settings.min_bytes_for_seek);
+    }
 }
 
 void MergeTreeMarksFileReader::loadMissingMarks(const MarksInCompressedFile & marks, size_t begin, size_t end) const
 {
-    if (auto range = marks.getMissingFileRange(begin, end, min_marks_read_size))
+    if (auto range = marks.getMissingFileRange(begin, end, getMinMarksReadSize(read_settings)))
         readFileRange(marks, *range);
 }
 
@@ -88,6 +93,8 @@ void MergeTreeMarksFileReader::loadMissingMarks(
     const MarksInCompressedFile & marks, const MarkRanges & ranges, size_t num_columns_in_mark) const
 {
     size_t num_rows = marks.getNumberOfMarks() / num_columns_in_mark;
+    size_t min_read_size = getMinMarksReadSize(read_settings);
+    size_t min_bytes_for_seek = read_settings.remote_fs_settings.min_bytes_for_seek;
 
     VectorWithMemoryTracking<MarksInCompressedFile::FileRange> file_ranges;
     for (const auto & range : ranges)
@@ -95,7 +102,7 @@ void MergeTreeMarksFileReader::loadMissingMarks(
         /// A read of a range of rows also looks at the marks of the row after it, to find where the range ends.
         size_t begin = std::min(range.begin, num_rows);
         size_t end = std::min(range.end + 1, num_rows);
-        if (auto file_range = marks.getMissingFileRange(begin * num_columns_in_mark, end * num_columns_in_mark, min_marks_read_size))
+        if (auto file_range = marks.getMissingFileRange(begin * num_columns_in_mark, end * num_columns_in_mark, min_read_size))
             file_ranges.push_back(*file_range);
     }
 
@@ -109,7 +116,7 @@ void MergeTreeMarksFileReader::loadMissingMarks(
     for (size_t i = 1; i < file_ranges.size(); ++i)
     {
         const auto & next = file_ranges[i];
-        if (next.begin <= current.end || next.begin - current.end < max_gap_between_marks_reads)
+        if (next.begin <= current.end || next.begin - current.end < min_bytes_for_seek)
         {
             current.end = std::max(current.end, next.end);
         }
@@ -369,21 +376,22 @@ MergeTreeMarksLoader::OpenedMarks MergeTreeMarksLoader::openMarksReader()
         throw Exception(
             ErrorCodes::CORRUPTED_DATA, "Bad size of marks file '{}': {}, must be: {}", full_mark_path, file_size, expected_uncompressed_size);
 
-    /// A mark of a file that is not compressed is at a known place of the file. So such a file is not read here:
-    /// a read reads only the blocks of the file with the marks it needs, see `MarksInCompressedFile::isLoadedOnDemand`.
-    /// A file of a single block would be read as a whole by any read, so there is nothing to postpone.
-    /// The same if the caller wants all the marks to be ready.
-    if (!decode_all_marks
-        && !index_granularity_info.mark_type.compressed
-        && file_size > MarksInCompressedFile::PLAIN_FILE_BLOCK_SIZE)
+    /// A compressed file does not tell where its blocks are, so it is read as a whole, unless the part has the sizes
+    /// of its blocks (see `MergeTreeMarksBlocksFile`): then it is loaded on demand too. It is not worth it for a file
+    /// that one read takes anyway: the sizes of the blocks are a read as well.
+    if (!decode_all_marks && index_granularity_info.mark_type.compressed && file_size > getMinMarksReadSize(read_settings))
     {
-        auto res = MarksInCompressedFile::createForPlainFile(
-            marks_count, num_columns_in_mark, index_granularity_info.mark_type.adaptive, full_mark_path);
-        ProfileEvents::increment(ProfileEvents::LoadedMarksFiles);
-        ProfileEvents::increment(ProfileEvents::LoadedMarksMemoryBytes, res->approximateMemoryUsage());
-        return {
-            .reader = nullptr, .adaptive = index_granularity_info.mark_type.adaptive, .mark_size = mark_size,
-            .path_for_errors = std::move(full_mark_path), .retained_marks = std::move(res)};
+        if (auto block_sizes = MergeTreeMarksBlocksFile::tryReadBlockSizes(
+                *data_part_storage, data_part_reader->getChecksums(), mrk_path, read_settings))
+        {
+            auto res = MarksInCompressedFile::createForCompressedFile(
+                *block_sizes, marks_count, num_columns_in_mark, index_granularity_info.mark_type.adaptive, full_mark_path);
+            ProfileEvents::increment(ProfileEvents::LoadedMarksFiles);
+            ProfileEvents::increment(ProfileEvents::LoadedMarksMemoryBytes, res->approximateMemoryUsage());
+            return {
+                .reader = nullptr, .adaptive = index_granularity_info.mark_type.adaptive, .mark_size = mark_size,
+                .path_for_errors = std::move(full_mark_path), .retained_marks = std::move(res)};
+        }
     }
 
     /// A compressed marks file can be kept in memory as it is, with its blocks decoded on demand, see `MarksInCompressedFile`.

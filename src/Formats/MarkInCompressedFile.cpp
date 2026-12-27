@@ -93,8 +93,6 @@ struct MarksInCompressedFile::CompressedFile
     size_t num_marks = 0;
     size_t num_columns = 0;
     size_t row_size = 0;
-    /// Whether the blocks are compressed blocks. If they are not, a block is a range of the file as it is.
-    bool compressed = true;
     /// Whether the blocks are loaded on demand: `content` is empty, and `addFileRange` gives the blocks.
     bool loaded_on_demand = false;
 
@@ -190,26 +188,21 @@ struct MarksInCompressedFile::CompressedFile
         size_t begin = block.decompressed_offset;
         size_t end = blocks[block_idx + 1].decompressed_offset;
 
-        std::optional<ReadBufferFromMemory> in;
-        std::optional<CompressedReadBuffer> decompressed;
-        const char * data = block_data;
-        if (compressed)
-        {
-            in.emplace(block_data, size);
-            decompressed.emplace(*in);
-            /// The checksums were validated when the file was indexed, and its content does not change.
-            decompressed->disableChecksumming();
-            if (decompressed->eof() || decompressed->available() != end - begin)
-                throw Exception(ErrorCodes::CORRUPTED_DATA,
-                    "Unexpected size of the compressed marks block at offset {} in {}", block.compressed_offset, file_name);
-            data = decompressed->position();
-        }
-        else if (size < end - begin)
-        {
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Not enough data for the marks block at offset {} in {}: {} bytes, expected {}",
-                block.compressed_offset, file_name, size, end - begin);
-        }
+        ReadBufferFromMemory in(block_data, size);
+        CompressedReadBuffer decompressed(in);
+        /// The checksums were validated when the file was indexed, and its content does not change.
+        /// A block that is loaded on demand is seen for the first time here.
+        if (!loaded_on_demand)
+            decompressed.disableChecksumming();
+        if (decompressed.eof() || decompressed.available() != end - begin)
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Unexpected size of the compressed marks block at offset {} in {}", block.compressed_offset, file_name);
+        /// `size` is the size of the block as it is known without reading the file.
+        if (loaded_on_demand && in.count() != size)
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "The compressed marks block at offset {} in {} is {} bytes, expected {}",
+                block.compressed_offset, file_name, in.count(), size);
+        const char * data = decompressed.position();
 
         ParsedBlock res;
         res.head.size = static_cast<UInt8>(std::min(end - begin, res.head.data.size()));
@@ -668,8 +661,9 @@ std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::createFromCompress
     return result;
 }
 
-std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::createForPlainFile(
-    size_t num_rows, size_t num_columns, bool adaptive, const String & file_name)
+std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::createForCompressedFile(
+    const VectorWithMemoryTracking<CompressedBlockSizes> & block_sizes, size_t num_rows,
+    size_t num_columns, bool adaptive, const String & file_name)
 {
     if (!num_columns || num_columns > (std::numeric_limits<size_t>::max() - sizeof(UInt64)) / MARK_SIZE)
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid column count {} in marks file {}", num_columns, file_name);
@@ -683,16 +677,24 @@ std::shared_ptr<MarksInCompressedFile> MarksInCompressedFile::createForPlainFile
     if (num_rows > std::numeric_limits<size_t>::max() / file->row_size)
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid row count {} in marks file {}", num_rows, file_name);
     file->num_marks = num_rows * num_columns;
-    file->compressed = false;
     file->loaded_on_demand = true;
 
-    /// The blocks of a file that is not compressed are its ranges of the same size.
-    size_t file_size = num_rows * file->row_size;
-    size_t num_blocks = file_size / PLAIN_FILE_BLOCK_SIZE + (file_size % PLAIN_FILE_BLOCK_SIZE != 0);
-    file->blocks.reserve_exact(num_blocks + 1);
-    for (size_t i = 0; i < num_blocks; ++i)
-        file->blocks.push_back(CompressedFile::Block{i * PLAIN_FILE_BLOCK_SIZE, i * PLAIN_FILE_BLOCK_SIZE});
-    file->blocks.push_back(CompressedFile::Block{file_size, file_size});
+    size_t compressed_offset = 0;
+    size_t decompressed_offset = 0;
+    file->blocks.reserve_exact(block_sizes.size() + 1);
+    for (const auto & block : block_sizes)
+    {
+        file->blocks.push_back(CompressedFile::Block{compressed_offset, decompressed_offset});
+        compressed_offset += block.compressed_size;
+        decompressed_offset += block.decompressed_size;
+    }
+    file->blocks.push_back(CompressedFile::Block{compressed_offset, decompressed_offset});
+
+    if (decompressed_offset != num_rows * file->row_size)
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "The compressed blocks of the marks file {} have {} bytes of marks, expected {}",
+            file_name, decompressed_offset, num_rows * file->row_size);
+
     file->initDecodedBlocks();
 
     auto result = makeServerOwned<MarksInCompressedFile>(
