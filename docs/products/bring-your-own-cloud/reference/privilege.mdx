@@ -1,6 +1,5 @@
 ---
 title: 'BYOC privilege'
-slug: /cloud/reference/byoc/reference/privilege
 sidebarTitle: 'Overview'
 keywords: ['BYOC', 'cloud', 'bring your own cloud', 'privilege']
 description: 'Deploy ClickHouse on your own cloud infrastructure'
@@ -74,6 +73,10 @@ Onboarding with the [Terraform module for Azure](https://registry.terraform.io/m
 - **Storage**: Manage the storage accounts and blob containers used for ClickHouse data, backups, and monitoring data.
 - **Identity**: Manage user-assigned managed identities and their federated identity credentials inside the subscription.
 - **Authorization**: Manage custom role definitions and role assignments. All permissions are scoped to the target subscription — the role cannot touch resources in other subscriptions or tenants.
+
+The service principal is also granted one Microsoft Graph application permission in your tenant, `Application.ReadWrite.OwnedBy`. ClickHouse uses it to create the workload identity for the BYOC AKS cluster. It allows the service principal to create applications and manage the applications it owns, but not to modify any other application, user, or group in your tenant. It can also list the applications and service principals in your tenant.
+
+Creating this service principal and granting it these permissions requires administrator rights in your tenant and on the subscription, but only for the identity that runs onboarding, and only once. See [Permissions to apply the Azure module](/products/bring-your-own-cloud/onboarding/standard#azure-module-permissions).
 
 ### Additional managed identities created by the controller {#additional-managed-identities-created-by-the-controller}
 

@@ -1,5 +1,6 @@
 #include <GPU/GPUDevice.h>
 #include <GPU/GPUKernelCache.h>
+#include <base/clickhouseGetEnv.h>
 
 #if USE_GPU
 
@@ -75,7 +76,7 @@ cudaMemPool_t defaultMemoryPool()
 /// The queues of work of the device, as `CUDA_DEVICE_MAX_CONNECTIONS` sets them, 8 by default.
 size_t numDeviceQueues()
 {
-    const char * connections = std::getenv("CUDA_DEVICE_MAX_CONNECTIONS"); // NOLINT(concurrency-mt-unsafe): read before any thread sets it.
+    const char * connections = clickhouseGetEnv("CUDA_DEVICE_MAX_CONNECTIONS");
     if (!connections || !*connections)
         return 8;
     const size_t queues = std::strtoull(connections, nullptr, 10);
@@ -123,6 +124,23 @@ GPUDevice::~GPUDevice()
 std::shared_ptr<StreamPtr> GPUDevice::nextStream()
 {
     return pooled_streams[next_pooled_stream.fetch_add(1, std::memory_order_relaxed) % pooled_streams.size()];
+}
+
+GPUMemoryUsage GPUDevice::memoryUsage() const
+{
+    GPUMemoryUsage usage;
+    usage.pool_used = poolAttribute(gpu_resources.memory_pool, cudaMemPoolAttrUsedMemCurrent, "Cannot tell the device memory in use");
+    usage.pool_reserved
+        = poolAttribute(gpu_resources.memory_pool, cudaMemPoolAttrReservedMemCurrent, "Cannot tell the device memory of the pool");
+
+    size_t free = 0;
+    size_t total = 0;
+    checkCuda(cudaMemGetInfo(&free, &total), "Cannot tell the free memory of the device");
+    usage.device_free = free;
+    usage.device_total = total;
+
+    std::tie(usage.pinned_used, usage.pinned_reserved) = PinnedMemoryPool::instance().usedAndReservedBytes();
+    return usage;
 }
 
 GPUDevice & GPUDevice::instance()

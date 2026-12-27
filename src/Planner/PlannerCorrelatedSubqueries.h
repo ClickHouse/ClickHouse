@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <Core/Joins.h>
+#include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
 namespace DB
@@ -18,8 +19,6 @@ using QueryTreeNodes = std::vector<QueryTreeNodePtr>;
 
 class PlannerContext;
 using PlannerContextPtr = std::shared_ptr<PlannerContext>;
-
-class AggregatingStep;
 
 using ColumnIdentifier = std::string;
 using ColumnIdentifiers = std::vector<ColumnIdentifier>;
@@ -60,13 +59,13 @@ struct CorrelatedSubtrees
     CorrelatedSubqueries subqueries;
 };
 
-/// Whether decorrelation of a correlated `EXISTS` restores the row this aggregate produces for an outer row without inner rows.
-bool canRestoreEmptyGroupsOfExists(const AggregatingStep & aggregating_step);
-
 void buildQueryPlanForCorrelatedSubquery(
     const PlannerContextPtr & planner_context,
     QueryPlan & query_plan,
     const CorrelatedSubquery & correlated_subquery,
     const SelectQueryOptions & select_query_options);
+
+/// Whether decorrelation in the query planned with `context` always buffers the outer input instead of cloning its plan.
+bool correlatedSubqueryInputIsAlwaysBuffered(const ContextPtr & context);
 
 }
