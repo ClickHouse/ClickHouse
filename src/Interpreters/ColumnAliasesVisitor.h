@@ -2,7 +2,7 @@
 
 #include <Core/Names.h>
 #include <DataTypes/DataTypePtr_fwd.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Storages/ColumnsDescription.h>
 #include <Parsers/IAST_fwd.h>
 
