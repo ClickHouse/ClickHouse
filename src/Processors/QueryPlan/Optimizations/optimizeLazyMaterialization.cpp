@@ -178,7 +178,8 @@ static void markDependentOutputsAsRequired(const ActionsDAG & dag, VectorWithMem
             auto & [node, next_child] = stack.top();
             if (next_child < node->children.size())
             {
-                const auto * child = node->children[next_child++];
+                const auto * child = node->children[next_child];
+                ++next_child;
                 if (!depends.contains(child))
                     stack.push({child, 0});
                 continue;
@@ -243,7 +244,10 @@ static void removeDanglingNodes(ActionsDAG & dag)
     {
         bool is_dangling = inputs.contains(outputs[i]) && !used_nodes.contains(outputs[i]);
         if (!is_dangling)
-            outputs[next_pos++] = outputs[i];
+        {
+            outputs[next_pos] = outputs[i];
+            ++next_pos;
+        }
     }
     outputs.resize(next_pos);
     dag.removeUnusedActions();
@@ -276,7 +280,8 @@ static void addRequiredInputDependenciesIntoNodesSet(const ActionsDAG & dag, Uno
 
             if (frame.next_child < frame.node->children.size())
             {
-                const auto * child = frame.node->children[frame.next_child++];
+                const auto * child = frame.node->children[frame.next_child];
+                ++frame.next_child;
                 if (visited.contains(child))
                     continue;
                 visited.insert(child);
@@ -497,6 +502,37 @@ static IQueryPlanStep * findReadingStep(QueryPlan::Node & node, StepStack & back
     return nullptr;
 }
 
+/// The lazy half of a step reads the main branch above the whole chain, whose main halves may have consumed its inputs,
+/// so the chain is split merged. Returns a merged copy, so the plan is unchanged if not split.
+static QueryPlan::Node * mergedChainCopy(QueryPlan::Node & chain_top, QueryPlan::Nodes & copies, const Optimization::ExtraSettings & extra_settings)
+{
+    bool has_expression_below = false;
+    for (const auto * node = &chain_top; !node->children.empty(); node = node->children.front())
+        has_expression_below = has_expression_below || typeid_cast<const ExpressionStep *>(node->children.front()->step.get());
+
+    if (!has_expression_below)
+        return &chain_top;
+
+    QueryPlan::Node * top = nullptr;
+    QueryPlan::Node * parent = nullptr;
+    for (const auto * node = &chain_top; !node->children.empty(); node = node->children.front())
+    {
+        auto & copy = copies.emplace_back(QueryPlan::Node{.step = node->step->clone(), .children = node->children});
+        if (parent)
+            parent->children = {&copy};
+        else
+            top = &copy;
+        parent = &copy;
+    }
+
+    for (auto * node = top; !node->children.empty(); node = node->children.front())
+        while (tryMergeExpressions(node, copies, extra_settings))
+        {
+        }
+
+    return top;
+}
+
 /// `ActionsDAG::split` renames a computed node that reuses an input's name (`CAST(x, ...) AS x`)
 /// when the node crosses into the lazy half, and the main half's output then no longer matches the
 /// next main-branch step, which binds its inputs by name. Such a node crosses only if it is an
@@ -560,7 +596,7 @@ static bool allExpressionsSuitableForLazyMaterialization(const QueryPlan::Node *
     return true;
 }
 
-bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, size_t max_limit_for_lazy_materialization)
+bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & settings, const Optimization::ExtraSettings & extra_settings, size_t max_limit_for_lazy_materialization)
 {
     if (root.children.size() != 1)
         return false;
@@ -639,6 +675,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 
     if (memory_reading_step && !memory_reading_step->canUseLazyMaterialization())
         return false;
+
+    QueryPlan::Nodes chain_copies;
+    chain_top_node = mergedChainCopy(*chain_top_node, chain_copies, extra_settings);
 
     if (!allExpressionsSuitableForLazyMaterialization(chain_top_node))
         return false;
@@ -861,7 +900,10 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         {
             size_t output = 0;
             for (size_t input : array_join_step->getInputPositionsOfOutputs())
-                required_columns[output++] = required_columns[input];
+            {
+                required_columns[output] = required_columns[input];
+                ++output;
+            }
             required_columns.resize(output);
             main_steps.push_back(array_join_step->clone());
             lazy_steps.push_back(std::nullopt);
@@ -913,7 +955,8 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
             new_filter_step->setOptimizeConstantColumnsAfterFilter(main_filter_step.optimize_constant_columns_after_filter);
             new_step = std::move(new_filter_step);
         }
-        new_step->setStepDescription(*(main_split_step++)->step);
+        new_step->setStepDescription(*(main_split_step)->step);
+        ++main_split_step;
         main_plan.addStep(std::move(new_step));
     }
 
@@ -981,7 +1024,8 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     auto lazy_split_step = steps_to_split_reverse.begin();
     for (auto & dag : lazy_steps)
     {
-        const auto * split_step = (lazy_split_step++)->step;
+        const auto * split_step = lazy_split_step->step;
+        ++lazy_split_step;
         if (dag)
             lazy_halves.emplace_back(std::move(*dag), split_step);
     }

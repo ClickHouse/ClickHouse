@@ -64,13 +64,16 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
             && (parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
             return 0;
 
-        /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt.
-        const bool parent_reads_child_header = parent_expr->getInputHeaders().front() == child_expr->getOutputHeader();
+        /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt or its header is stale.
+        /// Only the DAGs before the merge show the latter: the merge can remove the nodes that make a header stale.
+        const bool reuse_parent_header = parent_expr->getInputHeaders().front() == child_expr->getOutputHeader()
+            && !ExpressionStep::headerCanChange(child_actions) && !ExpressionStep::headerCanChange(parent_actions)
+            && !child_actions.hasNodesToFold() && !parent_actions.hasNodesToFold();
         auto parent_output_header = parent_expr->getOutputHeader();
 
         auto merged = ActionsDAG::merge(std::move(child_actions), std::move(parent_actions));
 
-        auto expr = parent_reads_child_header
+        auto expr = reuse_parent_header
             ? std::make_unique<ExpressionStep>(child_expr->getInputHeaders().front(), std::move(merged), std::move(parent_output_header))
             : std::make_unique<ExpressionStep>(child_expr->getInputHeaders().front(), std::move(merged));
         expr->setStepDescription(mergeStepDescriptions(parent_expr->getStepDescription(), child_expr->getStepDescription()), settings.max_step_description_length);
