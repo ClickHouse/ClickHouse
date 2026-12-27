@@ -18,6 +18,7 @@
 
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
+#include <Core/Streaming/StreamColumns.h>
 
 namespace DB
 {
@@ -77,6 +78,18 @@ DataTypePtr tryGetTimeAttributeType(const StreamSettings & stream_settings, cons
             return column->type;
 
     return nullptr;
+}
+
+Block makeTableExpressionHeader(
+    const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const std::optional<TableExpressionModifiers> & modifiers)
+{
+    auto header = storage_snapshot->getSampleBlockForColumns(column_names);
+
+    if (modifiers && modifiers->hasStream())
+        if (const auto type = tryGetTimeAttributeType(*modifiers->getStreamSettings(), storage_snapshot))
+            header.insert({type->createColumn(), type, getStreamColumnName(StreamColumn::TimeAttribute)});
+
+    return header;
 }
 
 }

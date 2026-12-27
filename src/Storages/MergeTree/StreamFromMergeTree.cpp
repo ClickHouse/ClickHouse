@@ -12,12 +12,11 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 #include <Interpreters/Context.h>
-#include <Interpreters/Streaming/Utils.h>
+#include <Interpreters/getHeaderForProcessingStage.h>
 
 #include <Core/Settings.h>
 #include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
 #include <Core/Streaming/Settings.h>
-#include <Core/Streaming/StreamColumns.h>
 
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
@@ -45,19 +44,6 @@ namespace
 bool isBoundedRead(const SelectQueryInfo & query_info)
 {
     return !query_info.table_expression_modifiers->getStreamSettings()->subscribe_for_updates;
-}
-
-Block makeOutputHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const SelectQueryInfo & query_info)
-{
-    auto header = SourceStepWithFilter::applyPrewhereActions(
-        storage_snapshot->getSampleBlockForColumns(column_names),
-        query_info.row_level_filter,
-        query_info.prewhere_info);
-
-    if (const auto type = tryGetTimeAttributeType(*query_info.table_expression_modifiers->getStreamSettings(), storage_snapshot))
-        header.insert({type->createColumn(), type, getStreamColumnName(StreamColumn::TimeAttribute)});
-
-    return header;
 }
 
 size_t limitNumStreams(size_t num_streams, const ContextPtr & context)
@@ -101,7 +87,7 @@ StreamFromMergeTree::StreamFromMergeTree(
     UInt64 max_block_size_,
     size_t num_streams_)
     : SourceStepWithFilter(
-        std::make_shared<const Block>(makeOutputHeader(storage_snapshot_, column_names_, query_info_)),
+        getHeaderForProcessingStage(column_names_, storage_snapshot_, query_info_, context_, QueryProcessingStage::FetchColumns),
         column_names_,
         makeSelectQueryInfo(query_info_, storage_snapshot_),
         storage_snapshot_,
@@ -170,12 +156,6 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
 void StreamFromMergeTree::applyFilters(ActionDAGNodes /*added_filter_nodes*/)
 {
     /// A read round does the index analysis.
-}
-
-void StreamFromMergeTree::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
-{
-    query_info.prewhere_info = prewhere_info_value;
-    output_header = std::make_shared<const Block>(makeOutputHeader(storage_snapshot, required_source_columns, query_info));
 }
 
 }

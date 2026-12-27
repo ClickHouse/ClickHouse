@@ -7,6 +7,7 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/Streaming/Utils.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageDummy.h>
 #include <Parsers/ASTFunction.h>
@@ -146,7 +147,7 @@ SharedHeader getHeaderForProcessingStage(
     {
         case QueryProcessingStage::FetchColumns:
         {
-            Block header = storage_snapshot->getSampleBlockForColumns(column_names);
+            Block header = makeTableExpressionHeader(storage_snapshot, column_names, query_info.table_expression_modifiers);
             header = SourceStepWithFilter::applyPrewhereActions(header, query_info.row_level_filter, query_info.prewhere_info);
             return std::make_shared<const Block>(std::move(header));
         }

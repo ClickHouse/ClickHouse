@@ -24,7 +24,6 @@ public:
     [[nodiscard]] QueryPlanStepPtr clone() const override;
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
-    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
 
     [[nodiscard]] const MergeTreeData & getMergeTreeData() const { return data; }
 

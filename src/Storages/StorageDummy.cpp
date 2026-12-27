@@ -2,6 +2,7 @@
 
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
+#include <Interpreters/getHeaderForProcessingStage.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
@@ -70,8 +71,8 @@ ReadFromDummy::ReadFromDummy(
     const StorageSnapshotPtr & storage_snapshot_,
     const ContextPtr & context_,
     const StorageDummy & storage_)
-    : SourceStepWithFilter(std::make_shared<const Block>(SourceStepWithFilter::applyPrewhereActions(
-                storage_snapshot_->getSampleBlockForColumns(column_names_), query_info_.row_level_filter, query_info_.prewhere_info)),
+    : SourceStepWithFilter(
+        getHeaderForProcessingStage(column_names_, storage_snapshot_, query_info_, context_, QueryProcessingStage::FetchColumns),
         column_names_,
         query_info_,
         storage_snapshot_,

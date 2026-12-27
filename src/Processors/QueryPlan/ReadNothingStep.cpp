@@ -5,26 +5,10 @@
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
-#include <Storages/StorageSnapshot.h>
-
 #include <Interpreters/Streaming/Utils.h>
-
-#include <Core/Streaming/Settings.h>
-#include <Core/Streaming/StreamColumns.h>
 
 namespace DB
 {
-
-static Block makeTableExpressionHeader(const StorageSnapshotPtr & storage_snapshot, const Names & column_names, const std::optional<TableExpressionModifiers> & modifiers)
-{
-    auto header = storage_snapshot->getSampleBlockForColumns(column_names);
-
-    if (modifiers && modifiers->hasStream())
-        if (const auto type = tryGetTimeAttributeType(*modifiers->getStreamSettings(), storage_snapshot))
-            header.insert({type->createColumn(), type, getStreamColumnName(StreamColumn::TimeAttribute)});
-
-    return header;
-}
 
 ReadNothingStep::ReadNothingStep(SharedHeader output_header_, std::optional<TableExpressionModifiers> table_expression_modifiers_)
     : ISourceStep(std::move(output_header_))

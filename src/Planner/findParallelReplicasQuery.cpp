@@ -320,6 +320,8 @@ public:
             auto dummy_table_node = std::make_shared<TableNode>(std::move(storage_dummy), getContext());
             if (table_node && table_node->hasTableExpressionModifiers())
                 dummy_table_node->getTableExpressionModifiers() = table_node->getTableExpressionModifiers();
+            else if (table_function_node && table_function_node->hasTableExpressionModifiers())
+                dummy_table_node->getTableExpressionModifiers() = table_function_node->getTableExpressionModifiers();
 
             dummy_table_node->setAlias(node->getAlias());
             replacement_map.emplace(static_cast<const ITableExpressionNode *>(node.get()), std::move(dummy_table_node));
