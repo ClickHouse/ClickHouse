@@ -5,23 +5,20 @@ namespace DB
 
 /// The query plan serialization version.
 ///
-/// It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
-/// the tasks.
+/// It is the version of the plan and the task that an initiator sends to its stateless workers.
 /// - The initiator writes at `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`. A worker reads every version from
-///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the
-///   layout of the initiator's version.
+///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own.
 /// - Workers are never older than their initiator: the deployment upgrades them first, and nothing checks it. An older
 ///   worker refuses the plan.
-/// - A change of any of them (a step name, a plan setting name written by `serializeSettings`, a field of the task or of
-///   the exchanged data) is written only at its gate or above. A gate is a constant
+/// - A change of any of them (a step name, a plan setting name written by `serializeSettings`, a field of the task) is
+///   written only at its gate or above. A gate is a constant
 ///   `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_<name>` below. A change to the bytes a step writes in
 ///   `IQueryPlanStep::serialize` is a new version of the step, with its gate as `since_plan_version`
 ///   (see `QueryPlanStepRegistry::StepVersions`).
-/// - A format of the exchanged data pinned to a constant (`DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION`,
-///   `DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION`) is written and read at that constant on both sides. Before raising
-///   it, make both sides take its value from the initiator's version (`ctx.version` of the step that carries the data, or a
-///   version written with the data), else a newer worker misreads the data of an older initiator.
-///   TODO: the next PR derives each pinned value from the plan version that the worker keeps with the task.
+/// - The data of the tasks follows the formats version that the initiator sends with every task (`DistributedExecutionFormats.h`):
+///   the `Native` revision and the version of the read-bucket marks. A change of a format is a new formats version,
+///   allocated on master. Its entry never changes, and a version backported to a release branch goes to every newer
+///   release branch too. Setting `distributed_execution_formats_version` to an older version turns the formats back.
 /// - The workers of a query run one version, so a hash that they rely on (the row split between workers in
 ///   `ScatterByPartitionTransform`, the two-level aggregation bucket, the hash of a runtime filter Bloom filter) may change
 ///   between releases, but never on a release branch.
@@ -37,7 +34,7 @@ namespace DB
 ///   gets the version of the next release when it merges.
 /// - On a release branch, no gate uses `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`, and the version is
 ///   `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`. The style check makes sure of it. A release branch changes the
-///   version only by a backport (see below), so the formats of a released version never change.
+///   version only by a backport (see below), so the plan and the task of a released version never change.
 /// - The gates of released versions are sorted by value. The gates of the next release are after them, sorted by name:
 ///   insert a new gate at its place by name, not at the end, so that two PRs do not insert at the same place and do not
 ///   conflict. The style check makes sure of both orders.
@@ -143,6 +140,12 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ACTIONS_DAG
 /// name is an alias of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
 /// Gates writing it in `AggregatingStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 2 of `Aggregating` and version 1 of `MergingAggregated`.
+/// They carry the aggregation hash version (`AggregationHashVersion`) and the choice of the aggregation methods in their
+/// bytes, and do not read them from the plan settings. `AggregationHashVersion::NullableKeysAndPackedString` lets the
+/// methods of fixed-width keys and one `String` key take nullable keys. An older plan has
+/// `AggregationHashVersion::Initial`.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_HASH_VERSION = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `ArrayJoin`, with its sizes-only columns.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_ONLY_SIZES = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `Filter`, which may carry the query condition cache
@@ -153,8 +156,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUER
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `min_bytes_before_external_sort` plan setting.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
-/// First query-plan serialization version that knows the `IMPORTANT` plan setting
-/// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`. A peer that does not know it rejects a plan that
-/// carries it.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that carries the `read_in_order_use_buffering` and
+/// `read_in_order_use_virtual_row_per_block` plan settings of `Sorting`. A plan of a lower version does not have them, and
+/// a worker takes their defaults.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_BUFFERING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 }
