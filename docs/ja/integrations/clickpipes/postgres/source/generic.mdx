@@ -16,27 +16,28 @@ integration:
 
 ClickPipes は Postgres バージョン 12 以降をサポートしています。
 
-<div id="enable-logical-replication">
-  ## 論理レプリケーションを有効にする
-</div>
+## 論理レプリケーションを有効にする {#enable-logical-replication}
 
-1. Postgres インスタンスでレプリケーションを有効にするには、まず以下の設定になっていることを確認してください。
+1. Postgres インスタンスで論理レプリケーションが利用可能である必要があります。必要な `wal_level` は Postgres のバージョンによって異なります。
 
-   ```sql
-   wal_level = logical
-   ```
+   * **Postgres 19 以降**: デフォルトの `wal_level = replica` で十分です。ClickPipes がレプリケーションスロットを作成すると Postgres が自動的にロジカルデコードを有効にするため、設定の変更や再起動は不要です。`wal_level = logical` も使用できます。`wal_level = minimal` はサポートされていません。
+   * **Postgres 18 以前**: `wal_level` は `logical` である必要があります。
 
-   確認するには、次の SQL コマンドを実行します。
+   現在の値を確認するには、次の SQL コマンドを実行します。
 
    ```sql
    SHOW wal_level;
    ```
 
-   出力は `logical` である必要があります。そうでない場合は、次を実行します。
+   変更が必要な場合は、次を実行します。
 
    ```sql
    ALTER SYSTEM SET wal_level = logical;
    ```
+
+<Note>
+  ソースが Postgres 19 以降の読み取りレプリカ (スタンバイ) である場合、プライマリでロジカルデコードが有効になっている必要があります。つまり、レプリカで `SHOW effective_wal_level;` を実行した結果が `logical` でなければなりません。この場合は、プライマリで `wal_level = logical` を設定することを推奨します。`wal_level = replica` のままだと、プライマリは自身の論理レプリケーションスロットを保持している間しかロジカルデコードを有効に保ちません。
+</Note>
 
 2. また、Postgres インスタンスでは以下の設定にしておくことを推奨します。
 
@@ -58,12 +59,9 @@ ClickPipes は Postgres バージョン 12 以降をサポートしています�
    ALTER SYSTEM SET max_wal_senders = 10;
    ALTER SYSTEM SET max_replication_slots = 10;
    ```
-
 3. 上記の設定を変更した場合、変更を反映するには Postgres インスタンスを再起動する必要があります。
 
-<div id="creating-a-user-with-permissions-and-publication">
-  ## 権限とパブリケーションを持つユーザーの作成
-</div>
+## 権限とパブリケーションを持つユーザーの作成 {#creating-a-user-with-permissions-and-publication}
 
 管理者ユーザーとして Postgres インスタンスに接続し、次のコマンドを実行します。
 
@@ -99,17 +97,15 @@ ClickPipes は Postgres バージョン 12 以降をサポートしています�
   CREATE PUBLICATION clickpipes FOR TABLE table_to_replicate, table_to_replicate2;
   ```
 
-  * 特定のスキーマ内のすべてのテーブルに対する パブリケーション を作成するには:
+* 特定のスキーマ内のすべてのテーブルに対する パブリケーション を作成するには:
 
-    ```sql
-    CREATE PUBLICATION clickpipes FOR TABLES IN SCHEMA "public";
-    ```
+  ```sql
+  CREATE PUBLICATION clickpipes FOR TABLES IN SCHEMA "public";
+  ```
 
 `clickpipes` パブリケーション は、変更イベントが ClickPipes にストリーミングされるテーブルの集合を定義します。すべてのテーブルをレプリケートする場合を除き、`FOR ALL TABLES` の使用は推奨しません。不要なテーブルを含めると、Postgres から ClickPipes への WAL トラフィックが増加し、レプリケーション全体の効率が低下するためです。
 
-<div id="enabling-connections-in-pg_hbaconf-to-the-clickpipes-user">
-  ## pg_hba.conf で ClickPipes ユーザーへの接続を有効にする
-</div>
+## pg_hba.conf で ClickPipes ユーザーへの接続を有効にする {#enabling-connections-in-pg_hbaconf-to-the-clickpipes-user}
 
 セルフホスト環境では、以下の手順に従って、ClickPipes の IP アドレスから ClickPipes ユーザーへの接続を許可する必要があります。マネージドサービスを使用している場合も、プロバイダーのドキュメントに従って同様に設定できます。
 
@@ -123,9 +119,7 @@ ClickPipes は Postgres バージョン 12 以降をサポートしています�
    SELECT pg_reload_conf();
    ```
 
-<div id="increase-max_slot_wal_keep_size">
-  ## `max_slot_wal_keep_size` を増やす
-</div>
+## `max_slot_wal_keep_size` を増やす {#increase-max_slot_wal_keep_size}
 
 これは、大規模なトランザクションやコミットによってレプリケーションスロットが削除されるのを防ぐための推奨設定です。
 
@@ -145,9 +139,7 @@ SELECT pg_reload_conf();
   この値のより適切な推奨値については、ClickPipes チームにお問い合わせください。
 </Note>
 
-<div id="whats-next">
-  ## 次は？
-</div>
+## 次は？ {#whats-next}
 
 これで、[ClickPipe を作成](/ja/integrations/clickpipes/postgres/index)して、Postgres インスタンスから ClickHouse Cloud へのデータの取り込みを開始できます。
 ClickPipe の作成時に必要になるため、Postgres インスタンスのセットアップ時に使用した接続情報は必ず控えておいてください。

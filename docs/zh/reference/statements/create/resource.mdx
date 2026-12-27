@@ -33,7 +33,7 @@ CREATE [OR REPLACE] RESOURCE [IF NOT EXISTS] name [ON CLUSTER cluster] (access_m
 同一资源的访问模式必须属于同一类型：磁盘、CPU 线程、`QUERY` 或 `MEMORY RESERVATION`。`MASTER THREAD`、`WORKER THREAD`、`QUERY` 和 `MEMORY RESERVATION` 各自最多只能归属于一个资源。`CREATE OR REPLACE RESOURCE` 无法更改资源的类型，如需更改，请先删除该资源再重新创建。
 
 <Note>
-  `MEMORY RESERVATION` 为实验性功能，其 SQL 接口和行为可能会在未来的发行版中发生变化。
+  `MEMORY RESERVATION` 目前处于 Beta 阶段，其 SQL 接口和行为可能会在未来的发行版中发生变化。
 </Note>
 
 ## 存储 {#storage}

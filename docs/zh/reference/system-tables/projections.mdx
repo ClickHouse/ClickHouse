@@ -14,6 +14,8 @@ doc_type: 'reference'
 
 `total_rows`、`data_compressed_bytes` 和 `data_uncompressed_bytes` 列是基于表中包含该投影的活跃 parts 求和得出的，因此在投影构建完成之前，这些值均为零。投影可通过添加投影之后执行的插入操作或 `ALTER TABLE ... MATERIALIZE PROJECTION` 来构建。如需了解每个投影数据分片的大小，请参阅 [system.projection&#95;parts](/zh/operations/system-tables/projection_parts)。
 
+除非您拥有该表的 `SHOW COLUMNS` 特权 (即 `DESCRIBE` 和 `SHOW CREATE TABLE` 所需的特权) ，否则 `sorting_key` 和 `query` 列为空。在 27.1 版本之前，只需拥有 `SHOW TABLES` 特权即可。
+
 ## 列 {#columns}
 
 * `database` ([String](/zh/reference/data-types/string)) — 数据库名称。

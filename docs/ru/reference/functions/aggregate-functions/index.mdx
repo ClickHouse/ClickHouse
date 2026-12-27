@@ -13,13 +13,12 @@ ClickHouse также поддерживает:
 * [Параметрические агрегатные функции](/ru/reference/functions/aggregate-functions/parametric-functions), которые принимают дополнительные параметры помимо столбцов.
 * [Комбинаторы](/ru/reference/functions/aggregate-functions/combinators), которые изменяют поведение агрегатных функций.
 
-<div id="null-processing">
-  ## Обработка NULL
-</div>
+## Обработка NULL {#null-processing}
 
 При агрегации все аргументы со значением `NULL` пропускаются. Если у агрегации несколько аргументов, игнорируется любая строка, в которой один или несколько из них имеют значение NULL.
 
 Из этого правила есть исключение: функции [`first_value`](/ru/reference/functions/aggregate-functions/first_value), [`last_value`](/ru/reference/functions/aggregate-functions/last_value) и их псевдонимы (`any` и `anyLast` соответственно), если за ними следует модификатор `RESPECT NULLS`. Например, `FIRST_VALUE(b) RESPECT NULLS`.
+Начиная с версии 27.1, функция [`groupArray`](/ru/reference/functions/aggregate-functions/groupArray) и её псевдоним `array_agg` также поддерживают модификатор `RESPECT NULLS`, например `array_agg(b) RESPECT NULLS`.
 
 **Примеры:**
 

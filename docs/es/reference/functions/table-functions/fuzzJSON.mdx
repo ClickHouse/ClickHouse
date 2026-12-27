@@ -10,19 +10,15 @@ doc_type: 'reference'
 
 Modifica una cadena JSON con variaciones aleatorias.
 
-<div id="syntax">
-  ## Sintaxis
-</div>
+## Sintaxis {#syntax}
 
 ```sql
 fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 ```
 
-<div id="arguments">
-  ## Argumentos
-</div>
+## Argumentos {#arguments}
 
-| Argument                           | Descripción                                                                                                      |
+| Argumento                           | Descripción                                                                                                      |
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `named_collection`                 | Una [NAMED COLLECTION](/es/reference/statements/create/named-collection).                                           |
 | `option=value`                     | Parámetros opcionales de la colección con nombre y sus valores.                                                  |
@@ -30,24 +26,20 @@ fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 | `random_seed` (UInt64)             | Semilla aleatoria manual para producir resultados estables.                                                      |
 | `reuse_output` (boolean)           | Reutiliza la salida de un proceso de fuzzing como entrada para el siguiente fuzzer.                              |
 | `malform_output` (boolean)         | Genera una cadena que no puede analizarse como un JSON object.                                                   |
-| `max_output_length` (UInt64)       | Longitud máxima permitida de la cadena JSON generada o modificada.                                               |
+| `max_output_length` (UInt64)       | Longitud máxima permitida de la cadena JSON generada o perturbada.                                               |
 | `probability` (Float64)            | La probabilidad de aplicar fuzzing a un campo JSON (un par clave-valor). Debe estar dentro del intervalo [0, 1]. |
 | `max_nesting_level` (UInt64)       | La profundidad máxima permitida de las estructuras anidadas dentro de los datos JSON.                            |
 | `max_array_size` (UInt64)          | El tamaño máximo permitido de un JSON array.                                                                     |
 | `max_object_size` (UInt64)         | El número máximo permitido de campos en un único nivel de un JSON object.                                        |
 | `max_string_value_length` (UInt64) | La longitud máxima de un valor String.                                                                           |
-| `min_key_length` (UInt64)          | La longitud mínima de la key. Debe ser de al menos 1.                                                            |
+| `min_key_length` (UInt64)          | La longitud mínima de la key. Debe estar dentro del intervalo [1, 65536].                                        |
 | `max_key_length` (UInt64)          | La longitud máxima de la key. Debe ser mayor o igual que `min_key_length`, si se especifica.                     |
 
-<div id="returned-value">
-  ## Valor devuelto
-</div>
+## Valor devuelto {#returned-value}
 
 Un objeto de tabla con una única columna que contiene cadenas JSON alteradas.
 
-<div id="usage-example">
-  ## Ejemplo de uso
-</div>
+## Ejemplo de uso {#usage-example}
 
 ```sql
 CREATE NAMED COLLECTION json_fuzzer AS json_str='{}';

@@ -72,11 +72,11 @@ rows, err := conn.Query(ctx, "SELECT ...")
 
 ### البروتوكول والاتصال {#protocol-and-connection}
 
-| الخيار             | النوع                      | الافتراضي                                                 | معامل DSN                                                        | الوصف                                                                                                             | أفضل الممارسات                                                                                                                                                                                                                           | عند سوء الإعداد                                                                                                                                                                            |
-| ------------------ | -------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Protocol`         | `Protocol` (int)           | `Native`                                                  | Scheme: `clickhouse://`=Native, `http://`=HTTP                   | بروتوكول الاتصال: ‏`Native` (0) لـ TCP، و`HTTP` (1) لـ HTTP                                                       | استخدم Native للحصول على أداء أفضل بنحو ~30%. واستخدم HTTP لدعم الـ proxy، وتجاوز firewall (المنفذ 80/443)، أو الضغط المتاح عبر HTTP فقط (`gzip`/`br`). راجع [TCP vs HTTP](/ar/integrations/language-clients/go/configuration#tcp-vs-http). | استخدام scheme الخاص بـ HTTP مع منفذ Native ‏(9000): رفض الاتصال. حظر Native بواسطة firewall: حالات timeout.                                                                               |
-| `Addr`             | `[]string`                 | `["localhost:9000"]` (Native) `["localhost:8123"]` (HTTP) | hosts مفصولة بفواصل في URL                                       | قائمة بعناوين `"host:port"` للاتصال وfailover                                                                     | حدّد عدة عناوين في بيئات production لتحقيق التوافر العالي. المنافذ الصحيحة: 9000 ‏(Native)، و8123 ‏(HTTP)، و9440 ‏(Native+TLS)، و8443 ‏(HTTP+TLS).                                                                                       | عنوان واحد: لا يوجد failover. منفذ خاطئ: `"connection refused"`. قيمة فارغة/nil: يُستخدم localhost افتراضيًا، ما يؤدي إلى الفشل في عمليات النشر الموزعة.                                   |
-| `ConnOpenStrategy` | `ConnOpenStrategy` (uint8) | `ConnOpenInOrder` (0)                                     | `connection_open_strategy` (`in_order`, `round_robin`, `random`) | استراتيجية لاختيار server من `Addr`. ‏`InOrder` (0)=failover، و`RoundRobin` (1)=موازنة حمل، و`Random` (2)=عشوائي. | استخدم `InOrder` لنمط active-standby. واستخدم `RoundRobin` لنمط active-active/K8s. واستخدم `Random` لتجنّب اندفاع الطلبات الجماعي.                                                                                                       | عند استخدام `InOrder` مع active-active: يتلقى server الأول كل الحمل، وتبقى البقية idle. تحاول جميع الاستراتيجيات كل الخوادم عند الفشل -- ويؤثر ذلك فقط على الخادم الذي تتم تجربته *أولًا*. |
+| الخيار             | النوع                      | الافتراضي                                                 | معامل DSN                                                                                       | الوصف                                                                                                             | أفضل الممارسات                                                                                                                                                                                                                              | عند سوء الإعداد                                                                                                                                                                            |
+| ------------------ | -------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Protocol`         | `Protocol` (int)           | `Native`                                                  | Scheme: `clickhouse://`=Native، و`http://`=HTTP، و`https://` مع `secure=true`=HTTP مع تفعيل TLS | بروتوكول الاتصال: ‏`Native` (0) لـ TCP، و`HTTP` (1) لـ HTTP                                                       | استخدم Native للحصول على أداء أفضل بنحو ~30%. واستخدم HTTP لدعم الوكيل، وتجاوز firewall (المنفذ 80/443)، أو الضغط المتاح عبر HTTP فقط (`gzip`/`br`). راجع [TCP vs HTTP](/ar/integrations/language-clients/go/configuration#tcp-vs-http). | استخدام scheme الخاص بـ HTTP مع منفذ Native ‏(9000): رفض الاتصال. حظر Native بواسطة firewall: حالات timeout.                                                                               |
+| `Addr`             | `[]string`                 | `["localhost:9000"]` (Native) `["localhost:8123"]` (HTTP) | hosts مفصولة بفواصل في URL                                                                      | قائمة بعناوين `"host:port"` للاتصال وfailover                                                                     | حدّد عدة عناوين في بيئات الإنتاج لتحقيق التوافر العالي. المنافذ الصحيحة: 9000 ‏(Native)، و8123 ‏(HTTP)، و9440 ‏(Native+TLS)، و8443 ‏(HTTP+TLS).                                                                                          | عنوان واحد: لا يوجد failover. منفذ خاطئ: `"connection refused"`. قيمة فارغة/nil: يُستخدم localhost افتراضيًا، ما يؤدي إلى الفشل في عمليات النشر الموزعة.                                   |
+| `ConnOpenStrategy` | `ConnOpenStrategy` (uint8) | `ConnOpenInOrder` (0)                                     | `connection_open_strategy` (`in_order`, `round_robin`, `random`)                                | استراتيجية لاختيار خادم من `Addr`. ‏`InOrder` (0)=failover، و`RoundRobin` (1)=موازنة حمل، و`Random` (2)=عشوائي. | استخدم `InOrder` لنمط active-standby. واستخدم `RoundRobin` لنمط active-active/K8s. واستخدم `Random` لتجنّب اندفاع الطلبات الجماعي.                                                                                                          | عند استخدام `InOrder` مع active-active: يتلقى الخادم الأول كل الحمل، وتبقى البقية idle. تحاول جميع الاستراتيجيات كل الخوادم عند الفشل -- ويؤثر ذلك فقط على الخادم الذي تتم تجربته *أولًا*. |
 
 ***
 
@@ -180,9 +180,9 @@ GetJWT: func(ctx context.Context) (string, error) {
 
 | الخيار | النوع         | الافتراضي            | معامل DSN                         | الوصف                                                                                             | أفضل الممارسات                                                                                                                                             | عند الإعداد الخاطئ                                                                                                                                                                                                                                                                                                                                                                        |
 | ------ | ------------- | -------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TLS`  | `*tls.Config` | `nil` (نص غير مشفّر) | `secure=true`, `skip_verify=true` | إعداد TLS/SSL. تؤدي القيمة غير `nil` إلى تفعيل TLS. المنافذ: Native ‏9000/9440، وHTTP ‏8123/8443. | فعِّله دائمًا في بيئة production وفي ClickHouse Cloud (إلزامي). استخدم `InsecureSkipVerify: false` في بيئة production. أضف شهادات CA مخصّصة عبر `RootCAs`. | منفذ غير صحيح: `"connection reset by peer"`. استخدام `skip_verify=true` في بيئة production: يعرّضك لهجمات MITM. شهادة منتهية الصلاحية: `"x509: certificate has expired"`. اسم مضيف غير صحيح: `"x509: certificate is valid for X, not Y"`. CA غير موثوقة: `"x509: certificate signed by unknown authority"`. عند استخدام HTTP DSN مع `secure=true`: استخدم المخطط `https://` بدلًا من ذلك. |
+| `TLS`  | `*tls.Config` | `nil` (نص صريح) | `secure=true`, `skip_verify=true` | إعداد TLS/SSL. تؤدي القيمة غير `nil` إلى تفعيل TLS. المنافذ: Native ‏9000/9440، وHTTP ‏8123/8443. | فعِّله دائمًا في بيئة الإنتاج وفي ClickHouse Cloud (إلزامي). استخدم `InsecureSkipVerify: false` في بيئة الإنتاج. أضف شهادات CA مخصّصة عبر `RootCAs`. | منفذ غير صحيح: `"connection reset by peer"`. استخدام `skip_verify=true` في بيئة الإنتاج: يعرّضك لهجمات MITM. شهادة منتهية الصلاحية: `"x509: certificate has expired"`. اسم مضيف غير صحيح: `"x509: certificate is valid for X, not Y"`. CA غير موثوقة: `"x509: certificate signed by unknown authority"`. عند استخدام HTTP DSN مع `secure=true`: استخدم المخطط `https://` بدلًا من ذلك. |
 
-راجع [TLS](/ar/integrations/language-clients/go/configuration#using-tls) للاطلاع على أمثلة الشيفرة.
+راجع [TLS](/ar/integrations/language-clients/go/configuration#using-tls) للاطلاع على أمثلة الشيفرة. عند تفعيل TLS، يعرض العميل آلية تبادل المفاتيح الهجينة المقاومة للحوسبة الكمومية `X25519MLKEM768`؛ راجع [TLS المقاوم للحوسبة الكمومية](/ar/integrations/language-clients/go/configuration#post-quantum-tls).
 
 ***
 
@@ -228,13 +228,13 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 | `HttpHeaders`         | `map[string]string`                                | `nil`                         | —                              | ترويسات HTTP إضافية مع كل طلب                                                 | استخدمه للتتبّع (`X-Request-ID`) وترويسات وكيل المصادقة. وأبقِه في الحد الأدنى.                    | تجاوز الترويسات الداخلية (`Content-Type`, `Authorization`): سلوك غير متوقع.                                   |
 | `HttpUrlPath`         | `string`                                           | `""`                          | `http_path`                    | مسار URL يُضاف إلى الطلبات. وتُضاف `/` في البداية تلقائيًا.                   | استخدمه عند العمل خلف خادم وكيل عكسي مع توجيه قائم على المسار.                                     | مسار غير صحيح: HTTP 404 من الوكيل/LB.                                                                         |
 | `HttpMaxConnsPerHost` | `int`                                              | `0` (غير محدود)               | —                              | اتصالات TCP لكل مضيف على مستوى طبقة النقل (`http.Transport.MaxConnsPerHost`). | اتركه على 0 في معظم التطبيقات. ولا تضبطه إلا إذا كانت لدى الخادم حدود صارمة للاتصالات.             | قيمة منخفضة جدًا (مثل 10 مع `MaxOpenConns`=50): اختناق في طبقة النقل، واستعلامات بطيئة رغم انخفاض حمل الخادم. |
-| `HTTPProxyURL`        | `*url.URL`                                         | `nil` (يستخدم متغيرات البيئة) | `http_proxy` (مرمّز بصيغة URL) | وكيل HTTP لتوجيه الطلبات                                                      | اضبطه صراحةً إذا كان الوكيل مطلوبًا. ويتجاوز متغيرات البيئة `HTTP_PROXY`/`HTTPS_PROXY`.            | عنوان غير صحيح: `"dial tcp: lookup proxy: no such host"`. إذا كان الوكيل يتطلب مصادقة: HTTP 407.              |
-| `TransportFunc`       | `func(*http.Transport) (http.RoundTripper, error)` | `nil`                         | —                              | مُنشئ نقل HTTP مخصّص. يتلقى النقل الافتراضي لالتفافه. *(منذ v2.41.0)*         | استخدمه مع برمجية وسيطة لـ observability. لا تستبدل `Proxy` أو `DialContext` أو `TLSClientConfig`. | إرجاع `nil`: panic. استبدال حقول client: يتم تجاهل TLS/الوكيل بصمت. `RoundTripper` حاجب: deadlocks.           |
+| `HTTPProxyURL`        | `*url.URL`                                         | `nil` (يستخدم متغيرات البيئة) | `http_proxy` (مرمّز وفق URL) | وكيل HTTP لتوجيه الطلبات                                                      | اضبطه صراحةً إذا كان الوكيل مطلوبًا. ويتجاوز متغيرات البيئة `HTTP_PROXY`/`HTTPS_PROXY`.            | عنوان غير صحيح: `"dial tcp: lookup proxy: no such host"`. إذا كان الوكيل يتطلب مصادقة: HTTP 407.              |
+| `TransportFunc`       | `func(*http.Transport) (http.RoundTripper, error)` | `nil`                         | —                              | مُنشئ نقل HTTP مخصّص. يتلقى النقل الافتراضي لالتفافه. *(منذ v2.41.0)*         | استخدمه مع برمجية وسيطة لـ observability. لا تستبدل `Proxy` أو `DialContext` أو `TLSClientConfig`. | إرجاع `nil`: panic. استبدال حقول Client: يتم تجاهل TLS/الوكيل بصمت. `RoundTripper` حاجب: deadlocks.           |
 
 <Info>
   **تجميع اتصالات HTTP على طبقتين**
 
-  عند استخدام HTTP، توجد مجموعتا اتصالات:
+  عند استخدام HTTP، توجد مجمّعا الاتصالات:
 
   * **الطبقة 1 (التطبيق):** `MaxIdleConns` / `MaxOpenConns` -- تتحكم في كائنات `httpConnect`
   * **الطبقة 2 (النقل):** `HttpMaxConnsPerHost` -- تتحكم في اتصالات TCP الأساسية
@@ -248,14 +248,22 @@ TransportFunc: func(t *http.Transport) (http.RoundTripper, error) {
 }
 ```
 
+<Note>
+  **تُرفض عمليات إعادة التوجيه في HTTP**
+
+  لا يتّبع العميل عمليات إعادة التوجيه في HTTP، سواء في API لـ ClickHouse أو في `database/sql`. وتفشل استجابات إعادة التوجيه القابلة للاتّباع (`301` و`302` و`303` و`307` و`308` المصحوبة بترويسة `Location`) بالخطأ `clickhouse.ErrHTTPRedirectNotAllowed`.
+
+  اضبط نقطة النهاية النهائية مباشرةً. ففي DSN، يحدّد مسار URL قاعدة البيانات، لذا استخدم `http_path` لتحديد مسار HTTP، وأضف `secure=true` عند استخدام `https://`. أما في `Options`، فاضبط `Addr` و`TLS` و`HttpUrlPath`.
+</Note>
+
 ***
 
 ### الاتصال المتقدم {#advanced-connection}
 
-| الخيار         | النوع                                                  | الافتراضي             | معامل DSN | الوصف                                                                | أفضل الممارسات                                                                                                                     | عند سوء الإعداد                                                                                                                     |
-| -------------- | ------------------------------------------------------ | --------------------- | --------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `DialContext`  | `func(ctx, addr) (net.Conn, error)`                    | `nil` (dialer قياسي)  | —         | دالة dial مخصصة لاتصالات TCP. تعمل مع كلٍّ من Native وHTTP.          | اتركها `nil` في 99% من الحالات. استخدمها لمقابس Unix، وبروكسي SOCKS، وDNS مخصص.                                                    | عدم مراعاة السياق: تعليق وتسرب للموارد. عند ضبط `TLS`: يجب أن يتولى الـdialer المخصص معالجة TLS بنفسه. `net.Conn` غير صالح: انهيار. |
-| `DialStrategy` | `func(ctx, connID, options, dial) (DialResult, error)` | `DefaultDialStrategy` | —         | استراتيجية مخصصة لاختيار الخادم والاتصال. تتجاوز `ConnOpenStrategy`. | استخدم الإعداد الافتراضي في 99.9% من الحالات. خصصها فقط للتوجيه المراعي للموقع الجغرافي، والاختيار الموزون، وفحوصات الحالة الصحية. | عدم تجربة جميع الخوادم: يؤدي إلى فشل رغم توفر خوادم سليمة. العمليات المكلفة داخله: تعرقل الحصول على اتصال من الـpool عند كل اتصال.  |
+| الخيار         | النوع                                                  | الافتراضي             | معامل DSN | الوصف                                                                | أفضل الممارسات                                                                                                                     | عند سوء الإعداد                                                                                                                                                                                    |
+| -------------- | ------------------------------------------------------ | --------------------- | --------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DialContext`  | `func(ctx, addr) (net.Conn, error)`                    | `nil` (dialer قياسي)  | —         | دالة dial مخصصة لاتصالات TCP. تعمل مع كلٍّ من Native وHTTP.          | اتركها `nil` في 99% من الحالات. استخدمها لمقابس Unix، ووكيل SOCKS، وDNS مخصص.                                                    | عدم مراعاة السياق: تعليق وتسرب للموارد. عند ضبط `TLS` مع Native: يجب أن يفتح الـdialer اتصال TLS بنفسه. أما مع HTTP، فأعِد اتصالاً عادياً، إذ يتولى العميل إضافة TLS. `net.Conn` غير صالح: انهيار. |
+| `DialStrategy` | `func(ctx, connID, options, dial) (DialResult, error)` | `DefaultDialStrategy` | —         | استراتيجية مخصصة لاختيار الخادم والاتصال. تتجاوز `ConnOpenStrategy`. | استخدم الإعداد الافتراضي في 99.9% من الحالات. خصصها فقط للتوجيه المراعي للموقع الجغرافي، والاختيار الموزون، وفحوصات الحالة الصحية. | عدم تجربة جميع الخوادم: يؤدي إلى فشل رغم توفر خوادم سليمة. العمليات المكلفة داخله: تعرقل الحصول على اتصال من مجمّع الاتصالات عند كل اتصال.                                                                 |
 
 ***
 
@@ -396,28 +404,28 @@ batch, err := conn.PrepareBatch(ctx, "INSERT INTO table",
 
 ### مرجع سريع لمعلمات DSN {#dsn-parameters}
 
-| معامل DSN                  | حقل الخيارات             | مثال                                    |
-| -------------------------- | ------------------------ | --------------------------------------- |
-| `username`                 | `Auth.Username`          | `?username=admin`                       |
-| `password`                 | `Auth.Password`          | `?password=secret`                      |
-| `database`                 | `Auth.Database`          | `?database=mydb` أو `/mydb` في المسار   |
-| `dial_timeout`             | `DialTimeout`            | `?dial_timeout=10s`                     |
-| `read_timeout`             | `ReadTimeout`            | `?read_timeout=5m`                      |
-| `max_open_conns`           | `MaxOpenConns`           | `?max_open_conns=50`                    |
-| `max_idle_conns`           | `MaxIdleConns`           | `?max_idle_conns=20`                    |
-| `conn_max_lifetime`        | `ConnMaxLifetime`        | `?conn_max_lifetime=30m`                |
-| `connection_open_strategy` | `ConnOpenStrategy`       | `?connection_open_strategy=round_robin` |
-| `block_buffer_size`        | `BlockBufferSize`        | `?block_buffer_size=10`                 |
-| `compress`                 | `Compression.Method`     | `?compress=lz4`                         |
-| `compress_level`           | `Compression.Level`      | `?compress_level=6`                     |
-| `max_compression_buffer`   | `MaxCompressionBuffer`   | `?max_compression_buffer=20971520`      |
-| `secure`                   | `TLS`                    | `?secure=true`                          |
-| `skip_verify`              | `TLS.InsecureSkipVerify` | `?skip_verify=true`                     |
-| `debug`                    | `Debug`                  | `?debug=true`                           |
-| `client_info_product`      | `ClientInfo.Products`    | `?client_info_product=myapp/1.0`        |
-| `http_proxy`               | `HTTPProxyURL`           | `?http_proxy=http%3A%2F%2Fproxy%3A8080` |
-| `http_path`                | `HttpUrlPath`            | `?http_path=/clickhouse`                |
-| *(أي معلمة أخرى)*          | `Settings[key]`          | `?max_execution_time=60`                |
+| معامل DSN                  | حقل الخيارات             | مثال                                                     |
+| -------------------------- | ------------------------ | -------------------------------------------------------- |
+| `username`                 | `Auth.Username`          | `?username=admin`                                        |
+| `password`                 | `Auth.Password`          | `?password=secret`                                       |
+| `database`                 | `Auth.Database`          | `?database=mydb` أو `/mydb` في المسار                    |
+| `dial_timeout`             | `DialTimeout`            | `?dial_timeout=10s`                                      |
+| `read_timeout`             | `ReadTimeout`            | `?read_timeout=5m`                                       |
+| `max_open_conns`           | `MaxOpenConns`           | `?max_open_conns=50`                                     |
+| `max_idle_conns`           | `MaxIdleConns`           | `?max_idle_conns=20`                                     |
+| `conn_max_lifetime`        | `ConnMaxLifetime`        | `?conn_max_lifetime=30m`                                 |
+| `connection_open_strategy` | `ConnOpenStrategy`       | `?connection_open_strategy=round_robin`                  |
+| `block_buffer_size`        | `BlockBufferSize`        | `?block_buffer_size=10`                                  |
+| `compress`                 | `Compression.Method`     | `?compress=lz4`                                          |
+| `compress_level`           | `Compression.Level`      | `?compress_level=6`                                      |
+| `max_compression_buffer`   | `MaxCompressionBuffer`   | `?max_compression_buffer=20971520`                       |
+| `secure`                   | `TLS`                    | `?secure=true` (القيمة الافتراضية `false`: نص صريح)      |
+| `skip_verify`              | `TLS.InsecureSkipVerify` | `?secure=true&skip_verify=true` (للاختبارات المحلية فقط) |
+| `debug`                    | `Debug`                  | `?debug=true`                                            |
+| `client_info_product`      | `ClientInfo.Products`    | `?client_info_product=myapp/1.0`                         |
+| `http_proxy`               | `HTTPProxyURL`           | `?http_proxy=http%3A%2F%2Fproxy%3A8080`                  |
+| `http_path`                | `HttpUrlPath`            | `?http_path=/clickhouse`                                 |
+| *(أي معلمة أخرى)*          | `Settings[key]`          | `?max_execution_time=60`                                 |
 
 ***
 

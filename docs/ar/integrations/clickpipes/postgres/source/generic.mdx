@@ -16,27 +16,28 @@ integration:
 
 يدعم ClickPipes الإصدار 12 من Postgres وما بعده.
 
-<div id="enable-logical-replication">
-  ## تمكين النسخ المتماثل المنطقي
-</div>
+## تمكين النسخ المتماثل المنطقي {#enable-logical-replication}
 
-1. لتمكين النسخ المتماثل على مثيل Postgres لديك، نحتاج إلى التأكد من ضبط الإعدادات التالية:
+1. يجب أن يكون النسخ المتماثل المنطقي متاحًا على مثيل Postgres لديك. تعتمد قيمة `wal_level` المطلوبة على إصدار Postgres:
 
-   ```sql
-   wal_level = logical
-   ```
+   * **Postgres 19 والإصدارات الأحدث**: القيمة الافتراضية `wal_level = replica` كافية. إذ يفعّل Postgres فك الترميز المنطقي تلقائيًا عندما تنشئ ClickPipes فتحة النسخ المتماثل الخاصة بها، لذا لا حاجة إلى تغيير الإعداد أو إعادة التشغيل. وتعمل القيمة `wal_level = logical` أيضًا، أما `wal_level = minimal` فغير مدعومة.
+   * **Postgres 18 والإصدارات الأقدم**: يجب أن تكون قيمة `wal_level` هي `logical`.
 
-   للتحقق من ذلك، يمكنك تشغيل أمر SQL التالي:
+   للتحقق من القيمة الحالية، شغّل أمر SQL التالي:
 
    ```sql
    SHOW wal_level;
    ```
 
-   يجب أن تكون النتيجة `logical`. وإذا لم تكن كذلك، فنفّذ:
+   وإذا احتجت إلى تغييرها، فنفّذ:
 
    ```sql
    ALTER SYSTEM SET wal_level = logical;
    ```
+
+<Note>
+  إذا كان المصدر لديك نسخة متماثلة للقراءة (نسخة احتياطية جاهزة) على Postgres 19 أو أحدث، فيجب أن يكون فك الترميز المنطقي نشطًا على الخادم الرئيسي، أي يجب أن يُرجع الأمر `SHOW effective_wal_level;` على النسخة المتماثلة القيمة `logical`. ونوصي في هذه الحالة بضبط `wal_level = logical` على الخادم الرئيسي؛ فمع `wal_level = replica` لا يُبقي الخادم الرئيسي فك الترميز المنطقي نشطًا إلا ما دامت لديه فتحة نسخ متماثل منطقي خاصة به.
+</Note>
 
 2. بالإضافة إلى ذلك، يُوصى بضبط الإعدادات التالية على مثيل Postgres:
 
@@ -58,12 +59,9 @@ integration:
    ALTER SYSTEM SET max_wal_senders = 10;
    ALTER SYSTEM SET max_replication_slots = 10;
    ```
-
 3. إذا أجريت أي تغييرات على الإعدادات كما هو موضح أعلاه، فيجب عليك إعادة تشغيل مثيل Postgres لكي تسري التغييرات.
 
-<div id="creating-a-user-with-permissions-and-publication">
-  ## إنشاء مستخدم مع الأذونات والمنشور
-</div>
+## إنشاء مستخدم مع الأذونات والمنشور {#creating-a-user-with-permissions-and-publication}
 
 اتصل بمثيل Postgres باستخدام مستخدم Admin ونفّذ الأوامر التالية:
 
@@ -99,17 +97,15 @@ integration:
   CREATE PUBLICATION clickpipes FOR TABLE table_to_replicate, table_to_replicate2;
   ```
 
-  * لإنشاء منشور لكل الجداول ضمن مخطط محدد:
+* لإنشاء منشور لكل الجداول ضمن مخطط محدد:
 
-    ```sql
-    CREATE PUBLICATION clickpipes FOR TABLES IN SCHEMA "public";
-    ```
+  ```sql
+  CREATE PUBLICATION clickpipes FOR TABLES IN SCHEMA "public";
+  ```
 
 يحدّد المنشور `clickpipes` مجموعة الجداول التي ستُبثّ أحداث التغيير الخاصة بها إلى ClickPipes. ولا نوصي باستخدام `FOR ALL TABLES` إلا إذا كنت تنوي تضمين جميع الجداول في النسخ المتماثل، لأن تضمين جداول غير ضرورية يزيد من حركة مرور WAL من Postgres إلى ClickPipes ويقلّل الكفاءة الإجمالية للنسخ المتماثل.
 
-<div id="enabling-connections-in-pg_hbaconf-to-the-clickpipes-user">
-  ## تمكين الاتصالات في pg_hba.conf لمستخدم ClickPipes
-</div>
+## تمكين الاتصالات في pg_hba.conf لمستخدم ClickPipes {#enabling-connections-in-pg_hbaconf-to-the-clickpipes-user}
 
 إذا كنت تستضيف الخدمة بنفسك، فأنت بحاجة إلى السماح باتصالات مستخدم ClickPipes الواردة من عناوين IP الخاصة بـ ClickPipes باتباع الخطوات أدناه. وإذا كنت تستخدم خدمة مُدارة، فيمكنك فعل الشيء نفسه باتباع وثائق المزوّد.
 
@@ -123,9 +119,7 @@ integration:
    SELECT pg_reload_conf();
    ```
 
-<div id="increase-max_slot_wal_keep_size">
-  ## زيادة `max_slot_wal_keep_size`
-</div>
+## زيادة `max_slot_wal_keep_size` {#increase-max_slot_wal_keep_size}
 
 هذا تغيير مُوصى به في الإعدادات لضمان ألّا تؤدي المعاملات الكبيرة أو عمليات `commit` إلى إسقاط فتحة النسخ المتماثل.
 
@@ -145,9 +139,7 @@ SELECT pg_reload_conf();
   للحصول على توصية أدق بشأن هذه القيمة، يمكنك التواصل مع فريق ClickPipes.
 </Note>
 
-<div id="whats-next">
-  ## ما الخطوة التالية؟
-</div>
+## ما الخطوة التالية؟ {#whats-next}
 
 يمكنك الآن [إنشاء ClickPipe الخاص بك](/ar/integrations/clickpipes/postgres/index) وبدء إدخال البيانات من مثيل Postgres الخاص بك إلى ClickHouse Cloud.
 احرص على تدوين تفاصيل الاتصال التي استخدمتها أثناء إعداد مثيل Postgres الخاص بك، إذ ستحتاج إليها أثناء عملية إنشاء ClickPipe.

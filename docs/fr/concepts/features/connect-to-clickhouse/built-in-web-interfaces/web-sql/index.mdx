@@ -6,9 +6,9 @@ title: 'Interface Web SQL (Play)'
 doc_type: 'reference'
 ---
 
-L’interface Web SQL (Play) est l’interface de requête intégrée de ClickHouse, utilisable directement dans le navigateur. Elle est servie par n’importe quel port HTTP de ClickHouse, au path `/play` (par exemple, `http://localhost:8123/play`). Elle permet d’écrire et d’exécuter des requêtes, d’afficher les ensembles de résultats sous forme de table ou de graphique, et de partager une requête en copiant son URL.
+L’interface Web SQL (Play) est l’interface de requête intégrée de ClickHouse, utilisable directement dans le navigateur. Elle est servie par n’importe quel port HTTP de ClickHouse, au path `/play` (par exemple, `http://localhost:8123/play`). Elle permet d’écrire et d’exécuter des requêtes, d’afficher les ensembles de résultats sous forme de table, de texte brut ou d’image (par exemple, un graphique dessiné par `FORMAT Chart`), et de partager une requête en copiant son URL.
 
-L’ensemble de l’interface tient dans `programs/server/play.html`, une page unique et autonome servie directement par le binaire ClickHouse, sans framework ni étape de construction. Seul le rendu des graphiques fait exception : la bibliothèque de graphiques `uPlot` est chargée en différé depuis un CDN tiers la première fois qu’un ensemble de résultats est affiché sous forme de graphique. Les graphiques sont donc indisponibles dans les déploiements hors ligne ou dont le trafic sortant est restreint.
+L’ensemble de l’interface tient dans `programs/server/play.html`, une page unique et autonome servie directement par le binaire ClickHouse, sans framework ni étape de construction. Le seul script qu’elle charge à la demande est le moteur de rendu `Graphviz` pour `EXPLAIN ... graph = 1`, lui aussi servi par le même serveur ClickHouse : aucun code tiers n’est donc chargé dans la page.
 
 ## Onglets de requête {#query-tabs}
 

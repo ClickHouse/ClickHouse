@@ -43,7 +43,7 @@ Kafka 表引擎 允许 ClickHouse 直接从 Kafka topic 读取数据。虽然这
   </Step>
 
   <Step title="配置 ClickHouse" id="2-configure-clickhouse">
-    如果您要连接到启用了安全机制的 Kafka，则此步骤必不可少。这些设置无法通过 SQL DDL 命令传入，必须在 ClickHouse 的 config.xml 中配置。这里假设您连接的是启用了 SASL 保护的实例。这是在与 Confluent Cloud 交互时最简单的方法。
+    如果您要连接到启用了安全机制的 Kafka，则此步骤必不可少。这里假设您连接的是启用了 SASL 保护的实例。这是在与 Confluent Cloud 交互时最简单的方法。
 
     ```xml
     <clickhouse>
@@ -52,9 +52,12 @@ Kafka 表引擎 允许 ClickHouse 直接从 Kafka topic 读取数据。虽然这
            <sasl_password>password</sasl_password>
            <security_protocol>sasl_ssl</security_protocol>
            <sasl_mechanisms>PLAIN</sasl_mechanisms>
+           <bootstrap_servers>kafka_host:9092</bootstrap_servers>
        </kafka>
     </clickhouse>
     ```
+
+    自 27.1 版本起，`<kafka>` 部分中的 SASL 用户名和密码仅用于该部分在 `<bootstrap_servers>` 中指定的消息代理。对于所有未使用命名集合的 Kafka 表，这些消息代理会替换其代理节点列表。如需将表连接到其他消息代理，请使用命名集合。如果 `<kafka>` 中未配置 `<bootstrap_servers>`，则自行指定消息代理的表还必须在其 `SETTINGS` 中设置 `kafka_sasl_username` 和 `kafka_sasl_password`。
 
     将上述代码片段放入 `conf.d/` 目录下的新文件中，或者将其合并到现有配置文件中。有关可配置的设置，请参见[此处](/zh/reference/engines/table-engines/integrations/kafka#configuration)。
 

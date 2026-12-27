@@ -7,9 +7,7 @@ title: 'Конфигурация'
 doc_type: 'reference'
 ---
 
-<div id="connection-settings">
-  ## Настройки соединения
-</div>
+## Настройки соединения {#connection-settings}
 
 <Tip>
   Подробное описание каждого параметра, включая значения по умолчанию, параметры DSN, рекомендации и устранение неполадок, см. в [Справочнике по конфигурации](/ru/integrations/language-clients/go/config-reference).
@@ -19,7 +17,7 @@ doc_type: 'reference'
 
 | Параметр               | Тип                                                | По умолчанию       | Описание                                                                                                                                                                                                                                                       |
 | ---------------------- | -------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Protocol`             | `Protocol`                                         | `Native`           | Транспортный протокол: `Native` (TCP) или `HTTP`. См. [TCP и HTTP](#tcp-vs-http).                                                                                                                                                                              |
+| `Protocol`             | `Protocol`                                         | `Native`           | Транспортный протокол: `Native` (TCP) или `HTTP`. См. [TCP в сравнении с HTTP](#tcp-vs-http).                                                                                                                                                                              |
 | `Addr`                 | `[]string`                                         | —                  | Срез адресов в формате `host:port`. О подключении к нескольким узлам см. [Подключение к нескольким узлам](#connecting-to-multiple-nodes).                                                                                                                      |
 | `Auth`                 | `Auth`                                             | —                  | Учетные данные для аутентификации (`Database`, `Username`, `Password`). См. [Аутентификация](#authentication).                                                                                                                                                 |
 | `TLS`                  | `*tls.Config`                                      | `nil`              | Настройка TLS. Значение, отличное от `nil`, включает TLS. См. [TLS](#using-tls).                                                                                                                                                                               |
@@ -43,6 +41,8 @@ doc_type: 'reference'
 | `HttpMaxConnsPerHost`  | `int`                                              | —                  | Переопределяет `MaxConnsPerHost` в базовом `http.Transport` (только HTTP-транспорт).                                                                                                                                                                           |
 | `TransportFunc`        | `func(*http.Transport) (http.RoundTripper, error)` | —                  | Пользовательская фабрика HTTP-транспорта. Транспорт по умолчанию передается для выборочного переопределения (только HTTP-транспорт).                                                                                                                           |
 | `HTTPProxyURL`         | `*url.URL`                                         | —                  | URL HTTP-прокси для всех запросов (только HTTP-транспорт).                                                                                                                                                                                                     |
+
+В этом примере подключение к локальному серверу выполняется без шифрования. Для удалённого сервера используйте TLS: см. [TLS](#using-tls).
 
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -81,9 +81,7 @@ if err != nil {
 
 [Полный пример](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/connect_settings.go)
 
-<div id="using-tls">
-  ## TLS
-</div>
+## TLS {#using-tls}
 
 На низком уровне все методы подключения клиента (`DSN/OpenDB/Open`) используют [пакет Go tls](https://pkg.go.dev/crypto/tls) для установки защищённого соединения. Клиент понимает, что нужно использовать TLS, если структура Options содержит ненулевой указатель `tls.Config`.
 
@@ -97,14 +95,14 @@ if err != nil {
     return err
 }
 t := &tls.Config{}
-caCert, err := ioutil.ReadFile(path.Join(cwd, "../../tests/resources/CAroot.crt"))
+caCert, err := os.ReadFile(path.Join(cwd, "../../tests/resources/CAroot.crt"))
 if err != nil {
     return err
 }
 caCertPool := x509.NewCertPool()
 successful := caCertPool.AppendCertsFromPEM(caCert)
 if !successful {
-    return err
+    return errors.New("no CA certificate found in CAroot.crt")
 }
 t.RootCAs = caCertPool
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -128,7 +126,9 @@ fmt.Println(v.String())
 
 [Полный пример](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/ssl.go)
 
-Этой минимальной конфигурации `TLS.Config` обычно достаточно для подключения к защищённому native-порту (обычно 9440) на сервере ClickHouse. Если у сервера ClickHouse нет действительного сертификата (истёк срок действия, неверное имя хоста, сертификат не подписан общепризнанным корневым центром сертификации), для `InsecureSkipVerify` можно установить значение `true`, но делать это настоятельно не рекомендуется.
+Этой минимальной конфигурации `TLS.Config` обычно достаточно для подключения к защищённому native-порту (обычно 9440) на сервере ClickHouse. Без `secure=true` в DSN и без конфигурации `TLS` соединение устанавливается открытым текстом: данные и пароль не шифруются. При использовании собственного протокола пользовательский `DialContext` заменяет установку TLS-соединения клиентом: клиент не применяет `TLS` к соединению, которое возвращает `DialContext`, поэтому dialer должен сам открыть TLS‑соединение (например, с помощью `tls.Dialer`). При использовании HTTP возвращайте из `DialContext` обычное соединение: клиент сам добавит TLS.
+
+Устанавливайте `InsecureSkipVerify: true` (или `skip_verify=true` в DSN) только для локальных тестов. Это отключает проверку сертификата сервера: клиент будет принимать любой сертификат, в том числе сертификат злоумышленника на сетевом маршруте. Если сертификат сервера подписан частным центром сертификации, добавьте этот CA в `RootCAs`, как в примере выше.
 
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -139,6 +139,7 @@ conn, err := clickhouse.Open(&clickhouse.Options{
         Password: env.Password,
     },
     TLS: &tls.Config{
+        // For local tests only.
         InsecureSkipVerify: true,
     },
 })
@@ -152,9 +153,38 @@ v, err := conn.ServerVersion()
 
 Если требуются дополнительные параметры TLS, прикладной код должен задать нужные поля в структуре `tls.Config`. Это может включать указание конкретных наборов шифров, принудительное использование определённой версии TLS (например, 1.2 или 1.3), добавление внутренней цепочки CA‑сертификатов, добавление клиентского сертификата (и приватного ключа), если этого требует сервер ClickHouse, а также большинство других параметров для более специализированной конфигурации безопасности.
 
-<div id="authentication">
-  ## Аутентификация
-</div>
+### Постквантовый TLS {#post-quantum-tls}
+
+При включённом TLS клиент по умолчанию предлагает гибридный постквантовый обмен ключами `X25519MLKEM768` в TLS 1.3, поэтому ничего настраивать не нужно. Для клиента требуется Go 1.26 или новее. Пакет Go `crypto/tls` по умолчанию предлагает `X25519MLKEM768` начиная с Go 1.24, а начиная с Go 1.26 — также `SecP256r1MLKEM768` и `SecP384r1MLKEM1024`. ClickHouse поддерживает `X25519MLKEM768` начиная с версии 25.11 (в LTS-релизе 25.8 — начиная с 25.8.23). Если перед сервером стоит прокси или load balancer, завершающий TLS‑соединение, то обмен ключами согласовывается в соответствии с тем, что поддерживает он сам. См. [Использует ли ClickHouse постквантовую криптографию?](/ru/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+
+Клиент также предлагает классические группы, например `X25519`. Поэтому он может подключиться и к серверу, который не поддерживает гибридные группы: в этом случае сервер выбирает классическую группу.
+
+Гибридный обмен ключами отключается следующими настройками:
+
+* `tls.Config.CurvePreferences`: непустой список. В этом случае клиент предлагает только группы из списка. Чтобы сохранить постквантовый обмен ключами, добавьте `tls.X25519MLKEM768`. Чтобы при этом подключаться и к серверам без его поддержки, добавьте классические группы, которые поддерживает сервер, например `tls.X25519`, `tls.CurveP256` и `tls.CurveP384`. Если `tls.X25519` — единственная классическая группа в списке, подключение к серверу, поддерживающему только `P-256` или `P-384`, завершится ошибкой `tls: handshake failure`. Порядок элементов в списке не важен: Go применяет собственный порядок.
+* `tls.Config.MaxVersion` ниже `tls.VersionTLS13`: гибридный обмен ключами доступен только в TLS 1.3.
+* Настройки `GODEBUG` `tlsmlkem=0` и `tlssecpmlkem=0`. Их взаимодействие с `CurvePreferences` зависит от версии Go — см. документацию `crypto/tls`.
+
+Подробнее см. [`tls.Config.CurvePreferences`](https://pkg.go.dev/crypto/tls#Config.CurvePreferences).
+
+Чтобы отклонять серверы, не поддерживающие гибридный обмен ключами, задайте:
+
+```go
+TLS: &tls.Config{
+    MinVersion: tls.VersionTLS13,
+    CurvePreferences: []tls.CurveID{
+        tls.X25519MLKEM768,
+        tls.SecP256r1MLKEM768,
+        tls.SecP384r1MLKEM1024,
+    },
+},
+```
+
+С такой конфигурацией соединение с сервером, не поддерживающим гибридную группу, завершается ошибкой `tls: handshake failure`. `Open` не устанавливает соединение: ошибка возникает при первом `Ping` или запросе.
+
+Соединение с передачей данных открытым текстом (используется по умолчанию, порты 9000 и 8123) не предусматривает ни обмена ключами, ни шифрования.
+
+## Аутентификация {#authentication}
 
 Укажите структуру Auth в сведениях о подключении, чтобы задать имя пользователя и пароль.
 
@@ -176,9 +206,7 @@ v, err := conn.ServerVersion()
 
 [Полный пример](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/auth.go)
 
-<div id="connecting-to-multiple-nodes">
-  ## Подключение к нескольким узлам
-</div>
+## Подключение к нескольким узлам {#connecting-to-multiple-nodes}
 
 Можно указать несколько адресов с помощью структуры `Addr`.
 
@@ -232,9 +260,7 @@ if err != nil {
 
 [Полный пример](https://github.com/ClickHouse/clickhouse-go/blob/1c0d81d0b1388dbb9e09209e535667df212f4ae4/examples/clickhouse_api/multi_host.go#L50-L67)
 
-<div id="connection-pooling">
-  ## Пул соединений
-</div>
+## Пул соединений {#connection-pooling}
 
 Клиент поддерживает пул соединений и при необходимости повторно использует соединения между запросами. Одновременно используется не более `MaxOpenConns`, а максимальный размер пула задается параметром `MaxIdleConns`. Для выполнения каждого запроса клиент получает соединение из пула, а затем возвращает его обратно для повторного использования. Соединение используется на протяжении всего жизненного цикла батча и освобождается при вызове `Send()`.
 
@@ -244,9 +270,7 @@ if err != nil {
 
 Пул соединений поддерживается как для Native (TCP), так и для HTTP-протокола.
 
-<div id="logging">
-  ## Логирование
-</div>
+## Логирование {#logging}
 
 Клиент поддерживает структурированное логирование через стандартный пакет Go `log/slog`, используя поле `Logger` в `Options`. Поля `Debug` и `Debugf` считаются устаревшими, но по-прежнему работают для обратной совместимости (приоритет: `Debugf` &gt; `Logger` &gt; no-op).
 
@@ -291,9 +315,7 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 
 [Полный пример](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/logger_test.go)
 
-<div id="compression">
-  ## Сжатие
-</div>
+## Сжатие {#compression}
 
 Поддержка методов сжатия зависит от используемого протокола. Для собственного протокола клиент поддерживает сжатие `LZ4` и `ZSTD`. Оно выполняется только на уровне блоков. Сжатие можно включить, добавив конфигурацию `Compression` к соединению.
 
@@ -342,40 +364,42 @@ if err := batch.Send(); err != nil {
 
 При использовании HTTP-транспорта доступны дополнительные методы сжатия: `gzip`, `deflate` и `br`. Подробнее см. в разделе [Database/SQL API — Compression](/ru/integrations/language-clients/go/database-sql-api#compression).
 
-<div id="tcp-vs-http">
-  ## TCP vs HTTP
-</div>
+## TCP в сравнении с HTTP {#tcp-vs-http}
 
 Транспорт переключается одним параметром конфигурации — всё остальное в этом руководстве применимо к обоим вариантам. Вот что меняется:
 
-|                                | TCP (собственный протокол)              | HTTP                                                                          |
-| :----------------------------- | :-------------------------------------- | :---------------------------------------------------------------------------- |
-| **Порт по умолчанию**          | 9000 (без шифрования), 9440 (TLS)       | 8123 (без шифрования), 8443 (TLS)                                             |
-| **Включение**                  | По умолчанию — не указывайте `Protocol` | `Protocol: clickhouse.HTTP` или используйте DSN с `http://`                   |
-| **Сжатие**                     | `lz4`, `zstd`                           | `lz4`, `zstd`, `gzip`, `deflate`, `br`                                        |
-| **Сеансы**                     | Встроены (всегда активны)               | Явно — передавайте `session_id` как параметр настройки                        |
-| **HTTP-заголовки**             | —                                       | `HttpHeaders`, `HttpUrlPath`, `HttpMaxConnsPerHost`                           |
-| **Пользовательский транспорт** | —                                       | `TransportFunc`                                                               |
-| **JWT-аутентификация**         | —                                       | `GetJWT` (HTTPS в ClickHouse Cloud)                                           |
-| **OpenTelemetry (`WithSpan`)** | ✅                                       | Сервер это поддерживает, но клиент пока не отправляет заголовок `traceparent` |
+|                                | TCP (собственный протокол)              | HTTP                                                                                             |
+| :----------------------------- | :-------------------------------------- | :----------------------------------------------------------------------------------------------- |
+| **Порт по умолчанию**          | 9000 (без шифрования), 9440 (TLS)       | 8123 (без шифрования), 8443 (TLS)                                                                |
+| **Включение**                  | По умолчанию — не указывайте `Protocol` | `Protocol: clickhouse.HTTP` или используйте DSN с `http://` (`https://` с `secure=true` для TLS) |
+| **Сжатие**                     | `lz4`, `zstd`                           | `lz4`, `zstd`, `gzip`, `deflate`, `br`                                                           |
+| **Сеансы**                     | Встроены (всегда активны)               | Явно — передавайте `session_id` как параметр настройки                                           |
+| **HTTP-заголовки**             | —                                       | `HttpHeaders`, `HttpUrlPath`, `HttpMaxConnsPerHost`                                              |
+| **Пользовательский транспорт** | —                                       | `TransportFunc`                                                                                  |
+| **JWT-аутентификация**         | —                                       | `GetJWT` (HTTPS в ClickHouse Cloud)                                                              |
+| **OpenTelemetry (`WithSpan`)** | ✅                                       | Сервер это поддерживает, но клиент пока не отправляет заголовок `traceparent`                    |
 
 Чтобы переключить любой API на HTTP:
 
 ```go
-// API ClickHouse через HTTP
+// ClickHouse API over HTTP
 conn, err := clickhouse.Open(&clickhouse.Options{
-    Addr:     []string{"host:8123"},
+    Addr:     []string{"host:8443"},
     Protocol: clickhouse.HTTP,
-    // ... аутентификация и т.д.
+    TLS:      &tls.Config{},
+    // ... auth, etc.
 })
 
-// database/sql через HTTP — через Options
+// database/sql over HTTP — via Options
 conn := clickhouse.OpenDB(&clickhouse.Options{
-    Addr:     []string{"host:8123"},
+    Addr:     []string{"host:8443"},
     Protocol: clickhouse.HTTP,
-    // ... аутентификация и т.д.
+    TLS:      &tls.Config{},
+    // ... auth, etc.
 })
 
-// database/sql через HTTP — через DSN
-conn, err := sql.Open("clickhouse", "http://host:8123?username=user&password=pass")
+// database/sql over HTTP — via DSN
+conn, err := sql.Open("clickhouse", "https://host:8443?secure=true&username=user&password=pass")
 ```
+
+Без конфигурации `TLS` или при использовании DSN с `http://` данные передаются по соединению открытым текстом (порт 8123). Для DSN с `https://` требуется `secure=true`: без этого параметра DSN возвращает ошибку `https without TLS`. См. [TLS](#using-tls).

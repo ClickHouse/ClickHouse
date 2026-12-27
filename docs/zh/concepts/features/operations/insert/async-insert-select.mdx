@@ -44,8 +44,8 @@ doc_type: 'guide'
 写入端的统计计入刷写查询，而非原始的 `INSERT ... SELECT`：
 
 * 写入相关的 `ProfileEvents` (`InsertedRows`、`InsertedBytes`) 归属于刷写查询，刷写查询还会在 `system.query_log` 中单独生成一条写入端记录。原始 `INSERT ... SELECT` 记录中这些 `ProfileEvents` 的值为 `0`。如需查看刷写本身的写入数据，请查询其在 `system.query_log` 和 `system.asynchronous_insert_log` 中对应的记录。
-* 当 `wait_for_async_insert = 1` (默认值) 时，查询自身的 `written_rows` 和 `written_bytes` (以及 HTTP `X-ClickHouse-Summary` 请求头) 反映的是从 `SELECT` 接收的行数和字节数，而非刷写查询自身的总量。如果刷写失败，错误仍会返回给客户端。
-* 当 `wait_for_async_insert = 0` 时，不会报告这些数值，因为查询在刷写结果产生之前就已返回。
+* 当 `wait_for_async_insert = 1` (默认值) 时，查询自身的 `written_rows` 和 `written_bytes` (以及 HTTP `X-ClickHouse-Summary` 请求头) 反映的是从 `SELECT` 接收的行数和字节数，而非刷写查询自身的总量。该摘要中还包含 `async_accepted_rows` 和 `async_accepted_bytes`。如果刷写失败，错误仍会返回给客户端。
+* 当 `wait_for_async_insert = 0` 时，不会报告 `written_rows` 和 `written_bytes`，因为查询在刷写结果产生之前就已返回。`X-ClickHouse-Summary` 仅报告 `async_accepted_bytes`，即进入队列的块的大小。
 * `WRITTEN_BYTES` 配额仅在刷写路径上扣除一次，即使刷写失败也不会回滚。
 
 ## 取消与超时 {#cancellation-and-timeouts}

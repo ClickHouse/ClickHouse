@@ -10,7 +10,7 @@ doc_type: 'reference'
 
 import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHistory.jsx";
-import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/ExperimentalBadge.jsx";
+import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 هذه الإعدادات متوفرة في [system.settings](/ar/reference/system-tables/settings)، وقد أُنشئت تلقائيًا من [الملف المصدري](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
@@ -31,9 +31,26 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 * عدد صحيح موجب يمثّل الحجم بالبايتات.
 * `0` — بلا حد أدنى، إذ تُكتب الحالة فور بلوغ العتبة.
 
+## min_bytes_before_external_sort {#min_bytes_before_external_sort}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "إعداد جديد: الحد الأدنى لحجم بيانات تدفق فرز واحد قبل أن يكتبها `ORDER BY` الخارجي إلى القرص، بحيث يسري مفعول `max_bytes_ratio_before_external_sort` حتى مع قيمة كبيرة لـ `max_bytes_before_external_sort`."}]}]} />
+
+الحد الأدنى لحجم بيانات تدفق فرز واحد، بالبايتات، قبل أن يكتبها `ORDER BY` الخارجي إلى القرص.
+
+عند تعيين هذا الإعداد، يكتب التدفق بياناته إلى القرص بمجرد أن يتجاوز حجمها هذه القيمة، شريطة أن يتجاوز أيضًا `max_bytes_before_external_sort` أو أن تتجاوز ذاكرة الاستعلام `max_bytes_ratio_before_external_sort`. وبذلك يسري مفعول `max_bytes_ratio_before_external_sort` حتى مع قيمة كبيرة لـ `max_bytes_before_external_sort`، ولا يكتب الاستعلام الذي يتجاوز هذه العتبة بسبب مُعامِلات أخرى، كالربط بالتجزئة الذي يحتفظ بجدول كبير مثلًا، كل كتلة في ملف صغير منفصل.
+
+تُقيَّد القيمة بـ `max_bytes_before_external_sort` وبعتبة `max_bytes_ratio_before_external_sort`، وكلتاهما مقسومة على عدد التدفقات، وبذلك تظل الذاكرة التي تحتفظ بها التدفقات دون هذه القيمة محدودةً بهاتين العتبتين.
+
+القيم الممكنة:
+
+* عدد صحيح موجب يمثل الحجم بالبايتات.
+* `0` — لا يكتب التدفق إلى القرص إلا عندما يتجاوز حجمه `max_bytes_before_external_sort` وتتجاوز ذاكرة الاستعلام `max_bytes_ratio_before_external_sort`.
+
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="67108864" />
 

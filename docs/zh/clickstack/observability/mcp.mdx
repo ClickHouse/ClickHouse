@@ -35,7 +35,7 @@ https://mcp.clickhouse.cloud/clickstack
 
 ### 连接 MCP 客户端 {#managed-connecting-a-client}
 
-在 ClickHouse Observability 服务中打开 **Team Settings → API &amp; Agents**，即可复制适用于 MCP 客户端的配置。生成的配置包含服务 ID，确保请求发送到该服务。
+在 ClickHouse Observability 服务中打开 **团队设置 → AI agents**，即可复制适用于 MCP 客户端的配置。生成的配置包含服务 ID，确保请求发送到该服务。
 
 您也可以使用下方任一示例。连接时，客户端会提示您完成 OAuth 身份验证。
 
@@ -112,11 +112,9 @@ https://mcp.clickhouse.cloud/clickstack
 
 ### 使用 API key 进行身份验证 {#managed-api-key-authentication}
 
-<Warning>
-  全托管的 ClickHouse Observability 服务暂不支持 API key 身份验证，相关支持已在规划中。在此之前，请通过 [OAuth](#managed-connecting-a-client) 连接全托管服务。
-</Warning>
-
 如果您的 MCP 客户端运行在远程或无头主机上，不便使用基于浏览器的 OAuth 流程，请改用 [ClickHouse Cloud API 密钥](/zh/cloud/manage/openapi) 进行身份验证。其工作方式与 [ClickHouse Cloud MCP 服务器的 API key 身份验证](/zh/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication)相同。
+
+启用远程 MCP 服务器后，服务中的 **团队设置 → AI agents** 页面会显示 **Connect with an API key** 部分，引导您完成上述步骤，并提供所需页面的链接。
 
 <Steps>
   <Step title="创建 API key" id="api-key-create">
@@ -130,25 +128,39 @@ https://mcp.clickhouse.cloud/clickstack
       ClickStack MCP API key 不支持针对特定地址的 IP 允许列表。请将该 key 的 IP 访问设置为 **Allow access from anywhere** (`0.0.0.0/0`) 。
     </Warning>
 
-    如需改用 [`clickhousectl`](/zh/concepts/features/interfaces/cli) 创建 key，请先查找角色 ID，然后创建允许从任意位置访问的 key。`clickhousectl` 需要使用一个已有的、具备创建 key 权限的 API key：
+    如需改用 [`clickhousectl`](/zh/concepts/features/interfaces/cli) 创建 key，请先查找角色 ID，然后创建允许从任意位置访问的 key。`clickhousectl` 需要使用一个具备创建 key 权限的 API key (可以是已有的 key，也可以是通过 `clickhousectl cloud access request --purpose "Create ClickStack MCP API key"` 获取的限定范围的 key) ：
 
     ```bash
-    clickhousectl cloud org role list
-    clickhousectl cloud key create --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
+    clickhousectl cloud org role list --org <org_id_or_name>
+    clickhousectl cloud key create --org <org_id_or_name> --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
     ```
 
-    该命令仅会输出一次新的 key ID 和 secret，请将其保存到您的机密信息管理器中。如果不指定 `--ip-allow`，该 key 的 IP 允许列表将为空，从而拒绝所有访问。
+    如果您已通过 `clickhousectl cloud use --org <org_id_or_name>` 为项目固定了组织，则可以省略 `--org`。该命令仅会输出一次新的 key ID 和 secret，请将其保存到您的机密信息管理器中。如果不指定 `--ip-allow`，该 key 的 IP 允许列表将为空，从而拒绝所有访问。
   </Step>
 
   <Step title="启用通用查询 API 端点" id="api-key-query-endpoint">
-    MCP 服务器通过服务的通用查询 API 端点代表 API key 执行查询。请在 MCP 客户端所连接的服务上完成以下一次性配置：
+    MCP 服务器通过服务的通用查询 API 端点代表 API key 执行查询。请在 MCP 客户端所连接的服务上完成以下一次性配置。具体配置位置取决于您的部署方式。
 
-    1. 确保服务处于唤醒状态，然后打开 **Settings** &gt; **Query API Endpoints**。
-    2. 开启 **Allow use of Query API Endpoints**。
-    3. 如果尚无通用端点，请选择 **Enable generic query API Endpoint**。选择上一步创建的 API key，再选择一个对您的可观测性数据具有读取权限的数据库角色，然后创建该端点。
-    4. 如果已有通用端点，请编辑该端点，将该 API key 添加到其允许的 key 列表中。
+    <Tabs>
+      <Tab title="全托管" id="api-key-query-endpoint-fully-managed">
+        ClickHouse Cloud 控制台不会显示全托管 ClickHouse Observability 服务的服务设置，因此需要在 ClickStack 中管理该端点：
 
-    端点的数据库角色决定了该 API key 可以查询哪些内容。仅凭组织和服务权限无法替代端点与 API key 的绑定。
+        1. 在您的服务中打开 **Team Settings → AI agents**，然后转到 **Connect with an API key**。
+        2. 开启 **Query API endpoint**。
+        3. 选择上一步创建的 API key，然后保存。
+
+        列表中仅显示对该服务具有 **View and Manage ClickStack API** 权限的 API 密钥。ClickStack 始终以只读方式创建该端点，因此无需选择数据库角色。该端点至少需要绑定一个 API key。如需移除该端点，请关闭 **Query API endpoint** 并确认。
+      </Tab>
+
+      <Tab title="自管理" id="api-key-query-endpoint-self-managed">
+        1. 确保服务处于唤醒状态，然后在 ClickHouse Cloud 控制台中打开 **Settings** &gt; **Query API Endpoints**。
+        2. 开启 **Allow use of Query API Endpoints**。
+        3. 如果尚无通用端点，请选择 **Enable generic query API Endpoint**。选择上一步创建的 API key，再选择一个对您的可观测性数据具有读取权限的数据库角色，然后创建该端点。
+        4. 如果已有通用端点，请编辑该端点，将该 API key 添加到其允许的 key 列表中。
+
+        端点的数据库角色决定了该 API key 可以查询哪些内容。仅凭组织和服务权限无法替代端点与 API key 的绑定。
+      </Tab>
+    </Tabs>
   </Step>
 
   <Step title="生成 Authorization 请求头值" id="api-key-header">
@@ -174,7 +186,7 @@ https://mcp.clickhouse.cloud/clickstack
     * **请求头：** `Authorization: Basic <BASE64_KEY_ID_AND_SECRET>` (即 `CH_AUTH` 的值)
     * **OAuth：** 如果您的客户端默认尝试使用 OAuth，请将其禁用
 
-    使用 API key 身份验证时必须提供服务 ID。与 OAuth 不同，此方式不会回退到默认服务，因此未提供服务 ID 的请求将会失败。您也可以使用 `x-service-id: <YOUR_SERVICE_ID>` 请求头来代替 `serviceId` 查询参数。服务 ID 可从服务的 **Team Settings → API &amp; Agents** 中复制，也可从 ClickHouse Cloud 控制台中的服务 URL 获取。
+    使用 API key 身份验证时必须提供服务 ID。与 OAuth 不同，此方式不会回退到默认服务，因此未提供服务 ID 的请求将会失败。您也可以使用 `x-service-id: <YOUR_SERVICE_ID>` 请求头来代替 `serviceId` 查询参数。如需复制已填好服务 ID 的 URL，请在服务中打开 **Team Settings → AI agents**，然后进入 **Connect with an API key**。您也可以从 ClickHouse Cloud 控制台中的服务 URL 复制服务 ID。
   </Step>
 </Steps>
 
@@ -227,13 +239,12 @@ MCP 客户端使用 API key 创建的仪表盘、告警和保存的搜索将归�
   * 确认该 key 的角色包含该服务的 **View and Manage ClickStack API** 权限。
   * 确认该 key 的 IP 访问设置为 **Allow access from anywhere** (`0.0.0.0/0`) 。目前不支持仅限特定 IP 地址访问的 key。
   * 确认该 key 有权访问该组织和服务。
-  * 确认该服务是 ClickHouse Cloud 服务，而非全托管的 ClickHouse Observability 服务，后者目前尚不支持 API 密钥。
 </Accordion>
 
 <Accordion title="客户端已通过 API key 连接，但查询失败">
   * 通过 `serviceId` 查询参数或 `x-service-id` 请求头传入服务 ID。使用 API 密钥时必须提供该值。
-  * 检查该服务是否已开启 **Allow use of Query API Endpoints**，以及通用查询 API 端点是否包含同一个 API key。
-  * 确认该端点的数据库角色对您的可观测性数据具有读取权限。
+  * 对于全托管的 ClickHouse Observability，请检查 **团队设置 → AI agents** 中 **Connect with an API key** 下的 **Query API endpoint** 是否已开启，并确认选中的是同一个 API key。如果列表中没有该 key，请为其角色添加该服务的 **View and Manage ClickStack API** 权限。
+  * 对于 Self-managed ClickHouse Observability，请检查该服务是否已开启 **Allow use of Query API Endpoints**，以及通用查询 API 端点是否包含同一个 API key。同时确认该端点的数据库角色对您的可观测性数据具有读取权限。
 </Accordion>
 
 <Accordion title="MCP 已启用，但客户端无法连接">

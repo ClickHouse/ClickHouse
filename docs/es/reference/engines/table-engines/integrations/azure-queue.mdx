@@ -130,6 +130,24 @@ SELECT * FROM stats ORDER BY key;
 
 Para obtener más información sobre las columnas virtuales, consulte [aquí](/es/reference/engines/table-engines/index#table_engines-virtual_columns).
 
+## Seguridad SQL {#sql-security}
+
+La tabla analiza en segundo plano los datos que consume con los privilegios de su definidor, del mismo modo que una [vista materializada](/es/reference/statements/create/view#sql_security) ejecuta su consulta. Esto es importante para los formatos que evalúan expresiones, como `Values`. La cláusula se indica después del motor y sus ajustes:
+
+```sql
+CREATE TABLE t (...) ENGINE = AzureQueue(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — los datos se analizan con el acceso del definidor. La configuración de formato proviene de la tabla y del servidor, no del perfil de configuración del definidor, por lo que los mismos datos se analizan de la misma manera sea cual sea el definidor.
+* `SQL SECURITY INVOKER` — los datos se analizan sin usuario, ya que nadie invoca el consumo en segundo plano, por lo que las expresiones SQL que contengan, como en el formato `Values`, no se interpretan: solo se aceptan literales.
+* `SQL SECURITY NONE` no es compatible.
+
+Una tabla sin la cláusula, como las creadas antes de la versión 26.12, analiza los datos sin usuario, igual que con `SQL SECURITY INVOKER`. Una tabla nueva recibe la cláusula de forma predeterminada solo si el ajuste del servidor [`apply_default_sql_security_to_streaming_tables`](/es/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) está habilitado: en ese caso recibe [`default_streaming_table_sql_security`](/es/reference/settings/session-settings/default#default_streaming_table_sql_security), que es `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Un `SELECT` directo sobre la tabla analiza los datos con los privilegios del usuario que lo ejecuta. `ALTER TABLE ... MODIFY SQL SECURITY` cambia la cláusula. No se puede eliminar un usuario mientras sea el definidor de una tabla, salvo que se trate de una tabla en una base de datos `Ordinary`, que en ese caso deja de consumir. Un servidor de la versión 26.11 o anterior no puede cargar una tabla con la cláusula.
+
+Una tabla no puede tener un definidor si toma el origen de los datos (como la dirección, el topic o la ruta), el formato o el esquema de una [colección con nombre](/es/reference/statements/create/named-collection): establézcalos en la definición de la tabla, de modo que `ALTER NAMED COLLECTION` no pueda cambiar lo que se analiza en nombre del definidor. Una tabla almacenada con un definidor que los toma de la colección se carga, pero analiza los datos sin usuario.
+
 ## Introspección {#introspection}
 
 Habilite el registro de la tabla mediante la configuración de tabla `enable_logging_to_queue_log=1`.

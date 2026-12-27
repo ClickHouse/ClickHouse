@@ -155,9 +155,9 @@ O JOIN por loop aninhado em blocos executa um JOIN cuja cláusula `ON` não cont
 
 **Limitações.** O custo cresce com o produto das contagens de linhas das duas tabelas. Ele é ordens de magnitude mais caro do que um hash join sobre os mesmos dados. Para mais detalhes sobre a semântica de rigor, consulte [JOIN com uma condição ON arbitrária](/pt-BR/reference/statements/select/join#join-with-an-arbitrary-on-condition).
 
-## Tipos de JOIN compatíveis por algoritmo {#supported-join-types-per-algorithm}
+## Tipos de junção compatíveis por algoritmo {#supported-join-types-per-algorithm}
 
-A tabela a seguir lista os tipos de JOIN compatíveis com cada algoritmo para cada valor de rigor. Ela foi elaborada com base nas verificações de suporte do código-fonte do ClickHouse. Uma célula vazia indica que o rigor não é suportado.
+A tabela a seguir lista os tipos de junção compatíveis com cada algoritmo para cada valor de rigor. Ela foi elaborada com base nas verificações de suporte do código-fonte do ClickHouse. Uma célula vazia indica que o rigor não é suportado.
 
 | Algoritmo                                           | `ALL`                            | `ANY`                    | `SEMI`          | `ANTI`          | `ASOF`          |
 | --------------------------------------------------- | -------------------------------- | ------------------------ | --------------- | --------------- | --------------- |
@@ -172,7 +172,7 @@ A tabela a seguir lista os tipos de JOIN compatíveis com cada algoritmo para ca
 As seguintes regras também se aplicam:
 
 * JOINs `ANY FULL` são rejeitados antes da seleção do algoritmo, independentemente do algoritmo.
-* JOINs `ASOF` são suportados apenas por `hash` e `full_sorting_merge`. O `parallel_full_sorting_merge` executa um JOIN `ASOF` como um único JOIN `full_sorting_merge`.
+* JOINs `ASOF` são suportados apenas por `hash` e `full_sorting_merge`. O `parallel_full_sorting_merge` executa um JOIN `ASOF` como `full_sorting_merge`. A partir da versão 27.1, `query_plan_join_shard_by_pk_ranges` também divide um JOIN `ASOF`, considerando apenas as suas chaves de igualdade.
 * O `partial_merge` só suporta JOINs `RIGHT` e `FULL` com rigor `ALL`.
 * A execução alternativa por loops aninhados em blocos não suporta JOINs `ASOF`, `PASTE` nem `ANY FULL`.
 * Somente `hash` e seu alias `parallel_hash` suportam múltiplas chaves de junção combinadas com `OR` na cláusula `ON`. O valor `auto` executa esses JOINs com `hash`.

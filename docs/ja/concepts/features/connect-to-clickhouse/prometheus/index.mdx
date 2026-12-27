@@ -54,20 +54,21 @@ ClickHouse のメイン HTTP ポート上に、プレフィックスでリクエ
 
 `<defaults/>` は、`/ping` などのエンドポイントや SQL リクエスト向けの組み込みハンドラーをそのまま維持します。上記のプレフィックスを設定すると、次のエンドポイントが 1 つのハンドラーで公開されます。
 
-| エンドポイント                                  | 用途                        |
-| ---------------------------------------- | ------------------------- |
-| `/prometheus/api/v1/write`               | Prometheus リモート書き込み       |
-| `/prometheus/api/v1/read`                | Prometheus リモート読み取り       |
-| `/prometheus/api/v1/query`               | インスタント PromQL クエリ         |
-| `/prometheus/api/v1/query_range`         | 範囲 PromQL クエリ             |
-| `/prometheus/api/v1/format_query`        | PromQL 式 のフォーマット |
-| `/prometheus/api/v1/series`              | 系列のメタデータ                  |
-| `/prometheus/api/v1/labels`              | ラベル名                      |
-| `/prometheus/api/v1/label/<name>/values` | ラベル値                      |
-| `/prometheus/api/v1/metadata`            | メトリクスファミリーのメタデータ          |
-| `/prometheus/api/v1/federate`            | 最新サンプルのフェデレーション           |
+| エンドポイント                                  | 用途                      |
+| ---------------------------------------- | ----------------------- |
+| `/prometheus/api/v1/write`               | Prometheus リモート書き込み     |
+| `/prometheus/api/v1/read`                | Prometheus リモート読み取り     |
+| `/prometheus/api/v1/query`               | インスタント PromQL クエリ       |
+| `/prometheus/api/v1/query_range`         | 範囲 PromQL クエリ           |
+| `/prometheus/api/v1/format_query`        | PromQL 式 のフォーマット        |
+| `/prometheus/api/v1/features`            | PromQL のケーパビリティのディスカバリー |
+| `/prometheus/api/v1/series`              | 系列のメタデータ                |
+| `/prometheus/api/v1/labels`              | ラベル名                    |
+| `/prometheus/api/v1/label/<name>/values` | ラベル値                    |
+| `/prometheus/api/v1/metadata`            | メトリクスファミリーのメタデータ        |
+| `/prometheus/api/v1/federate`            | 最新サンプルのフェデレーション         |
 
-この例では、ハンドラーに `database` と `table` を指定していません。そのため、各リクエストで `table` クエリパラメータを指定する必要があります (ただし `/format_query` は、指定された PromQL 式 をパースするだけでテーブルを必要としないため対象外です) 。あわせて `database` を指定するか、`prometheus.metrics` のような修飾付きテーブル名を使用することもできます。データベースを省略した場合は `default` が使用されます。これにより、1 つのハンドラーで複数の `TimeSeries` テーブルを扱えます。
+この例では、ハンドラーに `database` と `table` を指定していません。そのため、各リクエストで `table` クエリパラメーターを指定する必要があります (ただし `/format_query` と `/features` はテーブルを必要としないため対象外です) 。あわせて `database` を指定するか、`prometheus.metrics` のような修飾付きテーブル名を使用することもできます。データベースを省略した場合は `default` が使用されます。これにより、1 つのハンドラーで複数の `TimeSeries` テーブルを扱えます。
 
 すべてのリクエストで 1 つの固定テーブルを使用する場合は、ハンドラーでそのテーブルを設定します。
 
@@ -79,15 +80,15 @@ ClickHouse のメイン HTTP ポート上に、プレフィックスでリクエ
 </handler>
 ```
 
-ハンドラーで設定したテーブルは、リクエストパラメータでオーバーライドできません。
+ハンドラーで設定したテーブルは、リクエストパラメーターでオーバーライドできません。
 
 ルーティングとハンドラーの設定:
 
 | 名前           | デフォルト | 説明                                                                                                                              |
 | ------------ | ----- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `url_prefix` | なし    | 設定したプレフィックスで始まるすべてのリクエストパスに一致するルールフィルタです。                                                                                       |
-| `table`      | なし    | `TimeSeries` テーブルの名前です。省略した場合は、リクエストで `table` クエリパラメータを指定する必要があります。設定する名前にはデータベース名を含めることができます。                                  |
-| `database`   | なし    | テーブルが属するデータベースです。リクエストでクエリパラメータとして指定することもできます。省略した場合、ClickHouse は修飾名で指定された `table` 値のデータベースを使用し、それもない場合は `default` にフォールバックします。 |
+| `table`      | なし    | `TimeSeries` テーブルの名前です。省略した場合は、リクエストで `table` クエリパラメーターを指定する必要があります。設定する名前にはデータベース名を含めることができます。                                  |
+| `database`   | なし    | テーブルが属するデータベースです。リクエストでクエリパラメーターとして指定することもできます。省略した場合、ClickHouse は修飾名で指定された `table` 値のデータベースを使用し、それもない場合は `default` にフォールバックします。 |
 
 ### TimeSeries テーブルを作成する {#create-a-timeseries-table}
 
@@ -218,10 +219,10 @@ datasources:
 
 Grafana は、このベースURLの末尾に `/api/v1/query` または `/api/v1/query_range` を付加し、各リクエストに `customQueryParameters` を追加します。
 
-`httpMethod: POST` を指定すると、Grafana はクエリパラメータをリクエストボディで送信します。ClickHouse はリクエストボディと URLクエリ文字列の両方を読み取るため、この場合も `customQueryParameters` は適用されます。URL には長さの上限があるため、長い PromQL 式には `POST` を使用してください。
+`httpMethod: POST` を指定すると、Grafana はクエリパラメーターをリクエストボディで送信します。ClickHouse はリクエストボディと URLクエリ文字列の両方を読み取るため、この場合も `customQueryParameters` は適用されます。URL には長さの上限があるため、長い PromQL 式には `POST` を使用してください。
 
 <Note>
-  実装されているのは、クエリエンドポイント `/api/v1/query`、`/api/v1/query_range`、`/api/v1/format_query`、メタデータエンドポイント `/api/v1/series`、`/api/v1/labels`、`/api/v1/label/<name>/values`、`/api/v1/metadata`、および [フェデレーション](#federation) エンドポイント `/api/v1/federate` のみです。`/api/v1/series` には少なくとも 1 つの `match[]` 系列セレクターが必要です。任意の `start`、`end`、`limit` パラメータをサポートし、各セレクターに一致した系列のユニオンを返します。`/api/v1/labels` は同じパラメータを受け付けますが、`match[]` は任意です。一致した系列 (セレクターが指定されていない場合はすべての系列) のラベル名をソート済みで返します。`/api/v1/label/<name>/values` は `/api/v1/labels` と同じパラメータを受け付け、1 つのラベルの値をソート済みで返します。`<name>` には、`[a-zA-Z0-9_]` 以外の文字を含むラベル名に対して、Prometheus の `U__...` エスケープ処理を任意で使用できます。これらのエンドポイントにより、Grafana の Prometheus データソースがラベルの閲覧、テンプレート変数、クエリビルダーの自動補完に使用する機能をカバーしています。
+  実装されているのは、クエリエンドポイント `/api/v1/query`、`/api/v1/query_range`、`/api/v1/format_query`、メタデータエンドポイント `/api/v1/series`、`/api/v1/labels`、`/api/v1/label/<name>/values`、`/api/v1/metadata`、[フェデレーション](#federation) エンドポイント `/api/v1/federate`、およびケーパビリティエンドポイント `/api/v1/features` のみです。`/api/v1/series` には少なくとも 1 つの `match[]` 系列セレクターが必要です。任意の `start`、`end`、`limit` パラメーターをサポートし、各セレクターに一致した系列のユニオンを返します。`/api/v1/labels` は同じパラメーターを受け付けますが、`match[]` は任意です。一致した系列 (セレクターが指定されていない場合はすべての系列) のラベル名をソート済みで返します。`/api/v1/label/<name>/values` は `/api/v1/labels` と同じパラメーターを受け付け、1 つのラベルの値をソート済みで返します。`<name>` には、`[a-zA-Z0-9_]` 以外の文字を含むラベル名に対して、Prometheus の `U__...` エスケープ処理を任意で使用できます。これらのエンドポイントにより、Grafana の Prometheus データソースがラベルの閲覧、テンプレート変数、クエリビルダーの自動補完に使用する機能をカバーしています。
 </Note>
 
 ### SQL のエントリーポイント {#sql-entry-points}

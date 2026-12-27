@@ -238,19 +238,22 @@ Vous pouvez également récupérer directement depuis l’interface des profils 
   Cette section s’applique aux versions 26.2 et ultérieures.
 </Note>
 
-La table système `system.jemalloc_profile_text` vous permet de récupérer et d’afficher le profil du tas jemalloc actuel directement depuis SQL, sans nécessiter d’outils externes ni d’écriture préalable sur disque.
+La table système `system.jemalloc_profile_text` vous permet de récupérer et d’afficher le profil du tas jemalloc actuel directement depuis SQL, sans nécessiter d’outils externes ni de vidage préalable sur disque.
 
-La table comporte une seule colonne :
+La table comporte une seule colonne :
 
-| Colonne | Type   | Description                                 |
-| ------- | ------ | ------------------------------------------- |
+| Colonne | Type   | Description                                |
+| ------- | ------ | ------------------------------------------ |
 | `line`  | String | Ligne du profil du tas jemalloc symbolisé. |
 
-Vous pouvez interroger la table directement — il n’est pas nécessaire de vider au préalable un profil du tas sur disque :
+Vous pouvez interroger la table directement — il n’est pas nécessaire d’effectuer au préalable le vidage d’un profil du tas sur disque :
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
+SETTINGS allow_introspection_functions = 1
 ```
+
+La lecture de la table nécessite le privilège `SYSTEM JEMALLOC`. Les formats `symbolized` et `collapsed` requièrent en outre le privilège `INTROSPECTION` ainsi que le paramètre [`allow_introspection_functions`](/fr/reference/settings/session-settings/allow#allow_introspection_functions), car ils contiennent des noms de symboles.
 
 ### Format de sortie {#output-format}
 
@@ -271,7 +274,7 @@ Pour obtenir une sortie symbolisée :
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
-SETTINGS jemalloc_profile_text_output_format = 'symbolized'
+SETTINGS jemalloc_profile_text_output_format = 'symbolized', allow_introspection_functions = 1
 ```
 
 ### Paramètres supplémentaires {#fetching-heap-profiles-settings}
@@ -279,18 +282,18 @@ SETTINGS jemalloc_profile_text_output_format = 'symbolized'
 * `jemalloc_profile_text_symbolize_with_inline` (Bool, par défaut : `true`) — Indique s’il faut inclure les frames inline lors de la symbolisation. Désactiver cette option accélère considérablement la symbolisation, mais réduit la précision, car les appels de fonctions inline n’apparaîtront pas dans les piles d’appels. Affecte uniquement les formats `symbolized` et `collapsed`.
 * `jemalloc_profile_text_collapsed_use_count` (Bool, par défaut : `false`) — Lors de l’utilisation du format `collapsed`, agrège par nombre d’allocations plutôt que par octets.
 
-### Exemple : générer un flame graph à partir d’une requête SQL {#example-flamegraph-from-sql}
+### Exemple : générer un flame graph à partir d’une requête SQL {#example-flamegraph-from-sql}
 
-Comme le format de sortie par défaut est `collapsed`, vous pouvez rediriger directement la sortie vers FlameGraph :
+Comme le format de sortie par défaut est `collapsed`, vous pouvez rediriger directement la sortie vers FlameGraph :
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
 ```
 
-Pour générer un flame graph en fonction du nombre d’allocations plutôt que des octets :
+Pour générer un flame graph en fonction du nombre d’allocations plutôt que des octets :
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
 ```
 
 ## Analyser la fragmentation depuis SQL {#analyzing-fragmentation-from-sql}

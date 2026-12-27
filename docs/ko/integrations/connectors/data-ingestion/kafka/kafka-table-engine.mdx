@@ -43,7 +43,7 @@ Kafka 테이블 엔진을 사용하면 ClickHouse가 Kafka 토픽에서 직접 �
   </Step>
 
   <Step title="ClickHouse 구성하기" id="2-configure-clickhouse">
-    보안이 적용된 Kafka에 연결하는 경우 이 단계가 필요합니다. 이러한 설정은 SQL DDL 명령으로 전달할 수 없으므로 ClickHouse `config.xml`에서 구성해야 합니다. 여기서는 SASL로 보호된 인스턴스에 연결한다고 가정합니다. Confluent Cloud와 연동할 때는 이 방법이 가장 간단합니다.
+    보안이 적용된 Kafka에 연결하는 경우 이 단계가 필요합니다. 여기서는 SASL로 보호된 인스턴스에 연결한다고 가정합니다. Confluent Cloud와 연동할 때는 이 방법이 가장 간단합니다.
 
     ```xml
     <clickhouse>
@@ -52,9 +52,12 @@ Kafka 테이블 엔진을 사용하면 ClickHouse가 Kafka 토픽에서 직접 �
            <sasl_password>password</sasl_password>
            <security_protocol>sasl_ssl</security_protocol>
            <sasl_mechanisms>PLAIN</sasl_mechanisms>
+           <bootstrap_servers>kafka_host:9092</bootstrap_servers>
        </kafka>
     </clickhouse>
     ```
+
+    27.1 버전부터 `<kafka>` 섹션의 SASL 사용자 이름과 비밀번호는 이 섹션의 `<bootstrap_servers>`에 지정된 브로커에만 사용됩니다. 이 브로커는 명명된 컬렉션을 사용하지 않는 모든 Kafka 테이블(Kafka Table)의 브로커 목록을 대체합니다. 테이블을 다른 브로커에 연결하려면 명명된 컬렉션을 사용하십시오. `<kafka>`에 `<bootstrap_servers>`가 없으면, 브로커를 직접 지정하는 테이블은 해당 테이블의 `SETTINGS`에 `kafka_sasl_username`과 `kafka_sasl_password`도 함께 지정해야 합니다.
 
     위 스니펫을 `conf.d/` 디렉터리 아래의 새 파일에 넣거나 기존 설정 파일에 병합합니다. 구성할 수 있는 설정은 [여기](/ko/reference/engines/table-engines/integrations/kafka#configuration)를 참조하십시오.
 

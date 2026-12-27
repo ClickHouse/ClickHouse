@@ -1,0 +1,470 @@
+---
+description: '클라우드 API로 Schema Advisor 변경을 실행합니다. 계획을 생성하고 측정한 뒤, 각 단계를 승인한 경우에만 적용합니다.'
+sidebarTitle: 'API 사용'
+slug: /cloud/features/ai-ml/schema-advisor-api
+title: 'API로 Schema Advisor 사용하기'
+doc_type: 'guide'
+keywords: ['Schema Advisor', 'Cloud API', 'OpenAPI', 'impact analysis', 'schema change', 'private preview']
+---
+
+import { PrivatePreviewBadge } from '/snippets/ko/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx';
+
+<PrivatePreviewBadge />
+
+클라우드 콘솔에서 [Schema Advisor](/ko/products/cloud/features/ai-ml/schema-advisor)로 수행할 수 있는 모든 작업은 클라우드 API로도 수행할 수 있습니다.
+이 가이드에서는 [Schema Advisor 흐름](#how-to-make-a-schema-change)의 순서에 따라 각 API 호출을 안내합니다.
+워크플로는 자동으로 다음 단계로 넘어가지 않으므로, `apply`를 명시적으로 호출하기 전까지는 프로덕션 테이블이 전혀 변경되지 않습니다.
+
+Schema Advisor를 처음 사용한다면 각 단계의 역할을 파악할 수 있도록 [콘솔 가이드](/ko/products/cloud/features/ai-ml/schema-advisor)를 먼저 읽어 보시기 바랍니다. 이 페이지에서는 스크립트나 에이전트로 이러한 단계를 실행하는 방법을 중점적으로 다룹니다.
+
+<Warning>
+  Schema Advisor는 비공개 프리뷰 단계이고 이 엔드포인트는 베타 상태이므로 API가 변경될 수 있습니다. 이 기능에는 표준 ClickHouse Cloud SLA가 적용되지 않습니다.
+  `apply`를 호출하면 프로덕션 테이블이 변경된다는 점에 유의하십시오.
+</Warning>
+
+## 시작하기 전에 {#before-you-start}
+
+다음 항목이 필요합니다.
+
+* **Schema Advisor 액세스.** 조직에서 [액세스를 요청](/ko/products/cloud/features/ai-ml/schema-advisor#request-access)해야 합니다. 액세스가 활성화되기 전에는 엔드포인트가 작동하지 않습니다.
+* **조직의 AI 기능 활성화.** Schema Advisor는 AI 기능이므로, AI 기능이 비활성화되어 있으면 엔드포인트가 `403`을 반환합니다.
+* **변경하려는 서비스와 같은 조직에 속한 [API Key](/ko/cloud/manage/openapi)**. 이 키에는 아래 표의 권한이 있어야 합니다. Organization Admin 및 Service Admin 역할에는 기본적으로 두 권한이 모두 있으며, Service reader는 조회만 할 수 있습니다.
+* **`ephemeral` 서비스에서 [영향 분석](#run-impact-analysis)을 실행하려면 추가 권한 2개:** `control-plane:organization:create-service` 및 `control-plane:service:manage-backups`가 필요합니다. Schema Advisor가 최신 백업에서 임시 서비스를 생성하기 때문입니다. `source` 서비스에서 실행할 때는 이 권한이 필요하지 않습니다.
+* **키의 IP 허용 목록에 포함된 요청 주소**(IP 허용 목록을 설정한 경우). 다른 주소에서 보낸 요청에는 `403`이 반환됩니다.
+
+| 호출               | 권한(permission)                                |
+| ---------------- | --------------------------------------------- |
+| `GET`            | `control-plane:service:view-schema-advisor`   |
+| `POST` 및 `PATCH` | `control-plane:service:manage-schema-advisor` |
+
+모든 요청은 `https://api.clickhouse.cloud`로 전송되며, 키 ID를 사용자 이름으로, 키 시크릿을 비밀번호로 사용하는 [HTTP 기본 인증](/ko/cloud/manage/openapi) 방식을 사용합니다.
+응답은 엔벌로프로 감싸져 있으며, 실제로 필요한 데이터는 `result`에 들어 있습니다. 문제가 발생하면 그 대신 `error` 메시지가 반환되고, 요청의 필드가 유효하지 않은 경우에는 `issues` 목록도 함께 반환됩니다.
+문의할 사항이 있는 응답은 `requestId`를 보관해 두십시오. 지원팀이 해당 요청을 찾는 데 도움이 됩니다.
+
+각 엔드포인트의 모든 필드는 [Schema Advisor API 참조](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)를 참고하십시오.
+
+## 스키마 변경(Schema Change) 방법 {#how-to-make-a-schema-change}
+
+```mermaid
+flowchart TD
+    Start["Recommendation or prompt"]
+    Plan["Generate a plan and poll"]
+    Review["Approve unresolved issues, if asked"]
+    Bench["Impact analysis, optional"]
+    Mode{"finalization.mode"}
+    Promote["Copy the table, full table rebuild only"]
+    Apply["Apply the SQL from the latest GET"]
+    Materialize["Materialize existing data"]
+    Cleanup["Drop the sandbox tables"]
+
+    Start --> Plan --> Review --> Bench --> Mode
+    Review --> Mode
+    Mode -->|"cutover (full table rebuild)"| Promote --> Apply
+    Mode -->|"in_place (ALTER TABLE)"| Apply
+    Apply -->|"adds an index or a projection"| Materialize --> Cleanup
+    Apply --> Cleanup
+```
+
+영향 분석은 선택 사항이지만 수행하는 것을 권장합니다. 영향 분석은 운영 환경에 변경 사항을 적용하기 전에, 가장 자주 실행되는 쿼리가 표본(sample)에서 어떤 성능을 보이는지 비교합니다.
+
+변경 사항의 배포 방식은 [콘솔](/ko/products/cloud/features/ai-ml/schema-advisor#deploy-a-change)과 마찬가지로 계획에 따라 달라집니다. API는 이를 계획의 최종화 `mode`로 알려 줍니다.
+
+* **전체 테이블 재구축(Full Table Rebuild)** (`mode`가 `cutover`): Schema Advisor는 새 스키마(schema)로 새 테이블을 빌드하고 데이터를 복사한 다음, [`EXCHANGE TABLES`](/ko/sql-reference/statements/exchange)를 사용해 기존 테이블과 스왑합니다. 정렬 순서(sort order)나 프라이머리 키 변경이 이 방식으로 수행됩니다.
+* **`ALTER TABLE`** (`mode`가 `in_place`): Schema Advisor는 재구축 없이 운영 중인 테이블을 직접 변경합니다. 인덱스나 프로젝션(projection) 추가가 이 방식으로 수행됩니다.
+
+프리뷰 기간에는 일부 테이블을 배포할 수 없습니다. 해당 목록은 [제한 사항](/ko/products/cloud/features/ai-ml/schema-advisor#limitations)을 참조하십시오.
+
+### 호출 순서 {#the-calls-in-order}
+
+전체 호출 과정을 한눈에 정리하면 다음과 같습니다. `$SA`는 `https://api.clickhouse.cloud/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor`를 나타냅니다.
+
+```plaintext
+# 1. Start. 202. Save result.planId.
+#    To start from a recommendation, list them first. tableName is optional.
+GET   $SA/recommendations[?tableName=<table>]
+POST  $SA/recommendations/{recommendationId}/plans
+POST  $SA/plans                                          {"prompt","table","database"}
+
+# 2. Poll until ready, plan_waiting_for_approval, or plan_failed.
+GET   $SA/plans/{planId}
+
+# 3. Only when the status is plan_waiting_for_approval.
+PATCH $SA/plans/{planId}/status                          {"command":"approve"}
+
+# 4. Optional. 202. Poll the benchmark until completed. ephemeral needs create-service and manage-backups.
+#    The plain list shows the plan's runs, if you lose a benchmarkId.
+POST  $SA/plans/{planId}/benchmarks                      {"target":"source"|"ephemeral"}
+GET   $SA/plans/{planId}/benchmarks/{benchmarkId}
+GET   $SA/plans/{planId}/benchmarks
+
+# 5. Full table rebuild (cutover) only. Poll until the promotion is completed.
+POST  $SA/plans/{planId}/promotion                       {}
+GET   $SA/plans/{planId}/promotion
+
+# 6. Read applySql, then send that exact string back.
+GET   $SA/plans/{planId}/finalization
+PATCH $SA/plans/{planId}/finalization/status             {"command":"apply","expectedSql":"<applySql>"}
+
+# 7. ALTER TABLE (in_place) plans that add an index or a projection. Poll materialization.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"materialize","expectedSql":"<materializeSql>"}
+
+# 8. After the new schema has proven itself.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"cleanup","expectedSql":"<cleanupSql>"}
+```
+
+계획 ID를 잊어버렸다면 `GET $SA/plans`를 호출하십시오. 서비스의 계획 목록이 최신순으로 반환됩니다. 권장 사항 목록과 마찬가지로 `cursor`와 `limit`을 사용해 페이지 단위로 조회합니다.
+자세한 내용은 참고 문서의 [Schema Advisor 계획 목록 조회](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)를 참조하십시오.
+
+## 변수 설정 {#set-your-variables}
+
+아래 예시에서는 다음 변수를 사용하며, `jq`로 `result`에서 값을 추출합니다.
+
+```shell
+export KEY_ID="<key id>"
+export KEY_SECRET="<key secret>"
+export ORG_ID="<organization uuid>"
+export SERVICE_ID="<service uuid>"
+
+SA="https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID/schemaAdvisor"
+```
+
+## 계획 시작하기 {#start-a-plan}
+
+Schema Advisor의 권장 사항 중 하나를 바탕으로 시작하거나, 원하는 변경 사항이 이미 정해져 있다면 직접 설명할 수도 있습니다.
+
+### 권장 사항에서 시작하기 {#from-a-recommendation}
+
+어떤 테이블부터 살펴봐야 할지 미리 알 필요는 없습니다. 서비스의 모든 활성 권장 사항을 확인하려면 매개변수 없이 목록 조회를 호출하십시오.
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations"
+```
+
+목록은 페이지당 최대 100개씩 반환됩니다. 응답에 `nextCursor`가 포함되어 있으면 이 값을 `cursor`로 전달하여 다음 페이지를 가져오십시오.
+
+특정 테이블 하나만 조회하려면 `tableName`에 해당 테이블의 정확한 이름을 전달하십시오.
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations?tableName=sales_analysis"
+```
+
+각 권장 사항에는 `id`, 적용 대상 `tableName`, `kind`(예: `change_pk`), 권장 사항을 설명하는 `message`, 그리고 근거가 된 `queries`가 포함됩니다.
+적용할 권장 사항을 찾았다면 해당 권장 사항을 바탕으로 계획을 생성하십시오:
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations/$RECOMMENDATION_ID/plans"
+```
+
+권장 사항이 유용하지 않으면 `PATCH .../recommendations/{recommendationId}/status`에 `{"command":"dismiss"}`를 전송하여 해당 권장 사항을 해제할 수 있습니다.
+해제한 권장 사항은 목록에서 사라지지만 ID로 계속 조회할 수 있으며, `status`가 `dismissed`로 표시됩니다.
+자세한 내용은 참고 문서의 [테이블 권장 사항 조회](/products/cloud/api-reference/schema-advisor/schema-advisor-get-table-recommendation) 및 [테이블 권장 사항 상태 업데이트](/products/cloud/api-reference/schema-advisor/schema-advisor-recommendation-status-update)를 참조하십시오.
+
+### 프롬프트로 시작하기 {#from-a-prompt}
+
+변경 사항을 직접 설명하려면 `prompt`와 함께 이를 적용할 `table`을 전송하십시오. 두 값 모두 필수이며, `database`를 생략하면 기본값인 `default`가 사용됩니다.
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans" \
+  -d '{
+    "database": "default",
+    "table": "sales_analysis",
+    "prompt": "Change the primary key to match the filters we run most often"
+  }'
+```
+
+어느 방식이든 `result.planId`가 포함된 `202` 응답이 반환됩니다. 이후의 모든 호출에서 이 값을 사용하므로 `PLAN_ID`로 저장해 두십시오.
+자세한 내용은 참고 문서의 [Schema Advisor 계획 생성](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan) 및 [권장 사항으로 계획 생성](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan-from-recommendation)을 참조하십시오.
+
+## 계획 완료 대기 {#poll-until-the-plan-is-ready}
+
+계획을 생성하는 데는 시간이 다소 걸립니다. 계획의 상태를 보고 다음 작업을 판단할 수 있을 때까지 계획을 폴링하십시오:
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    planning)
+      sleep 5
+      ;;
+    ready|plan_waiting_for_approval|plan_failed|cancelled|dismissed)
+      printf '%s\n' "$BODY" | jq '.result | {status, title, errorMessage, errorCode, unresolvedIssues, support}'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+| `status`                    | 조치 사항                                                                     |
+| --------------------------- | ------------------------------------------------------------------------- |
+| `planning`                  | 계획이 아직 생성 중입니다. 계속 폴링하십시오.                                                |
+| `ready`                     | 계획에 차단 이슈가 없습니다. 영향 분석을 실행하거나 바로 배포 단계로 넘어가십시오.                           |
+| `plan_waiting_for_approval` | 검토 과정에서 해결하지 못한 이슈가 발견되었습니다. `unresolvedIssues`를 확인한 다음 계획을 승인하거나 해제하십시오. |
+| `plan_failed`               | 문제가 발생했습니다. `errorMessage`와 `errorCode`를 확인한 다음 새 계획을 시작하십시오.             |
+| `cancelled`                 | 계획 생성이 취소되었습니다. 새 계획을 시작하십시오.                                             |
+| `dismissed`                 | 다른 사용자가 콘솔 등에서 계획을 해제했습니다. 여전히 변경이 필요하다면 새 계획을 시작하십시오.                    |
+
+반복문은 상태가 `planning`인 동안에만 폴링을 계속하며, 5초 간격으로 최대 120회까지 검사합니다. 약 10분이 지나도 계획이 여전히 `planning` 상태이면 반복문이 중지되므로, 나중에 계획을 다시 확인하십시오.
+반복문이 `NO_STATUS`를 출력하면 응답이 계획이 아니라 오류라는 뜻입니다. 이때 반복문은 전체 응답 본문을 출력한 뒤 중지되므로 `error`를 확인할 수 있으며, 유효하지 않은 필드가 있다면 `issues`도 확인할 수 있습니다.
+
+계획이 생성되면 `recommendedSchema`에 제안된 테이블 정의(table definition)가 표시됩니다.
+`support` 필드를 보면 이 계획의 벤치마크와 배포가 가능한지 미리 알 수 있습니다. 둘 중 하나라도 `false`이면 해당 `reasons`에 그 이유가 나와 있으므로, 이후 호출이 실패하기 전에 미리 파악할 수 있습니다.
+자세한 내용은 참고 문서의 [Schema Advisor 계획 가져오기](/products/cloud/api-reference/schema-advisor/schema-advisor-get-plan)를 참조하십시오.
+
+## 계획 승인 또는 해제 {#approve-or-dismiss}
+
+계획의 상태가 `plan_waiting_for_approval`일 때만 계획을 승인하면 됩니다. 계획을 승인한다는 것은 `unresolvedIssues`를 확인했으며, 그럼에도 진행해도 된다고 판단했다는 의미입니다.
+각 이슈에는 `critical`, `warning`, `info` 중 하나의 `severity`가 지정됩니다. `critical` 이슈는 반드시 신중하게 검토하십시오. `critical` 이슈는 검토 결과 해당 변경이 이 테이블에 안전한지 확신할 수 없다는 뜻입니다.
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"approve"}'
+```
+
+진행하지 않으려면 대신 계획을 해제하십시오. 해제하면 계획 목록에서 해당 계획이 제거되고, 이 계획이 생성한 샌드박스 테이블도 모두 삭제됩니다.
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"dismiss"}'
+```
+
+참고 문서의 [Schema Advisor 계획 상태 업데이트](/products/cloud/api-reference/schema-advisor/schema-advisor-plan-status-update)를 참조하십시오.
+
+## 영향 분석 실행 {#run-impact-analysis}
+
+영향 분석은 테이블의 표본(sample)을 추출한 뒤, 가장 자주 실행되는 쿼리를 두 개의 사본에 재적용합니다. 하나는 원래 스키마(schema)를, 다른 하나는 권장 스키마를 사용합니다.
+이 단계는 선택 사항입니다. 승격(promotion)에는 완료된 벤치마크가 필요하지 않으므로, 계획을 이미 신뢰한다면 바로 배포 단계로 넘어가도 됩니다.
+
+벤치마크를 시작할 때 `target`으로 실행 위치를 선택하십시오.
+
+* `source`: 변경 대상 서비스에서 벤치마크를 실행합니다.
+* `ephemeral`: 최신 백업에서 복원한 임시 서비스에서 벤치마크를 실행하므로 운영 환경 서비스에 부하가 걸리지 않습니다. 이 옵션을 사용하려면 서비스에 백업이 있어야 합니다.
+
+<Note>
+  Schema Advisor가 사용자를 대신하여 임시 서비스를 생성하므로, `ephemeral`을 사용하려면 API Key에 서비스 생성 권한(permission)이 있어야 합니다. 즉, `control-plane:service:manage-schema-advisor` 외에도 조직에 대한 `control-plane:organization:create-service` 권한과 서비스에 대한 `control-plane:service:manage-backups` 권한이 필요합니다.
+  Organization Admin 역할에는 이 세 가지 권한이 모두 포함되어 있습니다. Service Admin 역할만 있는 키로는 서비스를 생성할 수 없으므로, 대신 `source`를 사용하거나 서비스 생성이 가능한 조직 역할을 추가하십시오.
+</Note>
+
+```shell
+RESP=$(curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/benchmarks" \
+  -d '{"target":"ephemeral"}')
+
+BENCHMARK_ID=$(printf '%s' "$RESP" | jq -r '.result.benchmarkId // empty')
+if [ -z "$BENCHMARK_ID" ]; then
+  printf '%s\n' "$RESP"
+else
+  echo "$BENCHMARK_ID"
+fi
+```
+
+실행이 시작되면 `202` 응답이 반환됩니다. 그런 다음 벤치마크가 완료될 때까지 폴링하십시오.
+
+```shell
+for attempt in $(seq 1 120); do
+  [ -n "$BENCHMARK_ID" ] || break
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" \
+    "$SA/plans/$PLAN_ID/benchmarks/$BENCHMARK_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    queued|creating_ephemeral_service|extracting_workload|materializing_data|tables_ready|running)
+      sleep 5
+      ;;
+    completed|failed|cancelled)
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+반복문은 벤치마크가 실행 중인 상태일 때만 폴링을 계속하며, 5초 간격으로 최대 120번까지 검사합니다.
+
+상태가 `completed`이면 `summaries`에서 두 스키마(schemas)를 나란히 비교합니다. 비교 항목은 지연 시간, 읽은 행 수, 읽은 바이트 수, 그리고 쿼리가 동일한 결과를 반환했는지 여부입니다.
+실행이 `failed`이면 `errorMessage`에서 원인을 확인할 수 있습니다. 실행이 실패하거나 취소된 후에는 새 실행을 시작할 수 있지만, 완료된 후에는 시작할 수 없습니다.
+
+아직 실행 중인 벤치마크를 중지하려면 `PATCH .../benchmarks/{benchmarkId}/status`에 `{"command":"cancel"}`을 전송하십시오. 상태가 `cancelled`로 바뀌기까지 잠시 시간이 걸릴 수 있습니다.
+
+`GET .../plans/{planId}/benchmarks`는 계획의 벤치마크 실행 목록을 반환하며, 다른 목록과 마찬가지로 `cursor`와 `limit`으로 페이지를 나눕니다. `benchmarkId`를 잃어버렸거나, 실패 또는 취소 후 새 실행을 시작하기 전에 이전 실행 내역을 확인하려는 경우에 유용합니다.
+
+자세한 내용은 참고 문서의 [Schema Advisor 계획 벤치마크 실행](/products/cloud/api-reference/schema-advisor/schema-advisor-start-benchmark), [Schema Advisor 벤치마크 목록 조회](/products/cloud/api-reference/schema-advisor/schema-advisor-list-benchmarks), [Schema Advisor 벤치마크 상태 업데이트](/products/cloud/api-reference/schema-advisor/schema-advisor-update-benchmark-status)를 참조하십시오.
+
+## 변경 사항 배포 {#deploy-the-change}
+
+운영 환경을 변경하기 전에 계획의 최종화 세부 사항을 조회하십시오:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/plans/$PLAN_ID/finalization" | jq '.result | {mode, status, availability, sourceTable, applySql}'
+```
+
+이를 통해 몇 가지 중요한 사항을 확인할 수 있습니다.
+
+* `mode`에 따라 다음 단계가 결정됩니다. `cutover`는 전체 테이블 재구축(Full Table Rebuild)을, `in_place`는 `ALTER TABLE`을 통한 변경을 의미합니다.
+* `availability.apply.allowed`는 지금 바로 변경 사항을 적용할 수 있는지 여부를 나타냅니다. 적용할 수 없으면 `availability.apply.reason`에서 그 이유를 확인할 수 있습니다.
+* `sourceTable`은 변경 대상 테이블입니다. 예상한 테이블이 맞는지 다시 한번 확인하십시오.
+
+### 테이블 복사 (전체 테이블 재구축 전용) {#copy-the-table}
+
+전체 테이블 재구축(Full Table Rebuild)에서는 Schema Advisor가 테이블을 스왑하기 전에 모든 데이터를 새 스키마(schema)가 적용된 새 테이블로 복사해야 합니다. API에서는 이 단계를 승격이라고 합니다.
+계획이 `ALTER TABLE` 변경이라면 [변경 사항 적용](#apply-the-sql)으로 바로 이동하십시오. 이러한 계획을 승격하면 `PROMOTION_NOT_APPLICABLE` 오류가 발생하며 실패합니다.
+
+빈 body(`{}`)로 승격을 시작하거나, 다음 옵션 중 하나를 설정할 수 있습니다.
+
+* `candidate`는 데이터를 복사할 대상 테이블을 지정합니다. `auto`는 벤치마크에서 사용한 테이블이 여전히 계획과 일치하면 해당 테이블을 재사용하고, 그렇지 않으면 새 테이블을 생성합니다. `reuseBenchmark`는 항상 해당 테이블을 재사용하며 재사용할 수 없으면 실패합니다. `create`는 항상 새 테이블에서 시작합니다.
+* `verification`은 복사 결과를 검사하는 방식을 지정합니다. `rowCount`는 행 수(row count)를 비교하고, `checksum`은 여기에 더해 모든 행의 체크섬까지 비교합니다. 체크섬 방식이 더 철저하지만 두 테이블을 모두 스캔(Scan)해야 합니다.
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/promotion" \
+  -d '{"candidate":"auto","verification":"rowCount"}'
+```
+
+`202`는 복사가 시작되었음을 의미하고, `200`은 이 계획에 대한 승격이 이미 실행 중임을 의미합니다. 어느 경우든 `status`가 `completed`, `failed`, `cancelled` 중 하나가 될 때까지 `GET $SA/plans/$PLAN_ID/promotion`을 폴링하십시오.
+`completed` 상태가 되면 새 테이블에 모든 데이터가 복사된 것이며 `verification.result`는 `matched`가 됩니다. 이 시점까지도 운영 중인 테이블은 변경되지 않습니다.
+
+실행 중인 승격을 중지하려면 `PATCH .../promotion/status`에 `{"command":"cancel"}`을 전송하십시오.
+새 테이블은 그대로 유지되므로 나중에 승격을 다시 시작할 수 있으며, 새 테이블을 삭제하려면 계획을 해제하면 됩니다.
+
+자세한 내용은 참고 문서의 [Schema Advisor 계획 승격](/products/cloud/api-reference/schema-advisor/schema-advisor-start-promotion), [Schema Advisor 승격 조회](/products/cloud/api-reference/schema-advisor/schema-advisor-get-promotion), [Schema Advisor 승격 상태 업데이트](/products/cloud/api-reference/schema-advisor/schema-advisor-promotion-status-update)를 참조하십시오.
+
+### 변경 사항 적용 {#apply-the-sql}
+
+변경 사항을 적용하려면 가장 최근 최종화 응답의 `applySql`을 그대로 `expectedSql`로 다시 전송하십시오.
+이는 안전 검사로, 실제로 실행되는 SQL이 사용자가 검토한 SQL과 동일한지 확인합니다. 마지막으로 가져온 이후 계획이 변경되었다면
+호출이 `FINALIZATION_SQL_CHANGED` 오류와 함께 실패하므로, 최종화를 다시 가져와 새 SQL을 검토해야 합니다.
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+APPLY_SQL=$(printf '%s' "$FINAL" | jq -r '.result.applySql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$APPLY_SQL" '{command:"apply", expectedSql:$sql}')"
+```
+
+<Warning>
+  이 단계는 운영 환경을 변경합니다.
+  전체 테이블 재구축(Full Table Rebuild)의 경우, 테이블 이름(table name)은 이제 새 스키마(schema)가 적용된 테이블을 가리키며 원본 테이블은 샌드박스로 이동됩니다.
+  `ALTER TABLE` 변경의 경우, `ALTER` SQL 문이 프로덕션 테이블에서 실행됩니다. 이 변경은 새 데이터에만 적용되므로, 계획에 인덱스나 프로젝션(projection) 추가가 포함되어 있다면 [기존 데이터에 대해서도 구체화](#materialize-existing-data)해야 합니다.
+</Warning>
+
+전체 테이블 재구축이 예상대로 동작하지 않으면 `apply`를 다시 호출하여 롤백할 수 있습니다. 이렇게 하면 테이블이 다시 스왑되고 최종화 상태가 `not_applied`로 돌아갑니다.
+첫 번째 스왑 이후에는 `applySql`이 달라져 이전 SQL이 일치하지 않으므로, 먼저 최종화를 가져오십시오.
+롤백은 정리(clean up)하기 전까지만 가능합니다.
+
+자세한 내용은 참고 문서의 [Schema Advisor 최종화 상태 업데이트](/products/cloud/api-reference/schema-advisor/schema-advisor-finalization-status-update)를 확인하십시오.
+
+### 기존 데이터 구체화하기 {#materialize-existing-data}
+
+`ALTER TABLE` 변경으로 인덱스나 프로젝션(projection)이 추가되면, 변경을 적용하더라도 그 이후에 삽입되는 행에만 반영됩니다.
+기존 행에도 이를 빌드하려면 `apply` 후에 materialize 명령을 실행하십시오.
+`materializeSql`에는 계획에서 추가되는 인덱스 또는 프로젝션마다 `MATERIALIZE INDEX` 또는 `MATERIALIZE PROJECTION` SQL 문이 하나씩 들어 있습니다.
+apply 때와 마찬가지로 `command`를 `materialize`로 설정하고 이 값을 `expectedSql`로 전송하십시오.
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+MATERIALIZE_SQL=$(printf '%s' "$FINAL" | jq -r '.result.materializeSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$MATERIALIZE_SQL" '{command:"materialize", expectedSql:$sql}')"
+```
+
+이 호출은 ClickHouse가 작업을 큐에 넣는 즉시 반환됩니다. 진행 상황을 확인하려면 최종화를 조회한 다음 `materialization.status`를 확인하십시오. 이 값은 `not_started`, `running`을 거쳐 `complete` 또는 `failed`로 바뀝니다.
+실패하면 `materialization.error`에서 가장 최근의 실패 사유를 확인할 수 있습니다.
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.materialization.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    not_started|running)
+      sleep 5
+      ;;
+    complete|failed)
+      printf '%s\n' "$BODY" | jq '.result.materialization'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+## 정리 {#clean-up}
+
+정리 작업은 Schema Advisor가 진행 과정에서 생성한 샌드박스 테이블을 삭제합니다.
+전체 테이블 재구축(Full Table Rebuild)에서는 스왑 이후 원본 테이블이 샌드박스에 남게 되므로, 정리를 수행하면
+더 이상 롤백할 수 없습니다. 새 스키마(schema)가 일정 기간 실제 트래픽을 문제없이 처리한 것을 확인한 후에 정리를 수행하는 것이 좋습니다.
+`availability.cleanup.allowed`가 `true`인지 확인한 다음, `cleanupSql`을 다시 전송하십시오.
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+CLEANUP_SQL=$(printf '%s' "$FINAL" | jq -r '.result.cleanupSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$CLEANUP_SQL" '{command:"cleanup", expectedSql:$sql}')"
+```
+
+정리가 끝나면 최종화 상태는 `cleaned_up`이 되고 계획은 `complete`가 됩니다.
+계획을 완료하지 않고 중단하려면 대신 [계획을 해제](#approve-or-dismiss)하십시오. 해제하면 해당 계획의 샌드박스 테이블(tables)도 함께 삭제됩니다.
+
+## 문제 해결 {#when-a-call-fails}
+
+| 상태    | 일반적인 의미                                                                                                                                                                  |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `400` | 요청 body의 일부가 유효하지 않으며, `issues`가 해당 필드를 가리킵니다. `issues` 대신 `code`가 있으면 계획이 이 호출을 수락할 수 없다는 의미입니다. 예를 들어 `ALTER TABLE` 변경 사항을 승격하려고 하면 `PROMOTION_NOT_APPLICABLE`이 반환됩니다. |
+| `401` | 키 ID와 시크릿이 어떤 키와도 일치하지 않습니다. 두 값을 서로 바꿔 입력하지 않았는지, 키가 삭제되지 않았는지 확인하십시오.                                                                                                  |
+| `403` | 키가 다른 조직에 속해 있거나, 키에 적절한 권한(permission)이 없거나, 조직에서 Schema Advisor가 활성화되어 있지 않거나, 조직에서 AI 기능이 꺼져 있거나, IP 주소가 키의 허용 목록에 없습니다.                                              |
+| `404` | URL에 포함된 ID(서비스, 계획, 벤치마크 또는 권장 사항) 중 하나가 잘못되었습니다.                                                                                                                       |
+| `409` | 계획이 이 호출을 처리할 수 있는 상태가 아닙니다. `code`에서 그 이유를 확인할 수 있습니다(예: `PLAN_NOT_READY`, `FINALIZATION_SQL_CHANGED`).                                                                 |
+| `429` | [rate 제한](/ko/cloud/manage/api/api-overview#rate-limits)에 도달했습니다. `Retry-After`에 지정된 시간(초)만큼 기다린 후 다시 시도하십시오.                                                               |
+
+요청 자체는 성공했지만 이후에 실패가 발생하는 경우도 있습니다. 이 경우 `200` 응답을 받지만 계획, 벤치마크 또는
+승격의 상태가 실패로 표시됩니다. 이때 `errorMessage`와 `errorCode`에서 문제의 원인을 확인할 수 있습니다.
+
+## 에이전트와 함께 이 가이드 사용하기 {#give-this-flow-to-an-agent}
+
+이 가이드를 AI 에이전트에 그대로 전달하면 에이전트가 각 단계를 대신 실행하도록 할 수 있습니다.
+모든 문서 페이지는 같은 URL 끝에 `.md`를 붙이면 Markdown 버전으로 볼 수 있으며, 이 버전은 에이전트가 읽기에 더 적합합니다.
+
+```shell
+curl -fsSL https://clickhouse.com/docs/products/cloud/features/ai-ml/schema-advisor-api.md
+```
+
+## 관련 페이지 {#related-pages}
+
+* [Schema Advisor](/ko/products/cloud/features/ai-ml/schema-advisor)
+* [ClickHouse Cloud API](/ko/cloud/manage/api/api-overview)
+* [API 키 관리](/ko/cloud/manage/openapi)
+* [Schema Advisor API 참조](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)
+* [Query Advisor API 참조](/products/cloud/api-reference/query-advisor/query-advisor-list-recommendations) (쿼리별 권장 사항 확인용)
+* [`EXCHANGE`](/ko/sql-reference/statements/exchange)

@@ -20,6 +20,8 @@ Además, este cliente admite el uso de HTTP como capa de transporte; los datos s
 
 La conexión puede realizarse mediante una cadena DSN con el formato `clickhouse://<host>:<port>?<query_option>=<value>` y el método `Open`, o mediante el método `clickhouse.OpenDB`. Este último no forma parte de la especificación `database/sql`, pero devuelve una instancia de `sql.DB`. Este método ofrece funcionalidades como profiling, para las que no existe una forma clara de exponerlas a través de la especificación `database/sql`.
 
+Estos ejemplos se conectan a un servidor local en texto sin cifrar. Para un servidor remoto, use TLS: consulte [TLS](/es/integrations/language-clients/go/configuration#using-tls).
+
 ```go
 func Connect() error {
         env, err := GetStdTestEnvironment()
@@ -72,9 +74,11 @@ La mayoría de las opciones de configuración se comparten con la ClickHouse API
   * `deflate` - `-2` (máxima velocidad) a `9` (máxima compresión)
   * `br` - `0` (máxima velocidad) a `11` (máxima compresión)
   * `zstd`, `lz4` - se ignoran
-* `secure` - establece una conexión SSL segura (el valor predeterminado es `false`)
-* `skip_verify` - omite la verificación del certificado (el valor predeterminado es `false`)
+* `secure` - establece una conexión SSL segura (el valor predeterminado es `false`: texto sin cifrar, sin cifrado ni intercambio de claves). Establezca `secure=true` para un servidor que no esté en su máquina. Consulte [TLS](/es/integrations/language-clients/go/configuration#using-tls).
+* `skip_verify` - omite la verificación del certificado (el valor predeterminado es `false`). Requiere `secure=true`; de lo contrario, el Client ignora `skip_verify` y se conecta en texto sin cifrar. Solo para pruebas locales.
 * `block_buffer_size` - permite controlar el tamaño del búfer de bloques. Consulte [`BlockBufferSize`](/es/integrations/language-clients/go/configuration#connection-settings). (el valor predeterminado es `2`)
+
+Este ejemplo se conecta en texto sin cifrar a un servidor local. Para un servidor remoto, utilice TLS: consulte [TLS](/es/integrations/language-clients/go/configuration#using-tls).
 
 ```go
 func ConnectSettings() error {
@@ -95,6 +99,8 @@ func ConnectSettings() error {
 ### Conexión mediante HTTP {#connecting-over-http}
 
 De forma predeterminada, las conexiones se establecen mediante el protocolo nativo. Si necesita HTTP, puede habilitarlo modificando el DSN para incluir el protocolo HTTP o especificando el protocolo en las opciones de conexión.
+
+Estos ejemplos se conectan en texto sin cifrar a un servidor local. Para un servidor remoto, utilice TLS: consulte [TLS](/es/integrations/language-clients/go/configuration#using-tls).
 
 ```go
 func ConnectHTTP() error {

@@ -176,6 +176,16 @@ MergeTree 프로젝션의 최대 개수입니다.
 백그라운드 쿼리 설정의 `max_rows_in_set` 값도 함께 고려합니다. 값이
 2 미만이면 병합(coalescing)이 비활성화됩니다.
 
+## max_shared_typed_paths_to_store_separately_in_compact_parts {#max_shared_typed_paths_to_store_separately_in_compact_parts}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "새 설정입니다. 컴팩트 파트(compact parts)는 JSON의 SHARED 타입이 지정된 경로를 최대 256개까지 별도로 저장합니다. 0으로 설정하면 이전 버전에서도 읽을 수 있는 기존 레이아웃이 유지됩니다."}]}]} />
+
+컴팩트 파트(compact parts)에서는 JSON 타입에 `SHARED`로 선언된 타입이 지정된 경로의 개수가 이 값 이하이면, 해당 경로를 일반 타입이 지정된 경로와 마찬가지로 각각 별도의 서브스트림에 저장합니다. 이 값을 초과하면 Wide 파트와 마찬가지로 함께 저장합니다. 컴팩트 파트(compact parts)는 데이터 파일이 하나뿐이므로 서브스트림을 분리해도 파일 수는 늘어나지 않지만, 서브스트림마다 마크가 추가되고 파트의 서브스트림 목록에도 엔트리가 하나씩 추가됩니다. 따라서 일부 경로만 읽는 경우에는 해당 경로만 압축 해제합니다.
+
+`0` - `SHARED` 경로를 항상 함께 저장합니다. 이 경로를 별도로 저장한 파트는 26.12 이전 버전에서 읽을 수 없습니다.
+
 ## max_table_size_bytes_compressed {#max_table_size_bytes_compressed}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

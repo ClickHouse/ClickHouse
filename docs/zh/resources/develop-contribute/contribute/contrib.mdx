@@ -19,9 +19,7 @@ SELECT library_name, license_type, license_path FROM system.licenses ORDER BY li
 
 [示例](https://sql.clickhouse.com?query_id=478GCPU7LRTSZJBNY3EJT3)
 
-<div id="adding-and-maintaining-third-party-libraries">
-  ## 添加和维护第三方库
-</div>
+## 添加和维护第三方库 {#adding-and-maintaining-third-party-libraries}
 
 每个第三方库都必须放在 ClickHouse 仓库 `contrib/` 目录下各自独立的目录中。
 不要把外部代码的副本直接堆到库目录里。
@@ -50,3 +48,8 @@ ClickHouse 使用的所有子模块都列在 `.gitmodule` 文件中。
 
 为第三方库创建补丁时，请以官方仓库为目标，并考虑将补丁贡献回上游仓库。
 这样可以确保其他人也能从该补丁中受益，同时不会给 ClickHouse 团队带来维护负担。
+
+第三方库无法读取环境变量：在 ClickHouse 于 Linux 上链接的 libc (`contrib/musl`) 中，`getenv` 和 `secure_getenv` 一律返回变量未设置。
+如果 ClickHouse 的某个功能依赖于某个库所读取的变量 (例如 jemalloc 的 `MALLOC_CONF`，或云厂商 SDK 从环境中获取的凭证) ，应优先在 ClickHouse 代码中使用 `clickhouseGetEnv` 读取该变量，再将其值传给该库。
+如果无法做到，请在该库的 CMake 文件中通过 `clickhouse_allow_getenv` 指定该库中读取环境变量的源文件，并添加注释，说明读取了哪些变量及其原因：在这类文件中，`getenv` 可以正常工作。
+请尽量缩小范围，通常选择该库统一读取所有变量的那个函数所在的文件。

@@ -72,7 +72,7 @@ ALTER TABLE test FREEZE SETTINGS alter_partition_verbose_result = 1;
 Cloud 기본값: `0`.
 
 <Note>
-  `alter_sync`는 `MergeTree` 계열 테이블에 대한 `ALTER` 쿼리에 적용됩니다. 값 `2`와 `3`은 `ReplicatedMergeTree` 및 `SharedMergeTree` 테이블에서만 레플리카의 완료를 대기합니다.
+  `alter_sync`는 `MergeTree` 계열 테이블에 대한 `ALTER` 쿼리에 적용됩니다. 값 `2`와 `3`은 `ReplicatedMergeTree` 및 `SharedMergeTree` 테이블에서만 레플리카의 완료를 대기합니다. `SharedMergeTree`에서는 `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` 및 `MOVE PARTITION ... TO TABLE`이 설정값과 관계없이 다른 레플리카의 완료를 대기하지 않습니다. 자세한 내용은 [`ALTER` 및 뮤테이션 가시성](/ko/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility)을 참조하십시오.
 </Note>
 
 ## alter_update_mode {#alter_update_mode}

@@ -33,7 +33,7 @@ CREATE [OR REPLACE] RESOURCE [IF NOT EXISTS] name [ON CLUSTER cluster] (access_m
 하나의 리소스에 속한 액세스 모드는 디스크, CPU 스레드, `QUERY`, `MEMORY RESERVATION` 중 한 가지 유형이어야 합니다. `MASTER THREAD`, `WORKER THREAD`, `QUERY`, `MEMORY RESERVATION`은 각각 최대 하나의 리소스에만 속할 수 있습니다. `CREATE OR REPLACE RESOURCE`로는 리소스의 유형을 변경할 수 없으므로, 리소스를 삭제한 후 다시 생성하십시오.
 
 <Note>
-  `MEMORY RESERVATION`은 실험적 기능입니다. SQL 인터페이스와 동작은 향후 릴리스에서 변경될 수 있습니다.
+  `MEMORY RESERVATION`은 베타 기능입니다. SQL 인터페이스와 동작은 향후 릴리스에서 변경될 수 있습니다.
 </Note>
 
 ## 저장소 {#storage}

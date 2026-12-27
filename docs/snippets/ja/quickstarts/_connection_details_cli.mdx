@@ -2,7 +2,7 @@
 title: 接続情報 CLI
 ---
 
-このページでは、既存の ClickHouse Cloud サービスの接続情報 (ホスト名、ポート番号、ユーザー名、パスワード) を、[ClickHouse CLI](/ja/concepts/features/interfaces/cli) (`clickhousectl`) を使ってコマンドラインから確認する方法を説明します。ログインと、`cloud clickhouse client` 実行時のブラウザでのサインインを除き、コマンドは非対話型です。`clickhousectl` は、`--json` を指定すると JSON を出力し、コーディングエージェントから実行された場合は自動的に JSON を出力します。
+このページでは、既存の ClickHouse Cloud サービスの接続情報 (ホスト名、ポート番号、ユーザー名、パスワード) を、[ClickHouse CLI](/ja/concepts/features/interfaces/cli) (`clickhousectl`) を使ってコマンドラインから確認する方法を説明します。ログイン、スコープ付きアクセスのためのブラウザでの承認、および `cloud clickhouse client` 実行時のブラウザでのサインインを除き、コマンドは非対話型です。`clickhousectl` は、`--json` を指定すると JSON を出力し、コーディングエージェントから実行された場合は自動的に JSON を出力します。
 
 ## 前提条件 {#prerequisites}
 
@@ -22,9 +22,18 @@ curl -fsSL https://clickhouse.com/cli | sh
 clickhousectl cloud auth login
 ```
 
-ブラウザでのログインは読み取り専用です。以下の書き込みを伴う手順には [APIキー](/ja/products/cloud/features/admin-features/api/openapi) が必要です: `cloud clickhouse start` または `cloud clickhouse wake` (サービスが `stopped` または `idle` の場合のみ) 、および `reset-password`。キーでログインするには `clickhousectl cloud auth login --interactive` を実行します。このコマンドはキーとシークレットの入力を求めるため、シークレットがシェル履歴に残りません。あるいは、`--api-key` と `--api-secret` を指定するか、環境変数 `CLICKHOUSE_CLOUD_API_KEY` と `CLICKHOUSE_CLOUD_API_SECRET` を設定する方法もあります。コーディングエージェントやスクリプトから実行する場合は、環境変数を使用してください。
+ブラウザでのログインは読み取り専用です。以下の書き込みを伴う手順には [APIキー](/ja/products/cloud/features/admin-features/api/openapi) が必要です: `cloud clickhouse start` または `cloud clickhouse wake` (サービスが `stopped` または `idle` の場合のみ) 、`reset-password`、および `stop`。OAuth でログインし、以下の手順で組織を固定した後、`clickhousectl cloud access request --purpose "Manage service connection details"` を使用して、ブラウザで承認する短期間有効なスコープ付きAPIキーをリクエストできます。あるいは、`clickhousectl cloud auth login --interactive` を使用して既存のAPIキーでログインする (このコマンドはキーとシークレットの入力を求めるため、シークレットがシェル履歴に残りません) か、`--api-key` と `--api-secret` を指定するか、環境変数 `CLICKHOUSE_CLOUD_API_KEY` と `CLICKHOUSE_CLOUD_API_SECRET` を設定する (コーディングエージェントやスクリプトの場合に推奨) 方法もあります。
 
-ログイン時に認証情報が検証され、アイデンティティが表示されます。この情報は `clickhousectl cloud auth whoami` でいつでも確認できます。複数の組織に所属している場合は、このガイドの各 `cloud clickhouse` コマンドに `--org-id <org-id>` (または `--org-name <name>`) を追加してください。
+ログイン時に認証情報が検証され、アイデンティティが表示されます。この情報は `clickhousectl cloud auth whoami` でいつでも確認できます。
+
+すべての Cloud コマンドには組織の指定が必要です。認証情報で参照できる組織が 1 つだけの場合でも、`clickhousectl` が組織を自動検出することはありません。組織を一覧表示し、このプロジェクトで使用する組織を固定してください：
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+このディレクトリ内で以降に実行するコマンドでは、固定した組織が使用されます (stderr に短い注記が出力されますが、stdout や JSON は変更されません)。組織を固定する代わりに、各コマンドで `--org <org-id-or-name>` を指定することもできます。
 
 また、接続情報の取得元となる既存の ClickHouse Cloud サービスも必要です。たとえば、[Cloud クイックスタート](/ja/get-started/setup/cloud) で作成したサービスを利用できます。
 
@@ -40,29 +49,26 @@ clickhousectl cloud clickhouse list --json | jq -r '.[] | [.id, .name, .state] |
 9c2d4e61-7a35-49c8-8f0e-2b5a1d7c3e90	my-first-service	running
 ```
 
-サービス ID を控えておいてください。本ガイドの他のすべてのコマンドは、これを引数として受け取ります。名前から調べるには次のようにします:
+サービス ID を控えておいてください。本ガイドの他のすべてのコマンドは、これを `--clickhouse` で渡します (`--clickhouse` はサービス ID と正確な名前のどちらも受け付け、`cloud use` によるサービスの固定を無視する `reset-password` や `stop` でも一貫して動作します)。名前から調べるには次のようにします:
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-first-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-first-service --json | jq -r .id)
 ```
 
-後続のステップで接続を確認するために、サービスが起動している必要があります。state が `stopped` の場合は起動し、`running` になるまでポーリングしてください:
+後続のステップで接続を確認するために、サービスが起動している必要があります。state が `stopped` の場合は起動し、準備が整うまで待機してください (待機時間の上限は `--wait-timeout` で指定でき、デフォルトは `600` 秒です) :
 
 ```bash
-clickhousectl cloud clickhouse start "$CH_ID"
-while [ "$(clickhousectl cloud clickhouse get "$CH_ID" --json | jq -r .state)" != "running" ]; do
-  sleep 15
-done
+clickhousectl cloud clickhouse start --clickhouse "$CH_ID" --wait
 ```
 
-アイドルスケーリングにより `idle` になっている サービスは最初の接続時に自動的に復帰するため、ここでの操作は不要です。事前に復帰させておくには、`clickhousectl cloud clickhouse wake "$CH_ID"` を実行し、同様にポーリングしてください。
+アイドルスケーリングにより `idle` になっている サービスは最初の接続時に自動的に復帰するため、ここでの操作は不要です。事前に復帰させておくには、`clickhousectl cloud clickhouse wake --clickhouse "$CH_ID" --wait` を実行してください。
 
 ## 接続情報を取得する {#get-your-connection-details}
 
 `clickhousectl cloud clickhouse get` は、公開されているプロトコルごとの endpoint を含む、サービスの完全な詳細を返します。レスポンスを保存し、必要な情報を抽出してください。
 
 ```bash
-clickhousectl cloud clickhouse get "$CH_ID" --json > service.json
+clickhousectl cloud clickhouse get --clickhouse "$CH_ID" --json > service.json
 jq '.endpoints' service.json
 ```
 
@@ -109,7 +115,7 @@ CH_PASSWORD='<your saved password>'
 紛失した場合は、新しいものを生成します:
 
 ```bash
-CH_PASSWORD=$(clickhousectl cloud clickhouse reset-password "$CH_ID" --json | jq -r .password)
+CH_PASSWORD=$(clickhousectl cloud clickhouse reset-password --clickhouse "$CH_ID" --json | jq -r .password)
 ```
 
 <Warning>
@@ -133,7 +139,7 @@ export CLICKHOUSE_PASSWORD=$CH_PASSWORD
 `.env` ファイルを読み込むアプリケーションでは、`clickhousectl cloud clickhouse dotenv` を実行すると、現在のディレクトリの `.env` に接続設定が書き込まれます (`--local` を指定した場合は `.env.local` に書き込まれます)。書き込まれる項目は `CLICKHOUSE_HOST`、`CLICKHOUSE_PORT` (ネイティブ TLS ポート)、`CLICKHOUSE_HTTP_PORT`、`CLICKHOUSE_USER` (`default`)、`CLICKHOUSE_SECURE=true` です。パスワードは書き込まれないため、`CLICKHOUSE_PASSWORD` は手動で追加してください。ファイルがすでに存在する場合はそのファイルが直接編集され、これらのキーのみが置換されるため、既存のパスワードはそのまま保持されます。
 
 ```bash
-clickhousectl cloud clickhouse dotenv "$CH_ID"
+clickhousectl cloud clickhouse dotenv --clickhouse "$CH_ID"
 ```
 
 ## 接続の確認 {#verify-connectivity}
@@ -154,7 +160,7 @@ curl --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
 最も手軽な確認方法ではパスワードは不要です。`clickhousectl cloud clickhouse client` はホストとポートを自動的に取得し、ネイティブ TLS 経由で `clickhouse client` を起動します。その際、`default` ではなく Cloud ユーザーとしてブラウザ経由でサインインします。この方法には ClickHouse 25.12 以降が必要です。また、ブラウザでのサインインはユーザー自身が手動で完了させる必要があります:
 
 ```bash
-clickhousectl cloud clickhouse client "$CH_ID" \
+clickhousectl cloud clickhouse client --clickhouse "$CH_ID" \
   --query "SELECT concat('Connected to ClickHouse ', version())"
 ```
 
@@ -178,10 +184,10 @@ Connected to ClickHouse 26.2.1.558 as default
 
 このガイドではサービスのメタデータを読み取り、 (任意で) パスワードをリセットするだけです。新しいクラウドリソースは作成されないため、クリーンアップは不要です。
 
-ただし、1つ例外があります。サービスが `stopped` の状態で、接続確認のために起動した場合、そのサービスは実行され続け、コンピュートの課金が発生します。まだ実行しておく必要がなければ、再度停止してください:
+ただし、1つ例外があります。サービスが `stopped` の状態で、接続確認のために起動した場合、そのサービスは実行され続け、コンピュートの課金が発生します。まだ実行しておく必要がなければ、再度停止してください (停止が完了するまで待機するには `--wait` を追加します):
 
 ```bash
-clickhousectl cloud clickhouse stop "$CH_ID"
+clickhousectl cloud clickhouse stop --clickhouse "$CH_ID"
 ```
 
 ## 次のステップ {#next-steps}

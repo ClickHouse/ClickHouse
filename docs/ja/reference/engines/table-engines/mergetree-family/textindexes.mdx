@@ -61,17 +61,17 @@ two    : [3]
 
 検索トークンを指定すると、この索引構造により一致するすべての行をすばやく見つけられます。
 
-## テキスト索引の作成 {#creating-a-text-index}
+## テキストインデックスの作成 {#creating-a-text-index}
 
-テキスト索引は、ClickHouse バージョン 26.2 以降で一般提供 (GA) されています。
-これらのバージョンでは、テキスト索引を使用するために特別な設定を行う必要はありません。
+テキストインデックスは、ClickHouse バージョン 26.2 以降で一般提供 (GA) されています。
+これらのバージョンでは、テキストインデックスを使用するために特別な設定を行う必要はありません。
 本番環境で使用する場合は、ClickHouse バージョン &gt;= 26.2 の利用を強く推奨します。
 
 <Note>
-  テキスト索引は、[compatibility](/ja/reference/settings/session-settings/compatibility#compatibility) 設定に関係なく、ClickHouse バージョン &gt;= 26.2 であれば使用できます。
+  テキストインデックスは、[compatibility](/ja/reference/settings/session-settings/compatibility#compatibility) 設定に関係なく、ClickHouse バージョン &gt;= 26.2 であれば使用できます。
 </Note>
 
-テキスト索引を作成するには、次の構文を使用します。
+テキストインデックスを作成するには、次の構文を使用します。
 
 ```sql title="Query"
 CREATE TABLE table
@@ -107,7 +107,7 @@ ENGINE = MergeTree
 ORDER BY key
 ```
 
-テキスト索引は、次の型のカラムに定義できます。
+テキストインデックスは、次の型のカラムに定義できます。
 
 * [String](/ja/reference/data-types/string) と [FixedString](/ja/reference/data-types/fixedstring)
 * [Array(String)](/ja/reference/data-types/array) と [Array(FixedString)](/ja/reference/data-types/array)
@@ -116,7 +116,10 @@ ORDER BY key
 
 [Nullable(T)](/ja/reference/data-types/nullable) 型および [LowCardinality()](/ja/reference/data-types/lowcardinality) 型のカラムにも対応しており、`Array(Nullable(String or FixedString))` も含まれます。
 
-また、既存のテーブルにテキスト索引を追加するには:
+`Array(Array(String))` のようなネストされた配列はサポートされていません。
+代わりに、[arrayFlatten](/ja/reference/functions/regular-functions/array-functions#arrayFlatten) などでフラット化した配列に索引を作成してください。
+
+また、既存のテーブルにテキストインデックスを追加するには:
 
 ```sql title="Query"
 ALTER TABLE table
@@ -153,7 +156,7 @@ ALTER TABLE table
 ALTER TABLE table MATERIALIZE INDEX text_idx SETTINGS mutations_sync = 2;
 ```
 
-テキスト索引を削除するには、次を実行します
+テキストインデックスを削除するには、次を実行します
 
 ```sql title="Query"
 ALTER TABLE table DROP INDEX text_idx;
@@ -190,7 +193,26 @@ ALTER TABLE table DROP INDEX text_idx;
 * `array` はトークン化を行いません。つまり、各行の値がトークンになります (関数 [array](/ja/reference/functions/regular-functions/array-functions#array) を参照) 。他のシステムとの互換性のため、`keyword` は `array` のエイリアスとして使用できます。
 * `keyValuePairs` は、`Map` カラムのキー・バリューのペアを 1 つのトークンにまとめます。これにより、`WHERE map['key'] = 'value'`、`WHERE map['key'] IN ('value1', 'value2')`、`WHERE mapContainsKeyValue(map, 'key', 'value')` のようなキーと値を組み合わせたルックアップを実行しやすくなります ([`keyValuePairs` トークナイザー](#tokenizer-key-value-pairs) を参照) 。
 
-使用可能なすべてのトークナイザーは [system.tokenizers](/ja/reference/system-tables/tokenizers) に一覧表示されています。
+利用可能なすべてのトークナイザーは [system.tokenizers](/ja/reference/system-tables/tokenizers) で確認できます。
+
+各トークナイザーが利用可能になったバージョンは以下のとおりです:
+
+| トークナイザー           | 利用可能になったバージョン                      |
+| ----------------- | ---------------------------------- |
+| `splitByNonAlpha` | 25.10                              |
+| `splitByString`   | 25.10                              |
+| `ngrams`          | 25.10                              |
+| `sparseGrams`     | 25.10                              |
+| `array`           | 25.10 (26.8 以降は別名 `keyword` も使用可能) |
+| `asciiCJK`        | 26.4 (26.3 での名称は `unicode_word`)   |
+| `japanese`        | 26.8                               |
+| `icu`             | 26.8                               |
+| `chinese`         | 26.8                               |
+| `splitByRegexp`   | 26.8 (引数 `match_tokens` は 26.9 以降) |
+| `keyValuePairs`   | 26.9                               |
+
+テキストインデックスは、バージョン 25.11 までは実験的機能、バージョン 25.12 および 26.1 ではベータ版です。
+バージョン 26.2 以降は一般提供されています。
 
 ### 日本語トークナイザー用のMeCab Dictionary {#japanese-tokenizer-dictionary}
 
@@ -590,7 +612,7 @@ ORDER BY tuple();
 | [like](/ja/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                    | はい¹                         | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | はい¹        |
 | [match](/ja/reference/functions/regular-functions/string-search-functions#match)                                                                                                                                                                                                                                                                                                                                                                                                                                                  | はい¹                         | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`¹                           | はい¹        |
 | [ilike](/ja/reference/functions/regular-functions/string-search-functions#like)                                                                                                                                                                                                                                                                                                                                                                                                                                                   | はい² (`lower`/`upper` のみ)    | `splitByNonAlpha`, `array`²                                                       | いいえ²       |
-| [position](/ja/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/ja/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/ja/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`、[後述](#functions-example-position)を参照)                                                                                                                                                                                               | `lower`/`upper` のみ          | `splitByNonAlpha`, `array`                                                        | はい¹        |
+| [position](/ja/reference/functions/regular-functions/string-search-functions#position), [positionUTF8](/ja/reference/functions/regular-functions/string-search-functions#positionUTF8), [countSubstrings](/ja/reference/functions/regular-functions/string-search-functions#countSubstrings) (`> 0`、[後述](#functions-example-position)を参照)                                                                                                                                                                                               | `lower`/`upper` のみ          | `splitByNonAlpha`, `ngrams`, `sparseGrams`, `asciiCJK`, `array`¹                  | はい¹        |
 | [positionCaseInsensitive](/ja/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive), [positionCaseInsensitiveUTF8](/ja/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8), [countSubstringsCaseInsensitive](/ja/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive), [countSubstringsCaseInsensitiveUTF8](/ja/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) (`> 0`) | `lower`/`upper` のみ²         | `splitByNonAlpha`, `array`²                                                       | いいえ²       |
 | [mapContainsKey](/ja/reference/functions/regular-functions/tuple-map-functions#mapContainsKey)                                                                                                                                                                                                                                                                                                                                                                                                                                    | はい                          | すべて                                                                               | はい         |
 | [mapContainsValue](/ja/reference/functions/regular-functions/tuple-map-functions#mapContainsValue)                                                                                                                                                                                                                                                                                                                                                                                                                                | はい                          | すべて                                                                               | はい         |
@@ -602,14 +624,14 @@ ORDER BY tuple();
 
 ¹ `LIKE` と `match` は、記載されているトークナイザーでは direct read をヒントとして使用し、それ以外の場合は総当たりのスキャンにフォールバックします。
 さらに `LIKE` は、プリプロセッサおよびポストプロセッサを持たない `splitByNonAlpha` および `array` トークナイザーに対して、辞書スキャンによる評価 (`use_text_index_like_evaluation_by_dictionary_scan` で有効化) もサポートしています。詳しくは後述の [LIKE/ILIKE クエリ](#like-ilike-queries-perf) セクションを参照してください。
-[`position` の比較](#functions-example-position) は `LIKE '%needle%'` として評価されるため、`array` トークナイザーの場合も含め、この辞書スキャンが適用されます。
+この辞書スキャンは、[`position` および `countSubstrings` のチェック](#functions-example-position) も `LIKE '%needle%'` として処理します。これは `array` トークナイザーの場合も同様です。
 
 ² `ILIKE` は、辞書スキャンによる評価 (`use_text_index_like_evaluation_by_dictionary_scan = 1`、`splitByNonAlpha` または `array` トークナイザー) でのみサポートされます。
 辞書スキャンが対応していないパターンについて、索引をヒントとして使用する方式へのフォールバックはありません。設定が無効になっている場合や、トークナイザーがサポート対象外の場合、`ILIKE` に索引は使用されません。
 プリプロセッサを指定する場合は `lower` または `upper` である必要があり、ポストプロセッサはサポートされません。
 また、一部の検索文字列は対象外となります。[LIKE/ILIKE クエリ](#like-ilike-queries-perf) を参照してください。
 
-³ `splitByRegexp` テキスト索引上の `hasPhrase` は ポストプロセッサ を**サポートしません**。ポストプロセッサ の row-level な rewrite が空白分割による `splitByNonAlpha` 形式のトークンを前提としているため、この組み合わせは例外で拒否されます。ポストプロセッサ を指定しない場合、`splitByRegexp` は `hasPhrase` で完全にサポートされます。
+³ `splitByRegexp` テキストインデックス上の `hasPhrase` は ポストプロセッサ を**サポートしません**。ポストプロセッサ の row-level な rewrite が空白分割による `splitByNonAlpha` 形式のトークンを前提としているため、この組み合わせは例外で拒否されます。ポストプロセッサ を指定しない場合、`splitByRegexp` は `hasPhrase` で完全にサポートされます。
 
 ⁴ `startsWith` と `endsWith` は 検索文字列 の完全なトークンを検索しますが、検索文字列 の開いた側の端にあるトークンは値がそこから続くため不完全です: `startsWith(col, 'ClickHouse is')` はトークン `ClickHouse` を検索しますが、`startsWith(col, 'ClickHouse')` には検索できる完全なトークンがありません。
 後者は代わりに辞書スキャン (`use_text_index_like_evaluation_by_dictionary_scan = 1`、`splitByNonAlpha` または `array` トークナイザー、プリプロセッサ および ポストプロセッサ なし) によって評価されます。これは `col LIKE 'ClickHouse%'` が取るパスでもあります。アナライザのパス [optimize&#95;rewrite&#95;like&#95;perfect&#95;affix](/ja/reference/settings/session-settings/optimize-rewrite#optimize_rewrite_like_perfect_affix) がこれを `startsWith` に rewrite するためです。
@@ -625,7 +647,7 @@ ORDER BY tuple();
 `1` に設定すると、索引は位置データ (`.pos` ファイル内) も追加で保存し、これにより [`hasPhrase`](#functions-example-hasphrase) 関数で direct read を介した完全なフレーズ一致が可能になります。
 位置情報を保存すると、索引のディスク上のサイズと書き込みコストが増加するため、これはオプトインです。
 `support_phrase_search = 1` を指定して索引を作成するには、MergeTree 設定 `enable_text_index_phrase_search` (デフォルトで有効) が必要です。
-ポスティングリストのみの保存を維持するには `support_phrase_search = 0` (デフォルト) を設定してください。この引数を指定せずに作成されたテキスト索引には位置情報は含まれません。
+ポスティングリストのみの保存を維持するには `support_phrase_search = 0` (デフォルト) を設定してください。この引数を指定せずに作成されたテキストインデックスには位置情報は含まれません。
 保存された位置情報は、テーブル関数 [mergeTreeTextIndex](/ja/reference/functions/table-functions/mergeTreeTextIndex) の `positions` カラムで確認できます。
 
 <details markdown="1">
@@ -708,6 +730,46 @@ SHOW CREATE TABLE table;
 
 この巨大なインデックス粒度により、テキスト索引はパーツ全体に対して作成されます。
 明示的に指定されたインデックス粒度は無視されます。
+
+### 1つのカラムに対する複数のテキストインデックス {#multiple-text-indexes}
+
+1つの索引式に作成できるテキスト索引は最大1つです。
+同じ式に2つ目のテキスト索引を作成しようとすると、別のトークナイザーやプリプロセッサを使用していても拒否されます：
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key; -- fails: Column `str` must not have more than one text index
+```
+
+同じカラムに対して、異なる式に基づくテキストインデックスを複数作成できます:
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_words str TYPE text(tokenizer = splitByNonAlpha),
+    INDEX idx_ngrams lower(str) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY key;
+```
+
+各クエリは、検索対象の 式 に対応する索引を使用します。
+
+```sql
+SELECT count() FROM tab WHERE hasToken(str, 'ClickHouse'); -- uses idx_words
+SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngrams
+```
+
+例えば、1つの `Map` カラムに `keyValuePairs` 索引、`mapKeys` 索引、`mapValues` 索引を同時に作成できます。
 
 ## テキスト索引の使用 {#using-a-text-index}
 
@@ -849,19 +911,18 @@ SELECT count() FROM table WHERE endsWith(comment, ' olap engine');
 
 #### `position` と `countSubstrings` {#functions-example-position}
 
-`position(col, 'value') > 0` ([position](/ja/reference/functions/regular-functions/string-search-functions#position)) は、`col LIKE '%value%'` が真となる場合にのみ真となります。そのため、設定 `use_text_index_for_substring_search` を有効にすると、その `LIKE` クエリと同じ方法でテキスト索引が使用されます。詳しくは [LIKE/ILIKE クエリ](#like-ilike-queries-perf)を参照してください。
-この設定はデフォルトで無効です。一意の ID のように、ほとんどの行がそれぞれ固有のトークンを持つ場合は、辞書をスキャンするほうがカラムを直接検索するよりも遅くなるためです。
-`!= 0`、`>= 1`、および `0 < position(col, 'value')` のように左右を入れ替えた比較や、[positionUTF8](/ja/reference/functions/regular-functions/string-search-functions#positionUTF8) と [countSubstrings](/ja/reference/functions/regular-functions/string-search-functions#countSubstrings) についても同様です。
+`position(col, 'value') > 0` ([position](/ja/reference/functions/regular-functions/string-search-functions#position)) は、`col LIKE '%value%'` が真となる場合にのみ真となります。そのため、辞書スキャンによる評価も含め、その `LIKE` クエリと同じ方法でテキスト索引が使用されます。詳しくは [LIKE/ILIKE クエリ](#like-ilike-queries-perf)を参照してください。
+`!= 0`、`>= 1`、および 0 を除外して 1 以上のすべての値を受け入れるその他の定数との比較、`0 < position(col, 'value')` のように左右を入れ替えた比較、さらに [positionUTF8](/ja/reference/functions/regular-functions/string-search-functions#positionUTF8) と [countSubstrings](/ja/reference/functions/regular-functions/string-search-functions#countSubstrings) についても同様です。
+`position(col, 'value') = 5` や、`position(col, 'value')` をそのまま条件として使用する場合のように、検索文字列が見つかることを含意するだけの条件では、索引は検索文字列内のトークンに基づいてグラニュールをスキップする用途にのみ使用されます。
 [positionCaseInsensitive](/ja/reference/functions/regular-functions/string-search-functions#positionCaseInsensitive) (別名 `instr`) 、[positionCaseInsensitiveUTF8](/ja/reference/functions/regular-functions/string-search-functions#positionCaseInsensitiveUTF8)、[countSubstringsCaseInsensitive](/ja/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitive)、[countSubstringsCaseInsensitiveUTF8](/ja/reference/functions/regular-functions/string-search-functions#countSubstringsCaseInsensitiveUTF8) は、`col ILIKE '%value%'` と同様に索引を使用します。
-`positionCaseInsensitive` と `countSubstringsCaseInsensitive` は ASCII 文字についてのみ大文字・小文字を折り畳むため、`ILIKE` とは異なり、非 ASCII 文字を含む検索文字列であっても `array` トークナイザーで索引を使用できます。
+`positionCaseInsensitive` と `countSubstringsCaseInsensitive` は ASCII 文字についてのみ大文字・小文字を折り畳むため、`ILIKE` とは異なり、`k` または `s` を含む検索文字列でも索引を使用でき、さらに非 ASCII 文字を含む検索文字列であっても `array` トークナイザーで索引を使用できます。
 
-次の場合、索引は使用されません：開始位置の引数を取る形式の場合、検索文字列が有効なUTF-8ではない場合、`Nullable` カラムの場合、索引に `lower` または `upper` 以外のプリプロセッサが設定されている場合、トークナイザーが `splitByNonAlpha` または `array` 以外の場合。
-これらの関数はバイト単位で検索する一方、その他のトークナイザーは UTF-8 としてデコードするため、有効なUTF-8ではない値に含まれる一致を見逃す可能性があるためです。
+次の場合、索引は使用されません：開始位置の引数を取る形式の場合、検索文字列が空の場合、索引に `lower` または `upper` 以外のプリプロセッサが設定されている場合。
 
 例:
 
 ```sql
-SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0 SETTINGS use_text_index_for_substring_search = 1;
+SELECT count() FROM table WHERE position(comment, 'clickhouse') > 0;
 ```
 
 #### `hasToken` {#functions-example-hastoken}
@@ -1084,6 +1145,9 @@ SELECT * FROM logs WHERE has(mapValues(attributes), '192.168.1.1'); -- slow full
 
 #### `keyValuePairs` トークナイザーによるキー・バリューの複合ルックアップ {#tokenizer-key-value-pairs}
 
+`keyValuePairs` トークナイザーはバージョン 26.9 以降で利用できます。
+`IN` および関数 `mapContainsKeyValue` によるルックアップは、バージョン 26.10 以降、索引から回答されます。
+
 特定の値を持つ特定のキーを検索する場合は、`Map` カラム自体に `keyValuePairs` トークナイザーを使用します:
 
 ```sql
@@ -1117,7 +1181,7 @@ SELECT * FROM logs WHERE mapContainsKeyValue(attributes, 'level', 'error');
   `mapContainsKey`、`mapContainsValue`、それらの `*Like` バリアントなど、その他のマップ検索は総当たりスキャンにフォールバックします。
   `FixedString` 型の検索文字列も同様です。索引はそのパディングバイトを格納しないためです。
 * `map['key'] IN (...)` が索引を使用するのは、マップ要素が単独で比較される場合のみです。`(map['key'], id) IN (('error', 1))` は総当たりスキャンにフォールバックします。トークンの和集合では、行が同じ集合要素の他のタプル要素にも一致したかどうかを判別できないためです。
-  サブクエリから得られる集合はグラニュールのスキップには使用されますが、直接読み取りには使用されません。
+  サブクエリから得られる集合はグラニュールのスキップには使用されますが、direct readには使用されません。
   `ENGINE = Set` テーブルから得られる集合はまったく使用されません。そのテーブルへの同時実行の `INSERT` によって、クエリ実行中に集合が変化しうるためです。
 * キーが存在しない場合、`map['key']` は値型のデフォルト値を返すため、`map['key'] = ''` はキーを含まずトークンも持たない行に対しても true になります。
   このような述語は総当たりスキャンにフォールバックします。空文字列を含む `IN` リストも同様です。
@@ -1566,7 +1630,7 @@ LIKE/ILIKE のクエリパターンが `%<alpha-numeric-characters-without-space
 * `value%` と `%value` は検索文字列を値全体にアンカーしますが、辞書スキャンはトークン単位でしかアンカーできません。そのためスキャンは一致する行の superset を返し、[ヒントとしての直接読み取り](#direct-read) に利用されます。
 
 この同じ辞書スキャンは、検索文字列に検索できる完全なトークンが存在しない場合の `startsWith(col, 'value')` と `endsWith(col, 'value')` にも使われます。
-アナライザのパスである [optimize&#95;rewrite&#95;like&#95;perfect&#95;affix](/ja/reference/settings/session-settings/optimize-rewrite#optimize_rewrite_like_perfect_affix) (デフォルトで有効) が `col LIKE 'value%'` を `startsWith(col, 'value')` に、`col LIKE '%value'` を `endsWith(col, 'value')` に rewrite するため、実際にはほとんどの `value%` および `%value` パターンがこの経路をたどります。
+アナライザのパスである [optimize&#95;rewrite&#95;like&#95;perfect&#95;affix](/ja/reference/settings/session-settings/optimize-rewrite#optimize_rewrite_like_perfect_affix) (デフォルトで有効) が `col LIKE 'value%'` を `startsWith(col, 'value')` に、`col LIKE '%value'` を `endsWith(col, 'value')` に 書き換えるため、実際にはほとんどの `value%` および `%value` パターンがこの経路をたどります。
 複数のトークンにまたがる検索文字列は検索文字列の完全なトークンをそのまま使用するため、辞書スキャンは不要です。
 
 特別なケースとして、索引のトークナイザーが `array` の場合は、*あらゆる* パターンがこの最適化の対象となります。アンカー、句読点、`_` の wildcard、`%` で区切られた複数の検索文字列、escape された metacharacter などがすべて含まれます。
@@ -1584,7 +1648,7 @@ LIKE/ILIKE のクエリパターンが `%<alpha-numeric-characters-without-space
 * [text&#95;index&#95;like&#95;min&#95;pattern&#95;length](/ja/reference/settings/session-settings/text-index#text_index_like_min_pattern_length)
 * [text&#95;index&#95;like&#95;max&#95;postings&#95;to&#95;read](/ja/reference/settings/session-settings/text-index#text_index_like_max_postings_to_read)
 
-この最適化がサポートするのは、`like`、`ilike`、`startsWith`、`endsWith` の各関数、`like` または `ilike` として評価される [`position` の比較](#functions-example-position)、および検索文字列が 1 つの場合の `multiSearchAny`、`multiSearchAnyUTF8`、`multiSearchAnyCaseInsensitive`、`multiSearchAnyCaseInsensitiveUTF8` の各関数のみです。
+この最適化がサポートするのは、`like`、`ilike`、`startsWith`、`endsWith` の各関数、[`position` および `countSubstrings` によるチェック](#functions-example-position)、および検索文字列が 1 つの場合の `multiSearchAny`、`multiSearchAnyUTF8`、`multiSearchAnyCaseInsensitive`、`multiSearchAnyCaseInsensitiveUTF8` の各関数のみです。
 また一般に、プリプロセッサやポストプロセッサを持たない索引が必要です (`ilike` はプリプロセッサ関数として `lower` または `upper` も受け付けます)。
 
 `ilike` の場合、`splitByNonAlpha` トークナイザーと `array` トークナイザーのいずれにおいても、次の 1 つの特殊なケースでは検索がフルテーブルスキャンに フォールバック します。

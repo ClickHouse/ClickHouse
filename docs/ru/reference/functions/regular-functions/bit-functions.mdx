@@ -75,7 +75,7 @@ FROM bits
 
 Добавленный в: v20.3.0
 
-Вычисляет количество битов, равных единице, в двоичном представлении числа.
+Вычисляет количество битов, равных единице, в двоичном представлении числа или во всех байтах значения типа `String` или `FixedString`.
 
 **Синтаксис**
 
@@ -85,11 +85,16 @@ bitCount(x)
 
 **Аргументы**
 
-* `x` — Целое число или число с плавающей точкой. [`(U)Int*`](/ru/reference/data-types/int-uint) или [`Float*`](/ru/reference/data-types/float)
+* `x` — Целое число, число с плавающей точкой, значение типа `String` или `FixedString`. [`(U)Int*`](/ru/reference/data-types/int-uint) или [`Float*`](/ru/reference/data-types/float) или [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring)
 
 **Возвращаемое значение**
 
-Возвращает количество битов в `x`, установленных в единицу. [`UInt8`](/ru/reference/data-types/int-uint).
+Возвращает количество битов в `x`, установленных в единицу:
+
+* [`UInt8`](/ru/reference/data-types/int-uint) для числа с плавающей точкой или целого числа размером до 128 бит.
+* [`UInt16`](/ru/reference/data-types/int-uint) для 256-битного или 512-битного целого числа.
+* [`UInt64`](/ru/reference/data-types/int-uint) для `String`.
+* [`UInt32`](/ru/reference/data-types/int-uint) для `FixedString` (начиная с версии 27.1; в более ранних версиях возвращается `UInt16`).
 
 <Note>
   Функция не преобразует входное значение к типу большего размера ([знаковое расширение](https://en.wikipedia.org/wiki/Sign_extension)).
@@ -131,7 +136,7 @@ bitHammingDistance(x, y)
 
 **Возвращаемое значение**
 
-Возвращает расстояние Хэмминга между `x` и `y`. [`UInt8`](/ru/reference/data-types/int-uint)
+Возвращает расстояние Хэмминга между `x` и `y`: `UInt16`, если `x` или `y` содержит 256 или более бит, иначе `UInt8`. [`UInt8`](/ru/reference/data-types/int-uint) или [`UInt16`](/ru/reference/data-types/int-uint)
 
 **Примеры**
 

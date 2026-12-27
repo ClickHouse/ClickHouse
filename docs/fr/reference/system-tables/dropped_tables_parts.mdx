@@ -15,6 +15,8 @@ Contient des informations sur les parts des tables [MergeTree](/fr/reference/eng
 
 Le schéma de cette table est le même que celui de [system.parts](/fr/reference/system-tables/parts)
 
+Ses colonnes TTL obéissent aux mêmes règles de privilèges que dans `system.parts`.
+
 ## Colonnes {#columns}
 
 * `partition` ([String](/fr/reference/data-types/string)) — Identifiant de partition (représentation sous forme de chaîne dérivée de l’expression de clé de partition de la table).

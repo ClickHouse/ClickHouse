@@ -284,7 +284,7 @@ DISTINCT를 사용할 때 해시 테이블이 사용하는 메모리 내 상태�
 
 예를 들어 `0.6`으로 설정하면 실행 시작 시 `ORDER BY`에서 가용 메모리(쿼리의 `max_memory_usage` 및 서버/사용자/머지 제한 기준)의 `60%`까지 사용할 수 있고, 그 이후부터는 외부 정렬을 사용하기 시작합니다. `page_cache_min_size`를 초과하는 사용자 공간 페이지 캐시도 가용 메모리로 간주됩니다.
 
-참고로 `max_bytes_before_external_sort`는 계속 적용되며, 정렬 블록(Block)이 `max_bytes_before_external_sort`보다 큰 경우에만 디스크로 유출됩니다.
+참고로 `max_bytes_before_external_sort`는 계속 적용되며, `min_bytes_before_external_sort`가 설정되어 있지 않은 한 정렬 블록(Block)이 `max_bytes_before_external_sort`보다 큰 경우에만 디스크로 스필됩니다.
 
 ## max_bytes_to_read {#max_bytes_to_read}
 

@@ -13,7 +13,7 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 이러한 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며, [소스](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)에서 자동 생성됩니다.
 
-## delta_lake_accurate_write_cast
+## delta_lake_accurate_write_cast {#delta_lake_accurate_write_cast}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -21,7 +21,7 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 DeltaLake 테이블에 기록할 때, 각 값을 Delta 쓰기 스키마 타입으로 CAST하되 값이 대상 타입에 맞지 않으면 예외를 발생시키는 정확한 CAST를 사용합니다. 반면 일반 CAST는 값을 조용히 잘라냅니다(예: Delta `byte` 컬럼에 `300`을 기록하는 경우). 예외를 발생시키지 않는 일반 CAST를 사용하려면 `false`로 설정하거나 26.9 미만의 `compatibility` 설정을 사용하십시오.
 
-## delta_lake_enable_engine_predicate
+## delta_lake_enable_engine_predicate {#delta_lake_enable_engine_predicate}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -29,7 +29,7 @@ DeltaLake 테이블에 기록할 때, 각 값을 Delta 쓰기 스키마 타입�
 
 delta-kernel의 내부 데이터 프루닝을 활성화합니다.
 
-## delta_lake_enable_expression_visitor_logging
+## delta_lake_enable_expression_visitor_logging {#delta_lake_enable_expression_visitor_logging}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -37,7 +37,7 @@ delta-kernel의 내부 데이터 프루닝을 활성화합니다.
 
 DeltaLake 표현식 visitor에 대한 Test 수준 로그를 활성화합니다. 이 로그는 테스트 로깅에도 지나치게 상세할 수 있습니다.
 
-## delta_lake_insert_max_bytes_in_data_file
+## delta_lake_insert_max_bytes_in_data_file {#delta_lake_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="1073741824" />
 
@@ -45,7 +45,7 @@ DeltaLake 표현식 visitor에 대한 Test 수준 로그를 활성화합니다. 
 
 Delta Lake에서 삽입 시 생성되는 단일 데이터 파일의 바이트 제한을 정의합니다.
 
-## delta_lake_insert_max_rows_in_data_file
+## delta_lake_insert_max_rows_in_data_file {#delta_lake_insert_max_rows_in_data_file}
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="1000000" />
 
@@ -53,7 +53,7 @@ Delta Lake에서 삽입 시 생성되는 단일 데이터 파일의 바이트 �
 
 Delta Lake의 단일 데이터 파일에 삽입할 수 있는 행 수 제한을 정의합니다.
 
-## delta_lake_log_metadata
+## delta_lake_log_metadata {#delta_lake_log_metadata}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -61,7 +61,7 @@ Delta Lake의 단일 데이터 파일에 삽입할 수 있는 행 수 제한을 
 
 Delta Lake 메타데이터 파일을 시스템 테이블에 로깅하도록 설정합니다.
 
-## delta_lake_reload_schema_for_consistency
+## delta_lake_reload_schema_for_consistency {#delta_lake_reload_schema_for_consistency}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -70,7 +70,21 @@ Delta Lake 메타데이터 파일을 시스템 테이블에 로깅하도록 설�
 활성화하면 쿼리 분석에 사용되는 스키마(schema)와 실행에 사용되는 스키마 간의
 일관성을 보장하기 위해 각 쿼리 실행 전에 DeltaLake 메타데이터에서 스키마를 다시 로드합니다.
 
-## delta_lake_snapshot_end_version
+## delta_lake_report_scan_totals_upfront {#delta_lake_report_scan_totals_upfront}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "데이터 파일을 읽기 전에 메타데이터를 기반으로 Delta Lake 테이블 읽기의 합계(행 및 바이트)를 보고하는 새로운 설정입니다. 이전에는 데이터 파일이 열릴 때마다 전체 행 수가 증가했습니다."}]}]} />
+
+Delta Lake 테이블(Delta Lake table)을 읽을 때 데이터 파일을 읽기 전에 테이블 메타데이터를 통해 쿼리가 읽어야 할 양을 미리 파악하므로, 쿼리가 시작된 직후부터 합계를 알 수 있습니다. 여기서 합계란 `system.processes`의 `total_rows_approx` 및 `total_bytes_approx`, 클라이언트로 전송되는 진행 상황의 합계, 그리고 `max_estimated_execution_time` 및 `max_rows_to_read`가 검사하는 추정치를 말합니다.
+
+합계는 파티션(partitions)과 Delta 로그의 통계를 기준으로 프루닝한 뒤 남은 데이터 파일을 대상으로 합니다. 합계는 이러한 파일이 모두 확인된 시점에 한 번만 보고됩니다. 행 수는 각 파일의 `numRecords`를 합한 값으로(삭제 벡터(deletion vectors)로 제거된 행도 포함), 모든 파일에 이 값이 있는 경우에만 보고됩니다. 바이트 수는 파일 크기의 총합입니다. 파일을 읽는 과정에서 나중에 건너뛴 행(Parquet 파일의 통계, `PREWHERE`, 쿼리 조건 캐시에 의한 것)도 합계에 포함되므로, 읽은 행 수가 합계에 미치지 못할 수 있습니다.
+
+쿼리가 읽는 데이터 파일 수가 한 번의 목록 조회 배치로 가져올 수 있는 수(`s3_list_object_keys_size` 등)를 초과하면, 합계를 구하기 위해 Delta 로그를 한 번 더 순회하며 로그 파일을 다시 읽습니다.
+
+비활성화하면 데이터 파일이 열릴 때마다 행 수가 증가합니다. `_path` 또는 `_file` 가상 컬럼(virtual columns)에 필터(filter)를 적용한 경우와 읽기가 클러스터 전체에 분산되는 경우에도 마찬가지입니다.
+
+## delta_lake_snapshot_end_version {#delta_lake_snapshot_end_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -78,7 +92,7 @@ Delta Lake 메타데이터 파일을 시스템 테이블에 로깅하도록 설�
 
 읽을 Delta Lake snapshot의 종료 버전입니다. 값이 -1이면 최신 버전을 읽습니다(값 0도 유효한 snapshot 버전입니다).
 
-## delta_lake_snapshot_start_version
+## delta_lake_snapshot_start_version {#delta_lake_snapshot_start_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -86,7 +100,7 @@ Delta Lake 메타데이터 파일을 시스템 테이블에 로깅하도록 설�
 
 Delta Lake snapshot을 읽기 시작할 버전입니다. 값이 -1이면 최신 버전을 읽습니다(값 0은 유효한 snapshot 버전입니다).
 
-## delta_lake_snapshot_version
+## delta_lake_snapshot_version {#delta_lake_snapshot_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -94,7 +108,7 @@ Delta Lake snapshot을 읽기 시작할 버전입니다. 값이 -1이면 최신 
 
 읽을 Delta Lake snapshot 버전입니다. 값이 -1이면 최신 버전을 읽으며, 0도 유효한 snapshot 버전입니다.
 
-## delta_lake_throw_on_engine_predicate_error
+## delta_lake_throw_on_engine_predicate_error {#delta_lake_throw_on_engine_predicate_error}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 

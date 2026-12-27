@@ -155,9 +155,9 @@ block nested loop JOIN は、`ON` 句にテーブル間の等価条件が含ま�
 
 **制限事項。** コストは両テーブルの行数の積に比例して増加し、同じデータに対するハッシュ結合と比べて桁違いに高くなります。strictness のセマンティクスの詳細については、[任意の ON 条件による JOIN](/ja/reference/statements/select/join#join-with-an-arbitrary-on-condition) を参照してください。
 
-## アルゴリズムごとにサポートされる結合の種類 {#supported-join-types-per-algorithm}
+## アルゴリズムごとにサポートされるJOINの種類 {#supported-join-types-per-algorithm}
 
-次の表は、各アルゴリズムが strictness の値ごとにサポートする結合の種類を示しています。この表は ClickHouse のソースコード内のサポートチェックに基づいています。空のセルは、その strictness がサポートされていないことを意味します。
+次の表は、各アルゴリズムが strictness の値ごとにサポートするJOINの種類を示しています。この表は ClickHouse のソースコード内のサポートチェックに基づいています。空のセルは、その strictness がサポートされていないことを意味します。
 
 | アルゴリズム                                              | `ALL`                            | `ANY`                    | `SEMI`          | `ANTI`          | `ASOF`          |
 | --------------------------------------------------- | -------------------------------- | ------------------------ | --------------- | --------------- | --------------- |
@@ -172,7 +172,7 @@ block nested loop JOIN は、`ON` 句にテーブル間の等価条件が含ま�
 このほか、次のルールが適用されます。
 
 * `ANY FULL` JOIN は、どのアルゴリズムであっても、アルゴリズムの選択前の段階で拒否されます。
-* `ASOF` JOIN をサポートするのは `hash` と `full_sorting_merge` のみです。`parallel_full_sorting_merge` は、`ASOF` JOIN を単一の `full_sorting_merge` JOIN として実行します。
+* `ASOF` JOIN をサポートするのは `hash` と `full_sorting_merge` のみです。`parallel_full_sorting_merge` は、`ASOF` JOIN を `full_sorting_merge` として実行します。バージョン 27.1 以降では、`query_plan_join_shard_by_pk_ranges` も `ASOF` JOIN を分割しますが、その際は等値比較キーのみが用いられます。
 * `partial_merge` が `RIGHT` および `FULL` JOIN をサポートするのは、strictness が `ALL` の場合のみです。
 * ブロックネステッドループによるフォールバックは、`ASOF`、`PASTE`、`ANY FULL` JOIN をサポートしません。
 * `ON` 句内で `OR` によって組み合わされた複数の結合キーをサポートするのは、`hash` とその別名である `parallel_hash` のみです。`auto` を指定した場合、このような JOIN は `hash` で実行されます。

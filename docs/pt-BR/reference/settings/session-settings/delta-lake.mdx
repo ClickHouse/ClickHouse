@@ -13,7 +13,7 @@ import { VersionHistory } from "/snippets/pt-BR/components/VersionHistory/Versio
 
 Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são geradas automaticamente com base no [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## delta_lake_accurate_write_cast
+## delta_lake_accurate_write_cast {#delta_lake_accurate_write_cast}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -21,7 +21,7 @@ Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/
 
 Ao gravar em uma tabela DeltaLake, converte cada valor para o tipo do schema de gravação do Delta com uma conversão precisa, que lança uma exceção quando o valor não cabe no tipo de destino, em vez de uma conversão simples, que o trunca silenciosamente (por exemplo, `300` gravado em uma coluna Delta do tipo `byte`). Defina como `false` ou use uma configuração `compatibility` abaixo de 26.9 para usar a conversão simples, que não lança exceção.
 
-## delta_lake_enable_engine_predicate
+## delta_lake_enable_engine_predicate {#delta_lake_enable_engine_predicate}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -29,7 +29,7 @@ Ao gravar em uma tabela DeltaLake, converte cada valor para o tipo do schema de 
 
 Habilita o data pruning interno do delta-kernel.
 
-## delta_lake_enable_expression_visitor_logging
+## delta_lake_enable_expression_visitor_logging {#delta_lake_enable_expression_visitor_logging}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -37,7 +37,7 @@ Habilita o data pruning interno do delta-kernel.
 
 Habilita logs no nível Test do visitante de expressões do DeltaLake. Esses logs podem ser verbosos demais até mesmo para logs de teste.
 
-## delta_lake_insert_max_bytes_in_data_file
+## delta_lake_insert_max_bytes_in_data_file {#delta_lake_insert_max_bytes_in_data_file}
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="1073741824" />
 
@@ -45,7 +45,7 @@ Habilita logs no nível Test do visitante de expressões do DeltaLake. Esses log
 
 Define o limite, em bytes, para um único arquivo de dados inserido no delta lake.
 
-## delta_lake_insert_max_rows_in_data_file
+## delta_lake_insert_max_rows_in_data_file {#delta_lake_insert_max_rows_in_data_file}
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="1000000" />
 
@@ -53,7 +53,7 @@ Define o limite, em bytes, para um único arquivo de dados inserido no delta lak
 
 Define o limite de linhas para um único arquivo de dados inserido no delta lake.
 
-## delta_lake_log_metadata
+## delta_lake_log_metadata {#delta_lake_log_metadata}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -61,7 +61,7 @@ Define o limite de linhas para um único arquivo de dados inserido no delta lake
 
 Habilita o registro, em tabela do sistema, dos arquivos de metadados do Delta Lake.
 
-## delta_lake_reload_schema_for_consistency
+## delta_lake_reload_schema_for_consistency {#delta_lake_reload_schema_for_consistency}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -70,7 +70,21 @@ Habilita o registro, em tabela do sistema, dos arquivos de metadados do Delta La
 Se habilitado, o schema é recarregado dos metadados do DeltaLake antes da execução de cada consulta para garantir
 a consistência entre o schema usado durante a análise da consulta e o schema usado durante a execução.
 
-## delta_lake_snapshot_end_version
+## delta_lake_report_scan_totals_upfront {#delta_lake_report_scan_totals_upfront}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Nova configuração para informar os totais da leitura de uma tabela Delta Lake (linhas e bytes) a partir de seus metadados, antes da leitura dos arquivos de dados. Antes, o número total de linhas aumentava à medida que os arquivos de dados eram abertos."}]}]} />
+
+Ao ler uma tabela Delta Lake, determina, a partir dos metadados da tabela, quanto a consulta precisa ler antes de ler os arquivos de dados, para que os totais sejam conhecidos logo após o início da consulta: `total_rows_approx` e `total_bytes_approx` em `system.processes`, os totais no progresso enviado ao cliente e a estimativa verificada por `max_estimated_execution_time` e `max_rows_to_read`.
+
+Os totais correspondem aos arquivos de dados que restam após a poda por partições e pelas estatísticas do log do Delta. Eles são informados uma única vez, quando todos esses arquivos são conhecidos. O número de linhas é a soma de `numRecords` dos arquivos (as linhas removidas por vetores de exclusão são contabilizadas) e só é informado se todos os arquivos tiverem esse valor; o número de bytes é o tamanho total dos arquivos. As linhas ignoradas posteriormente durante a leitura de um arquivo (pelas estatísticas de um arquivo Parquet, por `PREWHERE` ou pelo cache de condições de consulta) estão incluídas nos totais, portanto o número de linhas lidas pode ficar abaixo do total.
+
+Se uma consulta ler mais arquivos de dados do que cabem em um lote de listagem (`s3_list_object_keys_size` e configurações semelhantes), o cálculo dos totais exige uma passagem adicional pelo log do Delta, lendo seus arquivos mais uma vez.
+
+Quando desabilitada, o número de linhas aumenta à medida que os arquivos de dados são abertos. O mesmo acontece ao usar um filtro nas colunas virtuais `_path` ou `_file` e quando a leitura é distribuída em um cluster.
+
+## delta_lake_snapshot_end_version {#delta_lake_snapshot_end_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -78,7 +92,7 @@ a consistência entre o schema usado durante a análise da consulta e o schema u
 
 Versão final do snapshot do Delta Lake a ser lido. O valor -1 significa ler a versão mais recente (o valor 0 é uma versão de snapshot válida).
 
-## delta_lake_snapshot_start_version
+## delta_lake_snapshot_start_version {#delta_lake_snapshot_start_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -86,7 +100,7 @@ Versão final do snapshot do Delta Lake a ser lido. O valor -1 significa ler a v
 
 Versão inicial do snapshot do Delta Lake a ser lido. O valor -1 significa ler a versão mais recente (o valor 0 é uma versão de snapshot válida).
 
-## delta_lake_snapshot_version
+## delta_lake_snapshot_version {#delta_lake_snapshot_version}
 
 <SettingsInfoBlock type="Int64" default_value="-1" />
 
@@ -94,7 +108,7 @@ Versão inicial do snapshot do Delta Lake a ser lido. O valor -1 significa ler a
 
 Versão do snapshot do Delta Lake a ser lida. O valor -1 significa que a versão mais recente será lida (o valor 0 é uma versão de snapshot válida).
 
-## delta_lake_throw_on_engine_predicate_error
+## delta_lake_throw_on_engine_predicate_error {#delta_lake_throw_on_engine_predicate_error}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 

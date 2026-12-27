@@ -77,6 +77,24 @@ SimpleAggregateFunction(aggregate_function_name, types_of_arguments...)
 CREATE TABLE simple (id UInt64, val SimpleAggregateFunction(sum, Double)) ENGINE=AggregatingMergeTree ORDER BY id;
 ```
 
+## 使用 `ALTER` 更改类型 {#changing-the-type-with-alter}
+
+从 27.1 版本开始，`ALTER TABLE ... MODIFY COLUMN` 不再允许更改 `SimpleAggregateFunction` 列的聚合函数或其参数。
+同样不允许在作用于整个 `Tuple` 的 `SimpleAggregateFunction` 与包含 `SimpleAggregateFunction` 元素的 `Tuple` 之间进行转换。
+此类操作会失败，并返回 `CANNOT_CONVERT_TYPE` 错误。
+这是因为已存储的值是旧函数的计算结果，若使用新函数进行合并，将得到错误的结果。
+
+允许以下更改：
+
+* 仅更改参数类型，例如从 `SimpleAggregateFunction(max, UInt32)` 更改为 `SimpleAggregateFunction(max, UInt64)`。值的转换方式与普通类型相同。
+* 更改为普通类型，例如从 `SimpleAggregateFunction(sum, UInt64)` 更改为 `UInt64`，也可以反向更改。
+
+先更改为普通类型、再更改为另一个函数也是允许的，既可以通过两个 `ALTER` 查询完成，也可以在同一个查询中使用两个 `MODIFY COLUMN` 命令完成。
+该操作不会重新计算已存储的值：这些值仍为旧函数的结果，后续合并时会对其应用新函数。
+
+对于 `SimpleAggregateFunction` 列，不允许使用 `MODIFY COLUMN ... ADD ENUM VALUES`，因为新类型将变为普通的 `Enum`。
+请改用带有完整新类型的 `MODIFY COLUMN`，例如 `SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3))`。
+
 ## 相关内容 {#related-content}
 
 * 博客：[ClickHouse 中聚合组合器的用法](https://clickhouse.com/blog/aggregate-functions-combinators-in-clickhouse-for-arrays-maps-and-states)

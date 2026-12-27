@@ -21,6 +21,19 @@ Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/
 
 Tamanho máximo, em bytes, de um único valor de entrada para as funções `base58Encode`, `base58Decode` e `tryBase58Decode`. A conversão genérica `base58` é quadrática em relação ao comprimento da entrada, portanto um único valor grande pode levar muito tempo para ser executado. `base58` foi projetado para dados curtos (chaves, hashes, endereços), portanto o padrão de 10 KB é um limite de segurança generoso. `base58Encode` e `base58Decode` geram `TOO_LARGE_STRING_SIZE` para entradas maiores, enquanto `tryBase58Decode` retorna uma string vazia. Um valor de `0` desabilita o limite (comportamento anterior à introdução desta configuração). As funções lineares `base32` e `base64` não são afetadas.
 
+## function_concat_appends_elements_to_arrays_and_tuples {#function_concat_appends_elements_to_arrays_and_tuples}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`concat` e `||` adicionam um valor como elemento a um array ou tupla inicial, em vez de converter todos os argumentos em strings."}]}]} />
+
+Controla o comportamento da função [concat](/pt-BR/reference/functions/regular-functions/string-functions#concat) e do operador `||` quando o primeiro argumento é um array ou uma tupla e nem todos os demais argumentos são desse tipo.
+
+Valores possíveis:
+
+* 0 — Todos os argumentos são convertidos em strings e concatenados, como nas versões anteriores à 27.1: `[1, 2] || 3` retorna `'[1,2]3'`.
+* 1 — Os demais valores são adicionados como elementos: `[1, 2] || 3` retorna `[1, 2, 3]` e `(1, 2) || 3` retorna `(1, 2, 3)`.
+
 ## function_date_trunc_return_type_behavior {#function_date_trunc_return_type_behavior}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

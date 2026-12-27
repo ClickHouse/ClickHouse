@@ -188,6 +188,10 @@ CREATE ROW POLICY filter ON mydb.local_table USING a < 1000 TO john;
 
 [Join](/ja/reference/engines/table-engines/special/join) テーブルは事前に構築されたハッシュテーブルであり、`JOIN` や `joinGet` はこれをそのまま読み取ります。そのため、これらの処理では行をフィルタできません。このようなテーブルにポリシー (データベース全体を対象とする `ON db.*` ポリシーを含む) を設定すると、テーブルに対する通常の `SELECT` にはフィルタが適用されます。一方で、ポリシーが有効な間は、そのテーブルに対する `JOIN` および `joinGet` クエリが `ACCESS_DENIED` エラーで失敗します。
 
+## 行ポリシーを持つテーブルの変更 {#altering-a-table-that-has-row-policies}
+
+バージョン 27.1 以降、テーブルの行ポリシーが読み取るカラムは、そのポリシーが存在する限り削除もリネームもできません。`ALTER TABLE ... DROP COLUMN` および `ALTER TABLE ... RENAME COLUMN` は `ALTER_OF_COLUMN_IS_FORBIDDEN` で失敗します。先にポリシーを変更または削除してください。カラムをリネームする場合は、まずポリシーのフィルタを新しい名前に変更し、その後でカラムをリネームします。このチェックの対象は、フィルタ内のサブクエリ外にある名前です。`MODIFY COLUMN` などのその他の変更、SQLユーザー定義関数のボディ、およびこのテーブルを読み取る他のテーブル ([Alias](/ja/reference/engines/table-engines/special/alias) テーブルなど) の行ポリシーはチェックされません。このチェックでは、`ALTER` を実行するサーバーの行ポリシーが使用されます。[Replicated](/ja/reference/engines/database-engines/replicated) データベースのレプリカは、このチェックを行わずに変更を適用します。
+
 ## ON CLUSTER 句 {#on-cluster-clause}
 
 クラスター全体に対して行ポリシーを作成できます。詳しくは[分散DDL](/ja/reference/statements/distributed-ddl)を参照してください。これにより、クラスター内のすべてのサーバー上のローカルテーブルにポリシーを簡単に作成できます。

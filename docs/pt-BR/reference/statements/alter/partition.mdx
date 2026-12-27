@@ -190,6 +190,10 @@ Para que a consulta seja executada com sucesso, as seguintes condições devem s
 * Se a parte de origem tiver granularidade de índice não adaptativa, ambas as tabelas deverão ter o mesmo `index_granularity`: essa parte não armazena contagens de linhas por marca, portanto, o valor da tabela de destino é usado para interpretar suas marcas.
 * A tabela de destino deve incluir todos os índices e projeções da tabela de origem. Se a configuração `enforce_index_structure_match_on_partition_manipulation` estiver habilitada na tabela de destino, os índices e as projeções deverão ser idênticos. Caso contrário, a tabela de destino pode conter um superconjunto dos índices e das projeções da tabela de origem.
 
+<Note>
+  No `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` e `MOVE PARTITION ... TO TABLE` não aguardam as demais réplicas, independentemente do valor de [`alter_sync`](/pt-BR/reference/settings/session-settings/alter#alter_sync). Uma leitura feita em outra réplica logo após a instrução pode não encontrar as novas partes. Consulte [Visibilidade de `ALTER` e de mutações](/pt-BR/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
+</Note>
+
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 
 ```sql

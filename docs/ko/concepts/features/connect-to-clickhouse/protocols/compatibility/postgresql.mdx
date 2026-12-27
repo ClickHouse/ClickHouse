@@ -66,6 +66,20 @@ default=>
   PostgreSQL 프로토콜은 현재 평문 비밀번호만 지원합니다.
 </Note>
 
+## 문자열 상수와 인용 부호로 감싼 식별자 {#string-constants}
+
+서버는 `standard_conforming_strings = on`을 보고하며, PostgreSQL 규칙에 따라 쿼리를 해석합니다.
+
+* `'...'` 및 `"..."` 안에서 백슬래시는 일반 문자로 취급됩니다. 따옴표는 두 번 연속으로 입력하십시오(예: `'it''s'`).
+* `E'...'`는 PostgreSQL 백슬래시 이스케이프를 지원합니다(예: `E'a\tb'`, `E'it\'s'`).
+* `$$a\b$$`, `$tag$...$tag$`와 같은 달러 인용 문자열(dollar-quoted string)을 지원합니다.
+* PostgreSQL과 마찬가지로 문자열 상수는 다음 줄로 이어집니다. 예를 들어 `'a'`, 줄바꿈, `'b'`는 `'ab'`가 됩니다.
+* `U&'...'` 및 `U&"..."`는 지원되지 않습니다.
+* PostgreSQL에 없는 구문은 ClickHouse에서의 의미를 그대로 유지합니다. 여기에는 `//` 주석, 그리고 백틱이나 유니코드 따옴표로 감싼 식별자와 문자열이 포함됩니다. 공백이 뒤따르는 `#`는 PostgreSQL에서는 연산자이고 ClickHouse에서는 주석이므로 지원되지 않습니다.
+* `INSERT ... FORMAT <name>` 뒤의 인라인 데이터는 지원되지 않습니다. 행은 [`COPY ... FROM STDIN`](#copy)으로 전송하십시오. `INSERT ... VALUES`는 지원됩니다.
+
+예를 들어 `SELECT 'a\nb'`는 4개의 문자를 반환하고, `SELECT E'a\nb'`는 `a`, 줄바꿈, `b`를 반환합니다.
+
 ## COPY {#copy}
 
 도입 버전: v25.8.0

@@ -56,9 +56,9 @@ doc_type: 'guide'
     <Note>
       Для пользователей Windows: `clickhouse.exe` — это экспериментальная нативная сборка ClickHouse для Windows; портирование ещё не завершено.
       Это сборка ветки `master` без `clickhousectl` для процессоров x86-64 с поддержкой AVX2. В Windows 11 на ARM64 она работает в режиме эмуляции.
-      В неё входят `clickhouse-local` и `clickhouse-client`, но не сервер; кроме того, в ней отсутствует большинство интеграций.
+      В неё входят `clickhouse-local`, `clickhouse-client` и сервер; при этом в ней отсутствует большинство интеграций.
       Текущее состояние портирования см. в разделе [Сборка в Linux для Windows](/ru/resources/develop-contribute/build/build-cross-windows#current-state).
-      Чтобы запустить сервер ClickHouse в Windows, используйте сборку для Linux в
+      Чтобы запустить сервер ClickHouse в Windows в продакшн-среде, используйте сборку для Linux в
       [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about):
       выполните `wsl --install`, а затем `curl https://clickhouse.com/ | sh` в терминале WSL.
     </Note>
@@ -87,8 +87,8 @@ doc_type: 'guide'
     ./clickhouse server
     ```
 
-    Нативная сборка для Windows не включает сервер. Она может подключаться к серверу на другой машине
-    с помощью `.\clickhouse.exe client --host <host>`.
+    В Windows используется команда `.\clickhouse.exe server`. Сервер работает в окне консоли, пока
+    вы не нажмёте Ctrl+C. С параметром `--daemon` он работает в фоновом режиме.
   </Step>
 
   <Step title="Запуск clickhouse-client" id="start-clickhouse-client">

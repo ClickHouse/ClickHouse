@@ -8,18 +8,28 @@ doc_type: 'reference'
 
 ## Introduction {#grpc-interface-introduction}
 
-ClickHouse prend en charge l’interface [gRPC](https://grpc.io/). gRPC est un système open source d’appel de procédures à distance qui utilise HTTP/2 et [Protocol Buffers](https://en.wikipedia.org/wiki/Protocol_Buffers). L’implémentation de gRPC dans ClickHouse prend en charge :
+ClickHouse prend en charge l’interface [gRPC](https://grpc.io/). gRPC est un système open source d’appel de procédures à distance qui utilise HTTP/2 et [Protocol Buffers](https://en.wikipedia.org/wiki/Protocol_Buffers). L’implémentation de gRPC dans ClickHouse prend en charge :
 
-* SSL ;
-* l’authentification ;
-* les sessions ;
-* la compression ;
-* l’exécution de requêtes en parallèle sur un même canal ;
-* l’annulation des requêtes ;
-* la récupération des informations de progression et des logs ;
+* SSL ;
+* l’authentification ;
+* les sessions ;
+* la compression ;
+* les paramètres de requête ;
+* l’exécution de requêtes en parallèle sur un même canal ;
+* l’annulation des requêtes ;
+* la récupération des informations de progression et des logs ;
 * les tables externes.
 
 La spécification de l’interface est décrite dans [clickhouse&#95;grpc.proto](https://github.com/ClickHouse/ClickHouse/blob/master/src/Server/grpc_protos/clickhouse_grpc.proto).
+
+Les paramètres de requête peuvent être définis dans les champs Metadata du Contexte du Client, en préfixant la clé par `param_`, par exemple :
+
+```py
+[
+    ("param_table", "my_table"),
+    ("param_column", "my_column"),
+]
+```
 
 ## Configuration gRPC {#grpc-interface-configuration}
 
@@ -54,6 +64,13 @@ Pour utiliser l&#39;interface gRPC, définissez `grpc_port` dans le fichier prin
     </grpc>
 ```
 
+## Limites {#grpc-limits}
+
+Depuis la version 26.12, les appels gRPC sont traités de la même manière que les connexions des autres protocoles :
+
+* Ils s’exécutent dans les fils d’exécution qui servent les connexions client, avec au maximum [`max_connections`](/fr/reference/settings/server-settings/settings/max#max_connections) appels simultanés. Lorsque ces fils sont tous occupés, un nouvel appel est mis en attente ; si [`listen_backlog`](/fr/reference/settings/server-settings/settings/listen#listen_backlog) appels sont déjà en attente, il est annulé.
+* Un appel en streaming dont le premier `QueryInfo` n’arrive pas dans le délai défini par [`handshake_timeout_milliseconds`](/fr/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) est annulé. Un appel qui échoue avant l’authentification, par exemple à cause d’un mot de passe erroné, est annulé de la même manière si son client ne reçoit pas l’erreur dans ce délai.
+
 ## Authentification {#grpc-authentication}
 
 Une requête est authentifiée à l’aide des champs `user_name` et `password` de `QueryInfo` (le champ `quota` définit la clé de quota). Le champ `user_name` est facultatif : lorsqu’il est vide, la requête est authentifiée en tant qu’utilisateur désigné par le [paramètre du serveur](/fr/reference/settings/server-settings/settings) `default_session_user` (`default`, sauf configuration contraire) avec le mot de passe fourni, éventuellement vide, exactement comme une requête HTTP sans le paramètre `user`. Le nom d’utilisateur vide n’est qu’un alias de cet utilisateur : son mot de passe, ses `networks` et les autres vérifications d’accès s’appliquent normalement. C’est donc la configuration de cet utilisateur qui détermine si une requête sans identifiants est acceptée. Si `default_session_user` est défini sur une chaîne vide, les requêtes sans `user_name` sont rejetées et, lorsque la section `session_log` est activée dans la configuration du serveur, le rejet est consigné dans [`system.session_log`](/fr/reference/system-tables/session_log) sous la forme d’un événement `LoginFailure` avec un `user` vide.
@@ -73,6 +90,7 @@ Le client prend en charge les arguments suivants :
 * `--query QUERY, -q QUERY` – Requête à exécuter en mode non interactif.
 * `--database DATABASE, -d DATABASE` – Base de données par défaut. Si elle n&#39;est pas spécifiée, la base de données courante définie dans les paramètres du serveur est utilisée (`default` par défaut).
 * `--format OUTPUT_FORMAT, -f OUTPUT_FORMAT` – [Format](/fr/reference/formats/index) de sortie du résultat. Valeur par défaut en mode interactif : `PrettyCompact`.
+* `--param PARAM` – Paramètres de requête au format `key=value`. Peut être spécifié plusieurs fois.
 * `--debug` – Active l&#39;affichage des informations de débogage.
 
 Pour exécuter le client en mode interactif, lancez-le sans l&#39;argument `--query`.

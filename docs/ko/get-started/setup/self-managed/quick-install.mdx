@@ -57,9 +57,9 @@ doc_type: 'guide'
     <Note>
       Windows 사용자: `clickhouse.exe`는 Windows용 ClickHouse의 실험적 네이티브 빌드이며, 포팅 작업은 아직 완료되지 않았습니다.
       이 빌드는 `master` 브랜치에서 빌드된 것으로, `clickhousectl`은 포함되어 있지 않으며 AVX2를 지원하는 x86-64 프로세서용입니다. ARM64 기반 Windows 11에서는 에뮬레이션으로 실행됩니다.
-      `clickhouse-local`과 `clickhouse-client`는 포함되어 있지만 서버는 포함되어 있지 않으며, 대부분의 통합 기능도 제공되지 않습니다.
+      `clickhouse-local`, `clickhouse-client` 및 서버가 포함되어 있지만, 대부분의 통합 기능은 제공되지 않습니다.
       포팅 현황은 [Build on Linux for Windows](/ko/resources/develop-contribute/build/build-cross-windows#current-state)를 참조하십시오.
-      Windows에서 ClickHouse 서버를 실행하려면
+      Windows 운영 환경에서 ClickHouse 서버를 실행하려면
       [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about)에서 Linux용 빌드를 사용하십시오.
       `wsl --install`을 실행한 다음, WSL 터미널에서 `curl https://clickhouse.com/ | sh`를 실행하십시오.
     </Note>
@@ -88,8 +88,8 @@ doc_type: 'guide'
     ./clickhouse server
     ```
 
-    Windows용 네이티브 빌드에는 서버가 포함되어 있지 않습니다. 대신 `.\clickhouse.exe client --host <host>` 명령으로
-    다른 머신의 서버에 연결할 수 있습니다.
+    Windows에서는 `.\clickhouse.exe server` 명령을 사용합니다. 서버는 Ctrl+C를 누를 때까지 콘솔 창에서
+    실행됩니다. `--daemon` 옵션을 지정하면 백그라운드에서 실행됩니다.
   </Step>
 
   <Step title="clickhouse-client 시작" id="start-clickhouse-client">

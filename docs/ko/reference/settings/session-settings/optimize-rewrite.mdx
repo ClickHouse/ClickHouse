@@ -13,6 +13,22 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 이러한 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며 [소스 코드](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)를 기반으로 자동 생성됩니다.
 
+## optimize_rewrite_aggregate_function_or_null {#optimize_rewrite_aggregate_function_or_null}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`sumOrNull`, `avgOrNull`, `minOrNull`, `maxOrNull`도 일반 함수처럼 프로젝션과 통계에서 결과를 계산할 수 있도록 하는 새로운 설정입니다."}]}]} />
+
+집계 함수(aggregate functions) `sumOrNull`, `avgOrNull`, `minOrNull`, `maxOrNull`을 일반 함수와, 집계할 행이 있는지 확인하는 검사로 재작성합니다.
+예를 들어 `sumOrNull(x)`는 `if(count() = 0, NULL, sum(x))`로 계산됩니다.
+
+이렇게 재작성된 일반 함수는 테이블을 읽지 않고 프로젝션과 데이터 파트(data part)의 통계에서 결과를 계산합니다.
+집계 프로젝션을 이러한 함수에 사용하려면 해당 프로젝션이 `count`를 계산해야 합니다.
+함수의 인수는 그대로 유지되므로, `sum(x + 1)`을 `sum(x) + count(x)`로 계산하는 것과 같은 집계 함수(aggregate functions) 내부 산술 연산 최적화는 적용되지 않습니다.
+쿼리 대상 테이블의 프로젝션에 함수가 `-OrNull` 형태로 포함되어 있으면 해당 프로젝션은 그 형태에만 응답할 수 있으므로 함수를 재작성하지 않습니다.
+
+쿼리가 병렬 복제본(parallel replica)을 사용하지 않고 이 서버의 `MergeTree` 테이블에서만 데이터를 읽는 경우, [`aggregate_functions_null_for_empty`](/ko/reference/settings/session-settings/aggregate#aggregate_functions_null_for_empty) 설정으로 `-OrNull` 접미사가 붙는 함수에도 이 설정이 적용됩니다.
+
 ## optimize_rewrite_aggregate_function_with_if {#optimize_rewrite_aggregate_function_with_if}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

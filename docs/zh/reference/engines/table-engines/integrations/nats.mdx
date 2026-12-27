@@ -15,7 +15,7 @@ doc_type: 'guide'
 * 发布或订阅消息 subject。
 * 在有新消息可用时进行处理。
 
-## 创建表
+## 创建表 {#creating-a-table}
 
 ```sql
 CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
@@ -140,7 +140,7 @@ CREATE TABLE queue (
 </nats>
 ```
 
-## 说明
+## 说明 {#description}
 
 `SELECT` 并不特别适合用于读取消息 (调试除外) ，因为每条消息只能读取一次。更实用的做法是使用 [materialized views](/zh/reference/statements/create/view) 创建实时处理链路。为此：
 
@@ -181,7 +181,7 @@ ATTACH TABLE consumer;
 
 如果你想使用 `ALTER` 修改目标表，我们建议先禁用物化视图，以避免目标表与视图数据之间出现不一致。
 
-## 虚拟列
+## 虚拟列 {#virtual-columns}
 
 * `_subject` - NATS 消息的 subject。数据类型：`String`。
 
@@ -192,7 +192,7 @@ ATTACH TABLE consumer;
 
 注意：`_raw_message` 和 `_error` 这两个虚拟列仅会在解析过程中发生异常时填充；如果消息解析成功，它们始终为 `NULL`。
 
-## 数据格式支持
+## 数据格式支持 {#data-formats-support}
 
 NATS 引擎 支持 ClickHouse 支持的所有[格式](/zh/reference/formats/index)。
 单条 NATS 消息中的行数取决于格式是按行还是按块：
@@ -200,7 +200,7 @@ NATS 引擎 支持 ClickHouse 支持的所有[格式](/zh/reference/formats/inde
 * 对于按行的格式，可通过设置 `nats_max_rows_per_message` 来控制单条 NATS 消息中的行数。
 * 对于按块的格式，无法将块拆分成更小的部分，但一个块中的行数可通过通用设置 [max&#95;block&#95;size](/zh/reference/settings/session-settings/max#max_block_size) 控制。
 
-## 使用 JetStream
+## 使用 JetStream {#using-jetstream}
 
 在结合 NATS JetStream 使用 NATS 引擎之前，您必须先创建一个 NATS stream 和一个持久化拉取消费者。为此，您可以使用 [NATS CLI](https://github.com/nats-io/natscli) 包中的 `nats` 工具，例如：
 
@@ -315,7 +315,25 @@ CREATE TABLE nats_jet_stream (
 
 JetStream 表提供至少一次投递保证：消息只有在插入其依赖的 materialized views 后才会被确认，因此插入失败或中断的消息会保持未确认状态，并被重新投递。Core NATS (不含 JetStream) 没有确认或重放机制，因此仅提供至多一次语义，中断的消息会丢失。
 
-## 数据持久性
+## SQL 安全性 {#sql-security}
+
+该表在后台以其 definer 的权限解析所消费的数据，方式与 [materialized view](/zh/reference/statements/create/view#sql_security) 执行其查询相同。这对会计算表达式的格式 (例如 `Values`) 尤为重要。该子句位于引擎及其设置之后：
+
+```sql
+CREATE TABLE t (...) ENGINE = NATS(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — 以 definer 的访问权限解析数据。格式设置来自表和服务器，而非 definer 的设置配置文件，因此无论 definer 是谁，相同的数据都会以相同的方式解析。
+* `SQL SECURITY INVOKER` — 在没有用户的情况下解析数据，因为后台数据消费不存在调用者，所以其中的 SQL 表达式 (例如 `Values` 格式中的表达式) 不会被解释，只接受字面量。
+* 不支持 `SQL SECURITY NONE`。
+
+没有该子句的表 (例如 26.12 版本之前创建的表) 会在没有用户的情况下解析数据，行为与 `SQL SECURITY INVOKER` 相同。仅当启用了 [`apply_default_sql_security_to_streaming_tables`](/zh/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) 服务器设置时，新表才会默认带有该子句，其值为 [`default_streaming_table_sql_security`](/zh/reference/settings/session-settings/default#default_streaming_table_sql_security)，即 `DEFINER = CURRENT_USER SQL SECURITY DEFINER`。
+
+直接对该表执行 `SELECT` 时，会以执行查询的用户的权限解析数据。可使用 `ALTER TABLE ... MODIFY SQL SECURITY` 更改该子句。如果某个用户是某张表的 definer，则无法删除该用户；但 `Ordinary` 数据库中的表除外，删除后该表会停止消费。26.11 及更早版本的服务器无法加载带有该子句的表。
+
+如果表从[命名集合](/zh/reference/statements/create/named-collection)中获取数据来源 (例如地址、topic 或路径) 、格式或 schema，则该表不能设置 definer。请在表定义中设置这些内容，以防 `ALTER NAMED COLLECTION` 篡改以 definer 身份解析的内容。对于已存储的、设置了 definer 且从命名集合获取上述内容的表，仍可正常加载，但会在没有用户的情况下解析数据。
+
+## 数据持久性 {#data-durability}
 
 本节仅适用于 JetStream。Core NATS 没有确认机制，且如上所述采用至多一次语义，因此不存在已确认消息可能丢失的时间窗口。
 

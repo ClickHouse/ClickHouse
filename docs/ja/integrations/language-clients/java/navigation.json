@@ -6,7 +6,8 @@
     "ja/integrations/language-clients/java/client",
     "ja/integrations/language-clients/java/jdbc",
     "ja/integrations/language-clients/java/r2dbc",
-    "ja/integrations/language-clients/java/date-time-guide"
+    "ja/integrations/language-clients/java/date-time-guide",
+    "ja/integrations/language-clients/java/spring-io-integration"
   ],
   "root": "ja/integrations/language-clients/java/index"
 }

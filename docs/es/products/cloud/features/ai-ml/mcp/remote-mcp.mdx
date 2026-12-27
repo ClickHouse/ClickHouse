@@ -56,14 +56,14 @@ Si su cliente MCP se ejecuta en un host remoto o sin interfaz gráfica en el que
 1. En la consola de ClickHouse Cloud, abra su organización y seleccione **API Keys**.
 2. Cree una clave con los roles y permisos mínimos necesarios para las organizaciones y los servicios a los que el cliente MCP necesita acceder y, a continuación, descargue el ID y el secreto de la clave.
 
-   Para crear la clave con [`clickhousectl`](/es/concepts/features/interfaces/cli), busque un ID de rol y, a continuación, cree la clave con una lista de IP permitidas para el host MCP. `clickhousectl` necesita una clave de API existente con permiso para crear claves:
+   Para crear la clave con [`clickhousectl`](/es/concepts/features/interfaces/cli), busque un ID de rol y, a continuación, cree la clave con una lista de IP permitidas para el host MCP. `clickhousectl` necesita una clave de API con permiso para crear claves (ya sea una clave existente o una clave con alcance limitado obtenida con `clickhousectl cloud access request --purpose "Create MCP API key"`):
 
    ```bash
-   clickhousectl cloud org role list
-   clickhousectl cloud key create --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
+   clickhousectl cloud org role list --org <org_id_or_name>
+   clickhousectl cloud key create --org <org_id_or_name> --name mcp-headless --role-id <role_id> --ip-allow <host_ip>/32
    ```
 
-   El comando muestra el ID y el secreto de la nueva clave una sola vez; guárdelos en su gestor de secretos. Sin `--ip-allow`, la lista de IP permitidas de la clave está vacía y deniega todo acceso.
+   Si ya ha fijado una organización para el proyecto con `clickhousectl cloud use --org <org_id_or_name>`, puede omitir `--org`. El comando muestra el ID y el secreto de la nueva clave una sola vez; guárdelos en su gestor de secretos. Sin `--ip-allow`, la lista de IP permitidas de la clave está vacía y deniega todo acceso.
 3. Para cada servicio de ClickHouse que el cliente MCP necesite consultar, configure un endpoint genérico de la API de consultas:
 
    * Asegúrese de que el servicio esté activo y, a continuación, abra **Settings** &gt; **Query API Endpoints**.

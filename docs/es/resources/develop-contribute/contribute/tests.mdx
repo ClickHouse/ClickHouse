@@ -573,6 +573,8 @@ También protegemos manualmente las regiones de memoria que, tras la asignación
 
 En todas las compilaciones también incorporamos una personalización de libc que garantiza que no se llamen funciones &quot;perjudiciales&quot; (obsoletas, inseguras o no seguras para subprocesos): cualquier llamada a una de estas funciones finaliza el programa. La libc que enlazamos estáticamente en Linux (musl) directamente no incluye estas funciones.
 
+Con esa misma libc, las bibliotecas de terceros no ven las variables de entorno: `getenv` y `secure_getenv` responden que no hay ninguna variable definida, de modo que una biblioteca no pueda verse influida por una variable que ClickHouse desconoce (un proxy, la ubicación de un archivo de configuración o de un plugin, un interruptor de depuración). El código de ClickHouse lee el entorno con `clickhouseGetEnv` de `base/base/clickhouseGetEnv.h`, y la comprobación de estilo prohíbe `getenv`. Los pocos puntos del código de terceros que necesitan leer el entorno están marcados con `clickhouse_allow_getenv` en los archivos CMake de `contrib`.
+
 Las aserciones de depuración se usan ampliamente.
 
 En la compilación de depuración, si se lanza una excepción con el código &quot;error lógico&quot; (lo que implica un error), el programa finaliza de inmediato.
@@ -623,7 +625,9 @@ Se lleva a cabo a diario.
 
 Existe una comprobación automatizada para detectar pruebas inestables.
 Ejecuta todas las pruebas nuevas 100 veces (para las pruebas funcionales) o 10 veces (para las pruebas de integración).
-Si la prueba falla хотя sea una sola vez, se considera inestable.
+Si la prueba falla aunque sea una sola vez, se considera inestable.
+Para las pruebas funcionales, uno de los trabajos de comprobación de inestabilidad (`amd_debug, ParallelReplicas, s3 storage, flaky check`) se ejecuta con réplicas paralelas y almacenamiento S3, de modo que una prueba que solo es inestable en esa configuración falle en el pull request y no en `master`.
+Si una prueba no puede funcionar con réplicas paralelas, desactívelas en sus consultas (`SET enable_parallel_replicas = 0`) o agregue la etiqueta `no-parallel-replicas`.
 
 ## Automatización de pruebas {#test-automation}
 

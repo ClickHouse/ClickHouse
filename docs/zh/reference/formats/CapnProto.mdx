@@ -61,6 +61,17 @@ CapnProto 消息具有严格的类型约束，且不是自描述的，这意味�
 * 如需在 CapnProto 格式中使用 `Enum`，请使用 [format&#95;capn&#95;proto&#95;enum&#95;comparising&#95;mode](/zh/reference/settings/formats/format-capn#format_capn_proto_enum_comparising_mode) 设置。
 * 数组可以嵌套，其参数也可以是 `Nullable` 类型。`Tuple` 和 `Map` 类型同样也可以嵌套。
 
+## Schema {#schema-capnproto}
+
+schema 是一个使用 [Cap&#39;n Proto schema 语言](https://capnproto.org/language.html) 编写的文件，`format_schema` 用于指定该文件以及其中在顶层声明的某个结构体 (或某个结构体的 `using` 别名) 。
+ClickHouse 会自行解析 schema 并计算结构体的布局，方式与 `capnp` 编译器相同，因此数据可与 Cap&#39;n Proto 的其他实现互通。
+
+* 支持嵌套类型、分组、联合类型、泛型类型、类型别名 (`using`) 以及导入其他模式文件。
+* `import` 的路径相对于发起导入的文件所在目录，以 `/` 开头的路径则相对于 schema 目录。无法导入 schema 目录之外的文件。
+* 文件无需包含 ID (`@0x...;`) 。
+* schema 中可以包含常量、注解和接口，但它们不会被使用。接口类型或 `AnyPointer` 类型的字段无法读取或写入。
+* 字段的默认值不会生效：读写字段时，一律按默认值为零处理 (对于 `Text`、`Data`、列表和结构体则为空值) 。
+
 <div id="example-usage">
   ## 使用示例 {#example-usage}
 </div>

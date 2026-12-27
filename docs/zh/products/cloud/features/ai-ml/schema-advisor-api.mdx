@@ -1,0 +1,470 @@
+---
+description: '通过云 API 运行 Schema Advisor 变更：生成执行计划并评估其影响，每个步骤均需经您批准后才会应用。'
+sidebarTitle: '使用 API'
+slug: /cloud/features/ai-ml/schema-advisor-api
+title: '通过 API 使用 Schema Advisor'
+doc_type: 'guide'
+keywords: ['Schema Advisor', '云 API', 'OpenAPI', '影响分析', '模式变更', '私有预览']
+---
+
+import { PrivatePreviewBadge } from '/snippets/zh/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx';
+
+<PrivatePreviewBadge />
+
+凡是能在 Cloud 控制台中通过 [Schema Advisor](/zh/products/cloud/features/ai-ml/schema-advisor) 完成的操作，都可以通过云 API 完成。
+本指南将按照 [Schema Advisor 流程](#how-to-make-a-schema-change)的顺序，逐一介绍各项 API 调用。
+该工作流不会自动进入下一步，因此在你显式调用 `apply` 之前，任何操作都不会影响你的生产表。
+
+如果你是初次使用 Schema Advisor，建议先阅读[控制台指南](/zh/products/cloud/features/ai-ml/schema-advisor)，了解每个步骤的作用。本页重点介绍如何通过脚本或 agent 执行这些步骤。
+
+<Warning>
+  Schema Advisor 目前处于私有预览阶段，这些端点也处于 Beta 阶段，因此 API 可能会发生变化。该功能不在标准 ClickHouse Cloud SLA 的保障范围内。
+  请注意，`apply` 会更改你的生产表。
+</Warning>
+
+## 开始之前 {#before-you-start}
+
+您需要满足以下条件：
+
+* **拥有 Schema Advisor 的访问权限。** 您的组织必须已[申请访问权限](/zh/products/cloud/features/ai-ml/schema-advisor#request-access)。访问权限开通之前，这些端点无法使用。
+* **您的组织已启用 AI 功能。** Schema Advisor 是一项 AI 功能，因此如果 AI 功能处于关闭状态，这些端点将返回 `403`。
+* **一个与目标服务位于同一组织中的 [API key](/zh/cloud/manage/openapi)**，并具备下表所列的权限。Organization Admin 和 Service Admin 角色默认同时拥有这两项权限，而 Service reader 仅具有查看权限。
+* **如果要在 `ephemeral` 服务上运行[影响分析](#run-impact-analysis)，还需要另外两项权限：** `control-plane:organization:create-service` 和 `control-plane:service:manage-backups`，因为 Schema Advisor 会基于您最新的备份创建一个临时服务。在 `source` 服务上运行则无需这些权限。
+* **请求地址位于该 key 的 IP 允许列表中** (如果您设置了该列表) 。来自其他地址的请求将返回 `403`。
+
+| 调用               | 权限                                            |
+| ---------------- | --------------------------------------------- |
+| `GET`            | `control-plane:service:view-schema-advisor`   |
+| `POST` 和 `PATCH` | `control-plane:service:manage-schema-advisor` |
+
+所有请求均发送至 `https://api.clickhouse.cloud`，并使用 [HTTP 基本身份验证](/zh/cloud/manage/openapi)，以 key ID 作为用户名、key secret 作为密码。
+响应包装在封装结构中，所需数据位于 `result` 中。出现问题时，您将收到一条 `error` 消息；如果请求中的某个字段无效，还会附带一个 `issues` 列表。
+如果对某个响应有疑问，请保留其中的 `requestId`，以便技术支持团队查找您的请求。
+
+如需了解各端点的全部字段，请参阅 [Schema Advisor API 参考文档](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)。
+
+## 如何进行模式变更 {#how-to-make-a-schema-change}
+
+```mermaid
+flowchart TD
+    Start["Recommendation or prompt"]
+    Plan["Generate a plan and poll"]
+    Review["Approve unresolved issues, if asked"]
+    Bench["Impact analysis, optional"]
+    Mode{"finalization.mode"}
+    Promote["Copy the table, full table rebuild only"]
+    Apply["Apply the SQL from the latest GET"]
+    Materialize["Materialize existing data"]
+    Cleanup["Drop the sandbox tables"]
+
+    Start --> Plan --> Review --> Bench --> Mode
+    Review --> Mode
+    Mode -->|"cutover (full table rebuild)"| Promote --> Apply
+    Mode -->|"in_place (ALTER TABLE)"| Apply
+    Apply -->|"adds an index or a projection"| Materialize --> Cleanup
+    Apply --> Cleanup
+```
+
+影响分析是可选的，但我们建议执行：它会在生产环境发生任何变更之前，基于样本比较您最常用查询的性能表现。
+
+变更的部署方式取决于执行计划，这一点与在[控制台](/zh/products/cloud/features/ai-ml/schema-advisor#deploy-a-change)中相同。API 会通过执行计划的最终化 `mode` 字段返回部署方式：
+
+* **全表重建** (`mode` 为 `cutover`) ：Schema Advisor 会使用新的 schema 构建一张新表，将您的数据复制到其中，然后通过 [`EXCHANGE TABLES`](/zh/sql-reference/statements/exchange) 将其交换到原表的位置。更改排序顺序或主键时采用这种方式。
+* **`ALTER TABLE`** (`mode` 为 `in_place`) ：Schema Advisor 直接修改正在使用的表，无需重建。添加索引或投影时采用这种方式。
+
+在预览阶段，部分表无法部署。完整列表请参阅[限制](/zh/products/cloud/features/ai-ml/schema-advisor#limitations)。
+
+### 调用顺序 {#the-calls-in-order}
+
+以下是整个调用流程的概览。`$SA` 表示 `https://api.clickhouse.cloud/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor`。
+
+```plaintext
+# 1. Start. 202. Save result.planId.
+#    To start from a recommendation, list them first. tableName is optional.
+GET   $SA/recommendations[?tableName=<table>]
+POST  $SA/recommendations/{recommendationId}/plans
+POST  $SA/plans                                          {"prompt","table","database"}
+
+# 2. Poll until ready, plan_waiting_for_approval, or plan_failed.
+GET   $SA/plans/{planId}
+
+# 3. Only when the status is plan_waiting_for_approval.
+PATCH $SA/plans/{planId}/status                          {"command":"approve"}
+
+# 4. Optional. 202. Poll the benchmark until completed. ephemeral needs create-service and manage-backups.
+#    The plain list shows the plan's runs, if you lose a benchmarkId.
+POST  $SA/plans/{planId}/benchmarks                      {"target":"source"|"ephemeral"}
+GET   $SA/plans/{planId}/benchmarks/{benchmarkId}
+GET   $SA/plans/{planId}/benchmarks
+
+# 5. Full table rebuild (cutover) only. Poll until the promotion is completed.
+POST  $SA/plans/{planId}/promotion                       {}
+GET   $SA/plans/{planId}/promotion
+
+# 6. Read applySql, then send that exact string back.
+GET   $SA/plans/{planId}/finalization
+PATCH $SA/plans/{planId}/finalization/status             {"command":"apply","expectedSql":"<applySql>"}
+
+# 7. ALTER TABLE (in_place) plans that add an index or a projection. Poll materialization.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"materialize","expectedSql":"<materializeSql>"}
+
+# 8. After the new schema has proven itself.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"cleanup","expectedSql":"<cleanupSql>"}
+```
+
+如果找不到某个计划 ID，可以调用 `GET $SA/plans` 列出该服务的所有计划，按创建时间从新到旧排列。与建议列表相同，该接口也通过 `cursor` 和 `limit` 进行分页。
+详见参考文档中的[列出 Schema Advisor 计划](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)。
+
+## 设置变量 {#set-your-variables}
+
+下面的示例会用到这些变量，并借助 `jq` 从 `result` 中提取值。
+
+```shell
+export KEY_ID="<key id>"
+export KEY_SECRET="<key secret>"
+export ORG_ID="<organization uuid>"
+export SERVICE_ID="<service uuid>"
+
+SA="https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID/schemaAdvisor"
+```
+
+## 创建计划 {#start-a-plan}
+
+您可以基于 Schema Advisor 的某条建议创建计划；如果已经明确要做哪些变更，也可以自行描述。
+
+### 从推荐开始 {#from-a-recommendation}
+
+你无需预先确定要先查看哪张表。要查看该服务上的所有活跃推荐，只需不带任何参数调用列表接口：
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations"
+```
+
+列表分页返回，每页最多 100 条。如果响应中包含 `nextCursor`，将其作为 `cursor` 传入即可获取下一页。
+
+如需将列表范围限定为某一张表，请在 `tableName` 中传入该表的确切名称：
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations?tableName=sales_analysis"
+```
+
+每条建议都包含 `id`、所适用的 `tableName`、`kind` (例如 `change_pk`) 、说明该建议的 `message`，以及该建议所依据的 `queries`。
+找到想要采纳的建议后，即可基于它生成计划：
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations/$RECOMMENDATION_ID/plans"
+```
+
+如果某条建议没有用处，可以向 `PATCH .../recommendations/{recommendationId}/status` 发送 `{"command":"dismiss"}` 将其忽略。
+该建议会从列表中消失，但仍可通过 ID 获取，且其 `status` 显示为 `dismissed`。
+请参阅参考文档中的[获取表建议](/products/cloud/api-reference/schema-advisor/schema-advisor-get-table-recommendation)和[更新表建议状态](/products/cloud/api-reference/schema-advisor/schema-advisor-recommendation-status-update)。
+
+### 通过提示词创建 {#from-a-prompt}
+
+如需自行描述变更，请发送 `prompt` 及其所作用的 `table`。这两项均为必填；如果省略 `database`，则默认为 `default`。
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans" \
+  -d '{
+    "database": "default",
+    "table": "sales_analysis",
+    "prompt": "Change the primary key to match the filters we run most often"
+  }'
+```
+
+无论采用哪种方式，您都会收到 `202` 响应，其中包含 `result.planId`。请将其保存为 `PLAN_ID`，后续所有调用都会用到它。
+详情请参阅参考文档中的[生成 Schema Advisor 计划](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan)和[根据建议生成计划](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan-from-recommendation)。
+
+## 等待计划生成 {#poll-until-the-plan-is-ready}
+
+生成计划需要一些时间，因此请持续轮询该计划，直到其状态表明下一步该如何操作：
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    planning)
+      sleep 5
+      ;;
+    ready|plan_waiting_for_approval|plan_failed|cancelled|dismissed)
+      printf '%s\n' "$BODY" | jq '.result | {status, title, errorMessage, errorCode, unresolvedIssues, support}'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+| `status`                    | 处理方式                                              |
+| --------------------------- | ------------------------------------------------- |
+| `planning`                  | 计划仍在生成中，请继续轮询。                                    |
+| `ready`                     | 计划不存在阻塞性问题。可以运行影响分析，也可以直接进入部署步骤。                  |
+| `plan_waiting_for_approval` | 审查发现了无法自动解决的问题。请查看 `unresolvedIssues`，然后批准或驳回该计划。 |
+| `plan_failed`               | 出现错误。请检查 `errorMessage` 和 `errorCode`，然后创建新的计划。   |
+| `cancelled`                 | 计划生成已取消。请创建新的计划。                                  |
+| `dismissed`                 | 该计划已被驳回 (例如在控制台中) 。如果仍需进行此变更，请创建新的计划。             |
+
+该循环仅在状态为 `planning` 时继续轮询，最多检查 120 次，每次间隔 5 秒。如果约 10 分钟后计划仍处于 `planning` 状态，循环将停止，请稍后再次检查该计划。
+如果循环输出 `NO_STATUS`，说明返回的是错误而非计划。此时循环会输出完整的响应体并停止，以便您检查 `error`；如果有字段无效，还可以检查 `issues`。
+
+计划生成后，`recommendedSchema` 会显示建议的表定义。
+`support` 字段会提前告知您该计划能否进行基准测试和部署。如果其中任一项为 `false`，对应的 `reasons` 会说明原因，让您在后续调用失败之前就能知晓。
+请参阅参考文档中的[获取 Schema Advisor 计划](/products/cloud/api-reference/schema-advisor/schema-advisor-get-plan)。
+
+## 批准或驳回计划 {#approve-or-dismiss}
+
+仅当计划的状态为 `plan_waiting_for_approval` 时，才需要批准该计划。批准即表示您已阅读 `unresolvedIssues`，并且仍愿意继续执行。
+每个问题都有一个 `severity`，取值为 `critical`、`warning` 或 `info`。请认真对待 `critical` 问题：这表示审查无法确信该变更对此表是安全的。
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"approve"}'
+```
+
+如果您决定不继续，请驳回该计划。驳回后，该计划将从计划列表中移除，其创建的所有沙箱表也会被删除。
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"dismiss"}'
+```
+
+请参阅参考文档中的[更新 Schema Advisor 方案状态](/products/cloud/api-reference/schema-advisor/schema-advisor-plan-status-update)。
+
+## 运行影响分析 {#run-impact-analysis}
+
+影响分析会从您的表中抽取样本，并在该样本的两个副本上重放您最常执行的查询：一个副本使用原始 schema，另一个使用推荐的 schema。
+此步骤为可选。如果您已信任该执行计划，可以直接跳到部署，因为推广变更并不要求先完成基准测试。
+
+启动基准测试时，可通过 `target` 指定其运行位置：
+
+* `source`：在您要变更的服务上运行。
+* `ephemeral`：在从最新备份恢复的临时服务上运行，不会给生产环境服务增加负载。使用此选项要求您的服务已有备份。
+
+<Note>
+  要使用 `ephemeral`，您的 API key 需要具备创建服务的权限，因为 Schema Advisor 会代表您创建临时服务。具体而言，除了 `control-plane:service:manage-schema-advisor` 之外，还需要在组织上具备 `control-plane:organization:create-service` 权限，并在服务上具备 `control-plane:service:manage-backups` 权限。
+  Organization Admin 角色同时具备这三项权限。仅具有 Service Admin 角色的 API key 无法创建服务，因此请改用 `source`，或为其添加一个具备该权限的组织角色。
+</Note>
+
+```shell
+RESP=$(curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/benchmarks" \
+  -d '{"target":"ephemeral"}')
+
+BENCHMARK_ID=$(printf '%s' "$RESP" | jq -r '.result.benchmarkId // empty')
+if [ -z "$BENCHMARK_ID" ]; then
+  printf '%s\n' "$RESP"
+else
+  echo "$BENCHMARK_ID"
+fi
+```
+
+运行启动后，您将收到 `202` 响应。随后轮询该基准测试，直至其运行完成：
+
+```shell
+for attempt in $(seq 1 120); do
+  [ -n "$BENCHMARK_ID" ] || break
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" \
+    "$SA/plans/$PLAN_ID/benchmarks/$BENCHMARK_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    queued|creating_ephemeral_service|extracting_workload|materializing_data|tables_ready|running)
+      sleep 5
+      ;;
+    completed|failed|cancelled)
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+只有当基准测试处于运行中状态时，该循环才会持续轮询，最多检查 120 次，每次间隔 5 秒。
+
+当状态为 `completed` 时，`summaries` 会并排对比两种 schema 的延迟、读取的行数、读取的字节数，以及查询是否返回了相同的结果。
+如果运行状态为 `failed`，`errorMessage` 会说明失败原因。运行失败或被取消后，您可以发起新的运行；但运行一旦完成，就无法再发起新的运行。
+
+要停止仍在运行的基准测试，请向 `PATCH .../benchmarks/{benchmarkId}/status` 发送 `{"command":"cancel"}`。状态可能需要稍等片刻才会变为 `cancelled`。
+
+`GET .../plans/{planId}/benchmarks` 会列出某个计划的所有基准测试运行记录，与其他列表接口一样，使用 `cursor` 和 `limit` 进行分页。如果您丢失了 `benchmarkId`，或者想在失败或取消后发起新运行之前查看以往的运行记录，可以使用此接口。
+
+详情请参阅参考文档中的[对 Schema Advisor 计划进行基准测试](/products/cloud/api-reference/schema-advisor/schema-advisor-start-benchmark)、[列出 Schema Advisor 基准测试](/products/cloud/api-reference/schema-advisor/schema-advisor-list-benchmarks)和[更新 Schema Advisor 基准测试状态](/products/cloud/api-reference/schema-advisor/schema-advisor-update-benchmark-status)。
+
+## 部署变更 {#deploy-the-change}
+
+在改动生产环境之前，请先获取该计划最终敲定的详细信息：
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/plans/$PLAN_ID/finalization" | jq '.result | {mode, status, availability, sourceTable, applySql}'
+```
+
+从中可以看出几项重要信息：
+
+* `mode` 决定下一步操作。`cutover` 表示全表重建，`in_place` 表示通过 `ALTER TABLE` 进行变更。
+* `availability.apply.allowed` 表示您当前能否应用该变更。如果不能，`availability.apply.reason` 会说明原因。
+* `sourceTable` 是将要变更的表。请仔细确认它是否为您预期的表。
+
+### 复制表 (仅限全表重建) {#copy-the-table}
+
+对于全表重建，Schema Advisor 需要先将所有数据复制到采用新 schema 的新表中，然后才能交换这些表。API 将此步骤称为 promotion (提升) 。
+如果您的执行计划是 `ALTER TABLE` 变更，请直接跳至[应用变更](#apply-the-sql)。对此类执行计划执行 promotion 会失败，并返回 `PROMOTION_NOT_APPLICABLE`。
+
+您可以使用空的请求正文 (`{}`) 启动 promotion，也可以设置以下任一选项：
+
+* `candidate` 控制将数据复制到哪个表。`auto` 会在基准测试所用的表仍与执行计划匹配时复用该表，否则新建一个表。`reuseBenchmark` 始终复用该表，无法复用时则失败；`create` 则始终使用新表。
+* `verification` 控制如何校验复制结果。`rowCount` 比较行数，`checksum` 还会额外比较每一行的校验和。校验和方式更为彻底，但需要扫描两个表。
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/promotion" \
+  -d '{"candidate":"auto","verification":"rowCount"}'
+```
+
+返回 `202` 表示复制已开始，返回 `200` 表示该执行计划已有提升操作正在进行。无论哪种情况，都应轮询 `GET $SA/plans/$PLAN_ID/promotion`，直到 `status` 变为 `completed`、`failed` 或 `cancelled`。
+状态变为 `completed` 时，新表已包含您的全部数据，且 `verification.result` 为 `matched`。此时，您的线上表仍保持不变。
+
+如需停止仍在进行的提升操作，请向 `PATCH .../promotion/status` 发送 `{"command":"cancel"}`。
+新表会被保留，因此您之后可以重新发起提升操作，也可以忽略该执行计划以删除新表。
+
+请参阅参考文档中的 [Promote a Schema Advisor plan](/products/cloud/api-reference/schema-advisor/schema-advisor-start-promotion)、[Get a Schema Advisor promotion](/products/cloud/api-reference/schema-advisor/schema-advisor-get-promotion) 和 [Update Schema Advisor promotion status](/products/cloud/api-reference/schema-advisor/schema-advisor-promotion-status-update)。
+
+### 应用变更 {#apply-the-sql}
+
+要应用变更，请将最近一次 finalization 响应中的 `applySql` 原样作为 `expectedSql` 发回。
+这是一项安全检查，用于确保实际运行的 SQL 正是您审核过的 SQL。如果自您上次获取以来计划已发生变化，
+调用将失败并返回 `FINALIZATION_SQL_CHANGED`，此时您需要重新获取 finalization 并审核新的 SQL。
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+APPLY_SQL=$(printf '%s' "$FINAL" | jq -r '.result.applySql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$APPLY_SQL" '{command:"apply", expectedSql:$sql}')"
+```
+
+<Warning>
+  此步骤会更改生产环境。
+  对于全表重建，您的表名现在会指向采用新 schema 的表，而原始表会被移至沙箱。
+  对于 `ALTER TABLE` 变更，`ALTER` 语句会在生产表上运行。该语句仅对新数据生效，因此如果执行计划添加了索引或投影，您还需要[为现有数据物化它们](#materialize-existing-data)。
+</Warning>
+
+如果全表重建后的表现不符合预期，您可以再次调用 `apply` 进行回滚。此操作会将表交换回来，finalization 状态也会恢复为 `not_applied`。
+请先拉取 finalization，因为首次交换后 `applySql` 会发生变化，旧的 SQL 将无法匹配。
+回滚仅在执行清理之前有效。
+
+请参阅参考文档中的[更新 Schema Advisor finalization 状态](/products/cloud/api-reference/schema-advisor/schema-advisor-finalization-status-update)。
+
+### 物化现有数据 {#materialize-existing-data}
+
+当 `ALTER TABLE` 变更添加了索引或投影时，应用该变更只会作用于此后插入的行。
+如需为已有的行构建索引或投影，请在 `apply` 之后运行物化命令。
+对于执行计划所添加的每个索引或投影，`materializeSql` 中都包含一条对应的 `MATERIALIZE INDEX` 或 `MATERIALIZE PROJECTION` 语句。
+与执行 apply 时的方式相同，将其作为 `expectedSql` 发送，并将 `command` 设置为 `materialize`。
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+MATERIALIZE_SQL=$(printf '%s' "$FINAL" | jq -r '.result.materializeSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$MATERIALIZE_SQL" '{command:"materialize", expectedSql:$sql}')"
+```
+
+ClickHouse 将该任务加入队列后，调用会立即返回。如需跟踪进度，请获取 finalization 并检查 `materialization.status`，其值会依次经历 `not_started`、`running`，最终变为 `complete` 或 `failed`。
+如果失败，`materialization.error` 中会记录最近一次的失败原因。
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.materialization.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    not_started|running)
+      sleep 5
+      ;;
+    complete|failed)
+      printf '%s\n' "$BODY" | jq '.result.materialization'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+## 清理 {#clean-up}
+
+清理操作会删除 Schema Advisor 在此过程中创建的沙箱表。
+对于全表重建，交换完成后，您的原始表会被移入沙箱，因此执行清理后
+您将无法再回滚。建议等新 schema 承载一段时间的真实流量后再执行此操作。
+确认 `availability.cleanup.allowed` 为 `true` 后，将 `cleanupSql` 发送回去：
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+CLEANUP_SQL=$(printf '%s' "$FINAL" | jq -r '.result.cleanupSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$CLEANUP_SQL" '{command:"cleanup", expectedSql:$sql}')"
+```
+
+清理完成后，最终化状态为 `cleaned_up`，计划状态为 `complete`。
+如果您打算放弃某个计划而不是完成它，请改为[驳回该计划](#approve-or-dismiss)，此操作同样会删除其沙箱表。
+
+## 故障排查 {#when-a-call-fails}
+
+| 状态    | 通常含义                                                                                                               |
+| ----- | ------------------------------------------------------------------------------------------------------------------ |
+| `400` | 请求体中的某些内容无效，`issues` 会指出具体的字段。如果返回的是 `code`，则表示该执行计划不接受此调用，例如尝试推广 `ALTER TABLE` 变更时会返回 `PROMOTION_NOT_APPLICABLE`。 |
+| `401` | 密钥 ID 和机密信息与任何密钥都不匹配。请检查两者是否填反，以及该密钥是否已被删除。                                                                        |
+| `403` | 该密钥属于其他组织或不具备相应权限、您的组织未启用 Schema Advisor、您的组织已关闭 AI 功能，或者您的 IP 地址不在该密钥的允许列表中。                                      |
+| `404` | URL 中的某个 ID 有误，可能是服务、执行计划、基准测试或建议的 ID。                                                                             |
+| `409` | 执行计划当前的状态不支持此调用。`code` 会说明原因，例如 `PLAN_NOT_READY` 或 `FINALIZATION_SQL_CHANGED`。                                     |
+| `429` | 您已触发[速率限制](/zh/cloud/manage/api/api-overview#rate-limits)。请等待 `Retry-After` 中指定的秒数后再重试。                               |
+
+有些失败发生在请求本身成功之后，此时您会收到 `200`，但执行计划、基准测试或
+推广会显示失败状态。遇到这种情况时，可通过 `errorMessage` 和 `errorCode` 了解出错原因。
+
+## 借助 AI 智能体使用本指南 {#give-this-flow-to-an-agent}
+
+您可以将本指南直接交给 AI 智能体，由它为您执行各个步骤。
+每个文档页面都提供 Markdown 版本，只需在原 URL 末尾加上 `.md` 即可访问，更便于智能体读取：
+
+```shell
+curl -fsSL https://clickhouse.com/docs/products/cloud/features/ai-ml/schema-advisor-api.md
+```
+
+## 相关页面 {#related-pages}
+
+* [Schema Advisor](/zh/products/cloud/features/ai-ml/schema-advisor)
+* [ClickHouse Cloud API](/zh/cloud/manage/api/api-overview)
+* [管理 API 密钥](/zh/cloud/manage/openapi)
+* [Schema Advisor API 参考文档](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)
+* [Query Advisor API 参考文档](/products/cloud/api-reference/query-advisor/query-advisor-list-recommendations)：提供针对单个查询的优化建议
+* [`EXCHANGE`](/zh/sql-reference/statements/exchange)

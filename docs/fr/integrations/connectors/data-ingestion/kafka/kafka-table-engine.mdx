@@ -43,7 +43,7 @@ Pour conserver ces données après lecture via le moteur de table, il nous faut 
   </Step>
 
   <Step title="Configurer ClickHouse" id="2-configure-clickhouse">
-    Cette étape est requise si vous vous connectez à un Kafka sécurisé. Ces paramètres ne peuvent pas être fournis via les commandes SQL DDL et doivent être configurés dans le `config.xml` de ClickHouse. Nous supposons que vous vous connectez à une instance sécurisée par SASL. C’est la méthode la plus simple pour interagir avec Confluent Cloud.
+    Cette étape est requise si vous vous connectez à un Kafka sécurisé. Nous supposons que vous vous connectez à une instance sécurisée par SASL. C’est la méthode la plus simple pour interagir avec Confluent Cloud.
 
     ```xml
     <clickhouse>
@@ -52,19 +52,22 @@ Pour conserver ces données après lecture via le moteur de table, il nous faut 
            <sasl_password>password</sasl_password>
            <security_protocol>sasl_ssl</security_protocol>
            <sasl_mechanisms>PLAIN</sasl_mechanisms>
+           <bootstrap_servers>kafka_host:9092</bootstrap_servers>
        </kafka>
     </clickhouse>
     ```
 
+    Depuis la version 27.1, le nom d’utilisateur et le mot de passe SASL de la section `<kafka>` ne sont utilisés qu’avec les brokers que cette section définit dans `<bootstrap_servers>`. Ces brokers remplacent la liste des courtiers de toute table Kafka qui n’utilise pas de collection nommée. Pour connecter une table à d’autres brokers, utilisez une collection nommée. En l’absence de `<bootstrap_servers>` dans `<kafka>`, une table qui définit ses propres brokers doit également définir `kafka_sasl_username` et `kafka_sasl_password` dans ses `SETTINGS`.
+
     Placez l’extrait ci-dessus soit dans un nouveau fichier de votre répertoire conf.d/, soit fusionnez-le dans des fichiers de configuration existants. Pour les paramètres qui peuvent être configurés, consultez [ici](/fr/reference/engines/table-engines/integrations/kafka#configuration).
 
-    Nous allons également créer une base de données appelée `KafkaEngine` à utiliser dans ce tutoriel :
+    Nous allons également créer une base de données appelée `KafkaEngine` à utiliser dans ce tutoriel :
 
     ```sql
     CREATE DATABASE KafkaEngine;
     ```
 
-    Une fois la base de données créée, vous devrez ensuite la sélectionner :
+    Une fois la base de données créée, vous devrez ensuite la sélectionner :
 
     ```sql
     USE KafkaEngine;

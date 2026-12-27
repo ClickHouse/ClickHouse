@@ -16,10 +16,10 @@ greatCircleDistance(lon1Deg, lat1Deg, lon2Deg, lat2Deg)
 
 **Paramètres d&#39;entrée**
 
-* `lon1Deg` — Longitude du premier point, en degrés. Intervalle : `[-180°, 180°]`.
-* `lat1Deg` — Latitude du premier point, en degrés. Intervalle : `[-90°, 90°]`.
-* `lon2Deg` — Longitude du deuxième point, en degrés. Intervalle : `[-180°, 180°]`.
-* `lat2Deg` — Latitude du deuxième point, en degrés. Intervalle : `[-90°, 90°]`.
+* `lon1Deg` — Longitude du premier point, en degrés. Plage : `[-180°, 180°]`.
+* `lat1Deg` — Latitude du premier point, en degrés. Plage : `[-90°, 90°]`.
+* `lon2Deg` — Longitude du deuxième point, en degrés. Plage : `[-180°, 180°]`.
+* `lat2Deg` — Latitude du deuxième point, en degrés. Plage : `[-90°, 90°]`.
 
 Les valeurs positives correspondent aux latitudes nord et aux longitudes est, et les valeurs négatives aux latitudes sud et aux longitudes ouest.
 
@@ -27,7 +27,13 @@ Les valeurs positives correspondent aux latitudes nord et aux longitudes est, et
 
 La distance entre deux points à la surface de la Terre, en mètres.
 
-Déclenche une exception si les valeurs des paramètres d&#39;entrée sont hors de cet intervalle.
+<Note>
+  Les entrées valides sont les longitudes comprises dans `[-180°, 180°]` et les latitudes comprises dans `[-90°, 90°]`, mais la plage des arguments n&#39;est pas vérifiée :
+
+  * Une différence de longitude supérieure à 180° est remplacée par 360° moins cette différence : les longitudes `179` et `-179` sont donc distantes de 2°.
+  * Ce remplacement n&#39;est effectué qu&#39;une seule fois et ne correspond pas à un modulo : ne vous fiez donc pas aux différences supérieures à 360°, car 720° n&#39;est pas ramené à 0°.
+  * Une latitude en dehors de `[-90°, 90°]` n&#39;est pas plafonnée : les latitudes `0` et `91` sont donc distantes de 91°. Une différence de latitude supérieure à 180° est remplacée de la même manière.
+</Note>
 
 **Exemple**
 
@@ -46,7 +52,7 @@ SELECT greatCircleDistance(55.755831, 37.617673, -55.755831, -37.617673) AS grea
 Semblable à `greatCircleDistance`, mais calcule la distance sur l’ellipsoïde WGS-84 plutôt que sur la sphère. Il s’agit d’une approximation plus précise du géoïde terrestre.
 Les performances sont les mêmes que pour `greatCircleDistance` (sans perte de performances). Il est recommandé d’utiliser `geoDistance` pour calculer les distances à la surface de la Terre.
 
-Note technique : pour des points suffisamment proches, nous calculons la distance à l’aide d’une approximation plane, avec la métrique du plan tangent au milieu des coordonnées.
+Note technique : pour des points suffisamment proches, nous calculons la distance à l’aide d’une approximation plane, avec la métrique du plan tangent au milieu des coordonnées.
 
 ```sql
 geoDistance(lon1Deg, lat1Deg, lon2Deg, lat2Deg)
@@ -54,10 +60,10 @@ geoDistance(lon1Deg, lat1Deg, lon2Deg, lat2Deg)
 
 **Paramètres d&#39;entrée**
 
-* `lon1Deg` — Longitude du premier point en degrés. Intervalle : `[-180°, 180°]`.
-* `lat1Deg` — Latitude du premier point en degrés. Intervalle : `[-90°, 90°]`.
-* `lon2Deg` — Longitude du deuxième point en degrés. Intervalle : `[-180°, 180°]`.
-* `lat2Deg` — Latitude du deuxième point en degrés. Intervalle : `[-90°, 90°]`.
+* `lon1Deg` — Longitude du premier point en degrés. Plage : `[-180°, 180°]`.
+* `lat1Deg` — Latitude du premier point en degrés. Plage : `[-90°, 90°]`.
+* `lon2Deg` — Longitude du deuxième point en degrés. Plage : `[-180°, 180°]`.
+* `lat2Deg` — Latitude du deuxième point en degrés. Plage : `[-90°, 90°]`.
 
 Les valeurs positives correspondent à la latitude nord et à la longitude est, tandis que les valeurs négatives correspondent à la latitude sud et à la longitude ouest.
 
@@ -65,7 +71,13 @@ Les valeurs positives correspondent à la latitude nord et à la longitude est, 
 
 La distance entre deux points à la surface de la Terre, en mètres.
 
-Génère une exception si les valeurs des paramètres d&#39;entrée sont en dehors de cet intervalle.
+<Note>
+  Les valeurs d&#39;entrée valides sont les longitudes comprises dans `[-180°, 180°]` et les latitudes comprises dans `[-90°, 90°]`, mais la plage des arguments n&#39;est pas vérifiée :
+
+  * Une différence de longitude supérieure à 180° est remplacée par 360° moins cette différence ; ainsi, les longitudes `179` et `-179` sont distantes de 2°.
+  * Ce remplacement n&#39;est effectué qu&#39;une seule fois et ne constitue pas un modulo : ne vous fiez donc pas aux différences supérieures à 360°, car 720° n&#39;est pas ramené à 0°.
+  * Une latitude en dehors de `[-90°, 90°]` n&#39;est pas plafonnée ; ainsi, les latitudes `0` et `91` sont distantes de 91°. Une différence de latitude supérieure à 180° est remplacée de la même manière.
+</Note>
 
 **Exemple**
 
@@ -96,7 +108,15 @@ greatCircleAngle(lon1Deg, lat1Deg, lon2Deg, lat2Deg)
 
 **Valeur renvoyée**
 
-L’angle central entre deux points, en degrés.
+L’angle au centre entre deux points, en degrés.
+
+<Note>
+  Les valeurs d’entrée valides sont les longitudes comprises dans `[-180°, 180°]` et les latitudes comprises dans `[-90°, 90°]`, mais la plage des arguments n’est pas vérifiée :
+
+  * Une différence de longitude supérieure à 180° est remplacée par 360° moins cette différence ; ainsi, les longitudes `179` et `-179` sont distantes de 2°.
+  * Ce remplacement n’est effectué qu’une seule fois et ne correspond pas à un modulo : ne comptez donc pas sur des différences supérieures à 360°, car 720° n’est pas ramené à 0°.
+  * Une latitude en dehors de `[-90°, 90°]` n’est pas plafonnée ; ainsi, les latitudes `0` et `91` sont distantes de 91°. Une différence de latitude supérieure à 180° est remplacée de la même manière.
+</Note>
 
 **Exemple**
 

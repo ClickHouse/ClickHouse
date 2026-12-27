@@ -41,7 +41,7 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 
 데이터베이스는 소스의 자격 증명으로 쿼리를 받으며, 이 자격 증명은 명명된 컬렉션에서 가져올 수도 있습니다. 또한 딕셔너리는 전역 컨텍스트로 로드됩니다. 따라서 이 검사가 없으면 딕셔너리 작성자가 해당 자격 증명으로 데이터베이스에서 어떤 SQL 문이든 실행할 수 있습니다.
 
-쿼리는 ClickHouse 파서로 검사하므로, ClickHouse 파서가 허용하지 않는 유효한 쿼리나 주석(Comment), Heredoc, 타이포그래피 따옴표, 인용 부호로 감싼 토큰 내 백슬래시, `INTO OUTFILE`, `FORMAT` 또는 `SETTINGS`가 포함된 쿼리도 거부됩니다. 이러한 딕셔너리를 이전처럼 검사 없이 로드하려면 이 설정을 비활성화하십시오. 단, 이 경우 검사에 따른 보호도 적용되지 않습니다. 서버 구성에 정의된 딕셔너리는 검사하지 않습니다.
+쿼리는 ClickHouse 파서로 검사하므로, ClickHouse 파서가 허용하지 않는 유효한 쿼리나 주석(Comment), Heredoc, 타이포그래피 따옴표, 인용 부호로 감싼 토큰 내 백슬래시, `INTO OUTFILE`, `FORMAT` 또는 `SETTINGS`가 포함된 쿼리도 거부됩니다. ODBC 소스는 데이터베이스가 SQL Server일 수 있으므로 대괄호, 중괄호, ASCII 이외의 공백 문자, `AS` 없이 작성된 별칭, 그리고 표현식 뒤에 오는 단어 중 SQL Server가 예약한 표준 SQL 키워드가 아닌 단어(`QUALIFY`, `PREWHERE`, `DIV`, `LIMIT`, `FINAL` 등)도 거부됩니다. SQL Server가 이를 여러 개의 SQL 문으로 해석할 수 있기 때문입니다. ODBC 쿼리에 대한 이 검사는 최선의 노력(best effort) 방식입니다. 즉, 쿼리가 다르게 해석될 수 있는 알려진 패턴을 거부할 뿐, 모든 데이터베이스가 해당 쿼리를 하나의 SQL 문으로 해석함을 보장하지는 않습니다. 이러한 딕셔너리를 이전처럼 검사 없이 로드하려면 이 설정을 비활성화하십시오. 단, 이 경우 검사에 따른 보호도 적용되지 않습니다. 서버 구성에 정의된 딕셔너리는 검사하지 않습니다.
 
 <div id="dictionaries_lazy_load">
   ## dictionaries_lazy_load {#dictionaries_lazy_load}

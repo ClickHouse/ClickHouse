@@ -463,7 +463,7 @@ JSONCompact/JSONCompactEachRow 入力フォーマットの行で、カラム数�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "不要なフィールドは無視し、パースしません。これを有効にすると、無効な形式の JSON 文字列や重複したフィールドを含む JSON 文字列でも例外がスローされない場合があります"}]}]} />
 
-不要なフィールドは無視し、パースしません。これを有効にすると、無効な形式の JSON 文字列や重複したフィールドを含む JSON 文字列でも例外がスローされない場合があります
+不要なフィールドは無視し、パースしません。これを有効にすると、無効な形式の JSON 文字列や重複したフィールドを含む JSON 文字列でも例外がスローされない場合があります。`input_format_skip_unknown_fields` が無効の場合、この設定は効果がありません。
 
 ## input_format_json_infer_array_of_dynamic_from_array_of_different_types {#input_format_json_infer_array_of_dynamic_from_array_of_different_types}
 
@@ -1071,6 +1071,22 @@ GeoParquetファイルの読み取り時に、WHERE句内の空間プレディ�
 
 Parquetファイルの読み取り時にページのチェックサムを検証します。
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "新しい設定: `PCAP` 入力形式が生成する 1 つのブロックあたりのパケット数の最大値。"}]}]} />
+
+`PCAP` 入力形式が生成する 1 つのブロックあたりのパケット数 (行数) の最大値です。
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "新しい設定: `PCAP` 入力形式は、格納したパケットのバイト数（`raw` およびコピーされた `payload`）がこの値に達した時点で、そのブロックへの行の追加を停止します。"}]}]} />
+
+`PCAP` 入力形式は、格納したパケットのバイト数がこの値に達した時点で、ブロック内の行数が `input_format_pcap_max_block_size` 未満であっても、そのブロックへの行の追加を停止します。このカウントには、`raw` カラムを読み取る場合は各パケットのキャプチャされたバイト数が、`payload` カラムを読み取る場合はそのカラムにコピーされたペイロードのバイト数が含まれます。これにより、サイズの大きいパケットを含むキャプチャでも、1 つのブロックに含まれる文字列データの量が制限されます。それ以外のカラムのみを読み取る場合は、バイト数による制限は適用されません。0 を指定するとバイト数の制限はありません。
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1120,6 +1136,11 @@ Protobufフォーマットのスキーマ推論時に、サポートされてい
 
 テキストフォーマット (CSV、TSV) の読み取り中に発生したエラーを記録するために使用するファイルのパス。
 
+サーバー上では、ファイルは `user_files` ディレクトリ内に配置する必要があり、相対パスはこのディレクトリを基準に解決されます。
+
+バージョン 26.12 以降、`rename_files_after_processing` と同様に、このファイルに書き込むクエリには `WRITE ON FILE` 権限が必要となり、readonly モード
+(`readonly` が 0 より大きい状態。HTTP GET リクエストはすべてこれに該当します) では拒否されます。
+
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1129,6 +1150,8 @@ Protobufフォーマットのスキーマ推論時に、サポートされてい
 入力データの1行内で同じフィールドが繰り返し出現した場合に、2回目以降の出現箇所をスキップするかどうかを有効または無効にします。
 
 有効にすると、1行内に複数回出現するフィールドは最初の値が保持され、`Duplicate field found` 例外をスローする代わりに、それ以降の出現箇所はスキップされます。この場合、スキーマ推論ではそのフィールドの型が最初の値から推論されます。
+
+`input_format_json_ignore_unnecessary_fields` と `input_format_skip_unknown_fields` が有効な場合 (デフォルト) 、`JSONEachRow` は行のすべてのカラムを読み取った時点で以降のフィールドをチェックしなくなります。そのため、その位置で繰り返されたフィールドは、この設定が無効であってもスキップされます。
 
 対応フォーマット:
 
@@ -1166,6 +1189,14 @@ Protobufフォーマットのスキーマ推論時に、サポートされてい
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "`SQLite` 入力フォーマット用の新しい設定: 読み取り対象のテーブル名。"}]}]} />
 
 SQLite 入力でデータの読み取り元となるテーブルの名前です。空の場合は、SQLite データベース内の最初のテーブルが使用されます。
+
+## input_format_text_batch_parsing {#input_format_text_batch_parsing}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "新しい設定。`CSV` および `TabSeparated` フォーマットのデータを行のバッチ単位でパースするため、高速になります。"}]}]} />
+
+`CSV` および `TabSeparated` ファミリーのフォーマットのデータを、行のバッチ単位でパースします。まず後続の数十行に含まれるすべてのフィールドの境界を特定し、その後でカラムごとに値を変換します。フィールドを 1 つずつパースするよりも高速です。パース結果のデータやエラーは、この設定の影響を受けません。
 
 ## input_format_try_infer_dates {#input_format_try_infer_dates}
 

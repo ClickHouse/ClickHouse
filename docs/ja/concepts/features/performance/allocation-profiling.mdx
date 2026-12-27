@@ -250,7 +250,10 @@ allocated、active、resident、mapped memory に加え、アリーナごとお�
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
+SETTINGS allow_introspection_functions = 1
 ```
+
+このテーブルの読み取りには `SYSTEM JEMALLOC` 権限が必要です。`symbolized` および `collapsed` フォーマットはシンボル名を含むため、さらに `INTROSPECTION` 権限と [`allow_introspection_functions`](/ja/reference/settings/session-settings/allow#allow_introspection_functions) 設定も必要です。
 
 ### 出力フォーマット {#output-format}
 
@@ -271,7 +274,7 @@ SETTINGS jemalloc_profile_text_output_format = 'raw'
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
-SETTINGS jemalloc_profile_text_output_format = 'symbolized'
+SETTINGS jemalloc_profile_text_output_format = 'symbolized', allow_introspection_functions = 1
 ```
 
 ### 追加設定 {#fetching-heap-profiles-settings}
@@ -284,13 +287,13 @@ SETTINGS jemalloc_profile_text_output_format = 'symbolized'
 デフォルトの出力フォーマットは `collapsed` なので、出力をそのまま FlameGraph に渡せます:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
 ```
 
-バイト数ではなく、割り当て回数ベースで flame graph を生成するには:
+バイト数ではなく、割り当て回数ベースで フレームグラフ を生成するには:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
 ```
 
 ## SQL からの断片化の分析 {#analyzing-fragmentation-from-sql}

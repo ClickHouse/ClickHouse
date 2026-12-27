@@ -21,35 +21,16 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   ## الإعداد {#setup}
 
   * Maven Central (صفحة المشروع على الويب): https://mvnrepository.com/artifact/com.clickhouse/client-v2
-  * إصدارات البناء الليلية (رابط المستودع): https://central.sonatype.com/repository/maven-snapshots/
 
   <br />
 
-  <Tabs>
-    <Tab title="Maven">
-      ```xml
-      <dependency>
-          <groupId>com.clickhouse</groupId>
-          <artifactId>client-v2</artifactId>
-          <version>0.9.8</version>
-      </dependency>
-      ```
-    </Tab>
-
-    <Tab title="Gradle (Kotlin)">
-      ```kotlin
-      // https://mvnrepository.com/artifact/com.clickhouse/client-v2
-      implementation("com.clickhouse:client-v2:0.9.8")
-      ```
-    </Tab>
-
-    <Tab title="Gradle">
-      ```groovy
-      // https://mvnrepository.com/artifact/com.clickhouse/client-v2
-      implementation 'com.clickhouse:client-v2:0.9.8'
-      ```
-    </Tab>
-  </Tabs>
+  ```xml
+  <dependency>
+      <groupId>com.clickhouse</groupId>
+      <artifactId>client-v2</artifactId>
+      <version>0.10.0</version>
+  </dependency>
+  ```
 
   <br />
 
@@ -108,7 +89,7 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
 
     استخدم أدوات مثل [openssl](https://docs.openssl.org/master/man1/openssl/) للتحقق من الشهادات والمفاتيح:
 
-    * التحقق من سلامة المفتاح: `openssl rsa -in [key-file.key] -check -noout`
+    * التحقق من سلامة المفتاح: `openssl pkey -in [key-file.key] -check -noout`
     * التحقق من أن شهادة العميل تتضمن CN مطابقًا لمستخدم:
       * استخراج CN من شهادة المستخدم - `openssl x509 -noout -subject -in [user.cert]`
       * التحقق من ضبط القيمة نفسها في قاعدة البيانات `select name, auth_type, auth_params from system.users where auth_type = 'ssl_certificate'` (سيُظهر الاستعلام `auth_params` بشيء مثل ` {"common_names":["some_user"]}`)
@@ -154,16 +135,16 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
 
   <Tabs>
     <Tab title="الاتصال ونقاط النهاية">
-      | الطريقة                                                                 | الوسائط                                                                                          | الوصف                                                                                    | الافتراضي | المفتاح                     |
-      | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- | --------- | --------------------------- |
-      | `addEndpoint(String endpoint)`                                          | `endpoint` - عنوان الخادم بتنسيق URL                                                             | يضيف نقطة نهاية خادم إلى قائمة الخوادم المتاحة. حاليًا، لا يتم دعم سوى نقطة نهاية واحدة. | `none`    | `none`                      |
-      | `addEndpoint(Protocol protocol, String host, int port, boolean secure)` | `protocol` - بروتوكول الاتصال<br />`host` - عنوان IP أو اسم المضيف<br />`secure` - استخدام HTTPS | يضيف نقطة نهاية خادم إلى قائمة الخوادم المتاحة. حاليًا، لا يتم دعم سوى نقطة نهاية واحدة. | `none`    | `none`                      |
-      | `enableConnectionPool(boolean enable)`                                  | `enable` - راية للتفعيل/التعطيل                                                                  | يحدد ما إذا كان مجمّع الاتصالات مفعّلًا                                                  | `true`    | `connection_pool_enabled`   |
-      | `setMaxConnections(int maxConnections)`                                 | `maxConnections` - عدد الاتصالات                                                                 | يحدد عدد الاتصالات التي يمكن للعميل فتحها لكل نقطة نهاية خادم.                           | `10`      | `max_open_connections`      |
-      | `setConnectionTTL(long timeout, ChronoUnit unit)`                       | `timeout` - قيمة المهلة<br />`unit` - وحدة الزمن                                                 | يحدد قيمة TTL للاتصال، وبعدها سيُعتبر الاتصال غير نشط                                    | `-1`      | `connection_ttl`            |
-      | `setKeepAliveTimeout(long timeout, ChronoUnit unit)`                    | `timeout` - قيمة المهلة<br />`unit` - وحدة الزمن                                                 | يحدد مهلة Keep-Alive لاتصال HTTP. اضبطها على `0` لتعطيل Keep-Alive.                      | -         | `http_keep_alive_timeout`   |
-      | `setConnectionReuseStrategy(ConnectionReuseStrategy strategy)`          | `strategy` - `LIFO` أو `FIFO`                                                                    | يحدد الاستراتيجية التي يجب أن يستخدمها مجمّع الاتصالات                                   | `FIFO`    | `connection_reuse_strategy` |
-      | `setDefaultDatabase(String database)`                                   | `database` - اسم قاعدة بيانات                                                                    | يحدد قاعدة البيانات الافتراضية.                                                          | `default` | `database`                  |
+      | الطريقة                                                                 | الوسائط                                                                                          | الوصف                                                                                                                                                                                               | الافتراضي | المفتاح                     |
+      | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | --------------------------- |
+      | `addEndpoint(String endpoint)`                                          | `endpoint` - عنوان الخادم بتنسيق URL                                                             | يضيف نقطة نهاية خادم إلى قائمة الخوادم المتاحة. يمكن إضافة أكثر من نقطة نهاية: إذا فشل طلب لسبب قابل لإعادة المحاولة، تُعزل نقطة النهاية تلك لمدة 30 ثانية ويُوجَّه الطلب إلى نقطة النهاية التالية. | `none`    | `none`                      |
+      | `addEndpoint(Protocol protocol, String host, int port, boolean secure)` | `protocol` - بروتوكول الاتصال<br />`host` - عنوان IP أو اسم المضيف<br />`secure` - استخدام HTTPS | يضيف نقطة نهاية خادم إلى قائمة الخوادم المتاحة. يمكن إضافة أكثر من نقطة نهاية: إذا فشل طلب لسبب قابل لإعادة المحاولة، تُعزل نقطة النهاية تلك لمدة 30 ثانية ويُوجَّه الطلب إلى نقطة النهاية التالية. | `none`    | `none`                      |
+      | `enableConnectionPool(boolean enable)`                                  | `enable` - راية للتفعيل/التعطيل                                                                  | يحدد ما إذا كان مجمّع الاتصالات مفعّلًا                                                                                                                                                             | `true`    | `connection_pool_enabled`   |
+      | `setMaxConnections(int maxConnections)`                                 | `maxConnections` - عدد الاتصالات                                                                 | يحدد عدد الاتصالات التي يمكن للعميل فتحها لكل نقطة نهاية خادم.                                                                                                                                      | `10`      | `max_open_connections`      |
+      | `setConnectionTTL(long timeout, ChronoUnit unit)`                       | `timeout` - قيمة المهلة<br />`unit` - وحدة الزمن                                                 | يحدد قيمة TTL للاتصال، وبعدها سيُعتبر الاتصال غير نشط                                                                                                                                               | `-1`      | `connection_ttl`            |
+      | `setKeepAliveTimeout(long timeout, ChronoUnit unit)`                    | `timeout` - قيمة المهلة<br />`unit` - وحدة الزمن                                                 | يحدد مهلة Keep-Alive لاتصال HTTP. اضبطها على `0` لتعطيل Keep-Alive.                                                                                                                                 | -         | `http_keep_alive_timeout`   |
+      | `setConnectionReuseStrategy(ConnectionReuseStrategy strategy)`          | `strategy` - `LIFO` أو `FIFO`                                                                    | يحدد الاستراتيجية التي يجب أن يستخدمها مجمّع الاتصالات                                                                                                                                              | `FIFO`    | `connection_reuse_strategy` |
+      | `setDefaultDatabase(String database)`                                   | `database` - اسم قاعدة بيانات                                                                    | يحدد قاعدة البيانات الافتراضية.                                                                                                                                                                     | `default` | `database`                  |
     </Tab>
 
     <Tab title="المصادقة">
@@ -178,14 +159,14 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="المهل الزمنية وإعادة المحاولة">
-      | الطريقة                                                      | المعاملات                                            | الوصف                                                                                     | الافتراضي                                                    | المفتاح                      |
-      | ------------------------------------------------------------ | ---------------------------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ---------------------------- |
-      | `setConnectTimeout(long timeout, ChronoUnit unit)`           | `timeout` - قيمة المهلة<br />`unit` - وحدة زمنية     | يضبط مهلة بدء الاتصال لأي اتصال صادر.                                                     | -                                                            | `connection_timeout`         |
-      | `setConnectionRequestTimeout(long timeout, ChronoUnit unit)` | `timeout` - قيمة المهلة<br />`unit` - وحدة زمنية     | يضبط مهلة طلب الاتصال. يسري ذلك فقط عند الحصول على اتصال من مجمّع الاتصالات.              | `10000`                                                      | `connection_request_timeout` |
-      | `setSocketTimeout(long timeout, ChronoUnit unit)`            | `timeout` - قيمة المهلة<br />`unit` - وحدة زمنية     | يضبط مهلة المقبس التي تؤثر في عمليات القراءة والكتابة                                     | `0`                                                          | `socket_timeout`             |
-      | `setExecutionTimeout(long timeout, ChronoUnit timeUnit)`     | `timeout` - قيمة المهلة<br />`timeUnit` - وحدة زمنية | يضبط الحد الأقصى لمهلة تنفيذ الاستعلامات                                                  | `0`                                                          | `max_execution_time`         |
-      | `retryOnFailures(ClientFaultCause ...causes)`                | `causes` - ثابت تعداد من `ClientFaultCause`          | يضبط أنواع الأعطال القابلة للاسترداد أو لإعادة المحاولة.                                  | `NoHttpResponse` `ConnectTimeout` `ConnectionRequestTimeout` | `client_retry_on_failures`   |
-      | `setMaxRetries(int maxRetries)`                              | `maxRetries` - عدد مرات إعادة المحاولة               | يضبط الحد الأقصى لعدد مرات إعادة المحاولة عند الإخفاقات المعرّفة بواسطة `retryOnFailures` | `3`                                                          | `retry`                      |
+      | الطريقة                                                      | المعاملات                                            | الوصف                                                                                                                                                                                                                                                                                                                                                                                                | الافتراضي                                                                      | المفتاح                      |
+      | ------------------------------------------------------------ | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ | ---------------------------- |
+      | `setConnectTimeout(long timeout, ChronoUnit unit)`           | `timeout` - قيمة المهلة<br />`unit` - وحدة زمنية     | يضبط مهلة بدء الاتصال لأي اتصال صادر.                                                                                                                                                                                                                                                                                                                                                                | -                                                                              | `connection_timeout`         |
+      | `setConnectionRequestTimeout(long timeout, ChronoUnit unit)` | `timeout` - قيمة المهلة<br />`unit` - وحدة زمنية     | يضبط مهلة طلب الاتصال. يسري ذلك فقط عند الحصول على اتصال من مجمّع الاتصالات.                                                                                                                                                                                                                                                                                                                         | `10000`                                                                        | `connection_request_timeout` |
+      | `setSocketTimeout(long timeout, ChronoUnit unit)`            | `timeout` - قيمة المهلة<br />`unit` - وحدة زمنية     | يضبط مهلة المقبس التي تؤثر في عمليات القراءة والكتابة                                                                                                                                                                                                                                                                                                                                                | `0`                                                                            | `socket_timeout`             |
+      | `setExecutionTimeout(long timeout, ChronoUnit timeUnit)`     | `timeout` - قيمة المهلة<br />`timeUnit` - وحدة زمنية | يضبط الحد الأقصى لمهلة تنفيذ الاستعلامات                                                                                                                                                                                                                                                                                                                                                             | `0`                                                                            | `max_execution_time`         |
+      | `retryOnFailures(ClientFaultCause ...causes)`                | `causes` - ثابت تعداد من `ClientFaultCause`          | يضبط أنواع الأعطال القابلة للاسترداد أو لإعادة المحاولة. يؤدي `ClientFaultCause.None` إلى تعطيل إعادة المحاولة. بعد `NoHttpResponse` وبعض الإخفاقات الأخرى، قد يكون الخادم قد نفّذ الطلب بالفعل، لذا قد تؤدي إعادة المحاولة إلى تنفيذ عبارة الكتابة مرتين. لإيقاف إعادة المحاولة لعملية بعينها، اضبط `client_retry_on_failures` على `Collections.singletonList(ClientFaultCause.None)` في إعداداتها. | `NoHttpResponse` `ConnectTimeout` `ConnectionRequestTimeout` `ServerRetryable` | `client_retry_on_failures`   |
+      | `setMaxRetries(int maxRetries)`                              | `maxRetries` - عدد مرات إعادة المحاولة               | يضبط الحد الأقصى لعدد مرات إعادة المحاولة عند الإخفاقات المعرّفة بواسطة `retryOnFailures`. عند وجود أكثر من نقطة نهاية، يكون الحد الأقصى هو الأكبر بين هذه القيمة وعدد نقاط النهاية ناقص 1. راجع [إعادة المحاولة وتدفقات الإدخال](#insert-stream-retries).                                                                                                                                           | `3`                                                                            | `retry`                      |
     </Tab>
 
     <Tab title="خيارات المقبس">
@@ -199,26 +180,30 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="الضغط">
-      | الطريقة                                   | المعاملات                        | الوصف                                                                                           | الافتراضي | المفتاح                                    |
-      | ----------------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------- | --------- | ------------------------------------------ |
-      | `compressServerResponse(boolean enabled)` | `enabled` - خيار للتمكين/التعطيل | يحدد ما إذا كان ينبغي على الخادم ضغط استجاباته.                                                 | `true`    | `compress`                                 |
-      | `compressClientRequest(boolean enabled)`  | `enabled` - خيار للتمكين/التعطيل | يحدد ما إذا كان ينبغي على العميل ضغط طلباته.                                                    | `false`   | `decompress`                               |
-      | `useHttpCompression(boolean enabled)`     | `enabled` - خيار للتمكين/التعطيل | يحدد ما إذا كان ينبغي استخدام ضغط HTTP للاتصالات بين العميل والخادم عند تمكين الخيارات المقابلة | -         | -                                          |
-      | `appCompressedData(boolean enabled)`      | `enabled` - خيار للتمكين/التعطيل | يُبلغ العميل بأن التطبيق سيتولى معالجة الضغط.                                                   | `false`   | `app_compressed_data`                      |
-      | `setLZ4UncompressedBufferSize(int size)`  | `size` - الحجم بالبايت           | يحدد حجم المخزن المؤقت الذي سيتلقى الجزء غير المضغوط من دفق البيانات.                           | `65536`   | `compression.lz4.uncompressed_buffer_size` |
-      | `disableNativeCompression`                | `disable` - خيار للتعطيل         | يعطّل الضغط الأصلي. وإذا ضُبطت القيمة على `true`، فسيتم تعطيل الضغط الأصلي.                     | `false`   | `disable_native_compression`               |
+      | الطريقة                                   | المعاملات                                                                     | الوصف                                                                                               | الافتراضي  | المفتاح                                    |
+      | ----------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- | ---------- | ------------------------------------------ |
+      | `compressServerResponse(boolean enabled)` | `enabled` - خيار للتمكين/التعطيل                                              | يحدد ما إذا كان ينبغي على الخادم ضغط استجاباته.                                                     | `true`     | `compress`                                 |
+      | `compressClientRequest(boolean enabled)`  | `enabled` - خيار للتمكين/التعطيل                                              | يحدد ما إذا كان ينبغي على العميل ضغط طلباته.                                                        | `false`    | `decompress`                               |
+      | `useHttpCompression(boolean enabled)`     | `enabled` - خيار للتمكين/التعطيل                                              | يحدد ما إذا كان ينبغي استخدام ضغط HTTP للاتصالات بين العميل والخادم عند تمكين الخيارات المقابلة     | -          | -                                          |
+      | `appCompressedData(boolean enabled)`      | `enabled` - خيار للتمكين/التعطيل                                              | يُبلغ العميل بأن التطبيق سيتولى معالجة الضغط.                                                       | `false`    | `app_compressed_data`                      |
+      | `setLZ4UncompressedBufferSize(int size)`  | `size` - الحجم بالبايت                                                        | يحدد حجم المخزن المؤقت الذي سيتلقى الجزء غير المضغوط من دفق البيانات.                               | `65536`    | `compression.lz4.uncompressed_buffer_size` |
+      | `setMaxCompressionBlockSize(int size)`    | `size` - الحجم بالبايت (من `1048576` إلى `1073741824`، أي من 1 MiB إلى 1 GiB) | يحدد الحد الأقصى المقبول لحجم الكتلة غير المضغوطة عند قراءة كتل الاستجابة المضغوطة بالتنسيق الأصلي. | `67108864` | `compression.max_block_size`               |
+      | `disableNativeCompression`                | `disable` - خيار للتعطيل                                                      | يعطّل الضغط الأصلي. وإذا ضُبطت القيمة على `true`، فسيتم تعطيل الضغط الأصلي.                         | `false`    | `disable_native_compression`               |
     </Tab>
 
     <Tab title="SSL/الأمان">
-      | الطريقة                                     | الوسيطات                            | الوصف                                                                               | الافتراضي | المفتاح              |
-      | ------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------- | --------- | -------------------- |
-      | `setSSLTrustStore(String path)`             | `path` - مسار ملف على النظام المحلي | يضبط ما إذا كان العميل سيستخدم مخزن ثقة SSL للتحقق من مضيف الخادم.                  | -         | `trust_store`        |
-      | `setSSLTrustStorePassword(String password)` | `password` - قيمة سرية              | يضبط كلمة المرور المستخدمة لإلغاء قفل مخزن ثقة SSL المحدد بواسطة `setSSLTrustStore` | -         | `key_store_password` |
-      | `setSSLTrustStoreType(String type)`         | `type` - اسم نوع مخزن الثقة         | يضبط نوع مخزن الثقة المحدد بواسطة `setSSLTrustStore`.                               | -         | `key_store_type`     |
-      | `setRootCertificate(String path)`           | `path` - مسار ملف على النظام المحلي | يضبط ما إذا كان العميل سيستخدم شهادة الجذر (CA) المحددة للتحقق من مضيف الخادم.      | -         | `sslrootcert`        |
-      | `setClientCertificate(String path)`         | `path` - مسار ملف على النظام المحلي | يضبط مسار شهادة العميل التي ستُستخدم عند إنشاء اتصال SSL ولأغراض المصادقة عبر SSL.  | -         | `sslcert`            |
-      | `setClientKey(String path)`                 | `path` - مسار ملف على النظام المحلي | يضبط المفتاح الخاص للعميل الذي سيُستخدم لتشفير اتصال SSL مع الخادم.                 | -         | `ssl_key`            |
-      | `sslSocketSNI(String sni)`                  | `sni` - سلسلة اسم الخادم            | يضبط اسم الخادم الذي سيُستخدم لـ SNI ‏(Server Name Indication) في اتصال SSL/TLS.    | -         | `ssl_socket_sni`     |
+      | الطريقة                                      | الوسيطات                                                     | الوصف                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | القيمة الافتراضية | المفتاح              |
+      | -------------------------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- | -------------------- |
+      | `setSSLTrustStore(String path)`              | `path` - مسار الملف على النظام المحلي                        | يحدد ما إذا كان على العميل استخدام مخزن الثقة الخاص بـ SSL للتحقق من مضيف الخادم. وهي تحل محل `setRootCertificate`. ولا يمكن تعيينها مع `setClientCertificate`: لاستخدام الاثنين معًا، عيّن `SSLContext` خاصًا بك باستخدام `setSSLContext`.                                                                                                                                                                                                                                                                                                                                  | -                 | `trust_store`        |
+      | `setSSLTrustStorePassword(String password)`  | `password` - قيمة سرية                                       | يحدد كلمة المرور المستخدمة لفتح مخزن الثقة الخاص بـ SSL المحدد عبر `setSSLTrustStore`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | -                 | `key_store_password` |
+      | `setSSLTrustStoreType(String type)`          | `type` - اسم نوع مخزن الثقة                                  | يحدد نوع مخزن الثقة المحدد عبر `setSSLTrustStore`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | -                 | `key_store_type`     |
+      | `setRootCertificate(String path)`            | `path` - مسار الملف على النظام المحلي، أو محتوى PEM          | يحدد ما إذا كان على العميل استخدام شهادة الجذر (CA) المحددة للتحقق من مضيف الخادم.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | -                 | `sslrootcert`        |
+      | `setClientCertificate(String path)`          | `path` - مسار الملف على النظام المحلي، أو محتوى PEM          | يحدد شهادة العميل. يستخدمها العميل في TLS المتبادل وفي مصادقة SSL.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | -                 | `sslcert`            |
+      | `setClientKey(String path)`                  | `path` - مسار الملف على النظام المحلي، أو محتوى PEM          | يحدد المفتاح الخاص لشهادة العميل (`setClientCertificate`). يستخدمه العميل في TLS المتبادل وفي مصادقة SSL. يجب أن يكون المفتاح مفتاح RSA غير مشفّر بتنسيق PEM وفق معيار PKCS#8 (`BEGIN PRIVATE KEY`).                                                                                                                                                                                                                                                                                                                                                                         | -                 | `ssl_key`            |
+      | `sslSocketSNI(String sni)`                   | `sni` - سلسلة نصية لاسم الخادم                               | يحدد اسم الخادم المستخدم في SNI (Server Name Indication) ضمن اتصال SSL/TLS. عند تعيينه، يرسل العميل هذا الاسم أيضًا في ترويسة `Host` ولا يتحقق من اسم المضيف في شهادة الخادم، حتى مع `SSLMode.STRICT`. ومع ذلك يظل العميل يتحقق من سلسلة الشهادات، إلا في حالة `SSLMode.TRUST`.                                                                                                                                                                                                                                                                                              | -                 | `ssl_socket_sni`     |
+      | `setSSLMode(SSLMode sslMode)`                | `sslMode` - `STRICT` أو `VERIFY_CA` أو `TRUST` أو `DISABLED` | يحدد كيفية تحقق العميل من الخادم في الاتصالات الآمنة. يتحقق `STRICT` من سلسلة الشهادات واسم المضيف. ويتحقق `VERIFY_CA` من سلسلة الشهادات فقط. ويقبل `TRUST` أي شهادة خادم: لا تستخدمه إلا للاختبار. أما `DISABLED` فهو محجوز ولا يعمل مع نقاط النهاية `https://`.                                                                                                                                                                                                                                                                                                            | `STRICT`          | `ssl_mode`           |
+      | `setSSLCipherSuites(String... cipherSuites)` | `cipherSuites` - أسماء مجموعات خوارزميات التشفير في JSSE     | يحدد مجموعات خوارزميات التشفير الخاصة بـ TLS التي يمكن للعميل استخدامها، مثل `TLS_AES_256_GCM_SHA384`. وفي حال عدم تعيينها، يستخدم العميل مجموعات خوارزميات التشفير الافتراضية لطبقة النقل. ولا تحدد مجموعات خوارزميات التشفير مجموعة تبادل المفاتيح، إذ تتولى JVM اختيارها.                                                                                                                                                                                                                                                                                                 | -                 | `ssl_cipher_suites`  |
+      | `setSSLContext(SSLContext sslContext)`       | `sslContext` - كائن `javax.net.ssl.SSLContext` مُهيأ         | يحدد `SSLContext` يستخدمه العميل كما هو. ولا يمكن تعيينه مع خيارات مخزن الثقة (`trust_store` و`key_store_type` و`key_store_password`) أو شهادة المرجع المصدق أو شهادة العميل أو مفتاح العميل. وفي هذه الحالة يقتصر دور `ssl_mode` على التحكم في فحص اسم المضيف. ويظل `ssl_socket_sni` و`ssl_cipher_suites` ساريين، علمًا بأن `ssl_socket_sni` يعطّل أيضًا فحص اسم المضيف، حتى مع `SSLMode.STRICT`. في العميل، لا تعيّنه إلا باستخدام هذه الطريقة، إذ يُرفض `setOption("ssl_context", ...)`. وفي JDBC، ضع الكائن في `Properties` الخاصة بالاتصال باستخدام `Properties.put()`. | -                 | `ssl_context`        |
     </Tab>
 
     <Tab title="وكيل">
@@ -255,19 +240,20 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="متقدم">
-      | الطريقة                                                                   | الوسيطات                                                                  | الوصف                                                                                                                              | الافتراضي | المفتاح                      |
-      | ------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------- | ---------------------------- |
-      | `setOption(String key, String value)`                                     | `key` - مفتاح خيار الإعداد<br />`value` - قيمة الخيار                     | يضبط القيمة الخام لخيارات العميل. يفيد ذلك عند قراءة الإعدادات من ملفات الخصائص.                                                   | -         | -                            |
-      | `useAsyncRequests(boolean async)`                                         | `async` - علامة للتمكين/التعطيل                                           | يحدد ما إذا كان العميل سينفّذ الطلب في خيط تنفيذ منفصل. يكون معطّلًا افتراضيًا لأن التطبيق أدرى بكيفية تنظيم المهام متعددة الخيوط. | `false`   | `async`                      |
-      | `setSharedOperationExecutor(ExecutorService executorService)`             | `executorService` - مثيل خدمة ExecutorService                             | يضبط خدمة ExecutorService لمهام العمليات.                                                                                          | `none`    | `none`                       |
-      | `setQueryIdGenerator(Supplier<String> supplier)`                          | `supplier` - كائن `Supplier<String>` يُنشئ معرّفات query                  | يضبط مولّدًا مخصّصًا لمعرّفات query يُستخدم عندما لا يُحدَّد معرّف query في إعدادات العملية (`InsertSettings`, `QuerySettings`).   | -         | -                            |
-      | `setClientNetworkBufferSize(int size)`                                    | `size` - الحجم بالبايت                                                    | يضبط حجم buffer في مساحة ذاكرة التطبيق يُستخدم لنسخ البيانات بين socket والتطبيق.                                                  | `300000`  | `client_network_buffer_size` |
-      | `allowBinaryReaderToReuseBuffers(boolean reuse)`                          | `reuse` - علامة للتمكين/التعطيل                                           | عند التمكين، سيستخدم القارئ مخازن مؤقتة مخصّصة مسبقًا لتحويل ترميز الأرقام. وهذا يقلّل الضغط على GC للبيانات الرقمية.              | -         | -                            |
-      | `columnToMethodMatchingStrategy(ColumnToMethodMatchingStrategy strategy)` | `strategy` - تنفيذ استراتيجية المطابقة                                    | يضبط استراتيجية مخصّصة تُستخدم لمطابقة حقول فئة DTO مع أعمدة DB عند تسجيل DTO.                                                     | `none`    | `none`                       |
-      | `setClientName(String clientName)`                                        | `clientName` - سلسلة اسم التطبيق                                          | يضبط معلومات إضافية عن التطبيق المستدعي. وسيتم تمريرها في ترويسة `User-Agent`.                                                     | -         | `client_name`                |
-      | `registerClientMetrics(Object registry, String name)`                     | `registry` - مثيل registry لـ Micrometer<br />`name` - اسم مجموعة metrics | يسجّل المجسّات في مثيل registry الخاص بـ Micrometer ‏(https://micrometer.io/).                                                     | -         | -                            |
-      | `setServerVersion(String version)`                                        | `version` - سلسلة إصدار server                                            | يضبط إصدار server لتجنّب اكتشاف الإصدار تلقائيًا.                                                                                  | -         | `server_version`             |
-      | `typeHintMapping(Map typeHintMapping)`                                    | `typeHintMapping` - map من type hints                                     | يضبط تعيين type hint لأنواع ClickHouse. على سبيل المثال، لجعل المصفوفات متعددة الأبعاد تظهر كحاويات Java.                          | -         | `type_hint_mapping`          |
+      | الطريقة                                                                   | الوسيطات                                                                  | الوصف                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | الافتراضي | المفتاح                      |
+      | ------------------------------------------------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ---------------------------- |
+      | `setOption(String key, String value)`                                     | `key` - مفتاح خيار الإعداد<br />`value` - قيمة الخيار                     | يضبط القيمة الخام لخيارات العميل. يفيد ذلك عند قراءة الإعدادات من ملفات الخصائص.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | -         | -                            |
+      | `useAsyncRequests(boolean async)`                                         | `async` - علامة للتمكين/التعطيل                                           | يحدد ما إذا كان العميل سينفّذ الطلب في خيط تنفيذ منفصل. يكون معطّلًا افتراضيًا لأن التطبيق أدرى بكيفية تنظيم المهام متعددة الخيوط.                                                                                                                                                                                                                                                                                                                                                                                                                        | `false`   | `async`                      |
+      | `setSharedOperationExecutor(ExecutorService executorService)`             | `executorService` - مثيل خدمة ExecutorService                             | يضبط خدمة ExecutorService لمهام العمليات.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | `none`    | `none`                       |
+      | `setQueryIdGenerator(Supplier<String> supplier)`                          | `supplier` - كائن `Supplier<String>` يُنشئ معرّفات query                  | يضبط مولّدًا مخصّصًا لمعرّفات query يُستخدم عندما لا يُحدَّد معرّف query في إعدادات العملية (`InsertSettings`, `QuerySettings`).                                                                                                                                                                                                                                                                                                                                                                                                                          | -         | -                            |
+      | `setClientNetworkBufferSize(int size)`                                    | `size` - الحجم بالبايت                                                    | يضبط حجم buffer في مساحة ذاكرة التطبيق يُستخدم لنسخ البيانات بين socket والتطبيق.                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | `300000`  | `client_network_buffer_size` |
+      | `allowBinaryReaderToReuseBuffers(boolean reuse)`                          | `reuse` - علامة للتمكين/التعطيل                                           | عند التمكين، سيستخدم القارئ مخازن مؤقتة مخصّصة مسبقًا لتحويل ترميز الأرقام. وهذا يقلّل الضغط على GC للبيانات الرقمية.                                                                                                                                                                                                                                                                                                                                                                                                                                     | -         | -                            |
+      | `columnToMethodMatchingStrategy(ColumnToMethodMatchingStrategy strategy)` | `strategy` - تنفيذ استراتيجية المطابقة                                    | يضبط استراتيجية مخصّصة تُستخدم لمطابقة حقول فئة DTO مع أعمدة DB عند تسجيل DTO.                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `none`    | `none`                       |
+      | `setClientName(String clientName)`                                        | `clientName` - سلسلة اسم التطبيق                                          | يضبط اسم العميل الذي يعرّف التطبيق. ويُمرَّر بوصفه الجزء الأول من ترويسة `User-Agent`. استخدمه بدلًا من ضبط ترويسة `User-Agent` مباشرةً. لا يغيّر البيانات الوصفية للعميل.                                                                                                                                                                                                                                                                                                                                                                                | -         | `client_name`                |
+      | `setClientName(String clientName, Map<String, String> metadata)`          | `clientName` - سلسلة اسم التطبيق<br />`metadata` - أزواج مفتاح/قيمة       | يضبط اسم العميل والبيانات الوصفية للعميل. تُضاف البيانات الوصفية إلى مجموعة التعليق في ترويسة `User-Agent` وفق ترتيب التكرار في الـ map، تليها الإدخالات `lv` و`os` و`arch` و`hc` إذا لم تضبط الـ map هذه المفاتيح. يجب أن تكون المفاتيح والقيم من محارف ASCII القابلة للطباعة، ويجب ألا يحتوي المفتاح على مسافات أو على أيٍّ من `:;(),=`، وألا تحتوي القيمة على أيٍّ من `;()`. عند استخدامها كخاصية، تُكتب القيمة بالصيغة `key1=value1,key2=value2` (هرِّب المحرف `,` أو `\` في القيمة باستخدام `\`). على مستوى العميل فقط: لا تُقرأ من إعدادات العملية. | -         | `client_id_metadata`         |
+      | `registerClientMetrics(Object registry, String name)`                     | `registry` - مثيل registry لـ Micrometer<br />`name` - اسم مجموعة metrics | يسجّل المجسّات في مثيل registry الخاص بـ Micrometer ‏(https://micrometer.io/).                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | -         | -                            |
+      | `setServerVersion(String version)`                                        | `version` - سلسلة إصدار server                                            | يضبط إصدار server لتجنّب اكتشاف الإصدار تلقائيًا.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | -         | `server_version`             |
+      | `typeHintMapping(Map typeHintMapping)`                                    | `typeHintMapping` - map من type hints                                     | يضبط تعيين type hint لأنواع ClickHouse. على سبيل المثال، لجعل المصفوفات متعددة الأبعاد تظهر كحاويات Java.                                                                                                                                                                                                                                                                                                                                                                                                                                                 | -         | `type_hint_mapping`          |
     </Tab>
   </Tabs>
 
@@ -278,22 +264,37 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   يوجد حقلان في سجل الاستعلام يُحدِّدان التطبيق الذي أنشأ الطلب: `client_name` و`http_user_agent`. يستخدم بروتوكول native TCP الحقلَ
   `client_name` لتعريف التطبيق، بينما يستخدم بروتوكول HTTP الحقلَ `http_user_agent` لهذا الغرض. يوفر الـ Client builder الأسلوبَ `setClientName` لضبط القيم الصحيحة
   لكلا البروتوكولين.
-  يُضبط الحقل `http_user_agent` وفق التنسيق الشائع لترويسة `User-Agent`: `application-name[/version] [(operating-system; architecture; ...)]`.
-  تتكرر هذه المجموعة من القيم لكل طبقة: التطبيق، ومكتبة الـ client، ومكتبة الـ HTTP client. ويأتي ما يُحدَّد عبر الأسلوب `setClientName` في مقدمة القائمة.
+  يُضبط الحقل `http_user_agent` وفق الصيغة القياسية لعميل ClickHouse: `<application>/<version> clickhouse-java-v2/<version> (<key>:<value>; ...; lv:java/<java version>; os:<operating system>; arch:<CPU architecture>; hc:ahc_<Apache HttpClient version>)`.
+  ويأتي ما يُحدَّد عبر الأسلوب `setClientName` أولًا. تُضاف أزواج المفتاح/القيمة المُحدَّدة عبر `setClientName(String, Map)` إلى مجموعة التعليق، ثم `lv` و`os` و`arch` و`hc` ما لم تُحدِّد هذه الأزواج تلك المفاتيح.
 
   على سبيل المثال:
 
   ```java showLineNumbers
-  client.setClientName("my-app-01/1.0");
+  import com.clickhouse.client.api.Client;
+
+  import java.util.LinkedHashMap;
+  import java.util.Map;
+
+  public Client createClientWithMetadata() {
+      Map<String, String> metadata = new LinkedHashMap<>();
+      metadata.put("fv", "flink/2.0.0");
+      metadata.put("api", "table");
+
+      return new Client.Builder()
+              // ...
+              .setClientName("my-app-01/1.0", metadata)
+              .build();
+  }
   ```
 
   سيؤدي ذلك إلى القيمة التالية لـ `http_user_agent`:
 
   ```
-  my-app-01/1.0 clickhouse-java-v2/0.9.6-SNAPSHOT (Linux; jvm:17.0.17) Apache-HttpClient/5.4.4
+  my-app-01/1.0 clickhouse-java-v2/0.12.0 (fv:flink/2.0.0; api:table; lv:java/17.0.17; os:Linux; arch:amd64; hc:ahc_5.6.4)
   ```
 
-  يمكن للتطبيق تعيين رأس HTTP الخاص به `User-Agent` للتعريف عن نفسه. غير أن الجزء `clickhouse-java-v2/0.9.6-SNAPSHOT` سيُلحَق بنهاية الرأس.
+  استخدم `setClientName` لتعريف التطبيق، ولا تضبط ترويسة `User-Agent` لهذا الغرض؛ إذ تحلّ ترويسة `User-Agent` المخصصة محلّ
+  اسم العميل، ومع ذلك يظل العميل يُلحق جزءه الخاص `clickhouse-java-v2/0.12.0 (...)` بنهاية الترويسة.
 
   ### تحديد العملية {#operation-identification}
 
@@ -312,6 +313,32 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   QuerySettings querySettings = new QuerySettings();
   querySettings.logComment("some-comment");
   ```
+
+  ### الجلسات {#sessions}
+
+  تحتفظ [session HTTP](/ar/concepts/features/connect-to-clickhouse/protocols/http) في ClickHouse بإعدادات `SET` وبالجداول المؤقتة الخاصة باستعلاماتها. يعيّن `Client.Builder#setSessionId` معرّف الجلسة لجميع عمليات العميل. ويعيّنه `QuerySettings#setSessionId` لعملية واحدة. لا ينفّذ الخادم سوى استعلام واحد في كل مرة ضمن الـ session. وأي استعلام يبدأ أثناء تنفيذ استعلام آخر في الـ session نفسها يفشل بالخطأ `ServerException` ذي الرمز `373` (`SESSION_IS_LOCKED`).
+
+  يؤدي انتهاء مهلة المقبس (`Client.Builder#setSocketTimeout`، `Client#setNetworkTimeout`، `QuerySettings#setNetworkTimeout`) واستدعاء `Client#cancelTransportRequest` إلى إيقاف الطلب على جانب العميل فقط. يواصل الخادم تنفيذ الاستعلام حتى ينتهي، أو حتى يتعذّر عليه إرسال البيانات إلى الاتصال المغلق. لذا فإن الاستعلام الذي لا يرسل أي بيانات قبل انتهائه (كعملية تجميع مثلًا) يستمر في التنفيذ حتى نهايته، وإلى أن يحدث ذلك، يفشل كل استعلام ضمن الـ session بالخطأ `SESSION_IS_LOCKED`.
+
+  عند استخدام `Client.Builder#useAsyncRequests(true)`، فإن انتهاء مهلة `CompletableFuture` المُعاد لا يوقف الطلب، بل يستمر كلٌّ من الطلب والاستعلام، وتظل الـ session مقفلة حتى ينتهي الاستعلام. ومن أمثلة ذلك انتهاء المهلة التي يحددها `Client.Builder#setExecutionTimeout` (كما في `queryAll` مثلًا).
+
+  لا يطبّق الخادم الإعداد `cancel_http_readonly_queries_on_client_close` إلا على الاستعلامات التي تكون فيها قيمة `readonly` &gt; 0. وبما أن العميل يرسل الاستعلامات باستخدام `POST`، فإن هذا الإعداد لا يكون له أي تأثير مع القيمة الافتراضية `readonly=0`.
+
+  لتحرير الـ session، أوقف الاستعلام على الخادم باستخدام `KILL QUERY ... SYNC`. أرسله ضمن عملية لا تستخدم الـ session (`QuerySettings#clearSession`)، إذ إن تنفيذ `KILL QUERY` داخل الـ session يفشل أيضًا بالخطأ `SESSION_IS_LOCKED`. ويجب أن يكون للاستعلام معرّف استعلام معروف لدى التطبيق (`QuerySettings#setQueryId`):
+
+  ```java showLineNumbers
+  QuerySettings noSession = new QuerySettings().clearSession();
+  try (QueryResponse response = client.query("KILL QUERY WHERE query_id = {id:String} SYNC",
+          Collections.singletonMap("id", queryId), noSession).get()) {
+      // the server stopped the query: the session is free
+  }
+  ```
+
+  * يجعل `SYNC` العبارة `KILL QUERY` تنتظر حتى يتوقف الاستعلام. ومن دونه، قد يفشل الاستعلام التالي في الـ session.
+  * إذا كان الاستعلام قد انتهى بالفعل، فإن الخوادم بالإصدار 26.11 وما بعده تُرجع `NOTHING_TO_KILL` (الرمز `785`). راجع الإعداد `kill_throw_if_noop` في [KILL](/ar/reference/statements/kill).
+  * لا توقف العبارة `KILL QUERY` إلا استعلامات الخادم الذي يستقبلها. وعند العمل خلف موازن الأحمال، استخدم `KILL QUERY ON CLUSTER <cluster>` مع عنقود يضم خادم الـ session. يتطلب `ON CLUSTER` توفّر DDL موزّع، ولا يُرجع `NOTHING_TO_KILL`.
+
+  يمكنك أيضًا تعيين حدٍّ زمني على الخادم أقصر من مهلة المقبس: `QuerySettings#setMaxExecutionTime` (بالثواني). عند بلوغ هذا الحد، يوقف الخادم الاستعلام ويُرجع الخطأ `TIMEOUT_EXCEEDED` (الرمز `159`)، فتبقى الـ session متاحة للاستخدام.
 
   ### إعدادات الخادم {#server-settings}
 
@@ -531,6 +558,83 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   | [Markdown](/ar/reference/formats/Markdown)                                                                          |    -    |   خام   |
   | [Form](/ar/reference/formats/Form)                                                                                  |   خام   |    -    |
 
+  ## أنواع البيانات {#data-types}
+
+  يطابق القارئ أو الكاتب أنواع بيانات قاعدة البيانات مع أنواع Java، وتتبع هذه المطابقة عمومًا قواعد متشابهة في مختلف الصيغ (وإن كانت القارئات والكاتبات المخصصة أو الخاصة بصيغة معينة قد تستخدم مطابقات مختلفة).
+
+  **تعيين الأنواع بين ClickHouse وJava**
+
+  يلخّص الجدول التالي المطابقة النموذجية بين أنواع قاعدة بيانات ClickHouse وأنواع Java. ويعتمد التحويل على صيغة البيانات
+  وعلى تنفيذ القارئ/الكاتب. ويوضّح الجدول التالي التحويلات المدعومة عند الاستخدام مع التنسيقات الثنائية في ClickHouse
+  مثل `RowBinary` و`Native`.
+
+  واجهة القارئ: `com.clickhouse.client.api.data_formats.ClickHouseBinaryFormatReader`
+  واجهة الكاتب: `com.clickhouse.client.api.data_formats.ClickHouseBinaryFormatWriter`
+
+  | نوع ClickHouse                       | نوع Java (القارئ)                                             | نوع Java (الكاتب)                                                                                 |
+  | ------------------------------------ | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+  | `Bool`                               | `boolean`                                                     | `boolean`                                                                                         |
+  | `Int8`                               | `byte`, `short`, `int`, `long`                                | `byte`, `short`, `int`, `long`                                                                    |
+  | `UInt8`                              | `short`, `int`, `long`                                        | `byte`, `short`, `int`, `long`                                                                    |
+  | `Int16`                              | `short`, `int`, `long`                                        | `short`, `int`, `long`                                                                            |
+  | `UInt16`                             | `int`, `long`                                                 | `short`, `int`, `long`                                                                            |
+  | `Int32`                              | `int`, `long`                                                 | `int`, `long`                                                                                     |
+  | `UInt32`                             | `long`                                                        | `int`, `long`                                                                                     |
+  | `Int64`                              | `long`, `BigInteger`                                          | `long`, `BigInteger`                                                                              |
+  | `UInt64`                             | `BigInteger`, `long`                                          | `long`, `BigInteger`                                                                              |
+  | `Int128`, `UInt128`                  | `BigInteger`                                                  | `BigInteger`, `long`                                                                              |
+  | `Int256`, `UInt256`                  | `BigInteger`                                                  | `BigInteger`, `long`                                                                              |
+  | `BFloat16`                           | `float`, `double`                                             | `float`                                                                                           |
+  | `Float32`                            | `float`, `double`                                             | `float`, `double`                                                                                 |
+  | `Float64`                            | `double`                                                      | `float`, `double`                                                                                 |
+  | `Decimal`, `Decimal32`..`Decimal256` | `BigDecimal`                                                  | `BigDecimal`, `String`                                                                            |
+  | `String`, `FixedString`              | `String`, `byte[]`                                            | `String`, `byte[]`                                                                                |
+  | `Date`                               | `LocalDate`                                                   | `LocalDate`                                                                                       |
+  | `Date32`                             | `LocalDate`                                                   | `LocalDate`                                                                                       |
+  | `DateTime`, `DateTime32`             | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime` | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime`, `java.sql.Timestamp`               |
+  | `DateTime64`                         | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime` | `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDateTime`, `java.sql.Timestamp`               |
+  | `Time`, `Time64`                     | `LocalTime`, `LocalDateTime`, `Duration`, `TemporalAmount`    | `int` (`Time`), `long`, `BigInteger`, `Instant` (`Time64`)                                        |
+  | `Interval*`                          | `TemporalAmount` (`Period` / `Duration`), `Duration`          | `Period` (الفترات الزمنية المحسوبة بالتاريخ)، `Duration` (الفترات الزمنية المحسوبة بالوقت/الأيام) |
+  | `Enum8`, `Enum16`                    | `String`, `byte` (`Enum8`), `short` (`Enum16`), `int`         | `String`, `byte`, `short`, `int`                                                                  |
+  | `UUID`                               | `UUID`, `String`                                              | `UUID`, `String`                                                                                  |
+  | `IPv4`, `IPv6`                       | `Inet4Address`, `Inet6Address`, `String`                      | `Inet4Address` (`IPv4`), `Inet6Address` (`IPv6`)                                                  |
+  | `Nullable(T)`                        | `T` أو `null`                                                 | `T` أو `null`                                                                                     |
+  | `LowCardinality(T)`                  | `T`                                                           | `T`                                                                                               |
+  | `Array(T)`                           | `List<T>`، و`T[]` من نوع بدائي، و`String[]`، و`Object[]`      | `List<T>`, `T[]`                                                                                  |
+  | `Tuple`                              | `Object[]`، `List<?>` (POJO)                                  | `Object[]`, `List<?>`                                                                             |
+  | `Map(K, V)`                          | `Map<K, V>`                                                   | `Map<K, V>`                                                                                       |
+  | `Nested`                             | `List<Object[]>`, `Object[]`                                  | `List<Object[]>`, `Object[][]`                                                                    |
+  | `Point`                              | `double[]`                                                    | `double[]`                                                                                        |
+  | `Ring`, `LineString`, `MultiPoint`   | `double[][]`                                                  | `double[][]`                                                                                      |
+  | `Polygon`, `MultiLineString`         | `double[][][]`                                                | `double[][][]`                                                                                    |
+  | `MultiPolygon`                       | `double[][][][]`                                              | `double[][][][]`                                                                                  |
+  | `Geometry`                           | `double[]` … `double[][][][]`                                 | `double[]` … `double[][][][]`                                                                     |
+  | `QBit(T, N)`                         | `float[]`, `double[]`, `List<T>`                              | `float[]`, `double[]`, `List<T>` (بطول `N`)                                                       |
+  | `Variant`, `Dynamic`                 | `Object` (القيمة الفعلية المُستخلَصة في وقت التشغيل)          | `Object` (الأنواع المدعومة من المفردات والمصفوفات والخرائط)                                       |
+  | `JSON`                               | `Map<String, Object>`, `String`                               | `String`                                                                                          |
+  | `SimpleAggregateFunction(f, T)`      | `T`                                                           | `T`                                                                                               |
+
+  **ملاحظات:**
+
+  * **الأعداد الصحيحة ذات الإشارة مقابل غير الموقَّعة:** عند القراءة، تُوسَّع الأنواع غير الموقَّعة (`UInt8`، `UInt16`، `UInt32`) إلى النوع البدائي الأكبر التالي ذي الإشارة في Java (`short`، `int`، `long`)، كي لا يحدث تجاوز السعة في القيم التي تتخطى الحد الأقصى للنوع ذي الإشارة؛ أما `UInt64` و`Int128` و`UInt128` و`Int256` و`UInt256` فتستخدم `BigInteger`. وتُطلق دوال الجلب ذات النطاق الأضيق (مثل `getByte` على `UInt8 > 127` أو `getLong` على `UInt64 > Long.MAX_VALUE`) الاستثناء `ArithmeticException`.
+  * **السلاسل الثنائية (`String`، `FixedString`):** افتراضيًا، يُفك ترميز السلاسل النصية عند القراءة بوصفها `String` بترميز UTF-8. ولقراءة البايتات الثنائية الخام عبر `getByteArray(...)` (أو حقول `byte[]` في كائنات POJO) دون تحويل ترميزها إلى UTF-8، فعِّل `Client.Builder#binaryStringSupport(true)` (أو الإعداد `binary_string_support` على مستوى كل استعلام).
+  * **التواريخ (`Date`، `Date32`):** استخدم `java.time.LocalDate` (تاريخ تقويمي مستقل عن المنطقة الزمنية). لاحظ أن كاتب `RowBinary` لا يدعم `java.sql.Date`.
+  * **الطوابع الزمنية (`DateTime`، `DateTime64`):** **يُفضَّل استخدام `ZonedDateTime` أو `OffsetDateTime` أو `Instant`** بدلاً من `LocalDateTime`. يخزّن ClickHouse قيم `DateTime` / `DateTime64` كقيم محسوبة منذ نقطة بدء الزمن بتوقيت UTC. ونظرًا لأن `LocalDateTime` لا يتضمن أي إزاحة للمنطقة الزمنية، فإن استخدامه قد يسبب بسهولة التباسًا في المناطق الزمنية:
+    * عند **الكتابة**، يُفسَّر `LocalDateTime` وفق المنطقة الزمنية المُعلنة للعمود (مثل `DateTime('Asia/Tokyo')`)، أو وفق **`UTC`** إذا لم تكن للعمود مَعلمة منطقة زمنية — *وليس* وفق المنطقة الزمنية الافتراضية لـ JVM.
+    * عند **القراءة**، يفك القارئ ترميز الطابع الزمني إلى `ZonedDateTime` باستخدام المنطقة الزمنية للعمود (أو المنطقة الزمنية المُهيَّأة في العميل)، ثم يكتفي `getLocalDateTime(...)` بإزالة تلك المنطقة (`toLocalDateTime()`)، وقد لا تتطابق النتيجة مع التوقيت المحلي الفعلي للتطبيق.
+    * يضمن استخدام `Instant` أو `ZonedDateTime` / `OffsetDateTime` تحديد اللحظة الزمنية المحددة بدقة دون أي التباس، بصرف النظر عن المناطق الزمنية للعميل والخادم والعمود.
+  * **قابلية القيم الفارغة:** تؤدي قراءة قيمة `NULL` عبر دالة جلب بدائية (`getInt` و`getLong` و`getDouble` و`getBoolean` و`getEnum8` وغيرها) أو إلى حقل POJO بدائي إلى إطلاق الاستثناء `NullValueException`. لذا تحقّق أولاً باستخدام `hasValue(...)` أو استخدم الأنواع المغلّفة/الكائنية.
+  * **`LowCardinality(T)`:** يتعامل معه العميل بوصفه مُعدِّل تخزين شفافاً، إذ يُفكّ تغليف العمود من النوع `LowCardinality(T)` (أو `LowCardinality(Nullable(T))`) إلى نوعه الأساسي `T`، ويخضع لقواعد تحويل أنواع Java نفسها تماماً عند القراءة والكتابة على حد سواء.
+  * **الحاويات (`Array` و`Tuple` و`Map` و`Nested`):** تقرأ `getList(...)` أي `Array` بوصفه `List<T>`، وتقرأ دوال جلب المصفوفات البدائية (`getIntArray` و`getDoubleArray` وغيرها) المصفوفات البدائية أحادية البعد، في حين تقرأ `getObjectArray(...)` أي مصفوفة أحادية البعد أو متعددة الأبعاد بوصفها `Object[]`. أما `Tuple` فيُقرأ عبر `getTuple(...)` بوصفه `Object[]` (ويقبل `Object[]` أو `List<?>` عند الكتابة وفي مطابقة POJO).
+  * **أنواع Enum:** يمكن قراءة `Enum8` و`Enum16` وكتابتهما باستخدام الوسم (`String`) أو القيمة الرقمية (`getEnum8`/`getEnum16`/`getInteger`).
+  * **الأعداد العشرية:** تُطابَق `Decimal` و`Decimal32`/`64`/`128`/`256` مع `BigDecimal` للحفاظ على عدد المنازل العشرية والدقة.
+  * **`JSON`** (في صيغ `RowBinary`؛ أما `Native`، فراجع [#3526](https://github.com/ClickHouse/clickhouse-java/issues/3526)): يُعيد القارئ افتراضيًا قيمة `JSON` على هيئة `Map<String, Object>`. وللحصول على نص JSON كقيمة `String`، اضبط إعداد الخادم `output_format_binary_write_json_as_string=1` على مستوى العميل (`Client.Builder#serverSetting`) أو على مستوى العملية (`QuerySettings#serverSetting`).
+    * لا يأخذ القارئ تخطيط قيم `JSON` (وكذلك في `Array(JSON)`) إلا من هذا الإعداد على مستوى العميل أو العملية. أما الخادم فقد يحصل على قيمة أخرى من عبارة `SETTINGS`، أو من عبارة `SET` ضمن session، أو من إعدادات المستخدم أو أدواره أو ملف تعريف الإعدادات الخاص به. وعندئذٍ يكتب الخادم تخطيطًا لا يتوقعه القارئ، فقد تخلو النتيجة من أي صفوف أو تحتوي على قيم خاطئة دون ظهور أي error، أو تفشل القراءة، كأن يظهر الخطأ `Failed to read value for column <name>` ([#3585](https://github.com/ClickHouse/clickhouse-java/issues/3585)).
+    * إذا كانت إعدادات المستخدم أو أدواره أو ملف التعريف الخاص به تضبط هذا الإعداد، فاضبط القيمة نفسها على العميل أو على العملية، ولا تغيّر الإعداد في عبارة `SETTINGS` أو باستخدام `SET`.
+    * لا يمكن للمستخدم الذي لديه `readonly=1` أن يرسل إلا القيمة المحددة في إعداداته، وأي قيمة أخرى تفشل مع الخطأ `Cannot modify 'output_format_binary_write_json_as_string' setting in readonly mode`. ولقراءة التخطيط الآخر، غيّر القيمة في إعدادات المستخدم أو أدواره أو ملف التعريف الخاص به، واضبط القيمة نفسها على العميل. أو اسمح للمستخدم بتغيير هذا الإعداد وحده باستخدام قيد `changeable_in_readonly`، مثل `SETTINGS readonly = 1, output_format_binary_write_json_as_string CHANGEABLE_IN_READONLY` في `CREATE USER` أو `CREATE SETTINGS PROFILE`. ويتطلب هذا القيد تفعيل `access_control_improvements.settings_constraints_replace_previous` في تكوين الخادم، وهو مفعّل في التكوين الافتراضي (راجع [القيود على الإعدادات](/ar/concepts/features/configuration/settings/constraints-on-settings)). لا تمنح المستخدم `readonly=2`، إذ يستطيع مثل هذا المستخدم تغيير جميع الإعدادات باستثناء `readonly`، بما في ذلك الحدود التي يضبطها ملف التعريف الخاص به، مثل `max_execution_time` و`max_memory_usage`.
+
+  عند قراءة البيانات أو كتابتها برمجيًا، يُفضَّل استخدام نوع Java القياسي الموضَّح أعلاه لضمان قابلية النقل.
+
   ## واجهة برمجة تطبيقات الإدراج {#insert-api}
 
   ### insert(String tableName, InputStream data, ClickHouseFormat format) {#insertstring-tablename-inputstream-data-clickhouseformat-format}
@@ -573,6 +677,25 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   }
 
   ```
+
+  #### إعادة المحاولة وتدفقات الإدخال {#insert-stream-retries}
+
+  قبل كل إعادة محاولة (راجع `retryOnFailures` و`setMaxRetries` في [إعدادات العميل](#client-configuration))، يستدعي العميل الدالة `reset()` على `InputStream`. ولا يستدعي العميل الدالة `mark()`، لذا يجب أن يضع التطبيق علامة عند بداية البيانات. وإذا فشل استدعاء `reset()`، يفشل الإدراج ويظهر الخطأ `ClientException: Failed to reset stream before next attempt`.
+
+  | التدفق                                                                | إعادة المحاولة                                                       |
+  | --------------------------------------------------------------------- | -------------------------------------------------------------------- |
+  | `ByteArrayInputStream`                                                | تعمل. تبقى علامته عند بداية البيانات إلى أن يحدد التطبيق علامة أخرى. |
+  | `BufferedInputStream` بدون علامة                                      | تفشل: `IOException: Resetting to invalid mark`.                      |
+  | `BufferedInputStream` بعد استدعاء `mark(readlimit)`                   | تنجح إذا لم يتجاوز حجم البيانات `readlimit`.                         |
+  | دفق يُعيد فيه `markSupported()` القيمة `false`، مثل `FileInputStream` | تفشل: `IOException: mark/reset not supported`.                       |
+
+  ```java
+  BufferedInputStream data = new BufferedInputStream(source);
+  data.mark(Integer.MAX_VALUE); // keep all data for a retry
+  client.insert(TABLE_NAME, data, ClickHouseFormat.CSV).get();
+  ```
+
+  إذا كان الدفق غير قابل لإعادة الضبط، فاستخدم طريقة `insert` مع `DataStreamWriter` (إذ يستدعي العميل `onOutput` مجددًا عند كل إعادة محاولة)، أو عطّل إعادة المحاولة باستخدام `retryOnFailures(ClientFaultCause.None)`.
 
   ### insert(String tableName, List&lt;?&gt; data, InsertSettings settings) {#insertstring-tablename-listlt-data-insertsettings-settings}
 
@@ -797,27 +920,48 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### killQuery(String queryId) {#killquerystring-queryid}
+
+  توقف استعلامًا على الخادم، إذ ترسل [`KILL QUERY`](/ar/reference/statements/kill#kill-query) `WHERE query_id = '<queryId>'`. يرسلها العميل دون معرّف الجلسة (راجع [الجلسات](#sessions))، لأن الخادم يرفضها ضمن session الاستعلام نفسه بالخطأ `SESSION_IS_LOCKED`. يُسنَد إلى `KILL QUERY` معرّف استعلام عشوائي، وتُنفَّذ في خيط التنفيذ المستدعي (حتى مع العمليات غير المتزامنة) عبر اتصال من مجمّع الاتصالات. تعود الطريقة عند انتهاء `KILL QUERY`، لكنها لا تنتظر توقف الاستعلام (دون `SYNC`)، ولا تُبيّن ما إذا عُثر على الاستعلام. وعندما لا يكون الاستعلام قيد التشغيل (لانتهائه أو لعدم بدئه)، لا ترفع الطريقة error، بل تتجاهل الخطأ `NOTHING_TO_KILL` الذي يُعيده ClickHouse 26.11 والإصدارات الأحدث (الإعداد [`kill_throw_if_noop`](/ar/reference/settings/session-settings/other#kill_throw_if_noop)).
+
+  **التوقيعات**
+
+  ```java
+  void killQuery(String queryId)
+  void killQuery(String queryId, String clusterName)
+  ```
+
+  **المعلمات**
+
+  `queryId` - مُعرّف (ID) الاستعلام المراد إيقافه، مثل `QueryResponse#getQueryId()`.
+
+  `clusterName` - اسم العنقود، أو `null`. عند تحديد اسم العنقود، يرسل العميل `KILL QUERY ON CLUSTER <clusterName>`: فيتلقى كل خادم في العنقود الأمر `KILL QUERY`، ويوقف الخادم الذي ينفّذ الاستعلام ذلك الاستعلام. استخدمه عندما قد تتجه اتصالات العميل إلى خوادم مختلفة في العنقود، كأن تمر عبر موازن الأحمال أو على ClickHouse Cloud (العنقود `default`)، إذ لا يوقف `KILL QUERY` الاستعلام إلا على الخادم الذي يتلقاه. ينفّذ الخادم `ON CLUSTER` بوصفه استعلام DDL موزّعًا: فهو يتطلب Keeper والأذونات `CLUSTER` و`KILL QUERY`، ولا تعود الطريقة إلا بعد أن تنفّذ خوادم العنقود `KILL QUERY`. وإذا لم تنفّذه خلال [`distributed_ddl_task_timeout`](/ar/reference/settings/session-settings/distributed-ddl#distributed_ddl_task_timeout)، يُعيد الخادم error (مع القيمة الافتراضية لـ `distributed_ddl_output_mode`: الرمز `159`، `TIMEOUT_EXCEEDED`)، وتنفّذ الخوادم `KILL QUERY` لاحقًا.
+
+  **أمثلة**
+
+  راجع [إغلاق الاستجابة قبل نهايتها](#closing-a-response-before-the-end).
+
   ### QuerySettings {#querysettings}
 
   خيارات التهيئة لعمليات الاستعلام.
 
   **طرق الإعداد**
 
-  | الطريقة                                           | الوصف                                                                                                                               |
-  | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-  | `setQueryId(String queryId)`                      | يعيّن معرّف الاستعلام الذي سيُسنَد إلى العملية.                                                                                     |
-  | `setFormat(ClickHouseFormat format)`              | يضبط تنسيق الاستجابة. راجع `RowBinaryWithNamesAndTypes` للاطلاع على القائمة الكاملة.                                                |
-  | `setMaxExecutionTime(Integer maxExecutionTime)`   | يعيّن وقت تنفيذ العملية على الخادم. لا يؤثر ذلك في مهلة القراءة.                                                                    |
-  | `waitEndOfQuery(Boolean waitEndOfQuery)`          | يطلب من الخادم انتظار اكتمال الاستعلام قبل إرسال الاستجابة.                                                                         |
-  | `setUseServerTimeZone(Boolean useServerTimeZone)` | ستُستخدم المنطقة الزمنية للخادم (راجع إعدادات العميل) لتحليل أنواع التاريخ/الوقت في ناتج العملية. القيمة الافتراضية `false`.        |
-  | `setUseTimeZone(String timeZone)`                 | يطلب من الخادم استخدام `timeZone` لتحويل الوقت. راجع [session&#95;timezone](/ar/reference/settings/session-settings#session_timezone). |
-  | `serverSetting(String name, String value)`        | يعيّن إعداد خادم محددًا للعملية.                                                                                                    |
-  | `serverSetting(String name, Collection values)`   | يُعيّن إعدادات خادم فردية بقيم متعددة لعملية ما. يجب أن تكون عناصر المجموعة من النوع `String`.                                      |
-  | `httpHeader(String key, String value)`            | يضبط ترويسة HTTP مخصصة للاستعلام.                                                                                                   |
-  | `httpHeader(String key, Collection values)`       | يضبط ترويسة HTTP مخصصة ذات قيم متعددة.                                                                                              |
-  | `httpHeaders(Map headers)`                        | يضبط ترويسات HTTP مخصصة متعددة.                                                                                                     |
-  | `setDBRoles(Collection dbRoles)`                  | يعيّن أدوار قاعدة البيانات المراد تعيينها قبل تنفيذ العملية. يجب أن تكون عناصر المجموعة قيماً من نوع `String`.                      |
-  | `setOption(String option, Object value)`          | يضبط خيار تهيئة بتنسيقه الخام. وهذا ليس إعداد خادم.                                                                                 |
+  | الطريقة                                           | الوصف                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+  | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `setQueryId(String queryId)`                      | يعيّن معرّف الاستعلام الذي سيُسنَد إلى العملية.                                                                                                                                                                                                                                                                                                                                                                                                |
+  | `setFormat(ClickHouseFormat format)`              | يضبط تنسيق الاستجابة. راجع `RowBinaryWithNamesAndTypes` للاطلاع على القائمة الكاملة.                                                                                                                                                                                                                                                                                                                                                           |
+  | `setMaxExecutionTime(Integer maxExecutionTime)`   | يعيّن وقت تنفيذ العملية على الخادم. لا يؤثر ذلك في مهلة القراءة.                                                                                                                                                                                                                                                                                                                                                                               |
+  | `waitEndOfQuery(Boolean waitEndOfQuery)`          | تضبط مَعلمة HTTP `wait_end_of_query`. عند تعيينها إلى `true`، لا يُرسل الخادم الاستجابة إلا بعد انتهاء الاستعلام. وبذلك تكون مقاييس الخادم في الاستجابة مكتملة، غير أن الصف الأول لا يصبح متاحًا إلا بعد انتهاء الاستعلام. تعيّن طرق `Client#queryRecords` وطرق `Client#queryAll` التي تُرجع `List<GenericRecord>` هذه المَعلمة دائمًا إلى `true`. راجع [انتظار انتهاء الاستعلام](/ar/integrations/language-clients/java/jdbc#wait-end-of-query). |
+  | `setUseServerTimeZone(Boolean useServerTimeZone)` | ستُستخدم المنطقة الزمنية للخادم (راجع إعدادات العميل) لتحليل أنواع التاريخ/الوقت في ناتج العملية. القيمة الافتراضية `false`.                                                                                                                                                                                                                                                                                                                   |
+  | `setUseTimeZone(String timeZone)`                 | يطلب من الخادم استخدام `timeZone` لتحويل الوقت. راجع [session&#95;timezone](/ar/reference/settings/session-settings#session_timezone).                                                                                                                                                                                                                                                                                                            |
+  | `serverSetting(String name, String value)`        | يعيّن إعداد خادم محددًا للعملية.                                                                                                                                                                                                                                                                                                                                                                                                               |
+  | `serverSetting(String name, Collection values)`   | يُعيّن إعدادات خادم معيّنة ذات قيم متعددة لعملية ما. يجب أن تكون عناصر المجموعة من النوع `String`.                                                                                                                                                                                                                                                                                                                                             |
+  | `httpHeader(String key, String value)`            | يضبط ترويسة HTTP مخصصة للاستعلام.                                                                                                                                                                                                                                                                                                                                                                                                              |
+  | `httpHeader(String key, Collection values)`       | يضبط ترويسة HTTP مخصصة ذات قيم متعددة.                                                                                                                                                                                                                                                                                                                                                                                                         |
+  | `httpHeaders(Map headers)`                        | يضبط ترويسات HTTP مخصصة متعددة.                                                                                                                                                                                                                                                                                                                                                                                                                |
+  | `setDBRoles(Collection dbRoles)`                  | يعيّن أدوار قاعدة البيانات المراد تعيينها قبل تنفيذ العملية. يجب أن تكون عناصر المجموعة قيماً من نوع `String`.                                                                                                                                                                                                                                                                                                                                 |
+  | `setOption(String option, Object value)`          | يضبط خيار تهيئة بتنسيقه الخام. وهذا ليس إعداد خادم.                                                                                                                                                                                                                                                                                                                                                                                            |
 
   ### QueryResponse {#queryresponse}
 
@@ -835,10 +979,46 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   | `String getQueryId()`           | يعيد معرّف الاستعلام الذي عيّنه التطبيق للعملية (عبر إعدادات العملية أو بواسطة الخادم). |
   | `TimeZone getTimeZone()`        | يعيد المنطقة الزمنية التي يجب استخدامها لمعالجة النوعين Date وDateTime في الاستجابة.    |
 
+  #### إغلاق الاستجابة قبل اكتمالها {#closing-a-response-before-the-end}
+
+  إذا أغلق التطبيق `QueryResponse` قبل قراءة جميع الصفوف، فإن العميل يقرأ بقية الاستجابة ويتجاهلها، حتى يتمكن مجمّع الاتصالات من إعادة استخدام اتصال HTTP. وينطبق الأمر نفسه على استدعاء `close()` على القارئ أو على `InputStream` الخاص بالاستجابة، وعلى استدعاء `close()` على `Records`. ولا يوقف الخادم الاستعلام، بل يرسل النتيجة كاملةً. ولذلك، عندما تكون النتيجة كبيرة، قد يستغرق `close()` وقتًا يعادل مدة تنفيذ الاستعلام بالكامل.
+
+  باختصار:
+
+  * أضِف `LIMIT` إلى الاستعلام عندما لا يحتاج التطبيق إلا إلى بعض الصفوف.
+  * عيِّن حدًا على الخادم: [`max_result_rows`](/ar/reference/settings/session-settings/max-result#max_result_rows) مع ضبط [`result_overflow_mode`](/ar/reference/settings/session-settings/other#result_overflow_mode) على `'break'` (مع القيمة الافتراضية `'throw'`، يفشل الاستعلام عندما تبلغ النتيجة الحد)، أو استخدم `QuerySettings#setMaxExecutionTime(seconds)`.
+  * لإيقاف استعلام قيد التشغيل، استدعِ [`killQuery`](#killquerystring-queryid) مع معرّف الاستعلام الخاص به في أثناء إغلاق الاستجابة. عندئذٍ يوقف الخادم الاستعلام، ولا يقرأ `close()` إلا البيانات التي أرسلها الخادم قبل توقفه:
+
+  ```java
+  try (QueryResponse response = client.query(sql).get()) {
+      ClickHouseBinaryFormatReader reader = client.newBinaryFormatReader(response);
+      while (reader.hasNext()) {
+          reader.next();
+          // process row data
+          if (noMoreRowsNeeded()) {
+              CompletableFuture<Void> kill = CompletableFuture.runAsync(() -> client.killQuery(response.getQueryId()));
+              response.close(); // reads the rest of the response until the server stops the query
+              kill.join();
+              break;
+          }
+      }
+  }
+  ```
+
+  استدعِ `killQuery` بالتزامن مع `close()`، لا قبله. فما دام التطبيق لا يقرأ، ينتظر الخادم إلى أن يتمكن من كتابة البيانات التالية، ولا يستطيع إيقاف الاستعلام إلا بعد إتمام هذه الكتابة. لذا فإن استدعاء `killQuery` قبل `close()` سينتظر مدةً قد تصل إلى `http_send_timeout` (القيمة الافتراضية 30 ثانية)، ثم يفشل `close()`. يستخدم `killQuery` اتصالًا ثانيًا من مجمّع الاتصالات؛ فإذا كان من المحتمل أن تكون جميع اتصالات المجمّع مشغولة، فاستدعِ `killQuery` على `Client` آخر.
+
+  لا يوقف الأمر `KILL QUERY` الاستعلام إلا على الخادم الذي يستقبله. فإذا كانت اتصالات العميل قد تتجه إلى خوادم مختلفة في العنقود (مثلًا عبر موازن الأحمال، أو على ClickHouse Cloud مع العنقود `default`)، فحدِّد اسم العنقود. عندئذٍ يرسل العميل `KILL QUERY ON CLUSTER`، فيوقف خادمُ العنقود الذي ينفّذ الاستعلامَ تنفيذَه:
+
+  ```java
+  CompletableFuture<Void> kill = CompletableFuture.runAsync(() -> client.killQuery(response.getQueryId(), "my_cluster"));
+  ```
+
+  عند استخدام `wait_end_of_query` (`QuerySettings#waitEndOfQuery`، ودائمًا مع `queryRecords`)، يُنشئ الخادم النتيجة كاملةً قبل إرسال الصف الأول. وفي هذه الحالة، لا يوقف `KILL QUERY` نقل النتيجة، ولا يُقصّر `killQuery` مدة `close()`؛ لذا استخدم `LIMIT` أو حدًّا يُضبط على الخادم.
+
   ### أمثلة {#examples}
 
   * شيفرة المثال متاحة في [المستودع](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2)
-  * التنفيذ المرجعي لخدمة Spring متاح في [implementation](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-service)
+  * التنفيذ المرجعي لخدمة Spring متاح في [implementation](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-spring-service)
 
   ## واجهة برمجة التطبيقات المشتركة {#common-api}
 
@@ -911,7 +1091,8 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   تجد شيفرة الأمثلة الكاملة في المستودع داخل [مجلد](https://github.com/ClickHouse/clickhouse-java/tree/main/examples) &#39;example&#96;:
 
   * [client-v2](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2) - المجموعة الأساسية من الأمثلة.
-  * [demo-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-service) - مثال على كيفية استخدام العميل في تطبيق Spring Boot.
+  * [client-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2-json-processors) - مثال على كيفية قراءة نتائج `JSONEachRow` باستخدام Jackson وGson (راجع [قراءة JSONEachRow](#reading-jsoneachrow)).
+  * [demo-spring-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-spring-service) - مثال على كيفية استخدام العميل وبرنامج تشغيل JDBC في تطبيق Spring Boot، مع دعم إمكانية المراقبة.
   * [demo-kotlin-service](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/demo-kotlin-service) - مثال على كيفية استخدام العميل في تطبيق Ktor ‏(Kotlin).
 
   ## قراءة البيانات {#reading-data}
@@ -925,6 +1106,119 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
     (من دون تحميل أي بيانات إلى الذاكرة) وتستفيد من `GenericRecord` للوصول إلى البيانات.
 
   **ملاحظة:** يستلزم أسلوب البث قراءةً سريعة، وإلا قد يتسبب في انتهاء مهلة الكتابة على الخادم، إذ تُقرأ البيانات مباشرةً من تدفق الشبكة.
+
+  ### قراءة JSONEachRow {#reading-jsoneachrow}
+
+  <Note>
+    القارئ `JSONEachRow` في المرحلة التجريبية، لذا قد تتغير واجهة برمجة التطبيقات الخاصة به وسلوكه في إصدار لاحق.
+  </Note>
+
+  يقرأ `JSONEachRowFormatReader` الاستجابة بصيغة [`JSONEachRow`](/ar/reference/formats/JSON/JSONEachRow) صفًا تلو الآخر. ويوفّر أدوات الوصول نفسها التي يوفّرها `ClickHouseBinaryFormatReader`، إذ يطبّق كلاهما `ClickHouseFormatReader`.
+
+  لا يتضمن العميل مكتبة JSON، بل يوفّر واجهة لمكتبة JSON فحسب: إذ تُنشئ `JsonParserFactory` كائن `JsonParser`، ثم يقرأ المحلل النحوي الاستجابة باستخدام المكتبة. ويتضمن العميل دالتَي إنشاء: `JacksonJsonParserFactory` لمكتبة Jackson، و`GsonJsonParserFactory` لمكتبة Gson. ويضيف تطبيقك Jackson أو Gson كتبعية (راجع [إعداد القارئ](#jsoneachrow-setup))، أو يطبّق `JsonParserFactory` لمكتبة أخرى.
+
+  #### حالات الاستخدام {#jsoneachrow-use-cases}
+
+  * **قراءة قيم `JSON` ككائنات من مكتبة JSON.** تُعيد `readValue(...)` قيمة العمود من النوع `JSON` أو `Map` أو `Array` أو `Tuple` على هيئة كائنات `Map` و`List` التي أنشأتها المكتبة. وبذلك لا تحتاج الشيفرة التي تتعامل مع هذه الكائنات أصلًا إلى تحليل سلسلة نصية من جديد.
+  * **تحويل القيم إلى أصناف تطبيقك.** وسّع المصنع لتمرير تهيئة تطبيقك إلى المكتبة (وحدات Jackson وميزاتها، ومحوّلات الأنواع في Gson وسياسة الأرقام). ثم حوّل القيمة باستخدام المكتبة نفسها، مثل `mapper.convertValue(payload, Payload.class)` (Jackson) أو `gson.fromJson(gson.toJsonTree(payload), Payload.class)` (Gson). وتوضّح [الأمثلة](#jsoneachrow-examples) ذلك باستخدام عمود `JSON`.
+  * **استخدام مكتبة JSON المتوفرة في تطبيقك.** لا يضيف العميل مكتبة JSON ثانية إلى مسار الأصناف (classpath).
+  * **قراءة قيم `JSON` عبر JDBC.** عند ضبط خاصيتَي الاتصال `jdbc_json_parser_factory` و`format=JSONEachRow`، تُعيد `ResultSet.getObject(...)` عمود `JSON` على هيئة `Map` خاص بالمكتبة (راجع [مجموعات النتائج بصيغة JSONEachRow](/ar/integrations/language-clients/java/jdbc#jsoneachrow)).
+
+  إذا احتجت إلى أنواع الأعمدة كما يعرّفها الخادم، أو إلى أداة وصول لا يدعمها القارئ `JSONEachRow` (راجع [القيود](#jsoneachrow-limitations))، فاستخدم تنسيقًا ثنائيًا مع `client.newBinaryFormatReader(response)`.
+
+  #### إعداد القارئ {#jsoneachrow-setup}
+
+  أضِف إلى التطبيق مكتبة JSON التي يعتمد عليها المصنع (factory) الخاص بك. إذ يُعرّف `client-v2` كلًّا من Jackson وGson على أنهما تبعيات من نوع `provided`، ولذلك لا يحصل عليهما الإصدار الخاص بك عبر العميل. ومن دون هذه المكتبة، يفشل مُنشئ المصنع ويُطلق الخطأ `NoClassDefFoundError`.
+
+  انسخ أسطر الاعتماديات الخاصة بـ Maven أو Gradle، إلى جانب أحدث إصدار، من المستودع الرسمي للمكتبة:
+
+  * `JacksonJsonParserFactory`: [Jackson databind 2.x](https://github.com/FasterXML/jackson-databind/tree/2.x) (`com.fasterxml.jackson.core:jackson-databind`). يتطلب الإصدار 2.11 أو أي إصدار أحدث من السلسلة 2.x. ولا يعمل مع Jackson 3 (`tools.jackson.core`)، لأن Jackson 3 يستخدم أسماء حزم مختلفة.
+  * `GsonJsonParserFactory`: [Gson](https://github.com/google/gson) (`com.google.code.gson:gson`). يتطلب الإصدار 2.8.9 أو أحدث.
+
+  بعد ذلك، عيّن الصيغة `JSONEachRow` في إعدادات الاستعلام، وزوّد القارئ بمحلل نحوي من دالة الإنشاء لكل استجابة. يوجد القارئ ودوال الإنشاء في الحزمة `com.clickhouse.client.api.data_formats`، بينما توجد `ClickHouseFormat` في `com.clickhouse.data`.
+
+  ```java
+  JsonParserFactory parserFactory = new GsonJsonParserFactory();
+  QuerySettings settings = new QuerySettings().setFormat(ClickHouseFormat.JSONEachRow);
+
+  try (QueryResponse response = client.query("SELECT id, price, payload FROM orders", settings).get();
+       JSONEachRowFormatReader reader = new JSONEachRowFormatReader(
+               parserFactory.createJsonParser(response.getInputStream()))) {
+      while (reader.next() != null) {
+          long id = reader.getLong("id");
+          BigDecimal price = reader.getBigDecimal("price");
+          Map<String, Object> payload = reader.readValue("payload"); // JSON column
+      }
+  }
+  ```
+
+  حدِّد الصيغة في الإعدادات: `QuerySettings#setFormat(ClickHouseFormat.JSONEachRow)` أو عبر خيار العميل `format`. في الإصدار ClickHouse 26.8+‎، تأخذ ترويسة الصيغة الخاصة بالعميل الأولوية على عبارة `FORMAT` في استعلام SQL. وبالتالي فإن الاكتفاء بعبارة `FORMAT JSONEachRow` يُنتج استجابة بصيغة `RowBinaryWithNamesAndTypes`، فيفشل القارئ. إذ لا يقبل `client.newBinaryFormatReader(response)` استجابة بصيغة `JSONEachRow`، ويُطلق استثناءً من نوع `IllegalArgumentException`.
+
+  لاستخدام مكتبة JSON مختلفة، نفِّذ الواجهة `JsonParserFactory`:
+
+  * يُعيد `createJsonParser(InputStream)` كائن `JsonParser` لاستجابة واحدة.
+  * يُعيد التابع `nextRow()` في المحلل النحوي الصف التالي على هيئة `Map<String, Object>`، أو `null` عند نهاية التدفق.
+  * تحافظ الخريطة على ترتيب المفاتيح كما ورد في كائن JSON (مثل `LinkedHashMap`). ويأخذ القارئ ترتيب الأعمدة من مفاتيح الصف الأول.
+  * تُمثَّل مصفوفة JSON على هيئة `java.util.List`، وكائن JSON على هيئة `Map`، والرقم في JSON على هيئة `Number`. وتتوقع أدوات الوصول في القارئ هذه الأصناف تحديدًا.
+  * يُطبّق `JsonParser` الواجهة `AutoCloseable`. ويستدعي التابع `close()` في القارئ التابعَ `close()` في المحلل النحوي.
+
+  #### المسؤوليات {#jsoneachrow-responsibilities}
+
+  لا يحلّل القارئ JSON، ويُقسَّم العمل على النحو التالي:
+
+  * **تحلّل مكتبة JSON الدفق.** ينشئ المصنع محللًا نحويًا واحدًا لكل استجابة، ويقرأ المحلل النحوي صفًا واحدًا في كل مرة.
+  * **يحدد المحلل النحوي صنف Java لكل قيمة**، مثل `Integer` أو `Double` أو `BigDecimal`، ولا يغيّره القارئ. ولتغييره، وسّع المصنع وتجاوز `createMapper()` (Jackson) أو `customize(GsonBuilder)` (Gson).
+  * **تحدد إعدادات الخادم ما إذا كان الرقم يُمثَّل كرقم JSON أم كسلسلة نصية** (راجع [الأرقام](#jsoneachrow-numbers)).
+  * **يوفّر القارئ الصفوف وأدوات الوصول.** ولا يقرأ سوى `JSONEachRow`. ويستمد أسماء الأعمدة من مفاتيح الصف الأول، ومخططًا أدنى من أصناف Java لقيم الصف الأول. ولا يتضمن هذا المخطط أنواع الأعمدة المعرّفة على الخادم. ويُسنَد النوع `String` إلى أي عمود تكون قيمته الأولى `null`.
+
+  #### أمثلة {#jsoneachrow-examples}
+
+  يحتوي المستودع على مثالين يمكنك تشغيلهما. ينشئ كل مثال جدولًا يحتوي على عمود `JSON` باسم `payload` ويُدرج فيه صفوفًا. ثم يقرأ الجدول أربع مرات: باستخدام `JacksonJsonParserFactory`، وباستخدام `GsonJsonParserFactory`، وباستخدام فئة فرعية من كل مصنع. تغيّر الفئات الفرعية إعدادات المكتبة وتحوّل `payload` إلى صنف `Payload`. يتطلب المثالان JDK 17 وإصدارًا من العميل مبنيًا من المستودع (راجع قسم &quot;Requirements&quot; في ملف README الخاص بكل مثال).
+
+  * [client-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/client-v2-json-processors) ([`ClientV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/client-v2-json-processors/src/main/java/com/clickhouse/examples/client_v2/json_processors/ClientV2JsonProcessorsExample.java)): العميل، مع `QuerySettings#setFormat` و`JSONEachRowFormatReader`.
+  * [jdbc-v2-json-processors](https://github.com/ClickHouse/clickhouse-java/tree/main/examples/jdbc-v2-json-processors) ([`JdbcV2JsonProcessorsExample.java`](https://github.com/ClickHouse/clickhouse-java/blob/main/examples/jdbc-v2-json-processors/src/main/java/com/clickhouse/examples/jdbc_v2/json_processors/JdbcV2JsonProcessorsExample.java)): برنامج تشغيل JDBC، مع خاصيتَي الاتصال `jdbc_json_parser_factory` و`format`.
+
+  يُوضَّح تصميم القارئ في [client-v2-json-support.md](https://github.com/ClickHouse/clickhouse-java/blob/main/docs/client-v2-json-support.md).
+
+  #### الأرقام {#jsoneachrow-numbers}
+
+  يعتمد صنف Java للرقم على مصنع المحلل النحوي وعلى قيمة JSON، وليس على نوع العمود:
+
+  | قيمة JSON                                   | `JacksonJsonParserFactory`                                | `GsonJsonParserFactory` |
+  | ------------------------------------------- | --------------------------------------------------------- | ----------------------- |
+  | عدد صحيح، مثل `5` أو `18446744073709551615` | `Integer` أو `Long` أو `BigInteger`: أصغر صنف يتسع للقيمة | `BigDecimal`            |
+  | عدد يحتوي على كسر عشري أو أسّ، مثل `0.1`    | `Double`                                                  | `BigDecimal`            |
+  | سلسلة نصية، مثل `"18446744073709551615"`    | `String`                                                  | `String`                |
+
+  يزيل الخادم الأصفار اللاحقة من قيمة `Decimal` ([`output_format_decimal_trailing_zeros`](/ar/reference/settings/formats/output-format#output_format_decimal_trailing_zeros) قيمته `0`)، ولذلك تُمثَّل `1.00` بالعدد الصحيح `1` في JSON.
+
+  **قيم `Decimal` مع Jackson.** يكتب الخادم افتراضيًا قيم `Decimal` على هيئة أرقام JSON ([`output_format_json_quote_decimals`](/ar/reference/settings/formats/output-format#output_format_json_quote_decimals) قيمته `0`). يحوّل `JacksonJsonParserFactory` كل قيمة تتضمن جزءًا كسريًا إلى `Double`. وقد تفقد القيمة التي تتجاوز 15 رقمًا معنويًا دقتها دون ظهور أي خطأ: `toDecimal128('12345678901234567890.12', 2)` تصبح `1.2345678901234567E19`. ولا يستطيع `getBigDecimal(...)` استعادة الأرقام المفقودة. للحصول على قيم دقيقة، نفّذ إحدى الخطوات التالية:
+
+  * استخدم `GsonJsonParserFactory`، إذ يقرأ جميع الأعداد بوصفها `BigDecimal`.
+  * اضبط إعداد الخادم `output_format_json_quote_decimals=1`. عندئذٍ يكتب الخادم قيم `Decimal` على هيئة سلاسل نصية، ويُعيد `getBigDecimal(...)` القيمة الدقيقة. أما استدعاء `getDouble(...)` على عمود كهذا فيفشل ويُطلق `ClassCastException`. ولا تضبط `json_disable_number_quoting` معه، لأنه يضبط `output_format_json_quote_decimals=0`.
+  * وسِّع `JacksonJsonParserFactory` وفعِّل `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS`. عندئذٍ يُقرأ كل عدد ذي جزء كسري بوصفه `BigDecimal`، حتى في الأعمدة من النوع `Float32` أو `Float64`.
+
+  ```java
+  public class BigDecimalJacksonParserFactory extends JacksonJsonParserFactory {
+      @Override
+      protected ObjectMapper createMapper() {
+          return new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+      }
+  }
+  ```
+
+  **الأعداد الصحيحة ذات 64 بت.** يكتب ClickHouse 25.8 والإصدارات الأحدث الأعداد الصحيحة `Int64` و`UInt64` والأكبر منها كأرقام JSON افتراضيًا ([`output_format_json_quote_64bit_integers`](/ar/reference/settings/formats/output-format#output_format_json_quote_64bit_integers) قيمته `0`). أما الإصدارات الأقدم فتكتبها كسلاسل نصية، فيفشل عندها `getLong(...)` مع `ClassCastException`. في هذه الإصدارات، اضبط إعداد الخادم `output_format_json_quote_64bit_integers=0`. ويضبطه كذلك خيار العميل `json_disable_number_quoting` (من النوع `Boolean`: `settings.setOption(ClientConfigProperties.JSON_DISABLE_NUMBER_QUOTING.getKey(), true)`). في طلب `JSONEachRow`، يرسل هذا الخيار `output_format_json_quote_64bit_integers=0` و`output_format_json_quote_64bit_floats=0` و`output_format_json_quote_decimals=0`. ولا يكون له أثر إلا عندما تحدد الإعدادات الصيغة (`setFormat` أو الخيار `format`)، وليس عندما يحددها بند `FORMAT` في SQL فقط.
+
+  **مصنع Gson مخصص.** يضبط `GsonJsonParserFactory` القيمة `ToNumberPolicy.BIG_DECIMAL` في `customize(GsonBuilder)`. يؤدي تجاوز `customize` إلى استبدال هذه السياسة: استدعِ `super.customize(builder)` أولًا للإبقاء عليها. أما التجاوز الذي لا يضبط أي سياسة للأرقام، فيجعل Gson يستخدم سياسته الافتراضية، التي تحوّل كل رقم إلى `Double`: فتصبح قيمة `Int64` البالغة `9007199254740993` هي `9.007199254740992E15`.
+
+  #### القيود {#jsoneachrow-limitations}
+
+  * قيم التاريخ والوقت هي سلاسل نصية بتنسيق JSON. يحلّل `getLocalDate(...)` قيمة من النوع `Date`. أما `getLocalDateTime(...)` فلا يستطيع تحليل نص قيمة من النوع `DateTime` أو `DateTime64` (`2026-12-06 01:02:03` افتراضيًا)، ولا يستطيع `getOffsetDateTime(...)` تحليلها إلا مع `date_time_output_format=iso`. لذا اقرأ هذه القيم باستخدام `getString(...)` وحلّلها داخل التطبيق.
+  * لا تتحقق الدوال `getByte(...)` و`getShort(...)` و`getInteger(...)` و`getLong(...)` من النطاق: فعند استدعاء `getLong(...)` على قيمة `UInt64` المساوية لـ `18446744073709551615` يُعيد `-1`، وعلى قيمة `Decimal` المساوية لـ `1.5` يُعيد `1`. اقرأ قيم `UInt64` باستخدام `getBigInteger(...)` وقيم `Decimal` باستخدام `getBigDecimal(...)`، أو استخدم `getString(...)`.
+  * ترفع أدوات الوصول التالية الاستثناء `UnsupportedOperationException`: `getInstant` و`getZonedDateTime` و`getDuration` و`getTemporalAmount` و`getInet4Address` و`getInet6Address` و`getGeoPoint` و`getGeoRing` و`getGeoPolygon` و`getGeoMultiPolygon` و`getClickHouseBitmap`.
+  * تُمثَّل مصفوفة JSON لدى المحلل النحوي على هيئة `List`. يُعيدها `getList(...)` كما هي، ويُعيدها `getTuple(...)` على هيئة `Object[]`، بينما تحوّل أدوات الوصول إلى المصفوفات محددة النوع (`getIntArray(...)` و`getStringArray(...)` وغيرها) عناصرها. أما كائن JSON فيُمثَّل على هيئة `Map`: اقرأه باستخدام `readValue(...)`. ويُكتب الـ `Tuple` المسمّى افتراضيًا على هيئة كائن JSON، لذا يفشل `getTuple(...)` معه.
+  * قيمة `Enum` هي اسمها (من النوع `String`)، لذا يفشل كل من `getEnum8(...)` و`getEnum16(...)`. استخدم `getString(...)` بدلًا منهما.
+  * افتراضيًا، يكتب الخادم القيم `nan` و`inf` و`-inf` على هيئة `null` في JSON (إذ تكون قيمة [`output_format_json_quote_denormals`](/ar/reference/settings/formats/output-format#output_format_json_quote_denormals) هي `0`)، فلا يستطيع القارئ تمييزها عن `NULL`. أما مع `output_format_json_quote_denormals=1`، فتُكتب على هيئة السلاسل النصية `nan` و`inf` و`-inf`.
 
   ### قراءة المصفوفات {#reading-arrays}
 
@@ -977,6 +1271,48 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
       }
   }
   ```
+
+  ### قراءة الإجماليات لاستعلامات `WITH TOTALS` {#reading-totals}
+
+  يكتب الخادم صف الإجماليات لاستعلام `GROUP BY ... WITH TOTALS` في بعض الصيغ فقط (راجع [مُعدِّل WITH TOTALS](/ar/reference/statements/select/group-by#with-totals-modifier)). ولا تتضمنه صيغ كثيرة، مثل صيغ `RowBinary` و`Native` و`JSONEachRow`. وعندما لا تحتوي الصيغة على صف الإجماليات، تتضمن النتيجة صفوف المجموعات فقط، ولا يُثير العميل أي error.
+
+  | مسار القراءة                                                                                                                             | صف الإجماليات                                                                                                                                              |
+  | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `ClickHouseBinaryFormatReader` (صيغ `RowBinary` و`Native`)، و`queryAll()` و`queryRecords()`                                              | غير متاح                                                                                                                                                   |
+  | `JSONEachRowFormatReader` مع صيغة `JSONEachRow`                                                                                          | غير متاح                                                                                                                                                   |
+  | `JSONEachRowFormatReader` مع صيغة `JSONEachRowWithProgress`                                                                              | غير مدعوم. يُعيد القارئ كل سطر على أنه صف، حتى الأسطر التي ليست صفوفًا (مثل `progress`، و`totals` بدءًا من ClickHouse 25.1)، ويستمد المخطط من السطر الأول. |
+  | `QueryResponse#getInputStream()` مع `JSON` أو `JSONCompact` أو `JSONEachRowWithProgress` (ClickHouse 25.1+) أو `TabSeparated*` أو `CSV*` | متاح. يحلّل التطبيق تدفق البيانات.                                                                                                                         |
+
+  اضبط الصيغة باستخدام `QuerySettings#setFormat()`. في الإصدار 26.8+ من ClickHouse، لا يكون لبند `FORMAT` في استعلام SQL أي تأثير عندما يرسل العميل ترويسة طلب تحدد الصيغة (راجع [واجهة برمجة تطبيقات الاستعلام](#query-api)).
+
+  يقرأ هذا المثال حقل `totals` من استجابة `JSON` باستخدام Jackson (يضيف التطبيق التبعية `jackson-databind`):
+
+  ```java
+  QuerySettings settings = new QuerySettings().setFormat(ClickHouseFormat.JSON);
+  String sql = "SELECT greater, sum(number) AS s FROM (SELECT number, number > 5 AS greater FROM numbers(10)) " +
+          "GROUP BY greater WITH TOTALS ORDER BY greater";
+  try (QueryResponse response = client.query(sql, settings).get()) {
+      JsonNode result = new ObjectMapper().readTree(response.getInputStream());
+      JsonNode rows = result.get("data");     // the group rows
+      JsonNode totals = result.get("totals"); // the totals row
+  }
+  ```
+
+  تحتفظ `readTree()` بالاستجابة كاملةً في الذاكرة. لمعالجة نتيجة كبيرة على هيئة دفق، حلِّل الدفق سطرًا تلو الآخر داخل التطبيق. في `TabSeparated*` و`CSV*`، يأتي صف الإجماليات بعد سطر فارغ. أما في `JSONEachRowWithProgress` (ClickHouse 25.1+)، فيأتي السطر `{"totals": {...}}` بعد الأسطر `{"row": {...}}`.
+
+  لقراءة الإجماليات مع كل قارئ، استبدل `WITH TOTALS` بـ `WITH ROLLUP` (لمفتاح واحد) أو بـ `GROUPING SETS ((key1, key2), ())`. وبذلك تظهر الإجماليات في النتيجة ضمن صف عادي هو صف الإجمالي الكلي. وتحمل أعمدة المفتاح في هذا الصف القيمة الافتراضية لنوعها (مثل `0`)، وقد تكون هذه القيمة أيضًا قيمة مفتاح حقيقية. لتمييز هذا الصف، اختر `grouping(...)`: فمع الإعدادات الافتراضية تكون قيمته `0` في صفوف المجموعات، وقيمة غير `0` في صف الإجمالي الكلي.
+
+  ```sql
+  SELECT greater, sum(number) AS s, grouping(greater) AS is_total
+  FROM (SELECT number, number > 5 AS greater FROM numbers(10))
+  GROUP BY greater WITH ROLLUP
+  ORDER BY is_total, greater
+  ```
+
+  يختلف سلوك صف المجموع الكلي عن سلوك صف الإجماليات:
+
+  * يفرز `ORDER BY` صف الإجمالي الكلي مع صفوف المجموعات، وقد يحذفه `LIMIT`. لوضعه في النهاية، افرز حسب `grouping(...)` أولاً.
+  * يُطبَّق `HAVING` على صف الإجمالي الكلي، ويشمل صف الإجمالي الكلي جميع المجموعات. أما مع القيمة الافتراضية لـ [`totals_mode`](/ar/reference/settings/session-settings/totals#totals_mode)، فلا يشمل صف الإجماليات إلا المجموعات التي تستوفي شرط `HAVING`.
 
   ## إمكانية المراقبة والمراقبة {#v2-o11y}
 
@@ -1041,6 +1377,33 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   }
   ```
 
+  ### التحسين {#v2-optimization}
+
+  #### أوضاع الضغط والخوارزميات المدعومة {#v2-compression}
+
+  يدعم العميل آليتين للضغط على مستوى صيغة النقل، بالإضافة إلى وضع تمرير مباشر على مستوى التطبيق:
+
+  | الوضع                                                                                                  | آلية العمل في تنسيق النقل                                                                                                                                                              | الخوارزميات المدعومة                                                                                                                                                    | القراءة (الخادم → العميل)                                                                                                                 | الكتابة (العميل → الخادم)                                                                                                                                 |
+  | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | **ضغط الكتل الأصلي في ClickHouse** *(الوضع الافتراضي عندما تكون قيمة `useHttpCompression` هي `false`)* | يستخدم صيغة الكتل المؤطَّرة الأصلية في ClickHouse ذات الترويسة البالغة 25 بايت، مع قيم تحقق `CityHash128`، وذلك عبر معلمات الاستعلام `compress=1` (للقراءة) و`decompress=1` (للكتابة). | `LZ4`، `ZSTD` ([`CompressionMethod`](https://github.com/ClickHouse/clickhouse-java/blob/main/client-v2/src/main/java/com/clickhouse/client/api/CompressionMethod.java)) | **مفعّل افتراضيًا** (`compress=true`). يفك تلقائيًا ضغط كتل `LZ4` (`0x82`) و`ZSTD` (`0x90`) على حدٍّ سواء التي يُعيدها الخادم.            | **معطّل افتراضيًا** (`decompress=false`). عند تفعيله، يضغط الكتل باستخدام `ZSTD` افتراضيًا (مع إمكانية ضبطه لاستخدام `LZ4` عبر `compressionMethod(...)`). |
+  | **ضغط HTTP** *(`useHttpCompression(true)`)*                                                            | يستخدم ترويسات HTTP القياسية (`Accept-Encoding` لعمليات القراءة، و`Content-Encoding` لعمليات الكتابة) مع مَعلمة الاستعلام `enable_http_compression=1`.                                 | `lz4` *(الافتراضي)*، `zstd`، `gzip`، `deflate`                                                                                                                          | يُرسل `Accept-Encoding: lz4` افتراضيًا، ويمكن تجاوز ذلك على مستوى العميل أو الاستعلام باستخدام `httpHeader("Accept-Encoding", "<algo>")`. | يُرسِل `Content-Encoding: lz4` افتراضيًا، ويمكن تجاوز ذلك على مستوى كل عميل أو كل عملية إدراج باستخدام `httpHeader("Content-Encoding", "<algo>")`.        |
+  | **البيانات المضغوطة من قِبل التطبيق** *(`appCompressedData`)*                                          | يدفق حمولات البيانات المضغوطة مسبقًا مباشرةً إلى الخادم باستخدام `enable_http_compression=1` و`Content-Encoding: <algo>` دون إعادة ضغطها على جانب العميل.                              | `gzip`، `lz4`، `zstd`، `deflate`، `br`، `xz`، `bz2`، `snappy` *(أي صيغة يدعمها خادم ClickHouse)*                                                                        | لا ينطبق                                                                                                                                  | يُمكَّن عبر `InsertSettings.appCompressedData(true, "<algo>")`.                                                                                           |
+
+  #### مرجع خصائص الإعداد {#configuration-properties-reference}
+
+  يمكن تهيئة إعدادات الضغط على المستوى العام عبر `Client.Builder` أو استبدالها لكل عملية على حدة عبر `QuerySettings` و`InsertSettings`:
+
+  | مفتاح الخاصية (`ClientConfigProperties`)                                             | طريقة `Client.Builder`                 | على مستوى العملية (`QuerySettings` / `InsertSettings`)                                                           | القيمة الافتراضية        | ينطبق على             | الوصف                                                                                                                                                                            |
+  | ------------------------------------------------------------------------------------ | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------ | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `compress` (`COMPRESS_SERVER_RESPONSE`)                                              | `compressServerResponse(boolean)`      | `QuerySettings.setOption("compress", boolean)`                                                                   | `true`                   | قراءة                 | يطلب من الخادم ضغط استجابات الاستعلامات.                                                                                                                                         |
+  | `decompress` (`COMPRESS_CLIENT_REQUEST`)                                             | `compressClientRequest(boolean)`       | `InsertSettings.compressClientRequest(boolean)`                                                                  | `false`                  | كتابة                 | يضغط حمولات بيانات طلبات العميل قبل إرسالها إلى الخادم.                                                                                                                          |
+  | `compression.method` (`COMPRESSION_METHOD`)                                          | `compressionMethod(CompressionMethod)` | `InsertSettings.setOption("compression.method", CompressionMethod)`                                              | `CompressionMethod.ZSTD` | كتابة (Native)        | يحدد خوارزمية `LZ4` أو `ZSTD` لضغط الكتل الأصلي لطلبات العميل.                                                                                                                   |
+  | `client.use_http_compression` (`USE_HTTP_COMPRESSION`)                               | `useHttpCompression(boolean)`          | `InsertSettings.useHttpCompression(boolean)` / `QuerySettings.setOption("client.use_http_compression", boolean)` | `false`                  | قراءة &amp; كتابة     | يُبدِّل من ضغط الكتل الأصلي في ClickHouse إلى الضغط القياسي القائم على ترويسة HTTP (`enable_http_compression=1`).                                                                |
+  | `app_compressed_data` (`APP_COMPRESSED_DATA`)                                        | `appCompressedData(boolean)`           | `InsertSettings.appCompressedData(boolean, String)`                                                              | `false`                  | كتابة                 | يشير إلى أن التطبيق قد ضغط تدفق الإدراج مسبقًا؛ ويضبط `useHttpCompression(true)` و`Content-Encoding`.                                                                            |
+  | `compression.lz4.uncompressed_buffer_size` (`COMPRESSION_LZ4_UNCOMPRESSED_BUF_SIZE`) | `setLZ4UncompressedBufferSize(int)`    | `setOption("compression.lz4.uncompressed_buffer_size", int)`                                                     | `65536` (64 كيلوبايت)    | قراءة &amp; كتابة     | حجم المخزن المؤقت للكتل غير المضغوطة (بالبايتات)، المستخدم في ضغط الكتل وفك ضغطها بالآلية الأصلية.                                                                               |
+  | `compression.max_block_size` (`COMPRESSION_MAX_BLOCK_SIZE`)                          | `setMaxCompressionBlockSize(int)`      | `QuerySettings.setOption("compression.max_block_size", int)`                                                     | `67108864` (64 MiB)      | القراءة (Native)      | الحد الأقصى المقبول لحجم الكتلة غير المضغوطة بالبايتات (من 1 MiB إلى 1 GiB) عند قراءة كتل الاستجابة المضغوطة بالتنسيق الأصلي.                                                    |
+  | `disable_native_compression` (`DISABLE_NATIVE_COMPRESSION`)                          | `disableNativeCompression(boolean)`    | على مستوى العميل فقط                                                                                             | `false`                  | القراءة &amp; الكتابة | يعطّل الروابط البرمجية JNI/الأصلية لمكتبة `lz4-java` (`LZ4Factory.fastestInstance()`) ويلجأ بدلًا منها إلى التنفيذ المكتوب بلغة Java خالصة (`LZ4Factory.fastestJavaInstance()`). |
+
   ### المقاييس المُبلَغ عنها {#v2-o11y-metrics}
 
   #### المقاييس التشغيلية {#operational-metrics}
@@ -1097,6 +1460,8 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
       }
   }
   ```
+
+  تأتي مقاييس الخادم من ترويسة الاستجابة `X-ClickHouse-Summary`. وفي حالة الاستعلام الذي يُنتج مجموعة نتائج، يرسل الخادم هذه الترويسة قبل الصفوف الأولى. ولذلك، لا تعكس القيم سوى التقدم حتى تلك اللحظة. وللحصول على قيم كاملة، اضبط `QuerySettings#waitEndOfQuery(true)`. يضبط `Client#queryRecords` هذا الإعداد تلقائيًا، ولذا تكون مقاييس `Records` التي يُعيدها كاملة.
 
   ### مقاطع التتبع المُرسَلة {#v2-o11y-spans}
 
@@ -1205,22 +1570,22 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="SSL والأمان">
-      | إعداد V1                                               | طريقة Builder                             | ملاحظات                                              |
-      | ------------------------------------------------------ | ----------------------------------------- | ---------------------------------------------------- |
-      | `ClickHouseDefaults#SSL_CERTIFICATE_TYPE`              | ✗                                         |                                                      |
-      | `ClickHouseDefaults#SSL_KEY_ALGORITHM`                 | ✗                                         |                                                      |
-      | `ClickHouseDefaults#SSL_PROTOCOL`                      | ✗                                         |                                                      |
-      | `ClickHouseClientOption#SSL`                           | ✗                                         | راجع `Client.Builder#addEndpoint`                    |
-      | `ClickHouseClientOption#SSL_MODE`                      | ✗                                         |                                                      |
-      | `ClickHouseClientOption#SSL_ROOT_CERTIFICATE`          | `Client.Builder#setRootCertificate`       | يجب تمكين مصادقة SSL باستخدام `useSSLAuthentication` |
-      | `ClickHouseClientOption#SSL_CERTIFICATE`               | `Client.Builder#setClientCertificate`     |                                                      |
-      | `ClickHouseClientOption#SSL_KEY`                       | `Client.Builder#setClientKey`             |                                                      |
-      | `ClickHouseClientOption#KEY_STORE_TYPE`                | `Client.Builder#setSSLTrustStoreType`     |                                                      |
-      | `ClickHouseClientOption#TRUST_STORE`                   | `Client.Builder#setSSLTrustStore`         |                                                      |
-      | `ClickHouseClientOption#KEY_STORE_PASSWORD`            | `Client.Builder#setSSLTrustStorePassword` |                                                      |
-      | `ClickHouseClientOption#SSL_SOCKET_SNI`                | `Client.Builder#sslSocketSNI`             |                                                      |
-      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY`         | ✗                                         |                                                      |
-      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY_OPTIONS` | ✗                                         | راجع `Client.Builder#sslSocketSNI` لتعيين SNI        |
+      | إعداد V1                                               | طريقة Builder                             | ملاحظات                                                         |
+      | ------------------------------------------------------ | ----------------------------------------- | --------------------------------------------------------------- |
+      | `ClickHouseDefaults#SSL_CERTIFICATE_TYPE`              | ✗                                         |                                                                 |
+      | `ClickHouseDefaults#SSL_KEY_ALGORITHM`                 | ✗                                         |                                                                 |
+      | `ClickHouseDefaults#SSL_PROTOCOL`                      | ✗                                         |                                                                 |
+      | `ClickHouseClientOption#SSL`                           | ✗                                         | راجع `Client.Builder#addEndpoint`                               |
+      | `ClickHouseClientOption#SSL_MODE`                      | `Client.Builder#setSSLMode`               | قيم V2: `STRICT`، `VERIFY_CA`، `TRUST`، `DISABLED`              |
+      | `ClickHouseClientOption#SSL_ROOT_CERTIFICATE`          | `Client.Builder#setRootCertificate`       | شهادة المرجع المصدق التي يستخدمها العميل للتحقق من شهادة الخادم |
+      | `ClickHouseClientOption#SSL_CERTIFICATE`               | `Client.Builder#setClientCertificate`     |                                                                 |
+      | `ClickHouseClientOption#SSL_KEY`                       | `Client.Builder#setClientKey`             |                                                                 |
+      | `ClickHouseClientOption#KEY_STORE_TYPE`                | `Client.Builder#setSSLTrustStoreType`     |                                                                 |
+      | `ClickHouseClientOption#TRUST_STORE`                   | `Client.Builder#setSSLTrustStore`         |                                                                 |
+      | `ClickHouseClientOption#KEY_STORE_PASSWORD`            | `Client.Builder#setSSLTrustStorePassword` |                                                                 |
+      | `ClickHouseClientOption#SSL_SOCKET_SNI`                | `Client.Builder#sslSocketSNI`             |                                                                 |
+      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY`         | ✗                                         |                                                                 |
+      | `ClickHouseClientOption#CUSTOM_SOCKET_FACTORY_OPTIONS` | ✗                                         | راجع `Client.Builder#sslSocketSNI` لتعيين SNI                   |
     </Tab>
 
     <Tab title="خيارات المقبس">
@@ -1258,16 +1623,16 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="المهل الزمنية وإعادة المحاولة">
-      | إعدادات V1                                      | طريقة Builder في V2                  | ملاحظات                      |
-      | ----------------------------------------------- | ------------------------------------ | ---------------------------- |
-      | `ClickHouseClientOption#MAX_EXECUTION_TIME`     | `Client.Builder#setExecutionTimeout` |                              |
-      | `ClickHouseClientOption#RETRY`                  | `Client.Builder#setMaxRetries`       | انظر أيضًا `retryOnFailures` |
-      | `ClickHouseHttpOption#AHC_RETRY_ON_FAILURE`     | `Client.Builder#retryOnFailures`     |                              |
-      | `ClickHouseClientOption#FAILOVER`               | ✗                                    |                              |
-      | `ClickHouseClientOption#REPEAT_ON_SESSION_LOCK` | ✗                                    |                              |
-      | `ClickHouseClientOption#SESSION_ID`             | ✗                                    |                              |
-      | `ClickHouseClientOption#SESSION_CHECK`          | ✗                                    |                              |
-      | `ClickHouseClientOption#SESSION_TIMEOUT`        | ✗                                    |                              |
+      | إعدادات V1                                      | طريقة Builder في V2                  | ملاحظات                                                                                                   |
+      | ----------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+      | `ClickHouseClientOption#MAX_EXECUTION_TIME`     | `Client.Builder#setExecutionTimeout` |                                                                                                           |
+      | `ClickHouseClientOption#RETRY`                  | `Client.Builder#setMaxRetries`       | انظر أيضًا `retryOnFailures`                                                                              |
+      | `ClickHouseHttpOption#AHC_RETRY_ON_FAILURE`     | `Client.Builder#retryOnFailures`     |                                                                                                           |
+      | `ClickHouseClientOption#FAILOVER`               | ✓                                    | ليست طريقة في المنشئ: يُجري العميل V2 تجاوز الفشل افتراضيًا بين نقاط النهاية المُمرَّرة إلى `addEndpoint` |
+      | `ClickHouseClientOption#REPEAT_ON_SESSION_LOCK` | ✗                                    |                                                                                                           |
+      | `ClickHouseClientOption#SESSION_ID`             | `Client.Builder#setSessionId`        |                                                                                                           |
+      | `ClickHouseClientOption#SESSION_CHECK`          | `Client.Builder#setSessionCheck`     |                                                                                                           |
+      | `ClickHouseClientOption#SESSION_TIMEOUT`        | `Client.Builder#setSessionTimeout`   |                                                                                                           |
     </Tab>
 
     <Tab title="المنطقة الزمنية">
@@ -1327,7 +1692,7 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
       | `ClickHouseClientOption#MAX_RESULT_ROWS`                         | ✗                      | هذا إعداد على مستوى الخادم                                                                      |
       | `ClickHouseClientOption#RESULT_OVERFLOW_MODE`                    | ✗                      | هذا إعداد على مستوى الخادم                                                                      |
       | `ClickHouseHttpOption#RECEIVE_QUERY_PROGRESS`                    | ✗                      | إعداد على مستوى الخادم                                                                          |
-      | `ClickHouseHttpOption#WAIT_END_OF_QUERY`                         | ✗                      | إعداد على مستوى الخادم                                                                          |
+      | `ClickHouseHttpOption#WAIT_END_OF_QUERY`                         | ✗                      | مَعلمة HTTP. راجع `QuerySettings#waitEndOfQuery`                                                |
       | `ClickHouseHttpOption#REMEMBER_LAST_SET_ROLES`                   | `Client#setDBRoles`    | أصبح الآن إعداد وقت التشغيل. راجع أيضًا `QuerySettings#setDBRoles` و`InsertSettings#setDBRoles` |
     </Tab>
 
@@ -1347,26 +1712,26 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
     </Tab>
 
     <Tab title="متفرقات">
-      | تهيئة V1                                                                         | method الإنشاء في V2              | التعليقات                   |
-      | -------------------------------------------------------------------------------- | --------------------------------- | --------------------------- |
-      | `ClickHouseDefaults#AUTO_SESSION`                                                | ✗                                 | ستُراجع إمكانية دعم الجلسات |
-      | `ClickHouseDefaults#BUFFERING`                                                   | ✗                                 |                             |
-      | `ClickHouseDefaults#MAX_REQUESTS`                                                | ✗                                 |                             |
-      | `ClickHouseDefaults#ROUNDING_MODE`                                               |                                   |                             |
-      | `ClickHouseDefaults#SERVER_VERSION`<br />`ClickHouseClientOption#SERVER_VERSION` | `Client.Builder#setServerVersion` |                             |
-      | `ClickHouseDefaults#SRV_RESOLVE`                                                 | ✗                                 |                             |
-      | `ClickHouseClientOption#CUSTOM_SETTINGS`                                         |                                   |                             |
-      | `ClickHouseClientOption#PRODUCT_NAME`                                            | ✗                                 | استخدم اسم client           |
-      | `ClickHouseClientOption#RENAME_RESPONSE_COLUMN`                                  | ✗                                 |                             |
-      | `ClickHouseClientOption#SERVER_REVISION`                                         | ✗                                 |                             |
-      | `ClickHouseClientOption#TRANSACTION_TIMEOUT`                                     | ✗                                 |                             |
-      | `ClickHouseClientOption#WIDEN_UNSIGNED_TYPES`                                    | ✗                                 |                             |
-      | `ClickHouseClientOption#USE_BINARY_STRING`                                       | ✗                                 |                             |
-      | `ClickHouseClientOption#USE_BLOCKING_QUEUE`                                      | ✗                                 |                             |
-      | `ClickHouseClientOption#USE_COMPILATION`                                         | ✗                                 |                             |
-      | `ClickHouseClientOption#USE_OBJECTS_IN_ARRAYS`                                   | ✗                                 |                             |
-      | `ClickHouseClientOption#MAX_MAPPER_CACHE`                                        | ✗                                 |                             |
-      | `ClickHouseClientOption#MEASURE_REQUEST_TIME`                                    | ✗                                 |                             |
+      | تهيئة V1                                                                         | method الإنشاء في V2              | التعليقات                                                                      |
+      | -------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------ |
+      | `ClickHouseDefaults#AUTO_SESSION`                                                | ✗                                 | لا تتوفر session تلقائية؛ عيّنها صراحةً باستخدام `Client.Builder#setSessionId` |
+      | `ClickHouseDefaults#BUFFERING`                                                   | ✗                                 |                                                                                |
+      | `ClickHouseDefaults#MAX_REQUESTS`                                                | ✗                                 |                                                                                |
+      | `ClickHouseDefaults#ROUNDING_MODE`                                               |                                   |                                                                                |
+      | `ClickHouseDefaults#SERVER_VERSION`<br />`ClickHouseClientOption#SERVER_VERSION` | `Client.Builder#setServerVersion` |                                                                                |
+      | `ClickHouseDefaults#SRV_RESOLVE`                                                 | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#CUSTOM_SETTINGS`                                         |                                   |                                                                                |
+      | `ClickHouseClientOption#PRODUCT_NAME`                                            | ✗                                 | استخدم اسم client                                                              |
+      | `ClickHouseClientOption#RENAME_RESPONSE_COLUMN`                                  | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#SERVER_REVISION`                                         | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#TRANSACTION_TIMEOUT`                                     | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#WIDEN_UNSIGNED_TYPES`                                    | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#USE_BINARY_STRING`                                       | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#USE_BLOCKING_QUEUE`                                      | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#USE_COMPILATION`                                         | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#USE_OBJECTS_IN_ARRAYS`                                   | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#MAX_MAPPER_CACHE`                                        | ✗                                 |                                                                                |
+      | `ClickHouseClientOption#MEASURE_REQUEST_TIME`                                    | ✗                                 |                                                                                |
     </Tab>
   </Tabs>
 
@@ -1599,26 +1964,26 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
   <Tabs>
     <Tab title="Maven">
       ```xml
-      <!-- https://mvnrepository.com/artifact/org.lz4/lz4-java -->
+      <!-- https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java -->
       <dependency>
-          <groupId>org.lz4</groupId>
+          <groupId>at.yawk.lz4</groupId>
           <artifactId>lz4-java</artifactId>
-          <version>1.8.0</version>
+          <version>1.12.1</version>
       </dependency>
       ```
     </Tab>
 
     <Tab title="Gradle (Kotlin)">
       ```kotlin
-      // https://mvnrepository.com/artifact/org.lz4/lz4-java
-      implementation("org.lz4:lz4-java:1.8.0")
+      // https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java
+      implementation("at.yawk.lz4:lz4-java:1.12.1")
       ```
     </Tab>
 
     <Tab title="Gradle">
       ```groovy
-      // https://mvnrepository.com/artifact/org.lz4/lz4-java
-      implementation 'org.lz4:lz4-java:1.8.0'
+      // https://mvnrepository.com/artifact/at.yawk.lz4/lz4-java
+      implementation 'at.yawk.lz4:lz4-java:1.12.1'
       ```
     </Tab>
   </Tabs>
@@ -1754,11 +2119,11 @@ import WideTableWrapper from "/snippets/ar/components/WideTableWrapper/WideTable
 
   يوفر Java client خيارات التهيئة اللازمة لضبط سلوك الـ failover والـ retry للاستعلامات الفاشلة:
 
-  | الخاصية                            | القيمة الافتراضية | الوصف                                                                                                                                                                                                                  |
-  | ---------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | failover                           | `0`               | الحد الأقصى لعدد مرات حدوث التحويل الاحتياطي للطلب. وتعني القيمة صفر أو أي قيمة سالبة عدم إجراء أي تحويل احتياطي. ويرسل التحويل الاحتياطي الطلب الذي فشل إلى عقدة أخرى (وفقًا لسياسة موازنة التحميل) للتعافي من الفشل. |
-  | retry                              | `0`               | الحد الأقصى لعدد مرات إعادة المحاولة للطلب. تعني القيمة صفر أو أي قيمة سالبة عدم إجراء أي إعادة محاولة. تُرسِل إعادة المحاولة طلبًا إلى العقدة نفسها، وذلك فقط إذا أعاد خادم ClickHouse رمز الخطأ `NETWORK_ERROR`      |
-  | repeat&#95;on&#95;session&#95;lock | `true`            | ما إذا كان ينبغي إعادة تنفيذ العملية عندما تكون الجلسة مقفلة إلى أن تنقضي المهلة (وفقًا لـ `session_timeout` أو `connect_timeout`). ويُعاد الطلب الذي فشل إذا أعاد خادم ClickHouse رمز الخطأ `SESSION_IS_LOCKED`       |
+  | الخاصية                            | القيمة الافتراضية | الوصف                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+  | ---------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | failover                           | `0`               | الحد الأقصى لعدد مرات حدوث التحويل الاحتياطي للطلب. وتعني القيمة صفر أو أي قيمة سالبة عدم إجراء أي تحويل احتياطي. ويرسل التحويل الاحتياطي الطلب الذي فشل إلى عقدة أخرى (وفقًا لسياسة موازنة التحميل) للتعافي من الفشل.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+  | retry                              | `0`               | الحد الأقصى لعدد مرات إعادة المحاولة للطلب. تعني القيمة صفر أو أي قيمة سالبة عدم إجراء أي إعادة محاولة. تُرسِل إعادة المحاولة طلبًا إلى العقدة نفسها، وذلك فقط إذا أعاد خادم ClickHouse رمز الخطأ `NETWORK_ERROR`                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+  | repeat&#95;on&#95;session&#95;lock | `true`            | ما إذا كان ينبغي إعادة تنفيذ العملية عندما تكون الجلسة مقفلة إلى أن تنقضي المهلة (وفقًا لـ `session_timeout` أو `connect_timeout`). ويُعاد الطلب الذي فشل إذا أعاد خادم ClickHouse رمز الخطأ `SESSION_IS_LOCKED`. وبعد انقضاء `socket_timeout`، يواصل الخادم تنفيذ الاستعلام، وتظل الجلسة مقفلة حتى ينتهي الاستعلام. وعندما تكون قيمة `session_timeout` هي `0` (القيمة الافتراضية) أو أقل، يكرر العميل المحاولة لمدة أقصاها `connect_timeout` (القيمة الافتراضية `5000` مللي ثانية). وإذا استغرق الاستعلام وقتًا أطول، يفشل الاستعلام التالي بالخطأ `SESSION_IS_LOCKED`. ولتحرير الجلسة، أرسل `KILL QUERY ... SYNC` مع معرّف الاستعلام في طلب لا يتضمن `session_id` |
 
   ### إضافة ترويسات HTTP مخصصة {#v1-adding-custom-http-headers}
 

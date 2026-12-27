@@ -16,12 +16,12 @@ doc_type: 'guide'
 * **الخدمات:** إنشاء خدمات ClickHouse Cloud وتوسيع نطاقها وتشغيلها وإيقافها، وحمايتها من الحذف، وكتابة إعدادات الاتصال الخاصة بها في ملف `.env`، وتنفيذ استعلامات SQL عليها عبر واجهة برمجة تطبيقات الاستعلام أو في جلسة `clickhouse client` تفاعلية.
 * **[Managed Postgres](/ar/products/managed-postgres/overview):** إنشاء خدمات Postgres والنسخ المتماثلة للقراءة وعمليات الاستعادة إلى نقطة زمنية محددة، وتعديل تهيئتها.
 * **[ClickPipes](/ar/integrations/clickpipes/home):** استيعاب البيانات من التخزين الكائني وKafka وKinesis وPub/Sub وPostgres وMySQL وMongoDB وBigQuery.
-* **[ClickStack](/ar/clickstack/overview):** إدارة المصادر ولوحات المعلومات والتنبيهات وخطافات الويب وعمليات البحث المحفوظة والأدوار في خدمة [Self-managed ClickHouse Observability](/ar/clickstack/self-configured/deployment/managed).
+* **[ClickStack](/ar/clickstack/overview):** إدارة المصادر ولوحات المعلومات والتنبيهات وخطافات الويب وعمليات البحث المحفوظة والأدوار والتطبيقات (Beta) في خدمة [Self-managed ClickHouse Observability](/ar/clickstack/self-configured/deployment/managed).
 * **الدوال المعرّفة من قِبل المستخدم:** اختبار الدوال المعرّفة من قِبل المستخدم القابلة للتنفيذ محليًا، ثم نشرها على خدمة Cloud.
 * **النسخ الاحتياطية:** عرض النسخ الاحتياطية، وتعديل جدول النسخ الاحتياطي، واستعادة نسخة احتياطية إلى خدمة جديدة.
-* **الوصول على مستوى المؤسسة:** المؤسسات والأعضاء والدعوات ومفاتيح API وسجل النشاط.
+* **الوصول على مستوى المؤسسة:** المؤسسات والأعضاء والدعوات ومفاتيح API ومفاتيح API محدودة النطاق قصيرة الأجل (`cloud access`) وسجل النشاط.
 
-تندرج أوامر الخدمات ضمن `clickhousectl cloud clickhouse`، أو `cloud ch` اختصارًا. شغّل `clickhousectl cloud <command> --help` لعرض الخيارات المتاحة لأي أمر وصلاحيات مفتاح API التي يحتاجها.
+تندرج أوامر الخدمات ضمن `clickhousectl cloud clickhouse`، أو `cloud ch` اختصارًا. شغّل `clickhousectl cloud <command> --help` لعرض خيارات سطر الأوامر لأي أمر وصلاحيات مفتاح API التي يحتاجها.
 
 ## التثبيت {#installation}
 
@@ -33,43 +33,51 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 ## المصادقة {#authentication}
 
-يمنح تسجيل الدخول عبر OAuth في المتصفح صلاحية للقراءة فقط. أما إنشاء الموارد أو تعديلها فيتطلب [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi) مرتبطًا بدور يسمح بإجراء هذا التعديل.
+يقتصر تسجيل الدخول بمصادقة OAuth عبر المتصفح على الوصول **للقراءة فقط**، كما أن بعض المسارات التي لا تعمل إلا بمفاتيح API (مثل `cloud clickstack`) تتطلب مفتاح API حتى لعمليات القراءة (إذ تنتهي عند استخدام OAuth برمز الخروج `4` قبل إرسال أي طلب). أما إنشاء الموارد أو تعديلها فيتطلب [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi) مُسندًا إليه الأدوار المناسبة.
 
 ```bash
 # Read-only: OAuth device flow in your browser
 clickhousectl cloud auth login
 
-# Read and write: prompts for the API key and secret, keeping the secret out of shell history
-clickhousectl cloud auth login --interactive
+# List organizations, then pin one for this project
+clickhousectl cloud org list
+clickhousectl cloud use --org <ID_OR_NAME>
 
-# Alternative for scripts
-clickhousectl cloud auth login --api-key <key> --api-secret <secret>
+# Read and write: request a short-lived, browser-approved scoped API key
+clickhousectl cloud access request --purpose "Create analytics service"
+
+# Or save an existing API key without placing its secret in shell history
+clickhousectl cloud auth login --interactive
 ```
 
-يتحقق تسجيل الدخول من بيانات الاعتماد ثم يعرض الهوية. ويمكنك التحقق منها في أي وقت باستخدام `clickhousectl cloud auth whoami`. وإذا كنت تنتمي إلى عدة مؤسسات، فأضف `--org-id <org-id>` (أو `--org-name <name>`) إلى أوامر Cloud. أما في بيئة CI، فاضبط `CLICKHOUSE_CLOUD_API_KEY` و`CLICKHOUSE_CLOUD_API_SECRET` بدلاً من تسجيل الدخول. راجع [المصادقة](/ar/concepts/features/interfaces/cli#authentication) للاطلاع على أسبقية بيانات الاعتماد وكيفية تسجيل الخروج.
+يتطلب كل أمر من أوامر Cloud على مستوى المؤسسة تحديد مؤسسة: مرّر `--org <ID_OR_NAME>` (معرّف UUID أو الاسم الدقيق) مع الأمر، أو ثبّت مؤسسة للمشروع باستخدام `clickhousectl cloud use --org <ID_OR_NAME>`. لا تكتشف واجهة سطر الأوامر المؤسسة تلقائيًا أبدًا، حتى لو كانت بيانات الاعتماد الخاصة بك لا تتيح لك الوصول إلا إلى مؤسسة واحدة. يمكنك أيضًا تثبيت خدمة باستخدام `cloud use --clickhouse <ID_OR_NAME>` أو `--postgres <ID_OR_NAME>` (مع ذلك، تظل الأوامر المدمّرة والمعطِّلة مثل `delete` و`stop` و`reset-password` تتطلب تمرير خيار سطر الأوامر الخاص بالخدمة صراحةً).
+
+في بيئة CI، اضبط `CLICKHOUSE_CLOUD_API_KEY` و`CLICKHOUSE_CLOUD_API_SECRET` في متغيرات البيئة (أو في ملف `.env` محلي مستثنى من git) بدلًا من تسجيل الدخول. يمكنك التحقق من بيانات الاعتماد النشطة في أي وقت باستخدام `clickhousectl cloud auth status` أو `clickhousectl cloud auth whoami`. راجع [المصادقة](/ar/concepts/features/interfaces/cli#authentication) لمعرفة أسبقية بيانات الاعتماد وكيفية تسجيل الخروج.
 
 ## أمثلة {#examples}
+
+تفترض الأمثلة أدناه أنك ثبّتَّ مؤسسةً باستخدام `clickhousectl cloud use --org <ID_OR_NAME>` (وإلا فمرِّر `--org <ID_OR_NAME>`). تقبل خيارات سطر الأوامر المحدِّدة، مثل `--clickhouse` و`--postgres`، معرّف المورد أو اسمه المطابق تمامًا.
 
 ### إنشاء خدمة والاستعلام منها {#create-and-query-a-service}
 
 ```bash
-# Create a service. The initial password is shown only once, so --dotenv
-# writes it and the connection settings to .env.local.
+# Create a service and wait until it is running. The initial password is shown
+# only once, so --dotenv writes it and the connection settings to .env.local.
 # Omitting --ip-allow allows all addresses (0.0.0.0/0).
 clickhousectl cloud clickhouse create --name analytics \
   --provider aws --region us-east-1 \
   --ip-allow '203.0.113.10/32=Office' \
-  --dotenv .env.local
+  --dotenv .env.local \
+  --wait
 
-# Look up the service ID, then run SQL over the Query API
-CH_ID=$(clickhousectl cloud clickhouse get --name analytics --json | jq -r .id)
-clickhousectl cloud clickhouse query "$CH_ID" --query "SELECT version()"
+# Run SQL over the Query API
+clickhousectl cloud clickhouse query --clickhouse analytics --query "SELECT version()"
 
 # Open an interactive clickhouse client session
-clickhousectl cloud clickhouse client "$CH_ID"
+clickhousectl cloud clickhouse client --clickhouse analytics
 ```
 
-يكتمل أمر الإنشاء قبل أن تصبح الخدمة قيد التشغيل. استطلع حالتها باستخدام `clickhousectl cloud clickhouse get "$CH_ID"` إلى أن تصبح قيمة `state` هي `running`. أما للخدمات الموجودة مسبقًا، فيكتب الأمر `clickhousectl cloud clickhouse dotenv "$CH_ID" --local` الإعدادات نفسها في `.env.local` دون كلمة المرور. ولحماية خدمة في بيئة الإنتاج، فعّل الحماية من الحذف باستخدام `clickhouse update "$CH_ID" --deletion-protection true`؛ وعندها يرفض الأمر `clickhouse delete` حذفها إلى أن تضبط `--deletion-protection false`.
+يُبقي الخيار `--wait` الأمر قيد الانتظار إلى أن تصبح قيمة `state` هي `running` (ضمن الحد الذي يضبطه `--wait-timeout`، وهو 600 s افتراضيًا). وإذا أغفلت `--wait`، يكتمل أمر الإنشاء فور قبول الطلب، ويمكنك استطلاع حالة الخدمة باستخدام `clickhousectl cloud clickhouse get --clickhouse analytics` إلى أن تصبح قيمة `state` هي `running`. أما للخدمات الموجودة مسبقًا، فيكتب الأمر `clickhousectl cloud clickhouse dotenv --clickhouse analytics --local` الإعدادات نفسها في `.env.local` دون كلمة المرور. ولحماية خدمة في بيئة الإنتاج، فعّل الحماية من الحذف باستخدام `clickhousectl cloud clickhouse update --clickhouse analytics --deletion-protection true`؛ وعندها يرفض الأمر `cloud clickhouse delete` حذفها إلى أن تضبط `--deletion-protection false`.
 
 عند استخدام مفتاح API، يضيف الأمر `clickhouse query` مفتاحك إلى نقطة نهاية API للاستعلام الخاصة بالخدمة إن لم يكن مربوطًا بها بعد، وينشئ نقطة النهاية عند الحاجة، دون إنشاء أي مفتاح جديد. مرّر `--no-auto-enable` إذا أردت أن يفشل الأمر بدلًا من ذلك. ولا يستطيع المفتاح المخصص للقراءة فقط ربط نفسه، لذا اربطه مرة واحدة باستخدام مفتاح يملك صلاحية الكتابة. وعند استخدام OAuth، يقتصر الأمر `clickhouse query` على تشغيل عبارات `SELECT` للقراءة فقط. تنتهي مهلة واجهة برمجة تطبيقات الاستعلام بعد نحو 30 ثانية، ولا تشغّل سوى عبارة واحدة في كل طلب، لذا استخدم `cloud clickhouse client` للاستعلامات الطويلة والنصوص البرمجية وعمليات التحميل المجمّع. يفتح هذا الأمر `clickhouse client` عبر اتصال TLS أصلي، ويسجّل دخولك عبر المتصفح بصفتك مستخدم Cloud، دون الحاجة إلى كلمة مرور الخدمة. ويتطلب تثبيت ClickHouse 25.12 أو إصدار أحدث محليًا (`clickhousectl local install latest`)، ووجود شخص أمام المتصفح.
 
@@ -78,35 +86,35 @@ clickhousectl cloud clickhouse client "$CH_ID"
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18 \
-  --ip-allow '203.0.113.10/32:5432=Office'
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
+  --ip-allow '203.0.113.10/32:5432=Office' --wait
+clickhousectl cloud postgres get --postgres app-db
+clickhousectl cloud postgres certs get --postgres app-db --output ca.pem
 ```
 
-لا يُعيد كلمة المرور وسلسلة الاتصال إلا الأمر `create`، لذا احرص على حفظهما. يؤدي إغفال الخيار `--ip-allow` إلى فتح المنفذين 5432 و6432 أمام جميع العناوين. انتظر حتى تصبح قيمة `state` هي `running`، ثم اتصل عبر `psql` باستخدام شهادة المرجع المصدق.
+لا يُعيد كلمة المرور وسلسلة الاتصال إلا الأمر `create`، لذا احرص على حفظهما (يطبعهما الوضع المخصص للقراءة البشرية قبل بدء `--wait`). يؤدي إغفال الخيار `--ip-allow` إلى فتح المنفذين 5432 و6432 أمام جميع العناوين. بمجرد أن تصبح قيمة `state` هي `running`، اتصل عبر `psql` باستخدام شهادة المرجع المصدق.
 
 ### فحص ClickPipes وClickStack والنسخ الاحتياطية {#inspect-clickpipes-clickstack-and-backups}
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID"
-clickhousectl cloud clickstack source list <clickstack-service-id>
-clickhousectl cloud backup list "$CH_ID"
+clickhousectl cloud clickpipe list --clickhouse analytics
+clickhousectl cloud backup list --clickhouse analytics
+clickhousectl cloud clickstack source list --clickhouse <clickstack-id-or-name>
 ```
 
-تعمل أوامر القراءة هذه مع OAuth. أما إنشاء ClickPipe أو تعديل مورد في ClickStack فيتطلب مفتاح API؛ راجع أدلة المستودع أدناه.
+يعمل الأمران `cloud clickpipe list` و`cloud backup list` مع OAuth؛ أما إنشاء ClickPipes أو تعديلها فيتطلب مفتاح API. ويتطلب كل أمر من أوامر `cloud clickstack`، بما في ذلك أوامر القراءة مثل `source list`، مفتاح API، لأن واجهة برمجة تطبيقات ClickStack لا تقبل OAuth (فعند استخدام OAuth، تنتهي واجهة سطر الأوامر برمز الخروج `4` قبل إرسال أي طلب). راجع أدلة المستودع أدناه.
 
 ### نشر دالة معرّفة من قبل المستخدم {#deploy-a-user-defined-function}
 
 ```bash
 # Uploads clickhouse/udfs/my_udf/, waits for the build, then attaches that version to the service
-clickhousectl cloud udf deploy my_udf --service "$CH_ID"
+clickhousectl cloud udf deploy --udf my_udf --clickhouse analytics
 ```
 
-اختبر الدالة أولاً على خادم محلي باستخدام `clickhousectl local udf deploy my_udf`.
+ينتظر `cloud udf deploy` دائمًا اكتمال الإصدار وأي عملية إيقاظ واكتمال النشر، وذلك ضمن المهلة المحددة في `--wait-timeout` (600 s افتراضيًا). اختبر الدالة أولاً على خادم محلي باستخدام `clickhousectl local udf deploy my_udf`.
 
-## إخراج JSON ووكلاء البرمجة {#json-output}
+## مخرجات JSON ووكلاء البرمجة {#json-output}
 
-تقبل أوامر Cloud الخيار `--json`، كما تعتمد واجهة سطر الأوامر صيغة JSON تلقائيًا عند اكتشاف وكيل برمجة. وفي هذه الحالة يستخدم الأمر `cloud clickhouse query` الصيغة `JSONEachRow` افتراضيًا، لذا ينبغي للنصوص البرمجية التي تحلّل إخراجه أن تمرّر الخيار `--format`، مثل `--format TabSeparated`. راجع [إخراج JSON](/ar/concepts/features/interfaces/cli#json-output) و[رموز الخروج](/ar/concepts/features/interfaces/cli#exit-codes). ثبّت ClickHouse agent skills باستخدام `clickhousectl skills`.
+تقبل أوامر Cloud الخيار `--json`، وتختار واجهة سطر الأوامر صيغة JSON تلقائيًا عندما تكتشف وكيل برمجة (ويمكن تعطيل ذلك عبر `CLICKHOUSECTL_AUTO_JSON=0`). وفي هذه الحالة يستخدم الأمر `cloud clickhouse query` الصيغة `JSONEachRow` افتراضيًا، لذا ينبغي للنصوص البرمجية التي تحلل مخرجاته تمرير الخيار `--format`، مثل `--format TabSeparated`. تدعم الأوامر غير المتزامنة الخيار `--wait` (الذي يحدّه الخيار `--wait-timeout`)، ويمكنك بدلًا من ذلك الاستغناء عنه واستطلاع الأمر `next` الذي تُعيده مخرجات `--json`. ويمكن لوكلاء البرمجة طلب مفاتيح كتابة قصيرة الأجل تُعتمد الموافقة عليها عبر المتصفح باستخدام `clickhousectl cloud access request --purpose "..."` بدلًا من التعامل مع أسرار طويلة الأجل. راجع [مخرجات JSON](/ar/concepts/features/interfaces/cli#json-output) و[رموز الخروج](/ar/concepts/features/interfaces/cli#exit-codes). ثبّت حزمة ClickHouse agent skills الرسمية باستخدام `clickhousectl skills`.
 
 ## لمعرفة المزيد {#learn-more}
 

@@ -30,17 +30,7 @@ MCP-сервер доступен в развертываниях Open Source Cl
 ### Предварительные требования {#oss-prerequisites}
 
 * запущенный экземпляр ClickStack (варианты развертывания см. в разделе [Развертывание](/ru/clickstack/deployment/oss))
-* **Personal API Access Key** — его можно найти в интерфейсе ClickStack: **Team Settings → API Keys → Personal API Access Key**
-
-<div className="ch-image-md">
-  <Frame>
-    ![Personal API Access Key в разделе Team Settings](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
-
-<Note>
-  Personal API Access Key отличается от **ключ API для приёма данных API key** в Team Settings, который используется для аутентификации телеметрических данных, отправляемых в OpenTelemetry Collector.
-</Note>
+* **Personal access key** из раздела **Team settings → Ключи API**. Для общего клиента в ClickStack с открытым исходным кодом можно вместо этого [создать ключ API организации](/ru/clickstack/api-reference#create-organization-api-key) с доступом к **MCP-серверу**.
 
 <div id="managed-endpoint">
   <a id="oss-endpoint" />
@@ -62,7 +52,7 @@ MCP-сервер использует транспорт **Streamable HTTP** с 
   ### Подключение MCP-клиента {#oss-connecting-a-client}
 </div>
 
-Замените `<YOUR_CLICKSTACK_URL>` на URL вашего экземпляра (например, `http://localhost:8080`), а `<YOUR_API_KEY>` — на ваш Personal API Access Key.
+Замените `<YOUR_CLICKSTACK_URL>` на URL вашего экземпляра (например, `http://localhost:8080`), а `<YOUR_API_KEY>` — на ваш персональный ключ API или ключ API организации.
 
 <Tabs>
   <Tab title="Claude Code">
@@ -178,7 +168,8 @@ MCP-сервер использует транспорт **Streamable HTTP** с 
 ## Устранение неполадок {#troubleshooting}
 
 <Accordion title="Я получаю ошибку аутентификации 403">
-  * Убедитесь, что вы используете **Personal API Access Key** (а не ключ API для приёма данных API key).
+  * Если вы используете ключ API организации, убедитесь, что для него разрешён доступ к **MCP-серверу**. Ключ, ограниченный только **External API**, возвращает `403` на запросы к MCP.
+  * Используйте персональный ключ API или ключ API организации, а не ключ API для приёма данных.
   * Убедитесь, что ключ передаётся как токен `Bearer` в заголовке `Authorization`.
   * Проверьте, что ваш экземпляр ClickStack запущен и доступен по указанному URL.
 </Accordion>

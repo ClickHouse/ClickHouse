@@ -730,3 +730,18 @@ doc_type: 'reference'
 
   Un essai gratuit de 7 jours est proposé, suivi d’une licence perpétuelle à achat unique.
 </Accordion>
+
+<Accordion title="Termalin">
+  [Termalin](https://termal.in/database-client/) est un client SSH pour Windows, macOS et Linux doté d&#39;un client de base de données intégré ; ClickHouse fait partie des treize moteurs qu&#39;il prend en charge, aux côtés de PostgreSQL, MySQL, MongoDB, Redis, entre autres.
+
+  Fonctionnalités :
+
+  * Connexion via l&#39;interface HTTP (port `8123` par défaut), avec HTTPS lorsque TLS est requis.
+  * Liste des bases de données, des tables avec leur moteur et leur nombre de lignes à partir de `system.tables`, ainsi que des colonnes à partir de `system.columns`.
+  * Éditeur SQL avec affichage des résultats dans une grille.
+  * Logiciel en version antérieure à 1.0 (version 0.1.x).
+  * Un serveur ClickHouse lié à localhost sur une machine distante est accessible via un tunnel SSH que l&#39;application ouvre elle-même, ou via l&#39;agent Connector de Termalin, sans port entrant.
+  * Serveur MCP facultatif pour les assistants IA tels que Claude Code, Codex et Cursor. Par défaut, leurs requêtes s&#39;exécutent avec `readonly=2`, et seuls les statements `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXISTS` et `EXPLAIN` sont autorisés ; les écritures ne sont possibles que si le propriétaire a accordé à l&#39;assistant un accès complet à ce serveur.
+
+  L&#39;application de bureau, client de base de données compris, est gratuite. Ouvrir ces mêmes connexions dans un navigateur via le web cabinet de Termalin nécessite en revanche un abonnement payant.
+</Accordion>

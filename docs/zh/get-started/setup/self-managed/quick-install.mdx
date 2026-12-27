@@ -56,9 +56,9 @@ doc_type: 'guide'
     <Note>
       对于 Windows 用户：`clickhouse.exe` 是 ClickHouse 面向 Windows 的实验性原生构建版本，移植工作尚未完成。
       它基于 `master` 分支构建，不包含 `clickhousectl`，适用于支持 AVX2 的 x86-64 处理器。ARM64 上的 Windows 11 会通过模拟方式运行它。
-      它包含 `clickhouse-local` 和 `clickhouse-client`，但不包含服务器，且缺少大部分集成。
+      它包含 `clickhouse-local`、`clickhouse-client` 和服务器，但缺少大部分集成。
       有关移植进展，请参阅[在 Linux 上为 Windows 构建](/zh/resources/develop-contribute/build/build-cross-windows#current-state)。
-      如需在 Windows 上运行 ClickHouse 服务器，请在
+      如需在 Windows 上的生产环境中运行 ClickHouse 服务器，请在
       [适用于 Linux 的 Windows 子系统 (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about) 中使用 Linux 构建版本：
       先运行 `wsl --install`，然后在 WSL 终端中运行 `curl https://clickhouse.com/ | sh`。
     </Note>
@@ -86,8 +86,8 @@ doc_type: 'guide'
     ./clickhouse server
     ```
 
-    Windows 原生构建版本不包含服务器，但可以通过
-    `.\clickhouse.exe client --host <host>` 连接到另一台机器上的服务器。
+    在 Windows 上，对应的命令是 `.\clickhouse.exe server`。服务器会在控制台窗口中运行，直到
+    你按下 Ctrl+C。如果使用 `--daemon`，服务器将在后台运行。
   </Step>
 
   <Step title="启动 clickhouse-client" id="start-clickhouse-client">

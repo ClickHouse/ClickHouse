@@ -13,9 +13,7 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で確認でき、[ソース](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されます。
 
-<div id="materialize_statistics_on_insert">
-  ## materialize_statistics_on_insert
-</div>
+## materialize_statistics_on_insert {#materialize_statistics_on_insert}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
@@ -23,9 +21,9 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 新たに挿入されたパーツに対して統計が構築・マテリアライズされます。無効な場合でも、統計はマージ中または明示的な MATERIALIZE STATISTICS によって構築・保存されます。現在のテーブルサイズと書き込まれるブロックのサイズの合計が `materialize_statistics_on_insert_max_table_size` を超えないテーブルのみが対象です。
 
-<div id="materialize_statistics_on_insert_max_table_size">
-  ## materialize_statistics_on_insert_max_table_size
-</div>
+関連項目: [exclude&#95;materialize&#95;statistics&#95;on&#95;insert](/ja/reference/settings/session-settings/other#exclude_materialize_statistics_on_insert)
+
+## materialize_statistics_on_insert_max_table_size {#materialize_statistics_on_insert_max_table_size}
 
 <SettingsInfoBlock type="UInt64" default_value="26843545600" />
 

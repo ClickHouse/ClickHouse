@@ -14,6 +14,16 @@ doc_type: 'reference'
 
 Каждая строка описывает одну часть данных.
 
+Содержимое некоторых столбцов TTL зависит от ваших привилегий на таблицу:
+
+* `move_ttl_info.expression`, `recompression_ttl_info.expression`, `group_by_ttl_info.expression` и
+  `rows_where_ttl_info.expression` содержат пустые строки при отсутствии привилегии `SHOW COLUMNS`, которая также требуется для `DESCRIBE` и
+  `SHOW CREATE TABLE`.
+* Значения `min` и `max` этих правил TTL, а также `delete_ttl_info_min` и `delete_ttl_info_max` равны нулю при отсутствии
+  привилегии `SELECT`, поскольку они вычисляются на основе строк таблицы.
+
+До версии 27.1 было достаточно привилегии `SHOW TABLES`.
+
 ## Столбцы {#columns}
 
 * `partition` ([String](/ru/reference/data-types/string)) — Идентификатор партиции (строковое представление, полученное из выражения ключа партиционирования).

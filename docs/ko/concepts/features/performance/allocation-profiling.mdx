@@ -242,21 +242,24 @@ ClickHouse는 `/jemalloc` HTTP 엔드포인트에서 jemalloc 메모리 통계�
 
 이 테이블에는 단일 컬럼이 있습니다:
 
-| Column | Type   | Description              |
-| ------ | ------ | ------------------------ |
+| Column | Type   | Description               |
+| ------ | ------ | ------------------------- |
 | `line` | String | 심볼화된 jemalloc 힙 프로파일의 한 줄 |
 
 이 테이블은 직접 쿼리할 수 있으므로, 미리 힙 프로파일을 플러시할 필요가 없습니다:
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
+SETTINGS allow_introspection_functions = 1
 ```
+
+이 테이블을 읽으려면 `SYSTEM JEMALLOC` 권한(privilege)이 필요합니다. `symbolized` 및 `collapsed` 포맷은 심볼 이름을 포함하므로 `INTROSPECTION` 권한과 [`allow_introspection_functions`](/ko/reference/settings/session-settings/allow#allow_introspection_functions) 설정도 추가로 필요합니다.
 
 ### 출력 형식 {#output-format}
 
 출력 형식은 `jemalloc_profile_text_output_format` 설정으로 제어되며, 이 설정은 다음 3가지 값을 지원합니다.
 
-* `raw` — jemalloc이 생성한 힙 프로필이지만, 런타임 주소는 노출되지 않습니다. ClickHouse 바이너리 내부의 스택 주소는 해당 바이너리 내 오프셋으로 대체되고, 그 밖의 주소(공유 라이브러리, JIT 코드)는 `0`으로 대체되며, 메모리 맵(`MAPPED_LIBRARIES`)은 제거됩니다. `jeprof`로 분석할 때는 ClickHouse 바이너리를 함께 지정합니다. 예: `jeprof /path/to/clickhouse profile.heap`.
+* `raw` — jemalloc이 생성한 힙 프로파일이지만, 런타임 주소는 노출되지 않습니다. ClickHouse 바이너리 내부의 스택 주소는 해당 바이너리 내 오프셋으로 대체되고, 그 밖의 주소(공유 라이브러리, JIT 코드)는 `0`으로 대체되며, 메모리 맵(`MAPPED_LIBRARIES`)은 제거됩니다. `jeprof`로 분석할 때는 ClickHouse 바이너리를 함께 지정합니다. 예: `jeprof /path/to/clickhouse profile.heap`.
 * `symbolized` — 함수 심볼이 내장된 jeprof 호환 형식입니다. 심볼이 이미 내장되어 있으므로 `jeprof`는 ClickHouse 바이너리 없이도 출력을 분석할 수 있습니다.
 * `collapsed` (기본값) — 바이트 수와 함께 한 줄에 하나의 스택이 기록되는 플레임 그래프 호환 collapsed stacks 형식입니다.
 
@@ -271,7 +274,7 @@ SETTINGS jemalloc_profile_text_output_format = 'raw'
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
-SETTINGS jemalloc_profile_text_output_format = 'symbolized'
+SETTINGS jemalloc_profile_text_output_format = 'symbolized', allow_introspection_functions = 1
 ```
 
 ### 추가 설정 {#fetching-heap-profiles-settings}
@@ -284,13 +287,13 @@ SETTINGS jemalloc_profile_text_output_format = 'symbolized'
 기본 출력 형식이 `collapsed`이므로 출력을 FlameGraph로 직접 파이프할 수 있습니다:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
 ```
 
-바이트가 아니라 할당 횟수를 기준으로 flame graph를 생성하려면:
+바이트가 아니라 할당 횟수를 기준으로 플레임 그래프를 생성하려면:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
 ```
 
 ## SQL로 단편화 분석하기 {#analyzing-fragmentation-from-sql}

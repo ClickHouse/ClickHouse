@@ -14,6 +14,16 @@ Contiene información sobre las partes de datos de las tablas [MergeTree](/es/re
 
 Cada fila describe una parte de datos.
 
+Algunas columnas TTL dependen de sus privilegios sobre la tabla:
+
+* `move_ttl_info.expression`, `recompression_ttl_info.expression`, `group_by_ttl_info.expression` y
+  `rows_where_ttl_info.expression` contienen cadenas vacías si no se tiene el privilegio `SHOW COLUMNS`, que también exigen `DESCRIBE` y
+  `SHOW CREATE TABLE`.
+* Los valores `min` y `max` de estas reglas TTL, así como `delete_ttl_info_min` y `delete_ttl_info_max`, son cero si no se tiene
+  el privilegio `SELECT`, ya que se calculan a partir de las filas de la tabla.
+
+Antes de la versión 27.1, bastaba con `SHOW TABLES`.
+
 ## Columnas {#columns}
 
 * `partition` ([String](/es/reference/data-types/string)) — Identificador de partición (representación en cadena derivada de la expresión de la clave de partición).

@@ -77,6 +77,9 @@ ALTER TABLE system.session_log_1
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ja/reference/data-types/nullable)) — TLS クライアント証明書が有効になる時刻。証明書が提示されていない場合は NULL です。
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/ja/reference/data-types/nullable)) — TLS クライアント証明書の有効期限が切れる時刻。証明書が提示されていない場合は NULL です。
 * `tls_sni` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — TLS ハンドシェイクの Server Name Indication (SNI) 拡張でクライアントが要求したサーバー名。クライアントがサーバーへの接続先としてどのホスト名を指定したかを示します。接続がセキュアでない場合、またはクライアントが SNI を送信しなかった場合は空です。
+* `tls_version` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — ログインを試みた接続でネゴシエーション済みの TLS プロトコルバージョン (例: `TLSv1.3`)。接続がセキュアでない場合、またはネイティブTCP もしくは HTTP インターフェイス経由の接続でない場合は空です。
+* `tls_cipher` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — ログインを試みた接続でネゴシエーション済みの TLS 暗号スイート。OpenSSL の表記で示されます (例: TLS 1.3 では `TLS_AES_128_GCM_SHA256`、TLS 1.2 では `ECDHE-RSA-AES128-GCM-SHA256`)。接続がセキュアでない場合、またはネイティブTCP もしくは HTTP インターフェイス経由の接続でない場合は空です。
+* `tls_group` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — ログインを試みた接続の TLS ハンドシェイクで、鍵交換に使用されたグループ。OpenSSL の表記で示されます (例: `X25519MLKEM768`、`secp384r1`)。接続がセキュアでない場合、ネイティブTCP もしくは HTTP インターフェイス経由の接続でない場合、または TLS 1.2 の RSA 鍵交換のようにグループを使用しない鍵交換が使われた場合は空です。
 * `http_host` ([LowCardinality(String)](/ja/reference/data-types/lowcardinality)) — ログインに使用された HTTPリクエストの HTTP ヘッダー `Host`。クライアントがサーバーへの接続先としてどのホスト名 (および場合によってはポート) を指定したかを示します。HTTP 経由のログインでない場合は空です。
 
 ## 例 {#example}

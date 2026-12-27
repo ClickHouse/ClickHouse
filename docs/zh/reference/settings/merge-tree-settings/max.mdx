@@ -167,6 +167,16 @@ MergeTree 投影的数量上限。
 还受后台查询设置中 `max_rows_in_set` 的约束。取值小于
 2 时将禁用合并。
 
+## max_shared_typed_paths_to_store_separately_in_compact_parts {#max_shared_typed_paths_to_store_separately_in_compact_parts}
+
+<SettingsInfoBlock type="UInt64" default_value="256" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "256"},{"label": "新增设置。紧凑数据部件最多可单独存储 256 个 JSON 的 SHARED 类型化路径；0 表示保留之前的布局，旧版本可以读取该布局"}]}]} />
+
+在 紧凑数据部件中，如果 JSON 类型中声明为 `SHARED` 的类型化路径不超过此数量，这些路径会像普通类型化路径一样存储，即每个路径各自存放在独立的子流中；否则，它们会像在 宽格式数据分片中那样集中存储。紧凑数据部件只有一个数据文件，因此单独的子流不会产生额外的文件，但每个子流都会增加标记，并在该数据部件的子流列表中增加一个条目。这样一来，只读取少数列的窄读取只需解压缩其涉及的路径。
+
+`0` - `SHARED` 路径始终集中存储。26.12 之前的版本无法读取单独存储这些路径的数据部件。
+
 ## max_table_size_bytes_compressed {#max_table_size_bytes_compressed}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

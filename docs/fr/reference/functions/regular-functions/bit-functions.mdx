@@ -73,9 +73,9 @@ FROM bits
 
 ## bitCount {#bitCount}
 
-Introduit dans : v20.3.0
+Introduit dans : v20.3.0
 
-Calcule le nombre de bits à 1 dans la représentation binaire d&#39;un nombre.
+Calcule le nombre de bits à 1 dans la représentation binaire d&#39;un nombre, ou dans tous les octets d&#39;une valeur `String` ou `FixedString`.
 
 **Syntaxe**
 
@@ -85,15 +85,20 @@ bitCount(x)
 
 **Arguments**
 
-* `x` — Une valeur entière ou à virgule flottante. [`(U)Int*`](/fr/reference/data-types/int-uint) ou [`Float*`](/fr/reference/data-types/float)
+* `x` — Une valeur entière, à virgule flottante, `String` ou `FixedString`. [`(U)Int*`](/fr/reference/data-types/int-uint) ou [`Float*`](/fr/reference/data-types/float) ou [`String`](/fr/reference/data-types/string) ou [`FixedString`](/fr/reference/data-types/fixedstring)
 
 **Valeur renvoyée**
 
-Renvoie le nombre de bits égaux à un dans `x`. [`UInt8`](/fr/reference/data-types/int-uint).
+Renvoie le nombre de bits égaux à un dans `x` :
+
+* [`UInt8`](/fr/reference/data-types/int-uint) pour un nombre à virgule flottante ou un entier de 128 bits au plus.
+* [`UInt16`](/fr/reference/data-types/int-uint) pour un entier de 256 ou 512 bits.
+* [`UInt64`](/fr/reference/data-types/int-uint) pour une `String`.
+* [`UInt32`](/fr/reference/data-types/int-uint) pour une `FixedString` (depuis la version 27.1 ; les versions antérieures renvoient `UInt16`).
 
 <Note>
   La fonction ne convertit pas la valeur d&#39;entrée en un type plus grand ([extension de signe](https://en.wikipedia.org/wiki/Sign_extension)).
-  Par exemple : `bitCount(toUInt8(-1)) = 8`.
+  Par exemple : `bitCount(toUInt8(-1)) = 8`.
 </Note>
 
 **Exemples**
@@ -112,7 +117,7 @@ SELECT bin(333), bitCount(333);
 
 ## bitHammingDistance {#bitHammingDistance}
 
-Introduit dans : v21.1.0
+Introduit dans : v21.1.0
 
 Renvoie la [distance de Hamming](https://en.wikipedia.org/wiki/Hamming_distance) entre les représentations binaires de deux nombres.
 Peut être utilisée avec les fonctions [`SimHash`](/fr/reference/functions/regular-functions/hash-functions#ngramSimHash) pour détecter des chaînes semi-dupliquées.
@@ -131,7 +136,7 @@ bitHammingDistance(x, y)
 
 **Valeur renvoyée**
 
-Renvoie la distance de Hamming entre `x` et `y` [`UInt8`](/fr/reference/data-types/int-uint)
+Renvoie la distance de Hamming entre `x` et `y` : `UInt16` si `x` ou `y` comporte 256 bits ou plus, sinon `UInt8` [`UInt8`](/fr/reference/data-types/int-uint) ou [`UInt16`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 

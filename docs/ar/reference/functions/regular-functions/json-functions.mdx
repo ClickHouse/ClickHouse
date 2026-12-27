@@ -1240,11 +1240,11 @@ SELECT JSONExtractUIntCaseInsensitive('{"COUNT": 789}', 'count')
 
 ## JSONHas {#JSONHas}
 
-أُضيف في: v20.1.0
+أُضيف v20.1.0
 
-يتحقق من وجود القيمة أو القيم المُقدَّمة في مستند JSON.
+يتحقق من وجود القيمة أو القيم المُقدَّمة في مستند JSON.
 
-**البنية**
+**الصيغة**
 
 ```sql
 JSONHas(json[ ,indices_or_keys, ...])
@@ -1271,6 +1271,26 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 ```response title=Response
 1
 1
+```
+
+**استخدام الأعداد الصحيحة للوصول إلى عناصر مصفوفات JSON وكائنات JSON على حدٍّ سواء**
+
+```sql title=Query
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+```
+
+```response title=Response
+0
+1
+1
+1
+1
+0
 ```
 
 ## JSONKey {#JSONKey}
@@ -1795,9 +1815,9 @@ SELECT d, isDynamicElementInSharedData(d) FROM test;
 
 ## isValidJSON {#isValidJSON}
 
-أُضيف في: v20.1.0
+أُضيف v20.1.0
 
-يتحقق من أن السلسلة النصية المُمرَّرة بتنسيق JSON صالح.
+يتحقق من أن السلسلة النصية المُمرَّرة بتنسيق JSON صالح.
 
 **الصيغة**
 
@@ -1805,7 +1825,7 @@ SELECT d, isDynamicElementInSharedData(d) FROM test;
 isValidJSON(json)
 ```
 
-**المعاملات**
+**الوسائط**
 
 * `json` — سلسلة JSON المطلوب التحقق من صحتها [`String`](/ar/reference/data-types/string)
 
@@ -1827,33 +1847,13 @@ SELECT isValidJSON('not JSON') = 0;
 1
 ```
 
-**استخدام الأعداد الصحيحة للوصول إلى مصفوفات JSON وكائنات JSON**
-
-```sql title=Query
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-```
-
-```response title=Response
-0
-1
-1
-1
-1
-0
-```
-
 ## prettyPrintJSON {#prettyPrintJSON}
 
-أُضيفت في: v26.4.0
+أُضيفت v26.4.0
 
 يعيد نسخة منسّقة من سلسلة JSON، مع أسطر جديدة ومسافات بادئة.
 
-**البنية**
+**الصيغة**
 
 ```sql
 prettyPrintJSON(json [, indent])
@@ -1862,7 +1862,7 @@ prettyPrintJSON(json [, indent])
 **الوسائط**
 
 * `json` — سلسلة JSON صالحة لتنسيقها. [`String`](/ar/reference/data-types/string)
-* `indent` — عدد المسافات لكل مستوى من الإزاحة. الافتراضي: 4. الحد الأقصى: 32 [`UInt*`](/ar/reference/data-types/int-uint)
+* `indent` — عدد المسافات لكل مستوى من المسافة البادئة. الافتراضي: 4. الحد الأقصى: 32 [`UInt*`](/ar/reference/data-types/int-uint)
 
 **القيمة المُعادة**
 
@@ -1873,21 +1873,26 @@ prettyPrintJSON(json [, indent])
 **كائن بسيط**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1,"b":"hello"}');
+SELECT prettyPrintJSON('{"a":1,"b":"hello"}') FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n    "a": 1,\n    "b": "hello"\n}
+{
+    "a": 1,
+    "b": "hello"
+}
 ```
 
 **مسافة بادئة مخصّصة**
 
 ```sql title=Query
-SELECT prettyPrintJSON('{"a":1}', 8);
+SELECT prettyPrintJSON('{"a":1}', 8) FORMAT TSVRaw;
 ```
 
 ```response title=Response
-{\n        "a": 1\n}
+{
+        "a": 1
+}
 ```
 
 ## simpleJSONExtractBool {#simpleJSONExtractBool}

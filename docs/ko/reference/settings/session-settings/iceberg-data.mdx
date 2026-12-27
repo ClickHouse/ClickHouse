@@ -21,6 +21,13 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 이 값보다 작은 데이터 파일이 컴팩션 대상으로 선택됩니다.
 
+더 정확히 말하면, 이 설정은 정렬된 구간(sorted run)에 적용됩니다. 정렬된 구간이란 하나의 압축 병합(compaction merge)을 구성하는 각 조각이 기록한 파일들로, 정렬 키의
+연속된 범위를 포함합니다. 컴팩션으로 기록되지 않은 파일은 파일 1개로 이루어진 구간으로 간주됩니다. 파티션 내에서 이 값보다 작은 구간들은
+머지 제한(`iceberg_compaction_max_bytes_to_merge`, `iceberg_compaction_max_rows_to_merge`, `iceberg_max_number_datafiles_to_compact`) 범위 내에서
+서로 머지됩니다. 정렬 순서(sort order)가 있는 테이블에서는 이보다 큰 구간들을 `MergeTree`의 머지 선택기가 서로 머지합니다. 이 선택기는 크기가 비슷한 구간끼리 머지하므로
+구간 수는 데이터 양에 따라 로그 수준으로 증가합니다. 정렬 순서가 없는 테이블에서는 이보다 큰 구간들이
+머지되지 않습니다.
+
 기본값은 Iceberg 테이블 속성 `write.target-file-size-bytes`의 문서화된 기본값(512 MiB)에 `0.75`를 곱한 값이며,
 이는 `rewrite_data_files` 프로시저가 `min-file-size-bytes` 옵션을 도출하는 방식과 동일합니다.
 https://iceberg.apache.org/docs/1.5.2/configuration/ 를 참조하십시오.

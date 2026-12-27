@@ -16,12 +16,12 @@ ClickHouse 命令行客户端 (`clickhousectl`，别名 `chctl`) 支持通过终
 * **服务：** 创建、扩缩容、启动和停止 ClickHouse Cloud 服务，为其启用删除保护，将其连接设置写入 `.env` 文件，并通过查询 API 或在交互式 `clickhouse client` 会话中对其执行 SQL。
 * **[Managed Postgres](/zh/products/managed-postgres/overview)：** 创建 Postgres 服务、只读副本和时间点恢复，并修改其配置。
 * **[ClickPipes](/zh/integrations/clickpipes/home)：** 从对象存储、Kafka、Kinesis、Pub/Sub、Postgres、MySQL、MongoDB 和 BigQuery 摄取数据。
-* **[ClickStack](/zh/clickstack/overview)：** 在 [Self-managed ClickHouse Observability](/zh/clickstack/self-configured/deployment/managed) 服务上管理数据源、仪表盘、告警、Webhook、保存的搜索和角色。
+* **[ClickStack](/zh/clickstack/overview)：** 在 [Self-managed ClickHouse Observability](/zh/clickstack/self-configured/deployment/managed) 服务上管理数据源、仪表盘、告警、Webhook、保存的搜索、角色和应用 (Beta) 。
 * **用户自定义函数：** 在本地测试可执行 UDF，然后将其部署到云服务。
 * **备份：** 列出备份、修改备份计划，以及将备份恢复到新服务。
-* **组织访问：** 管理组织、成员、邀请、API 密钥和活动日志。
+* **组织访问：** 管理组织、成员、邀请、API 密钥、限定作用域的短期 API 密钥 (`cloud access`) 和活动日志。
 
-服务相关命令位于 `clickhousectl cloud clickhouse` 下，可简写为 `cloud ch`。运行 `clickhousectl cloud <command> --help` 可查看任意命令的参数及其所需的 API key 权限。
+服务相关命令位于 `clickhousectl cloud clickhouse` 下，可简写为 `cloud ch`。运行 `clickhousectl cloud <command> --help` 可查看任意命令的标志及其所需的 API key 权限。
 
 ## 安装 {#installation}
 
@@ -33,43 +33,51 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 ## 身份验证 {#authentication}
 
-通过浏览器 OAuth 登录仅具有只读权限。如需创建或更改资源，必须使用 [API key](/zh/products/cloud/features/admin-features/api/openapi)，且该 API key 所关联的角色须具备执行相应更改的权限。
+浏览器 OAuth 登录为**只读**模式；此外，少数仅支持 API key 的路由 (例如 `cloud clickstack`) 即使只是读取也需要 API key (使用 OAuth 时，这些命令会在发送请求前以退出码 `4` 退出) 。如需创建或更改资源，则需要具有相应角色的 [API key](/zh/products/cloud/features/admin-features/api/openapi)。
 
 ```bash
 # Read-only: OAuth device flow in your browser
 clickhousectl cloud auth login
 
-# Read and write: prompts for the API key and secret, keeping the secret out of shell history
-clickhousectl cloud auth login --interactive
+# List organizations, then pin one for this project
+clickhousectl cloud org list
+clickhousectl cloud use --org <ID_OR_NAME>
 
-# Alternative for scripts
-clickhousectl cloud auth login --api-key <key> --api-secret <secret>
+# Read and write: request a short-lived, browser-approved scoped API key
+clickhousectl cloud access request --purpose "Create analytics service"
+
+# Or save an existing API key without placing its secret in shell history
+clickhousectl cloud auth login --interactive
 ```
 
-登录时会验证凭证并输出当前身份。您可以随时运行 `clickhousectl cloud auth whoami` 查看当前身份。如果您属于多个组织，请在 Cloud 命令中添加 `--org-id <org-id>` (或 `--org-name <name>`) 。在 CI 环境中，无需登录，只需设置 `CLICKHOUSE_CLOUD_API_KEY` 和 `CLICKHOUSE_CLOUD_API_SECRET` 即可。有关凭证的优先级以及如何登出，请参阅[身份验证](/zh/concepts/features/interfaces/cli#authentication)。
+所有组织级别的 Cloud 命令都必须指定组织：可以在命令中传入 `--org <ID_OR_NAME>` (UUID 或完整名称) ，也可以使用 `clickhousectl cloud use --org <ID_OR_NAME>` 为项目固定一个组织。即使你的凭证只能访问一个组织，命令行客户端也不会自动识别组织。你还可以使用 `cloud use --clickhouse <ID_OR_NAME>` 或 `--postgres <ID_OR_NAME>` 固定一个服务 (但对于 `delete`、`stop` 和 `reset-password` 等具有破坏性或会造成中断的命令，仍需通过命令行选项显式指定服务) 。
+
+在 CI 中，无需登录，只需在环境中 (或在本地被 git 忽略的 `.env` 文件中) 设置 `CLICKHOUSE_CLOUD_API_KEY` 和 `CLICKHOUSE_CLOUD_API_SECRET` 即可。你可以随时使用 `clickhousectl cloud auth status` 或 `clickhousectl cloud auth whoami` 查看当前活跃的凭证。有关凭证优先次序和注销的说明，请参阅[身份验证](/zh/concepts/features/interfaces/cli#authentication)。
 
 ## 示例 {#examples}
+
+以下示例假定您已通过 `clickhousectl cloud use --org <ID_OR_NAME>` 固定了组织 (否则请传入 `--org <ID_OR_NAME>`) 。`--clickhouse`、`--postgres` 等选择器标志既可接受资源 ID，也可接受资源的确切名称。
 
 ### 创建并查询服务 {#create-and-query-a-service}
 
 ```bash
-# Create a service. The initial password is shown only once, so --dotenv
-# writes it and the connection settings to .env.local.
+# Create a service and wait until it is running. The initial password is shown
+# only once, so --dotenv writes it and the connection settings to .env.local.
 # Omitting --ip-allow allows all addresses (0.0.0.0/0).
 clickhousectl cloud clickhouse create --name analytics \
   --provider aws --region us-east-1 \
   --ip-allow '203.0.113.10/32=Office' \
-  --dotenv .env.local
+  --dotenv .env.local \
+  --wait
 
-# Look up the service ID, then run SQL over the Query API
-CH_ID=$(clickhousectl cloud clickhouse get --name analytics --json | jq -r .id)
-clickhousectl cloud clickhouse query "$CH_ID" --query "SELECT version()"
+# Run SQL over the Query API
+clickhousectl cloud clickhouse query --clickhouse analytics --query "SELECT version()"
 
 # Open an interactive clickhouse client session
-clickhousectl cloud clickhouse client "$CH_ID"
+clickhousectl cloud clickhouse client --clickhouse analytics
 ```
 
-创建命令会在服务进入运行状态之前返回。请轮询 `clickhousectl cloud clickhouse get "$CH_ID"`，直到 `state` 变为 `running`。对于已有服务，`clickhousectl cloud clickhouse dotenv "$CH_ID" --local` 会将相同的设置写入 `.env.local`，但不包含密码。如需保护生产环境中的服务，可使用 `clickhouse update "$CH_ID" --deletion-protection true` 启用删除保护；此后 `clickhouse delete` 将拒绝删除该服务，直到您设置 `--deletion-protection false` 为止。
+`--wait` 会一直阻塞，直到 `state` 变为 `running` (上限由 `--wait-timeout` 控制，默认为 600 s) 。如果省略 `--wait`，创建命令会在请求被接受后立即返回，您可以轮询 `clickhousectl cloud clickhouse get --clickhouse analytics`，直到 `state` 变为 `running`。对于已有服务，`clickhousectl cloud clickhouse dotenv --clickhouse analytics --local` 会将相同的设置写入 `.env.local`，但不包含密码。如需保护生产环境中的服务，可使用 `clickhousectl cloud clickhouse update --clickhouse analytics --deletion-protection true` 启用删除保护；此后 `cloud clickhouse delete` 将拒绝删除该服务，直到您设置 `--deletion-protection false` 为止。
 
 使用 API key 时，如果您的 key 尚未绑定到该服务的查询 API 端点，`clickhouse query` 会将其添加到该端点，必要时还会创建该端点；此过程不会创建新的 key。如果希望在这种情况下直接报错，请传入 `--no-auto-enable`。只读 key 无法自行绑定，因此需要先用一个具有写入权限的 key 完成一次绑定。使用 OAuth 时，`clickhouse query` 仅运行只读的 `SELECT` 语句。查询 API 大约 30 秒后会超时，且每个请求只能运行一条语句，因此对于长时间运行的查询、脚本和批量加载，请使用 `cloud clickhouse client`。该命令会通过原生 TLS 打开 `clickhouse client`，并通过浏览器以您的 Cloud 用户身份登录，无需服务密码。使用该命令需要本地已安装 ClickHouse 25.12 或更高版本 (`clickhousectl local install latest`) ，并且需要有人在浏览器端完成操作。
 
@@ -78,35 +86,35 @@ clickhousectl cloud clickhouse client "$CH_ID"
 ```bash
 clickhousectl cloud postgres create --name app-db \
   --provider aws --region us-east-1 --size c6gd.xlarge --pg-version 18 \
-  --ip-allow '203.0.113.10/32:5432=Office'
-clickhousectl cloud postgres get <postgres-id>
-clickhousectl cloud postgres certs get <postgres-id> --output ca.pem
+  --ip-allow '203.0.113.10/32:5432=Office' --wait
+clickhousectl cloud postgres get --postgres app-db
+clickhousectl cloud postgres certs get --postgres app-db --output ca.pem
 ```
 
-只有 `create` 命令会返回密码和连接字符串，请务必妥善保存。如果省略 `--ip-allow`，端口 5432 和 6432 将对所有地址开放。等待 `state` 变为 `running` 后，即可使用 CA 证书通过 `psql` 进行连接。
+只有 `create` 命令会返回密码和连接字符串，请务必妥善保存 (在人类可读模式下，这些信息会在 `--wait` 开始之前输出) 。如果省略 `--ip-allow`，端口 5432 和 6432 将对所有地址开放。`state` 变为 `running` 后，即可使用 CA 证书通过 `psql` 进行连接。
 
 ### 检查 ClickPipes、ClickStack 和备份 {#inspect-clickpipes-clickstack-and-backups}
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID"
-clickhousectl cloud clickstack source list <clickstack-service-id>
-clickhousectl cloud backup list "$CH_ID"
+clickhousectl cloud clickpipe list --clickhouse analytics
+clickhousectl cloud backup list --clickhouse analytics
+clickhousectl cloud clickstack source list --clickhouse <clickstack-id-or-name>
 ```
 
-这些只读命令支持 OAuth 认证。创建 ClickPipe 或修改 ClickStack 资源则需要使用 API key，详见下方的代码仓库指南。
+`cloud clickpipe list` 和 `cloud backup list` 支持 OAuth 认证；创建或修改 ClickPipes 则需要使用 API key。所有 `cloud clickstack` 命令 (包括 `source list` 等只读命令) 都需要 API key，因为 ClickStack API 不接受 OAuth (使用 OAuth 认证时，命令行客户端会在发送请求之前以退出码 `4` 退出) 。详见下方的代码仓库指南。
 
 ### 部署用户自定义函数 {#deploy-a-user-defined-function}
 
 ```bash
 # Uploads clickhouse/udfs/my_udf/, waits for the build, then attaches that version to the service
-clickhousectl cloud udf deploy my_udf --service "$CH_ID"
+clickhousectl cloud udf deploy --udf my_udf --clickhouse analytics
 ```
 
-请先针对本地服务器运行 `clickhousectl local udf deploy my_udf`，对该函数进行测试。
+`cloud udf deploy` 始终会在 `--wait-timeout` (默认 600 s) 时限内等待构建、可能发生的唤醒以及部署完成。请先针对本地服务器运行 `clickhousectl local udf deploy my_udf`，对该函数进行测试。
 
 ## JSON 输出与编程智能体 {#json-output}
 
-Cloud 命令支持 `--json` 参数；命令行客户端在检测到编程智能体时，会自动切换为 JSON 输出。此时 `cloud clickhouse query` 默认采用 `JSONEachRow` 格式，因此需要解析其输出的脚本应显式指定 `--format`，例如 `--format TabSeparated`。详见 [JSON 输出](/zh/concepts/features/interfaces/cli#json-output)和[退出码](/zh/concepts/features/interfaces/cli#exit-codes)。可通过 `clickhousectl skills` 安装 ClickHouse agent skills。
+Cloud 命令支持 `--json`；当命令行客户端检测到编程智能体时，会自动选择 JSON 格式 (设置 `CLICKHOUSECTL_AUTO_JSON=0` 可禁用此行为) 。此时，`cloud clickhouse query` 的默认输出格式为 `JSONEachRow`，因此需要解析其输出的脚本应传入 `--format`，例如 `--format TabSeparated`。异步命令支持 `--wait` (等待时长受 `--wait-timeout` 限制) ；也可以省略该参数，改为轮询 `--json` 输出中返回的 `next` 命令。编程智能体可以通过 `clickhousectl cloud access request --purpose "..."` 申请经浏览器批准的短期写入密钥，从而无需处理长期有效的机密凭据。请参阅 [JSON 输出](/zh/concepts/features/interfaces/cli#json-output)和[退出码](/zh/concepts/features/interfaces/cli#exit-codes)。使用 `clickhousectl skills` 安装官方 ClickHouse agent skills。
 
 ## 了解更多 {#learn-more}
 

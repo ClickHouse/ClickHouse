@@ -1,0 +1,128 @@
+---
+slug: /use-cases/observability/clickstack/demo-days/2026/2026-12-10
+title: 'Demo days - 2026-12-10'
+sidebarTitle: '2026-12-10'
+description: 'ClickStack dias de demonstração de 2026-12-10'
+doc_type: 'guide'
+keywords: ['ClickStack', 'Demo days']
+---
+
+## Melhorias nos aplicativos de observabilidade antes do Beta {#observability-apps-improvements-ahead-of-beta}
+
+*Demonstração por [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Um conjunto de mudanças, em sua maioria pequenas, nos aplicativos de observabilidade antes do Beta. Para uma visão geral do que são os Apps e para que servem, consulte [Announcing aplicativos de observabilidade in beta](https://clickhouse.com/blog/announcing-observability-apps-in-beta).
+
+A checklist de primeiros passos agora inclui a tarefa **Build an app**. Se a IA generativa ainda não estiver habilitada, a tarefa leva você à página de listagem de Apps, onde você descobre como ativá-la. Depois de habilitada, a tarefa inicia uma compilação usando um dos novos prompts integrados.
+
+Esses prompts incluem uma visão geral do sistema, **Apps guide &amp; ideas** e **Service and infrastructure map**. O guia monta uma visão geral do que os Apps podem fazer e, em seguida, sugere apps que você pode criar com seus próprios dados, com prompts reutilizáveis.
+
+Agora os Apps podem copiar para a área de transferência. Antes, o sandbox bloqueava chamadas à função de área de transferência do navegador. Aplicamos um patch à função de cópia existente de `window` para oferecer suporte a isso sem abrir mão do sandbox. Uma notificação é exibida sempre que um app copia algo, para que ele não possa colocar nada silenciosamente na sua área de transferência em segundo plano. Apps existentes que usam a função padrão de área de transferência funcionarão sem alterações.
+
+Se você sair da página enquanto um app estiver sendo compilado, agora receberá uma notificação quando ele estiver pronto, em qualquer parte do produto, com um link de volta para o app.
+
+Também é possível expandir um prompt curto antes da compilação. A varinha mágica o envia ao agente, que retorna um prompt mais específico que você pode editar. É um modo de planejamento leve, que ainda está sendo aprimorado. Se a caixa estiver vazia, ela gera um prompt a partir de um conjunto de ideias e temas. A ideia foi do Javier.
+
+Antes, se a API reiniciasse durante uma compilação, a compilação era interrompida e era preciso enviar o prompt novamente. Agora as compilações fazem retentativas no cliente. Se você ainda estiver na página da compilação, ela é reiniciada automaticamente. O progresso é perdido, já que o contexto se perde e nada parcial é persistido, mas você não precisa fazer nada.
+
+Se você saiu da página, ou se outra pessoa estiver vendo uma compilação que falhou, há um botão **Try Again**. Se a nova tentativa for feita por alguém que não enviou o prompt, o chat registra isso. O agente também é informado sobre quem enviou o prompt, quem fez a nova tentativa e se algum estado parcial foi gravado no app durante a execução que falhou, para não aplicar as mesmas edições duas vezes.
+
+**PRs relacionados:** [#3929](https://github.com/ClickHouse/ClickStack/pull/3929) Adiciona um ponto de extensão para as tarefas da checklist de configuração inicial. Não há PRs no repositório de código aberto, pois os Apps fazem parte do ClickHouse Observability. O #3929 é relacionado e trata da parte da checklist: ele move a lista de tarefas de configuração inicial para um ponto de extensão, para que uma compilação downstream possa adicionar uma tarefa de produto como “Build an app” sem precisar editar ao mesmo tempo os ids das tarefas, o registro de tarefas e o hook de conclusão.
+
+## Filtros ad hoc para fatias de pizza e barras {#ad-hoc-filters-for-pie-slices-and-bars}
+
+*Demonstração por [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=286" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Já era possível clicar em um valor de um painel do dashboard para transformá-lo em um filtro ad hoc em resultados de busca, células de tabela e séries de gráficos temporais. Agora, gráficos de pizza e gráficos de barras categóricos oferecem a mesma interação. Ao clicar em uma fatia ou barra, uma dica de ferramenta é fixada com a opção **Filter for this series** e, para grupos de chave única, **Exclude this series**.
+
+As ações só aparecem quando um filtro ad hoc se aplica ao bloco e a fatia ou barra pode ser representada com exatidão. Se a consulta agrupar por algo que não está no rótulo, como um group-by numérico ou `DateTime`, filtrar apenas pelo rótulo poderia retornar mais do que a fatia ou barra selecionada; por isso, as ações não são exibidas.
+
+Fatias PromQL agora são filtradas pelos seus labels reais. Antes, reduzir uma consulta de intervalo a um valor por série descartava `promqlSeriesLabels`, deixando apenas `__name__` disponível para filtragem. Agora, a redução mantém esses labels, como já acontecia nos gráficos de linhas.
+
+**PRs relacionados:** [#3922](https://github.com/ClickHouse/ClickStack/pull/3922) Filtrar fatias de gráficos de pizza e barras de gráficos de barras em filtros ad hoc do dashboard
+
+## Acesso por chave de API para o ClickHouse Observability {#api-key-access-for-clickhouse-observability}
+
+*Demonstração por [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=316" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+O servidor MCP do ClickStack agora oferece suporte ao ClickHouse Observability com chaves de API. Antes, ele funcionava apenas com o ClickStack autogerenciado, que apresentamos aqui há algumas semanas.
+
+Para começar, abra a seção de agentes da sua instância do ClickHouse Observability e crie uma chave de API. Agora é possível habilitar o endpoint de consulta genérico, que vinha impedindo a implantação gradual, e anexá-lo à chave. A partir daí, as consultas são executadas por meio dessa chave.
+
+O recurso já está disponível, então experimente na sua própria instância.
+
+Na sequência, publicamos um [guia prático para criar um agente de SRE com IA headless](https://clickhouse.com/blog/building-headless-ai-sre-agents-with-clickstack-mcp-api-keys) usando uma chave de API. O agente investiga os alertas assim que eles disparam, compartilha suas conclusões no Slack e cria um aplicativo de observabilidade para a investigação.
+
+**PRs relacionados:** [#3869](https://github.com/ClickHouse/ClickStack/pull/3869) Permite restringir as chaves de API da organização ao MCP ou à External API. Não há alterações no repositório de código aberto: trata-se do gerenciamento de chaves no lado da nuvem para o ClickHouse Observability. O #3869 é correlato e trata do modelo de chaves descrito aqui: uma chave de API da organização pode ser criada apenas para o MCP ou apenas para a External API, de modo que uma chave entregue a um agente não consiga também chamar `/api/v2` e ler conexões que as ferramentas MCP ocultam de propósito. Uma chave usada na interface errada recebe um 403 com um motivo, em vez de um 401.
+
+## Dashboard de uso com limites de ingestão e alertas {#usage-dashboard-with-ingestion-limits-and-alerts}
+
+*Demonstração por [@nohupped](https://github.com/nohupped)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=371" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Esta é a primeira versão de um dashboard de uso e dos alertas que o acompanham, que dão visibilidade sobre o volume de ingestão sem que você precise esperar pela fatura.
+
+O uso é reportado por mês civil, e não por mês de faturamento. As datas de faturamento ainda não estão disponíveis no plano de controle, por isso, no momento, exibimos o mês civil.
+
+O dashboard é provisionado quando o ClickStack é provisionado para uma equipe e é rotulado como dashboard do sistema, o que o torna read-only. Não é possível alterar os blocos nem as métricas usadas pelos alertas, mas você pode configurar os próprios alertas.
+
+Há cinco blocos. **Logs ingeridos** mostra o tamanho de ingestão dos coletores em bytes, filtrado para logs, com limites em KB, MB, GB ou TB. Como não há volume em bytes disponível para métricas, esse bloco contabiliza os pontos de dados ingeridos usando uma métrica que o coletor já expõe. Seus limites são expressos em milhões ou bilhões de pontos de dados.
+
+Os alertas usam o mesmo módulo de alerta de qualquer outro dashboard salvo. O formulário permite definir um limite diário, um limite mensal ou ambos, cada um com sua própria unidade. Você pode alterar ou remover qualquer um dos limites, e as notificações são enviadas para os mesmos canais de e-mail e webhook dos demais alertas.
+
+O controle de tempo ganhou uma nova opção, **Este mês**, para o mês civil atual. Os alertas só podem ser configurados com esse intervalo selecionado; para outros intervalos, os controles ficam desabilitados, de modo que não é possível definir um limite enquanto se visualiza um mês já encerrado.
+
+Seu feedback é bem-vindo no chat ou no PR, inclusive sobre qualquer coisa que você acha que deveria funcionar de outra forma.
+
+**PRs relacionados:** nenhum encontrado no repositório de código aberto. O dashboard é provisionado com o ClickHouse Observability, e sua primeira versão ainda estava em revisão no momento da demonstração
+
+## Pesquisas salvas mantêm seu intervalo de tempo {#saved-searches-keep-their-time-range}
+
+*Demonstração por [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=679" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+Antes, ao salvar uma pesquisa durante o acompanhamento em tempo real da última hora, ela era reaberta com 15 minutos, o padrão do acompanhamento em tempo real. Agora, uma pesquisa salva guarda o intervalo com que foi salva. É uma mudança pequena, mas que várias pessoas haviam pedido.
+
+Se o intervalo salvo for compatível com o acompanhamento em tempo real (de 1 minuto a 6 horas), a pesquisa é aberta em acompanhamento em tempo real com esse intervalo. Um intervalo maior é aberto como os últimos N até o momento atual, com o acompanhamento em tempo real desativado, seguindo a mesma abordagem que os dashboards adotam com `savedDateRange`. Um link que já especifica um intervalo de tempo, como o link de um alerta, continua tendo precedência.
+
+Somente intervalos relativos, como “os últimos N”, são armazenados. Uma janela no passado selecionada no histograma não é salva, e atualizar uma pesquisa a partir dela mantém o intervalo armazenado anteriormente. O modal de salvamento mostra com qual intervalo a pesquisa será aberta.
+
+Esta é uma contribuição de código aberto de [@Asheesh7298](https://github.com/Asheesh7298). Ainda há algumas pendências: a API externa v2, o MCP e a CLI ainda não oferecem suporte ao campo, e o intervalo não permanece relativo na URL após a abertura, então um link copiado continua usando uma janela fixa.
+
+**PRs relacionados:** [#3593](https://github.com/ClickHouse/ClickStack/pull/3593) Abrir pesquisas salvas com um intervalo de tempo padrão salvo
+
+## Endpoint da UE do PagerDuty {#pagerduty-eu-endpoint}
+
+*Demonstração por [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=726" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+A integração com o PagerDuty agora pode enviar dados para o endpoint da UE do PagerDuty. Antes, apenas o endpoint dos EUA estava disponível, o que não funciona com contas da UE e, por isso, inviabilizava a integração para uma boa parte dos clientes da UE.
+
+É uma mudança simples, e já está disponível para os usuários.
+
+**PRs relacionados:** nenhum encontrado no repositório de código aberto; esta é uma mudança na integração gerenciada com o PagerDuty
+
+## Barra lateral de configurações com busca {#settings-sidebar-with-search}
+
+*Demonstração por [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=752" title="Reprodutor de vídeo do YouTube" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+As configurações da equipe deixaram de ficar em seis abas e passaram para uma barra lateral, com as configurações agrupadas em Dados, Equipe, Alertas e Desenvolvedor. Cada configuração agora tem sua própria página, o que facilita saber onde cada item fica.
+
+A caixa de busca procura correspondências em nomes de páginas, descrições e palavras-chave, além de configurações registradas dentro de cada página. Por exemplo, buscar `parallelize` abre as configurações de consulta, rola até **Parallelize queries when possible** e destaca essa opção.
+
+As chaves de API de ingestão, pessoais e da organização agora ficam reunidas em uma única página de chaves de API, com links para a Referência da API Cloud e para a documentação do Provedor Terraform. Abaixo de 860px, um seletor com busca substitui a barra lateral. Os links `?tab=` existentes e as âncoras de seção redirecionam para a página correspondente, então os favoritos continuam funcionando.
+
+As configurações também podem ser acessadas pelo Cmd+K, que Mike integrou uma semana antes. Novas páginas ainda precisam ser adicionadas manualmente a esse menu, então ainda há trabalho a fazer para que os componentes se tornem detectáveis automaticamente à medida que novas configurações forem adicionadas.
+
+**PRs relacionados:** [#3707](https://github.com/ClickHouse/ClickStack/pull/3707) Encontrar configurações e preferências pelo menu Cmd+K, [#3820](https://github.com/ClickHouse/ClickStack/pull/3820) Barra lateral de configurações da equipe com busca e uma página por configuração

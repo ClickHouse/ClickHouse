@@ -7,9 +7,7 @@ title: '設定'
 doc_type: 'reference'
 ---
 
-<div id="connection-settings">
-  ## 接続設定
-</div>
+## 接続設定 {#connection-settings}
 
 <Tip>
   各オプションの詳細な説明、デフォルト値、DSN パラメータ、ベストプラクティス、トラブルシューティングについては、[Configuration Reference](/ja/integrations/language-clients/go/config-reference) を参照してください。
@@ -19,7 +17,7 @@ doc_type: 'reference'
 
 | Parameter              | Type                                               | Default            | Description                                                                                                                                                                    |
 | ---------------------- | -------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Protocol`             | `Protocol`                                         | `Native`           | 転送プロトコル: `Native` (TCP) または `HTTP`。詳しくは [TCP vs HTTP](#tcp-vs-http) を参照してください。                                                                                                 |
+| `Protocol`             | `Protocol`                                         | `Native`           | 転送プロトコル: `Native` (TCP) または `HTTP`。詳しくは [TCPとHTTPの比較](#tcp-vs-http) を参照してください。                                                                                                 |
 | `Addr`                 | `[]string`                                         | —                  | `host:port` 形式のアドレスを格納したスライス。複数ノードについては [複数のノードへの接続](#connecting-to-multiple-nodes) を参照してください。                                                                                 |
 | `Auth`                 | `Auth`                                             | —                  | 認証情報 (`Database`、`Username`、`Password`) 。詳しくは [認証](#authentication) を参照してください。                                                                                                 |
 | `TLS`                  | `*tls.Config`                                      | `nil`              | TLS 設定。`nil` 以外の値を指定すると TLS が有効になります。詳しくは [TLS](#using-tls) を参照してください。                                                                                                         |
@@ -27,7 +25,7 @@ doc_type: 'reference'
 | `DialTimeout`          | `time.Duration`                                    | `30s`              | 新しい接続を開く際の最大待機時間。アイドル状態になっている可能性がある ClickHouse Cloud サービスに接続する場合は、`1m`～`2m` に引き上げてください。詳しくは [Timeouts](/ja/integrations/language-clients/go/config-reference#timeouts) を参照してください。 |
 | `MaxOpenConns`         | `int`                                              | `MaxIdleConns + 5` | 同時にオープンできる接続の最大数。                                                                                                                                                              |
 | `MaxIdleConns`         | `int`                                              | `5`                | 接続プール内に保持するアイドル接続の数。                                                                                                                                                           |
-| `ConnMaxLifetime`      | `time.Duration`                                    | `1h`               | プールされた接続の最大存続時間。詳しくは [接続プーリング](#connection-pooling) を参照してください。                                                                                                                 |
+| `ConnMaxLifetime`      | `time.Duration`                                    | `1h`               | プールされた接続の最大存続期間。詳しくは [接続プーリング](#connection-pooling) を参照してください。                                                                                                                 |
 | `ConnOpenStrategy`     | `ConnOpenStrategy`                                 | `ConnOpenInOrder`  | `Addr` からノードを選択する戦略。詳しくは [複数のノードへの接続](#connecting-to-multiple-nodes) を参照してください。                                                                                                |
 | `BlockBufferSize`      | `uint8`                                            | `2`                | 並列にデコードするブロック数。値を大きくするとスループットは向上しますが、その分メモリ使用量も増えます。コンテキスト経由でクエリごとに上書きできます。                                                                                                    |
 | `Settings`             | `Settings`                                         | —                  | すべてのクエリに適用される ClickHouse settings の map。個々のクエリでは [context](/ja/integrations/language-clients/go/clickhouse-api#using-context) を介して上書きできます。                                        |
@@ -43,6 +41,8 @@ doc_type: 'reference'
 | `HttpMaxConnsPerHost`  | `int`                                              | —                  | 基盤となる `http.Transport` の `MaxConnsPerHost` を上書きします (HTTP トランスポートのみ) 。                                                                                                          |
 | `TransportFunc`        | `func(*http.Transport) (http.RoundTripper, error)` | —                  | カスタム HTTP トランスポートファクトリ。必要な項目だけを上書きできるよう、デフォルトのトランスポートが渡されます (HTTP トランスポートのみ) 。                                                                                                 |
 | `HTTPProxyURL`         | `*url.URL`                                         | —                  | すべてのリクエストに使用される HTTP プロキシ URL (HTTP トランスポートのみ) 。                                                                                                                               |
+
+この例ではローカルサーバーに平文で接続しています。リモートサーバーに接続する場合は TLS を使用してください。詳しくは [TLS](#using-tls) を参照してください。
 
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -81,9 +81,7 @@ if err != nil {
 
 [完全なサンプル](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/connect_settings.go)
 
-<div id="using-tls">
-  ## TLS
-</div>
+## TLS {#using-tls}
 
 低レベルでは、すべてのクライアント接続メソッド (`DSN/OpenDB/Open`) で、安全な接続を確立するために [Go tls package](https://pkg.go.dev/crypto/tls) が使用されます。Options 構造体に non-nil の `tls.Config` ポインターが含まれている場合、クライアントは TLS を使用することを認識します。
 
@@ -97,14 +95,14 @@ if err != nil {
     return err
 }
 t := &tls.Config{}
-caCert, err := ioutil.ReadFile(path.Join(cwd, "../../tests/resources/CAroot.crt"))
+caCert, err := os.ReadFile(path.Join(cwd, "../../tests/resources/CAroot.crt"))
 if err != nil {
     return err
 }
 caCertPool := x509.NewCertPool()
 successful := caCertPool.AppendCertsFromPEM(caCert)
 if !successful {
-    return err
+    return errors.New("no CA certificate found in CAroot.crt")
 }
 t.RootCAs = caCertPool
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -128,7 +126,9 @@ fmt.Println(v.String())
 
 [完全なサンプル](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/ssl.go)
 
-通常、この最小限の `TLS.Config` で ClickHouse サーバーのセキュアなネイティブポート (通常は 9440) に接続するには十分です。ClickHouse サーバーに有効な証明書 (有効期限切れ、ホスト名の不一致、公開されている信頼済みルート認証局による署名がない、など) がない場合は、`InsecureSkipVerify` を `true` にすることもできますが、これは強く非推奨です。
+通常、この最小限の `TLS.Config` で ClickHouse サーバーのセキュアなネイティブポート (通常は 9440) に接続するには十分です。DSN に `secure=true` を指定せず、`TLS` 設定も行わない場合、接続は平文となり、データもパスワードも暗号化されません。ネイティブプロトコルでは、カスタムの `DialContext` がクライアントによる TLS ダイアルに置き換わります。クライアントは `DialContext` が返す接続に `TLS` を適用しないため、ダイアラー側で TLS 接続を確立する必要があります (例: `tls.Dialer` を使用)。HTTP の場合は、`DialContext` から通常の (非 TLS) 接続を返してください。TLS はクライアント側で付加されます。
+
+`InsecureSkipVerify: true` (または DSN の `skip_verify=true`) は、ローカルでのテストに限って設定してください。この設定はサーバー証明書のチェックを無効にするため、クライアントはネットワーク経路上の攻撃者による証明書も含め、あらゆる証明書を受け入れてしまいます。プライベート認証局が署名したサーバー証明書を使用する場合は、上記の例のように、その CA を `RootCAs` に追加してください。
 
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -139,6 +139,7 @@ conn, err := clickhouse.Open(&clickhouse.Options{
         Password: env.Password,
     },
     TLS: &tls.Config{
+        // For local tests only.
         InsecureSkipVerify: true,
     },
 })
@@ -152,9 +153,38 @@ v, err := conn.ServerVersion()
 
 追加のTLSパラメータが必要な場合は、アプリケーションコードで `tls.Config` 構造体の必要なフィールドを設定する必要があります。これには、特定の暗号スイートの指定、特定のTLSバージョン (1.2 や 1.3 など) の強制、内部CA証明書チェーンの追加、ClickHouse サーバー で必要な場合のクライアント証明書 (および秘密鍵) の追加、さらに高度なセキュリティ構成で利用されるその他の大半のオプションが含まれます。
 
-<div id="authentication">
-  ## 認証
-</div>
+### ポスト量子 TLS {#post-quantum-tls}
+
+TLS を有効にすると、クライアントは TLS 1.3 でハイブリッド型のポスト量子鍵交換 `X25519MLKEM768` をデフォルトで提示します。特別な設定は不要です。クライアントには Go 1.26 以降が必要です。Go の `crypto/tls` パッケージは、Go 1.24 以降で `X25519MLKEM768` をデフォルトで提示し、Go 1.26 以降では `SecP256r1MLKEM768` と `SecP384r1MLKEM1024` も提示します。ClickHouse はバージョン 25.11 (25.8 長期サポートリリースでは 25.8.23) 以降で `X25519MLKEM768` をサポートしています。サーバーの前段で TLS接続を終端するプロキシやロードバランサーがある場合は、それらがサポートする鍵交換でネゴシエートされます。[ClickHouse はポスト量子暗号を使用していますか?](/ja/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography) を参照してください。
+
+クライアントは `X25519` などの従来型のグループも提示します。そのため、ハイブリッドグループをサポートしないサーバーにも接続できます。その場合、サーバーは従来型のグループを選択します。
+
+以下の設定を行うと、ハイブリッド鍵交換が無効になります。
+
+* `tls.Config.CurvePreferences` に空でないリストを指定した場合。クライアントはリスト内のグループのみを提示します。ポスト量子鍵交換を維持するには、`tls.X25519MLKEM768` を追加してください。ポスト量子鍵交換をサポートしないサーバーにも接続する場合は、`tls.X25519`、`tls.CurveP256`、`tls.CurveP384` など、サーバーがサポートする従来型のグループも追加してください。従来型のグループが `tls.X25519` だけのリストでは、`P-256` または `P-384` のみをサポートするサーバーへの接続が `tls: handshake failure` で失敗します。リスト内の順序は影響しません。Go は独自の順序を使用します。
+* `tls.Config.MaxVersion` を `tls.VersionTLS13` より低く設定した場合。ハイブリッド鍵交換は TLS 1.3 でのみ利用できます。
+* `GODEBUG` の設定 `tlsmlkem=0` および `tlssecpmlkem=0`。これらを `CurvePreferences` と併用した場合の動作は Go のバージョンによって異なります。`crypto/tls` のドキュメントを参照してください。
+
+詳細については、[`tls.Config.CurvePreferences`](https://pkg.go.dev/crypto/tls#Config.CurvePreferences) を参照してください。
+
+ハイブリッド鍵交換をサポートしないサーバーへの接続を拒否するには、次のように設定します。
+
+```go
+TLS: &tls.Config{
+    MinVersion: tls.VersionTLS13,
+    CurvePreferences: []tls.CurveID{
+        tls.X25519MLKEM768,
+        tls.SecP256r1MLKEM768,
+        tls.SecP384r1MLKEM1024,
+    },
+},
+```
+
+この設定では、ハイブリッドグループに対応していないサーバーへの接続は `tls: handshake failure` エラーで失敗します。`Open` の時点では接続は行われず、エラーは最初の `Ping` またはクエリの実行時に発生します。
+
+平文の接続 (デフォルト、ポート 9000 および 8123) では、鍵交換も暗号化も行われません。
+
+## 認証 {#authentication}
 
 接続情報でユーザー名とパスワードを指定するには、Auth 構造体を指定します。
 
@@ -176,9 +206,7 @@ v, err := conn.ServerVersion()
 
 [完全なサンプル](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/auth.go)
 
-<div id="connecting-to-multiple-nodes">
-  ## 複数のノードへの接続
-</div>
+## 複数のノードへの接続 {#connecting-to-multiple-nodes}
 
 複数のアドレスは、`Addr` 構造体で指定できます。
 
@@ -232,9 +260,7 @@ if err != nil {
 
 [完全な例](https://github.com/ClickHouse/clickhouse-go/blob/1c0d81d0b1388dbb9e09209e535667df212f4ae4/examples/clickhouse_api/multi_host.go#L50-L67)
 
-<div id="connection-pooling">
-  ## 接続プーリング
-</div>
+## 接続プーリング {#connection-pooling}
 
 クライアントは接続プールを維持し、必要に応じてクエリ間で接続を再利用します。同時に使用される接続数の上限は `MaxOpenConns` で、プールに保持するアイドル接続数の上限は `MaxIdleConns` で制御されます。クライアントはクエリを実行するたびにプールから接続を取得し、再利用できるよう実行後にプールへ返します。接続はバッチの存続期間中使用され、`Send()` で解放されます。
 
@@ -244,9 +270,7 @@ if err != nil {
 
 接続プーリングは、Native (TCP) と HTTP プロトコルの両方で有効です。
 
-<div id="logging">
-  ## ログ
-</div>
+## ログ {#logging}
 
 クライアントは、`Options` の `Logger` フィールドを使用して、Go 標準の `log/slog` パッケージによる構造化ログをサポートしています。従来の `Debug` フィールドと `Debugf` フィールドは非推奨ですが、後方互換性のため引き続き利用できます (優先順位: `Debugf` &gt; `Logger` &gt; no-op) 。
 
@@ -291,9 +315,7 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 
 [完全なサンプル](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/logger_test.go)
 
-<div id="compression">
-  ## 圧縮
-</div>
+## 圧縮 {#compression}
 
 圧縮方式のサポートは、使用する基盤プロトコルに依存します。ネイティブプロトコルでは、クライアントは `LZ4` と `ZSTD` の圧縮をサポートしています。これはブロック単位でのみ行われます。圧縮を有効にするには、接続に `Compression` 設定を含めます。
 
@@ -342,40 +364,42 @@ if err := batch.Send(); err != nil {
 
 HTTPトランスポートを使用する場合は、`gzip`、`deflate`、`br` といった追加の圧縮方式も利用できます。詳しくは、[Database/SQL API - Compression](/ja/integrations/language-clients/go/database-sql-api#compression) を参照してください。
 
-<div id="tcp-vs-http">
-  ## TCP と HTTP
-</div>
+## TCPとHTTPの比較 {#tcp-vs-http}
 
-トランスポートは config の切り替えひとつで指定でき、このガイドのそれ以外の内容は両方に共通して適用されます。違いは次のとおりです。
+トランスポートは 設定 の切り替えひとつで指定でき、このガイドのそれ以外の内容は両方に共通して適用されます。違いは次のとおりです。
 
-|                                | TCP (ネイティブプロトコル)       | HTTP                                                |
-| :----------------------------- | :--------------------- | :-------------------------------------------------- |
-| **デフォルトポート**                   | 9000 (平文), 9440 (TLS)  | 8123 (平文), 8443 (TLS)                               |
-| **有効化**                        | デフォルト — `Protocol` を省略 | `Protocol: clickhouse.HTTP` または `http://` DSN を使用   |
-| **圧縮**                         | `lz4`, `zstd`          | `lz4`, `zstd`, `gzip`, `deflate`, `br`              |
-| **セッション**                      | 組み込み (常時有効)            | 明示的 — 設定として `session_id` を渡す                        |
-| **HTTP ヘッダー**                  | —                      | `HttpHeaders`, `HttpUrlPath`, `HttpMaxConnsPerHost` |
-| **カスタムトランスポート**                | —                      | `TransportFunc`                                     |
-| **JWT 認証**                     | —                      | `GetJWT` (ClickHouse Cloud HTTPS)                   |
-| **OpenTelemetry (`WithSpan`)** | ✅                      | サーバー側は対応しているが、クライアントはまだ `traceparent` ヘッダーを送信しない    |
+|                                | TCP (ネイティブプロトコル)       | HTTP                                                                                           |
+| :----------------------------- | :--------------------- | :--------------------------------------------------------------------------------------------- |
+| **デフォルトポート**                   | 9000 (平文), 9440 (TLS)  | 8123 (平文), 8443 (TLS)                                                                          |
+| **有効化**                        | デフォルト — `Protocol` を省略 | `Protocol: clickhouse.HTTP` または `http://` DSN を使用 (TLS の場合は `secure=true` を付けた `https://` を使用) |
+| **圧縮**                         | `lz4`, `zstd`          | `lz4`, `zstd`, `gzip`, `deflate`, `br`                                                         |
+| **セッション**                      | 組み込み (常時有効)            | 明示的 — 設定として `session_id` を渡す                                                                   |
+| **HTTP ヘッダー**                  | —                      | `HttpHeaders`, `HttpUrlPath`, `HttpMaxConnsPerHost`                                            |
+| **カスタムトランスポート**                | —                      | `TransportFunc`                                                                                |
+| **JWT 認証**                     | —                      | `GetJWT` (ClickHouse Cloud HTTPS)                                                              |
+| **OpenTelemetry (`WithSpan`)** | ✅                      | サーバー側は対応しているが、クライアントはまだ `traceparent` ヘッダーを送信しない                                               |
 
 いずれかの API を HTTP に切り替えるには:
 
 ```go
-// HTTP経由のClickHouse API
+// ClickHouse API over HTTP
 conn, err := clickhouse.Open(&clickhouse.Options{
-    Addr:     []string{"host:8123"},
+    Addr:     []string{"host:8443"},
     Protocol: clickhouse.HTTP,
-    // ... 認証など
+    TLS:      &tls.Config{},
+    // ... auth, etc.
 })
 
-// HTTP経由のdatabase/sql — Optionsを使用
+// database/sql over HTTP — via Options
 conn := clickhouse.OpenDB(&clickhouse.Options{
-    Addr:     []string{"host:8123"},
+    Addr:     []string{"host:8443"},
     Protocol: clickhouse.HTTP,
-    // ... 認証など
+    TLS:      &tls.Config{},
+    // ... auth, etc.
 })
 
-// HTTP経由のdatabase/sql — DSNを使用
-conn, err := sql.Open("clickhouse", "http://host:8123?username=user&password=pass")
+// database/sql over HTTP — via DSN
+conn, err := sql.Open("clickhouse", "https://host:8443?secure=true&username=user&password=pass")
 ```
+
+`TLS` の設定がない場合、または `http://` DSN を使用した場合、接続は平文になります (ポート 8123)。`https://` DSN を使用するには `secure=true` が必要です。指定しない場合、DSN は `https without TLS` エラーを返します。[TLS](#using-tls) を参照してください。

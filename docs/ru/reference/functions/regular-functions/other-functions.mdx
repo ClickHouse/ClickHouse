@@ -1012,8 +1012,9 @@ SELECT currentQueryID();
 
 Добавлено в: v26.8.0
 
-Возвращает URL HTTP-запроса (путь и строку запроса), которым был вызван запрос.
+Возвращает URL HTTP-запроса (путь и строку запроса), которым был вызван запрос, в том виде, в каком его отправил клиент.
 Возвращает пустую строку, если запрос был выполнен не через HTTP.
+Учётные данные, переданные в URL (например, параметр `password`), также возвращаются.
 
 Полезна в сочетании с определёнными в SQL HTTP-обработчиками (`CREATE HANDLER`) для извлечения параметров,
 встроенных в путь запроса.
@@ -2660,10 +2661,10 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 Добавленный в: v20.1.0
 
 Возвращает значение макроса из файла конфигурации сервера.
-Макросы определяются в разделе [`<macros>`](/ru/reference/settings/server-settings/settings/other#macros) файла конфигурации и могут использоваться, чтобы различать серверы по удобным именам, даже если у них сложные имена узлов.
+Макросы определяются в разделе [`<macros>`](/ru/reference/settings/server-settings/settings/other#macros) файла конфигурации и могут использоваться, чтобы различать серверы по удобным именам, даже если у них сложные имена хостов.
 Если функция выполняется в контексте distributed таблицы, она создаёт обычный столбец со значениями для каждого сегмента.
 
-Требует привилегии `SELECT` для `system.macros`, как и чтение этой таблицы.
+Любой пользователь может читать макросы, перечисленные в настройке сервера [`public_macros`](/ru/reference/settings/server-settings/settings/other#public_macros) (по умолчанию `replica`, `shard` и `cluster`). Для остальных макросов требуется привилегия `SELECT` на `system.macros`: эта таблица показывает их только пользователям с такой привилегией.
 Требует, чтобы для `system.macros` либо не было политики доступа к строкам, либо её условием была константа `1` (`true`); в противном случае возвращается ошибка `ACCESS_DENIED`.
 
 <Note>
@@ -2738,7 +2739,7 @@ SELECT getMaxTableNameLengthForDatabase('default');
 
 Возвращает текущее значение настройки MergeTree.
 
-Требует привилегии `SELECT` для `system.merge_tree_settings`, как и чтение этой таблицы.
+Её может вызвать любой пользователь — так же, как любой пользователь может читать `system.merge_tree_settings`.
 Требует, чтобы для `system.merge_tree_settings` либо не было политики доступа к строкам, либо была политика, условие которой — константа `1` (`true`); в противном случае возвращается ошибка `ACCESS_DENIED`.
 
 <Note>
@@ -2855,7 +2856,7 @@ SELECT getServerPort('tcp_port');
 
 Возвращает текущее значение по имени настройки сервера.
 
-Требует привилегии `SELECT` для `system.server_settings`, как и чтение этой таблицы.
+Вызывать её может любой пользователь — так же, как любой пользователь может читать `system.server_settings`.
 Требует, чтобы для `system.server_settings` либо не была задана политика доступа к строкам, либо её условием была константа `1` (`true`); в противном случае возвращается ошибка `ACCESS_DENIED`.
 
 <Note>
@@ -4635,31 +4636,33 @@ obfuscateQuery(query[, tag])
 **Базовое использование**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT name, age FROM users WHERE age > 30')
+SELECT obfuscateQuery('SELECT title, price FROM products WHERE price > 30')
 ```
 
 ```response title=Response
-SELECT fruit, number FROM table WHERE number > 12
+SELECT verification, demur FROM riding WHERE demur > 27
 ```
 
 **С тегом для предотвращения устранения общих подвыражений**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT * FROM t', 1), obfuscateQuery('SELECT * FROM t', 2)
+SELECT obfuscateQuery('SELECT title FROM products', 1), obfuscateQuery('SELECT title FROM products', 2)
 ```
 
 ```response title=Response
-SELECT a FROM b, SELECT c FROM d
+SELECT woodland FROM privilege	SELECT phrase FROM offense
 ```
 
 **Для разных строк результаты различаются**
 
 ```sql title=Query
-SELECT obfuscateQuery('SELECT 1') AS a, obfuscateQuery('SELECT 1') AS b
+SELECT obfuscateQuery('SELECT title FROM products') AS query FROM numbers(3)
 ```
 
 ```response title=Response
-SELECT 1	SELECT 1
+SELECT carrier FROM repair
+SELECT indigence FROM fav
+SELECT act FROM online
 ```
 
 ## obfuscateQueryWithSeed {#obfuscateQueryWithSeed}
@@ -4705,27 +4708,27 @@ obfuscateQueryWithSeed(query, seed)
 **Детерминированная обфускация с целочисленным seed**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT name FROM users', 42)
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 42)
 ```
 
 ```response title=Response
-SELECT name FROM users
+SELECT basin, diction FROM squeegee WHERE diction > 25
 ```
 
 **Детерминированная обфускация со строковым значением seed**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT id, value FROM data', 'myseed')
+SELECT obfuscateQueryWithSeed('SELECT title, price FROM products WHERE price > 30', 'myseed')
 ```
 
 ```response title=Response
-SELECT id, value FROM data
+SELECT bonus, frenzy FROM timbale WHERE frenzy > 27
 ```
 
 **Одинаковый seed даёт одинаковый результат**
 
 ```sql title=Query
-SELECT obfuscateQueryWithSeed('SELECT 1', 100) = obfuscateQueryWithSeed('SELECT 1', 100)
+SELECT obfuscateQueryWithSeed('SELECT title FROM products', 100) = obfuscateQueryWithSeed('SELECT title FROM products', 100)
 ```
 
 ```response title=Response
@@ -5176,7 +5179,7 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
-## planToASCII {#planToASCII}
+## planToString {#planToString}
 
 Добавлено в: v26.12.0
 
@@ -5189,7 +5192,7 @@ SELECT pg_table_is_visible(0)
 **Синтаксис**
 
 ```sql
-planToASCII(query_plan)
+planToString(query_plan)
 ```
 
 **Аргументы**
@@ -5208,7 +5211,7 @@ planToASCII(query_plan)
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
@@ -6850,6 +6853,64 @@ SELECT visibleWidth(NULL)
 │                  4 │
 └────────────────────┘
 ```
+
+## windowEnd {#windowEnd}
+
+Добавлено в: v26.12.0
+
+Возвращает конец окна текущей строки потока. Сам конец в окно не входит.
+
+У потока есть окна, если он читается с помощью `STREAM ... WATERMARK ... TUMBLE` или `STREAM ... WATERMARK ... HOP`.
+Окно есть только у строк, возвращаемых оконной aggregation. Для остальных строк функция генерирует исключение.
+
+<Note>
+  Эта функция недетерминирована: она может возвращать разные результаты для тех же аргументов.
+</Note>
+
+**Синтаксис**
+
+```sql
+windowEnd()
+```
+
+**Аргументы**
+
+* Нет.
+
+**Возвращаемое значение**
+
+Возвращает конец окна для текущей строки; тип совпадает с типом столбца, указанного в `WATERMARK FOR`. [`Date`](/ru/reference/data-types/date), [`Date32`](/ru/reference/data-types/date32), [`DateTime`](/ru/reference/data-types/datetime) или [`DateTime64`](/ru/reference/data-types/datetime64)
+
+**Примеры**
+
+## windowStart {#windowStart}
+
+Добавлено в: v26.12.0
+
+Возвращает начало окна текущей строки потока. Начало входит в окно.
+
+Окна у потока появляются, если он читается с помощью `STREAM ... WATERMARK ... TUMBLE` или `STREAM ... WATERMARK ... HOP`.
+Окно есть только у строк, которые возвращает aggregation по окнам. Для остальных строк функция генерирует исключение.
+
+<Note>
+  Эта функция недетерминирована: при тех же аргументах она может возвращать разные результаты.
+</Note>
+
+**Синтаксис**
+
+```sql
+windowStart()
+```
+
+**Аргументы**
+
+* Нет.
+
+**Возвращаемое значение**
+
+Возвращает начало окна для текущей строки; тип совпадает с типом столбца, указанного в `WATERMARK FOR`. [`Date`](/ru/reference/data-types/date), [`Date32`](/ru/reference/data-types/date32), [`DateTime`](/ru/reference/data-types/datetime) или [`DateTime64`](/ru/reference/data-types/datetime64)
+
+**Примеры**
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 

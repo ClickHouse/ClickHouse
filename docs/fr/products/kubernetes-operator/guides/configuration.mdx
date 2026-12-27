@@ -1058,7 +1058,7 @@ spec:
 
 Lorsqu’il est activé, l’opérateur synchronise les tables Replicated ainsi que les tables d’intégration sur les nouvelles répliques.
 
-Chaque pod de réplique comporte la barrière de disponibilité `clickhouse.com/ReplicaInitialized`. Une nouvelle réplique n’est donc publiée via le Service headless public qu’une fois son initialisation terminée par l’opérateur : la base de données `default` est convertie au moteur Replicated et le schéma est synchronisé. Jusque-là, l’opérateur et les autres répliques y accèdent via son Service interne. Avec `enableDatabaseSync: false`, l’opérateur marque immédiatement les répliques comme initialisées, de sorte que leur disponibilité ne dépend que des sondes de conteneur.
+Chaque pod de réplique comporte la barrière de disponibilité `clickhouse.com/ReplicaInitialized`. Une nouvelle réplique n’est donc publiée via le Service headless public qu’une fois son initialisation terminée par l’opérateur : la base de données `default` est convertie au moteur Replicated, une réplique qui rejoint le cluster avec son volume précédent est réenregistrée dans Keeper, et le schéma est synchronisé. Jusque-là, l’opérateur et les autres répliques y accèdent via son Service interne. Avec `enableDatabaseSync: false`, l’opérateur marque immédiatement les répliques comme initialisées, de sorte que leur disponibilité ne dépend que des sondes de conteneur.
 
 L’opérateur ne supprime jamais une base de données `default` non-Replicated contenant des données. Une telle réplique commence tout de même à servir le trafic client après la préparation du schéma, mais le cluster signale `SchemaInSync=False` avec la raison `DefaultDatabaseNotReplicated` jusqu’à ce que vous résolviez vous-même ce problème de base de données.
 
@@ -1316,6 +1316,19 @@ L&#39;opérateur réconcilie les clusters en parallèle ; le nombre de réconcil
 En dehors de la boucle de réconciliation, l’opérateur observe périodiquement l’état de chaque cluster tel qu’il est visible de l’extérieur : le quorum Keeper via la commande `mntr`, ainsi que l’accessibilité des répliques ClickHouse, les révisions de rechargement de configuration appliquées et `system.warnings`. Lorsque l’état observé change, le cluster concerné est immédiatement réconcilié : les changements d’état de santé et les rechargements de configuration terminés sont ainsi reflétés dans les conditions d’état au cours de l’intervalle d’observation, sans attendre un événement Kubernetes ou la prochaine resynchronisation.
 
 L’intervalle est défini par la variable d’environnement `OBSERVE_INTERVAL` de l’opérateur (valeur par défaut : `15s`). Lui attribuer la valeur `0` désactive l’observation : les transitions de l’état observé ne remontent alors qu’au rythme défini par `RESYNC_PERIOD`.
+
+## Cache d&#39;objets {#object-cache}
+
+L&#39;opérateur ne met en cache que les objets Kubernetes intégrés portant le libellé `clickhouse.com/cluster`, qu&#39;il applique à chaque ressource qu&#39;il crée, et lit les Secrets, PersistentVolumeClaims et Jobs directement depuis le serveur API. Son utilisation de la mémoire n&#39;augmente donc pas en fonction des objets sans rapport présents dans les espaces de noms surveillés.
+
+Les versions de l&#39;opérateur jusqu&#39;à v0.0.8 incluse n&#39;appliquent pas ce libellé à toutes les ressources. Lors d&#39;une mise à niveau depuis l&#39;une de ces versions, définissez la variable d’environnement `ENABLE_FILTERED_CACHE` sur `false` afin de mettre en cache tous les objets, puis reprenez les clusters en pause. Les répliques Keeper redémarrent l&#39;une après l&#39;autre pour prendre en compte le libellé. Supprimez la variable une fois que la nouvelle version a réconcilié tous les clusters et que chacun indique `ConfigurationInSync=True` et `ClusterSizeAligned=True`.
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
 
 ## Suspendre la réconciliation {#pausing-reconciliation}
 

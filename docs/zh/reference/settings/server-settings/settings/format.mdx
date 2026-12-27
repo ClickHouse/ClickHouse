@@ -12,9 +12,7 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 这些设置用于配置 ClickHouse 服务器，由 ClickHouse 源代码自动生成。
 
-<div id="format_parsing_thread_pool_queue_size">
-  ## format_parsing_thread_pool_queue_size
-</div>
+## format_parsing_thread_pool_queue_size {#format_parsing_thread_pool_queue_size}
 
 <SettingsInfoBlock type="UInt64" default_value="10000" changeable_without_restart="Yes" />
 
@@ -24,9 +22,13 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
   值为 `0` 表示不受限制。
 </Note>
 
-<div id="format_schema_path">
-  ## format_schema_path
-</div>
+## format_schema_cache_max_entries {#format_schema_cache_max_entries}
+
+<SettingsInfoBlock type="UInt64" default_value="1000" changeable_without_restart="No" />
+
+当 [`format_schema_source`](/zh/reference/settings/formats/format-schema#format_schema_source) = `'string'` 或 `'query'` 时，`format_schema` 设置中指定的 schema 会以文件形式保存在 [`format_schema_path`](/zh/reference/settings/server-settings/settings/format#format_schema_path) 的 `__cache__` 子目录中。此设置用于限制这类 schema 文件的最大数量，同时也限制内存中保留的已编译 [Protobuf](/zh/reference/formats/Protobuf/Protobuf) schema 的最大数量。超出上限时，将删除最近最少使用的 schema。0 表示不限制。该设置在服务器启动时生效。
+
+## format_schema_path {#format_schema_path}
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/format_schemas/" changeable_without_restart="No" />
 

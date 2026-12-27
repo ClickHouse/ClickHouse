@@ -666,12 +666,22 @@ SELECT compareSubstrings('Saxony', 'Anglo-Saxon', 0, 6, 5) AS result
 
 ## concat {#concat}
 
-Introduced in: v1.1.0
+引入版本：v1.1.0
 
-将给定的参数拼接起来。
+拼接给定的参数。
 
-不属于 [`String`](/zh/reference/data-types/string) 或 [`FixedString`](/zh/reference/data-types/fixedstring) 类型的参数，会使用其默认序列化方式转换为字符串。
-由于这会降低性能，因此不建议使用非 String/FixedString 参数。
+类型不是 [`String`](/zh/reference/data-types/string) 或 [`FixedString`](/zh/reference/data-types/fixedstring) 的参数会按其默认序列化方式转换为字符串。
+由于这会降低性能，不建议使用非 字符串/FixedString 类型的参数。
+
+当有两个或更多参数且全部为数组、Map 或元组时，会分别按照 [`arrayConcat`](/zh/reference/functions/regular-functions/array-functions#arrayConcat)、[`mapConcat`](/zh/reference/functions/regular-functions/tuple-map-functions#mapConcat) 和 [`tupleConcat`](/zh/reference/functions/regular-functions/tuple-functions#tupleConcat) 的方式进行拼接。
+
+自 27.1 版本起，当第一个参数为数组或元组时，其余参数会被添加到其中：
+
+* 如果第一个参数是数组，则其余每个数组都会拼接到该数组上，其余每个值则各自成为一个元素。
+* 如果第一个参数是元组，则其余每个元组都会拼接到该元组上，其余每个值则各自成为一个元素。
+
+添加到数组中的元素必须与这些数组的元素具有共同超类型。
+如果将设置 [`function_concat_appends_elements_to_arrays_and_tuples`](/zh/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) 设为 `0`，此类参数会像早期版本一样被转换为字符串。
 
 **语法**
 
@@ -685,7 +695,7 @@ concat([s1, s2, ...])
 
 **返回值**
 
-返回将这些参数连接后生成的 String。如果任一参数为 `NULL`，函数将返回 `NULL`。如果没有参数，则返回空字符串。[`Nullable(String)`](/zh/reference/data-types/nullable)
+返回将各参数拼接后得到的 字符串。如果任一参数为 `NULL`，函数返回 `NULL`。如果没有参数，则返回空字符串。在上述情况下，返回 array、映射或元组，此时作为元素添加的 `NULL` 不会使结果变为 `NULL`。[`Nullable(String)`](/zh/reference/data-types/nullable) 或 [`Array(T)`](/zh/reference/data-types/array) 或 [`Map(K, V)`](/zh/reference/data-types/map) 或 [`Tuple(T1, T2, ...)`](/zh/reference/data-types/tuple)
 
 **示例**
 
@@ -701,7 +711,7 @@ SELECT concat('Hello, ', 'World!')
 └─────────────────────────────┘
 ```
 
-**数字串联**
+**数字拼接**
 
 ```sql title=Query
 SELECT concat(42, 144)
@@ -711,6 +721,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**向 array 中添加元素**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**向元组添加元素**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}
@@ -793,7 +827,7 @@ SELECT concatWithSeparator('a', '1', '2', '3', '4')
 
 ## concatWithSeparatorAssumeInjective {#concatWithSeparatorAssumeInjective}
 
-Introduced in：v22.12.0
+引入版本：v22.12.0
 
 与 [`concatWithSeparator`](#concatWithSeparator) 类似，但假定 `concatWithSeparator(sep[,exp1, exp2, ... ]) → result` 是单射。
 如果一个函数对不同参数返回不同结果，则称该函数为单射函数。
@@ -839,7 +873,8 @@ SELECT
     concatWithSeparatorAssumeInjective('-', first_name, last_name) as full_name,
     sum(score) as total_score
 FROM user_data
-GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
+GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name)
+ORDER BY full_name;
 ```
 
 ```response title=Response
@@ -976,7 +1011,7 @@ convertCharset(s, from, to)
 
 **示例**
 
-**用法示例**
+**使用示例**
 
 ```sql title=Query
 SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');
@@ -984,7 +1019,7 @@ SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');
 
 ```response title=Response
 ┌─convertCharset('Café', 'UTF-8', 'ISO-8859-1')─┐
-│ Caf�                                           │
+│ Caf�                                          │
 └───────────────────────────────────────────────┘
 ```
 
@@ -1648,16 +1683,16 @@ firstLine(s)
 
 **示例**
 
-**用法示例**
+**使用示例**
 
 ```sql title=Query
-SELECT firstLine('foo\\nbar\\nbaz')
+SELECT firstLine('foo\nbar\nbaz')
 ```
 
 ```response title=Response
-┌─firstLine('foo\\nbar\\nbaz')─┐
-│ foo\nbar\nbaz                │
-└──────────────────────────────┘
+┌─firstLine('foo\nbar\nbaz')─┐
+│ foo                        │
+└────────────────────────────┘
 ```
 
 ## idnaDecode {#idnaDecode}
@@ -1887,12 +1922,12 @@ isValidUTF8(s)
 **使用示例**
 
 ```sql title=Query
-SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid
+SELECT isValidUTF8('\xc3\xb1') AS valid, isValidUTF8('\xc3\x28') AS invalid
 ```
 
 ```response title=Response
 ┌─valid─┬─invalid─┐
-│     1 │       1 │
+│     1 │       0 │
 └───────┴─────────┘
 ```
 
@@ -3712,7 +3747,7 @@ toValidUTF8(s)
 
 **参数**
 
-* `s` — 以 String 数据类型对象表示的任意字节序列。[`String`](/zh/reference/data-types/string)
+* `s` — 以 String 类型对象表示的任意字节序列。[`String`](/zh/reference/data-types/string)
 
 **返回值**
 
@@ -3723,11 +3758,11 @@ toValidUTF8(s)
 **使用示例**
 
 ```sql title=Query
-SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b')
+SELECT toValidUTF8('\x61\xF0\x80\x80\x80b')
 ```
 
 ```response title=Response
-\\x61\\xF0\\x80\\x80\\x80b
+a�b
 ```
 
 ## trimBoth {#trimBoth}

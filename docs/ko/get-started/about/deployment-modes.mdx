@@ -65,7 +65,7 @@ ClickHouse Cloud의 SQL 콘솔에는 강력한 [대시보드](/ko/products/cloud
 
 로컬 개발 환경에서 `clickhousectl`은 원하는 ClickHouse 버전을 설치하고, `clickhousectl local init`으로 초기화한 프로젝트 디렉터리에서 이름을 지정한 서버를 실행합니다. `clickhousectl local client`로 연결하면 해당 버전의 `clickhouse-client`가 실행됩니다. 각 서버는 프로젝트의 `.clickhouse/` 디렉터리에 데이터를 저장하므로, 서로 격리된 여러 환경을 동시에 실행할 수 있습니다. Docker가 실행 중이라면 `clickhousectl local postgres`를 사용해 같은 방식으로 로컬 Postgres 서버를 시작할 수 있습니다.
 
-`clickhousectl`은 서비스, 스케일링, 백업, Managed Postgres, ClickPipes, Managed ClickStack, API 키, 조직 등 ClickHouse Cloud 리소스도 관리합니다. 브라우저 로그인(`clickhousectl cloud auth login`)은 읽기 전용이므로, 리소스를 생성하거나 변경하려면 API Key가 필요합니다.
+`clickhousectl`은 서비스, 스케일링, 백업, Managed Postgres, ClickPipes, Managed ClickStack, API 키, 조직 등 ClickHouse Cloud 리소스도 관리합니다. 브라우저 로그인(`clickhousectl cloud auth login`)은 읽기 전용입니다. 리소스를 생성하거나 변경하거나 API Key로만 실행할 수 있는 명령(예: `cloud clickstack`)을 실행하려면 `clickhousectl cloud access request`로 발급받은 단기 범위 지정 키 또는 API Key가 필요합니다.
 
 ```bash
 # Install the CLI to ~/.local/bin/clickhousectl, with a chctl alias

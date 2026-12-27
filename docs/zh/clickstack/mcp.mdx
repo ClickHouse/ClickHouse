@@ -30,17 +30,7 @@ MCP 服务器适用于开源 ClickStack 和 BYOC (自备 Cloud) 部署，不支�
 ### 前置条件 {#oss-prerequisites}
 
 * 一个正在运行的 ClickStack 实例 (有关设置选项，请参见 [部署](/zh/clickstack/deployment/oss))
-* 一个 **Personal API Access Key** — 您可以在 ClickStack 用户界面的 **Team Settings → API Keys → Personal API Access Key** 中找到
-
-<div className="ch-image-md">
-  <Frame>
-    ![Team Settings 中的 Personal API Access Key](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
-
-<Note>
-  Personal API Access Key 与 **摄取 API key** 不同；后者也可在 Team Settings 中找到，用于验证发送到 OpenTelemetry Collector 的遥测数据。
-</Note>
+* 一个 **Personal access key**，可在 **Team settings → API keys** 中获取。如需在 ClickStack 开源版上使用共享客户端，也可以改为[创建组织 API key](/zh/clickstack/api-reference#create-organization-api-key)，并为其授予 **MCP 服务器** 访问权限。
 
 <div id="managed-endpoint">
   <a id="oss-endpoint" />
@@ -62,7 +52,7 @@ MCP 服务器 使用 **Streamable HTTP** 传输和 **Bearer token** 身份验证
   ### 连接 MCP 客户端 {#oss-connecting-a-client}
 </div>
 
-将 `<YOUR_CLICKSTACK_URL>` 替换为你的实例 URL (例如 `http://localhost:8080`) ，并将 `<YOUR_API_KEY>` 替换为你的 Personal API Access Key。
+将 `<YOUR_CLICKSTACK_URL>` 替换为你的实例 URL (例如 `http://localhost:8080`) ，并将 `<YOUR_API_KEY>` 替换为你的个人或组织 API key。
 
 <Tabs>
   <Tab title="Claude Code">
@@ -178,7 +168,8 @@ MCP 服务器 使用 **Streamable HTTP** 传输和 **Bearer token** 身份验证
 ## 故障排查 {#troubleshooting}
 
 <Accordion title="我遇到了 403 身份验证错误">
-  * 请确认你使用的是 **Personal API Access Key** (而不是摄取 API key) 。
+  * 如果你使用的是组织 API key，请检查其是否允许 **MCP 服务器** 访问。仅限 **External API** 的密钥对 MCP 请求会返回 `403`。
+  * 请使用个人或组织 API key，而不是摄取 API key。
   * 确认该密钥已作为 `Bearer` 令牌包含在 `Authorization` 请求头中。
   * 检查你的 ClickStack 实例是否正在运行，并且可通过你配置的 URL 访问。
 </Accordion>

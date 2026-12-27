@@ -14,6 +14,8 @@ doc_type: 'reference'
 
 Остальные движки имеют уникальное назначение и пока не объединены в семейства, поэтому они отнесены к категории &quot;специальные&quot;.
 
+Как и движок [`Distributed`](/ru/reference/engines/table-engines/special/distributed), движки таблиц [`Remote`](/ru/reference/engines/table-engines/special/remote) и `RemoteSecure` не хранят собственных данных, но обеспечивают распределённую обработку запросов на одном или нескольких удалённых серверах ClickHouse с автоматическим распараллеливанием чтения. В отличие от `Distributed`, они формируют кластер на основе выражения с адресами (или именованной коллекции), а не конфигурации сервера, поэтому подходят для случаев, когда изменить эту конфигурацию затруднительно, — в том числе для ClickHouse Cloud, где `Distributed` недоступен.
+
 {/* Оглавление этой страницы автоматически создается с помощью 
   https://github.com/ClickHouse/clickhouse-docs/blob/main/scripts/autogenerate-table-of-contents.sh
   на основе полей YAML frontmatter: slug, description, title.

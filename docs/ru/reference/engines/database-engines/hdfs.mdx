@@ -10,27 +10,27 @@ doc_type: 'reference'
 
 Движок базы данных `HDFS` предоставляет доступ к файлам в HDFS как к таблицам только для чтения. Имя таблицы разрешается с помощью табличной функции [`hdfs`](/ru/reference/functions/table-functions/hdfs).
 
-## Создание базы данных
+## Создание базы данных {#creating-a-database}
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS([hdfs_host_and_root_path]);
+ENGINE = HDFS([hdfs_host]);
 ```
 
-`hdfs_host_and_root_path` необязательно задаёт базовый URL HDFS. Если он указан, имена таблиц интерпретируются как пути относительно этого URL. Если он не задан, имена таблиц должны представлять собой полные URL вида `hdfs://`.
+`hdfs_host` необязательно задаёт хост HDFS в виде `hdfs://<host_name>:<port>`, без пути. Если он указан, имена таблиц интерпретируются как пути на этом хосте. Если он не задан, имена таблиц должны представлять собой полные URL вида `hdfs://`.
 
-## Использование
+## Использование {#usage}
 
 ```sql
 CREATE DATABASE hdfs_data
-ENGINE = HDFS('hdfs://namenode:9000/data');
+ENGINE = HDFS('hdfs://namenode:9000');
 
-SELECT * FROM hdfs_data.`events.parquet`;
+SELECT * FROM hdfs_data.`data/events.parquet`;
 ```
 
 Схема и формат выводятся так же, как и для табличной функции `hdfs`. База данных не содержит собственных определений таблиц и не поддерживает ни DDL таблиц, ни запись.
 
-## Управление доступом
+## Управление доступом {#access-control}
 
 URL-адреса HDFS проверяются по серверному фильтру удалённых хостов. Для создания такой базы данных требуются привилегии источника `READ` и `WRITE` для `HDFS` независимо от значения [`table_engines_require_grant`](/ru/reference/settings/server-settings/settings/other#table_engines_require_grant), например:
 
@@ -40,7 +40,7 @@ GRANT READ, WRITE ON HDFS TO user_name;
 
 Подробности о версиях и совместимости см. в разделе [Привилегии `SOURCES`](/ru/reference/statements/grant#sources).
 
-## Смотрите также
+## Смотрите также {#see-also}
 
 * [Табличная функция `hdfs`](/ru/reference/functions/table-functions/hdfs)
 * [Движок базы данных Filesystem](/ru/reference/engines/database-engines/filesystem)

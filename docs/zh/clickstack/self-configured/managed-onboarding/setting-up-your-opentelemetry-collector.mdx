@@ -27,12 +27,20 @@ import { AgentPrompt } from '/snippets/zh/components/AgentPrompt/AgentPrompt.jsx
 npx skills add clickhouse/agent-skills
 ```
 
+如果您已安装 [`clickhousectl`](/zh/concepts/features/interfaces/cli)，也可以改用它将相同的技能安装到它检测到的编程智能体中：
+
+```bash
+clickhousectl skills --detected-only
+```
+
+如需仅针对某个智能体安装，请传入 `--agent` (例如 `--agent claude`) 。添加 `--global` 可安装到您的主目录，而非当前项目。
+
 <AgentPrompt
   prompt="使用 clickstack-otel-collector 技能，将 OpenTelemetry 采集器接入我的 Self-managed ClickHouse Observability 服务。"
   description="您的智能体将为您设置 ClickStack OpenTelemetry 采集器。适用于 Claude Code、Cursor、Codex 及其他编程智能体。"
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "如未安装 clickhousectl，则先安装并完成身份验证（会向您索取 ClickHouse Cloud API 密钥——您可以将其粘贴到聊天中，也可以自行运行登录命令）。",
+  "如未安装 clickhousectl，则先安装，并检查其是否已通过 API key 完成身份验证（浏览器登录为只读模式，无法创建摄取用户）。如果尚未验证，会请您通过 clickhousectl cloud access request 批准一个短期有效、限定权限范围的密钥，或请您在同一项目目录下另开一个终端，自行运行 clickhousectl cloud auth login --interactive（凭证将保存到 .clickhouse/credentials.json）。切勿将 API key 密钥粘贴到聊天中。",
   "询问目标 ClickHouse Cloud 服务 ID 或名称，然后获取其 HTTPS 端点。",
   "在该服务上创建 hyperdx_ingest SQL 用户（自动生成强密码，或使用您提供的密码）。",
   "在本地 Docker 中运行 ClickStack OpenTelemetry 采集器，并将其指向您的服务。",

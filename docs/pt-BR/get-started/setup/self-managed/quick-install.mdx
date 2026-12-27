@@ -57,9 +57,9 @@ Se você não precisa instalar o ClickHouse em produção, pode executar um scri
     <Note>
       Para usuários de Windows: o `clickhouse.exe` é uma compilação nativa experimental do ClickHouse para Windows, e a portabilidade ainda não está concluída.
       Trata-se de uma compilação do branch `master`, sem o `clickhousectl`, para processadores x86-64 com AVX2. No Windows 11 em ARM64, ele é executado por emulação.
-      Ele inclui o `clickhouse-local` e o `clickhouse-client`, mas não o servidor, e não possui a maioria das integrações.
+      Ele inclui o `clickhouse-local`, o `clickhouse-client` e o servidor, mas não possui a maioria das integrações.
       Consulte [Build on Linux for Windows](/pt-BR/resources/develop-contribute/build/build-cross-windows#current-state) para conhecer o estado atual da portabilidade.
-      Para executar o servidor do ClickHouse no Windows, use a compilação para Linux no
+      Para executar o servidor do ClickHouse no Windows em produção, use a compilação para Linux no
       [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about):
       execute `wsl --install` e, em seguida, `curl https://clickhouse.com/ | sh` no terminal do WSL.
     </Note>
@@ -88,8 +88,8 @@ Se você não precisa instalar o ClickHouse em produção, pode executar um scri
     ./clickhouse server
     ```
 
-    A compilação nativa para Windows não inclui o servidor. Ela pode se conectar a um servidor em outra máquina
-    com `.\clickhouse.exe client --host <host>`.
+    No Windows, o comando é `.\clickhouse.exe server`. O servidor é executado na janela do console até
+    que você pressione Ctrl+C. Com `--daemon`, ele é executado em segundo plano.
   </Step>
 
   <Step title="Inicie o clickhouse-client" id="start-clickhouse-client">

@@ -45,3 +45,8 @@ https://github.com/ClickHouse/clickhouse-private
 
 # Not a page: the name of a git configuration key, `http.<URL>.extraheader`, in the commands of CI jobs.
 https://github.com/.extraheader
+
+# Broken upstream: the ZooKeeper Programmer's Guide moved. The link comes from
+# docs/reference/settings/server-settings/_server_settings_outside_source.mdx and reaches the
+# localized pages through translation. Remove this once the source is fixed (DOC-1369).
+http://zookeeper.apache.org/doc/current/zookeeperProgrammers.html

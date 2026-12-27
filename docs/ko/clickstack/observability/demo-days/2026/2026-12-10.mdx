@@ -1,0 +1,129 @@
+---
+slug: /clickstack/observability/demo-days/2026/2026-12-10
+title: '데모 데이 - 2026-12-10'
+sidebarTitle: '2026-12-10'
+description: '2026-12-10 ClickStack 데모 데이'
+doc_type: 'guide'
+keywords: ['ClickStack', 'Demo days']
+canonical: "https://clickhouse.com/docs/clickstack/demo-days/2026/2026-12-10"
+---
+
+## 베타 출시를 앞둔 관측 가능성 앱 개선 사항 {#observability-apps-improvements-ahead-of-beta}
+
+*데모 진행자 [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk" title="YouTube 동영상 플레이어" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+베타 출시를 준비하며 관측 가능성 앱에 여러 가지 작은 개선 사항을 적용했습니다. Apps가 무엇이며 어떤 용도로 사용하는지는 베타 발표 글인 [관측 가능성 앱 베타 출시 발표](https://clickhouse.com/blog/announcing-observability-apps-in-beta)에서 확인할 수 있습니다.
+
+시작하기 체크리스트에 **앱 만들기** 항목이 추가되었습니다. 생성형 AI가 아직 활성화되지 않았다면 이 항목을 선택하면 Apps 목록 페이지로 이동하여 활성화 방법을 안내받습니다. 활성화된 상태에서는 새로 추가된 내장 프롬프트 중 하나로 빌드를 시작합니다.
+
+이 내장 시스템 프롬프트는 Alex가 작성했으며, 시스템 개요, **Apps 가이드 및 아이디어**, **서비스 및 인프라 맵**으로 구성됩니다. 가이드는 Apps로 할 수 있는 작업을 개괄한 다음, 자체 데이터를 활용해 만들 수 있는 앱을 제안합니다. 제안은 재사용 가능한 프롬프트 형태로 제공됩니다.
+
+이제 Apps에서 클립보드로 복사할 수 있습니다. 이전에는 샌드박스가 복사를 차단해 앱에서 브라우저의 클립보드 함수를 호출해도 아무런 동작이 일어나지 않았습니다. 이제는 샌드박스를 유지한 채 기존 `window` 복사 함수를 패치하고, 복사할 때마다 호스트 알림을 표시합니다. 따라서 앱이 백그라운드에서 사용자 모르게 클립보드에 내용을 넣을 수 없습니다. 기존에 표준 클립보드 경로를 사용하던 앱은 수정 없이 작동합니다.
+
+앱 빌드 중 다른 화면으로 이동하더라도 이제 제품 내 어느 화면에서나 빌드 완료 알림을 받을 수 있습니다. 알림에는 앱으로 돌아가는 링크도 포함됩니다. 빌드에 시간이 오래 걸릴 때를 고려해 Mike가 제안한 아이디어입니다.
+
+짧은 프롬프트는 빌드를 시작하기 전에 내용을 확장할 수 있습니다. 마법 지팡이 기능은 앱의 기능을 이해하는 에이전트에 프롬프트를 전달하고, 더 구체적인 프롬프트를 받아옵니다. 여기서 원하는 부분은 남기고 나머지는 삭제하며 편집할 수 있습니다. 경량 계획 모드에 해당하는 기능으로, 계속 개선하고 있습니다. 입력란이 비어 있으면 여러 아이디어와 주제를 바탕으로 프롬프트를 생성합니다. Javier가 제안한 아이디어입니다.
+
+이전에는 빌드 도중 API가 재시작되면 빌드가 중단되어 같은 프롬프트를 다시 보내야 했습니다. 이제는 클라이언트에서 빌드를 재시도합니다. 빌드 페이지에 머물러 있다면 빌드가 자동으로 다시 시작됩니다. 컨텍스트가 사라지고 중간 상태도 영구 저장되지 않아 기존 진행 상황은 사라지지만, 별도로 조치할 필요는 없습니다.
+
+다른 화면으로 이동했거나 다른 사람이 실패한 빌드를 보고 있다면 **다시 시도** 버튼을 사용할 수 있습니다. 프롬프트를 보낸 사람과 재시도한 사람이 다르면 채팅에 그 사실이 기록됩니다. 또한 에이전트에 프롬프트를 제출한 사람, 재시도한 사람, 실패한 실행 중 앱에 중간 상태가 기록되었는지를 알려주어 같은 편집을 두 번 적용하지 않도록 합니다.
+
+**관련 풀 리퀘스트:** [#3929](https://github.com/ClickHouse/ClickStack/pull/3929) 온보딩 체크리스트 항목을 위한 확장 지점 추가. Apps는 ClickHouse Observability의 일부이므로 오픈 소스 리포지토리에는 직접적인 관련 PR이 없습니다. #3929는 이와 연관된 체크리스트 변경 사항을 다룹니다. 온보딩 작업 목록을 확장 지점으로 옮겨, 다운스트림 빌드에서 작업 ID, 작업 레지스트리, 완료 훅을 모두 함께 수정하지 않고도 &quot;앱 만들기&quot; 같은 제품별 작업을 추가할 수 있도록 합니다.
+
+## 파이 차트 조각과 막대로 애드혹 필터 적용 {#ad-hoc-filters-for-pie-slices-and-bars}
+
+*데모 진행자: [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=286" title="YouTube 동영상 플레이어" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+기존에도 대시보드 타일의 검색 결과, 테이블 셀, 시간 차트 시계열에서 값을 클릭하면 해당 값이 애드혹 필터 조건으로 적용되었습니다. 하지만 원형 차트와 범주형 막대 차트 타일에서는 이 기능을 사용할 수 없었습니다. 이제 조각이나 막대를 클릭하면 시간 차트와 동일한 도구 설명이 고정되어 **이 시계열로 필터링** 옵션이 표시되며, 단일 키로 그룹화한 경우에는 **이 시계열 제외** 옵션도 표시됩니다.
+
+이 옵션은 타일에 애드혹 필터가 적용되고 해당 조각을 필터 조건으로 정확하게 표현할 수 있을 때만 표시됩니다. 예를 들어 쿼리가 숫자 또는 `DateTime` group-by처럼 조각 레이블에 포함되지 않은 항목을 기준으로 그룹화하면, 레이블만으로 필터링할 때 해당 조각에 속하지 않는 데이터까지 일치하므로 옵션이 표시되지 않습니다.
+
+PromQL 조각은 실제 레이블을 기준으로 필터링합니다. 이전에는 범위 쿼리의 결과를 시계열당 하나의 값으로 축약할 때 `promqlSeriesLabels`가 제거되어 `__name__`만 필터링 기준으로 남았습니다. 이제는 선 차트와 마찬가지로 축약 후에도 해당 레이블이 유지됩니다.
+
+**관련 풀 리퀘스트:** [#3922](https://github.com/ClickHouse/ClickStack/pull/3922) 파이 차트 조각과 막대 차트의 막대를 애드혹 대시보드 필터로 적용
+
+## ClickHouse Observability의 API Key 액세스 {#api-key-access-for-clickhouse-observability}
+
+*데모 진행자 [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=316" title="YouTube 동영상 플레이어" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+이제 ClickStack MCP 서버와 API 키가 ClickHouse Observability를 지원합니다. 이전에는 MCP 서버를 자가 관리형 ClickStack에서만 사용할 수 있었으며, 몇 주 전 여기에서 소개한 것도 이 구성이었습니다.
+
+사용하려면 ClickHouse Observability 인스턴스에서 에이전트 섹션을 열고 API Key를 생성하세요. 그동안 범용 쿼리 엔드포인트(query endpoint) 지원 문제로 롤아웃이 지연되었지만, 이제 이 엔드포인트를 활성화하고 키에 연결할 수 있습니다. 연결하면 해당 키를 통해 쿼리가 실행됩니다.
+
+현재 사용 가능한 기능이므로 자체 인스턴스에서 직접 사용해 보시기 바랍니다.
+
+**관련 풀 리퀘스트:** [#3869](https://github.com/ClickHouse/ClickStack/pull/3869) 조직 API 키의 사용 범위를 MCP 또는 External API로 제한할 수 있도록 합니다. 이 기능은 ClickHouse Observability의 Cloud 측 키 관리 기능이므로 오픈 소스 리포지토리에는 관련 PR이 없습니다. #3869는 이와 연관된 PR로, 이 기능에 사용되는 키 모델을 다룹니다. 조직 API Key를 MCP 전용 또는 External API 전용으로 생성할 수 있으므로, 에이전트에 전달한 키로는 `/api/v2`까지 호출하여 MCP 도구가 의도적으로 숨기는 연결 정보를 읽을 수 없습니다. 허용되지 않은 인터페이스에서 키를 사용하면 401 대신 사유가 포함된 403이 반환됩니다.
+
+## 수집 한도 및 알림을 제공하는 사용량 대시보드 {#usage-dashboard-with-ingestion-limits-and-alerts}
+
+*데모 진행자 [@nohupped](https://github.com/nohupped)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=371" title="YouTube 동영상 플레이어" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+사용량 대시보드와 이에 연동되는 사용량 알림의 첫 번째 버전입니다. 청구서가 나올 때까지 기다리지 않고도 수집량을 확인할 수 있습니다.
+
+사용량은 청구 주기가 아닌 달력상의 월을 기준으로 보고됩니다. 컨트롤 플레인에서 청구일 정보를 가져올 수 없어 현재는 달력상의 월을 기준으로 표시합니다.
+
+팀용 ClickStack을 프로비저닝하면 대시보드도 함께 프로비저닝되며, 시스템 대시보드로 태그가 지정되어 읽기 전용으로 제공됩니다. 타일과 알림의 기준이 되는 메트릭은 변경할 수 없으며, 알림 설정만 편집할 수 있습니다.
+
+타일은 총 다섯 개입니다. 수집된 로그 타일은 collector의 수집량 중 로그 신호에 해당하는 데이터만 필터링하여 바이트 단위로 읽으므로, KB, MB, GB 또는 TB 단위로 한도를 설정할 수 있습니다. 메트릭에는 바이트 단위의 용량 정보가 없으므로, 해당 타일은 collector가 이미 제공하는 메트릭인 수집된 데이터 포인트 수를 집계합니다. 한도는 백만 또는 십억 단위의 개수로 설정합니다.
+
+알림은 ClickStack에 이미 포함된 알림 모듈을 사용해 다른 저장된 대시보드에서와 같은 방식으로 생성하므로, 기존 기능과 자연스럽게 어우러집니다. 차이점은 알림 설정 양식에 있습니다. 일일 한도와 월간 한도에 각각 단위를 지정할 수 있으며, 각 한도를 개별적으로 설정, 변경 또는 삭제할 수 있습니다. 알림은 다른 알림과 동일한 이메일 및 웹훅 채널로 전송됩니다.
+
+기간 선택 컨트롤에는 달력상 현재 월을 나타내는 **이번 달** 옵션이 추가되며, 이 옵션을 선택한 상태에서만 알림을 설정할 수 있습니다. 다른 기간을 선택하면 알림 컨트롤이 비활성화되므로, 이미 지난달의 데이터를 보면서 한도를 설정하는 일을 방지할 수 있습니다.
+
+데모에서는 호스팅된 인스턴스가 아닌 로컬 스택에서 테스트 payload를 사용했으며, 당시 첫 번째 버전은 검토 중이었습니다. 다르게 작동했으면 하는 부분을 비롯해 전반적인 구성에 대한 의견을 채팅이나 PR로 보내주시면 감사하겠습니다.
+
+**관련 풀 리퀘스트:** 오픈 소스 리포지토리에서 찾지 못했습니다. 대시보드는 ClickHouse Observability와 함께 프로비저닝되며, 데모 당시 첫 번째 버전은 아직 검토 중이었습니다
+
+## 저장된 검색이 시간 범위를 유지합니다 {#saved-searches-keep-their-time-range}
+
+*데모 진행자 [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=679" title="YouTube 동영상 플레이어" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+이전에는 실시간 로그 보기에서 지난 1시간을 조회하다가 검색을 저장해도, 다시 열면 실시간 로그 보기의 기본값인 15분으로 표시되었습니다. 이제 저장된 검색은 저장 당시의 시간 범위를 유지하며, 다시 열 때도 해당 범위를 적용합니다. 여러 사용자가 요청했던 작은 개선 사항입니다.
+
+저장된 범위가 실시간 로그 보기에서 지원하는 1분~6시간 이내이면 해당 범위로 실시간 로그 보기가 열립니다. 이보다 긴 범위는 실시간 로그 보기가 꺼진 상태에서 현재 시점을 기준으로 지난 N 동안의 데이터를 표시합니다. 이는 대시보드가 `savedDateRange`를 처리하는 방식과 같습니다. 알림 링크처럼 이미 시간이 지정된 링크는 여전히 링크의 시간 설정이 우선 적용됩니다.
+
+&quot;지난 N&quot;으로 표현되는 범위만 저장됩니다. 히스토그램에서 드래그하여 선택한 과거의 특정 시간 구간은 저장되지 않으며, 이 상태에서 검색을 업데이트해도 기존에 저장된 범위가 유지됩니다. 저장 모달 대화 상자에 검색을 열 때 적용될 범위가 표시되므로 미리 확인할 수 있습니다.
+
+이 기능은 [@Asheesh7298](https://github.com/Asheesh7298)의 오픈 소스 기여로 구현되었습니다. 몇 가지 후속 작업은 이번 변경에서 의도적으로 제외되었습니다. 외부 API v2, MCP 및 CLI는 아직 해당 필드를 지원하지 않습니다. 또한 검색을 연 뒤에는 URL의 시간 범위가 상대 범위로 유지되지 않으므로, 복사한 링크는 여전히 고정된 시간 구간을 가리킵니다.
+
+**관련 풀 리퀘스트:** [#3593](https://github.com/ClickHouse/ClickStack/pull/3593) 저장된 기본 시간 범위로 저장된 검색 열기
+
+## PagerDuty EU 엔드포인트 {#pagerduty-eu-endpoint}
+
+*데모 진행자 [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=726" title="YouTube 동영상 플레이어" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+이제 PagerDuty 통합에서 PagerDuty의 EU 엔드포인트로 데이터를 전송할 수 있습니다. 이전에는 미국 엔드포인트만 지원했으나 EU 계정에서는 작동하지 않아 상당수의 EU 고객이 이 통합을 사용할 수 없었습니다.
+
+간단한 변경 사항으로, 이미 적용되어 바로 사용할 수 있습니다.
+
+**관련 풀 리퀘스트:** 오픈 소스 리포지토리에서 확인된 풀 리퀘스트는 없습니다. 관리형 PagerDuty 통합에 적용된 변경 사항입니다.
+
+## 검색 기능이 있는 설정 사이드바 {#settings-sidebar-with-search}
+
+*데모 진행자 [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=752" title="YouTube 동영상 플레이어" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+팀 설정이 6개의 탭에서 사이드바로 옮겨졌습니다. 데이터, 팀, 알림, 개발자 그룹으로 나뉘며 설정마다 별도의 페이지가 있습니다.
+
+검색창에서는 페이지 이름, 설명, 키워드뿐 아니라 페이지 내에 등록된 설정도 검색할 수 있습니다. `parallelize`를 입력하면 쿼리 설정(query settings) 페이지가 열리고 **가능한 경우 쿼리 병렬 실행** 항목으로 스크롤되어 해당 항목이 강조 표시됩니다.
+
+이제 수집용, 개인용, 조직용 API 키를 하나의 API 키 페이지에서 관리하며, 이 페이지에는 Cloud API 참조 문서와 Terraform 프로바이더 문서 링크도 있습니다. 너비가 860px 미만이면 사이드바 대신 검색 가능한 선택 메뉴가 표시됩니다. 기존 `?tab=` 값과 섹션 앵커는 해당 페이지로 리디렉션되므로 기존 링크와 북마크로도 올바른 위치에 접근할 수 있습니다.
+
+Mike가 일주일 앞서 연동한 Cmd+K 메뉴에서도 동일한 설정에 접근할 수 있으며, 새 페이지도 이 메뉴에 등록되어 있습니다. 다만 새 페이지는 여전히 메뉴에 수동으로 추가해야 합니다. 따라서 구성 요소가 늘어남에 따라 각 구성 요소가 Cmd+K 메뉴에 자동으로 표시되도록 하는 방식을 개선할 필요가 있습니다.
+
+이번 재구성의 목적은 사용자가 설정이 어느 탭에 있는지 기억할 필요 없이 사이드바만 보고 위치를 파악할 수 있도록 하는 것입니다.
+
+**관련 풀 리퀘스트:** [#3707](https://github.com/ClickHouse/ClickStack/pull/3707) Cmd+K 메뉴에서 설정 및 환경설정 찾기, [#3820](https://github.com/ClickHouse/ClickStack/pull/3820) 검색 기능과 설정별 페이지를 갖춘 팀 설정 사이드바

@@ -184,11 +184,15 @@ ALTER TABLE table2 [ON CLUSTER cluster] REPLACE PARTITION partition_expr FROM ta
 
 쿼리가 성공적으로 실행되려면 다음 조건을 충족해야 합니다.
 
-* 두 테이블의 구조가 동일해야 합니다.
+* 두 테이블의 structure가 동일해야 합니다.
 * 두 테이블의 파티션 키, ORDER BY 키, 프라이머리 키가 모두 동일해야 합니다.
 * 두 테이블의 스토리지 정책이 동일해야 합니다.
 * 원본 파트의 인덱스 세분화 수준이 비적응형인 경우, 두 테이블의 `index_granularity`가 동일해야 합니다. 이러한 파트에는 마크별 행 수가 저장되지 않으므로 대상 테이블의 값을 사용하여 마크를 해석합니다.
 * 대상 테이블에는 원본 테이블의 모든 인덱스와 프로젝션이 포함되어야 합니다. 대상 테이블에서 `enforce_index_structure_match_on_partition_manipulation` 설정이 활성화된 상태이면 인덱스와 프로젝션이 완전히 동일해야 합니다. 그렇지 않으면 대상 테이블은 원본 테이블의 인덱스와 프로젝션을 모두 포함하는 상위 집합일 수 있습니다.
+
+<Note>
+  `SharedMergeTree`에서 `REPLACE PARTITION`, `ATTACH PARTITION ... FROM`, `MOVE PARTITION ... TO TABLE`은 [`alter_sync`](/ko/reference/settings/session-settings/alter#alter_sync) 값과 관계없이 다른 레플리카를 기다리지 않습니다. 따라서 SQL 문 실행 직후 다른 레플리카에서 읽으면 새 파트가 보이지 않을 수 있습니다. 자세한 내용은 [`ALTER` 및 뮤테이션 가시성](/ko/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility)을 참조하십시오.
+</Note>
 
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 

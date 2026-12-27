@@ -21,6 +21,19 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 함수 `base58Encode`, `base58Decode`, `tryBase58Decode`에 전달되는 단일 입력값의 최대 크기(바이트)입니다. 일반적인 `base58` 변환은 입력 `length`에 대해 2차 시간 복잡도를 가지므로, 큰 값 하나만으로도 매우 오랜 시간 실행될 수 있습니다. `base58`은 짧은 데이터(키, 해시, 주소)를 위한 것이므로, 기본값인 10 KB는 넉넉한 안전 임계값입니다. `base58Encode`와 `base58Decode`는 이보다 큰 입력에 대해 `TOO_LARGE_STRING_SIZE`를 발생시키고, `tryBase58Decode`는 빈 문자열을 반환합니다. 값 `0`은 제한을 비활성화합니다(이 설정이 도입되기 전의 동작). 선형 시간 복잡도의 `base32` 및 `base64` 함수에는 영향을 주지 않습니다.
 
+## function_concat_appends_elements_to_arrays_and_tuples {#function_concat_appends_elements_to_arrays_and_tuples}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`concat`과 `||`는 모든 인수를 문자열로 변환하지 않고, 맨 앞의 배열 또는 튜플에 값을 원소로 추가합니다."}]}]} />
+
+첫 번째 인수가 배열 또는 튜플이고 나머지 인수 중 해당 유형이 아닌 것이 있을 때 [concat](/ko/reference/functions/regular-functions/string-functions#concat) 함수와 `||` 연산자의 동작을 제어합니다.
+
+가능한 값:
+
+* 0 — 27.1 이전 버전과 마찬가지로 모든 인수를 문자열로 변환한 후 연결합니다. `[1, 2] || 3`은 `'[1,2]3'`을 반환합니다.
+* 1 — 나머지 값을 원소로 추가합니다. `[1, 2] || 3`은 `[1, 2, 3]`을 반환하고, `(1, 2) || 3`은 `(1, 2, 3)`을 반환합니다.
+
 ## function_date_trunc_return_type_behavior {#function_date_trunc_return_type_behavior}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

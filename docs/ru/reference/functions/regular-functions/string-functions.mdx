@@ -667,12 +667,22 @@ SELECT compareSubstrings('Saxony', 'Anglo-Saxon', 0, 6, 5) AS result
 
 ## concat {#concat}
 
-Добавленный в: v1.1.0
+Добавлено в: v1.1.0
 
-Объединяет указанные аргументы.
+Объединяет переданные аргументы.
 
-Аргументы, не относящиеся к типам [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring), преобразуются в строки с использованием сериализации по умолчанию.
-Поскольку это снижает производительность, использовать аргументы, отличные от String/FixedString, не рекомендуется.
+Аргументы, тип которых отличается от [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring), преобразуются в строки с использованием сериализации по умолчанию.
+Поскольку это снижает производительность, использовать аргументы других типов, кроме String/FixedString, не рекомендуется.
+
+Если аргументов два или более и все они являются массивами, словарями или Tuple, они объединяются так же, как это делают функции [`arrayConcat`](/ru/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/ru/reference/functions/regular-functions/tuple-map-functions#mapConcat) и [`tupleConcat`](/ru/reference/functions/regular-functions/tuple-functions#tupleConcat).
+
+Начиная с версии 27.1, если первый аргумент является массивом или Tuple, остальные аргументы добавляются к нему:
+
+* Если первый аргумент — массив, все остальные массивы присоединяются к нему, а любое другое значение добавляется как отдельный элемент.
+* Если первый аргумент — Tuple, все остальные Tuple присоединяются к нему, а любое другое значение добавляется как отдельный элемент.
+
+Элементы, добавляемые в массив, должны иметь общий супертип с элементами массивов.
+Если настройка [`function_concat_appends_elements_to_arrays_and_tuples`](/ru/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) равна `0`, такие аргументы преобразуются в строки, как в предыдущих версиях.
 
 **Синтаксис**
 
@@ -686,7 +696,7 @@ concat([s1, s2, ...])
 
 **Возвращаемое значение**
 
-Возвращает строку String, полученную путём конкатенации аргументов. Если какой-либо из аргументов равен `NULL`, функция возвращает `NULL`. Если аргументы отсутствуют, возвращается пустая строка. [`Nullable(String)`](/ru/reference/data-types/nullable)
+Возвращает значение типа String, полученное конкатенацией аргументов. Если хотя бы один из аргументов равен `NULL`, функция возвращает `NULL`. Если аргументы не переданы, возвращается пустая строка. В описанных выше случаях возвращает массив, Map или Tuple; при этом `NULL`, добавленный в качестве элемента, не делает результат равным `NULL`. [`Nullable(String)`](/ru/reference/data-types/nullable) или [`Array(T)`](/ru/reference/data-types/array) или [`Map(K, V)`](/ru/reference/data-types/map) или [`Tuple(T1, T2, ...)`](/ru/reference/data-types/tuple)
 
 **Примеры**
 
@@ -702,7 +712,7 @@ SELECT concat('Hello, ', 'World!')
 └─────────────────────────────┘
 ```
 
-**Объединение чисел**
+**Конкатенация чисел**
 
 ```sql title=Query
 SELECT concat(42, 144)
@@ -712,6 +722,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**Добавление элемента в массив**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**Добавление элемента в Tuple**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}
@@ -810,11 +844,11 @@ concatWithSeparatorAssumeInjective(sep[, exp1, exp2, ... ])
 **Аргументы**
 
 * `sep` — Используемый разделитель. [`const String`](/ru/reference/data-types/string) or [`const FixedString`](/ru/reference/data-types/fixedstring)
-* `exp1, exp2, ...` — Выражения для объединения. Аргументы типа, отличного от `String` или `FixedString`, преобразуются в строки с использованием сериализации по умолчанию. Поскольку это снижает производительность, использовать аргументы не типа `String`/`FixedString` не рекомендуется. [`String`](/ru/reference/data-types/string) or [`FixedString`](/ru/reference/data-types/fixedstring)
+* `exp1, exp2, ...` — Выражения для конкатенации. Аргументы типа, отличного от `String` или `FixedString`, преобразуются в строки с использованием сериализации по умолчанию. Поскольку это снижает производительность, использовать аргументы не типа `String`/`FixedString` не рекомендуется. [`String`](/ru/reference/data-types/string) or [`FixedString`](/ru/reference/data-types/fixedstring)
 
 **Возвращаемое значение**
 
-Возвращает строку `String`, полученную объединением аргументов. Если значение любого из аргументов равно `NULL`, функция возвращает `NULL`. [`String`](/ru/reference/data-types/string)
+Возвращает строку `String`, полученную конкатенацией аргументов. Если значение любого из аргументов равно `NULL`, функция возвращает `NULL`. [`String`](/ru/reference/data-types/string)
 
 **Примеры**
 
@@ -840,7 +874,8 @@ SELECT
     concatWithSeparatorAssumeInjective('-', first_name, last_name) as full_name,
     sum(score) as total_score
 FROM user_data
-GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
+GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name)
+ORDER BY full_name;
 ```
 
 ```response title=Response
@@ -985,7 +1020,7 @@ SELECT convertCharset('Café', 'UTF-8', 'ISO-8859-1');
 
 ```response title=Response
 ┌─convertCharset('Café', 'UTF-8', 'ISO-8859-1')─┐
-│ Caf�                                           │
+│ Caf�                                          │
 └───────────────────────────────────────────────┘
 ```
 
@@ -1652,13 +1687,13 @@ firstLine(s)
 **Пример использования**
 
 ```sql title=Query
-SELECT firstLine('foo\\nbar\\nbaz')
+SELECT firstLine('foo\nbar\nbaz')
 ```
 
 ```response title=Response
-┌─firstLine('foo\\nbar\\nbaz')─┐
-│ foo\nbar\nbaz                │
-└──────────────────────────────┘
+┌─firstLine('foo\nbar\nbaz')─┐
+│ foo                        │
+└────────────────────────────┘
 ```
 
 ## idnaDecode {#idnaDecode}
@@ -1888,12 +1923,12 @@ isValidUTF8(s)
 **Пример использования**
 
 ```sql title=Query
-SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid
+SELECT isValidUTF8('\xc3\xb1') AS valid, isValidUTF8('\xc3\x28') AS invalid
 ```
 
 ```response title=Response
 ┌─valid─┬─invalid─┐
-│     1 │       1 │
+│     1 │       0 │
 └───────┴─────────┘
 ```
 
@@ -3724,11 +3759,11 @@ toValidUTF8(s)
 **Пример использования**
 
 ```sql title=Query
-SELECT toValidUTF8('\\x61\\xF0\\x80\\x80\\x80b')
+SELECT toValidUTF8('\x61\xF0\x80\x80\x80b')
 ```
 
 ```response title=Response
-\\x61\\xF0\\x80\\x80\\x80b
+a�b
 ```
 
 ## trimBoth {#trimBoth}

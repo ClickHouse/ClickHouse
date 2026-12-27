@@ -6,9 +6,9 @@ title: '웹 SQL UI (Play)'
 doc_type: 'reference'
 ---
 
-웹 SQL UI (Play)는 ClickHouse에 내장된 브라우저 기반 쿼리(query) 인터페이스입니다. ClickHouse의 모든 HTTP 포트에서 `/play` 경로로 접근할 수 있습니다(예: `http://localhost:8123/play`). 쿼리를 작성하고 실행하며, 결과(result)를 테이블(table)이나 차트로 확인하고, URL을 복사하여 쿼리를 공유할 수 있습니다.
+웹 SQL UI (Play)는 ClickHouse에 내장된 브라우저 기반 쿼리(query) 인터페이스입니다. ClickHouse의 모든 HTTP 포트에서 `/play` 경로로 접근할 수 있습니다(예: `http://localhost:8123/play`). 쿼리를 작성하고 실행하며, 결과(result)를 테이블(table), 원시 텍스트 또는 이미지(예: `FORMAT Chart`로 그린 차트)로 확인하고, URL을 복사하여 쿼리를 공유할 수 있습니다.
 
-전체 인터페이스는 `programs/server/play.html`이라는 단일 self-contained 페이지에 포함되어 있으며, 프레임워크나 빌드 단계 없이 ClickHouse 바이너리에서 직접 제공됩니다. 단, 차트 렌더링은 예외입니다. 결과를 처음 차트로 표시할 때 타사 CDN에서 `uPlot` 차트 라이브러리를 지연 로드하므로, 오프라인 환경이나 아웃바운드 트래픽이 제한된 배포 환경에서는 차트를 사용할 수 없습니다.
+전체 인터페이스는 `programs/server/play.html`이라는 단일 self-contained 페이지에 포함되어 있으며, 프레임워크나 빌드 단계 없이 ClickHouse 바이너리에서 직접 제공됩니다. 필요할 때만 로드하는 스크립트는 `EXPLAIN ... graph = 1`에 사용되는 `Graphviz` 렌더러가 유일하며, 이 역시 동일한 ClickHouse 서버에서 제공되므로 페이지에 타사 코드가 로드되지 않습니다.
 
 ## 쿼리 탭 {#query-tabs}
 

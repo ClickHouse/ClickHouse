@@ -65,7 +65,7 @@ ClickHouse هو نظام قواعد بيانات متعدد الاستخداما
 
 للتطوير المحلي، تثبّت `clickhousectl` أي إصدار من ClickHouse وتشغّل خوادم مُسمّاة داخل دليل مشروع يُحدَّد باستخدام الأمر `clickhousectl local init`. ويمكنك الاتصال بها باستخدام `clickhousectl local client`، الذي يشغّل `clickhouse-client` الخاص بذلك الإصدار. يحتفظ كل خادم ببياناته في الدليل `.clickhouse/` الخاص بالمشروع، مما يتيح لك تشغيل عدة بيئات معزولة جنبًا إلى جنب. وإذا كان Docker قيد التشغيل، فإن الأمر `clickhousectl local postgres` يشغّل خوادم Postgres محلية بالطريقة نفسها.
 
-كما تدير `clickhousectl` الموارد السحابية في ClickHouse Cloud: الخدمات، وتوسيع النطاق، والنسخ الاحتياطية، وManaged Postgres، وClickPipes، وManaged ClickStack، ومفاتيح API، والمؤسسات. يقتصر تسجيل الدخول عبر المتصفح (`clickhousectl cloud auth login`) على صلاحية القراءة فقط؛ أما إنشاء الموارد أو تعديلها فيتطلب مفتاح API.
+كما تدير `clickhousectl` الموارد السحابية في ClickHouse Cloud: الخدمات، وتوسيع النطاق، والنسخ الاحتياطية، وManaged Postgres، وClickPipes، وManaged ClickStack، ومفاتيح API، والمؤسسات. يقتصر تسجيل الدخول عبر المتصفح (`clickhousectl cloud auth login`) على صلاحية القراءة فقط؛ أما إنشاء الموارد أو تعديلها وتشغيل الأوامر التي تتطلب مفتاح API حصرًا (مثل `cloud clickstack`) فيتطلب إما مفتاحًا محدود النطاق قصير الصلاحية يُحصَل عليه عبر `clickhousectl cloud access request`، أو مفتاح API.
 
 ```bash
 # Install the CLI to ~/.local/bin/clickhousectl, with a chctl alias

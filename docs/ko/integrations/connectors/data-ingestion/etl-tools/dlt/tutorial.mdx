@@ -185,10 +185,10 @@ import ConnectionDetails from '/snippets/ko/_gather_your_details_http.mdx';
   </Step>
 
   <Step title="ClickHouse의 데이터를 확인하십시오" id="7-verify-the-data">
-    웹 UI 또는 [`clickhousectl`](/ko/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) CLI를 사용하여 로드된 데이터를 확인할 수 있습니다. `clickhousectl cloud auth login`으로 한 번 인증한 후 테이블 목록을 조회하세요.
+    웹 UI 또는 [`clickhousectl`](/ko/concepts/features/connect-to-clickhouse/native-tools/clickhousectl) CLI를 사용하여 로드된 데이터를 확인할 수 있습니다. `clickhousectl cloud auth login`으로 한 번 인증하고 `clickhousectl cloud use --org <org-id-or-name>`으로 사용할 조직을 지정한 후(조직은 `clickhousectl cloud org list`로 확인할 수 있습니다) 테이블 목록을 조회하세요.
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SHOW TABLES FROM dlt"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SHOW TABLES FROM dlt"
     ```
 
     ```response
@@ -208,9 +208,9 @@ import ConnectionDetails from '/snippets/ko/_gather_your_details_http.mdx';
     로드 상태와 행 수(row count)를 확인하십시오:
 
     ```bash
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
-    clickhousectl cloud clickhouse query --name "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT load_id, status FROM dlt.github_data____dlt_loads"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT count() FROM dlt.github_data___issues"
+    clickhousectl cloud clickhouse query --clickhouse "<your-service-name>" -q "SELECT number, state, title, user__login FROM dlt.github_data___issues ORDER BY created_at DESC LIMIT 5"
     ```
 
     `status`가 `0`이면 로드가 성공적으로 완료되었다는 의미입니다.

@@ -53,11 +53,73 @@ Es la opción preferida para ingerir datos de Postgres CDC desde un clúster de 
 
 Para configurar PrivateLink con un recurso de VPC:
 
-1. Cree una puerta de enlace de recursos
-2. Cree una configuración de recursos
-3. Cree un recurso compartido
+1. Configure los grupos de seguridad
+2. Cree una puerta de enlace de recursos
+3. Cree una configuración de recursos
+4. Cree un recurso compartido
 
 <Steps>
+  <Step title="Configurar grupos de seguridad" id="configure-security-groups">
+    El tráfico de ClickPipes llega a su base de datos en dos saltos: ClickPipes → puerta de enlace de recursos → base de datos.
+    La puerta de enlace de recursos abre una nueva conexión con su base de datos desde sus propias interfaces de red, por lo que la base de datos ve como origen la dirección IP de la puerta de enlace de recursos, no la de ClickPipes.
+    Dos grupos de seguridad comprueban esa conexión, y ambos deben permitirla:
+
+    | Grupo de seguridad                                    | Dirección | Protocolo y puerto | Destino u origen                                                                                                     |
+    | ----------------------------------------------------- | --------- | ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+    | Grupo de seguridad de la puerta de enlace de recursos | Saliente  | TCP `<DB_PORT>`    | Grupo de seguridad de la base de datos, o los CIDR de las subredes de la base de datos                               |
+    | Grupo de seguridad de la base de datos                | Entrante  | TCP `<DB_PORT>`    | Grupo de seguridad de la puerta de enlace de recursos, o los CIDR de las subredes de la puerta de enlace de recursos |
+
+    `<DB_PORT>` es el puerto en el que escucha su base de datos, por ejemplo, `5432` para Postgres, `3306` para MySQL o `27017` para MongoDB.
+    Los grupos de seguridad son con estado, por lo que no necesita reglas para el tráfico de retorno.
+
+    <Note>
+      El grupo de seguridad de una puerta de enlace de recursos controla únicamente el tráfico saliente desde la puerta de enlace de recursos hacia sus recursos. Para ClickPipes, no necesita reglas de entrada en él.
+      Un grupo de seguridad nuevo permite de forma predeterminada todo el tráfico saliente. Si conserva esa regla, la puerta de enlace de recursos ya puede acceder a su base de datos; para restringir el tráfico, reemplácela por la regla de salida anterior.
+      Para obtener más información, consulte la [documentación de AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/resource-gateway.html#resource-gateway-security-groups).
+    </Note>
+
+    Puede configurar los grupos de seguridad desde la [consola de AWS](https://docs.aws.amazon.com/vpc/latest/userguide/creating-security-groups.html) o con los siguientes comandos.
+
+    Cree un grupo de seguridad para la puerta de enlace de recursos:
+
+    ```bash
+    aws ec2 create-security-group \
+        --vpc-id <VPC_ID> \
+        --group-name <RESOURCE_GATEWAY_SG_NAME> \
+        --description "ClickPipes resource gateway"
+    ```
+
+    La salida incluirá un ID de grupo de seguridad, que necesitará en el siguiente paso.
+
+    Permita el tráfico saliente desde la puerta de enlace de recursos hacia su base de datos:
+
+    ```bash
+    aws ec2 authorize-security-group-egress \
+        --group-id <RESOURCE_GATEWAY_SG_ID> \
+        --ip-permissions 'IpProtocol=tcp,FromPort=<DB_PORT>,ToPort=<DB_PORT>,UserIdGroupPairs=[{GroupId=<DB_SG_ID>}]'
+    ```
+
+    Permita el tráfico entrante hacia su base de datos desde la puerta de enlace de recursos:
+
+    ```bash
+    aws ec2 authorize-security-group-ingress \
+        --group-id <DB_SG_ID> \
+        --protocol tcp \
+        --port <DB_PORT> \
+        --source-group <RESOURCE_GATEWAY_SG_ID>
+    ```
+
+    <Note>
+      Si las subredes de su puerta de enlace de recursos o de su base de datos usan ACLs de red personalizadas, también deben permitir este tráfico.
+      Las ACLs de red no tienen estado, por lo que en las subredes de la base de datos debe permitir el tráfico TCP entrante en `<DB_PORT>` y el tráfico TCP saliente en `1024-65535` para el tráfico de retorno.
+    </Note>
+
+    <Tip>
+      Si un ClickPipe que usa un recurso de VPC falla con `dial error: timeout`, revise ambos grupos de seguridad.
+      No basta con permitir `<DB_PORT>` en el grupo de seguridad de la puerta de enlace de recursos: el grupo de seguridad de la base de datos también debe permitir el tráfico entrante desde la puerta de enlace de recursos.
+    </Tip>
+  </Step>
+
   <Step title="Crear un gateway de recursos" id="create-resource-gateway">
     La gateway de recursos es el punto que recibe tráfico para los recursos especificados en su VPC.
 
@@ -69,13 +131,13 @@ Para configurar PrivateLink con un recurso de VPC:
       Si no se cumple este requisito, Reverse Private Endpoint pasará al estado Failed.
     </Note>
 
-    Puede crear una gateway de recursos desde la [consola de AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) o con el siguiente comando:
+    Puede crear una gateway de recursos desde la [consola de AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) o con el siguiente comando, utilizando el grupo de seguridad de la gateway de recursos del [paso anterior](#configure-security-groups):
 
     ```bash
     aws vpc-lattice create-resource-gateway \
         --vpc-identifier <VPC_ID> \
         --subnet-ids <SUBNET_IDS> \
-        --security-group-ids <SG_IDs> \
+        --security-group-ids <RESOURCE_GATEWAY_SG_ID> \
         --name <RESOURCE_GATEWAY_NAME>
     ```
 
@@ -155,8 +217,8 @@ Para configurar PrivateLink con un recurso de VPC:
     Ya puede [crear un ClickPipe con un endpoint privado inverso](#creating-clickpipe) mediante un recurso de VPC. Deberá:
 
     * Establecer `VPC endpoint type` en `VPC Resource`.
-    * Establecer `Resource configuration ID` en el ID de la Resource-Configuration creada en el paso 2.
-    * Establecer `Resource share ARN` en el ARN del Resource-Share creado en el paso 3.
+    * Establecer `Resource configuration ID` en el ID de la Resource-Configuration creada en el paso 3.
+    * Establecer `Resource share ARN` en el ARN del Resource-Share creado en el paso 4.
 
     Para obtener más información sobre PrivateLink con recursos de VPC, consulte la [documentación de AWS](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html).
   </Step>
@@ -184,6 +246,10 @@ El [servicio de endpoint de VPC](https://docs.aws.amazon.com/vpc/latest/privatel
 Requiere configurar un NLB (Network Load Balancer) delante de la fuente de datos
 y configurar el servicio de endpoint de VPC para que use el NLB.
 
+<Note>
+  Algunos servicios gestionados crean el servicio de endpoint de VPC por ti, así que no necesitas configurar un NLB ni un servicio de endpoint por tu cuenta. Para MongoDB Atlas, sigue la [guía de configuración de AWS PrivateLink para ClickPipes de MongoDB](/es/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
+</Note>
+
 El servicio de endpoint de VPC puede [configurarse con DNS privado](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), que será accesible desde una VPC de ClickPipes.
 El DNS privado administrado por AWS PrivateLink no siempre es una opción viable:
 
@@ -198,7 +264,7 @@ Es la opción recomendada para:
 * [Conectividad entre regiones para Postgres CDC](/es/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-clickpipes)
 * [Conectividad entre regiones para clústeres de MSK](/es/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
 
-Consulta la guía de [primeros pasos](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) para obtener más información.
+Consulta la guía de [Primeros pasos](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) para obtener más información.
 
 <Info>
   Agrega el ID de cuenta de ClickPipes `072088201116` a los principales permitidos de tu servicio de endpoint de VPC.
@@ -211,7 +277,7 @@ Consulta la guía de [primeros pasos](https://docs.aws.amazon.com/vpc/latest/pri
 </Info>
 
 Para los clústeres de MSK, consulta [servicio de endpoint de VPC de AWS PrivateLink para un clúster de MSK](/es/resources/support-center/knowledge-base/cloud-services/aws-privatelink-vpc-endpoint-service-for-msk-cluster)
-para obtener una configuración de un broker por servicio de endpoint que utiliza nombres de DNS privados personalizados.
+para obtener una configuración de un bróker por servicio de endpoint que utiliza nombres DNS privados personalizados.
 
 ## DNS privado personalizado {#custom-private-dns}
 
@@ -253,7 +319,7 @@ Para configurar nombres de DNS privado personalizados:
   [`clickhouse_clickpipes_reverse_private_endpoint_custom_private_dns`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/clickpipes_reverse_private_endpoint_custom_private_dns)
   para administrar asignaciones en un endpoint privado inverso existente.
 
-## Crear un ClickPipe con un endpoint privado inverso {#creating-clickpipe}
+## Crear un ClickPipe con un punto de conexión privado inverso {#creating-clickpipe}
 
 1. Acceda a SQL Console de su servicio de ClickHouse Cloud.
 
@@ -283,7 +349,7 @@ Para configurar nombres de DNS privado personalizados:
 
 <div className="ch-image-lg">
   <Frame>
-    ![Seleccionar endpoint privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step0.webp)
+    ![Seleccionar punto de conexión privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step0.webp)
   </Frame>
 </div>
 
@@ -298,7 +364,7 @@ Para configurar nombres de DNS privado personalizados:
 
 <div className="ch-image-lg">
   <Frame>
-    ![Seleccionar endpoint privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step1.webp)
+    ![Seleccionar punto de conexión privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step1.webp)
   </Frame>
 </div>
 
@@ -306,7 +372,7 @@ Para configurar nombres de DNS privado personalizados:
 
 <div className="ch-image-lg">
   <Frame>
-    ![Seleccionar endpoint privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step2.webp)
+    ![Seleccionar punto de conexión privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step2.webp)
   </Frame>
 </div>
 
@@ -315,7 +381,7 @@ Para configurar nombres de DNS privado personalizados:
 * Para un servicio de endpoint de VPC, proporcione el nombre del servicio.
 * De forma opcional, proporcione un [nombre DNS privado personalizado](#custom-private-dns).
 
-7. Haga clic en `Create` y espere a que el endpoint privado inverso esté listo.
+7. Haga clic en `Create` y espere a que el punto de conexión privado inverso esté listo.
 
    Si está creando un endpoint nuevo, la configuración tardará un tiempo.
    La página se actualizará automáticamente cuando el endpoint esté listo.
@@ -323,7 +389,7 @@ Para configurar nombres de DNS privado personalizados:
 
 <div className="ch-image-lg">
   <Frame>
-    ![Seleccionar endpoint privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step3.webp)
+    ![Seleccionar punto de conexión privado inverso](/images/integrations/data-ingestion/clickpipes/cp_rpe_step3.webp)
   </Frame>
 </div>
 
@@ -334,6 +400,8 @@ Para configurar nombres de DNS privado personalizados:
    o un [nombre DNS privado personalizado](#custom-private-dns).
    El nombre DNS no es una dirección de red completa.
    Añada el puerto correspondiente según la fuente de datos.
+
+   Si el certificado de una fuente de Postgres, MySQL o MongoDB no incluye este nombre DNS, establezca `TLS Host` en la configuración de TLS del ClickPipe ([Postgres](/es/integrations/clickpipes/postgres#optional-changing-tls-settings), [MySQL](/es/integrations/clickpipes/mysql#optional-changing-tls-settings), [MongoDB](/es/integrations/clickpipes/mongodb#optional-changing-tls-settings)).
 
    Puede consultar la cadena de conexión de MSK en la consola de AWS.
 

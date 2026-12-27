@@ -1,9 +1,9 @@
 [
   {
-    "group": "Organization",
+    "group": "المؤسسة",
     "pages": [
       {
-        "group": "Organization",
+        "group": "المؤسسة",
         "pages": [
           "GET /v1/organizations",
           "GET /v1/organizations/{organizationId}",
@@ -30,7 +30,7 @@
         ]
       },
       {
-        "group": "Notifications",
+        "group": "الإشعارات",
         "pages": [
           "GET /v1/organizations/{organizationId}/notifications",
           "GET /v1/organizations/{organizationId}/notificationTypes",
@@ -44,7 +44,7 @@
         ]
       },
       {
-        "group": "Billing",
+        "group": "الفوترة",
         "pages": [
           "GET /v1/organizations/{organizationId}/usageCost",
           "products/cloud/api-reference/billing/observability-usage-cost-get",
@@ -54,7 +54,7 @@
         ]
       },
       {
-        "group": "User management",
+        "group": "إدارة المستخدمين",
         "pages": [
           "products/cloud/api-reference/user-management/whoami-get",
           "GET /v1/organizations/{organizationId}/members",
@@ -68,7 +68,7 @@
         ]
       },
       {
-        "group": "Role Management",
+        "group": "إدارة الأدوار",
         "pages": [
           "GET /v1/organizations/{organizationId}/roles",
           "POST /v1/organizations/{organizationId}/roles",
@@ -97,10 +97,10 @@
     ]
   },
   {
-    "group": "Service",
+    "group": "الخدمة",
     "pages": [
       {
-        "group": "Service",
+        "group": "الخدمة",
         "pages": [
           "GET /v1/organizations/{organizationId}/serviceProfiles",
           "GET /v1/organizations/{organizationId}/services",
@@ -141,7 +141,7 @@
         ]
       },
       {
-        "group": "Warehouse",
+        "group": "المستودع",
         "pages": [
           "products/cloud/api-reference/warehouse/warehouse-get-list",
           "products/cloud/api-reference/warehouse/warehouse-get",
@@ -149,7 +149,7 @@
         ]
       },
       {
-        "group": "Backup",
+        "group": "نسخة احتياطية",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/backups",
           "GET /v1/organizations/{organizationId}/services/{serviceId}/backups/{backupId}",
@@ -162,7 +162,7 @@
         ]
       },
       {
-        "group": "Snapshot",
+        "group": "لقطة",
         "pages": [
           "products/cloud/api-reference/snapshot/snapshot-get-list",
           "products/cloud/api-reference/snapshot/snapshot-get",
@@ -171,7 +171,7 @@
         ]
       },
       {
-        "group": "Query API endpoints",
+        "group": "نقاط نهاية API للاستعلامات",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/query-api-endpoints",
@@ -181,7 +181,7 @@
         ]
       },
       {
-        "group": "Saved queries",
+        "group": "الاستعلامات المحفوظة",
         "pages": [
           "GET /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
           "POST /v1/organizations/{organizationId}/services/{serviceId}/saved-queries",
@@ -191,7 +191,7 @@
         ]
       },
       {
-        "group": "Schema advisor",
+        "group": "Schema Advisor",
         "pages": [
           "products/cloud/api-reference/schema-advisor/schema-advisor-list-plans",
           "products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan",
@@ -213,7 +213,7 @@
         ]
       },
       {
-        "group": "Query advisor",
+        "group": "مستشار الاستعلامات",
         "pages": [
           "products/cloud/api-reference/query-advisor/query-advisor-list-recommendations",
           "products/cloud/api-reference/query-advisor/query-advisor-get-recommendation",
@@ -223,7 +223,7 @@
     ]
   },
   {
-    "group": "API keys",
+    "group": "مفاتيح واجهة برمجة التطبيقات",
     "pages": [
       "GET /v1/organizations/{organizationId}/keys",
       "POST /v1/organizations/{organizationId}/keys",

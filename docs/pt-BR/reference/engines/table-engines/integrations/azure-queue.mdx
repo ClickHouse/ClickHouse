@@ -130,6 +130,24 @@ SELECT * FROM stats ORDER BY key;
 
 Para mais informações sobre colunas virtuais, veja [aqui](/pt-BR/reference/engines/table-engines/index#table_engines-virtual_columns).
 
+## Segurança SQL {#sql-security}
+
+A tabela analisa sintaticamente, em segundo plano, os dados que consome com os privilégios do seu definidor, assim como uma [visão materializada](/pt-BR/reference/statements/create/view#sql_security) executa sua consulta. Isso é importante para formatos que avaliam expressões, como `Values`. A cláusula vem depois do motor e de suas configurações:
+
+```sql
+CREATE TABLE t (...) ENGINE = AzureQueue(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — os dados são analisados sintaticamente com o acesso do definidor. As configurações de formato vêm da tabela e do servidor, e não do perfil de configurações do definidor, de modo que os mesmos dados são analisados sintaticamente da mesma forma com qualquer definidor.
+* `SQL SECURITY INVOKER` — os dados são analisados sintaticamente sem um usuário, pois ninguém invoca o consumo em segundo plano; por isso, as expressões SQL contidas neles, como no formato `Values`, não são interpretadas: apenas literais são aceitos.
+* `SQL SECURITY NONE` não é suportado.
+
+Uma tabela sem a cláusula, como uma criada antes da versão 26.12, analisa sintaticamente os dados sem um usuário, assim como ocorre com `SQL SECURITY INVOKER`. Uma nova tabela recebe a cláusula por padrão somente se a configuração do servidor [`apply_default_sql_security_to_streaming_tables`](/pt-BR/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) estiver habilitada: nesse caso, ela recebe [`default_streaming_table_sql_security`](/pt-BR/reference/settings/session-settings/default#default_streaming_table_sql_security), que é `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Um `SELECT` direto na tabela analisa sintaticamente os dados com os privilégios do usuário que o executa. `ALTER TABLE ... MODIFY SQL SECURITY` altera a cláusula. Um usuário não pode ser removido enquanto for o definidor de uma tabela, exceto no caso de uma tabela em um banco de dados `Ordinary`, que então deixa de consumir dados. Um servidor da versão 26.11 ou anterior não consegue carregar uma tabela com a cláusula.
+
+Uma tabela não pode ter um definidor se obtiver a origem dos dados (como o endereço, o tópico ou o caminho), o formato ou o schema de uma [coleção nomeada](/pt-BR/reference/statements/create/named-collection): defina-os na definição da tabela, para que `ALTER NAMED COLLECTION` não possa alterar o que é analisado sintaticamente em nome do definidor. Uma tabela armazenada com um definidor que os obtém da coleção é carregada, mas analisa sintaticamente os dados sem um usuário.
+
 ## Introspecção {#introspection}
 
 Ative o logging da tabela usando a configuração de tabela `enable_logging_to_queue_log=1`.

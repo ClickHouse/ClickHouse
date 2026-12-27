@@ -18,7 +18,7 @@ Estos ajustes configuran el servidor de ClickHouse y se generan automáticamente
 
 Backlog (tamaño de la cola de conexiones pendientes) del socket de escucha. El valor predeterminado de `<4096>` es el mismo que el de Linux 5.4+).
 
-También limita las conexiones aceptadas de cada listener que esperan a uno de los `max_connections` thread de conexión: cuando hay tantas en espera, el listener rechaza las nuevas conexiones.
+También limita las conexiones aceptadas de cada listener que esperan a uno de los `max_connections` thread de conexión: cuando hay tantas en espera, el listener rechaza las nuevas conexiones. A partir de la versión 26.12, también limita las llamadas de cada listener gRPC que esperan a un thread: cuando hay tantas en espera, se rechazan las nuevas llamadas.
 
 Normalmente no es necesario cambiar este valor, ya que:
 

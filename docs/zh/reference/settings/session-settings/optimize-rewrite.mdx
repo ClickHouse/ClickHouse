@@ -13,6 +13,22 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，并由 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
+## optimize_rewrite_aggregate_function_or_null {#optimize_rewrite_aggregate_function_or_null}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "新增设置，使 `sumOrNull`、`avgOrNull`、`minOrNull` 和 `maxOrNull` 能够像普通函数一样直接通过投影和统计信息得出结果。"}]}]} />
+
+将聚合函数 `sumOrNull`、`avgOrNull`、`minOrNull` 和 `maxOrNull` 重写为对应的普通函数，并附加一个检查，判断是否存在可供聚合的行。
+例如，`sumOrNull(x)` 会按 `if(count() = 0, NULL, sum(x))` 计算。
+
+这样，这些普通函数便可通过投影以及数据分区片段的统计信息得出结果，而无需读取表。
+聚合投影必须计算 `count`，才能用于这些函数。
+函数的参数保持不变：聚合函数内部的算术运算优化 (例如将 `sum(x + 1)` 计算为 `sum(x) + count(x)`) 不适用。
+如果查询所涉及表的某个投影以 `-OrNull` 形式包含该函数，则不会重写该函数，因为此类投影只能用于计算该形式。
+
+如果查询仅从本服务器上的 `MergeTree` 表读取数据且未使用并行副本，该设置同样适用于因设置 [`aggregate_functions_null_for_empty`](/zh/reference/settings/session-settings/aggregate#aggregate_functions_null_for_empty) 而带有 `-OrNull` 后缀的函数。
+
 ## optimize_rewrite_aggregate_function_with_if {#optimize_rewrite_aggregate_function_with_if}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

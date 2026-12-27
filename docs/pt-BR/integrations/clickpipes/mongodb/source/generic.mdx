@@ -14,9 +14,7 @@ integration:
   Se você usa o MongoDB Atlas, consulte o guia específico [aqui](/pt-BR/integrations/clickpipes/mongodb/source/atlas).
 </Info>
 
-<div id="enable-oplog-retention">
-  ## Ative a retenção do oplog
-</div>
+## Ative a retenção do oplog {#enable-oplog-retention}
 
 Uma retenção mínima do oplog de 24 horas é necessária para a replicação. Recomendamos definir a retenção do oplog como 72 horas ou mais para garantir que o oplog não seja truncado antes da conclusão do snapshot inicial.
 
@@ -37,9 +35,7 @@ db.adminCommand({
 
 Para saber mais sobre o comando `replSetResizeOplog` e a retenção do oplog, consulte a [documentação do MongoDB](https://www.mongodb.com/docs/manual/reference/command/replSetResizeOplog/).
 
-<div id="configure-database-user">
-  ## Configurar um usuário de banco de dados
-</div>
+## Configurar um usuário de banco de dados {#configure-database-user}
 
 Conecte-se à sua instância do MongoDB com um usuário administrador e execute o comando a seguir para criar um usuário para o ClickPipes CDC do MongoDB:
 
@@ -55,9 +51,11 @@ db.getSiblingDB("admin").createUser({
   Certifique-se de substituir `clickpipes_user` e `some_secure_password` pelo nome de usuário e pela senha que você deseja usar.
 </Note>
 
-<div id="whats-next">
-  ## O que vem a seguir?
-</div>
+## (Opcional) Acesso privado via AWS PrivateLink {#aws-privatelink}
+
+Para se conectar ao seu cluster MongoDB na AWS por meio de uma rede privada, você pode usar o AWS PrivateLink. Siga o [guia de configuração do AWS PrivateLink para MongoDB ClickPipes](/pt-BR/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#documentdb-and-self-hosted) para configurar a conexão.
+
+## O que vem a seguir? {#whats-next}
 
 Agora você pode [criar seu ClickPipe](/pt-BR/integrations/clickpipes/mongodb/index) e começar a fazer a ingestão de dados da sua instância do MongoDB no ClickHouse Cloud.
 Certifique-se de anotar os detalhes da conexão usados ao configurar sua instância do MongoDB, pois eles serão necessários durante o processo de criação do ClickPipe.

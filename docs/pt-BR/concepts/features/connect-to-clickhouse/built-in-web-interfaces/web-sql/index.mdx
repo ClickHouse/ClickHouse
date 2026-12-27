@@ -6,9 +6,9 @@ title: 'Interface Web SQL (Play)'
 doc_type: 'reference'
 ---
 
-A Interface Web SQL (Play) é a interface de consultas integrada do ClickHouse, que roda diretamente no navegador. Ela é disponibilizada em qualquer porta HTTP do ClickHouse, no caminho `/play` (por exemplo, `http://localhost:8123/play`), e permite escrever e executar consultas, visualizar os resultados como tabela ou gráfico e compartilhar uma consulta copiando sua URL.
+A Interface Web SQL (Play) é a interface de consultas integrada do ClickHouse, que roda diretamente no navegador. Ela é disponibilizada em qualquer porta HTTP do ClickHouse, no caminho `/play` (por exemplo, `http://localhost:8123/play`), e permite escrever e executar consultas, visualizar os resultados como tabela, como texto bruto ou como imagem (por exemplo, um gráfico gerado por `FORMAT Chart`) e compartilhar uma consulta copiando sua URL.
 
-Toda a interface está contida em `programs/server/play.html`, uma única página autossuficiente servida diretamente pelo binary do ClickHouse, sem frameworks nem etapa de compilação. A única exceção é a renderização de gráficos: a biblioteca de gráficos `uPlot` é carregada de forma preguiçosa (lazy loading) a partir de uma CDN de terceiros na primeira vez que um resultado é exibido como gráfico. Por isso, os gráficos ficam indisponíveis em implantações offline ou com restrição de tráfego de saída.
+Toda a interface está contida em `programs/server/play.html`, uma única página autossuficiente servida diretamente pelo binary do ClickHouse, sem frameworks nem etapa de compilação. O único script que ela carrega sob demanda é o renderizador `Graphviz` para `EXPLAIN ... graph = 1`, servido pelo próprio servidor do ClickHouse; assim, nenhum código de terceiros é carregado na página.
 
 ## Abas de consulta {#query-tabs}
 

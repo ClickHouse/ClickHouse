@@ -687,16 +687,17 @@ SHOW FUNCTIONS [LIKE | ILIKE '<pattern>']
 `SHOW MERGES` 语句返回合并列表。
 所有合并都列在 [`system.merges`](/zh/reference/system-tables/merges) 表中：
 
-| Column              | Description                 |
-| ------------------- | --------------------------- |
-| `table`             | 表名。                         |
-| `database`          | 该表所在的数据库名称。                 |
-| `estimate_complete` | 预计完成时间 (以秒为单位) 。            |
-| `elapsed`           | 自合并开始以来经过的时间 (以秒为单位) 。      |
-| `progress`          | 已完成工作的百分比 (0–100%) 。        |
-| `is_mutation`       | 如果该进程是 part mutation，则值为 1。 |
-| `size_compressed`   | 已合并 parts 的压缩数据总大小。         |
-| `memory_usage`      | 合并进程的内存占用。                  |
+| Column              | Description                                               |
+| ------------------- | --------------------------------------------------------- |
+| `table`             | 表名。                                                       |
+| `database`          | 该表所在的数据库名称。                                               |
+| `estimate_complete` | 预计完成时间 (以秒为单位) 。                                          |
+| `elapsed`           | 自合并开始以来经过的时间 (以秒为单位) 。                                    |
+| `progress`          | 已完成工作的百分比 (0–100%) 。                                      |
+| `is_mutation`       | 如果该进程是 part mutation，则值为 1。                               |
+| `size_compressed`   | 已合并 parts 的压缩数据总大小。                                       |
+| `memory_usage`      | 合并进程的内存占用。                                                |
+| `state`             | `Running`；若合并正在等待后台线程池的空闲槽位而尚未执行，则为 `WaitingForPoolSlot`。 |
 
 ### 语法 {#syntax-25}
 
@@ -711,9 +712,9 @@ SHOW MERGES;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
 ```
 
 ```sql title="Query"
@@ -721,9 +722,9 @@ SHOW MERGES LIKE 'your_t%' LIMIT 1;
 ```
 
 ```text title="Response"
-┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┐
-│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │
-└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┘
+┌─table──────┬─database─┬─estimate_complete─┬─elapsed─┬─progress─┬─is_mutation─┬─size_compressed─┬─memory_usage─┬─state───┐
+│ your_table │ default  │              0.14 │    0.36 │    73.01 │           0 │        5.40 MiB │    10.25 MiB │ Running │
+└────────────┴──────────┴───────────────────┴─────────┴──────────┴─────────────┴─────────────────┴──────────────┴─────────┘
 ```
 
 ## SHOW CREATE MASKING POLICY {#show-create-masking-policy}

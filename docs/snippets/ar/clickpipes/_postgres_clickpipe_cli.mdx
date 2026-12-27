@@ -2,7 +2,7 @@
 title: ClickPipe لـ Postgres عبر واجهة سطر الأوامر
 ---
 
-تتناول هذه الصفحة إنشاء ClickPipe لالتقاط تغييرات البيانات في Postgres، ومراقبته إلى أن يبدأ النسخ المتماثل، والتحقق من البيانات في ClickHouse، وذلك بالكامل من سطر الأوامر باستخدام [clickhousectl](/ar/concepts/features/interfaces/cli). الأوامر غير تفاعلية، باستثناء تسجيل الدخول الاختياري عبر `--interactive`. يُخرج `clickhousectl` بيانات بصيغة JSON عند استخدام `--json`، ويفعل ذلك تلقائيًا أيضًا عندما يكتشف أنه يعمل ضمن وكيل برمجة؛ وللحصول على القيم كنص عادي، مرّر `--format` إلى `cloud clickhouse query`.
+تتناول هذه الصفحة إنشاء ClickPipe لالتقاط تغييرات البيانات في Postgres، ومراقبته إلى أن يبدأ النسخ المتماثل، والتحقق من البيانات في ClickHouse، وذلك بالكامل من سطر الأوامر باستخدام [clickhousectl](/ar/concepts/features/interfaces/cli). الأوامر غير تفاعلية، باستثناء الموافقة عبر المتصفح (`cloud auth login` / `cloud access request`) وتسجيل الدخول الاختياري عبر `--interactive`. يُخرج `clickhousectl` بيانات بصيغة JSON عند استخدام `--json`، ويفعل ذلك تلقائيًا أيضًا عندما يكتشف أنه يعمل ضمن وكيل برمجة؛ وللحصول على القيم كنص عادي، مرّر `--format` إلى `cloud clickhouse query`.
 
 ## المتطلبات المسبقة {#cli-prerequisites}
 
@@ -16,20 +16,33 @@ curl -fsSL https://clickhouse.com/cli | sh
 
 تحتاج أيضًا إلى `jq` و`psql` لخطوة التحقق.
 
-تتطلب عمليات الكتابة (الإنشاء والحذف) [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi)؛ أما تسجيل الدخول عبر OAuth (`clickhousectl cloud auth login` دون أي خيارات سطر الأوامر) فهو للقراءة فقط. سجّل الدخول باستخدام مفتاحك؛ إذ يطالبك الخيار `--interactive` بإدخال المفتاح والـ secret، مما يحول دون ظهور الـ secret في سجل الـ shell لديك:
+تتطلب عمليات الكتابة (الإنشاء والحذف) [مفتاح API](/ar/products/cloud/features/admin-features/api/openapi)؛ أما تسجيل الدخول عبر OAuth (`clickhousectl cloud auth login` دون أي خيارات سطر الأوامر) فهو للقراءة فقط. سجّل الدخول باستخدام مفتاح API عبر الخيار `--interactive` (الذي يطالبك بإدخال المفتاح والـ secret، مما يحول دون ظهور الـ secret في سجل الـ shell لديك):
 
 ```bash
 clickhousectl cloud auth login --interactive
 ```
 
-أو مرّر المفتاح والـ secret إلى `clickhousectl cloud auth login` باستخدام `--api-key` و`--api-secret`، أو اضبط متغيّري البيئة `CLICKHOUSE_CLOUD_API_KEY` و`CLICKHOUSE_CLOUD_API_SECRET`. يتحقق تسجيل الدخول من بيانات الاعتماد ويعرض الهوية، ويمكنك التحقق منها مجددًا لاحقًا عبر `clickhousectl cloud auth whoami`. إذا كنت تنتمي إلى أكثر من مؤسسة، فأضف `--org-id <id>` (أو `--org-name <name>`) إلى كل أمر.
+أو مرّر المفتاح والـ secret إلى `clickhousectl cloud auth login` باستخدام `--api-key` و`--api-secret`، أو اضبط متغيّري البيئة `CLICKHOUSE_CLOUD_API_KEY` و`CLICKHOUSE_CLOUD_API_SECRET`. يتحقق تسجيل الدخول من بيانات الاعتماد ويعرض الهوية، ويمكنك التحقق منها مجددًا لاحقًا عبر `clickhousectl cloud auth whoami`.
+
+لا تكتشف أوامر Cloud المؤسسة تلقائيًا أبدًا، حتى لو كانت بيانات الاعتماد لديك لا تتيح الوصول إلا إلى مؤسسة واحدة. اعرض قائمة مؤسساتك وثبّت إحداها للمشروع الحالي (أو مرّر `--org <org-id-or-name>` مع كل أمر بدلًا من ذلك):
+
+```bash
+clickhousectl cloud org list
+clickhousectl cloud use --org <org-id-or-name>
+```
+
+بدلاً من ذلك، بعد تسجيل الدخول عبر OAuth (`clickhousectl cloud auth login`) وتعيين مؤسسة افتراضية باستخدام `cloud use --org`، يمكنك طلب مفتاح API محدود النطاق قصير الأجل تتم الموافقة عليه عبر المتصفح، دون الحاجة إلى إدارة secret طويل الأجل:
+
+```bash
+clickhousectl cloud access request --purpose "Create Postgres CDC ClickPipe"
+```
 
 يجب أولاً تهيئة قاعدة بيانات Postgres المصدر لديك لتقنية CDC: تفعيل النسخ المنطقي (logical replication)، وإنشاء مستخدم للنسخ، والسماح لعناوين IP الخاصة بـ ClickPipes بالمرور عبر جدار الحماية. اتّبع دليل الإعداد الخاص بمزوّدك — مثل [Amazon RDS](/ar/integrations/clickpipes/postgres/source/rds)، أو [Supabase](/ar/integrations/clickpipes/postgres/source/supabase)، أو [Neon](/ar/integrations/clickpipes/postgres/source/neon-postgres)، أو [دليل مصدر Postgres العام](/ar/integrations/clickpipes/postgres/source/generic) للنشر ذاتي الاستضافة والمزوّدين الآخرين. اتصل بمضيف Postgres الفعلي: إذ إن الوسطاء ومجمّعات الاتصالات مثل PgBouncer وRDS Proxy وSupabase Pooler غير مدعومة مع CDC.
 
 تحتاج أيضاً إلى خدمة ClickHouse Cloud وجهة قيد التشغيل. احصل على معرّفها من `clickhousectl cloud clickhouse list --json`، أو أنشئ واحدة أولاً باتّباع [دليل البدء السريع لـ Cloud](/ar/get-started/setup/cloud):
 
 ```bash
-CH_ID=$(clickhousectl cloud clickhouse get --name my-service --json | jq -r .id)
+CH_ID=$(clickhousectl cloud clickhouse get --clickhouse my-service --json | jq -r .id)
 ```
 
 اجمع تفاصيل الاتصال بالمصدر من خطوة المتطلبات المسبقة في متغيرات. يستنسخ هذا الشرح التفصيلي جدولاً واحداً هو `public.orders` — استبدل هذا الاسم، وكل إشارة لاحقة إليه (بما في ذلك أسماء الأعمدة في خطوات التحقق)، بجدولك الخاص:
@@ -47,7 +60,8 @@ PG_PASSWORD='<your-password>'
 أنشئ مسار استيعاب البيانات على خدمة الوجهة واحفظ الاستجابة:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -111,7 +125,8 @@ PIPE_ID=$(jq -r .id pipe.json)
 يؤدي `--table-mapping` وظيفة إعادة التسمية فقط. أما الخيارات الخاصة بكل جدول والتي تحدد شكل جدول الوجهة، فمرّر المطابقة ككائن JSON عبر `--table-mapping-json`، الذي يقبل كائن مطابقة الجداول الخاص بواجهة برمجة التطبيقات حرفيًا. الحقول `sourceSchemaName` و`sourceTable` و`targetTable` مطلوبة، بينما الحقول `excludedColumns` و`sortingKeys` و`useCustomSortingKey` و`partitionByExpr` و`partitionKey` و`tableEngine` اختيارية. وكلا خياري سطر الأوامر قابل للتكرار ويمكن الجمع بينهما في أمر واحد:
 
 ```bash
-clickhousectl cloud clickpipe create postgres "$CH_ID" \
+clickhousectl cloud clickpipe create postgres \
+  --clickhouse "$CH_ID" \
   --name orders-sync \
   --host "$PG_HOST" \
   --port "$PG_PORT" \
@@ -127,7 +142,7 @@ clickhousectl cloud clickpipe create postgres "$CH_ID" \
 تُبقي هذه المطابقة العمود `ssn` خارج الوجهة تمامًا، وترتّب `customers` وفق `(created_at, customer_id)` بدلًا من المفتاح الأساسي في المصدر:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" \
   --query "SHOW CREATE TABLE customers" --format TSVRaw
 ```
 
@@ -162,7 +177,7 @@ SETTINGS index_granularity = 8192
 يحتفظ مسار استيعاب البيانات الخاص بالتقاط تغييرات البيانات في Postgres بإعداداته على مسار استيعاب البيانات نفسه، لذا يمكنك استعراضها باستخدام `clickpipe get`:
 
 ```bash
-clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json \
+clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json \
   | jq .source.postgres.settings
 ```
 
@@ -207,7 +222,7 @@ Hint: The source certificate chain is not publicly trusted. For a private or sel
 مرّر حزمة شهادات CA الخاصة بالمصدر بصيغة PEM عبر `--ca-certificate`. أما مع ClickHouse Managed Postgres، فيتولى `clickhousectl` جلب الحزمة نيابةً عنك:
 
 ```bash
-clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
+clickhousectl cloud postgres certs get --postgres <ID_OR_NAME> --output pg-ca.pem
 ```
 
 ثم أعد تنفيذ أمر الإنشاء بعد إضافة `--ca-certificate pg-ca.pem`.
@@ -216,11 +231,11 @@ clickhousectl cloud postgres certs get <postgres-service-id> --output pg-ca.pem
 
 ## انتظر حتى يصل مسار استيعاب البيانات إلى Running {#wait-for-running}
 
-يمرّ مسار استيعاب البيانات بالحالات `Provisioning` و`Setup` و(في حالة الجداول الكبيرة) `Snapshot` قبل أن يصل إلى `Running`؛ وتوقّع أن يستغرق أول مسار استيعاب البيانات على الخدمة عدة دقائق. أما `Failed` و`InternalError` فهما حالتان نهائيتان:
+يمرّ مسار استيعاب البيانات بالحالات `Provisioning` و`Setup` و(في حالة الجداول الكبيرة) `Snapshot` قبل أن يصل إلى `Running`؛ وتوقّع أن يستغرق أول مسار استيعاب البيانات على الخدمة عدة دقائق. أما `Failed` و`InternalError` فهما حالتان نهائيتان. (عند تمرير `--wait` مع `create`، يعود الأمر فور دخول مسار استيعاب البيانات إحدى الحالات `Snapshot` أو `Running` أو `Completed`، لذا إذا أردت أن يكتمل التحميل الأولي قبل الاستعلام عن الصفوف، فاستطلع `clickpipe get` إلى أن تصبح الحالة `Running`.)
 
 ```bash
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in
     Running) break ;;
     Failed|InternalError) echo "ClickPipe entered terminal state: $STATE" >&2; break ;;
@@ -229,12 +244,12 @@ while :; do
 done
 ```
 
-## التحقق من حالة الـ pipe {#check-pipe-status}
+## التحقق من حالة مسار استيعاب البيانات {#check-pipe-status}
 
-يعرض `clickpipe list` كل pipe في الخدمة، بينما يُرجع `clickpipe get` pipe واحدًا مع التكوين الكامل الخاص به:
+يعرض `clickpipe list` كل مسار استيعاب البيانات في الخدمة، بينما يُرجع `clickpipe get` مسار استيعاب البيانات واحدًا مع الإعدادات الكاملة الخاصة به:
 
 ```bash
-clickhousectl cloud clickpipe list "$CH_ID" --json \
+clickhousectl cloud clickpipe list --clickhouse "$CH_ID" --json \
   | jq -r '.[] | [.id, .name, .state] | @tsv'
 ```
 
@@ -249,7 +264,7 @@ e3d9a1f4-7b2c-4c58-9f6a-0d8b4e2c7a19	orders-sync	Running
 جدول الوجهة من نوع `ReplacingMergeTree`، لذا تصل التحديثات وعمليات الحذف القادمة من المصدر على هيئة إصدارات جديدة من الصفوف. اقرأ الحالة الراهنة باستخدام `FINAL`، واستبعد الصفوف المحذوفة باستخدام `WHERE _peerdb_is_deleted = 0`:
 
 ```bash
-clickhousectl cloud clickhouse query "$CH_ID" --json \
+clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --json \
   --query "SELECT order_id, customer, amount FROM orders FINAL WHERE _peerdb_is_deleted = 0 ORDER BY order_id"
 ```
 
@@ -264,7 +279,7 @@ Binding the authenticated API key to the Query API endpoint for service 'my-serv
 {"order_id":5,"customer":"Eve","amount":250}
 ```
 
-تُنسخ التغييرات في المصدر باستمرار وفق فاصل المزامنة — 60 ثانية افتراضيًا، أو أي قيمة ضُبط عليها `--sync-interval-seconds` وقت الإنشاء. أدرج صفًا في المصدر ثم استعلم دوريًا حتى يصل:
+تُنسخ التغييرات في المصدر باستمرار وفق فاصل المزامنة — 60 ثانية افتراضيًا، أو أي قيمة ضُبط عليها `--sync-interval-seconds` وقت الإنشاء. أدرج صفًا في المصدر ثم استطلع دوريًا حتى يصل:
 
 مرّر كلمة المرور عبر `PGPASSWORD` بدلًا من عنوان URI للاتصال، فلا تحتاج المحارف الخاصة فيها إلى إفلات:
 
@@ -272,7 +287,7 @@ Binding the authenticated API key to the Query API endpoint for service 'my-serv
 PGPASSWORD="$PG_PASSWORD" psql -h "$PG_HOST" -p "$PG_PORT" -U "$PG_USERNAME" -d "$PG_DATABASE" \
   -c "INSERT INTO orders (customer, amount) VALUES ('Frank', 12.34);"
 
-while [ "$(clickhousectl cloud clickhouse query "$CH_ID" --format TabSeparated \
+while [ "$(clickhousectl cloud clickhouse query --clickhouse "$CH_ID" --format TabSeparated \
   --query "SELECT count() FROM orders FINAL WHERE _peerdb_is_deleted = 0")" != "6" ]; do
   sleep 10
 done
@@ -280,33 +295,30 @@ done
 
 ## إدارة مسار استيعاب البيانات {#manage-the-pipe}
 
-تُدار دورة حياة مسار استيعاب البيانات عبر الأوامر `clickhousectl cloud clickpipe stop` و`clickhousectl cloud clickpipe start` و`clickhousectl cloud clickpipe resync` (الذي يحذف جداول الوجهة ويعيد أخذ لقطة لها)، ويأخذ كل منها الوسائط نفسها `"$CH_ID" "$PIPE_ID"`.
+تُدار دورة حياة مسار استيعاب البيانات عبر الأوامر `clickhousectl cloud clickpipe stop` و`clickhousectl cloud clickpipe start` و`clickhousectl cloud clickpipe resync` (الذي يحذف جداول الوجهة ويعيد أخذ لقطة لها)، ويأخذ كل منها `--clickhouse "$CH_ID" --clickpipe "$PIPE_ID"`.
 
 لتعديل مسار استيعاب البيانات، أوقفه مؤقتًا أولًا؛ إذ يجب أن تكون حالة مسار استيعاب البيانات لالتقاط تغييرات البيانات في Postgres هي `Paused` قبل إجراء أي تحديث. يأخذ الأمر `clickpipe update` ملف تصحيح بصيغة JSON، وتبقى الحقول التي لا تُدرجها فيه دون تغيير. على سبيل المثال، احفظ `{"name":"orders-sync-v2"}` باسم `patch.json` ثم شغّل:
 
 ```bash
-clickhousectl cloud clickpipe stop "$CH_ID" "$PIPE_ID" &&
-until [ "$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)" = "Paused" ]; do
-  sleep 10
-done
+clickhousectl cloud clickpipe stop --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --wait
 
 STATE=""
-clickhousectl cloud clickpipe update "$CH_ID" "$PIPE_ID" --file patch.json &&
+clickhousectl cloud clickpipe update --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --file patch.json &&
 while :; do
-  STATE=$(clickhousectl cloud clickpipe get "$CH_ID" "$PIPE_ID" --json | jq -r .state)
+  STATE=$(clickhousectl cloud clickpipe get --clickhouse "$CH_ID" --clickpipe "$PIPE_ID" --json | jq -r .state)
   case "$STATE" in Paused|Running|Failed) break ;; esac
   sleep 10
 done
-[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start "$CH_ID" "$PIPE_ID"
+[ "$STATE" = "Paused" ] && clickhousectl cloud clickpipe start --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 قد تستأنف الخدمة تشغيل مسار استيعاب البيانات ضمن عملية تحديث ناجحة، كما أن تنفيذ `start` على مسار استيعاب البيانات قيد التشغيل ينتهي برمز الخروج 1 مع الرسالة `ClickPipe is already running`، لذا لا تشغّله إلا إذا كان لا يزال في الحالة `Paused`. وإذا فشل التحديث، فاترك مسار استيعاب البيانات متوقفًا مؤقتًا إلى أن تتحقق من الخطأ. ومن بين إعدادات CDC، لا يمكن بعد الإنشاء تغيير سوى `syncIntervalSeconds` و`pullBatchSize`؛ راجع [مرجع إعدادات ClickPipe](https://github.com/ClickHouse/clickhousectl/blob/main/docs/reference/clickpipe-configuration.md#update-a-pipe) للاطلاع على الحقول التي يقبلها التصحيح، بما في ذلك إضافة الجداول وإزالتها.
 
-تُضبط القدرة الحاسوبية لـ CDC على مستوى الخدمة لا على مستوى مسار استيعاب البيانات، وتتشاركها جميع مسارات استيعاب البيانات لـ CDC لقواعد البيانات على الخدمة. اقرأ قيمتها الحالية أولًا، ثم غيّر قيمة CPU أو الذاكرة لكل نسخة متماثلة:
+تُضبط القدرة الحاسوبية لـ CDC على مستوى الخدمة لا على مستوى مسار استيعاب البيانات، وتتشاركها جميع مسارات استيعاب البيانات لـ CDC لقواعد البيانات على الخدمة. اقرأ قيمتها الحالية أولًا، ثم غيّر قيمة CPU أو الذاكرة لكل نسخة متماثلة (يُبقي الخيار `--wait` الأمر في حالة انتظار إلى أن يُطبَّق التخصيص الجديد):
 
 ```bash
-clickhousectl cloud clickpipe cdc-scaling get "$CH_ID"
-clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 --memory-gb 16
+clickhousectl cloud clickpipe cdc-scaling get --clickhouse "$CH_ID"
+clickhousectl cloud clickpipe cdc-scaling update --clickhouse "$CH_ID" --cpu-millicores 4000 --memory-gb 16 --wait
 ```
 
 وإذا كان المصدر متاحًا عبر الشبكة الخاصة فقط، فإن `clickhousectl cloud clickpipe reverse-private-endpoint` يتولى إدارة نقطة نهاية AWS PrivateLink أو Google Private Service Connect؛ ومرّر أحد أسماء DNS التي يعرضها بوصفه `--host` عند إنشاء مسار استيعاب البيانات. أما مصادر Postgres التي تعتمد على SSH tunneling فهي متاحة حاليًا عبر الـ UI فقط: إذ تدعم واجهة سطر الأوامر الاتصالات المباشرة ونقاط النهاية الخاصة العكسية، لكنها لا تستطيع تهيئة SSH tunneling. راجع `clickhousectl cloud clickpipe --help` للاطلاع على القائمة الكاملة للأوامر الفرعية.
@@ -316,7 +328,7 @@ clickhousectl cloud clickpipe cdc-scaling update "$CH_ID" --cpu-millicores 4000 
 يؤدي حذف مسار استيعاب البيانات إلى إيقاف النسخ المتماثل:
 
 ```bash
-clickhousectl cloud clickpipe delete "$CH_ID" "$PIPE_ID"
+clickhousectl cloud clickpipe delete --clickhouse "$CH_ID" --clickpipe "$PIPE_ID"
 ```
 
 يطبع clickhousectl سطرًا بالصيغة `ClickPipe ... deleted` يتضمن اسم مسار استيعاب البيانات أو الـ ID الخاص به. أما في وضع JSON (عند استخدام `--json`، أو عند تشغيله بواسطة وكيل برمجة) فيطبع ID مسار استيعاب البيانات بدلًا من ذلك:

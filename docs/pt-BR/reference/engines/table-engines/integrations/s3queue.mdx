@@ -469,6 +469,24 @@ Construções com `{}` são semelhantes à table function [remote](/pt-BR/refere
 
 3. Linhas perdidas em caso de perda de energia no nível do dispositivo do nó do ClickHouse. Um arquivo consumido é registrado como processado no Keeper (e seu objeto de origem é removido quando `after_processing = 'delete'`) assim que o insert é concluído, mas as linhas inseridas só se tornam duráveis quando a parte de destino é sincronizada com fsync, o que não ocorre de forma síncrona por padrão (`fsync_after_insert = 0`). O Keeper é sincronizado à força e geralmente é executado em um nó separado, portanto sobrevive à perda de energia desse nó. Se o nó perder energia depois que o arquivo for confirmado como processado, mas antes que a parte de destino seja sincronizada com fsync, o arquivo não será relido na reinicialização e suas linhas serão perdidas (irrecuperáveis com `after_processing = 'delete'`). Um simples encerramento forçado do processo não expõe isso, pois o cache de páginas sobrevive a ele. Para o caminho de consumo recomendado com visão materializada (o arquivo só é confirmado depois que todo o pipeline de insert é concluído), definir `fsync_after_insert = 1` (e `fsync_part_directory = 1`) na tabela `MergeTree` de destino torna a parte inserida durável antes que o arquivo seja confirmado como processado, o que reduz substancialmente essa janela. Isso não se aplica a `INSERT ... SELECT` direto com `commit_on_select = 1`, em que o arquivo é confirmado ao final da leitura, antes que o sink de destino finalize sua última parte.
 
+## Segurança SQL {#sql-security}
+
+A tabela analisa sintaticamente, em segundo plano, os dados que consome com as permissões do seu definidor, da mesma forma que uma [visão materializada](/pt-BR/reference/statements/create/view#sql_security) executa sua consulta. Isso é importante para formatos que avaliam expressões, como `Values`. A cláusula é colocada após o motor e suas configurações:
+
+```sql
+CREATE TABLE t (...) ENGINE = S3Queue(...) [SETTINGS ...] [DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | INVOKER }]
+```
+
+* `SQL SECURITY DEFINER` — os dados são analisados sintaticamente com o acesso do definidor. As configurações de formato vêm da tabela e do servidor, não do perfil de configurações do definidor, de modo que os mesmos dados são analisados sintaticamente da mesma forma com qualquer definidor.
+* `SQL SECURITY INVOKER` — os dados são analisados sintaticamente sem um usuário, porque ninguém invoca o consumo em segundo plano; portanto, as expressões SQL contidas neles, como no formato `Values`, não são avaliadas: apenas literais são aceitos.
+* `SQL SECURITY NONE` não é suportado.
+
+Uma tabela sem a cláusula, como uma criada antes da versão 26.12, analisa sintaticamente os dados sem um usuário, assim como com `SQL SECURITY INVOKER`. Uma nova tabela recebe a cláusula por padrão somente se a configuração do servidor [`apply_default_sql_security_to_streaming_tables`](/pt-BR/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) estiver habilitada: nesse caso, ela recebe [`default_streaming_table_sql_security`](/pt-BR/reference/settings/session-settings/default#default_streaming_table_sql_security), que é `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+
+Um `SELECT` direto na tabela analisa sintaticamente os dados com os privilégios do usuário que o executa. `ALTER TABLE ... MODIFY SQL SECURITY` altera a cláusula. Um usuário não pode ser removido enquanto for o definidor de uma tabela, exceto no caso de uma tabela em um banco de dados `Ordinary`, que então deixa de consumir. Um servidor da versão 26.11 ou anterior não consegue carregar uma tabela com a cláusula.
+
+Uma tabela não pode ter um definidor se obtiver a origem dos dados (como o endereço, o tópico ou o caminho), o formato ou o schema de uma [coleção nomeada](/pt-BR/reference/statements/create/named-collection): defina-os na definição da tabela, para que `ALTER NAMED COLLECTION` não possa alterar o que é analisado sintaticamente como o definidor. Uma tabela armazenada com um definidor que os obtém da coleção é carregada, mas analisa sintaticamente os dados sem um usuário.
+
 ## Introspecção {#introspection}
 
 Para fins de introspecção, use as tabelas sem estado `system.s3queue_metadata_cache` e `system.s3_queue_metadata` e a tabela persistente `system.s3queue_log`.

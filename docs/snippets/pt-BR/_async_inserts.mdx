@@ -117,6 +117,7 @@ Isso garante que todos os dados em buffer sejam gravados no armazenamento antes 
 As inserções assíncronas são o substituto moderno das [tabelas Buffer](/pt-BR/reference/engines/table-engines/special/buffer). Principais diferenças:
 
 * **Nenhuma alteração de DDL é necessária.** As inserções assíncronas são transparentes — você habilita uma configuração, sem criar tabelas adicionais.
-* **Buffer por formato de consulta.** As inserções assíncronas mantêm buffers separados para cada combinação única de formato de consulta e configurações, permitindo políticas de flush mais granulares. As tabelas Buffer usam um único buffer por tabela de destino.
+* **Buffer por estrutura de consulta.** As inserções assíncronas mantêm buffers separados para cada combinação única de estrutura de consulta e configurações, permitindo políticas de flush mais granulares. As tabelas Buffer usam um único buffer por tabela de destino.
 * **Durabilidade.** No modo padrão (`wait_for_async_insert=1`), os dados são confirmados em disco antes de o cliente receber a confirmação. As tabelas Buffer funcionam no estilo fire-and-forget — os dados em buffer são perdidos em caso de falha.
+* **Autorização.** Ambas verificam o acesso novamente no momento em que os dados são gravados em disco, com base no estado de access-control vigente nesse momento. Se um privilégio for negado durante o flush, a tabela Buffer descarta os dados e registra um erro no log.
 * **Comportamento em cluster.** Em clusters, os buffers de inserção assíncrona são mantidos por nó. As tabelas Buffer exigem criação explícita em cada nó.

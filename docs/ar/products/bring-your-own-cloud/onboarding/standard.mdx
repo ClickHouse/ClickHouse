@@ -94,6 +94,17 @@ doc_type: 'reference'
     <Note>
       تستخدم البنى التحتية لـ BYOC التي تم إعدادها قبل إدخال المعرّفات الخارجية القيمة النائبة `emptyid` للحفاظ على التوافق مع الإصدارات السابقة. تعرض الواجهة هذه القيمة عند إضافة بنية تحتية إلى حساب AWS يتضمن نشرًا قديمًا قائمًا، بحيث تحتفظ جميع البنى التحتية في الحساب بتكوين ثقة متسق. إذا أردت الانتقال إلى معرّف خارجي فريد، فتواصل مع ClickHouse Support.
     </Note>
+
+#### الصلاحيات اللازمة لتطبيق وحدة Azure {#azure-module-permissions}
+
+    تضيف وحدة Terraform الخاصة بـ Azure تطبيق ClickHouse BYOC، المسجَّل في مستأجر Microsoft Entra التابع لـ ClickHouse، إلى المستأجر الخاص بك بوصفه كيان خدمة (تطبيق المؤسسة). وتمنح كيان الخدمة هذا صلاحية تطبيق Microsoft Graph ‏`Application.ReadWrite.OwnedBy`، وتُنشئ دورًا مخصصًا باسم `ClickHouse BYOC Provisioner` مُسنَدًا إليه على مستوى الاشتراك. لذلك تحتاج الهوية التي تنفّذ `terraform apply` إلى ما يلي:
+
+    * **في Microsoft Entra ID**: بالنسبة إلى المستخدم، يلزم دور Global Administrator، أو دور Application Administrator أو Cloud Application Administrator مقترنًا بدور Privileged Role Administrator. إذ لا يكفي دور Application Administrator أو Cloud Application Administrator وحده لمنح صلاحيات تطبيقات Microsoft Graph. أما بالنسبة إلى كيان الخدمة، مثل هوية مسار CI/CD، فيلزم منحه صلاحيتَي تطبيقات Microsoft Graph التاليتين: `Application.ReadWrite.All` و`AppRoleAssignment.ReadWrite.All`.
+    * **على مستوى الاشتراك**: يلزم دور Owner أو User Access Administrator.
+
+    لا تلزم هذه الصلاحيات إلا مرة واحدة، للهوية التي تُجري الإعداد الأولي، ولا تحتفظ بها ClickHouse. يمكنك تفعيل الأدوار عبر Microsoft Entra Privileged Identity Management (PIM) طوال مدة تنفيذ `terraform apply`، أو أن تطلب من مسؤول المستأجر تنفيذه. وفي النهاية، لا يحتفظ كيان الخدمة الخاص بـ ClickHouse إلا بالصلاحية `Application.ReadWrite.OwnedBy` في المستأجر الخاص بك، وبالدور المخصص على الاشتراك الذي خضع للإعداد الأولي. راجع [كيان خدمة الإعداد الأولي](/ar/products/bring-your-own-cloud/reference/privilege#onboarding-service-principal).
+
+    إذا فشلت عملية apply على `azuread_service_principal.this` بالخطأ `Authorization_RequestDenied: When using this permission, the backing application of the service principal being created must in the local tenant`، فهذا يعني أن Terraform يعمل بصفته كيان خدمة يملك الصلاحية `Application.ReadWrite.OwnedBy`، التي لا تشمل إلا التطبيقات المسجلة في المستأجر الخاص بك. اطلب من مسؤول المستأجر تطبيق الوحدة بنفسه، أو منح الصلاحيات المذكورة أعلاه للهوية التي تشغّلها.
   </Step>
 
   <Step title="إعداد البنية التحتية لنموذج BYOC" id="setup-byoc-infrastructure">

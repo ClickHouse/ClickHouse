@@ -35,7 +35,7 @@ Pour la sortie, la correspondance suivante est utilisée entre les types ClickHo
 | [Float32/Float64](/fr/reference/data-types/float)                                          | `\x01` double                                                                                                                              |
 | [Date](/fr/reference/data-types/date)/[Date32](/fr/reference/data-types/date32)               | `\x10` int32                                                                                                                               |
 | [DateTime](/fr/reference/data-types/datetime)                                              | `\x12` int64                                                                                                                               |
-| [DateTime64](/fr/reference/data-types/datetime64)                                          | `\x09` datetime                                                                                                                            |
+| [DateTime64](/fr/reference/data-types/datetime64)                                          | `\x09` datetime, millisecondes écoulées depuis l’époque (une precision supérieure à 3 est tronquée à la milliseconde)                      |
 | [Decimal32](/fr/reference/data-types/decimal)                                              | `\x10` int32                                                                                                                               |
 | [Decimal64](/fr/reference/data-types/decimal)                                              | `\x12` int64                                                                                                                               |
 | [Decimal128](/fr/reference/data-types/decimal)                                             | `\x05` binaire, `\x00` sous-type binaire, taille = 16                                                                                      |
@@ -67,12 +67,17 @@ Pour l’entrée, la correspondance suivante est utilisée entre les types BSON 
 | `\x05` binaire, `\x04` sous-type uuid           | [UUID](/fr/reference/data-types/uuid)                                                                                                                                      |
 | `\x07` ObjectId                                 | [String](/fr/reference/data-types/string)/[FixedString](/fr/reference/data-types/fixedstring)                                                                                 |
 | `\x08` booléen                                  | [Bool](/fr/reference/data-types/boolean)                                                                                                                                   |
-| `\x09` datetime                                 | [DateTime64](/fr/reference/data-types/datetime64)                                                                                                                          |
+| `\x09` datetime                                 | [DateTime64](/fr/reference/data-types/datetime64), converti des millisecondes à la precision de la colonne, inféré en tant que `DateTime64(3, 'UTC')`                      |
 | `\x0A` valeur NULL                              | [NULL](/fr/reference/data-types/nullable)                                                                                                                                  |
 | `\x0D` code JavaScript                          | [String](/fr/reference/data-types/string)/[FixedString](/fr/reference/data-types/fixedstring)                                                                                 |
 | `\x0E` symbole                                  | [String](/fr/reference/data-types/string)/[FixedString](/fr/reference/data-types/fixedstring)                                                                                 |
 | `\x10` int32                                    | [Int32/UInt32](/fr/reference/data-types/int-uint)/[Decimal32](/fr/reference/data-types/decimal)/[IPv4](/fr/reference/data-types/ipv4)/[Enum8/Enum16](/fr/reference/data-types/enum) |
 | `\x12` int64                                    | [Int64/UInt64](/fr/reference/data-types/int-uint)/[Decimal64](/fr/reference/data-types/decimal)/[DateTime64](/fr/reference/data-types/datetime64)                                |
+
+Depuis la version 27.1, les valeurs `DateTime64` sont converties vers et depuis les millisecondes.
+Les versions antérieures écrivaient la valeur avec la precision de la colonne.
+Par exemple, un fichier écrit à partir de `DateTime64(6)` par une version antérieure contient des microsecondes.
+Pour le lire, utilisez `DateTime64(3)` pour cette colonne et convertissez la valeur avec `fromUnixTimestamp64Micro(toUnixTimestamp64Milli(x))`.
 
 Les autres types BSON ne sont pas pris en charge. De plus, ce format effectue des conversions entre différents types entiers.
 Par exemple, il est possible d&#39;insérer dans ClickHouse une valeur BSON `int32` en tant que [`UInt8`](/fr/reference/data-types/int-uint).

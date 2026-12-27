@@ -1531,6 +1531,7 @@ DESC format(TSV, 'Hello, World!    42    [1, 2, 3]') settings column_names_for_s
 
 스키마 추론 시 자동으로 결정된 타입 대신 사용할 컬럼 이름(Column Names)과 타입의 목록입니다. 포맷: &#39;column&#95;name1 column&#95;type1, column&#95;name2 column&#95;type2, ...&#39;.
 이 설정을 사용하면 자동으로 결정할 수 없는 컬럼의 타입을 지정하거나 스키마(schema)를 최적화할 수 있습니다.
+이 설정은 [자기 설명형 포맷](#self-describing-formats)인 `Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro`, `Native`에도 적용되며, 이 경우 힌트에 지정된 타입이 데이터에 저장된 타입을 대체합니다.
 
 **예시**
 
@@ -1843,7 +1844,33 @@ $$)
 자기 설명형(self-describing) 포맷은 데이터 구조에 대한 정보를 데이터 자체에 포함합니다.
 이 정보는 설명이 담긴 헤더일 수도 있고, 바이너리 타입 트리나 일종의 테이블일 수도 있습니다.
 이러한 포맷의 파일에서 스키마(schema)를 자동으로 추론하기 위해 ClickHouse는 타입 정보가 담긴 데이터 일부를 읽어
-이를 ClickHouse 테이블(table)의 스키마로 변환합니다.
+이를 ClickHouse 테이블(table)의 스키마(schema)로 변환합니다.
+
+`Parquet`, `ORC`, `Arrow`, `ArrowStream`, `Avro` 또는 `Native` 데이터를 저장된 타입과 다른 타입으로 읽으려면 [`schema_inference_hints`](#schema-inference-hints) 설정을 사용하십시오.
+
+**예시**
+
+```sql
+DESC file('data.parquet')
+```
+
+```response
+┌─name─┬─type───┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt64 │              │                    │         │                  │                │
+│ name │ String │              │                    │         │                  │                │
+└──────┴────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
+
+```sql
+DESC file('data.parquet') SETTINGS schema_inference_hints = 'id UInt8, name LowCardinality(String)'
+```
+
+```response
+┌─name─┬─type───────────────────┬─default_type─┬─default_expression─┬─comment─┬─codec_expression─┬─ttl_expression─┐
+│ id   │ UInt8                  │              │                    │         │                  │                │
+│ name │ LowCardinality(String) │              │                    │         │                  │                │
+└──────┴────────────────────────┴──────────────┴────────────────────┴─────────┴──────────────────┴────────────────┘
+```
 
 ### -WithNamesAndTypes 접미사가 붙은 포맷 {#formats-with-names-and-types}
 

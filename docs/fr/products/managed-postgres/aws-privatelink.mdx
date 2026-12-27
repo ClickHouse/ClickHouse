@@ -1,0 +1,434 @@
+---
+slug: /cloud/managed-postgres/aws-privatelink
+sidebarTitle: 'AWS PrivateLink'
+title: 'AWS PrivateLink pour ClickHouse Managed Postgres'
+description: 'Connectez-vous à ClickHouse Managed Postgres depuis votre AWS VPC via AWS PrivateLink'
+keywords: ['postgres', 'managed postgres', 'privatelink', 'private link', 'aws', 'vpc endpoint', 'private endpoint', 'private networking']
+doc_type: 'guide'
+---
+
+import { ScalePlanFeatureBadge } from "/snippets/fr/components/ScalePlanFeatureBadge/ScalePlanFeatureBadge.jsx";
+
+<ScalePlanFeatureBadge feature="AWS PrivateLink" />
+
+Vous pouvez utiliser [AWS PrivateLink](https://aws.amazon.com/privatelink/) pour vous connecter à votre instance ClickHouse Managed Postgres depuis votre AWS VPC sans exposer le trafic sur l’Internet public. Cette page explique comment configurer vous-même AWS PrivateLink pour une instance ClickHouse Managed Postgres, à l’aide de la Console ClickHouse Cloud ou de l’API.
+
+<Warning>
+  AWS PrivateLink prend uniquement en charge les connexions initiées depuis votre AWS VPC vers ClickHouse Managed Postgres. Il ne peut pas être utilisé pour les connexions initiées depuis ClickHouse Managed Postgres vers des services de votre VPC.
+</Warning>
+
+<Note>
+  Si la section **points de terminaison privés** n&#39;apparaît pas dans l’onglet **Paramètres** de votre instance, contactez le [ClickHouse Support](https://clickhouse.com/support/program) afin d’activer AWS PrivateLink pour votre organisation.
+</Note>
+
+**Pour activer AWS PrivateLink, procédez comme suit** :
+
+1. Créez le service de point de terminaison AWS de votre instance et récupérez son nom de service.
+2. Créez un point de terminaison VPC dans votre compte AWS.
+3. Ajoutez l’ID du point de terminaison VPC à la liste d’autorisation de votre instance.
+4. Facultatif : une fois la connexion du point de terminaison approuvée, activez le DNS privé sur votre point de terminaison VPC.
+5. Connectez-vous à votre instance via le point de terminaison VPC.
+
+## Considérations importantes {#considerations}
+
+* Créez le point de terminaison VPC dans la même région AWS que votre instance ClickHouse Managed Postgres.
+* Chaque instance ClickHouse Managed Postgres dispose de son propre service de point de terminaison AWS. Pour vous connecter à plusieurs instances, créez un point de terminaison VPC pour chacune d’elles.
+* Chaque connexion doit faire l’objet d’une approbation explicite. Un point de terminaison VPC reste à l’état **Pending acceptance** tant que vous n’avez pas ajouté son ID à la liste d’autorisation de l’instance. Une instance peut comporter jusqu’à 50 points de terminaison VPC dans sa liste d’autorisation.
+* Le service de point de terminaison pointe toujours vers l’instance principale actuelle ; il continue donc de fonctionner après un basculement.
+* Le service de point de terminaison transfère le trafic de deux ports : `5432` pour les connexions Postgres directes et `6432` pour [PgBouncer](/fr/products/managed-postgres/connection#pgbouncer).
+
+## Prérequis {#prerequisites}
+
+Avant de commencer, vous aurez besoin de :
+
+1. Une instance ClickHouse Managed Postgres s’exécutant dans AWS, au sein d’une organisation disposant de l’offre Scale ou Enterprise.
+2. Un compte AWS et un VPC depuis lequel vous souhaitez vous connecter à l’instance, avec un client s’exécutant dans le VPC ou dans un réseau qui y est connecté, par exemple une instance EC2 avec `psql`.
+3. Des autorisations dans votre compte AWS pour créer des points de terminaison VPC et des groupes de sécurité.
+4. Pour utiliser l’API, une [API key ClickHouse](/fr/products/cloud/features/admin-features/api/openapi) disposant des autorisations nécessaires pour gérer l’instance. Consultez [ClickHouse Managed Postgres OpenAPI](/fr/products/managed-postgres/openapi) pour savoir comment vous authentifier.
+
+Les étapes API de cette page utilisent les endpoints suivants :
+
+* [Créer le point de terminaison privé](/products/cloud/api-reference/postgres/postgres-private-endpoint-post)
+* [Obtenir le point de terminaison privé](/products/cloud/api-reference/postgres/postgres-private-endpoint-get)
+* [Mettre à jour le point de terminaison privé](/products/cloud/api-reference/postgres/postgres-private-endpoint-patch)
+* [Supprimer le point de terminaison privé](/products/cloud/api-reference/postgres/postgres-private-endpoint-delete)
+
+Les étapes Terraform de cette page utilisent le [fournisseur Terraform ClickHouse](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs) conjointement avec le [fournisseur AWS](https://registry.terraform.io/providers/hashicorp/aws/latest/docs) :
+
+* [`clickhouse_postgres_private_endpoint`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/postgres_private_endpoint) crée le service de point de terminaison de votre instance.
+* [`clickhouse_postgres_private_endpoint_attachment`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/postgres_private_endpoint_attachment) gère la liste d’autorisation de l’instance.
+
+<Note>
+  Ces ressources nécessitent le fournisseur Terraform ClickHouse **v3.45.0** ou une version ultérieure. Elles sont en version bêta et leur comportement peut évoluer dans les futures versions du fournisseur. Consultez les [versions du fournisseur](https://github.com/ClickHouse/terraform-provider-clickhouse/releases) et les [exemples de ressources](https://github.com/ClickHouse/terraform-provider-clickhouse/tree/main/examples/resources) pour plus de détails.
+</Note>
+
+```hcl
+terraform {
+  required_providers {
+    clickhouse = {
+      source  = "ClickHouse/clickhouse"
+      version = ">= 3.45.0"
+    }
+    aws = {
+      source = "hashicorp/aws"
+    }
+  }
+}
+```
+
+## Étapes {#steps}
+
+### Obtenir le nom du service AWS {#obtain-service-name}
+
+#### Option 1 : Console ClickHouse Cloud {#option-1-clickhouse-cloud-console}
+
+Dans la Console ClickHouse Cloud, ouvrez l’instance ClickHouse Managed Postgres à laquelle vous souhaitez vous connecter, puis accédez à l’onglet **Paramètres**. Dans **Sécurité** → **Points de terminaison privés**, cliquez sur **Configurer un point de terminaison privé**.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Étape « Créer un point de terminaison de service AWS » dans le panneau déroulant « Configurer un point de terminaison privé »](/images/managed-postgres/privatelink-create-service-endpoint.webp)
+  </Frame>
+</div>
+
+À l’étape **Créer un point de terminaison de service AWS** du panneau déroulant, cliquez sur **Créer un point de terminaison de service**. La création prend environ 5 à 10 minutes.
+
+Une fois le service de point de terminaison prêt, l’étape **Créer un point de terminaison VPC dans AWS** affiche le **Nom du service** de votre instance, par exemple `com.amazonaws.vpce.us-east-1.vpce-svc-xxxxxxxxxxxxxxxxx`. Notez-le, puis [passez à l’étape suivante](#create-aws-endpoint).
+
+#### Option 2 : API {#option-2-api}
+
+Définissez les variables d’environnement suivantes avant d’exécuter toute commande :
+
+```bash
+KEY_ID=<Your ClickHouse key ID>
+KEY_SECRET=<Your ClickHouse key secret>
+ORG_ID=<Your ClickHouse organization ID>
+POSTGRES_ID=<Your ClickHouse Managed Postgres service ID>
+```
+
+Créez le service de point de terminaison de votre instance à l&#39;aide de l&#39;[API de création](/products/cloud/api-reference/postgres/postgres-private-endpoint-post) :
+
+```bash
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+-X POST -H "Content-Type: application/json" \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" \
+-d '{}' | jq .result
+```
+
+La création prend environ 5 à 10 minutes. Interrogez le service de point de terminaison à l&#39;aide de l&#39;[API get](/products/cloud/api-reference/postgres/postgres-private-endpoint-get) jusqu&#39;à ce que son `state` passe à `available` :
+
+```bash
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" | \
+jq '{"state":.result.state, "endpointServiceName":.result.endpointServiceName}'
+```
+
+Une fois le service de point de terminaison prêt, cette commande renvoie un résultat semblable à celui-ci :
+
+```result
+{
+  "state": "available",
+  "endpointServiceName": "com.amazonaws.vpce.us-east-1.vpce-svc-xxxxxxxxxxxxxxxxx"
+}
+```
+
+Notez la valeur de `endpointServiceName`, puis [passez à l&#39;étape suivante](#create-aws-endpoint).
+
+#### Option 3 : Terraform {#option-3-terraform-service}
+
+Créez le service de point de terminaison de votre instance à l&#39;aide de la ressource [`clickhouse_postgres_private_endpoint`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/postgres_private_endpoint). La commande `terraform apply` attend que le service de point de terminaison soit disponible, ce qui prend environ 5 à 10 minutes.
+
+```hcl
+resource "clickhouse_postgres_private_endpoint" "example" {
+  postgres_id = clickhouse_postgres_service.example.id
+}
+
+output "endpoint_service_name" {
+  value = clickhouse_postgres_private_endpoint.example.endpoint_service_name
+}
+```
+
+L&#39;attribut `endpoint_service_name` contient le nom du service AWS. Utilisez-le comme `service_name` du point de terminaison VPC à l&#39;[étape suivante](#option-3-terraform).
+
+Pour gérer un service de point de terminaison existant avec Terraform, importez-le à partir de l&#39;ID de votre instance :
+
+```bash
+terraform import clickhouse_postgres_private_endpoint.example <Your ClickHouse Managed Postgres service ID>
+```
+
+### Créer un point de terminaison VPC dans AWS {#create-aws-endpoint}
+
+<Warning>
+  Cette section présente les éléments propres à ClickHouse Managed Postgres. Les étapes spécifiques à AWS sont fournies à titre indicatif pour vous orienter, mais elles peuvent évoluer au fil du temps sans préavis de la part d’AWS. Configurez AWS en fonction de votre cas d’utilisation.
+
+  ClickHouse n’est pas responsable de la configuration des points de terminaison VPC AWS requis, des règles de groupe de sécurité ni des enregistrements DNS. Pour tout problème lié à la configuration d’AWS, contactez directement l’Assistance AWS.
+</Warning>
+
+L’étape **Créer un point de terminaison VPC dans AWS** du panneau déroulant indique les paramètres à utiliser avec la console AWS, l’AWS CLI et Terraform.
+
+Quelle que soit l’option choisie, assurez-vous que le groupe de sécurité associé au point de terminaison VPC autorise le trafic entrant sur les ports `5432` et `6432` depuis les clients appelés à se connecter à l’instance.
+
+#### Option 1 : console AWS {#option-1-aws-console}
+
+Ouvrez la console AWS et accédez à **VPC** → **Endpoints** → **Create endpoint**.
+
+1. Sélectionnez **Endpoint services that use NLBs and GWLBs** comme type de point de terminaison.
+2. Saisissez le nom du service AWS obtenu à l’[étape précédente](#obtain-service-name) dans le champ **nom du service**, puis cliquez sur **Verify service**.
+3. Sélectionnez votre VPC et au moins un sous-réseau.
+4. Sélectionnez un groupe de sécurité qui autorise le trafic entrant sur les ports `5432` et `6432`.
+5. Cliquez sur **Create endpoint**.
+
+Une fois le point de terminaison VPC créé, notez son **Identifiant du point de terminaison**, par exemple `vpce-0123456789abcdef0`. Vous en aurez besoin à l’[étape suivante](#add-endpoint-id-to-allow-list). Le point de terminaison reste à l’état **Pending acceptance** tant que son ID n’a pas été ajouté à la liste d’autorisation ; inutile donc d’attendre qu’il passe à l’état **Available**.
+
+#### Option 2 : AWS CLI {#option-2-aws-cli}
+
+Définissez les variables d’environnement suivantes, puis créez le point de terminaison VPC :
+
+```bash
+REGION=<AWS region of your ClickHouse Managed Postgres instance, for example: us-east-1>
+SERVICE_NAME=<AWS service name from the previous step>
+VPC_ID=<Your VPC ID>
+SUBNET_IDS="<subnet-id-1> <subnet-id-2>"
+SECURITY_GROUP_ID=<Security group that allows inbound traffic on ports 5432 and 6432>
+
+aws ec2 create-vpc-endpoint \
+  --region "${REGION:?}" \
+  --vpc-endpoint-type Interface \
+  --service-name "${SERVICE_NAME:?}" \
+  --vpc-id "${VPC_ID:?}" \
+  --subnet-ids ${SUBNET_IDS:?} \
+  --security-group-ids "${SECURITY_GROUP_ID:?}" \
+  --no-private-dns-enabled \
+  --query 'VpcEndpoint.VpcEndpointId' \
+  --output text
+```
+
+La commande affiche l’ID du nouveau point de terminaison VPC. Notez-le : vous en aurez besoin à l’[étape suivante](#add-endpoint-id-to-allow-list).
+
+#### Option 3 : Terraform {#option-3-terraform}
+
+Créez le point de terminaison VPC à l&#39;aide de la ressource [`aws_vpc_endpoint`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/vpc_endpoint). Si vous avez créé le service de point de terminaison avec Terraform à l&#39;[étape précédente](#option-3-terraform-service), faites référence à son `endpoint_service_name`. Sinon, définissez `service_name` sur le nom du service AWS indiqué dans la console ou renvoyé par l&#39;API.
+
+```hcl
+resource "aws_vpc_endpoint" "managed_postgres" {
+  vpc_id              = var.vpc_id
+  service_name        = clickhouse_postgres_private_endpoint.example.endpoint_service_name
+  vpc_endpoint_type   = "Interface"
+  security_group_ids  = [var.security_group_id]
+  subnet_ids          = [var.subnet_id1, var.subnet_id2]
+
+  # Set to true once the private DNS name is verified.
+  # See "Enable private DNS on the VPC endpoint" below.
+  private_dns_enabled = false
+}
+
+output "managed_postgres_vpc_endpoint_id" {
+  value = aws_vpc_endpoint.managed_postgres.id
+}
+```
+
+Une fois le point de terminaison VPC créé, notez l’identifiant du point de terminaison ; vous en aurez besoin à l’[étape suivante](#add-endpoint-id-to-allow-list).
+
+### Ajouter l’identifiant du point de terminaison à la liste d’autorisation {#add-endpoint-id-to-allow-list}
+
+Une fois l’identifiant du point de terminaison ajouté à la liste d’autorisation, ClickHouse Managed Postgres accepte la connexion et l’état du point de terminaison VPC dans votre compte AWS passe de **Pending acceptance** à **Available**. Cela peut prendre quelques minutes.
+
+#### Option 1 : Console ClickHouse Cloud {#option-1-clickhouse-cloud-console-2}
+
+Revenez au panneau déroulant **Configurer un point de terminaison privé** dans la Console ClickHouse Cloud. À l&#39;étape **Activer le point de terminaison VPC sur ce service**, collez l&#39;**Identifiant du point de terminaison** obtenu à l&#39;[étape précédente](#create-aws-endpoint), ajoutez éventuellement une **Description du point de terminaison**, puis cliquez sur **Ajouter un point de terminaison privé**.
+
+<div className="ch-image-md">
+  <Frame>
+    ![Activer le point de terminaison VPC sur ce service](/images/managed-postgres/privatelink-enable-endpoint.webp)
+  </Frame>
+</div>
+
+Pour révoquer l&#39;accès, supprimez l&#39;identifiant du point de terminaison de la liste des points de terminaison privés, dans l&#39;onglet **Paramètres** de votre instance. ClickHouse Managed Postgres rejette alors toute connexion provenant de ce point de terminaison VPC.
+
+#### Option 2 : API {#option-2-api-2}
+
+Définissez `ENDPOINT_ID` sur l’identifiant du point de terminaison obtenu à l’[étape précédente](#create-aws-endpoint), en conservant les variables d’environnement définies dans [Obtenir le nom du service AWS](#option-2-api).
+
+<Warning>
+  `allowedVpcEndpoints` remplace l’intégralité de la liste d’autorisation. Les points de terminaison VPC absents de la requête ne sont plus autorisés à se connecter : incluez donc tous les endpoints que vous souhaitez conserver. Pour afficher la liste actuelle, [récupérez le service de point de terminaison](#option-2-api) et vérifiez `allowedVpcEndpoints`.
+</Warning>
+
+Pour définir la liste d’autorisation, utilisez l’[API de mise à jour](/products/cloud/api-reference/postgres/postgres-private-endpoint-patch) :
+
+```bash
+cat <<EOF | tee pl_config.json
+{
+  "allowedVpcEndpoints": [
+    {
+      "vpcEndpointId": "${ENDPOINT_ID:?}",
+      "description": "Connection from my VPC"
+    }
+  ]
+}
+EOF
+
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+-X PATCH -H "Content-Type: application/json" \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" \
+-d @pl_config.json | jq .result
+```
+
+Pour supprimer un endpoint, envoyez la liste sans celui-ci.
+
+#### Option 3 : Terraform {#option-3-terraform-allow-list}
+
+Ajoutez le point de terminaison VPC à la liste d’autorisation à l’aide de la ressource [`clickhouse_postgres_private_endpoint_attachment`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/postgres_private_endpoint_attachment). `allowed_vpc_endpoints` est indexé par l’identifiant du point de terminaison VPC, et `description` est facultatif :
+
+```hcl
+resource "clickhouse_postgres_private_endpoint_attachment" "example" {
+  postgres_id = clickhouse_postgres_private_endpoint.example.postgres_id
+
+  allowed_vpc_endpoints = {
+    (aws_vpc_endpoint.managed_postgres.id) = { description = "Application VPC" }
+  }
+}
+```
+
+<Warning>
+  `clickhouse_postgres_private_endpoint_attachment` contrôle l’intégralité de la liste d’autorisation de l’instance. Les points de terminaison VPC qui ne figurent pas dans `allowed_vpc_endpoints` ne peuvent plus se connecter, y compris les endpoints ajoutés dans la Console ClickHouse Cloud ou via l’API. Utilisez une seule ressource `clickhouse_postgres_private_endpoint_attachment` par instance ; si plusieurs associations ciblent la même instance, elles s’écrasent mutuellement.
+</Warning>
+
+Pour retirer un endpoint, supprimez-le de `allowed_vpc_endpoints` et exécutez `terraform apply`. Pour gérer une liste d’autorisation existante avec Terraform, importez-la à partir de l’ID de votre instance :
+
+```bash
+terraform import clickhouse_postgres_private_endpoint_attachment.example <Your ClickHouse Managed Postgres service ID>
+```
+
+### Facultatif : activer le DNS privé sur le point de terminaison VPC {#enable-private-dns}
+
+Le DNS privé vous permet de vous connecter à votre instance via son nom d’hôte privé, avec une vérification TLS complète. Activez-le sur votre point de terminaison VPC une fois la connexion du point de terminaison approuvée, c’est-à-dire lorsque le point de terminaison VPC est à l’état **Available** après que vous avez [ajouté son ID à la liste d’autorisation](#add-endpoint-id-to-allow-list). Si vous comptez uniquement [vous connecter via les noms DNS régionaux ou zonaux](#connect-regional-zonal-dns) du point de terminaison VPC, vous pouvez ignorer cette étape.
+
+<Note>
+  Le DNS privé met plus de temps à devenir disponible après la création du service de point de terminaison, car AWS doit d’abord vérifier le nom DNS privé du service de point de terminaison. Vous ne pouvez activer le DNS privé sur votre point de terminaison VPC qu’une fois le nom DNS privé vérifié.
+</Note>
+
+Pour savoir si le nom DNS privé a été vérifié, [récupérez le service de point de terminaison](/products/cloud/api-reference/postgres/postgres-private-endpoint-get) via l’API et assurez-vous que `privateDnsVerificationState` vaut `verified`. Si vous utilisez la console, vous pouvez aussi simplement essayer d’activer le DNS privé : AWS ne le permet pas tant que le nom n’est pas vérifié. En cas d’échec, patientez quelques minutes, puis réessayez :
+
+```bash
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" | \
+jq '.result | {privateDnsName, privateDnsVerificationState, privateHostname}'
+```
+
+Votre VPC doit également avoir les options **DNS hostnames** et **DNS resolution** activées. Consultez [DNS attributes for your VPC](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-dns.html#vpc-dns-support) dans la documentation AWS.
+
+Activez le DNS privé sur le point de terminaison VPC. Pour plus de détails, consultez [Enable private DNS names](https://docs.aws.amazon.com/vpc/latest/privatelink/interface-endpoints.html#enable-private-dns-names) dans la documentation AWS :
+
+* **Console AWS :** accédez à **VPC** → **Endpoints**, sélectionnez votre point de terminaison, puis choisissez **Actions** → **Modify private DNS name**. Cochez **Enable private DNS names** et enregistrez les modifications.
+
+* **AWS CLI :**
+
+  ```bash
+  aws ec2 modify-vpc-endpoint \
+    --region "${REGION:?}" \
+    --vpc-endpoint-id "${ENDPOINT_ID:?}" \
+    --private-dns-enabled
+  ```
+
+* **Terraform :** définissez `private_dns_enabled = true` sur la ressource `aws_vpc_endpoint` créée à l’[étape du point de terminaison VPC](#option-3-terraform), puis exécutez `terraform apply`.
+
+### Se connecter à votre instance via AWS PrivateLink {#connect}
+
+Il existe deux façons de vous connecter à votre instance par le biais du point de terminaison VPC :
+
+1. [**Nom DNS privé**](#connect-private-dns) (recommandé) : connectez-vous via le nom d’hôte privé de votre instance. Cette méthode nécessite que le [DNS privé](#enable-private-dns) soit activé sur le point de terminaison VPC et prend en charge la vérification TLS complète.
+2. [**Noms DNS régionaux ou zonaux**](#connect-regional-zonal-dns) : connectez-vous via les noms DNS qu’AWS crée pour le point de terminaison VPC. Cette méthode est utile si vous avez besoin d’un nom DNS zonal, mais ne prend pas en charge `sslmode=verify-full`.
+
+Dans les deux cas, utilisez l’utilisateur, le mot de passe et la base de données indiqués dans la [vue **Connecter**](/fr/products/managed-postgres/connection) de votre instance. Utilisez le port `5432` pour les connexions directes ou le port `6432` pour passer par PgBouncer.
+
+#### Option 1 : nom DNS privé {#connect-private-dns}
+
+Une fois le [DNS privé activé](#enable-private-dns) sur votre point de terminaison VPC, le nom d’hôte privé de votre instance est résolu vers le point de terminaison VPC depuis votre VPC.
+
+Pour obtenir le nom d’hôte privé dans la Console ClickHouse Cloud, cliquez sur **Connecter** dans la barre latérale gauche de votre instance, puis sélectionnez **Private link** sous **Network**. Le champ **Server** affiche le nom d’hôte privé, qui est également utilisé par les chaînes de connexion sous **Connecter via**. Activez **Use SSL** pour télécharger le certificat de CA et ajouter `sslmode=verify-full` aux chaînes de connexion, puis copiez le certificat sur le client situé dans votre VPC :
+
+<div className="ch-image-md">
+  <Frame>
+    ![Boîte de dialogue Connecter avec le réseau Private link sélectionné](/images/managed-postgres/privatelink-connect.webp)
+  </Frame>
+</div>
+
+Vous pouvez également obtenir le nom d’hôte privé via le champ `privateHostname` de l’[API get](/products/cloud/api-reference/postgres/postgres-private-endpoint-get), ou via l’attribut `private_hostname` de la ressource Terraform `clickhouse_postgres_private_endpoint`.
+
+Le nom d’hôte privé figure dans le certificat TLS de votre instance : vous pouvez donc vous connecter avec une vérification TLS complète :
+
+```bash
+psql "host=<private hostname> port=5432 user=postgres dbname=postgres sslmode=verify-full sslrootcert=<path to CA certificate>"
+```
+
+Consultez la section [Connexion TLS vérifiée](/fr/products/managed-postgres/connection#verified-tls) pour savoir comment télécharger le certificat de CA de votre instance.
+
+#### Option 2 : noms DNS régionaux ou zonaux {#connect-regional-zonal-dns}
+
+Pour chaque point de terminaison VPC d’interface, AWS crée un nom DNS régional ainsi qu’un nom DNS zonal pour chaque zone de disponibilité du point de terminaison. Vous pouvez les utiliser sans DNS privé. Les deux noms commencent par l’ID du point de terminaison VPC, suivi d’une courte chaîne aléatoire. Pour plus de détails, consultez [DNS hostnames](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html#endpoint-service-dns-hostnames) dans la documentation AWS.
+
+* **Nom DNS régional**, par exemple `vpce-0123456789abcdef0-abcd1234.vpce-svc-0123456789abcdef0.us-east-1.vpce.amazonaws.com` : se résout vers les interfaces réseau du point de terminaison dans toutes les zones de disponibilité de celui-ci.
+* **Nom DNS zonal**, par exemple `vpce-0123456789abcdef0-abcd1234-us-east-1a.vpce-svc-0123456789abcdef0.us-east-1.vpce.amazonaws.com` : inclut le nom de la zone de disponibilité et se résout vers l’interface réseau du point de terminaison dans une seule zone de disponibilité. Utilisez-le pour acheminer le trafic via l’interface réseau du point de terminaison située dans la même zone de disponibilité que votre client.
+
+Dans la console AWS, accédez à **VPC** → **Endpoints**, sélectionnez votre point de terminaison, puis copiez le nom DNS souhaité depuis **DNS names** dans l’onglet **Details**. La première entrée correspond au nom DNS régional, les suivantes aux noms DNS zonaux.
+
+```bash
+psql "host=vpce-0123456789abcdef0-abcd1234.vpce-svc-0123456789abcdef0.us-east-1.vpce.amazonaws.com port=5432 user=postgres dbname=postgres sslmode=require"
+```
+
+<Warning>
+  Les noms DNS régionaux et zonaux du point de terminaison VPC ne figurent pas dans le certificat TLS de votre instance. Avec ces noms, `sslmode=verify-full` échoue donc lors de la vérification du nom d’hôte. Utilisez `sslmode=require`, ou connectez-vous via le [nom DNS privé](#connect-private-dns) pour pouvoir utiliser `verify-full`.
+</Warning>
+
+## Supprimer AWS PrivateLink {#remove}
+
+Pour cesser d’utiliser AWS PrivateLink, retirez l’ID du point de terminaison VPC de la liste d’autorisation de votre instance (**Paramètres** → **Points de terminaison privés**), puis supprimez le point de terminaison VPC dans votre compte AWS. Une fois l’ID retiré, le point de terminaison VPC apparaît avec l’état **Rejeté** dans AWS.
+
+Le service de point de terminaison de votre instance ne peut pas être supprimé depuis la Console ClickHouse Cloud. Pour le supprimer, utilisez l’[API de suppression](/products/cloud/api-reference/postgres/postgres-private-endpoint-delete) :
+
+```bash
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+-X DELETE \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" | jq
+```
+
+Une fois le service de point de terminaison supprimé, les connexions passant par l’ensemble des points de terminaison VPC approuvés cessent de fonctionner.
+
+Si vous gérez AWS PrivateLink avec Terraform, exécutez `terraform destroy`, ou supprimez les ressources de votre configuration puis exécutez `terraform apply`. La suppression de `clickhouse_postgres_private_endpoint_attachment` retire tous les points de terminaison VPC de la liste d’autorisation, après quoi AWS rejette leurs connexions. La suppression de `clickhouse_postgres_private_endpoint` entraîne celle du service de point de terminaison.
+
+<Note>
+  Si l’`aws_vpc_endpoint` est détruit au cours de la même exécution, AWS peut refuser de le supprimer et renvoyer l’erreur `The existing processing REJECT is too recent`. Dans ce cas, exécutez à nouveau `terraform destroy`.
+</Note>
+
+## Dépannage {#troubleshooting}
+
+<AccordionGroup>
+  <Accordion title={"Le point de terminaison VPC reste à l’état « Pending acceptance »"} id="pending-acceptance">
+    * Vérifiez que vous avez ajouté le bon ID de point de terminaison à la liste d’autorisation de l’instance, comme décrit dans [Ajouter l’ID du point de terminaison à la liste d’autorisation](#add-endpoint-id-to-allow-list).
+    * Vérifiez que le point de terminaison VPC a été créé avec le nom du service AWS de cette même instance.
+  </Accordion>
+
+  <Accordion title={"Le point de terminaison VPC est à l’état « Rejected »"} id="rejected">
+    Le point de terminaison VPC a été retiré de la liste d’autorisation de l’instance. Un point de terminaison VPC rejeté ne peut plus être approuvé : vous devez donc [créer un nouveau point de terminaison VPC](#create-aws-endpoint) et [ajouter son ID à la liste d’autorisation](#add-endpoint-id-to-allow-list).
+  </Accordion>
+
+  <Accordion title={"« Service name couldn't be verified »"} id="service-name-not-verified">
+    * Vérifiez que vous avez saisi le nom du service AWS exactement tel qu’il apparaît dans la Console ClickHouse Cloud ou tel que renvoyé par l’API.
+    * Veillez à créer le point de terminaison VPC dans la même région AWS que votre instance.
+  </Accordion>
+
+  <Accordion title="Délai de connexion dépassé" id="connection-timed-out">
+    * Vérifiez qu’un groupe de sécurité est bien attaché au point de terminaison VPC.
+    * Vérifiez les règles entrantes du groupe de sécurité attaché au point de terminaison VPC et autorisez les ports `5432` et `6432`.
+    * Vérifiez les règles sortantes du groupe de sécurité attaché à votre client et autorisez les connexions vers les ports `5432` et `6432`.
+  </Accordion>
+
+  <Accordion title="Impossible d’activer le DNS privé sur le point de terminaison VPC" id="private-dns-not-enabled">
+    * Le nom DNS privé du service de point de terminaison n’a peut-être pas encore été vérifié. Vérifiez que `privateDnsVerificationState` vaut `verified`, comme décrit dans [Activer le DNS privé sur le point de terminaison VPC](#enable-private-dns), puis réessayez ultérieurement.
+    * Vérifiez que le point de terminaison VPC est à l’état **Available** et que les options **DNS hostnames** et **DNS resolution** sont activées pour votre VPC.
+  </Accordion>
+
+  <Accordion title="Impossible de résoudre le nom d’hôte" id="hostname-not-resolved">
+    * Si vous vous connectez via le [nom DNS privé](#connect-private-dns), vérifiez que le DNS privé est activé sur le point de terminaison VPC et que votre client s’exécute dans le VPC du point de terminaison ou dans un réseau qui utilise son résolveur DNS.
+    * Si vous vous connectez via un [nom DNS régional ou zonal](#connect-regional-zonal-dns), vérifiez que vous l’avez copié depuis la console AWS et que votre client s’exécute dans le VPC du point de terminaison ou dans un réseau capable de le résoudre.
+  </Accordion>
+</AccordionGroup>

@@ -35,7 +35,7 @@ https://mcp.clickhouse.cloud/clickstack
 
 ### MCP 클라이언트 연결 {#managed-connecting-a-client}
 
-ClickHouse Observability 서비스에서 **팀 설정 → API &amp; Agents**를 열어 MCP 클라이언트용 구성을 복사하십시오. 생성된 구성에는 서비스 ID가 포함되어 있으므로 요청이 해당 서비스로 전송됩니다.
+ClickHouse Observability 서비스에서 **팀 설정 → AI 에이전트**를 열어 MCP 클라이언트용 구성을 복사하십시오. 생성된 구성에는 서비스 ID가 포함되어 있으므로 요청이 해당 서비스로 전송됩니다.
 
 또는 아래 예시 중 하나를 사용하십시오. 연결하면 클라이언트에서 OAuth 인증을 완료하라는 안내가 표시됩니다.
 
@@ -112,11 +112,9 @@ ClickHouse Observability 서비스에서 **팀 설정 → API &amp; Agents**를 
 
 ### API Key로 인증하기 {#managed-api-key-authentication}
 
-<Warning>
-  완전 관리형 ClickHouse Observability 서비스에서는 아직 API Key 인증이 지원되지 않으며, 향후 지원될 예정입니다. 그때까지는 [OAuth](#managed-connecting-a-client)를 사용하여 완전 관리형 서비스에 연결하십시오.
-</Warning>
-
 MCP 클라이언트가 브라우저 기반 OAuth 인증 흐름을 사용하기 어려운 원격 호스트나 헤드리스 호스트에서 실행되는 경우, [ClickHouse Cloud API 키](/ko/cloud/manage/openapi)로 인증하십시오. 이 방식은 [ClickHouse Cloud MCP 서버의 API Key 인증](/ko/products/cloud/features/ai-ml/mcp/remote-mcp#headless-mcp-client-authentication)과 동일하게 동작합니다.
+
+원격 MCP 서버가 활성화되어 있으면 서비스의 **팀 설정 → AI 에이전트**에 **Connect with an API key** 섹션이 표시됩니다. 이 섹션에서 위 단계를 안내하며, 필요한 페이지로 이동하는 링크도 제공합니다.
 
 <Steps>
   <Step title="API Key 생성" id="api-key-create">
@@ -130,25 +128,39 @@ MCP 클라이언트가 브라우저 기반 OAuth 인증 흐름을 사용하기 �
       ClickStack MCP API 키에서는 특정 주소에 대한 IP 허용 목록이 지원되지 않습니다. 키의 IP 액세스를 **Allow access from anywhere**(`0.0.0.0/0`)로 설정하십시오.
     </Warning>
 
-    [`clickhousectl`](/ko/concepts/features/interfaces/cli)로 키를 생성하려면 역할 ID를 확인한 다음, 모든 위치에서 액세스할 수 있는 키를 생성하십시오. `clickhousectl`을 사용하려면 키 생성 권한이 있는 기존 API Key가 필요합니다.
+    [`clickhousectl`](/ko/concepts/features/interfaces/cli)로 키를 생성하려면 역할 ID를 확인한 다음, 모든 위치에서 액세스할 수 있는 키를 생성하십시오. `clickhousectl`을 사용하려면 키 생성 권한이 있는 API Key(기존 키 또는 `clickhousectl cloud access request --purpose "Create ClickStack MCP API key"`로 발급받은 범위 제한 키)가 필요합니다.
 
     ```bash
-    clickhousectl cloud org role list
-    clickhousectl cloud key create --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
+    clickhousectl cloud org role list --org <org_id_or_name>
+    clickhousectl cloud key create --org <org_id_or_name> --name clickstack-mcp --role-id <role_id> --ip-allow 0.0.0.0/0
     ```
 
-    이 명령은 새 키 ID와 시크릿을 한 번만 출력하므로 시크릿 매니저에 저장해 두십시오. `--ip-allow`를 지정하지 않으면 키의 IP 허용 목록이 비어 있게 되어 모든 액세스가 거부됩니다.
+    `clickhousectl cloud use --org <org_id_or_name>`로 프로젝트에 조직을 이미 고정해 둔 경우 `--org`를 생략할 수 있습니다. 이 명령은 새 키 ID와 시크릿을 한 번만 출력하므로 시크릿 매니저에 저장해 두십시오. `--ip-allow`를 지정하지 않으면 키의 IP 허용 목록이 비어 있게 되어 모든 액세스가 거부됩니다.
   </Step>
 
   <Step title="범용 Query API 엔드포인트 활성화" id="api-key-query-endpoint">
-    MCP 서버는 API Key로 들어온 쿼리를 서비스의 범용 Query API 엔드포인트를 통해 실행합니다. MCP 클라이언트가 연결할 서비스에서 다음을 한 번만 구성하십시오.
+    MCP 서버는 API Key로 들어온 쿼리를 서비스의 범용 Query API 엔드포인트를 통해 실행합니다. MCP 클라이언트가 연결할 서비스에서 한 번만 구성하십시오. 구성 위치는 배포 방식에 따라 다릅니다.
 
-    1. 서비스가 활성 상태인지 확인한 다음 **Settings** &gt; **Query API Endpoints**를 엽니다.
-    2. **Allow use of Query API Endpoints**를 켭니다.
-    3. 범용 엔드포인트가 없으면 **Enable generic query API Endpoint**를 선택합니다. 이전 단계에서 생성한 API Key와 관측성 데이터에 대한 읽기 액세스 권한이 있는 데이터베이스 역할을 선택한 다음 엔드포인트를 생성합니다.
-    4. 범용 엔드포인트가 이미 있으면 해당 엔드포인트를 편집하여 허용된 키에 API Key를 추가합니다.
+    <Tabs>
+      <Tab title="완전 관리형" id="api-key-query-endpoint-fully-managed">
+        ClickHouse Cloud 콘솔에는 완전 관리형 ClickHouse Observability 서비스의 서비스 설정이 표시되지 않으므로 ClickStack에서 엔드포인트를 관리합니다.
 
-    API Key로 쿼리할 수 있는 범위는 엔드포인트의 데이터베이스 역할에 따라 결정됩니다. 조직 및 서비스 권한만으로는 엔드포인트의 API Key 바인딩을 대신할 수 없습니다.
+        1. 서비스에서 **Team Settings → AI agents**를 열고 **Connect with an API key**로 이동합니다.
+        2. **Query API endpoint**를 켭니다.
+        3. 이전 단계에서 생성한 API Key를 선택한 다음 저장합니다.
+
+        해당 서비스에 대해 **View and Manage ClickStack API** 권한이 있는 API Key만 목록에 표시됩니다. ClickStack은 항상 엔드포인트를 읽기 전용으로 생성하므로 데이터베이스 역할을 선택할 필요가 없습니다. 엔드포인트에는 API Key가 하나 이상 있어야 합니다. 엔드포인트를 제거하려면 **Query API endpoint**를 끄고 확인하십시오.
+      </Tab>
+
+      <Tab title="자가 관리형" id="api-key-query-endpoint-self-managed">
+        1. 서비스가 활성 상태인지 확인한 다음 ClickHouse Cloud 콘솔에서 **Settings** &gt; **Query API Endpoints**를 엽니다.
+        2. **Allow use of Query API Endpoints**를 켭니다.
+        3. 범용 엔드포인트가 없으면 **Enable generic query API Endpoint**를 선택합니다. 이전 단계에서 생성한 API Key와 관측성 데이터에 대한 읽기 액세스 권한이 있는 데이터베이스 역할을 선택한 다음 엔드포인트를 생성합니다.
+        4. 범용 엔드포인트가 이미 있으면 해당 엔드포인트를 편집하여 허용된 키에 API Key를 추가합니다.
+
+        API Key로 쿼리할 수 있는 범위는 엔드포인트의 데이터베이스 역할에 따라 결정됩니다. 조직 및 서비스 권한만으로는 엔드포인트의 API Key 바인딩을 대신할 수 없습니다.
+      </Tab>
+    </Tabs>
   </Step>
 
   <Step title="Authorization 헤더 값 생성" id="api-key-header">
@@ -174,7 +186,7 @@ MCP 클라이언트가 브라우저 기반 OAuth 인증 흐름을 사용하기 �
     * **헤더:** `Authorization: Basic <BASE64_KEY_ID_AND_SECRET>` (`CH_AUTH` 값)
     * **OAuth:** 클라이언트가 기본적으로 OAuth를 시도하는 경우 비활성화
 
-    API Key 인증에서는 서비스 ID가 필수입니다. OAuth와 달리 기본 서비스로 대체되지 않으므로 서비스 ID가 없는 요청은 실패합니다. `serviceId` 쿼리 매개변수(query parameter) 대신 `x-service-id: <YOUR_SERVICE_ID>` 헤더를 전달할 수도 있습니다. 서비스 ID는 서비스의 **팀 설정 → API &amp; Agents** 또는 ClickHouse Cloud 콘솔의 서비스 URL에서 복사할 수 있습니다.
+    API Key 인증에서는 서비스 ID가 필수입니다. OAuth와 달리 기본 서비스로 대체되지 않으므로 서비스 ID가 없는 요청은 실패합니다. `serviceId` 쿼리 매개변수(query parameter) 대신 `x-service-id: <YOUR_SERVICE_ID>` 헤더를 전달할 수도 있습니다. 서비스 ID가 미리 채워진 URL을 복사하려면 서비스에서 **팀 설정 → AI 에이전트**를 열고 **API Key로 연결** 항목으로 이동하십시오. 서비스 ID는 ClickHouse Cloud 콘솔의 서비스 URL에서 복사할 수도 있습니다.
   </Step>
 </Steps>
 
@@ -227,13 +239,12 @@ OAuth를 사용하는 경우 서비스 ID가 없는 요청은 기본적으로 �
   * 키의 역할(role)에 해당 서비스에 대한 **View and Manage ClickStack API** 권한(permission)이 포함되어 있는지 확인하십시오.
   * 키의 IP 액세스가 **Allow access from anywhere**(`0.0.0.0/0`)로 설정되어 있는지 확인하십시오. 특정 IP 주소로 제한된 키는 지원되지 않습니다.
   * 키에 해당 조직과 서비스에 대한 액세스 권한이 있는지 확인하십시오.
-  * 서비스가 ClickHouse Cloud 서비스인지 확인하십시오. 완전 관리형 ClickHouse Observability 서비스는 아직 API 키를 지원하지 않습니다.
 </Accordion>
 
 <Accordion title="API Key로 클라이언트는 연결되지만 쿼리가 실패하는 경우">
-  * `serviceId` 쿼리 매개변수(query parameter) 또는 `x-service-id` 헤더로 서비스 ID를 전달하십시오. API 키를 사용할 때는 필수입니다.
-  * 해당 서비스에서 **Allow use of Query API Endpoints**가 켜져 있는지, 그리고 범용 Query API 엔드포인트에 동일한 API Key가 포함되어 있는지 확인하십시오.
-  * 엔드포인트의 데이터베이스 역할에 관측성 데이터에 대한 읽기 액세스 권한이 있는지 확인하십시오.
+  * `serviceId` 쿼리 매개변수(query parameter) 또는 `x-service-id` 헤더로 서비스 ID를 전달하십시오. API Key를 사용할 때는 필수입니다.
+  * 완전 관리형 ClickHouse Observability에서는 **팀 설정 → AI 에이전트**의 **Connect with an API key** 아래에서 **Query API endpoint**가 켜져 있는지, 그리고 동일한 API Key가 선택되어 있는지 확인하십시오. 키가 목록에 없다면 해당 키의 역할에 서비스에 대한 **View and Manage ClickStack API** 권한을 추가하십시오.
+  * 자체 관리형 ClickHouse Observability에서는 해당 서비스에서 **Allow use of Query API Endpoints**가 켜져 있는지, 그리고 범용 Query API 엔드포인트에 동일한 API Key가 포함되어 있는지 확인하십시오. 또한 엔드포인트의 데이터베이스 역할에 관측성 데이터에 대한 읽기 액세스 권한이 있는지 확인하십시오.
 </Accordion>
 
 <Accordion title="MCP가 활성화되어 있지만 클라이언트가 연결되지 않는 경우">

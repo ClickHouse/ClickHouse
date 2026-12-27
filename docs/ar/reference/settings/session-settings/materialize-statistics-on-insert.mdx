@@ -13,19 +13,17 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 تتوفر هذه الإعدادات في [system.settings](/ar/reference/system-tables/settings)، وتُولَّد تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-<div id="materialize_statistics_on_insert">
-  ## materialize_statistics_on_insert
-</div>
+## materialize_statistics_on_insert {#materialize_statistics_on_insert}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "تحقيق إحصاءات الأعمدة عند INSERT افتراضيًا للجداول التي يقل حجمها عن `materialize_statistics_on_insert_max_table_size`، بحيث تتوفر تقديرات جيدة لإعادة ترتيب ربط المستندة إلى التكلفة في جداول الأبعاد المحمّلة حديثًا."}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "0"},{"label": "تعطيل إنشاء الإحصاءات عند INSERT افتراضيًا، والاعتماد على عمليات الدمج بدلًا من ذلك"}]}, {"id": "row-3","items": [{"label": "24.6"},{"label": "1"},{"label": "أُضيف إعداد جديد يتيح تعطيل تحقيق الإحصاءات عند الإدراج"}]}]} />
 
-إذا كانت الإحصاءات تُنشأ وتُحقَّق للأجزاء المُدرجة حديثًا. حتى عند تعطيله، تظل الإحصاءات تُنشأ وتُخزَّن أثناء عمليات الدمج أو عبر MATERIALIZE STATISTICS صريح. لا تتأثر إلا الجداول التي لا يتجاوز حجمها الحالي، بالإضافة إلى حجم الكتلة الجاري كتابته، `materialize_statistics_on_insert_max_table_size`.
+إذا كانت الإحصاءات تُنشأ وتُحقَّق لأجزاء البيانات المُدرجة حديثًا. حتى عند تعطيله، تظل الإحصاءات تُنشأ وتُخزَّن أثناء عمليات الدمج أو عبر MATERIALIZE STATISTICS صريح. لا تتأثر إلا الجداول التي لا يتجاوز حجمها الحالي، بالإضافة إلى حجم الكتلة الجاري كتابته، `materialize_statistics_on_insert_max_table_size`.
 
-<div id="materialize_statistics_on_insert_max_table_size">
-  ## materialize_statistics_on_insert_max_table_size
-</div>
+انظر أيضًا [exclude&#95;materialize&#95;statistics&#95;on&#95;insert](/ar/reference/settings/session-settings/other#exclude_materialize_statistics_on_insert).
+
+## materialize_statistics_on_insert_max_table_size {#materialize_statistics_on_insert_max_table_size}
 
 <SettingsInfoBlock type="UInt64" default_value="26843545600" />
 

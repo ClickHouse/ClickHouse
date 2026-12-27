@@ -1,0 +1,470 @@
+---
+description: 'Внесите изменение, предложенное Schema Advisor, через Облачный API: сгенерируйте план, оцените его и примените только после одобрения каждого шага.'
+sidebarTitle: 'Использование API'
+slug: /cloud/features/ai-ml/schema-advisor-api
+title: 'Использование Schema Advisor через API'
+doc_type: 'guide'
+keywords: ['Schema Advisor', 'Облачный API', 'OpenAPI', 'анализ влияния', 'изменение схемы', 'закрытая предварительная версия']
+---
+
+import { PrivatePreviewBadge } from '/snippets/ru/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx';
+
+<PrivatePreviewBadge />
+
+Всё, что можно сделать с помощью [Schema Advisor](/ru/products/cloud/features/ai-ml/schema-advisor) в консоли Cloud, можно сделать и через Облачный API.
+В этом руководстве вызовы рассматриваются в том же порядке, что и шаги [процесса Schema Advisor](#how-to-make-a-schema-change).
+Рабочий процесс никогда не переходит к следующему шагу автоматически, поэтому ваша продукционная таблица не будет затронута, пока вы явно не вызовете `apply`.
+
+Если вы впервые работаете с Schema Advisor, рекомендуем сначала прочитать [руководство по работе в консоли](/ru/products/cloud/features/ai-ml/schema-advisor), чтобы понять назначение каждого шага. На этой странице описано, как выполнять эти шаги из скрипта или с помощью агента.
+
+<Warning>
+  Schema Advisor находится в статусе закрытой предварительной версии, а эти конечные точки — в статусе бета, поэтому API может измениться. На эту возможность не распространяется стандартное SLA ClickHouse Cloud.
+  Учтите, что `apply` изменяет вашу продукционную таблицу.
+</Warning>
+
+## Перед началом работы {#before-you-start}
+
+Вам потребуется:
+
+* **Доступ к Schema Advisor.** Ваша организация должна [запросить доступ](/ru/products/cloud/features/ai-ml/schema-advisor#request-access). Пока доступ не включён, конечные точки работать не будут.
+* **Включённые AI-возможности для вашей организации.** Schema Advisor — это AI-возможность, поэтому при отключённых AI-возможностях конечные точки возвращают `403`.
+* **[Ключ API](/ru/cloud/manage/openapi) в той же организации, что и сервис, который вы хотите изменить**, с разрешениями из таблицы ниже. Роли Organization Admin и Администратор сервиса по умолчанию имеют оба разрешения, а роль Service reader даёт только право просмотра.
+* **Два дополнительных разрешения, если вы хотите выполнять [анализ влияния](#run-impact-analysis) на `ephemeral`-сервисе:** `control-plane:organization:create-service` и `control-plane:service:manage-backups`, поскольку Schema Advisor создаёт временный сервис из вашей последней резервной копии. Для анализа на сервисе `source` они не нужны.
+* **Адрес, с которого отправляются запросы, в списке разрешённых IP ключа**, если такой список задан. На запросы с других адресов возвращается `403`.
+
+| Вызовы           | Разрешение                                    |
+| ---------------- | --------------------------------------------- |
+| `GET`            | `control-plane:service:view-schema-advisor`   |
+| `POST` и `PATCH` | `control-plane:service:manage-schema-advisor` |
+
+Все запросы отправляются на `https://api.clickhouse.cloud` с [базовой аутентификацией HTTP](/ru/cloud/manage/openapi): в качестве имени пользователя указывается ID ключа, а в качестве пароля — секрет ключа.
+Ответы заключены в оболочку, а нужные вам данные находятся в `result`. В случае ошибки вместо них вы получите сообщение `error`, а если какое-либо поле в запросе недопустимо — ещё и список `issues`.
+Сохраняйте `requestId` из ответа, если по нему у вас возникли вопросы: это поможет службе поддержки найти ваш запрос.
+
+Описание всех полей каждой конечной точки см. в [справочнике по API Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans).
+
+## Как внести изменение схемы {#how-to-make-a-schema-change}
+
+```mermaid
+flowchart TD
+    Start["Recommendation or prompt"]
+    Plan["Generate a plan and poll"]
+    Review["Approve unresolved issues, if asked"]
+    Bench["Impact analysis, optional"]
+    Mode{"finalization.mode"}
+    Promote["Copy the table, full table rebuild only"]
+    Apply["Apply the SQL from the latest GET"]
+    Materialize["Materialize existing data"]
+    Cleanup["Drop the sandbox tables"]
+
+    Start --> Plan --> Review --> Bench --> Mode
+    Review --> Mode
+    Mode -->|"cutover (full table rebuild)"| Promote --> Apply
+    Mode -->|"in_place (ALTER TABLE)"| Apply
+    Apply -->|"adds an index or a projection"| Materialize --> Cleanup
+    Apply --> Cleanup
+```
+
+Анализ влияния необязателен, но мы рекомендуем его выполнять: он позволяет сравнить производительность ваших наиболее частых запросов на выборке данных ещё до того, как в продакшн-среде что-либо изменится.
+
+Способ развёртывания изменения зависит от плана — так же, как и в [консоли](/ru/products/cloud/features/ai-ml/schema-advisor#deploy-a-change). API указывает его в поле `mode` в блоке финализации плана:
+
+* **Полное перестроение таблицы** (`mode` равно `cutover`): Schema Advisor создаёт новую таблицу с новой схемой, копирует в неё ваши данные и заменяет ею исходную с помощью [`EXCHANGE TABLES`](/ru/sql-reference/statements/exchange). Так выполняется изменение порядка сортировки или первичного ключа.
+* **`ALTER TABLE`** (`mode` равно `in_place`): Schema Advisor изменяет рабочую таблицу напрямую, без перестроения. Так выполняется добавление индекса или проекции.
+
+На этапе предварительной версии некоторые таблицы нельзя развернуть. Их список приведён в разделе [Ограничения](/ru/products/cloud/features/ai-ml/schema-advisor#limitations).
+
+### Последовательность вызовов {#the-calls-in-order}
+
+Ниже вся последовательность вызовов в кратком виде. `$SA` обозначает `https://api.clickhouse.cloud/v1/organizations/{organizationId}/services/{serviceId}/schemaAdvisor`.
+
+```plaintext
+# 1. Start. 202. Save result.planId.
+#    To start from a recommendation, list them first. tableName is optional.
+GET   $SA/recommendations[?tableName=<table>]
+POST  $SA/recommendations/{recommendationId}/plans
+POST  $SA/plans                                          {"prompt","table","database"}
+
+# 2. Poll until ready, plan_waiting_for_approval, or plan_failed.
+GET   $SA/plans/{planId}
+
+# 3. Only when the status is plan_waiting_for_approval.
+PATCH $SA/plans/{planId}/status                          {"command":"approve"}
+
+# 4. Optional. 202. Poll the benchmark until completed. ephemeral needs create-service and manage-backups.
+#    The plain list shows the plan's runs, if you lose a benchmarkId.
+POST  $SA/plans/{planId}/benchmarks                      {"target":"source"|"ephemeral"}
+GET   $SA/plans/{planId}/benchmarks/{benchmarkId}
+GET   $SA/plans/{planId}/benchmarks
+
+# 5. Full table rebuild (cutover) only. Poll until the promotion is completed.
+POST  $SA/plans/{planId}/promotion                       {}
+GET   $SA/plans/{planId}/promotion
+
+# 6. Read applySql, then send that exact string back.
+GET   $SA/plans/{planId}/finalization
+PATCH $SA/plans/{planId}/finalization/status             {"command":"apply","expectedSql":"<applySql>"}
+
+# 7. ALTER TABLE (in_place) plans that add an index or a projection. Poll materialization.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"materialize","expectedSql":"<materializeSql>"}
+
+# 8. After the new schema has proven itself.
+PATCH $SA/plans/{planId}/finalization/status             {"command":"cleanup","expectedSql":"<cleanupSql>"}
+```
+
+Если вы потеряли ID плана, запрос `GET $SA/plans` возвращает список планов сервиса, начиная с самых новых. Постраничная навигация выполняется с помощью `cursor` и `limit` — так же, как для списка рекомендаций.
+См. раздел [Получение списка планов Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans) в справочнике.
+
+## Задайте переменные {#set-your-variables}
+
+В приведённых ниже примерах используются эти переменные, а для извлечения значений из `result` применяется `jq`.
+
+```shell
+export KEY_ID="<key id>"
+export KEY_SECRET="<key secret>"
+export ORG_ID="<organization uuid>"
+export SERVICE_ID="<service uuid>"
+
+SA="https://api.clickhouse.cloud/v1/organizations/$ORG_ID/services/$SERVICE_ID/schemaAdvisor"
+```
+
+## Создание плана {#start-a-plan}
+
+Можно взять за основу одну из рекомендаций Schema Advisor или описать изменение самостоятельно, если вы уже знаете, что именно нужно.
+
+### На основе рекомендации {#from-a-recommendation}
+
+Не обязательно заранее знать, с какой таблицы начать. Чтобы просмотреть все активные рекомендации для сервиса, запросите список без каких-либо параметров:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations"
+```
+
+Список возвращается постранично, не более 100 элементов на странице. Если в ответе есть `nextCursor`, передайте его в параметре `cursor`, чтобы получить следующую страницу.
+
+Чтобы получить список только для одной таблицы, передайте её точное имя в параметре `tableName`:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations?tableName=sales_analysis"
+```
+
+Каждая рекомендация содержит `id`, имя таблицы `tableName`, к которой она относится, вид `kind` (например, `change_pk`), сообщение `message` с её пояснением и запросы `queries`, на основе которых она составлена.
+Найдя рекомендацию, которую хотите применить, сгенерируйте на её основе план:
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/recommendations/$RECOMMENDATION_ID/plans"
+```
+
+Если рекомендация оказалась бесполезной, её можно отклонить, отправив `{"command":"dismiss"}` в `PATCH .../recommendations/{recommendationId}/status`.
+Она исчезнет из списка, но её по-прежнему можно будет получить по ID, а поле `status` у неё будет иметь значение `dismissed`.
+Подробнее см. разделы справочника [Получение рекомендации для таблицы](/products/cloud/api-reference/schema-advisor/schema-advisor-get-table-recommendation) и [Обновление статуса рекомендации для таблицы](/products/cloud/api-reference/schema-advisor/schema-advisor-recommendation-status-update).
+
+### На основе промпта {#from-a-prompt}
+
+Чтобы описать изменение самостоятельно, передайте `prompt` и `table` — таблицу, к которой оно относится. Оба параметра обязательны. Если `database` не указан, используется значение `default`.
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans" \
+  -d '{
+    "database": "default",
+    "table": "sales_analysis",
+    "prompt": "Change the primary key to match the filters we run most often"
+  }'
+```
+
+В любом случае вы получите ответ `202` с полем `result.planId`. Сохраните его значение в `PLAN_ID`: оно используется во всех последующих вызовах.
+См. разделы [Создание плана Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan) и [Создание плана на основе рекомендации](/products/cloud/api-reference/schema-advisor/schema-advisor-generate-plan-from-recommendation) в справочнике.
+
+## Дождитесь готовности плана {#poll-until-the-plan-is-ready}
+
+Формирование плана занимает некоторое время, поэтому периодически опрашивайте план, пока его статус не подскажет, что делать дальше:
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    planning)
+      sleep 5
+      ;;
+    ready|plan_waiting_for_approval|plan_failed|cancelled|dismissed)
+      printf '%s\n' "$BODY" | jq '.result | {status, title, errorMessage, errorCode, unresolvedIssues, support}'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+| `status`                    | Что делать                                                                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `planning`                  | План ещё генерируется. Продолжайте периодический опрос.                                                                        |
+| `ready`                     | В плане нет блокирующих проблем. Запустите анализ влияния или сразу переходите к развертыванию.                                |
+| `plan_waiting_for_approval` | При проверке обнаружены проблемы, которые не удалось устранить. Изучите `unresolvedIssues`, затем одобрите или отклоните план. |
+| `plan_failed`               | Что-то пошло не так. Проверьте `errorMessage` и `errorCode`, затем создайте новый план.                                        |
+| `cancelled`                 | Генерация плана была отменена. Создайте новый план.                                                                            |
+| `dismissed`                 | Кто-то отклонил план, например в консоли. Создайте новый план, если изменение всё ещё нужно.                                   |
+
+Цикл продолжает опрос, только пока статус равен `planning`, и выполняет не более 120 проверок с интервалом в пять секунд. Если примерно через 10 минут план всё ещё находится в статусе `planning`, цикл останавливается — в этом случае проверьте план позже.
+Если цикл выводит `NO_STATUS`, значит, вместо плана вернулась ошибка. Цикл выводит полное тело ответа и останавливается, чтобы вы могли изучить `error`, а также `issues`, если какое-либо поле недопустимо.
+
+После генерации плана в `recommendedSchema` отображается предлагаемое определение таблицы.
+Поле `support` заранее сообщает, можно ли для этого плана выполнить бенчмарк и развертывание. Если какое-либо из значений равно `false`, причина указывается в соответствующем `reasons`, так что вы узнаете о проблеме ещё до того, как последующий вызов завершится ошибкой.
+См. [Получение плана Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-get-plan) в справочнике.
+
+## Одобрение или отклонение плана {#approve-or-dismiss}
+
+Одобрять план нужно, только если его статус — `plan_waiting_for_approval`. Одобряя план, вы подтверждаете, что ознакомились с `unresolvedIssues` и готовы продолжить, несмотря на них.
+У каждой проблемы есть поле `severity` со значением `critical`, `warning` или `info`. Относитесь к проблемам уровня `critical` со всей серьёзностью: они означают, что проверка не может с уверенностью утверждать, что изменение безопасно для этой таблицы.
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"approve"}'
+```
+
+Если вы решите не применять план, отклоните его. План будет удалён из списка планов, а все созданные им таблицы в песочнице — удалены.
+
+```shell
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/status" \
+  -d '{"command":"dismiss"}'
+```
+
+См. раздел [Обновление статуса плана Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-plan-status-update) в справочнике.
+
+## Запуск анализа влияния {#run-impact-analysis}
+
+Анализ влияния берёт выборку из вашей таблицы и повторно выполняет самые частые запросы к двум её копиям: одной — с исходной схемой, другой — с рекомендуемой.
+Этот шаг необязателен. Если вы уже доверяете плану, можно сразу перейти к развертыванию: для продвижения изменений завершённый бенчмарк не требуется.
+
+При запуске бенчмарка укажите, где он будет выполняться, с помощью `target`:
+
+* `source` — бенчмарк выполняется на сервисе, который вы изменяете.
+* `ephemeral` — бенчмарк выполняется на временном сервисе, восстановленном из последней резервной копии, поэтому продакшн-сервис не нагружается. Для этого параметра у сервиса должна быть резервная копия.
+
+<Note>
+  Чтобы использовать `ephemeral`, ключу API требуется разрешение на создание сервиса, поскольку Schema Advisor создаёт временный сервис от вашего имени. Для этого нужны разрешения `control-plane:organization:create-service` на уровне организации и `control-plane:service:manage-backups` на уровне сервиса, а также `control-plane:service:manage-schema-advisor`.
+  Роль Organization Admin включает все три разрешения. Ключ, у которого есть только роль Администратор сервиса, не может создавать сервисы, поэтому используйте `source` или добавьте роль уровня организации с таким правом.
+</Note>
+
+```shell
+RESP=$(curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/benchmarks" \
+  -d '{"target":"ephemeral"}')
+
+BENCHMARK_ID=$(printf '%s' "$RESP" | jq -r '.result.benchmarkId // empty')
+if [ -z "$BENCHMARK_ID" ]; then
+  printf '%s\n' "$RESP"
+else
+  echo "$BENCHMARK_ID"
+fi
+```
+
+После запуска вы получите ответ `202`. Затем опрашивайте состояние бенчмарка, пока он не завершится:
+
+```shell
+for attempt in $(seq 1 120); do
+  [ -n "$BENCHMARK_ID" ] || break
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" \
+    "$SA/plans/$PLAN_ID/benchmarks/$BENCHMARK_ID")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    queued|creating_ephemeral_service|extracting_workload|materializing_data|tables_ready|running)
+      sleep 5
+      ;;
+    completed|failed|cancelled)
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+Цикл продолжает периодический опрос, только пока бенчмарк выполняется, и делает не более 120 проверок с интервалом в пять секунд.
+
+Когда статус принимает значение `completed`, `summaries` сопоставляет две схемы: задержку, число прочитанных строк, объём прочитанных байтов, а также то, вернули ли запросы одинаковые результаты.
+Если запуск завершился со статусом `failed`, причина указывается в `errorMessage`. Новый запуск можно начать после сбоя или отмены, но не после успешного завершения.
+
+Чтобы остановить бенчмарк, который ещё выполняется, отправьте `{"command":"cancel"}` на `PATCH .../benchmarks/{benchmarkId}/status`. Статус может смениться на `cancelled` не сразу.
+
+`GET .../plans/{planId}/benchmarks` возвращает список запусков бенчмарка для плана с постраничной разбивкой через `cursor` и `limit`, как и другие списки. Это пригодится, если вы потеряли `benchmarkId` или хотите просмотреть предыдущие запуски, прежде чем начать новый после сбоя или отмены.
+
+См. [Benchmark a Schema Advisor plan](/products/cloud/api-reference/schema-advisor/schema-advisor-start-benchmark), [List Schema Advisor benchmarks](/products/cloud/api-reference/schema-advisor/schema-advisor-list-benchmarks) и [Update Schema Advisor benchmark status](/products/cloud/api-reference/schema-advisor/schema-advisor-update-benchmark-status) в справочнике.
+
+## Развертывание изменения {#deploy-the-change}
+
+Прежде чем вносить изменения в продакшн, получите сведения о финализации плана:
+
+```shell
+curl -sS --user "$KEY_ID:$KEY_SECRET" \
+  "$SA/plans/$PLAN_ID/finalization" | jq '.result | {mode, status, availability, sourceTable, applySql}'
+```
+
+Отсюда можно узнать несколько важных вещей:
+
+* `mode` определяет следующий шаг. `cutover` означает полное перестроение таблицы, а `in_place` — изменение через `ALTER TABLE`.
+* `availability.apply.allowed` показывает, можно ли применить изменение прямо сейчас. Если нельзя, причина указывается в `availability.apply.reason`.
+* `sourceTable` — таблица, которая будет изменена. Проверьте, что это именно та таблица, которая вам нужна.
+
+### Копирование таблицы (только для полного перестроения таблицы) {#copy-the-table}
+
+При полном перестроении таблицы Schema Advisor должен скопировать все ваши данные в новую таблицу с новой схемой и только после этого выполнить обмен таблиц. В API этот шаг называется продвижением.
+Если ваш план представляет собой изменение через `ALTER TABLE`, сразу переходите к разделу [применение изменения](#apply-the-sql). Попытка выполнить продвижение для такого плана завершится ошибкой `PROMOTION_NOT_APPLICABLE`.
+
+Продвижение можно запустить с пустым телом (`{}`) или задать любой из следующих параметров:
+
+* `candidate` определяет, в какую таблицу копируются данные. `auto` повторно использует таблицу из вашего бенчмарка, если она всё ещё соответствует плану, а в противном случае создаёт новую. `reuseBenchmark` всегда повторно использует её и завершается ошибкой, если это невозможно, а `create` всегда начинает с новой таблицы.
+* `verification` определяет, как проверяется копия. `rowCount` сравнивает количество строк, а `checksum` дополнительно сравнивает контрольную сумму каждой строки. Проверка по контрольной сумме надёжнее, но требует сканирования обеих таблиц.
+
+```shell
+curl -sS -X POST --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/promotion" \
+  -d '{"candidate":"auto","verification":"rowCount"}'
+```
+
+Ответ `202` означает, что копирование началось, а `200` — что для этого плана уже выполняется продвижение. В обоих случаях опрашивайте `GET $SA/plans/$PLAN_ID/promotion`, пока `status` не примет значение `completed`, `failed` или `cancelled`.
+Значение `completed` означает, что новая таблица содержит все ваши данные, а `verification.result` имеет значение `matched`. Рабочая таблица на этом этапе по-прежнему остаётся без изменений.
+
+Чтобы остановить выполняющееся продвижение, отправьте `{"command":"cancel"}` в `PATCH .../promotion/status`.
+Новая таблица при этом сохраняется, поэтому позже можно снова запустить продвижение или отклонить план, чтобы удалить её.
+
+Подробнее см. разделы [Promote a Schema Advisor plan](/products/cloud/api-reference/schema-advisor/schema-advisor-start-promotion), [Get a Schema Advisor продвижение](/products/cloud/api-reference/schema-advisor/schema-advisor-get-promotion) и [Update Schema Advisor продвижение status](/products/cloud/api-reference/schema-advisor/schema-advisor-promotion-status-update) в справочнике.
+
+### Применение изменения {#apply-the-sql}
+
+Чтобы применить изменение, передайте точное значение `applySql` из последнего ответа на запрос финализации в параметре `expectedSql`.
+Это мера безопасности: она гарантирует, что будет выполнен именно тот SQL, который вы проверили. Если план изменился с момента, когда вы его последний раз получали,
+вызов завершится ошибкой `FINALIZATION_SQL_CHANGED`. В этом случае снова запросите финализацию и проверьте новый SQL.
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+APPLY_SQL=$(printf '%s' "$FINAL" | jq -r '.result.applySql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$APPLY_SQL" '{command:"apply", expectedSql:$sql}')"
+```
+
+<Warning>
+  Этот шаг вносит изменения в продакшн.
+  При полном перестроении таблицы имя таблицы теперь указывает на таблицу с новой схемой, а исходная таблица перемещается в песочницу.
+  При изменении через `ALTER TABLE` оператор `ALTER` выполняется на вашей продукционной таблице. Он применяется только к новым данным, поэтому если план добавляет индекс или проекцию, их также потребуется [материализовать для существующих данных](#materialize-existing-data).
+</Warning>
+
+Если полное перестроение таблицы работает не так, как ожидалось, его можно откатить, повторно вызвав `apply`. При этом таблицы снова меняются местами, а статус финализации возвращается к значению `not_applied`.
+Предварительно получите финализацию заново: после первого обмена значение `applySql` меняется, и старый SQL не совпадёт.
+Откат возможен только до выполнения очистки.
+
+См. раздел [Update Schema Advisor finalization status](/products/cloud/api-reference/schema-advisor/schema-advisor-finalization-status-update) в справочнике.
+
+### Материализация существующих данных {#materialize-existing-data}
+
+Если изменение `ALTER TABLE` добавляет индекс или проекцию, после применения оно затрагивает только строки, вставленные с этого момента.
+Чтобы построить индекс или проекцию для уже имеющихся строк, после `apply` выполните команду materialize.
+`materializeSql` содержит по одному оператору `MATERIALIZE INDEX` или `MATERIALIZE PROJECTION` для каждого индекса или проекции, добавляемых планом.
+Передайте его в `expectedSql`, указав для `command` значение `materialize`, — так же, как и для apply.
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+MATERIALIZE_SQL=$(printf '%s' "$FINAL" | jq -r '.result.materializeSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$MATERIALIZE_SQL" '{command:"materialize", expectedSql:$sql}')"
+```
+
+Вызов возвращает управление сразу после того, как ClickHouse поставит задачу в очередь. Чтобы отслеживать ход выполнения, запросите финализацию и проверьте `materialization.status`: это поле последовательно принимает значения `not_started`, `running`, а затем `complete` или `failed`.
+В случае сбоя в `materialization.error` указывается причина последней ошибки.
+
+```shell
+for attempt in $(seq 1 120); do
+  BODY=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+  STATUS=$(printf '%s' "$BODY" | jq -r '.result.materialization.status // empty')
+  echo "${STATUS:-NO_STATUS}"
+  case "$STATUS" in
+    not_started|running)
+      sleep 5
+      ;;
+    complete|failed)
+      printf '%s\n' "$BODY" | jq '.result.materialization'
+      break
+      ;;
+    *)
+      printf '%s\n' "$BODY"
+      break
+      ;;
+  esac
+done
+```
+
+## Очистка {#clean-up}
+
+При очистке удаляются таблицы песочницы, которые Schema Advisor создал в процессе работы.
+При полном перестроении таблицы именно в песочнице после обмена оказывается ваша исходная таблица, поэтому очистка также
+лишает вас возможности отката. Рекомендуем выполнять её только после того, как новая схема некоторое время поработает под реальной нагрузкой.
+Убедитесь, что `availability.cleanup.allowed` имеет значение `true`, а затем отправьте обратно `cleanupSql`:
+
+```shell
+FINAL=$(curl -sS --user "$KEY_ID:$KEY_SECRET" "$SA/plans/$PLAN_ID/finalization")
+CLEANUP_SQL=$(printf '%s' "$FINAL" | jq -r '.result.cleanupSql')
+
+curl -sS -X PATCH --user "$KEY_ID:$KEY_SECRET" \
+  -H "Content-Type: application/json" \
+  "$SA/plans/$PLAN_ID/finalization/status" \
+  -d "$(jq -n --arg sql "$CLEANUP_SQL" '{command:"cleanup", expectedSql:$sql}')"
+```
+
+После очистки статус финализации принимает значение `cleaned_up`, а план — `complete`.
+Если вы отказываетесь от плана, а не завершаете его, [отклоните его](#approve-or-dismiss): при этом также удаляются его таблицы песочницы.
+
+## Устранение неполадок {#when-a-call-fails}
+
+| Статус | Что это обычно означает                                                                                                                                                                                                                         |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Какое-то значение в теле запроса недопустимо; поле с ошибкой указано в `issues`. Если вместо этого возвращается `code`, план не может принять этот вызов — например, `PROMOTION_NOT_APPLICABLE` при попытке продвинуть изменение `ALTER TABLE`. |
+| `401`  | ID ключа и секрет не соответствуют ни одному ключу. Убедитесь, что вы не перепутали их местами и что ключ не был удалён.                                                                                                                        |
+| `403`  | Ключ принадлежит другой организации или не имеет нужного разрешения, Schema Advisor не включён для вашей организации, AI-возможности отключены для вашей организации либо ваш IP-адрес отсутствует в списке разрешённых адресов ключа.          |
+| `404`  | Один из ID в URL указан неверно: сервиса, плана, бенчмарка или рекомендации.                                                                                                                                                                    |
+| `409`  | Текущее состояние плана не позволяет выполнить этот вызов. Причина указана в `code`, например `PLAN_NOT_READY` или `FINALIZATION_SQL_CHANGED`.                                                                                                  |
+| `429`  | Вы превысили [ограничение частоты запросов](/ru/cloud/manage/api/api-overview#rate-limits). Подождите столько секунд, сколько указано в `Retry-After`, и повторите попытку.                                                                        |
+
+Некоторые сбои происходят уже после успешного выполнения самого запроса: в этом случае вы получите `200`, но план, бенчмарк или
+продвижение перейдут в статус сбоя. Причину ошибки можно узнать из `errorMessage` и `errorCode`.
+
+## Использование руководства с ИИ-агентом {#give-this-flow-to-an-agent}
+
+Это руководство можно передать ИИ-агенту напрямую, и он сам выполнит все шаги за вас.
+У каждой страницы документации есть версия в формате Markdown, доступная по тому же URL с `.md` на конце, — агентам её проще читать:
+
+```shell
+curl -fsSL https://clickhouse.com/docs/products/cloud/features/ai-ml/schema-advisor-api.md
+```
+
+## Связанные страницы {#related-pages}
+
+* [Schema Advisor](/ru/products/cloud/features/ai-ml/schema-advisor)
+* [ClickHouse Cloud API](/ru/cloud/manage/api/api-overview)
+* [Управление ключами API](/ru/cloud/manage/openapi)
+* [Справочник по API Schema Advisor](/products/cloud/api-reference/schema-advisor/schema-advisor-list-plans)
+* [Справочник по API Query Advisor](/products/cloud/api-reference/query-advisor/query-advisor-list-recommendations) — рекомендации по отдельным запросам
+* [`EXCHANGE`](/ru/sql-reference/statements/exchange)

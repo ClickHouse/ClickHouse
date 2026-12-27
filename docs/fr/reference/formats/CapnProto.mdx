@@ -61,6 +61,17 @@ Le tableau ci-dessous présente les types de données pris en charge et leur cor
 * Pour utiliser `Enum` au format CapnProto, utilisez le paramètre [format&#95;capn&#95;proto&#95;enum&#95;comparising&#95;mode](/fr/reference/settings/formats/format-capn#format_capn_proto_enum_comparising_mode).
 * Les `Array` peuvent être imbriqués et accepter une valeur de type `Nullable` comme argument. Les types `Tuple` et `Map` peuvent également être imbriqués.
 
+## Schéma {#schema-capnproto}
+
+Le schéma est un fichier rédigé dans le [langage de schéma Cap&#39;n Proto](https://capnproto.org/language.html), et `format_schema` désigne le fichier ainsi qu&#39;une structure déclarée à son niveau supérieur (ou un alias `using` d&#39;une structure).
+ClickHouse analyse lui-même le schéma et calcule la disposition des structures, de la même manière que le compilateur `capnp`, de sorte que les données sont compatibles avec les autres implémentations de Cap&#39;n Proto.
+
+* Les types imbriqués, les groupes, les unions, les types génériques, les alias de types (`using`) et les imports d&#39;autres fichiers de schéma sont pris en charge.
+* Le chemin d&#39;un `import` est relatif au répertoire du fichier qui l&#39;importe, et un chemin commençant par `/` est relatif au répertoire des schémas. Les fichiers situés en dehors du répertoire des schémas ne peuvent pas être importés.
+* Un fichier n&#39;a pas besoin d&#39;avoir d&#39;ID (`@0x...;`).
+* Les constantes, les annotations et les interfaces peuvent figurer dans le schéma, mais elles sont ignorées. Un champ de type interface ou de type `AnyPointer` ne peut être ni lu ni écrit.
+* Les valeurs par défaut des champs ne sont pas appliquées : un champ est lu et écrit comme si sa valeur par défaut était zéro (une valeur vide pour `Text`, `Data`, les listes et les structures).
+
 <div id="example-usage">
   ## Exemple d&#39;utilisation {#example-usage}
 </div>

@@ -14,9 +14,7 @@ integration:
   如果你使用 MongoDB Atlas，请参阅[此处](/zh/integrations/clickpipes/mongodb/source/atlas)的专门指南。
 </Info>
 
-<div id="enable-oplog-retention">
-  ## 启用 oplog 保留期
-</div>
+## 启用 oplog 保留期 {#enable-oplog-retention}
 
 复制要求 oplog 的最短保留期为 24 小时。我们建议将 oplog 保留期设置为 72 小时或更长，以确保在初始快照完成之前，oplog 不会被截断。
 
@@ -37,9 +35,7 @@ db.adminCommand({
 
 有关 `replSetResizeOplog` 命令和 oplog 保留设置的更多信息，请参阅 [MongoDB 文档](https://www.mongodb.com/docs/manual/reference/command/replSetResizeOplog/)。
 
-<div id="configure-database-user">
-  ## 配置数据库用户
-</div>
+## 配置数据库用户 {#configure-database-user}
 
 以管理员用户身份连接到您的 MongoDB 实例，然后执行以下命令，为 MongoDB CDC ClickPipes 创建一个用户：
 
@@ -55,9 +51,11 @@ db.getSiblingDB("admin").createUser({
   请务必将 `clickpipes_user` 和 `some_secure_password` 替换为你想使用的用户名和密码。
 </Note>
 
-<div id="whats-next">
-  ## 接下来呢？
-</div>
+## &#x20;(可选) 通过 AWS PrivateLink 进行私网访问 {#aws-privatelink}
+
+如需通过私有网络连接到 AWS 上的 MongoDB 集群，可以使用 AWS PrivateLink。请参阅[适用于 MongoDB ClickPipes 的 AWS PrivateLink 设置指南](/zh/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#documentdb-and-self-hosted)配置连接。
+
+## 接下来呢？ {#whats-next}
 
 您现在可以[创建 ClickPipe](/zh/integrations/clickpipes/mongodb/index)，并开始将 MongoDB 实例中的数据摄取到 ClickHouse Cloud。
 请务必记下设置 MongoDB 实例时使用的连接信息，因为在创建 ClickPipe 的过程中需要用到这些信息。

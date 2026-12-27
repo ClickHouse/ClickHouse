@@ -13,6 +13,22 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются на основе [исходного файла](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
+## optimize_rewrite_aggregate_function_or_null {#optimize_rewrite_aggregate_function_or_null}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Новая настройка, позволяющая вычислять `sumOrNull`, `avgOrNull`, `minOrNull` и `maxOrNull` по проекциям и статистике так же, как обычные функции."}]}]} />
+
+Переписывает агрегатные функции `sumOrNull`, `avgOrNull`, `minOrNull` и `maxOrNull` в виде соответствующей обычной функции и проверки того, что была хотя бы одна строка для агрегирования.
+Например, `sumOrNull(x)` вычисляется как `if(count() = 0, NULL, sum(x))`.
+
+После этого обычные функции вычисляются по проекциям и статистике частей данных без чтения таблицы.
+Чтобы агрегирующую проекцию можно было использовать для этих функций, она должна вычислять `count`.
+Аргумент функции остаётся без изменений: оптимизации арифметики внутри агрегатных функций, например вычисление `sum(x + 1)` как `sum(x) + count(x)`, не применяются.
+Функция не переписывается, если проекция одной из таблиц запроса содержит её в форме `-OrNull`, поскольку такая проекция может вычислять только эту форму.
+
+Настройка также действует для функций, получающих суффикс `-OrNull` из настройки [`aggregate_functions_null_for_empty`](/ru/reference/settings/session-settings/aggregate#aggregate_functions_null_for_empty), если запрос читает только из таблиц `MergeTree` этого сервера без использования параллельных реплик.
+
 ## optimize_rewrite_aggregate_function_with_if {#optimize_rewrite_aggregate_function_with_if}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -41,7 +41,9 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
-현재 사용자가 인메모리 [쿼리 캐시](/ko/concepts/features/performance/caches/query-cache)에 저장할 수 있는 쿼리 결과의 최대 개수입니다. 0은 무제한을 의미합니다.
+현재 사용자가 인메모리 [쿼리 캐시](/ko/concepts/features/performance/caches/query-cache)에 저장할 수 있는 쿼리 결과(query result)의 최대 개수입니다. 0은 무제한을 의미합니다.
+
+새 쿼리 결과(query result)로 인해 이 제한을 초과하게 되면 해당 사용자의 오래된 쿼리 결과(query result)부터 쿼리 캐시에서 축출되며, 그다음으로 가장 오랫동안 사용되지 않은 쿼리 결과(query result)가 축출됩니다.
 
 이 제한은 디스크 기반 쿼리 캐시(`query_cache_on_disk_cache_name` 설정)에는 적용되지 않습니다. 디스크 기반 쿼리 캐시의 엔트리는 그 기반이 되는 파일 시스템 캐시의 크기에 따라 제한됩니다.
 
@@ -54,6 +56,8 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 현재 사용자가 인메모리 [쿼리 캐시](/ko/concepts/features/performance/caches/query-cache)에 할당할 수 있는 최대 메모리 크기(바이트)입니다. 0은 제한이 없음을 의미합니다.
+
+새 쿼리 결과(query result)로 인해 제한을 초과하게 되면, 해당 사용자의 쿼리 결과(query result) 중 오래된 결과가 먼저 쿼리 캐시에서 축출되고, 그다음으로 가장 오랫동안 사용되지 않은 결과가 축출됩니다. 제한보다 큰 쿼리 결과(query result)는 캐시되지 않습니다.
 
 이 제한은 디스크 기반 쿼리 캐시(`query_cache_on_disk_cache_name` 설정)에는 적용되지 않습니다. 디스크 기반 쿼리 캐시의 엔트리는 그 대신 기반 파일 시스템 캐시의 크기에 따라 제한됩니다.
 

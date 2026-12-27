@@ -13,9 +13,7 @@ El motor de base de datos Backup permite adjuntar al instante una tabla/base de 
 
 El motor de base de datos Backup funciona tanto con copias de seguridad incrementales como no incrementales.
 
-<div id="creating-a-database">
-  ## Crear una base de datos
-</div>
+## Crear una base de datos {#creating-a-database}
 
 ```sql
 CREATE DATABASE backup_database
@@ -29,9 +27,11 @@ El destino de la copia de seguridad puede ser cualquier [destino](/es/concepts/f
 * `database_name_inside_backup` — Nombre de la base de datos en la copia de seguridad.
 * `backup_destination` — Destino de la copia de seguridad.
 
-<div id="usage-example">
-  ## Ejemplo de uso
-</div>
+## Configuración {#settings}
+
+* `backup_metadata_sha256` — El SHA-256 del archivo de metadatos (`.backup`) de la copia de seguridad y de cada una de sus copias de seguridad base, en hexadecimal en minúsculas, separados por comas y empezando por la propia copia de seguridad. El servidor lo establece al crear la base de datos, a partir de las copias de seguridad que abrió con los permisos del usuario que crea la base de datos, y se muestra con `SHOW CREATE DATABASE`. A partir de entonces, la base de datos solo abre estas copias de seguridad. Si su destino contiene otras (por ejemplo, porque se modificó una colección con nombre en el destino, porque la copia de seguridad se volvió a crear en la misma ruta o porque se sobrescribió su archivo de metadatos), adjuntar la base de datos falla con `BACKUP_METADATA_MISMATCH` y, durante el inicio del servidor, la base de datos se carga sin tablas. Para leer las nuevas copias de seguridad, vuelva a crear la base de datos. Si el parámetro de configuración se especifica en `CREATE DATABASE`, debe coincidir con las copias de seguridad que contiene el destino. Una base de datos creada por un servidor que no admite este parámetro de configuración no lo tiene y abre cualquier contenido de su destino.
+
+## Ejemplo de uso {#usage-example}
 
 Veamos un ejemplo con un destino de copia de seguridad `Disk`. Primero, configuremos el disco de copias de seguridad en `storage.xml`:
 

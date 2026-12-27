@@ -55,9 +55,11 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 
 ## seriesOutliersDetectTukey {#seriesOutliersDetectTukey}
 
-Introduite dans : v24.2.0
+Introduite dans : v24.2.0
 
 Détecte les valeurs aberrantes dans des données de série temporelle à l’aide des [bornes de Tukey](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
+
+Les valeurs `NaN` sont ignorées lors du calcul des quartiles, et leur score vaut `NaN`. La série doit contenir au moins quatre éléments. Si elle compte moins de quatre valeurs autres que `NaN`, tous les scores valent `NaN`.
 
 **Syntaxe**
 
@@ -152,9 +154,11 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> abs((x % 6) - 3), range(1000))) AS pr
 
 Introduit dans : v26.1.0
 
-Copie une étiquette spécifiée d’un groupe d’étiquettes (`src_group`) vers un autre (`dest_group`).
-La fonction remplace toute valeur précédente de l’étiquette copiée dans `dest_group`.
-Si l’étiquette copiée n’est pas présente dans `src_group`, la fonction la supprime également de `dest_group`.
+Copie une étiquette spécifiée d’un ensemble d’étiquettes (`src_tags`) vers un autre (`dest_tags`).
+La fonction remplace toute valeur précédente de l’étiquette copiée dans `dest_tags`.
+Si l’étiquette copiée n’est pas présente dans `src_tags`, la fonction la supprime également de `dest_tags`.
+Les étiquettes peuvent aussi être passées sous forme de groupes d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ; la fonction renvoie alors elle aussi un groupe.
+`dest_tags` et `src_tags` doivent être passés de la même manière : soit tous deux sous forme d’étiquettes, soit tous deux sous forme de groupes.
 La fonction reproduit la logique de copie des modificateurs Prometheus
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers).
 
@@ -165,22 +169,36 @@ La fonction reproduit la logique de copie des modificateurs Prometheus
 **Syntaxe**
 
 ```sql
-timeSeriesCopyTag(dest_group, src_group, tag_to_copy)
+timeSeriesCopyTag(dest_tags, src_tags, tag_to_copy)
 ```
 
 **Arguments**
 
-* `dest_group` — Le groupe d’étiquettes de destination. [`UInt64`](/fr/reference/data-types/int-uint)
-* `src_group` — Le groupe d’étiquettes source. [`UInt64`](/fr/reference/data-types/int-uint)
+* `dest_tags` — L’ensemble d’étiquettes de destination : un dictionnaire associant des noms d’étiquettes à leurs valeurs, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `src_tags` — L’ensemble d’étiquettes source, transmis de la même manière que `dest_tags`. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
 * `tag_to_copy` — Le nom de l’étiquette à copier. [`String`](/fr/reference/data-types/string)
 
 **Valeur renvoyée**
 
-Renvoie un groupe d’étiquettes contenant celles de `dest_group`, ainsi que les étiquettes copiées depuis `src_group`. [`UInt64`](/fr/reference/data-types/int-uint)
+Les étiquettes de `dest_tags`, ainsi que l’étiquette copiée depuis `src_tags`. Si des groupes ont été transmis, un groupe est renvoyé. [`Map(String, String)`](/fr/reference/data-types/map) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
 **Exemple**
+
+```sql title=Query
+SELECT timeSeriesCopyTag(map('__name__', 'http_requests_count', 'env', 'dev'),
+                         map('__name__', 'http_codes', 'code', '404'),
+                         '__name__') AS tags
+```
+
+```response title=Response
+┌─tags──────────────────────────────────┐
+│ {'__name__':'http_codes','env':'dev'} │
+└───────────────────────────────────────┘
+```
+
+**Étiquettes transmises sous forme de groupe**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -199,9 +217,11 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduit dans : v26.1.0
 
-Copie les étiquettes spécifiées d’un groupe d’étiquettes (`src_group`) vers un autre (`dest_group`).
-La fonction remplace toutes les valeurs précédentes des étiquettes copiées dans `dest_group`.
-Si certaines des étiquettes copiées ne sont pas présentes dans `src_group`, la fonction les supprime également de `dest_group`.
+Copie les étiquettes spécifiées d’un ensemble d’étiquettes (`src_tags`) vers un autre (`dest_tags`).
+La fonction remplace toutes les valeurs précédentes des étiquettes copiées dans `dest_tags`.
+Si certaines des étiquettes copiées ne sont pas présentes dans `src_tags`, la fonction les supprime également de `dest_tags`.
+Les étiquettes peuvent également être transmises sous forme de groupes d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ; la fonction renvoie alors elle aussi un groupe.
+`dest_tags` et `src_tags` doivent être transmis de la même manière : soit tous deux sous forme d’étiquettes, soit tous deux sous forme de groupes.
 La fonction reproduit la logique de copie des modificateurs Prometheus
 [group left/group right](https://prometheus.io/docs/prometheus/latest/querying/operators/#group-modifiers).
 
@@ -212,22 +232,36 @@ La fonction reproduit la logique de copie des modificateurs Prometheus
 **Syntaxe**
 
 ```sql
-timeSeriesCopyTags(dest_group, src_group, tags_to_copy)
+timeSeriesCopyTags(dest_tags, src_tags, tags_to_copy)
 ```
 
 **Arguments**
 
-* `dest_group` — Le groupe d’étiquettes de destination. [`UInt64`](/fr/reference/data-types/int-uint)
-* `src_group` — Le groupe d’étiquettes source. [`UInt64`](/fr/reference/data-types/int-uint)
+* `dest_tags` — L’ensemble d’étiquettes de destination : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `src_tags` — L’ensemble d’étiquettes source, transmis de la même manière que `dest_tags`. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
 * `tags_to_copy` — Les noms des étiquettes à copier. [`Array(String)`](/fr/reference/data-types/array)
 
 **Valeur renvoyée**
 
-Renvoie un groupe d’étiquettes contenant les étiquettes de `dest_group`, ainsi que les étiquettes copiées depuis `src_group`. [`UInt64`](/fr/reference/data-types/int-uint)
+Les étiquettes de `dest_tags`, ainsi que les étiquettes copiées depuis `src_tags`. Si des groupes ont été transmis, un groupe est renvoyé. [`Map(String, String)`](/fr/reference/data-types/map) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
 **Exemple**
+
+```sql title=Query
+SELECT timeSeriesCopyTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'),
+                          map('__name__', 'http_codes', 'code', '404'),
+                          ['__name__', 'code', 'env']) AS tags
+```
+
+```response title=Response
+┌─tags─────────────────────────────────────────────────┐
+│ {'__name__':'http_codes','code':'404','region':'eu'} │
+└──────────────────────────────────────────────────────┘
+```
+
+**Étiquettes transmises sous forme de groupe**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS dest_group,
@@ -242,35 +276,90 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 └────────────┴───────────┴──────────────┴──────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesDownsampleSortedArray {#timeSeriesDownsampleSortedArray}
+
+Introduit dans : v26.12.0
+
+Conserve le dernier échantillon de chaque intervalle `(k * interval, (k + 1) * interval]`, compté à partir de l&#39;époque Unix, et supprime les autres échantillons.
+
+Les échantillons sont des tuples triés par timestamp, dont le premier élément est le timestamp. Pour les tuples de la colonne `histograms`
+d&#39;une table `TimeSeries`, l&#39;indication de réinitialisation du compteur est à nouveau détectée pour tout échantillon dont l&#39;échantillon précédent a été supprimé.
+
+Cette fonction est utilisée par les règles `TTL` générées pour le paramètre `samples_downsampling_periods` d&#39;une table `TimeSeries`.
+
+**Syntaxe**
+
+```sql
+timeSeriesDownsampleSortedArray(sorted_samples, interval)
+```
+
+**Arguments**
+
+* `sorted_samples` — Échantillons triés par timestamp, sous forme de tuples dont le premier élément est le timestamp. [`Array(Tuple(DateTime64, ...))`](/fr/reference/data-types/array) ou [`Array(Tuple(DateTime, ...))`](/fr/reference/data-types/array) ou [`Array(Tuple(UInt32, ...))`](/fr/reference/data-types/array)
+* `interval` — Durée des intervalles en secondes ; constante positive. [`(U)Int8/16/32/64`](/fr/reference/data-types/int-uint)
+
+**Valeur renvoyée**
+
+Le dernier échantillon de chaque intervalle, du même type que `sorted_samples`. [`Array(Tuple(T1, ...))`](/fr/reference/data-types/array)
+
+**Exemples**
+
+**Exemple d’utilisation**
+
+```sql title=Query
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
+```
+
+```response title=Response
+┌─result────────────────┐
+│ [(1502,67),(1512,69)] │
+└───────────────────────┘
+```
+
 ## timeSeriesExtractTag {#timeSeriesExtractTag}
 
-Introduit dans : v26.1.0
+Introduit dans : v26.1.0
 
-Extrait la valeur d’un tag spécifié dans le groupe. Renvoie NULL si le tag est introuvable.
+Extrait la valeur d’une étiquette spécifiée dans un ensemble d’étiquettes. Renvoie NULL si l’étiquette est introuvable.
+Les étiquettes peuvent également être transmises sous forme de groupe d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
 Voir aussi la fonction [timeSeriesGroupToTags()](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToTags).
 
 <Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
 
 ```sql
-timeSeriesExtractTag(group)
+timeSeriesExtractTag(tags, tag_to_extract)
 ```
 
 **Arguments**
 
-* `group` — Un groupe de tags. [`UInt64`](/fr/reference/data-types/int-uint)
-* `tag_to_extract` — Le nom d’un tag à extraire du groupe [`String`](/fr/reference/data-types/string)
+* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `tag_to_extract` — Le nom d’une étiquette à extraire. [`String`](/fr/reference/data-types/string)
 
 **Valeur renvoyée**
 
-Renvoie la valeur du tag spécifié. [`Nullable(String)`](/fr/reference/data-types/nullable)
+Renvoie la valeur de l’étiquette spécifiée. [`Nullable(String)`](/fr/reference/data-types/nullable)
 
 **Exemples**
 
 **Exemple**
+
+```sql title=Query
+SELECT map('__name__', 'http_requests_count', 'env', 'dev') AS tags,
+       timeSeriesExtractTag(tags, 'env') AS env,
+       timeSeriesExtractTag(tags, 'instance') AS instance
+```
+
+```response title=Response
+┌─tags───────────────────────────────────────────┬─env─┬─instance─┐
+│ {'__name__':'http_requests_count','env':'dev'} │ dev │ ᴺᵁᴸᴸ     │
+└────────────────────────────────────────────────┴─────┴──────────┘
+```
+
+**Étiquettes passées sous forme de groupe**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -331,15 +420,17 @@ SELECT timeSeriesFromGrid('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:0
 
 ## timeSeriesGroupToSamplingKey {#timeSeriesGroupToSamplingKey}
 
-Introduit dans : v26.4.0
+Introduit dans : v26.4.0
 
-Renvoie une clé d’échantillonnage `UInt64` stable dérivée des tags d’un groupe donné.
+Renvoie une clé d’échantillonnage `UInt64` stable dérivée des étiquettes d’un groupe donné.
 
-La valeur est déterministe : des tags d’entrée identiques produisent toujours la même clé.
-Elle est conçue pour être utilisée comme clé de tri pour des opérateurs d’échantillonnage tels que `limitk` et `limit_ratio`.
+La valeur est déterministe : des étiquettes d’entrée identiques produisent toujours la même clé.
+Elle est conçue pour servir de clé de tri aux opérateurs d’échantillonnage tels que `limitk` et `limit_ratio`.
+
+La fonction [timeSeriesTagsToSamplingKey](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) renvoie la même clé d’échantillonnage à partir des étiquettes elles-mêmes.
 
 <Note>
-  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
@@ -350,11 +441,11 @@ timeSeriesGroupToSamplingKey(group)
 
 **Arguments**
 
-* `group` — Un groupe de tags. [`UInt64`](/fr/reference/data-types/int-uint)
+* `group` — Un groupe d’étiquettes, voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup). [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Valeur renvoyée**
 
-Un hachage `UInt64` stable dérivé des tags associés au groupe. [`UInt64`](/fr/reference/data-types/int-uint)
+Un hachage `UInt64` stable calculé à partir des étiquettes du groupe. [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
@@ -510,9 +601,10 @@ SELECT 8374283493092 AS id,
 
 Introduite dans : v26.1.0
 
-Concatène les valeurs des étiquettes spécifiées, extraites d&#39;un groupe d’étiquettes.
-La fonction insère un séparateur entre les valeurs concaténées et renvoie un nouveau groupe d’étiquettes
+Concatène les valeurs des étiquettes spécifiées d’un ensemble d’étiquettes.
+La fonction insère un séparateur entre les valeurs concaténées et renvoie les étiquettes
 avec l’étiquette `dest_tag` définie sur la valeur concaténée.
+Les étiquettes peuvent également être transmises sous forme de groupe d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ; la fonction renvoie alors également un groupe.
 Cette fonction reproduit la logique de la fonction Prometheus
 [label&#95;join()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_join).
 
@@ -523,23 +615,35 @@ Cette fonction reproduit la logique de la fonction Prometheus
 **Syntaxe**
 
 ```sql
-timeSeriesJoinTags(group, dest_tag, separator, src_tags)
+timeSeriesJoinTags(tags, dest_tag, separator, src_tags)
 ```
 
 **Arguments**
 
-* `group` — Un groupe d’étiquettes. [`UInt64`](/fr/reference/data-types/int-uint)
-* `dest_tag` — Le nom d’une étiquette contenant le résultat concaténé, qui sera ajoutée au `group`. [`String`](/fr/reference/data-types/string)
+* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `dest_tag` — Le nom de l’étiquette qui recevra le résultat concaténé. [`String`](/fr/reference/data-types/string)
 * `separator` — Un séparateur à insérer entre les valeurs concaténées. [`String`](/fr/reference/data-types/string)
 * `src_tags` — Les noms des étiquettes sources contenant les valeurs à concaténer. [`Array(String)`](/fr/reference/data-types/array)
 
 **Valeur renvoyée**
 
-Renvoie un nouveau groupe d’étiquettes dans lequel l’étiquette `dest_tag` est définie sur le résultat concaténé. [`UInt64`](/fr/reference/data-types/int-uint)
+Les étiquettes, dans lesquelles l’étiquette `dest_tag` est définie sur le résultat concaténé. Si un groupe a été transmis, un groupe est renvoyé. [`Map(String, String)`](/fr/reference/data-types/map) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
 **Exemple**
+
+```sql title=Query
+SELECT timeSeriesJoinTags(map('__name__', 'up', 'src1', 'a', 'src2', 'b'), 'foo', ',', ['src1', 'src2']) AS tags
+```
+
+```response title=Response
+┌─tags────────────────────────────────────────────────┐
+│ {'__name__':'up','foo':'a,b','src1':'a','src2':'b'} │
+└─────────────────────────────────────────────────────┘
+```
+
+**Étiquettes transmises sous forme de groupe**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('src1', 'a'), ('src2', 'b'), ('src3', 'c')]) AS group,
@@ -669,7 +773,8 @@ SELECT timeSeriesRange('2025-06-01 00:00:00'::DateTime64(3), '2025-06-01 00:01:0
 
 Introduit dans : v26.1.0
 
-Supprime tous les tags d’un groupe de tags, à l’exception de ceux spécifiés.
+Supprime toutes les étiquettes d’un ensemble d’étiquettes, à l’exception de celles spécifiées.
+Les étiquettes peuvent également être passées sous forme de groupe d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ; la fonction renvoie alors également un groupe.
 Voir aussi la fonction [timeSeriesRemoveTag()](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveTags()](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags).
 
@@ -680,21 +785,33 @@ Voir aussi la fonction [timeSeriesRemoveTag()](/fr/reference/functions/regular-f
 **Syntaxe**
 
 ```sql
-timeSeriesRemoveAllTagsExcept(group, tags_to_keep)
+timeSeriesRemoveAllTagsExcept(tags, tags_to_keep)
 ```
 
 **Arguments**
 
-* `group` — Un groupe de tags. [`UInt64`](/fr/reference/data-types/int-uint)
-* `tags_to_keep` — Les noms des tags à conserver dans le groupe. [`Array(String)`](/fr/reference/data-types/array)
+* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `tags_to_keep` — Les noms des étiquettes à conserver. [`Array(String)`](/fr/reference/data-types/array)
 
 **Valeur renvoyée**
 
-Un nouveau groupe de tags dans lequel seuls les tags spécifiés sont conservés. [`UInt64`](/fr/reference/data-types/int-uint)
+Les étiquettes dans lesquelles seules les étiquettes spécifiées sont conservées. Si un groupe a été passé, un groupe est renvoyé. [`Map(String, String)`](/fr/reference/data-types/map) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
 **Exemple**
+
+```sql title=Query
+SELECT timeSeriesRemoveAllTagsExcept(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env']) AS tags
+```
+
+```response title=Response
+┌─tags──────────┐
+│ {'env':'dev'} │
+└───────────────┘
+```
+
+**Étiquettes transmises sous forme de groupe**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group,
@@ -712,8 +829,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduit dans : v26.1.0
 
-Supprime un tag donné d’un groupe de tags.
-S’il n’existe pas de tag correspondant dans le groupe, celui-ci est renvoyé inchangé.
+Supprime une étiquette donnée d’un ensemble d’étiquettes.
+S’il n’existe pas d’étiquette correspondante, les étiquettes sont renvoyées inchangées.
+Les étiquettes peuvent également être passées sous forme de groupe d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ; la fonction renvoie alors elle aussi un groupe.
 Voir aussi la fonction [timeSeriesRemoveTags()](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTags),
 [timeSeriesRemoveAllTagsExcept()](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
@@ -724,21 +842,33 @@ Voir aussi la fonction [timeSeriesRemoveTags()](/fr/reference/functions/regular-
 **Syntaxe**
 
 ```sql
-timeSeriesRemoveTag(group, tag_to_remove)
+timeSeriesRemoveTag(tags, tag_to_remove)
 ```
 
 **Arguments**
 
-* `group` — Un groupe de tags. [`UInt64`](/fr/reference/data-types/int-uint)
-* `tag_to_remove` — Le nom d’un tag à retirer du groupe. [`String`](/fr/reference/data-types/string)
+* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `tag_to_remove` — Le nom d’une étiquette à retirer. [`String`](/fr/reference/data-types/string)
 
 **Valeur renvoyée**
 
-Un nouveau groupe de tags sans le tag spécifié. [`UInt64`](/fr/reference/data-types/int-uint)
+Les étiquettes sans l’étiquette spécifiée. Si un groupe a été passé en entrée, un groupe est renvoyé. [`Map(String, String)`](/fr/reference/data-types/map) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
 **Exemple**
+
+```sql title=Query
+SELECT timeSeriesRemoveTag(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), 'env') AS tags
+```
+
+```response title=Response
+┌─tags─────────────────────────────────────────────┐
+│ {'__name__':'http_requests_count','region':'eu'} │
+└──────────────────────────────────────────────────┘
+```
+
+**Étiquettes transmises sous forme de groupe**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -760,8 +890,9 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduit dans : v26.1.0
 
-Supprime les tags spécifiés d’un groupe de tags.
-Si certains des tags spécifiés ne sont pas présents dans le groupe de tags, la fonction les ignore.
+Supprime les étiquettes spécifiées d’un ensemble d’étiquettes.
+Si certaines des étiquettes spécifiées ne sont pas présentes dans l’ensemble d’étiquettes, la fonction les ignore.
+Les étiquettes peuvent également être passées sous forme de groupe d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ; la fonction renvoie alors elle aussi un groupe.
 Voir aussi la fonction [timeSeriesRemoveTag()](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveTag),
 [timeSeriesRemoveAllTagsExcept()](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesRemoveAllTagsExcept).
 
@@ -772,21 +903,33 @@ Voir aussi la fonction [timeSeriesRemoveTag()](/fr/reference/functions/regular-f
 **Syntaxe**
 
 ```sql
-timeSeriesRemoveTags(group, tags_to_remove)
+timeSeriesRemoveTags(tags, tags_to_remove)
 ```
 
 **Arguments**
 
-* `group` — Un groupe de tags. [`UInt64`](/fr/reference/data-types/int-uint)
-* `tags_to_remove` — Les noms des tags à supprimer du groupe. [`Array(String)`](/fr/reference/data-types/array)
+* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `tags_to_remove` — Les noms des étiquettes à supprimer. [`Array(String)`](/fr/reference/data-types/array)
 
 **Valeur renvoyée**
 
-Un nouveau groupe de tags ne contenant pas les tags spécifiés. [`UInt64`](/fr/reference/data-types/int-uint)
+Les étiquettes, sans les étiquettes spécifiées. Si un groupe a été passé en argument, un groupe est renvoyé. [`Map(String, String)`](/fr/reference/data-types/map) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
 **Exemple**
+
+```sql title=Query
+SELECT timeSeriesRemoveTags(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu'), ['env', 'region']) AS tags
+```
+
+```response title=Response
+┌─tags───────────────────────────────┐
+│ {'__name__':'http_requests_count'} │
+└────────────────────────────────────┘
+```
+
+**Étiquettes transmises sous forme de groupe**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS group_of_3,
@@ -806,37 +949,50 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
 
 Introduit dans : v26.1.0
 
-Fait correspondre l&#39;expression régulière `regex` à la valeur du tag `src_tag`.
-En cas de correspondance, la valeur du tag `dest_tag` dans le groupe renvoyé sera l&#39;expansion de `replacement`,
-ainsi que les tags d&#39;origine de l&#39;entrée.
+Compare l&#39;expression régulière `regex` à la valeur de l&#39;étiquette `src_tag`.
+En cas de correspondance, la valeur de l&#39;étiquette `dest_tag` dans les étiquettes renvoyées correspond à l&#39;expansion de `replacement`,
+accompagnée des étiquettes d&#39;origine fournies en entrée.
+Les étiquettes peuvent également être transmises sous la forme d&#39;un groupe d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)) ; la fonction renvoie alors elle aussi un groupe.
 Cette fonction reproduit la logique de la fonction Prometheus
 [label&#95;replace()](https://prometheus.io/docs/prometheus/latest/querying/functions/#label_replace).
 
 <Note>
-  Cette fonction est non-déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
 
 ```sql
-timeSeriesReplaceTag(group, dest_tag, replacement, src_tag, regex)
+timeSeriesReplaceTag(tags, dest_tag, replacement, src_tag, regex)
 ```
 
 **Arguments**
 
-* `group` — Un groupe de tags. [`UInt64`](/fr/reference/data-types/int-uint)
-* `dest_tag` — Le nom d’un tag de destination qui recevra le groupe résultant. [`String`](/fr/reference/data-types/string)
-* `replacement` — Un motif de remplacement, pouvant contenir $1, $2 ou $name pour référencer les groupes de capture dans l’expression régulière &#39;regex&#39;. [`String`](/fr/reference/data-types/string)
-* `src_tag` — Le nom d’un tag dont la valeur est utilisée pour la correspondance avec l’expression régulière &#39;regex&#39;. [`String`](/fr/reference/data-types/string)
+* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
+* `dest_tag` — Le nom d’une étiquette de destination. [`String`](/fr/reference/data-types/string)
+* `replacement` — Un motif de remplacement, qui peut contenir $1, $2 ou $name pour faire référence aux groupes de capture de l’expression régulière &#39;regex&#39;. [`String`](/fr/reference/data-types/string)
+* `src_tag` — Le nom de l’étiquette dont la valeur est comparée à l’expression régulière &#39;regex&#39;. [`String`](/fr/reference/data-types/string)
 * `regex` — Une expression régulière. [`String`](/fr/reference/data-types/string)
 
 **Valeur renvoyée**
 
-Un nouveau groupe de tags, avec éventuellement `dest_tag` ajouté. [`UInt64`](/fr/reference/data-types/int-uint)
+Les étiquettes, auxquelles `dest_tag` a éventuellement été ajoutée. Si un groupe a été passé en argument, un groupe est renvoyé. [`Map(String, String)`](/fr/reference/data-types/map) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
 **Exemple**
+
+```sql title=Query
+SELECT timeSeriesReplaceTag(map('__name__', 'up', 'service', 'a:c'), 'foo', '$1', 'service', '(.*):.*') AS tags
+```
+
+```response title=Response
+┌─tags────────────────────────────────────────┐
+│ {'__name__':'up','foo':'a','service':'a:c'} │
+└─────────────────────────────────────────────┘
+```
+
+**Étiquettes transmises en tant que groupe**
 
 ```sql title=Query
 SELECT timeSeriesTagsToGroup([('__name__', 'up'), ('job', 'api-server'), ('service', 'a:c')]) AS group,
@@ -1044,30 +1200,86 @@ SELECT timeSeriesTagsToMap([('region', 'eu'), ('env', 'dev')], '__name__', 'http
 └──────────────────────────────────────────────────────────────┘
 ```
 
+## timeSeriesTagsToSamplingKey {#timeSeriesTagsToSamplingKey}
+
+Introduit dans : v27.1.0
+
+Renvoie une clé d’échantillonnage `UInt64` stable, dérivée d’un ensemble d’étiquettes.
+Les étiquettes sont spécifiées sous la forme d’un tableau de paires `(tag_name, tag_value)` ou d’un dictionnaire, éventuellement suivi d’arguments distincts de nom/valeur d’étiquette.
+Les étiquettes dont la valeur est vide sont ignorées.
+
+La valeur est déterministe : des étiquettes d’entrée identiques produisent toujours la même clé.
+Elle est destinée à servir de clé de tri pour les opérateurs d’échantillonnage tels que `limitk` et `limit_ratio`.
+
+La fonction [timeSeriesGroupToSamplingKey](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesGroupToSamplingKey) renvoie la même clé d’échantillonnage pour un groupe d’étiquettes.
+
+**Syntaxe**
+
+```sql
+timeSeriesTagsToSamplingKey(tags, tag_name_1, tag_value_1, tag_name_2, tag_value_2, ...)
+```
+
+**Arguments**
+
+* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`NULL`](/fr/reference/syntax#null)
+* `tag_name_i` — Le nom d’une étiquette. [`String`](/fr/reference/data-types/string) ou [`FixedString`](/fr/reference/data-types/fixedstring)
+* `tag_value_i` — La valeur d’une étiquette. [`String`](/fr/reference/data-types/string) ou [`FixedString`](/fr/reference/data-types/fixedstring) ou [`Nullable(String)`](/fr/reference/data-types/nullable)
+
+**Valeur renvoyée**
+
+Un hachage `UInt64` stable calculé à partir des étiquettes. [`UInt64`](/fr/reference/data-types/int-uint)
+
+**Exemples**
+
+**Exemple**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey(map('__name__', 'http_requests_count', 'env', 'dev', 'region', 'eu')) AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
+**Étiquettes passées en tant qu&#39;arguments distincts**
+
+```sql title=Query
+SELECT timeSeriesTagsToSamplingKey([('region', 'eu'), ('env', 'dev')], '__name__', 'http_requests_count') AS sampling_key
+```
+
+```response title=Response
+┌─────────sampling_key─┐
+│ 15511321834549144507 │
+└──────────────────────┘
+```
+
 ## timeSeriesThrowDuplicateSeriesIf {#timeSeriesThrowDuplicateSeriesIf}
 
-Introduit dans : v26.2.0
+Introduit dans : v26.2.0
 
-Vérifie la `condition` et, si elle est vraie, lève une exception avec le message suivant :
+Vérifie la `condition` et, si elle est vraie, lève une exception avec le message suivant :
 `Multiple series have the same tags <tags>, duplicate series in the same result set are not allowed`.
 Si la `condition` est fausse, la fonction renvoie `0`.
 Cette fonction est similaire à [throwIf()](/fr/reference/functions/regular-functions/other-functions#throwIf),
 mais utilise un code d’erreur différent et présente le message d’erreur différemment.
+Les étiquettes peuvent également être transmises sous forme de groupe d’étiquettes (voir [timeSeriesTagsToGroup](/fr/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup)).
 
 <Note>
-  Cette fonction est non-déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
+  Cette fonction est non-déterministe : elle peut renvoyer des résultats différents pour les mêmes arguments.
 </Note>
 
 **Syntaxe**
 
 ```sql
-timeSeriesThrowDuplicateSeriesIf(condition, group)
+timeSeriesThrowDuplicateSeriesIf(condition, tags)
 ```
 
 **Arguments**
 
 * `condition` — Condition à vérifier ; contient généralement la fonction [count()](/fr/reference/functions/aggregate-functions/count#count) [`UInt8`](/fr/reference/data-types/int-uint)
-* `group` — Groupe de tags. [`UInt64`](/fr/reference/data-types/int-uint)
+* `tags` — Un ensemble d’étiquettes : un dictionnaire associant des noms d’étiquettes à des valeurs d’étiquettes, ou un tableau de paires (tag&#95;name, tag&#95;value). Un groupe d’étiquettes est également accepté. [`Map(String, String)`](/fr/reference/data-types/map) ou [`Array(Tuple(String, String))`](/fr/reference/data-types/array) ou [`UInt64`](/fr/reference/data-types/int-uint)
 
 **Valeur renvoyée**
 
@@ -1075,30 +1287,30 @@ Renvoie `0`. [`UInt8`](/fr/reference/data-types/int-uint)
 
 **Exemples**
 
-**Une série par groupe**
+**Une série par ensemble d’étiquettes**
 
 ```sql title=Query
 CREATE TABLE test(tags Array(Tuple(String, String))) engine=Memory;
 
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
 FROM test
-GROUP BY timeSeriesTagsToGroup(tags);
+GROUP BY tags;
 ```
 
 ```response title=Response
 0
 ```
 
-**Deux séries avec les mêmes tags**
+**Deux séries avec les mêmes étiquettes**
 
 ```sql title=Query
 INSERT INTO test VALUES ([('__name__', 'up')]);
 
-SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, timeSeriesTagsToGroup(tags))
+SELECT timeSeriesThrowDuplicateSeriesIf(count() > 1, tags)
 FROM test
-GROUP BY timeSeriesTagsToGroup(tags);
+GROUP BY tags;
 ```
 
 ```response title=Response

@@ -7,15 +7,13 @@ title: 'Configuración'
 doc_type: 'reference'
 ---
 
-<div id="connection-settings">
-  ## Ajustes de conexión
-</div>
+## Ajustes de conexión {#connection-settings}
 
 <Tip>
   Para un análisis detallado y completo de cada opción, con valores predeterminados, parámetros DSN, buenas prácticas y solución de problemas, consulta la [Referencia de configuración](/es/integrations/language-clients/go/config-reference).
 </Tip>
 
-Al abrir una conexión, se puede usar una estructura `Options` para controlar el comportamiento del cliente. Están disponibles los siguientes ajustes:
+Al abrir una conexión, se puede usar una estructura `Options` para controlar el comportamiento del Client. Están disponibles los siguientes ajustes:
 
 | Parámetro              | Tipo                                               | Predeterminado     | Descripción                                                                                                                                                                                                                            |
 | ---------------------- | -------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -27,7 +25,7 @@ Al abrir una conexión, se puede usar una estructura `Options` para controlar el
 | `DialTimeout`          | `time.Duration`                                    | `30s`              | Tiempo máximo de espera al abrir una conexión nueva. Auméntalo a `1m`–`2m` al conectarte a un servicio de ClickHouse Cloud que pueda estar inactivo; consulta [Timeouts](/es/integrations/language-clients/go/config-reference#timeouts). |
 | `MaxOpenConns`         | `int`                                              | `MaxIdleConns + 5` | Número máximo de conexiones abiertas en un momento dado.                                                                                                                                                                               |
 | `MaxIdleConns`         | `int`                                              | `5`                | Número de conexiones inactivas que se mantienen en el grupo.                                                                                                                                                                           |
-| `ConnMaxLifetime`      | `time.Duration`                                    | `1h`               | Tiempo de vida máximo de una conexión del grupo. Consulta [pool de conexiones](#connection-pooling).                                                                                                                                   |
+| `ConnMaxLifetime`      | `time.Duration`                                    | `1h`               | Duración máxima de una conexión del grupo. Consulta [pool de conexiones](#connection-pooling).                                                                                                                                   |
 | `ConnOpenStrategy`     | `ConnOpenStrategy`                                 | `ConnOpenInOrder`  | Estrategia para elegir un nodo de `Addr`. Consulta [conexión a varios nodos](#connecting-to-multiple-nodes).                                                                                                                           |
 | `BlockBufferSize`      | `uint8`                                            | `2`                | Número de bloques que se decodifican en paralelo. Los valores más altos aumentan el rendimiento a costa de más memoria. Se puede sobrescribir por consulta mediante el contexto.                                                       |
 | `Settings`             | `Settings`                                         | —                  | Mapa de ajuste de ClickHouse aplicados a cada consulta. Las consultas individuales pueden sobrescribirlos mediante [context](/es/integrations/language-clients/go/clickhouse-api#using-context).                                          |
@@ -38,11 +36,13 @@ Al abrir una conexión, se puede usar una estructura `Options` para controlar el
 | `Debug`                | `bool`                                             | `false`            | **Obsoleto.** Usa `Logger` en su lugar. Habilita la salida de depuración heredada a stdout.                                                                                                                                            |
 | `Debugf`               | `func(string, ...any)`                             | —                  | **Obsoleto.** Usa `Logger` en su lugar. Función personalizada de registro de depuración. Requiere `Debug: true`.                                                                                                                       |
 | `GetJWT`               | `GetJWTFunc`                                       | —                  | Callback que devuelve un token JWT para la autenticación de ClickHouse Cloud (solo HTTPS).                                                                                                                                             |
-| `HttpHeaders`          | `map[string]string`                                | —                  | Headers HTTP adicionales enviados en cada solicitud (solo transporte HTTP).                                                                                                                                                            |
+| `HttpHeaders`          | `map[string]string`                                | —                  | Cabeceras HTTP adicionales enviadas en cada solicitud (solo transporte HTTP).                                                                                                                                                            |
 | `HttpUrlPath`          | `string`                                           | —                  | Ruta URL adicional añadida a las solicitudes HTTP (solo transporte HTTP).                                                                                                                                                              |
 | `HttpMaxConnsPerHost`  | `int`                                              | —                  | Sobrescribe `MaxConnsPerHost` en el `http.Transport` subyacente (solo transporte HTTP).                                                                                                                                                |
 | `TransportFunc`        | `func(*http.Transport) (http.RoundTripper, error)` | —                  | Fábrica personalizada de transporte HTTP. El transporte predeterminado se pasa para aplicar sobrescrituras selectivas (solo transporte HTTP).                                                                                          |
 | `HTTPProxyURL`         | `*url.URL`                                         | —                  | URL del proxy HTTP para todas las solicitudes (solo transporte HTTP).                                                                                                                                                                  |
+
+Este ejemplo se conecta en texto sin cifrar a un servidor local. Para un servidor remoto, usa TLS: consulta [TLS](#using-tls).
 
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -81,11 +81,9 @@ if err != nil {
 
 [Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/connect_settings.go)
 
-<div id="using-tls">
-  ## TLS
-</div>
+## TLS {#using-tls}
 
-A bajo nivel, todos los métodos de conexión del cliente (`DSN/OpenDB/Open`) usarán el[ paquete tls de Go](https://pkg.go.dev/crypto/tls) para establecer una conexión segura. El cliente sabe que debe usar TLS si la estructura Options contiene un puntero `tls.Config` distinto de nil.
+A bajo nivel, todos los métodos de conexión del Client (`DSN/OpenDB/Open`) usarán el[ paquete tls de Go](https://pkg.go.dev/crypto/tls) para establecer una conexión segura. El Client sabe que debe usar TLS si la estructura Options contiene un puntero `tls.Config` distinto de nil.
 
 ```go
 env, err := GetNativeTestEnvironment()
@@ -97,14 +95,14 @@ if err != nil {
     return err
 }
 t := &tls.Config{}
-caCert, err := ioutil.ReadFile(path.Join(cwd, "../../tests/resources/CAroot.crt"))
+caCert, err := os.ReadFile(path.Join(cwd, "../../tests/resources/CAroot.crt"))
 if err != nil {
     return err
 }
 caCertPool := x509.NewCertPool()
 successful := caCertPool.AppendCertsFromPEM(caCert)
 if !successful {
-    return err
+    return errors.New("no CA certificate found in CAroot.crt")
 }
 t.RootCAs = caCertPool
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -128,7 +126,9 @@ fmt.Println(v.String())
 
 [Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/ssl.go)
 
-Esta configuración mínima de `TLS.Config` suele ser suficiente para conectarse al puerto nativo seguro (normalmente, el 9440) de un servidor ClickHouse. Si el servidor ClickHouse no tiene un certificado válido (caducado, con un `hostname` incorrecto o no firmado por una autoridad de certificación raíz reconocida públicamente), `InsecureSkipVerify` puede establecerse en `true`, pero se desaconseja encarecidamente.
+Esta configuración mínima de `TLS.Config` suele ser suficiente para conectarse al puerto nativo seguro (normalmente, el 9440) de un servidor de ClickHouse. Sin `secure=true` en el DSN ni una configuración `TLS`, la conexión se realiza en texto sin cifrar: ni los datos ni la contraseña se cifran. En el protocolo nativo, un `DialContext` personalizado sustituye el establecimiento de la conexión TLS del Client: el Client no aplica `TLS` a la conexión que devuelve `DialContext`, por lo que el dialer debe abrir la conexión TLS (por ejemplo, con `tls.Dialer`). En HTTP, devuelva una conexión sin cifrar desde `DialContext`: el Client se encarga de añadir TLS.
+
+Establezca `InsecureSkipVerify: true` (o `skip_verify=true` en el DSN) solo para pruebas locales. Esto desactiva la comprobación del certificado del servidor, de modo que el Client acepta cualquier certificado, incluso el de un atacante situado en la ruta de red. Si el certificado del servidor está firmado por una autoridad de certificación privada, añada la CA a `RootCAs` como en el ejemplo anterior.
 
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
@@ -139,6 +139,7 @@ conn, err := clickhouse.Open(&clickhouse.Options{
         Password: env.Password,
     },
     TLS: &tls.Config{
+        // For local tests only.
         InsecureSkipVerify: true,
     },
 })
@@ -150,11 +151,40 @@ v, err := conn.ServerVersion()
 
 [Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/ssl_no_verify.go)
 
-Si se necesitan parámetros de TLS adicionales, el código de la aplicación debe configurar los campos deseados en la estructura `tls.Config`. Esto puede incluir conjuntos de cifrado específicos, forzar una versión concreta de TLS (como 1.2 o 1.3), añadir una cadena interna de certificados de una CA, añadir un certificado de cliente (y su clave privada) si lo requiere el ClickHouse server, y la mayoría de las demás opciones propias de una configuración de seguridad más especializada.
+Si se necesitan parámetros de TLS adicionales, el código de la aplicación debe configurar los campos deseados en la estructura `tls.Config`. Esto puede incluir conjuntos de cifrado específicos, forzar una versión concreta de TLS (como 1.2 o 1.3), añadir una cadena interna de certificados de una CA, añadir un certificado de Client (y su clave privada) si lo requiere el servidor de ClickHouse, y la mayoría de las demás opciones propias de una configuración de seguridad más especializada.
 
-<div id="authentication">
-  ## Autenticación
-</div>
+### TLS poscuántico {#post-quantum-tls}
+
+Con TLS activado, el Client ofrece de forma predeterminada el intercambio de claves híbrido poscuántico `X25519MLKEM768` en TLS 1.3, sin necesidad de configurar nada. El Client requiere Go 1.26 o posterior. El paquete `crypto/tls` de Go ofrece `X25519MLKEM768` de forma predeterminada a partir de Go 1.24, y también `SecP256r1MLKEM768` y `SecP384r1MLKEM1024` a partir de Go 1.26. ClickHouse admite `X25519MLKEM768` a partir de la versión 25.11 (y de la 25.8.23 en la versión LTS 25.8). Si un proxy o balanceador de carga termina la conexión TLS delante del servidor, es este quien negocia el intercambio de claves que admite. Consulte [¿Utiliza ClickHouse criptografía poscuántica?](/es/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+
+El Client también ofrece los grupos clásicos, por ejemplo `X25519`, de modo que también puede conectarse a un servidor que no admita ningún grupo híbrido: en ese caso, el servidor selecciona un grupo clásico.
+
+Los siguientes ajustes desactivan el intercambio de claves híbrido:
+
+* `tls.Config.CurvePreferences` con una lista no vacía. En ese caso, el Client ofrece solo los grupos de la lista. Para conservar el intercambio de claves poscuántico, añada `tls.X25519MLKEM768`. Para poder conectarse también a servidores que no lo admitan, añada los grupos clásicos que admita el servidor, por ejemplo `tls.X25519`, `tls.CurveP256` y `tls.CurveP384`. Una lista cuyo único grupo clásico sea `tls.X25519` falla con `tls: handshake failure` frente a un servidor que solo admita `P-256` o `P-384`. El orden de la lista es indiferente: Go aplica su propio orden.
+* `tls.Config.MaxVersion` con un valor inferior a `tls.VersionTLS13`: el intercambio de claves híbrido solo está disponible en TLS 1.3.
+* Los ajustes de `GODEBUG` `tlsmlkem=0` y `tlssecpmlkem=0`. Su interacción con `CurvePreferences` depende de la versión de Go; consulte la documentación de `crypto/tls`.
+
+Para obtener más información, consulte [`tls.Config.CurvePreferences`](https://pkg.go.dev/crypto/tls#Config.CurvePreferences).
+
+Para rechazar los servidores que no admitan un intercambio de claves híbrido, configure:
+
+```go
+TLS: &tls.Config{
+    MinVersion: tls.VersionTLS13,
+    CurvePreferences: []tls.CurveID{
+        tls.X25519MLKEM768,
+        tls.SecP256r1MLKEM768,
+        tls.SecP384r1MLKEM1024,
+    },
+},
+```
+
+Con esta configuración, la conexión a un servidor sin grupo híbrido falla con el error `tls: handshake failure`. `Open` no establece la conexión: el error se produce en el primer `Ping` o en la primera consulta.
+
+Una conexión en texto sin cifrar (la predeterminada, puertos 9000 y 8123) no realiza intercambio de claves ni cifrado.
+
+## Autenticación {#authentication}
 
 Especifique una estructura Auth en los detalles de conexión para definir un nombre de usuario y una contraseña.
 
@@ -176,9 +206,7 @@ v, err := conn.ServerVersion()
 
 [Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/auth.go)
 
-<div id="connecting-to-multiple-nodes">
-  ## Conexión a varios nodos
-</div>
+## Conexión a varios nodos {#connecting-to-multiple-nodes}
 
 Se pueden especificar varias direcciones mediante la estructura `Addr`.
 
@@ -232,9 +260,7 @@ if err != nil {
 
 [Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/1c0d81d0b1388dbb9e09209e535667df212f4ae4/examples/clickhouse_api/multi_host.go#L50-L67)
 
-<div id="connection-pooling">
-  ## Pool de conexiones
-</div>
+## Pool de conexiones {#connection-pooling}
 
 El cliente mantiene un pool de conexiones y las reutiliza entre consultas según sea necesario. Como máximo, se usará `MaxOpenConns` en un momento dado, y `MaxIdleConns` controla el tamaño máximo del pool. El cliente obtiene una conexión del pool para cada ejecución de consulta y la devuelve al pool para reutilizarla. Una conexión se usa durante toda la vida útil de un batch y se libera en `Send()`.
 
@@ -244,9 +270,7 @@ Además, tenga en cuenta que `ConnMaxLifetime` es, de forma predeterminada, de 1
 
 La agrupación de conexiones está habilitada tanto para Native (TCP) como para el protocolo HTTP.
 
-<div id="logging">
-  ## Registro
-</div>
+## Registro {#logging}
 
 El cliente admite el registro estructurado a través del paquete estándar `log/slog` de Go mediante el campo `Logger` de `Options`. Los campos `Debug` y `Debugf` anteriores están obsoletos, pero siguen funcionando por compatibilidad con versiones anteriores (prioridad: `Debugf` &gt; `Logger` &gt; no-op).
 
@@ -291,9 +315,7 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 
 [Ejemplo completo](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/logger_test.go)
 
-<div id="compression">
-  ## Compresión
-</div>
+## Compresión {#compression}
 
 La compatibilidad con los métodos de compresión depende del protocolo subyacente que se utilice. En el protocolo nativo, el cliente admite compresión `LZ4` y `ZSTD`. Esto se realiza únicamente a nivel de bloque. La compresión puede habilitarse añadiendo una configuración `Compression` a la conexión.
 
@@ -342,40 +364,42 @@ if err := batch.Send(); err != nil {
 
 Hay técnicas de compresión adicionales disponibles cuando se usa el transporte HTTP: `gzip`, `deflate` y `br`. Consulta [Base de datos/API SQL: compresión](/es/integrations/language-clients/go/database-sql-api#compression) para obtener más detalles.
 
-<div id="tcp-vs-http">
-  ## TCP vs HTTP
-</div>
+## TCP vs HTTP {#tcp-vs-http}
 
 El transporte se cambia con una sola opción de configuración; todo lo demás de esta guía se aplica a ambos. Esto es lo que cambia:
 
-|                                | TCP (protocolo nativo)           | HTTP                                                                   |
-| :----------------------------- | :------------------------------- | :--------------------------------------------------------------------- |
-| **Puerto predeterminado**      | 9000 (sin cifrado), 9440 (TLS)   | 8123 (sin cifrado), 8443 (TLS)                                         |
-| **Habilitar**                  | Predeterminado: omita `Protocol` | `Protocol: clickhouse.HTTP` o use un DSN `http://`                     |
-| **Compresión**                 | `lz4`, `zstd`                    | `lz4`, `zstd`, `gzip`, `deflate`, `br`                                 |
-| **Sesiones**                   | Integradas (siempre activas)     | Explícitas: pase `session_id` como ajuste                              |
-| **header HTTP**                | —                                | `HttpHeaders`, `HttpUrlPath`, `HttpMaxConnsPerHost`                    |
-| **Transporte personalizado**   | —                                | `TransportFunc`                                                        |
-| **Autenticación JWT**          | —                                | `GetJWT` (HTTPS de ClickHouse Cloud)                                   |
-| **OpenTelemetry (`WithSpan`)** | ✅                                | El servidor lo admite; el cliente aún no envía el header `traceparent` |
+|                                | TCP (protocolo nativo)           | HTTP                                                                                       |
+| :----------------------------- | :------------------------------- | :----------------------------------------------------------------------------------------- |
+| **Puerto predeterminado**      | 9000 (sin cifrado), 9440 (TLS)   | 8123 (sin cifrado), 8443 (TLS)                                                             |
+| **Habilitar**                  | Predeterminado: omita `Protocol` | `Protocol: clickhouse.HTTP` o use un DSN `http://` (`https://` con `secure=true` para TLS) |
+| **Compresión**                 | `lz4`, `zstd`                    | `lz4`, `zstd`, `gzip`, `deflate`, `br`                                                     |
+| **Sesiones**                   | Integradas (siempre activas)     | Explícitas: pase `session_id` como ajuste                                                  |
+| **Cabeceras HTTP**                | —                                | `HttpHeaders`, `HttpUrlPath`, `HttpMaxConnsPerHost`                                        |
+| **Transporte personalizado**   | —                                | `TransportFunc`                                                                            |
+| **Autenticación JWT**          | —                                | `GetJWT` (HTTPS de ClickHouse Cloud)                                                       |
+| **OpenTelemetry (`WithSpan`)** | ✅                                | El servidor lo admite; el Client aún no envía el header `traceparent`                     |
 
 Para cambiar cualquiera de las dos API a HTTP:
 
 ```go
-// ClickHouse API sobre HTTP
+// ClickHouse API over HTTP
 conn, err := clickhouse.Open(&clickhouse.Options{
-    Addr:     []string{"host:8123"},
+    Addr:     []string{"host:8443"},
     Protocol: clickhouse.HTTP,
-    // ... autenticación, etc.
+    TLS:      &tls.Config{},
+    // ... auth, etc.
 })
 
-// database/sql sobre HTTP — mediante Options
+// database/sql over HTTP — via Options
 conn := clickhouse.OpenDB(&clickhouse.Options{
-    Addr:     []string{"host:8123"},
+    Addr:     []string{"host:8443"},
     Protocol: clickhouse.HTTP,
-    // ... autenticación, etc.
+    TLS:      &tls.Config{},
+    // ... auth, etc.
 })
 
-// database/sql sobre HTTP — mediante DSN
-conn, err := sql.Open("clickhouse", "http://host:8123?username=user&password=pass")
+// database/sql over HTTP — via DSN
+conn, err := sql.Open("clickhouse", "https://host:8443?secure=true&username=user&password=pass")
 ```
+
+Sin una configuración `TLS`, o con un DSN `http://`, la conexión se realiza en texto sin cifrar (puerto 8123). Un DSN `https://` requiere `secure=true`; de lo contrario, el DSN devuelve el error `https without TLS`. Consulte [TLS](#using-tls).

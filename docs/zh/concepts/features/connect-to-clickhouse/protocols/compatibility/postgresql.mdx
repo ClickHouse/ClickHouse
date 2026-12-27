@@ -66,6 +66,20 @@ default=>
   PostgreSQL 协议目前仅支持明文密码。
 </Note>
 
+## 字符串常量与用引号括起的标识符 {#string-constants}
+
+服务器会报告 `standard_conforming_strings = on`，并按照 PostgreSQL 的规则解析查询：
+
+* 在 `'...'` 和 `"..."` 中，反斜杠是普通字符。如需表示引号，请连续写两个引号：`'it''s'`。
+* `E'...'` 支持 PostgreSQL 的反斜杠转义，例如 `E'a\tb'` 和 `E'it\'s'`。
+* 支持美元符号引用的字符串，例如 `$$a\b$$` 和 `$tag$...$tag$`。
+* 与 PostgreSQL 一样，字符串常量可以跨行延续：`'a'`、换行符和 `'b'` 合起来得到 `'ab'`。
+* 不支持 `U&'...'` 和 `U&"..."`。
+* PostgreSQL 中没有的语法保留其在 ClickHouse 中的含义：`//` 注释，以及用反引号或 Unicode 引号括起的标识符和字符串。不支持后跟空格的 `#`，因为它在 PostgreSQL 中是运算符，而在 ClickHouse 中是注释。
+* 不支持在 `INSERT ... FORMAT <name>` 之后附带内联数据。请使用 [`COPY ... FROM STDIN`](#copy) 发送行。支持 `INSERT ... VALUES`。
+
+例如，`SELECT 'a\nb'` 返回四个字符，而 `SELECT E'a\nb'` 返回 `a`、一个换行符和 `b`。
+
 ## COPY {#copy}
 
 引入版本：v25.8.0

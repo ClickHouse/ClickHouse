@@ -21,6 +21,14 @@ Estas SETTINGs están disponibles en [system.settings](/es/reference/system-tabl
 
 Los data files de tamaño inferior a este valor se seleccionan para la compactación.
 
+Más concretamente, se aplica a secuencias ordenadas: los archivos escritos por las partes de una fusión de compactación, que abarcan
+rangos consecutivos de la clave de ordenación. Un archivo que no haya sido escrito por la compactación constituye una secuencia de un solo archivo. Las secuencias de una partición de tamaño inferior
+a este valor se fusionan entre sí dentro de los límites de una fusión (`iceberg_compaction_max_bytes_to_merge`,
+`iceberg_compaction_max_rows_to_merge` y `iceberg_max_number_datafiles_to_compact`). En una tabla con un
+orden de ordenación, las secuencias más grandes se fusionan entre sí mediante el selector de fusiones de `MergeTree`, que fusiona secuencias de tamaño similar, de modo que
+el número de secuencias crece de forma logarítmica con el volumen de datos. En una tabla sin orden de ordenación, las secuencias más grandes no se
+fusionan.
+
 El valor predeterminado es `0.75` del valor predeterminado documentado de la propiedad de tabla Iceberg `write.target-file-size-bytes`
 (512 MiB), que es como el procedimiento `rewrite_data_files` deriva su opción `min-file-size-bytes`;
 consulte https://iceberg.apache.org/docs/1.5.2/configuration/.

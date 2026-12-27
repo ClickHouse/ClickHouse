@@ -66,6 +66,21 @@ Nombre de clés à partir duquel une agrégation à deux niveaux démarre. 0 - l
 
 Taille en octets de l’état d’agrégation à partir de laquelle une agrégation à deux niveaux commence à être utilisée. 0 : le seuil n’est pas défini. L’agrégation à deux niveaux est utilisée lorsqu’au moins l’un des seuils est atteint.
 
+## group_by_unwrap_nested_tuples {#group_by_unwrap_nested_tuples}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Les tuples imbriqués d'une clé GROUP BY sont déroulés à tous les niveaux, sauf avec ROLLUP, CUBE et GROUPING SETS. Avec `compatibility` défini sur une version antérieure, `(a, b)` dans `GROUP BY ((a, b), c)` reste une seule clé."}]}]} />
+
+Déroule les tuples imbriqués d&#39;une clé `GROUP BY` à tous les niveaux : ainsi, `GROUP BY ((a, b), c)` regroupe selon les clés `a`, `b` et `c`, comme le ferait `GROUP BY a, b, c`.
+
+Ce paramètre ne s&#39;applique pas à `WITH ROLLUP`, `WITH CUBE` ni à `GROUPING SETS`, où `(a, b)` reste une seule clé. L&#39;élément d&#39;un `tuple(...)` à un seul élément reste toujours une clé unique.
+
+Valeurs possibles :
+
+* 0 - Seul le tuple externe est déroulé : `(a, b)` reste donc une seule clé, comme dans les versions antérieures à 26.12.
+* 1 - Les tuples sont déroulés à tous les niveaux.
+
 ## group_by_use_nulls {#group_by_use_nulls}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

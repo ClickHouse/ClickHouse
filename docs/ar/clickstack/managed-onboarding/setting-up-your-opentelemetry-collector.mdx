@@ -44,12 +44,12 @@ clickhousectl skills --detected-only
   description="سيتولى وكيل لديك إعداد ClickStack OpenTelemetry Collector نيابةً عنك. يعمل مع Claude Code وCursor وCodex وغير ذلك من وكلاء البرمجة."
   repositoryUrl="https://github.com/ClickHouse/agent-skills"
   outline={[
-  "ثبّت clickhousectl إذا لم يكن مثبتًا، وتحقّق من أنه مُصادَق عليه باستخدام مفتاح API (تسجيل الدخول عبر المتصفح يمنح صلاحية القراءة فقط ولا يمكنه إنشاء مستخدم الإدخال). وإن لم يكن كذلك، فسيطلب منك تشغيل clickhousectl cloud auth login --interactive بنفسك في طرفية منفصلة، من دليل المشروع نفسه (يُحفظ المفتاح هناك في .clickhouse/credentials.json). لا تلصق أبدًا سر مفتاح API في الدردشة.",
-  "سيطلب منك معرّف خدمة ClickHouse Cloud المستهدفة أو اسمها، ثم يجلب endpoint ‏HTTPS الخاص بها.",
-  "أنشئ مستخدم SQL باسم hyperdx_ingest على الخدمة (مع إنشاء password قوية، أو استخدام واحدة توفّرها أنت).",
-  "شغّل ClickStack OpenTelemetry Collector محليًا في Docker، مع توجيهه إلى خدمتك.",
-  "أرسل دفعة قصيرة من سجلات وtraces ومقاييس الاصطناعية عبر الـ مجمّع لإثبات أن مسار المعالجة يعمل.",
-  "تحقّق من وصول البيانات إلى قاعدة بيانات otel، ثم يزوّدك بعنوان URL الخاص بـ ClickStack UI حيث يمكنك عرضها."
+  "Install clickhousectl if missing and check that it's authenticated with an API key (browser login is read-only and can't create the ingestion user). If it isn't, ask you to approve a short-lived scoped key with clickhousectl cloud access request or run clickhousectl cloud auth login --interactive yourself in a separate terminal, from the same project directory (saved to .clickhouse/credentials.json). Never paste the API key secret into the chat.",
+  "Ask you for the target ClickHouse Cloud service ID or name, then fetch its HTTPS endpoint.",
+  "Create a hyperdx_ingest SQL user on the service (generates a strong password, or uses one you provide).",
+  "Run the ClickStack OpenTelemetry collector locally in Docker, pointed at your service.",
+  "Send a short burst of synthetic logs, traces, and metrics through the collector to prove the pipeline works.",
+  "Verify the data has landed in the otel database, and hand you the ClickStack UI URL where you can view it."
   ]}
 />
 

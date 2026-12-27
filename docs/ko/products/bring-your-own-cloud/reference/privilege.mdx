@@ -71,9 +71,13 @@ Bootstrap 서비스 계정인 `clickhouse-management`에는 다음 권한이 포
 
 * **네트워킹**: BYOC 인프라가 호스팅되는 VNet, 서브넷, 공용 IP, NAT gateway, 네트워크 보안 그룹 및 DNS 영역을 관리합니다.
 * **클러스터**: AKS 클러스터와 노드 풀을 관리합니다.
-* **저장소**: ClickHouse 데이터, 백업 및 모니터링 데이터에 사용되는 저장소 계정과 blob 컨테이너를 관리합니다.
+* **저장소**: ClickHouse 데이터, 백업 및 모니터링 데이터에 사용되는 스토리지 계정과 blob 컨테이너를 관리합니다.
 * **아이덴티티**: subscription 내의 사용자 할당 관리형 아이덴티티와 해당 페더레이션 아이덴티티 자격 증명을 관리합니다.
 * **권한 부여**: custom 역할 정의와 역할 할당을 관리합니다. 모든 권한은 대상 subscription으로 범위가 제한되므로 이 역할은 다른 subscription이나 테넌트의 리소스에 접근할 수 없습니다.
+
+또한 서비스 주체에는 테넌트에서 Microsoft Graph 애플리케이션 권한인 `Application.ReadWrite.OwnedBy` 1개가 부여됩니다. ClickHouse는 이 권한을 사용하여 BYOC AKS 클러스터용 Workload Identity를 생성합니다. 이 권한이 있으면 서비스 주체는 애플리케이션을 생성하고 자신이 소유한 애플리케이션을 관리할 수 있지만, 테넌트의 다른 애플리케이션, 사용자 또는 그룹은 수정할 수 없습니다. 테넌트의 애플리케이션 및 서비스 주체 목록도 조회할 수 있습니다.
+
+이 서비스 주체를 생성하고 해당 권한을 부여하려면 테넌트와 subscription에 대한 관리자 권한이 필요합니다. 단, 이 권한은 온보딩을 실행하는 아이덴티티에만 필요하며 최초 1회만 사용됩니다. 자세한 내용은 [Azure 모듈 적용에 필요한 권한](/ko/products/bring-your-own-cloud/onboarding/standard#azure-module-permissions)을 참조하십시오.
 
 ### 컨트롤러가 생성하는 추가 관리형 아이덴티티 {#additional-managed-identities-created-by-the-controller}
 

@@ -1,0 +1,434 @@
+---
+slug: /cloud/managed-postgres/aws-privatelink
+sidebarTitle: 'AWS PrivateLink'
+title: '适用于 ClickHouse Managed Postgres 的 AWS PrivateLink'
+description: '通过 AWS PrivateLink 从您的 AWS VPC 连接 ClickHouse Managed Postgres'
+keywords: ['postgres', 'managed postgres', 'privatelink', 'private link', 'aws', 'vpc endpoint', 'private endpoint', 'private networking']
+doc_type: 'guide'
+---
+
+import { ScalePlanFeatureBadge } from "/snippets/zh/components/ScalePlanFeatureBadge/ScalePlanFeatureBadge.jsx";
+
+<ScalePlanFeatureBadge feature="AWS PrivateLink" />
+
+您可以使用 [AWS PrivateLink](https://aws.amazon.com/privatelink/) 从您的 AWS VPC 连接到 ClickHouse Managed Postgres 实例,而无需将流量暴露到公共互联网。本页介绍如何通过 ClickHouse Cloud 控制台或 API,自行为 ClickHouse Managed Postgres 实例配置 AWS PrivateLink。
+
+<Warning>
+  AWS PrivateLink 仅支持从您的 AWS VPC 向 ClickHouse Managed Postgres 发起的连接,不能用于从 ClickHouse Managed Postgres 向您 VPC 中的服务发起的连接。
+</Warning>
+
+<Note>
+  如果您在实例的 **设置** 选项卡中看不到 **私有端点** 部分,请联系 [ClickHouse 支持团队](https://clickhouse.com/support/program),为您的组织启用 AWS PrivateLink。
+</Note>
+
+**按照以下步骤启用 AWS PrivateLink**:
+
+1. 为您的实例创建 AWS 端点服务,并获取其服务名称。
+2. 在您的 AWS 账户中创建 VPC 端点。
+3. 将 VPC 端点 ID 添加到实例的允许列表中。
+4. 可选:在端点连接获得批准后,为 VPC 端点启用私有 DNS。
+5. 通过 VPC 端点连接到您的实例。
+
+## 重要注意事项 {#considerations}
+
+* 请在与您的 ClickHouse Managed Postgres 实例相同的 AWS 区域中创建 VPC 端点。
+* 每个 ClickHouse Managed Postgres 实例都有各自独立的 AWS 端点服务。如需连接多个实例，请为每个实例分别创建 VPC 端点。
+* 每个连接都需要经过明确批准。在您将 VPC 端点的 ID 添加到实例的允许列表之前，该 VPC 端点将一直处于 **Pending acceptance** 状态。每个实例的允许列表中最多可添加 50 个 VPC 端点。
+* 端点服务始终指向实例当前的主节点，因此发生故障转移后仍可正常工作。
+* 端点服务转发两个端口：`5432` 用于直连 Postgres，`6432` 用于 [PgBouncer](/zh/products/managed-postgres/connection#pgbouncer)。
+
+## 前置条件 {#prerequisites}
+
+开始之前，您需要准备：
+
+1. 一个运行在 AWS 上的 ClickHouse Managed Postgres 实例，且其所属组织使用 Scale 或 Enterprise 计划。
+2. 一个 AWS 账户，以及一个您希望从中连接该实例的 VPC；此外，还需要一个在该 VPC 或与其相连的网络中运行的客户端，例如安装了 `psql` 的 EC2 实例。
+3. 在您的 AWS 账户中创建 VPC 端点和安全组的权限。
+4. 如需使用 API，还需要一个具有该实例管理权限的 [ClickHouse API key](/zh/products/cloud/features/admin-features/api/openapi)。有关身份验证方法，请参阅 [ClickHouse Managed Postgres OpenAPI](/zh/products/managed-postgres/openapi)。
+
+本页中的 API 步骤使用以下端点：
+
+* [创建私有端点](/products/cloud/api-reference/postgres/postgres-private-endpoint-post)
+* [获取私有端点](/products/cloud/api-reference/postgres/postgres-private-endpoint-get)
+* [更新私有端点](/products/cloud/api-reference/postgres/postgres-private-endpoint-patch)
+* [删除私有端点](/products/cloud/api-reference/postgres/postgres-private-endpoint-delete)
+
+本页中的 Terraform 步骤会同时使用 [ClickHouse Terraform provider](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs) 和 [AWS 提供程序](https://registry.terraform.io/providers/hashicorp/aws/latest/docs)：
+
+* [`clickhouse_postgres_private_endpoint`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/postgres_private_endpoint) 用于创建实例的端点服务。
+* [`clickhouse_postgres_private_endpoint_attachment`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/postgres_private_endpoint_attachment) 用于管理实例的允许列表。
+
+<Note>
+  这些资源需要 ClickHouse Terraform provider **v3.45.0** 或更高版本。它们目前处于 beta 阶段，其行为可能会在未来的 provider 版本中发生变化。详情请参阅 [provider 发行版](https://github.com/ClickHouse/terraform-provider-clickhouse/releases)和[资源示例](https://github.com/ClickHouse/terraform-provider-clickhouse/tree/main/examples/resources)。
+</Note>
+
+```hcl
+terraform {
+  required_providers {
+    clickhouse = {
+      source  = "ClickHouse/clickhouse"
+      version = ">= 3.45.0"
+    }
+    aws = {
+      source = "hashicorp/aws"
+    }
+  }
+}
+```
+
+## 步骤 {#steps}
+
+### 获取 AWS 服务名称 {#obtain-service-name}
+
+#### 选项 1：ClickHouse Cloud 控制台 {#option-1-clickhouse-cloud-console}
+
+在 ClickHouse Cloud 控制台中，打开要连接的 ClickHouse Managed Postgres 实例，然后切换到 **设置** 选项卡。在 **安全** → **私有端点** 下，点击 **设置私有端点**。
+
+<div className="ch-image-lg">
+  <Frame>
+    ![“设置私有端点”弹出面板中的“创建 AWS 服务端点”步骤](/images/managed-postgres/privatelink-create-service-endpoint.webp)
+  </Frame>
+</div>
+
+在弹出面板的 **创建 AWS 服务端点** 步骤中，点击 **Create service endpoint**。创建过程大约需要 5 到 10 分钟。
+
+端点服务就绪后，**Create a VPC endpoint in AWS** 步骤中会显示该实例的 **服务名称**，例如 `com.amazonaws.vpce.us-east-1.vpce-svc-xxxxxxxxxxxxxxxxx`。请记下该名称，然后[继续下一步](#create-aws-endpoint)。
+
+#### 方式 2：API {#option-2-api}
+
+在运行任何命令之前，请先设置以下环境变量：
+
+```bash
+KEY_ID=<Your ClickHouse key ID>
+KEY_SECRET=<Your ClickHouse key secret>
+ORG_ID=<Your ClickHouse organization ID>
+POSTGRES_ID=<Your ClickHouse Managed Postgres service ID>
+```
+
+使用[创建 API](/products/cloud/api-reference/postgres/postgres-private-endpoint-post)为您的实例创建端点服务：
+
+```bash
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+-X POST -H "Content-Type: application/json" \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" \
+-d '{}' | jq .result
+```
+
+创建过程大约需要 5 到 10 分钟。请调用 [get API](/products/cloud/api-reference/postgres/postgres-private-endpoint-get) 检查端点服务，直到其 `state` 变为 `available`：
+
+```bash
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" | \
+jq '{"state":.result.state, "endpointServiceName":.result.endpointServiceName}'
+```
+
+端点服务就绪后，此命令将返回类似如下的内容：
+
+```result
+{
+  "state": "available",
+  "endpointServiceName": "com.amazonaws.vpce.us-east-1.vpce-svc-xxxxxxxxxxxxxxxxx"
+}
+```
+
+记下 `endpointServiceName`，然后[继续执行下一步](#create-aws-endpoint)。
+
+#### 选项 3:Terraform {#option-3-terraform-service}
+
+使用 [`clickhouse_postgres_private_endpoint`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/postgres_private_endpoint) 资源为您的实例创建端点服务。`terraform apply` 会等待端点服务就绪后才结束,整个过程大约需要 5 到 10 分钟。
+
+```hcl
+resource "clickhouse_postgres_private_endpoint" "example" {
+  postgres_id = clickhouse_postgres_service.example.id
+}
+
+output "endpoint_service_name" {
+  value = clickhouse_postgres_private_endpoint.example.endpoint_service_name
+}
+```
+
+`endpoint_service_name` 属性包含 AWS 服务名称。请在[下一步](#option-3-terraform)中将其用作 VPC 端点的 `service_name`。
+
+如需使用 Terraform 管理现有的端点服务，请按实例 ID 将其导入：
+
+```bash
+terraform import clickhouse_postgres_private_endpoint.example <Your ClickHouse Managed Postgres service ID>
+```
+
+### 在 AWS 中创建 VPC 端点 {#create-aws-endpoint}
+
+<Warning>
+  本节介绍 ClickHouse Managed Postgres 特有的细节。AWS 相关步骤仅供参考，用于指引您查找相应位置，但 AWS 可能会随时更改这些步骤，恕不另行通知。请根据您的具体用例配置 AWS。
+
+  ClickHouse 不负责配置所需的 AWS VPC 端点、安全组规则或 DNS 记录。如遇 AWS 配置相关问题，请直接联系 AWS 技术支持。
+</Warning>
+
+弹出面板中的 **Create a VPC endpoint in AWS** 步骤会列出在 AWS 控制台、AWS 命令行客户端和 Terraform 中所需使用的设置。
+
+无论选择哪种方式，都请确保附加到该 VPC 端点的安全组允许需要连接该实例的客户端通过端口 `5432` 和 `6432` 发起入站流量。
+
+#### 选项 1：AWS 控制台 {#option-1-aws-console}
+
+打开 AWS 控制台，依次进入 **VPC** → **Endpoints** → **Create endpoint**。
+
+1. 端点类型选择 **Endpoint services that use NLBs and GWLBs**。
+2. 在 **服务名称** 字段中输入[上一步](#obtain-service-name)获取的 AWS 服务名称，然后点击 **Verify service**。
+3. 选择您的 VPC 以及至少一个子网。
+4. 选择一个允许端口 `5432` 和 `6432` 入站流量的安全组。
+5. 点击 **Create endpoint**。
+
+VPC 端点创建完成后，请记下 **Endpoint ID**，例如 `vpce-0123456789abcdef0`，[下一步](#add-endpoint-id-to-allow-list)中会用到。在将该 ID 添加到允许列表之前，端点会一直显示 **Pending acceptance**，因此无需等待其状态变为 **Available**。
+
+#### 方式 2：AWS 命令行客户端 {#option-2-aws-cli}
+
+设置以下环境变量，然后创建 VPC 端点：
+
+```bash
+REGION=<AWS region of your ClickHouse Managed Postgres instance, for example: us-east-1>
+SERVICE_NAME=<AWS service name from the previous step>
+VPC_ID=<Your VPC ID>
+SUBNET_IDS="<subnet-id-1> <subnet-id-2>"
+SECURITY_GROUP_ID=<Security group that allows inbound traffic on ports 5432 and 6432>
+
+aws ec2 create-vpc-endpoint \
+  --region "${REGION:?}" \
+  --vpc-endpoint-type Interface \
+  --service-name "${SERVICE_NAME:?}" \
+  --vpc-id "${VPC_ID:?}" \
+  --subnet-ids ${SUBNET_IDS:?} \
+  --security-group-ids "${SECURITY_GROUP_ID:?}" \
+  --no-private-dns-enabled \
+  --query 'VpcEndpoint.VpcEndpointId' \
+  --output text
+```
+
+该命令会输出新建 VPC 端点的 ID。请记下该 ID，[下一步](#add-endpoint-id-to-allow-list)中会用到。
+
+#### 选项 3：Terraform {#option-3-terraform}
+
+使用 [`aws_vpc_endpoint`](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/vpc_endpoint) 资源创建 VPC 端点。如果您在[上一步](#option-3-terraform-service)中已使用 Terraform 创建端点服务，请引用其 `endpoint_service_name`；否则，请将 `service_name` 设置为从控制台或 API 获取的 AWS 服务名称。
+
+```hcl
+resource "aws_vpc_endpoint" "managed_postgres" {
+  vpc_id              = var.vpc_id
+  service_name        = clickhouse_postgres_private_endpoint.example.endpoint_service_name
+  vpc_endpoint_type   = "Interface"
+  security_group_ids  = [var.security_group_id]
+  subnet_ids          = [var.subnet_id1, var.subnet_id2]
+
+  # Set to true once the private DNS name is verified.
+  # See "Enable private DNS on the VPC endpoint" below.
+  private_dns_enabled = false
+}
+
+output "managed_postgres_vpc_endpoint_id" {
+  value = aws_vpc_endpoint.managed_postgres.id
+}
+```
+
+创建 VPC 端点后，请记下其 Endpoint ID，[下一步](#add-endpoint-id-to-allow-list)中会用到。
+
+### 将 Endpoint ID 添加到允许列表 {#add-endpoint-id-to-allow-list}
+
+将 Endpoint ID 添加到允许列表后，ClickHouse Managed Postgres 即会接受该连接，您 AWS 账户中 VPC 端点的状态也会从 **Pending acceptance** 变为 **Available**。此过程可能需要几分钟。
+
+#### 选项 1：ClickHouse Cloud 控制台 {#option-1-clickhouse-cloud-console-2}
+
+返回 ClickHouse Cloud 控制台中的 **设置私有端点** 弹出面板。在 **在此服务上启用 VPC 端点** 步骤中，粘贴[上一步](#create-aws-endpoint)中获取的 **Endpoint ID**，并可选填 **端点描述**，然后点击 **添加私有端点**。
+
+<div className="ch-image-md">
+  <Frame>
+    ![在此服务上启用 VPC 端点](/images/managed-postgres/privatelink-enable-endpoint.webp)
+  </Frame>
+</div>
+
+如需撤销访问权限，请在实例的 **设置** 选项卡中，从私有端点列表中删除该 Endpoint ID。此后，ClickHouse Managed Postgres 将拒绝来自该 VPC 端点的连接。
+
+#### 选项 2：API {#option-2-api-2}
+
+将 `ENDPOINT_ID` 设置为[上一步](#create-aws-endpoint)中获取的 Endpoint ID，并保留在[获取 AWS 服务名称](#option-2-api)中设置的环境变量。
+
+<Warning>
+  `allowedVpcEndpoints` 会替换整个允许列表。未包含在请求中的 VPC 端点将无法再连接，因此请在请求中列出所有需要保留的端点。如需查看当前列表，请[获取端点服务](#option-2-api)并查看 `allowedVpcEndpoints`。
+</Warning>
+
+使用[更新 API](/products/cloud/api-reference/postgres/postgres-private-endpoint-patch) 设置允许列表：
+
+```bash
+cat <<EOF | tee pl_config.json
+{
+  "allowedVpcEndpoints": [
+    {
+      "vpcEndpointId": "${ENDPOINT_ID:?}",
+      "description": "Connection from my VPC"
+    }
+  ]
+}
+EOF
+
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+-X PATCH -H "Content-Type: application/json" \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" \
+-d @pl_config.json | jq .result
+```
+
+如需移除某个端点，请发送不包含该端点的列表。
+
+#### 方式 3:Terraform {#option-3-terraform-allow-list}
+
+使用 [`clickhouse_postgres_private_endpoint_attachment`](https://registry.terraform.io/providers/ClickHouse/clickhouse/latest/docs/resources/postgres_private_endpoint_attachment) 资源将 VPC 端点添加到允许列表中。`allowed_vpc_endpoints` 以 VPC 端点 ID 为键,`description` 为可选项:
+
+```hcl
+resource "clickhouse_postgres_private_endpoint_attachment" "example" {
+  postgres_id = clickhouse_postgres_private_endpoint.example.postgres_id
+
+  allowed_vpc_endpoints = {
+    (aws_vpc_endpoint.managed_postgres.id) = { description = "Application VPC" }
+  }
+}
+```
+
+<Warning>
+  `clickhouse_postgres_private_endpoint_attachment` 会接管该实例的整个允许列表。凡是不在 `allowed_vpc_endpoints` 中的 VPC 端点都将无法再连接，包括通过 ClickHouse Cloud 控制台或 API 添加的端点。每个实例请只使用一个 `clickhouse_postgres_private_endpoint_attachment`；针对同一实例的多个关联会相互覆盖。
+</Warning>
+
+如需移除某个端点，请将其从 `allowed_vpc_endpoints` 中删除，然后运行 `terraform apply`。如需使用 Terraform 管理现有的允许列表，请按实例 ID 将其导入：
+
+```bash
+terraform import clickhouse_postgres_private_endpoint_attachment.example <Your ClickHouse Managed Postgres service ID>
+```
+
+### 可选：在 VPC 端点上启用私有 DNS {#enable-private-dns}
+
+启用私有 DNS 后，您可以通过实例的私有主机名进行连接，并执行完整的 TLS 验证。请在端点连接获得批准后，在 VPC 端点上启用私有 DNS。所谓获得批准，是指在您[将Endpoint ID 添加到允许列表](#add-endpoint-id-to-allow-list)后，VPC 端点的状态变为 **Available**。如果您只打算[通过 VPC 端点的区域级或可用区级 DNS 名称进行连接](#connect-regional-zonal-dns)，可以跳过此步骤。
+
+<Note>
+  创建端点服务后，私有 DNS 还需要一段时间才能可用，因为 AWS 需要先验证端点服务的私有 DNS 名称。只有在私有 DNS 名称通过验证后，您才能在 VPC 端点上启用私有 DNS。
+</Note>
+
+要确认私有 DNS 名称是否已通过验证，请使用 API [获取端点服务](/products/cloud/api-reference/postgres/postgres-private-endpoint-get)，并检查 `privateDnsVerificationState` 是否为 `verified`。如果您使用控制台，也可以直接尝试启用私有 DNS：在名称通过验证之前，AWS 不允许启用该功能，因此如果启用失败，请等待几分钟后重试：
+
+```bash
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" | \
+jq '.result | {privateDnsName, privateDnsVerificationState, privateHostname}'
+```
+
+您的 VPC 还需要开启 **DNS 主机名** 和 **DNS 解析**。请参阅 AWS 文档中的 [VPC 的 DNS 属性](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-dns.html#vpc-dns-support)。
+
+在 VPC 端点上启用私有 DNS。详情请参阅 AWS 文档中的 [启用私有 DNS 名称](https://docs.aws.amazon.com/vpc/latest/privatelink/interface-endpoints.html#enable-private-dns-names)：
+
+* **AWS 控制台：** 前往 **VPC** → **Endpoints**，选中您的端点，然后选择 **Actions** → **Modify private DNS name**。勾选 **Enable private DNS names** 并保存更改。
+
+* **AWS 命令行客户端：**
+
+  ```bash
+  aws ec2 modify-vpc-endpoint \
+    --region "${REGION:?}" \
+    --vpc-endpoint-id "${ENDPOINT_ID:?}" \
+    --private-dns-enabled
+  ```
+
+* **Terraform：** 在 [VPC 端点步骤](#option-3-terraform) 创建的 `aws_vpc_endpoint` 资源中设置 `private_dns_enabled = true`，然后运行 `terraform apply`。
+
+### 使用 AWS PrivateLink 连接到您的实例 {#connect}
+
+通过 VPC 端点连接实例有两种方式：
+
+1. [**私有 DNS 名称**](#connect-private-dns) (推荐) ：通过实例的私有主机名进行连接。此方式要求在 VPC 端点上启用[私有 DNS](#enable-private-dns)，并支持完整的 TLS 验证。
+2. [**区域级或可用区级 DNS 名称**](#connect-regional-zonal-dns)：通过 AWS 为 VPC 端点创建的 DNS 名称进行连接。适用于需要可用区级 DNS 名称的场景，但不支持 `sslmode=verify-full`。
+
+无论采用哪种方式，均使用实例 [**Connect** 视图](/zh/products/managed-postgres/connection)中提供的用户名、密码和数据库。直接连接请使用端口 `5432`，通过 PgBouncer 连接请使用端口 `6432`。
+
+#### 选项 1：私有 DNS 名称 {#connect-private-dns}
+
+在 VPC 端点上[启用私有 DNS](#enable-private-dns) 后，从 VPC 内部访问时，实例的私有主机名会解析到该 VPC 端点。
+
+要在 ClickHouse Cloud 控制台中获取私有主机名，请在实例的左侧边栏中点击 **Connect**，然后在 **Network** 下选择 **Private link**。**Server** 字段会显示私有主机名，**Connect via** 下的连接字符串也会使用该主机名。开启 **Use SSL** 即可下载 CA 证书，并在连接字符串中添加 `sslmode=verify-full`，然后将证书复制到 VPC 中的客户端：
+
+<div className="ch-image-md">
+  <Frame>
+    ![已选择 Private link 网络的 Connect 对话框](/images/managed-postgres/privatelink-connect.webp)
+  </Frame>
+</div>
+
+您也可以通过 [get API](/products/cloud/api-reference/postgres/postgres-private-endpoint-get) 返回的 `privateHostname` 字段，或 `clickhouse_postgres_private_endpoint` Terraform 资源的 `private_hostname` 属性获取私有主机名。
+
+私有主机名包含在实例的 TLS 证书中，因此您可以启用完整的 TLS 验证进行连接：
+
+```bash
+psql "host=<private hostname> port=5432 user=postgres dbname=postgres sslmode=verify-full sslrootcert=<path to CA certificate>"
+```
+
+有关如何下载实例的 CA 证书，请参阅[经验证的 TLS 连接](/zh/products/managed-postgres/connection#verified-tls)。
+
+#### 选项 2：区域或可用区 DNS 名称 {#connect-regional-zonal-dns}
+
+对于每个接口 VPC 端点，AWS 都会创建一个区域 DNS 名称，并为该端点所在的每个可用区分别创建一个可用区 DNS 名称。这些名称无需私有 DNS 即可使用。两种名称均以 VPC 端点 ID 开头，后跟一个简短的随机字符串。详情请参阅 AWS 文档中的 [DNS 主机名](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html#endpoint-service-dns-hostnames)。
+
+* **区域 DNS 名称**，例如 `vpce-0123456789abcdef0-abcd1234.vpce-svc-0123456789abcdef0.us-east-1.vpce.amazonaws.com`：解析为该端点在所有可用区中的端点网络接口。
+* **可用区 DNS 名称**，例如 `vpce-0123456789abcdef0-abcd1234-us-east-1a.vpce-svc-0123456789abcdef0.us-east-1.vpce.amazonaws.com`：包含可用区名称，解析为单个可用区中的端点网络接口。如需让流量经由与客户端位于同一可用区的端点网络接口传输，请使用该名称。
+
+在 AWS 控制台中，前往 **VPC** → **Endpoints**，选择您的端点，然后在 **Details** 选项卡的 **DNS names** 中复制所需的 DNS 名称。第一个条目为区域 DNS 名称，其余均为可用区 DNS 名称。
+
+```bash
+psql "host=vpce-0123456789abcdef0-abcd1234.vpce-svc-0123456789abcdef0.us-east-1.vpce.amazonaws.com port=5432 user=postgres dbname=postgres sslmode=require"
+```
+
+<Warning>
+  VPC 端点的区域 DNS 名称和可用区 DNS 名称并未包含在您实例的 TLS 证书中，因此通过这些名称连接时，`sslmode=verify-full` 无法通过主机名验证。请改用 `sslmode=require`；如需使用 `verify-full`，请通过[私有 DNS 名称](#connect-private-dns)进行连接。
+</Warning>
+
+## 移除 AWS PrivateLink {#remove}
+
+如需停止使用 AWS PrivateLink，请先从实例的允许列表 (**设置** → **私有端点**) 中移除 VPC 端点 ID，然后在您的 AWS 账户中删除该 VPC 端点。移除该 ID 后，该 VPC 端点在 AWS 中的状态将显示为 **已拒绝**。
+
+实例的端点服务无法在 ClickHouse Cloud 控制台中删除。如需删除，请使用[删除 API](/products/cloud/api-reference/postgres/postgres-private-endpoint-delete)：
+
+```bash
+curl --silent --user "${KEY_ID:?}:${KEY_SECRET:?}" \
+-X DELETE \
+"https://api.clickhouse.cloud/v1/organizations/${ORG_ID:?}/postgres/${POSTGRES_ID:?}/privateEndpoint" | jq
+```
+
+删除端点服务后，通过所有已批准 VPC 端点建立的连接都将失效。
+
+如果您使用 Terraform 管理 AWS PrivateLink，请运行 `terraform destroy`，或者从配置中移除相关资源后再运行 `terraform apply`。删除 `clickhouse_postgres_private_endpoint_attachment` 会将所有 VPC 端点从允许列表中移除，之后 AWS 将拒绝来自这些端点的连接。删除 `clickhouse_postgres_private_endpoint` 则会删除端点服务。
+
+<Note>
+  如果在同一次运行中销毁 `aws_vpc_endpoint`，AWS 可能会拒绝删除该端点并返回 `The existing processing REJECT is too recent`。此时请再次运行 `terraform destroy`。
+</Note>
+
+## 故障排查 {#troubleshooting}
+
+<AccordionGroup>
+  <Accordion title={"VPC 端点一直处于\"Pending acceptance\"状态"} id="pending-acceptance">
+    * 请确保已按照[将Endpoint ID 添加到允许列表](#add-endpoint-id-to-allow-list)中的说明，将正确的Endpoint ID 添加到该实例的允许列表中。
+    * 请确保创建 VPC 端点时使用的是该实例自身的 AWS 服务名称。
+  </Accordion>
+
+  <Accordion title={"VPC 端点状态为\"Rejected\""} id="rejected">
+    该 VPC 端点已从实例的允许列表中移除。已拒绝的 VPC 端点无法再次批准，因此请[创建新的 VPC 端点](#create-aws-endpoint)，并[将其 ID 添加到允许列表](#add-endpoint-id-to-allow-list)。
+  </Accordion>
+
+  <Accordion title={"\"Service name couldn't be verified\""} id="service-name-not-verified">
+    * 请确保输入的 AWS 服务名称与 ClickHouse Cloud 控制台中显示的或 API 返回的完全一致。
+    * 请确保在与实例相同的 AWS 区域中创建 VPC 端点。
+  </Accordion>
+
+  <Accordion title="连接超时" id="connection-timed-out">
+    * 请确保 VPC 端点已附加安全组。
+    * 检查 VPC 端点所附加安全组的入站规则，确保已放行端口 `5432` 和 `6432`。
+    * 检查客户端所附加安全组的出站规则，确保允许连接到端口 `5432` 和 `6432`。
+  </Accordion>
+
+  <Accordion title="无法在 VPC 端点上启用私有 DNS" id="private-dns-not-enabled">
+    * 端点服务的私有 DNS 名称可能尚未通过验证。请按照[在 VPC 端点上启用私有 DNS](#enable-private-dns) 中的说明，检查 `privateDnsVerificationState` 是否为 `verified`，并稍后重试。
+    * 请确保 VPC 端点处于 **Available** 状态，并且已为您的 VPC 开启 **DNS 主机名** 和 **DNS 解析**。
+  </Accordion>
+
+  <Accordion title="无法解析主机名" id="hostname-not-resolved">
+    * 如果通过[私有 DNS 名称](#connect-private-dns)连接，请确保已在 VPC 端点上启用私有 DNS，并且客户端运行在该端点所在的 VPC 中，或运行在使用该 VPC DNS 解析器的网络中。
+    * 如果通过[区域或可用区 DNS 名称](#connect-regional-zonal-dns)连接，请确保该名称是从 AWS 控制台复制的，并且客户端运行在该端点所在的 VPC 中，或运行在能够解析该名称的网络中。
+  </Accordion>
+</AccordionGroup>

@@ -712,6 +712,19 @@ spark.sql.catalog.clickhouse.option.ssl_mode   NONE
   </Tab>
 </Tabs>
 
+### 읽기 일관성(read consistency) {#read-consistency}
+
+읽기는 하나의 특정 시점 스냅샷(point-in-time snapshot)이 아닙니다. 각 Spark 작업은 자체 쿼리를 실행하며, 각 쿼리는 해당 작업이 시작되는 시점에 존재하는 데이터를 조회합니다. 따라서 읽기가 진행되는 동안 삽입된 행(rows)은 반환될 수도 있고 반환되지 않을 수도 있습니다.
+
+특정 시점까지의 데이터만 읽으려면 `inserted_at DateTime DEFAULT now()`와 같은 insert-time 컬럼을 기준으로 필터링하십시오:
+
+```scala
+spark.table("clickhouse.default.example_table")
+  .where("inserted_at <= timestamp'2026-12-16 12:00:00'")
+```
+
+필터(filter)는 모든 작업에 푸시다운되므로 모든 작업이 동일한 기준 시점(cutoff)을 사용합니다. 기준 시점은 삽입이 커밋된 시점이 아니라 행의 타임스탬프를 기준으로 적용됩니다. 따라서 읽기가 시작된 후에 커밋된 삽입이라도 기준 시점 이전의 타임스탬프를 가진 행(rows)을 포함할 수 있습니다.
+
 ## 데이터 쓰기 {#write-data}
 
 <Warning>

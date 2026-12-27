@@ -450,6 +450,8 @@ Seule la version `v3` permet de modifier la version de sérialisation des donné
 
 Version de sérialisation des données partagées typées du type de données JSON : la structure qui stocke ensemble les chemins typés déclarés `SHARED` d&#39;une part, dans un nombre constant de fichiers, au lieu d&#39;un ensemble de fichiers distinct par chemin.
 
+S&#39;applique aux parties au format Wide, ainsi qu&#39;aux parts Compact qui ne stockent pas leurs chemins `SHARED` séparément (voir `max_shared_typed_paths_to_store_separately_in_compact_parts`).
+
 Valeurs possibles :
 
 * `v1` - pour chaque granule, les données de chaque chemin `SHARED` dans l&#39;ordre des chemins, la position de début des données de chaque chemin étant enregistrée dans un flux de marques, de sorte que la lecture de certains chemins ne décode que ceux-ci.
@@ -658,7 +660,7 @@ Les patchs sur disque au format ancien restent lisibles, quel que soit ce param�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant de stocker l’heure de la dernière fusion TTL dans les parts, afin que `merge_with_ttl_timeout` soit conservé après un redémarrage."}]}]} />
 
-Stocke l’heure de la dernière fusion avec TTL de suppression et de la dernière fusion avec TTL de recompression dans le
+Stocke l’heure de la dernière fusion avec TTL de suppression, avec TTL `GROUP BY` et avec TTL de recompression dans le
 fichier `ttl.txt` des parts, et calcule `merge_with_ttl_timeout` et `merge_with_recompression_ttl_timeout`
 à partir de celle-ci. Sans ce paramètre, l’heure n’est conservée qu’en mémoire : après un redémarrage du serveur, toutes les partitions contenant des
 lignes expirées subissent immédiatement une fusion TTL, et chaque réplique d’une table `ReplicatedMergeTree` calcule le délai
@@ -883,12 +885,13 @@ car les statistiques des parts écrites avec ce paramètre devront être rematé
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "1"},{"label": "Lorsqu’il est défini sur false, les colonnes Array dont les noms comportent des points et partagent un préfixe commun sont traitées comme des colonnes indépendantes au lieu de partager des fichiers d’offsets selon la sémantique legacy de Nested"}]}]} />
 
-Lorsqu’il est activé (par défaut), les colonnes Array dont les noms comportent des points et partagent un préfixe commun (par ex. `n.a` et `n.b`)
-sont traitées comme faisant partie d’une structure Nested : elles partagent un unique fichier d’offsets sur le disque (par ex. `n.size0`),
-et la taille de leurs tableaux est vérifiée pour s’assurer qu’elle est identique lors de l’INSERT.
+Lorsqu’il est activé (par défaut), les colonnes Array dont les noms comportent des points et partagent un préfixe commun (par ex. n.a et n.b)
+sont traitées comme faisant partie d’une structure Nested : elles partagent un unique fichier d’offsets sur le disque (par ex. n.size0),
+et la taille de leurs tableaux est vérifiée pour s’assurer qu’elle est identique lors de l’INSERT. Comme n.size0 désigne les tailles de tableaux partagées,
+aucune colonne Array ne peut alors être nommée n.size0.
 Lorsqu’il est désactivé, chaque colonne Array dispose de son propre fichier d’offsets, les noms comportant des points n’ont pas de
 sémantique particulière, et une colonne scalaire peut coexister avec des colonnes Array dont les noms comportent des points et partagent le même préfixe
-(par ex. `n UInt32` aux côtés de `n.a Array(String)`). Ce paramètre est immuable après la création de la table.
+(par ex. n UInt32 aux côtés de n.a Array(String)). Ce paramètre est immuable après la création de la table.
 
 ## simultaneous_parts_removal_limit {#simultaneous_parts_removal_limit}
 
@@ -965,6 +968,32 @@ réplique à laquelle cette fusion avec recompression a été attribuée.
 Valeurs possibles :
 
 * Tout entier positif.
+
+## ttl_group_by_only_fully_expired_parts {#ttl_group_by_only_fully_expired_parts}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant d’appliquer une règle `GROUP BY` du `TTL` de table à une part une seule fois, lorsque toutes ses lignes ont expiré pour cette règle."}]}]} />
+
+Détermine à quel moment une fusion en arrière-plan est lancée pour appliquer une règle `GROUP BY` du
+`TTL` de table.
+
+Lorsqu’il est désactivé (par défaut), une part est fusionnée dès que certaines de ses lignes ont
+expiré pour une règle, puis à nouveau toutes les `merge_with_ttl_timeout` tant qu’elle contient à la fois
+des lignes expirées et non expirées. Chacune de ces fusions réécrit l’intégralité de la part.
+Avec `ttl_only_drop_parts`, une part n’est fusionnée que lorsque ses lignes ont expiré
+pour toutes les règles du `TTL`.
+
+Lorsqu’il est activé, une part n’est fusionnée que lorsque toutes ses lignes ont expiré pour une
+règle ; elle n’est donc réécrite qu’une fois par règle. Chaque règle est traitée séparément :
+la part est fusionnée même si d’autres règles du `TTL` ne sont pas encore arrivées à échéance pour elle.
+Une ligne dont le `TTL` vaut 0 n’expire jamais et n’est donc pas prise en compte : la part est
+fusionnée dès que toutes ses autres lignes ont expiré pour la règle.
+Ces fusions sont également lancées avec `ttl_only_drop_parts` ; une telle fusion réécrivant
+la part de toute façon, elle supprime aussi les lignes qui y ont expiré.
+
+Ce paramètre détermine uniquement le moment où une fusion est lancée : une fusion lancée pour une autre
+raison applique tout de même les règles `GROUP BY` aux lignes expirées.
 
 ## ttl_only_drop_parts {#ttl_only_drop_parts}
 

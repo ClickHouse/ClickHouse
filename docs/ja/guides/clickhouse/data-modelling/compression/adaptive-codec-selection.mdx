@@ -1,0 +1,276 @@
+---
+slug: /data-compression/adaptive-codec-selection
+title: '適応型コーデック選択'
+sidebarTitle: '適応型コーデック選択'
+description: 'ClickHouse がカラムのブロックごとに圧縮コーデックを自動で選択する仕組み'
+keywords: ['compression', 'codec', 'adaptive', 'T64', 'ALP']
+doc_type: 'guide'
+---
+
+ClickHouse 26.12 以降、適応型コーデック選択 (ACS) はデフォルトで有効になっています ([`enable_adaptive_codec_selection`](/ja/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) で制御)。ClickHouse がカラムのブロックごとに圧縮コーデックを自動で選択するため、テーブルを変更する必要はありません。
+
+`T64` や `ALP` のような型を考慮した軽量コーデックは、適したカラムであればサイズを数分の一にまで縮小できます。しかし、これらを手動で選ぶにはデータの特性を事前に把握しておく必要があります。また、単一の静的なコーデックは、データの変化に伴って最適な選択ではなくなることがよくあります。適応型コーデック選択では、実際のデータに対してブロック単位でこれらのコーデックを試します。主な利点は次のとおりです。
+
+* 軽量コーデックが効果を発揮するカラムはサイズが小さくなり、そうでないカラムはそのまま維持されます。[後述の携帯電話基地局テーブル](#worked-example)では、サイズが 15.7% 削減されています。
+* 多くの場合、クエリが高速化します。ブロックが小さくなれば読み取り量が減るうえ、軽量コーデックは通常、デフォルトの `LZ4` や `ZSTD` よりもデコードのコストが低いためです。
+* 挿入処理の速度は従来と変わりません。
+* いつでも無効化でき、無効化した後もすべてのデータを引き続き読み取れます。
+
+## 動作を確認する {#see-it-work}
+
+`CODEC` 句を指定せずにテーブルを作成し、2 つのバッチを挿入してマージします。
+
+```sql
+CREATE TABLE adaptive
+(
+    time DateTime,
+    user_id UInt64
+)
+ENGINE = MergeTree
+ORDER BY time
+SETTINGS min_bytes_for_wide_part = 0;
+
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + number, cityHash64(number) FROM numbers(1000000);
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 1000000 + number, cityHash64(1000000 + number) FROM numbers(1000000);
+
+OPTIMIZE TABLE adaptive;
+```
+
+[`mergeTreeCodecBlockCounts`](/ja/reference/functions/table-functions/mergeTreeCodecBlockCounts) テーブル関数を使うと、各カラムのブロックがどのコーデックを使用しているかを確認できます。この関数は `Compact` パーツについては出現回数を返さないため、このテーブルでは `min_bytes_for_wide_part = 0` を設定しています。これにより、小さなデータパーツも `Wide` フォーマットで書き込まれます。なお、ACS 自体はどちらのフォーマットでも動作します。
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive');
+```
+
+```text
+   ┌─column──┬─codec_block_counts─┐
+1. │ time    │ {'T64, LZ4':123}   │
+2. │ user_id │ {'NONE':245}       │
+   └─────────┴────────────────────┘
+```
+
+`codec_block_counts` は、コーデックをキーとし、そのコーデックで書き込まれた圧縮ブロックの数を値とする Map です。`'T64, LZ4'` のように複数の名前を含むキーは、その順序で適用されるコーデックのチェーンを表します。つまり、`{'T64, LZ4':123}` は `time` の 123 個のブロックすべてが `T64` でエンコードされた後に `LZ4` で圧縮されたことを示し、`{'NONE':245}` は `user_id` の 245 個のブロックすべてが圧縮なしで保存されていることを示します。
+
+`time` は一定のペースで増加するため、1 つのブロック内で変化するビットはごくわずかです。`T64` はそれらのビットだけを保存し、これほど小さなデータパートでのデフォルトコーデックである `LZ4` がそれをさらに圧縮します。この組み合わせは、すべてのブロックで `LZ4` 単独よりも高い圧縮効果を発揮します。一方、`user_id` にはどのコーデックでも縮小できないハッシュ値が格納されているため、そのブロックは未加工のまま保存されます。
+
+## 仕組み {#how-it-works}
+
+ACS は、デフォルトコーデックを使用するカラム、つまり `CODEC` 句を持たないカラム、または `CODEC(Default)` を指定したカラムに適用されます。`CODEC(ZSTD(3))` や `CODEC(Delta, Default)` など、何らかのコーデックを明示的に指定したカラムはスキップされます。
+
+このようなカラムのブロックに対して、ClickHouse は最大 3 つのコーデックを試し、結果が最も小さくなるものを採用します。
+
+1. テーブルのデフォルトコーデック (`LZ4` や `ZSTD(3)` など) 。
+2. 列の型に対応する軽量コーデック。
+3. 軽量コーデックの後にデフォルトコーデックを適用したもの。
+
+いずれのコーデックでもサイズが小さくならないブロックは未加工のまま保存され、`NONE` と表示されます。
+
+軽量コーデックは列の型によって異なります。
+
+| 列の型                                                   | 軽量コーデック                                               |
+| ----------------------------------------------------- | ----------------------------------------------------- |
+| 64 ビット以下の整数、enum、日付と時刻、`Decimal32`、`Decimal64`、`IPv4` | `T64`                                                 |
+| `Float32` と `Float64`                                 | `ALP`                                                 |
+| `String` などその他の型                                      | なし。デフォルトコーデックのみが試されます。`NONE` へのフォールバックはこれらの型にも適用されます。 |
+
+[`CODEC` リファレンス](/ja/reference/statements/create/table/codec#specialized-codecs)では、`T64` と `ALP` は特殊用途のコーデックとして記載されています。
+
+マージを高速に保つため、すべてのブロックですべてのコーデックを試すわけではありません。[`adaptive_codec_selection_period`](/ja/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period) 個 (デフォルトは 8) のブロックの並びごとに 1 つのブロックがサンプリングされ、そこで選ばれたコーデックが残りのブロックにも使われます。選ばれたコーデックで良い結果が得られなくなったブロックも、あらためてサンプリングされます。周期を 1 に設定すると、すべてのブロックですべてのコーデックが試されます。この場合、各ブロックで最も小さい結果が得られますが、マージにかかる時間は長くなります。
+
+<Tip>
+  ACS はマージとミューテーションの実行中、つまりいずれにせよデータが書き換えられるタイミングで動作します。そのため、挿入処理の速度は低下しません。
+</Tip>
+
+挿入処理では常にデフォルトコーデックで書き込まれます。そのため、挿入直後のパーツにはデフォルトコーデックのみが表示されます。パーツがマージされると、各ブロックにそれぞれ最適なコーデックが適用されます。上記の例のように、[`OPTIMIZE TABLE`](/ja/reference/statements/optimize) を実行するとすぐにマージが開始されます。
+
+各ブロックには書き込み時に使用されたコーデックが記録されるため、読み取り時に設定は不要です。
+
+`Delta` など、ACS が試さないコーデックは引き続き手動で設定する必要があります。[適切なカラム圧縮コーデックの選択](/ja/guides/clickhouse/data-modelling/compression/compression-in-clickhouse#choosing-the-right-column-compression-codec)を参照してください。
+
+## オブザーバビリティ {#observability}
+
+ACS の動作を確認するために、先ほどのテーブルに 3 つ目のバッチを挿入します。このバッチは次のマージが行われるまで、個別のパーツとして残ります。
+
+```sql
+INSERT INTO adaptive SELECT toDateTime('2026-01-01') + 2000000 + number, cityHash64(2000000 + number) FROM numbers(1000000);
+```
+
+[`mergeTreeCodecBlockCounts`](/ja/reference/functions/table-functions/mergeTreeCodecBlockCounts) を使用すると、各パーツに含まれるすべてのカラムについて、コーデックとサイズを確認できます:
+
+```sql
+SELECT part_name, column, codec_block_counts,
+    formatReadableSize(data_compressed_bytes) AS compressed_size,
+    formatReadableSize(data_uncompressed_bytes) AS uncompressed_size
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'adaptive')
+ORDER BY part_name, column;
+```
+
+```text
+   ┌─part_name─┬─column──┬─codec_block_counts─┬─compressed_size─┬─uncompressed_size─┐
+1. │ all_1_2_1 │ time    │ {'T64, LZ4':123}   │ 392.12 KiB      │ 7.63 MiB          │
+2. │ all_1_2_1 │ user_id │ {'NONE':245}       │ 15.26 MiB       │ 15.26 MiB         │
+3. │ all_3_3_0 │ time    │ {'LZ4':62}         │ 3.83 MiB        │ 3.81 MiB          │
+4. │ all_3_3_0 │ user_id │ {'LZ4':123}        │ 7.66 MiB        │ 7.63 MiB          │
+   └───────────┴─────────┴────────────────────┴─────────────────┴───────────────────┘
+```
+
+マージ済みパーツ `all_1_2_1` には独自のコーデックが適用されています。一方、新しいパーツ `all_3_3_0` では、すべてのブロックで引き続きデフォルトの `LZ4` が使われています。マージ済みパーツでは 200 万個の `time` 値が 392 KiB に収まっていますが、新しいパーツでは 100 万個の値が 3.83 MiB を占めており、この状態はマージで書き換えられるまで続きます。
+
+### `mergeTreeCodecBlockCounts` の制限事項 {#limitations-of-mergetreecodecblockcounts}
+
+以下は [`mergeTreeCodecBlockCounts`](/ja/reference/functions/table-functions/mergeTreeCodecBlockCounts) テーブル関数の制限事項であり、ACS 自体の制限事項ではありません。
+
+* 各パーツ内の各カラムのストリームごとに 1 行を返します。`Nullable` カラムや `String` カラムには複数のストリームがあります。カラムごとに 1 行にまとめるには、`column` でグループ化し、`sumMap(codec_block_counts)` を使用します。
+* コーデックはファミリー名で表示され、レベルなどの引数は含まれません。そのため、`ZSTD(3)` は `ZSTD` と表示されます。27.1 より前のバージョンでは `ZSTD(1)` と表示されます。
+* `Compact` パーツについては出現回数を返しません。
+* プロジェクションは一覧に含まれませんが、ACS はプロジェクション内でも機能します。プロジェクションのカラムのサイズは [`system.projection_parts_columns`](/ja/reference/system-tables/projection_parts_columns) で確認できます (`Wide` パーツのみ) 。
+* `codec_block_counts` を選択するとデータファイルの読み取りが発生するため、大きなテーブルでは時間がかかります。
+
+## 実践例: 携帯電話基地局 {#worked-example}
+
+この例では、整数、日付、座標からなる 43 百万行の [携帯電話基地局](/ja/get-started/sample-datasets/cell-towers) データセットを使用します。公開ファイルからテーブルを読み込みます:
+
+```sql
+CREATE TABLE cell_towers
+(
+    radio Enum8('' = 0, 'CDMA' = 1, 'GSM' = 2, 'LTE' = 3, 'NR' = 4, 'UMTS' = 5),
+    mcc UInt16,
+    net UInt16,
+    area UInt16,
+    cell UInt64,
+    unit Int16,
+    lon Float64,
+    lat Float64,
+    range UInt32,
+    samples UInt32,
+    changeable UInt8,
+    created DateTime,
+    updated DateTime,
+    averageSignal UInt8
+)
+ENGINE = MergeTree
+ORDER BY (radio, mcc, net, created);
+
+INSERT INTO cell_towers SELECT * FROM s3('https://datasets-documentation.s3.amazonaws.com/cell_towers/cell_towers.csv.xz', NOSIGN, 'CSVWithNames');
+```
+
+ACS の効果を確認するため、ACS を無効にしたコピーを作成します。次に、両方のテーブルをそれぞれ 1 つのパーツにマージし、すべてのブロックがマージを経た状態にします。
+
+```sql
+CREATE TABLE cell_towers_off AS cell_towers SETTINGS enable_adaptive_codec_selection = 0;
+INSERT INTO cell_towers_off SELECT * FROM cell_towers;
+
+OPTIMIZE TABLE cell_towers FINAL;
+OPTIMIZE TABLE cell_towers_off FINAL;
+```
+
+2つのテーブルのサイズを比較します。
+
+```sql
+SELECT name, formatReadableSize(total_bytes) AS size
+FROM system.tables
+WHERE database = currentDatabase() AND name IN ('cell_towers', 'cell_towers_off')
+ORDER BY name;
+```
+
+```text
+   ┌─name────────────┬─size───────┐
+1. │ cell_towers     │ 696.74 MiB │
+2. │ cell_towers_off │ 826.07 MiB │
+   └─────────────────┴────────────┘
+```
+
+ACS を使用すると、テーブルのサイズは 15.7% 小さくなります。この削減の大部分は、次の 4 つのカラムによるものです。
+
+```sql
+SELECT name, table, formatReadableSize(data_compressed_bytes) AS compressed_size
+FROM system.columns
+WHERE database = currentDatabase() AND table IN ('cell_towers', 'cell_towers_off') AND name IN ('lat', 'lon', 'created', 'samples')
+ORDER BY name, table;
+```
+
+```text
+   ┌─name────┬─table───────────┬─compressed_size─┐
+1. │ created │ cell_towers     │ 54.73 MiB       │
+2. │ created │ cell_towers_off │ 70.20 MiB       │
+3. │ lat     │ cell_towers     │ 164.29 MiB      │
+4. │ lat     │ cell_towers_off │ 210.36 MiB      │
+5. │ lon     │ cell_towers     │ 169.26 MiB      │
+6. │ lon     │ cell_towers_off │ 214.56 MiB      │
+7. │ samples │ cell_towers     │ 21.88 MiB       │
+8. │ samples │ cell_towers_off │ 31.16 MiB       │
+   └─────────┴─────────────────┴─────────────────┘
+```
+
+`samples` は 30% 小さくなり、`created`、`lat`、`lon` はそれぞれ約 20% 小さくなります。これらのカラムに選択されたコーデックは `mergeTreeCodecBlockCounts` で確認できます。[制限事項](#limitations-of-mergetreecodecblockcounts)で述べたとおり、`ZSTD(3)` は `ZSTD` と表示されます。
+
+```sql
+SELECT column, codec_block_counts
+FROM mergeTreeCodecBlockCounts(currentDatabase(), 'cell_towers')
+WHERE column IN ('lat', 'lon', 'created', 'samples')
+ORDER BY column;
+```
+
+```text
+   ┌─column──┬─codec_block_counts───────────────────────┐
+1. │ created │ {'T64, ZSTD':2131,'ZSTD':511}            │
+2. │ lat     │ {'ALP':721,'ALP, ZSTD':2230,'ZSTD':2332} │
+3. │ lon     │ {'ALP':771,'ALP, ZSTD':2146,'ZSTD':2366} │
+4. │ samples │ {'T64':1,'T64, ZSTD':2627,'ZSTD':14}     │
+   └─────────┴──────────────────────────────────────────┘
+```
+
+* `samples` は小さな出現回数を保持し、`created` は順序キーの一部です。ブロック内の値に必要なビット数は少なく、`T64` はまさにその少ないビットだけを格納します。
+* `ALP` は、実質的には 10 進数である浮動小数点数を整数として格納します。ほぼすべての座標の小数部が 6 桁以下である `lat` と `lon` のブロックでは、`ALP` が最も高い圧縮効果を発揮します。
+* `lat` に沿って見ると、選択されるコーデックは 1000 回以上切り替わります。カラム全体に単一のコーデックを設定した場合、このようにデータに追従することはできません。
+
+<Frame>
+  ![lat カラムの各圧縮ブロックのコーデック。コーデックが最小サイズでないブロックは黒で表示](/images/data-compression/adaptive_codec_selection_lat_vs_smallest.svg)
+</Frame>
+
+各ボックスは 1 つの圧縮ブロックを表し、左から右、上から下の順に並んでいます。ACS は 8 ブロックに 1 つをサンプリングするため、常に最小の結果を書き込むとは限りません。黒い 447 個のブロック (カラムの 8.5%) は、周期を 1 にしていれば異なるコーデックが選択されていたブロックです。これにより、`lat` は本来可能なサイズより 1.4% 大きくなります。全カラムで見ると、サンプリングによってテーブル全体は周期 1 の場合より 1.2% 大きくなります。デフォルト設定でも、削減可能な容量の 94% を達成できます。残りは周期を 1 にすれば得られますが、その場合、このテーブルのマージには約 1.5 倍の時間がかかります。
+
+## よくある質問 {#faq}
+
+### 挿入処理は遅くなりますか？ {#does-it-slow-down-inserts}
+
+いいえ。挿入処理ではデフォルトコーデックで書き込まれます。ACS はその後のマージとミューテーションの際に実行されます。
+
+### クエリ結果は変わりますか？ {#does-it-change-query-results}
+
+いいえ。読み取られるデータは変わらず、多くの場合はむしろ高速に読み取れます。
+
+### 無効にするとどうなりますか？ {#what-happens-if-i-turn-it-off}
+
+すべてのデータは引き続き読み取れます。各ブロックは、その後のマージまたはミューテーションによってデフォルトコーデックで書き換えられるまで、書き込み時のコーデックのまま保持されます。テーブルで無効にするには、次のようにします。
+
+```sql
+ALTER TABLE adaptive MODIFY SETTING enable_adaptive_codec_selection = 0;
+```
+
+### 特定のカラムを対象外にするにはどうすればよいですか？ {#how-do-i-keep-one-column-out-of-it}
+
+そのカラムに `CODEC(LZ4)` などのコーデックを明示的に指定してください。コーデックが明示的に指定されたカラムは、変更されることはありません。
+
+### ACS が使用するデフォルトコーデックは何ですか？ {#what-is-the-default-codec}
+
+デフォルトでは、100 MiB 未満のパーツには `LZ4`、それより大きいパーツには `ZSTD(3)` が使用されます。この設定は、テーブル単位では [`default_compression_codec`](/ja/reference/settings/merge-tree-settings/other#default_compression_codec) 設定で、サーバー全体では [`compression`](/ja/reference/settings/server-settings/settings/other#compression) 設定で変更できます。
+
+### `TTL ... RECOMPRESS` と併用できますか？ {#does-it-work-with-ttl-recompress}
+
+はい。`ZSTD(17)` のような明示的なコーデックを指定した [`RECOMPRESS CODEC(...)`](/ja/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-ttl) ルールが優先されます。このルールによって書き換えられたパーツには、指定したコーデックがそのまま使用されます。`RECOMPRESS CODEC(Default)` を指定した場合は、ACS が引き続き適用されます。
+
+### 暗号化コーデックでも動作しますか？ {#does-it-work-with-encryption-codecs}
+
+いいえ。テーブルのデフォルトコーデックに `AES_128_GCM_SIV` などの暗号化コーデックが含まれている場合、ClickHouse は ACS をスキップするため、すべてのブロックは暗号化されたまま保持されます。
+
+### クエリが遅くなることはありますか？ {#can-it-make-a-query-slower}
+
+ほとんどありません。大半のカラムは、サイズが小さくなると同時に読み取りも速くなります。どの方法でも圧縮できないデータは未加工のまま保存されますが、これは最も高速に読み取れる形式です。唯一の例外は、ほぼ圧縮不可能なカラムで、軽量なコーデックを使っても数パーセントしか削減できない場合です。このようなカラムでは、単純なコピーであれば不要なデコードのステップが読み取り時に加わります。そのカラムに対するクエリの性能がわずか数パーセントの削減よりも重要な場合は、そのカラムに `CODEC(NONE)` を指定してください。
+
+## 関連コンテンツ {#related-content}
+
+* [`CODEC` リファレンス](/ja/reference/statements/create/table/codec#adaptive-codec-selection)
+* 設定 [`enable_adaptive_codec_selection`](/ja/reference/settings/merge-tree-settings/enable#enable_adaptive_codec_selection) と [`adaptive_codec_selection_period`](/ja/reference/settings/merge-tree-settings/other#adaptive_codec_selection_period)
+* テーブル関数 [`mergeTreeCodecBlockCounts`](/ja/reference/functions/table-functions/mergeTreeCodecBlockCounts)

@@ -248,13 +248,13 @@ lazy FINAL 优化中集合的最大字节数。超过该值时，将回退到普
 
 <SettingsInfoBlock type="Double" default_value="0.5" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.1"},{"label": "0.5"},{"label": "默认启用自动溢写。"}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "新增设置。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.1"},{"label": "0.5"},{"label": "默认启用自动落盘。"}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "新增设置。"}]}]} />
 
 可供 `ORDER BY` 使用的可用内存比例。达到该比例后，将使用外部排序。
 
-例如，如果设置为 `0.6`，则在执行开始时，`ORDER BY` 可使用 `60%` 的可用内存 (受查询的 `max_memory_usage` 以及 server/user/merges 限制的约束) ；超过该比例后，将开始使用外部排序。超出 `page_cache_min_size` 的用户态页缓存部分也计入可用内存。
+例如，如果设置为 `0.6`，则在执行开始时，`ORDER BY` 可使用 `60%` 的可用内存 (受查询的 `max_memory_usage` 以及 服务端/user/merges 限制的约束) ；超过该比例后，将开始使用外部排序。超出 `page_cache_min_size` 的用户态页缓存部分也计入可用内存。
 
-请注意，`max_bytes_before_external_sort` 仍然有效，只有当排序块大于 `max_bytes_before_external_sort` 时才会溢写。
+请注意，`max_bytes_before_external_sort` 仍然有效，只有当排序块大于 `max_bytes_before_external_sort` 时才会落盘，除非设置了 `min_bytes_before_external_sort`。
 
 ## max_bytes_to_read {#max_bytes_to_read}
 

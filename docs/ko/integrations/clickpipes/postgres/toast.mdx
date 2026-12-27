@@ -11,9 +11,7 @@ integration:
 
 PostgreSQL에서 ClickHouse로 데이터를 복제할 때는 TOAST(The Oversized-Attribute Storage Technique) 컬럼의 제한 사항과 주의해야 할 특수한 사항을 이해하는 것이 중요합니다. 이 가이드는 복제 과정에서 TOAST 컬럼을 식별하고 적절히 처리하는 방법을 안내합니다.
 
-<div id="what-are-toast-columns-in-postgresql">
-  ## PostgreSQL의 TOAST 컬럼이란 무엇입니까?
-</div>
+## PostgreSQL의 TOAST 컬럼이란 무엇입니까? {#what-are-toast-columns-in-postgresql}
 
 TOAST(The Oversized-Attribute Storage Technique)는 큰 필드 값을 처리하는 PostgreSQL 메커니즘입니다. 행이 최대 행 크기(일반적으로 2KB이지만 PostgreSQL 버전과 세부 설정에 따라 달라질 수 있음)를 초과하면, PostgreSQL은 큰 필드 값을 별도의 TOAST 테이블로 자동으로 이동시키고 기본 테이블에는 포인터만 저장합니다.
 
@@ -23,9 +21,7 @@ TOAST(The Oversized-Attribute Storage Technique)는 큰 필드 값을 처리하�
 
 TOAST와 PostgreSQL에서의 구현에 관한 자세한 내용은 다음 문서를 참조하십시오: https://www.postgresql.org/docs/current/storage-toast.html
 
-<div id="identifying-toast-columns-in-a-table">
-  ## 테이블의 TOAST 컬럼 식별하기
-</div>
+## 테이블의 TOAST 컬럼 식별하기 {#identifying-toast-columns-in-a-table}
 
 테이블에 TOAST 컬럼이 있는지 확인하려면 다음 SQL 쿼리를 사용할 수 있습니다.
 
@@ -41,9 +37,20 @@ WHERE c.relname = 'your_table_name'
 
 이 쿼리는 TOAST될 가능성이 있는 컬럼의 이름과 데이터 타입을 반환합니다. 다만 이 쿼리는 데이터 타입과 저장 속성을 기준으로 TOAST 스토리지에 저장될 수 있는 컬럼만 식별한다는 점에 유의해야 합니다. 이러한 컬럼에 실제로 TOAST된 데이터가 들어 있는지 확인하려면 해당 컬럼의 값이 크기 한도를 초과하는지 살펴봐야 합니다. 데이터가 실제로 TOAST되는지는 해당 컬럼에 저장된 구체적인 내용에 따라 달라집니다.
 
-<div id="ensuring-proper-handling-of-toast-columns">
-  ## TOAST 컬럼이 올바르게 처리되도록 하기
-</div>
+### TOAST된 값이 있는 행 찾기 (PostgreSQL 17+) {#finding-rows-with-toasted-values}
+
+PostgreSQL 17 이상에서는 `pg_column_toast_chunk_id`를 사용하여 특정 값이 TOAST 테이블에 저장되어 있는지 확인할 수 있습니다. 다음 쿼리는 컬럼 값이 TOAST된 행을 최대 10개까지 반환합니다.
+
+```sql
+SELECT id, pg_column_size(your_column_name) AS stored_bytes
+FROM your_table_name
+WHERE pg_column_toast_chunk_id(your_column_name) IS NOT NULL
+LIMIT 10;
+```
+
+`id`를 테이블의 프라이머리 키로 바꾸고, 이전 쿼리에서 반환된 컬럼마다 쿼리를 한 번씩 실행하십시오. 컬럼에 TOAST된 값이 하나도 없으면 쿼리가 테이블 전체를 스캔하므로 대용량 테이블에서는 느려질 수 있습니다.
+
+## TOAST 컬럼이 올바르게 처리되도록 하기 {#ensuring-proper-handling-of-toast-columns}
 
 복제 중 TOAST 컬럼이 올바르게 처리되도록 하려면 테이블의 `REPLICA IDENTITY`를 `FULL`로 설정해야 합니다. 이렇게 하면 PostgreSQL이 UPDATE 및 DELETE 작업 시 WAL에 이전 행 전체를 포함하므로, 모든 컬럼 값(TOAST 컬럼 포함)을 복제에 사용할 수 있습니다.
 
@@ -55,9 +62,36 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
 
 `REPLICA IDENTITY FULL` 설정 시 성능 고려 사항은 [이 블로그 게시물](https://xata.io/blog/replica-identity-full-performance)을 참조하십시오.
 
-<div id="replication-behavior-when-replica-identity-full-is-not-set">
-  ## `REPLICA IDENTITY FULL`이 설정되지 않은 경우의 복제 동작
-</div>
+### 파티션된 테이블 {#partitioned-tables}
+
+`REPLICA IDENTITY FULL`은 파티션된 테이블에서 하위 파티션으로 전파되지 않으므로, 테이블과 각 파티션에 모두 설정해야 합니다. 다음 블록은 테이블, 모든 파티션(중첩된 파티션 포함), 상속된 자식 테이블에 이 설정을 적용합니다:
+
+```sql
+DO $$
+DECLARE r regclass;
+BEGIN
+  FOR r IN
+    WITH RECURSIVE tree AS (
+      SELECT 'your_schema_name.your_table_name'::regclass AS rel
+      UNION
+      SELECT i.inhrelid::regclass
+      FROM tree t
+      JOIN pg_inherits i ON i.inhparent = t.rel
+    )
+    SELECT rel FROM tree
+  LOOP
+    EXECUTE format('ALTER TABLE %s REPLICA IDENTITY FULL', r);
+  END LOOP;
+END $$;
+```
+
+<Note>
+  이 블록을 실행한 후에 생성되거나 연결된 파티션은 `REPLICA IDENTITY FULL`을 상속하지 않습니다. 파티션을 생성하는 작업에서 이를 설정하거나, 새 파티션을 추가한 후 블록을 다시 실행하십시오.
+
+  단, TimescaleDB 하이퍼테이블(hypertables)은 예외입니다. 하이퍼테이블에 `ALTER TABLE ... REPLICA IDENTITY FULL`을 한 번만 실행하면 기존 청크와 새 청크 모두에 적용됩니다.
+</Note>
+
+## `REPLICA IDENTITY FULL`이 설정되지 않은 경우의 복제 동작 {#replication-behavior-when-replica-identity-full-is-not-set}
 
 TOAST 컬럼이 있는 테이블에 `REPLICA IDENTITY FULL`이 설정되어 있지 않으면, ClickHouse로 복제할 때 다음과 같은 문제가 발생할 수 있습니다.
 
@@ -71,8 +105,6 @@ TOAST 컬럼이 있는 테이블에 `REPLICA IDENTITY FULL`이 설정되어 있�
 
 이러한 동작으로 인해 PostgreSQL 소스와 ClickHouse 대상 사이에 데이터 불일치가 발생할 수 있습니다. 따라서 정확하고 완전한 데이터 복제를 보장하려면 TOAST 컬럼이 있는 테이블에 `REPLICA IDENTITY FULL`을 설정하는 것이 중요합니다.
 
-<div id="conclusion">
-  ## 결론
-</div>
+## 결론 {#conclusion}
 
 PostgreSQL에서 ClickHouse로 복제할 때 TOAST 컬럼을 적절히 처리하는 것은 데이터 무결성을 유지하는 데 매우 중요합니다. TOAST 컬럼을 식별하고 적절한 `REPLICA IDENTITY`를 설정하면 데이터가 정확하고 완전하게 복제되도록 보장할 수 있습니다.
