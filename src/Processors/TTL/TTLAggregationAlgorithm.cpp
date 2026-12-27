@@ -1,3 +1,4 @@
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Processors/TTL/TTLAggregationAlgorithm.h>
 
 #include <Interpreters/ActionsDAG.h>
@@ -8,8 +9,11 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/NestedUtils.h>
 
 #include <Core/Settings.h>
+
+#include <Storages/MergeTree/MergeTreeSettings.h>
 
 #include <unordered_set>
 
@@ -18,6 +22,11 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace Setting
@@ -124,6 +133,32 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
             if (!header.has(name))
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Column {} is required to calculate the sorting key but is absent in the header of TTL GROUP BY", name);
+
+        columns_to_replace = sorting_key_required_columns;
+        if ((*storage_.getSettings())[MergeTreeSetting::share_nested_offsets])
+        {
+            /// Replacing a sorting key column also replaces the sizes shared by its stored `Nested` siblings.
+            UnorderedSetWithMemoryTracking<String> nested_tables;
+            for (const auto & name : sorting_key_required_columns)
+            {
+                if (!isArray(header.getByName(name).type))
+                    continue;
+
+                auto [table, member] = Nested::splitName(name);
+                if (!member.empty())
+                    nested_tables.insert(std::move(table));
+            }
+
+            for (const auto & column : header_of_stored_columns)
+            {
+                if (!isArray(column.type) || std::ranges::contains(sorting_key_required_columns, column.name))
+                    continue;
+
+                auto [table, member] = Nested::splitName(column.name);
+                if (!member.empty() && nested_tables.contains(table))
+                    columns_to_replace.push_back(column.name);
+            }
+        }
 
         for (size_t i = 0; i < sorting_key.column_names.size(); ++i)
         {
@@ -409,7 +444,7 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
         return;
 
     Columns required_columns;
-    for (const auto & name : sorting_key_required_columns)
+    for (const auto & name : columns_to_replace)
         required_columns.push_back(block.getByName(name).column->convertToFullColumnIfSparse());
 
     /// The sorting key is calculated from the data rather than taken from the header: a mutation does not have
@@ -422,7 +457,7 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
     const Columns * prev_sort_key = last_row_sort_key.empty() ? nullptr : &last_row_sort_key;
     const Columns * prev_required_columns = last_row_required_columns.empty() ? nullptr : &last_row_required_columns;
     size_t prev_row = 0;
-    /// Copies of the columns the sorting key is calculated from, with the replaced values. Created on the first violation.
+    /// Copies of `columns_to_replace`, with the replaced values. Created on the first violation.
     MutableColumns fixed_columns;
 
     for (size_t i = 0; i < num_rows; ++i)
@@ -469,7 +504,7 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
         for (size_t j = 0; j < fixed_columns.size(); ++j)
         {
             required_columns[j] = std::move(fixed_columns[j]);
-            block.getByName(sorting_key_required_columns[j]).column = required_columns[j];
+            block.getByName(columns_to_replace[j]).column = required_columns[j];
         }
 
         /// The sorting key is deterministic, so the replaced rows get the sorting key of their reference rows.
