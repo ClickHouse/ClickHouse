@@ -69,29 +69,46 @@ void StorageSystemHypotheticalProjections::fillData(
             continue;
 
         size_t col = 0;
-        res_columns[col++]->insert(database_name);
-        res_columns[col++]->insert(table_name);
-        res_columns[col++]->insert(entry.projection.name);
-        res_columns[col++]->insert(entry.projection.type);
+        res_columns[col]->insert(database_name);
+        ++col;
+        res_columns[col]->insert(table_name);
+        ++col;
+        res_columns[col]->insert(entry.projection.name);
+        ++col;
+        res_columns[col]->insert(entry.projection.type);
+        ++col;
 
         Array sorting_key;
         for (const auto & column : entry.projection.metadata->getSortingKeyColumns())
             sorting_key.push_back(column);
-        res_columns[col++]->insert(sorting_key);
+        res_columns[col]->insert(sorting_key);
+        ++col;
 
         const auto * declaration = entry.projection.definition_ast
             ? entry.projection.definition_ast->as<ASTProjectionDeclaration>()
             : nullptr;
         if (declaration && declaration->query)
-            res_columns[col++]->insert(declaration->query->formatForLogging());
+        {
+            res_columns[col]->insert(declaration->query->formatForLogging());
+            ++col;
+        }
         else
-            res_columns[col++]->insertDefault();
+        {
+            res_columns[col]->insertDefault();
+            ++col;
+        }
 
         /// the query column is empty for the INDEX form, so always expose the whole declaration
         if (entry.projection.definition_ast)
-            res_columns[col++]->insert(entry.projection.definition_ast->formatForLogging());
+        {
+            res_columns[col]->insert(entry.projection.definition_ast->formatForLogging());
+            ++col;
+        }
         else
-            res_columns[col++]->insertDefault();
+        {
+            res_columns[col]->insertDefault();
+            ++col;
+        }
 
         Map settings_map;
         if (declaration && declaration->with_settings)
@@ -104,7 +121,8 @@ void StorageSystemHypotheticalProjections::fillData(
                 settings_map.push_back(std::move(pair));
             }
         }
-        res_columns[col++]->insert(settings_map);
+        res_columns[col]->insert(settings_map);
+        ++col;
     }
 }
 

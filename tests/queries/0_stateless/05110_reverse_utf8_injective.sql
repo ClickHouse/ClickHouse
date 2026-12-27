@@ -1,10 +1,9 @@
--- `reverseUTF8` is not injective: a byte announcing a multi-byte sequence with fewer bytes remaining
--- than it needs is reversed as a single byte, so two different inputs give the same output. It used to
--- declare itself injective, and `optimize_injective_functions_in_group_by` and
--- `optimize_injective_functions_inside_uniq` (both on by default) then grouped and counted by the
--- argument, returning one group per argument instead of one per result value.
+-- A byte announcing a multi-byte sequence with fewer bytes remaining than it needs used to be reversed as a single
+-- byte, so two different inputs gave the same output. They must give two results, and grouping and counting by the
+-- result must not depend on `optimize_injective_functions_in_group_by` and `optimize_injective_functions_inside_uniq`
+-- (both on by default).
 
-SELECT 'the two inputs that collide';
+SELECT 'the two inputs that used to collide';
 SELECT hex(reverseUTF8('a\xC2')), hex(reverseUTF8('\xC2a')), reverseUTF8('a\xC2') = reverseUTF8('\xC2a');
 
 SELECT 'GROUP BY the result';

@@ -630,7 +630,7 @@ ColumnWithTypeAndName ColumnFunction::reduceArrayMapped(
         return evaluate(*this, offsets, arguments);
 
     const auto * expression = allow_lazy_replicated_captures ? typeid_cast<const FunctionExpression *>(function.get()) : nullptr;
-    std::vector<const IColumn *> charged;
+    VectorWithMemoryTracking<const IColumn *> charged;
     for (size_t i = 0; i < captured_columns.size(); ++i)
     {
         const auto & column = captured_columns[i].column;
