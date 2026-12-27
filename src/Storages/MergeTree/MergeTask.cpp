@@ -816,6 +816,9 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     {
         LOG_INFO(ctx->log, "Part {} has values with expired TTL, but merges with TTL are cancelled.", global_ctx->new_data_part->name);
         ctx->need_remove_expired_values = false;
+        /// `force_ttl` was set together with `need_remove_expired_values` above (uncalculated
+        /// TTL values); it must go too, otherwise the TTL step still runs and drops rows.
+        ctx->force_ttl = false;
     }
 
     /// A pending patch can change rows/column TTL inputs in both directions, so the pre-patch
