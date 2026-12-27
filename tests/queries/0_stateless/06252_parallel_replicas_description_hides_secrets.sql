@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- Tag no-fasttest: Depends on OpenSSL
-
 -- The description of the `ReadFromRemoteParallelReplicas` step contains the query sent to the replicas.
 -- A secret which appears in this query only after a view is inlined must be hidden in `EXPLAIN` and in `system.query_log.query_plan`.
 

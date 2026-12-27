@@ -41,14 +41,14 @@ void MachO::init()
     const char * cmd_ptr = mapped + sizeof(mach_header_64);
     for (uint32_t i = 0; i < header->ncmds; ++i)
     {
-        if (cmd_ptr + sizeof(load_command) > mapped + file_size)
+        if (static_cast<size_t>(mapped + file_size - cmd_ptr) < sizeof(load_command))
             break;
 
         const auto * cmd = reinterpret_cast<const load_command *>(cmd_ptr);
 
         if (cmd->cmd == LC_SEGMENT_64)
         {
-            if (cmd_ptr + sizeof(segment_command_64) > mapped + file_size)
+            if (static_cast<size_t>(mapped + file_size - cmd_ptr) < sizeof(segment_command_64))
                 break;
 
             const auto * seg = reinterpret_cast<const segment_command_64 *>(cmd_ptr);
@@ -60,7 +60,7 @@ void MachO::init()
 
                 for (uint32_t j = 0; j < seg->nsects; ++j)
                 {
-                    if (reinterpret_cast<const char *>(&sect[j + 1]) > mapped + file_size)
+                    if (static_cast<size_t>(mapped + file_size - reinterpret_cast<const char *>(&sect[j])) < sizeof(section_64))
                         break;
 
                     if (sect[j].offset > file_size || sect[j].size > file_size - sect[j].offset)
@@ -76,7 +76,7 @@ void MachO::init()
             }
         }
 
-        if (cmd->cmdsize < sizeof(load_command) || cmd_ptr + cmd->cmdsize > mapped + file_size)
+        if (cmd->cmdsize < sizeof(load_command) || cmd->cmdsize > static_cast<size_t>(mapped + file_size - cmd_ptr))
             break;
 
         cmd_ptr += cmd->cmdsize;

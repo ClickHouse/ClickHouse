@@ -382,7 +382,9 @@ public:
     UInt8 readU8()
     {
         moveToData();
-        return static_cast<UInt8>(segments[segment][pos++]);
+        const UInt8 res = static_cast<UInt8>(segments[segment][pos]);
+        ++pos;
+        return res;
     }
 
     UInt16 readU16()
@@ -905,7 +907,10 @@ std::unique_ptr<ISheetReader> XLSWorkbook::openSheet(const String & sheet)
         if (unique_size && cells[unique_size - 1].row == cells[i].row && cells[unique_size - 1].column == cells[i].column)
             cells[unique_size - 1] = std::move(cells[i]);
         else if (unique_size != i)
-            cells[unique_size++] = std::move(cells[i]);
+        {
+            cells[unique_size] = std::move(cells[i]);
+            ++unique_size;
+        }
         else
             ++unique_size;
     }

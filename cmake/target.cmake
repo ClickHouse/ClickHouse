@@ -207,7 +207,6 @@ if (CMAKE_CROSSCOMPILING)
             set (ENABLE_RUST OFF CACHE INTERNAL "")
         elseif (ARCH_S390X)
             set (ENABLE_GRPC OFF CACHE INTERNAL "")
-            set (ENABLE_PARQUET OFF CACHE INTERNAL "")
             set (ENABLE_HDFS OFF CACHE INTERNAL "")
             set (ENABLE_HIVE OFF CACHE INTERNAL "")
             set (ENABLE_ARROW_FLIGHT OFF CACHE INTERNAL "")
@@ -251,8 +250,6 @@ if (CMAKE_CROSSCOMPILING)
         # allocator for a client.
         set (ENABLE_JEMALLOC OFF CACHE INTERNAL "")
         set (ENABLE_TCMALLOC OFF CACHE INTERNAL "")
-        # No Rust `x86_64-pc-windows-gnu` target in the CI image.
-        set (ENABLE_RUST OFF CACHE INTERNAL "")
         # `Keeper` is server-side and pulls in `NuRaft`, which needs `epoll`.
         set (ENABLE_NURAFT OFF CACHE INTERNAL "")
         # The JIT and the DWARF parser both need a lot more of LLVM than we build here, and
