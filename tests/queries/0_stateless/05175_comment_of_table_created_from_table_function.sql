@@ -4,7 +4,7 @@
 
 DROP TABLE IF EXISTS t_comment_table_function;
 
-CREATE TABLE t_comment_table_function (dummy UInt8) AS merge('system', '^one$') COMMENT 'Union of one';
+CREATE TABLE t_comment_table_function (number UInt64) AS numbers(1) COMMENT 'Union of one';
 
 SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = 't_comment_table_function';
 

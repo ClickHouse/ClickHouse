@@ -200,12 +200,39 @@ ALTER TABLE your_table_name REPLICA IDENTITY FULL;
   ### كيف تُنسخ أعمدة `json` و`jsonb` من Postgres؟ {#how-are-json-and-jsonb-columns-replicated-from-postgres}
 </div>
 
-تُنسخ أعمدة `json` و`jsonb` بنوع String في ClickHouse بسبب عدم التوافق مع [نوع JSON الأصلي](/ar/reference/data-types/newjson). على سبيل المثال:
+افتراضيًا، تُنسخ أعمدة `json` و`jsonb` بنوع `String` في ClickHouse. وللتعامل معها في المراحل اللاحقة، يمكنك استخدام [دوال JSON](/ar/reference/functions/regular-functions/json-functions) مباشرةً على الأعمدة. ولتحسين أداء الاستعلام، يمكنك أيضًا استخدام عرض مُجسَّد لاستخراج حقول محددة إلى أعمدة ذات أنواع معرّفة.
 
-* يتيح PostgreSQL أي قيمة JSON صالحة في المستوى الأعلى (سلاسل نصية أو أرقام أو مصفوفات)، بينما لا يدعم نوع JSON في ClickHouse إلا الكائنات.
-* كما أن المفاتيح التي تحتوي على نقاط (مثل `"app.kubernetes.io/name"`) تُفسَّر على أنها مسارات متداخلة في نوع JSON لدى ClickHouse، مما قد يغيّر بنية البيانات.
+ويمكنك كذلك نسخها بوصفها [نوع JSON الأصلي](/ar/reference/data-types/newjson) في ClickHouse، بحيث يمكن الاستعلام عن الحقول بوصفها أعمدة فرعية.
 
-للتعامل مع سلاسل JSON في المراحل اللاحقة لـ ClickPipe لـ Postgres CDC، يمكنك استخدام [دوال JSON](/ar/reference/functions/regular-functions/json-functions) مباشرةً على الأعمدة لاستخراج البيانات والعمل معها. ولتحسين أداء الاستعلام، يمكنك أيضًا استخدام عرض مُجسَّد لاستخراج حقول محددة إلى أعمدة ذات أنواع معرّفة، أو لتحويل العمود إلى نوع JSON الأصلي (مع مراعاة أن التحويل قد يفشل إذا صادف حالة عدم توافق بين الأنواع عبر المنصات).
+#### JSON الأصلي {#postgres-native-json}
+
+<Note>
+  لا يمكن تهيئة تعيين الأنواع لنوع JSON الأصلي إلا عند إنشاء ClickPipe. ولتغييرها في ClickPipe قائم، يجب إعادة إنشائه.
+</Note>
+
+لتمكين تعيين الأنواع لنوع JSON الأصلي، فعّل الخيار **Sync JSON values in native JSON format** عند تهيئة الجداول لـ ClickPipe جديد. وعند استخدام [OpenAPI](/ar/integrations/clickpipes/programmatic-access/openapi)، اضبط `useJsonNativeFormat` على `true` في إعدادات مصدر Postgres. وعند استخدام [Terraform](/ar/integrations/clickpipes/programmatic-access/terraform)، اضبط `use_json_native_format` على `true` في `source.postgres.settings` (إصدار المزوّد 3.45.0 أو أحدث).
+
+| نوع Postgres        | JSON الأصلي معطّل (الافتراضي) | JSON الأصلي مفعّل | JSON الأصلي مفعّل، مع تفعيل الأعمدة التي تقبل القيم الفارغة |
+| ------------------- | ----------------------------- | ----------------- | ----------------------------------------------------------- |
+| `json`, `jsonb`     | `String`                      | `JSON`            | `Nullable(JSON)`                                            |
+| `json[]`, `jsonb[]` | `String`                      | `Array(JSON)`     | `Array(Nullable(JSON))`                                     |
+
+لا يقبل نوع JSON في ClickHouse إلا الكائنات في المستوى الأعلى، في حين يسمح Postgres بأي قيمة JSON. لذلك تغلّف ClickPipes أي قيمة ليست كائنًا بالصيغة `{"_value": ...}`. وينطبق الأمر نفسه على كل عنصر من عناصر مصفوفة `json[]` أو `jsonb[]`:
+
+| القيمة في المصدر             | `JSON`                                                           | `Nullable(JSON)`    |
+| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
+| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | مماثلة لـ `JSON`    |
+| `null` في JSON               | `{}`                                                             | `{}`                |
+| `NULL` في SQL                | `{}`                                                             | `NULL`              |
+
+تُنسخ المصفوفة التي قيمتها `NULL` في SQL على هيئة `[]`. وفي العمود من النوع `Array(JSON)`، تُنسخ العناصر الفارغة على هيئة `{}`، فتصبح `[null, null]` على النحو `[{}, {}]`.
+
+على سبيل المثال، في حالة عمود `jsonb` باسم `preferences` وعمود `jsonb[]` باسم `tags`، تصبح حقول الكائن أعمدة فرعية، وتُخزَّن القيم المغلّفة تحت `_value`:
+
+```sql
+SELECT preferences.theme, preferences._value, tags[1].name FROM users;
+```
 
 <div id="what-happens-to-inserts-when-a-mirror-is-paused">
   ### ماذا يحدث لعمليات الإدراج عندما يتم إيقاف mirror مؤقتًا؟ {#what-happens-to-inserts-when-a-mirror-is-paused}

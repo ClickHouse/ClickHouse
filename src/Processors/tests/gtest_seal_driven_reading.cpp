@@ -52,7 +52,7 @@ Chunk makeSeal(size_t epoch, std::optional<EpochInfo::Envelope> envelope)
 
 Block epochHeader()
 {
-    return Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")};
+    return Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x")};
 }
 
 Chunk makeChunk(size_t epoch, size_t rows, size_t seed)
@@ -83,7 +83,8 @@ protected:
             return {};
 
         auto chunk = makeChunk(next_epoch, /*rows=*/ 8, next_chunk);
-        if (++next_chunk == chunks_per_epoch)
+        ++next_chunk;
+        if (next_chunk == chunks_per_epoch)
         {
             next_chunk = 0;
             /// Odd epochs have no build rows at all: they must still be sealed by the

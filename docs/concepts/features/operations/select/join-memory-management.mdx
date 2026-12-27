@@ -2,7 +2,7 @@
 title: 'JOIN memory management and spilling'
 sidebarTitle: 'Memory and spilling'
 description: 'Limits, spill thresholds, and temporary storage used by ClickHouse JOINs.'
-keywords: ['JOIN memory', 'JOIN spilling', 'max_bytes_in_join', 'grace hash join', 'temporary storage']
+keywords: ['JOIN memory', 'JOIN spilling', 'max_bytes_in_join', 'grace hash join', 'temporary storage', 'Robin Hood hashing']
 doc_type: 'guide'
 ---
 
@@ -18,10 +18,7 @@ Both limits also apply to the [`Join` table engine](/reference/engines/table-eng
 
 For hash-based algorithms, including the algorithms that spill to disk, reaching a limit stops the query and never makes a JOIN spill. As a result, a limit at or below the spill threshold normally stops the query before the JOIN can spill.
 
-Two settings change this behavior:
-
-- [`enable_adaptive_memory_spill_scheduler`](/reference/settings/session-settings/enable#enable_adaptive_memory_spill_scheduler) spills eligible processors to disk under query memory pressure. For JOINs, it applies only to a JOIN that can already spill: a `hash`, `parallel_hash`, or `auto` JOIN with a non-zero [spill threshold](#spill-thresholds), a `grace_hash` JOIN, or the block nested loop fallback when temporary storage is configured. Such a JOIN can then be spilled before it reaches the spill threshold or a hard limit.
-- [`legacy_join_size_limits_trigger_spilling`](/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) restores the behavior of versions before 26.10, in which the hard limits make the part of a JOIN that already runs on disk spill further instead of stopping the query. With this setting, `grace_hash` spills on the hard limits alone and ignores the spill thresholds. `hash` and `parallel_hash` still start spilling at the spill threshold and keep treating the hard limits as caps during their in-memory phase.
+The setting [`legacy_join_size_limits_trigger_spilling`](/reference/settings/session-settings/other#legacy_join_size_limits_trigger_spilling) restores the behavior of versions before 26.10, in which the hard limits make the part of a JOIN that already runs on disk spill further instead of stopping the query. With this setting, `grace_hash` spills on the hard limits alone and ignores the spill thresholds. `hash` and `parallel_hash` still start spilling at the spill threshold and keep treating the hard limits as caps during their in-memory phase.
 
 The limits act differently for other algorithms:
 
@@ -40,7 +37,7 @@ If both settings are set, the smaller resulting threshold applies. The threshold
 
 Each algorithm that can spill writes a different part of its state to temporary files:
 
-- **`hash` and `parallel_hash`.** The JOIN builds its hash tables in memory. When the right-hand side exceeds the spill threshold, the JOIN converts to `grace_hash`. It splits the right-hand rows into buckets by a hash of the JOIN key, keeps one bucket in memory, and writes the other buckets to temporary files. The left-hand rows are split with the same hash function. Rows of the in-memory bucket are joined immediately, and the other rows are written to temporary files. After the left-hand side is read, ClickHouse loads and joins the remaining pairs of buckets one at a time.
+- **`hash` and `parallel_hash`.** The JOIN builds its hash tables in memory. If the hash table is split into parts, the JOIN first tries to stay in memory in the [Robin Hood mode](#robin-hood-mode-under-memory-pressure). When the right-hand side exceeds the spill threshold, the JOIN converts to `grace_hash`. It splits the right-hand rows into buckets by a hash of the JOIN key, keeps one bucket in memory, and writes the other buckets to temporary files. The left-hand rows are split with the same hash function. Rows of the in-memory bucket are joined immediately, and the other rows are written to temporary files. After the left-hand side is read, ClickHouse loads and joins the remaining pairs of buckets one at a time.
 - **`grace_hash`.** The JOIN follows the same procedure from the first block. If the hash table of a bucket exceeds the threshold, the number of buckets doubles up to `grace_hash_join_max_buckets`. When this maximum is exceeded, the query fails with an error.
 - **`full_sorting_merge`.** The sort of each input writes sorted blocks to temporary files when it exceeds `max_bytes_before_external_sort` or `max_bytes_ratio_before_external_sort`. The sorted files are then merged.
 - **`partial_merge`.** The sorted right-hand blocks and their min-max indexes are written to temporary files after the right-hand side reaches a hard limit.
@@ -51,6 +48,28 @@ The [`direct`](/concepts/features/operations/select/join-algorithms#direct) and 
 Temporary files are written to the storage that the [`tmp_path`](/reference/settings/server-settings/settings/tmp#tmp_path), [`tmp_policy`](/reference/settings/server-settings/settings/tmp#tmp_policy), or [`temporary_data_in_cache`](/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache) server setting configures. Reading and writing temporary files adds disk I/O, so a spilling JOIN is slower than the same JOIN in memory.
 
 The `ExternalJoinWritePart`, `ExternalJoinCompressedBytes`, and `ExternalJoinUncompressedBytes` profile events report how many temporary files a JOIN wrote and how much data they contained. They are available in the `ProfileEvents` column of [`system.query_log`](/reference/system-tables/query_log).
+
+## Robin Hood mode under memory pressure {#robin-hood-mode-under-memory-pressure}
+
+Since version 26.12, a hash JOIN with a split hash table can stay in memory where it would otherwise spill to disk or fail with `MEMORY_LIMIT_EXCEEDED`. To do so, it fills the parts of its hash table more densely, in the Robin Hood mode. The result of the JOIN is the same. The [`enable_robin_hood_hash_under_memory_pressure`](/reference/settings/session-settings/enable#enable_robin_hood_hash_under_memory_pressure) setting controls this behavior and is enabled by default.
+
+It applies only when the hash table is split into parts, as described for the [`hash`](/concepts/features/operations/select/join-algorithms#hash) algorithm. A part normally grows when it is half full. In the Robin Hood mode, a part fills up to 90% before it grows, so the same memory holds about 1.8 times more keys. Lookups in this mode can be slower, so a part switches to it only under memory pressure.
+
+The JOIN uses the Robin Hood mode in two ways:
+
+1. Before a part grows, the JOIN checks whether the growth would make it spill to disk or exceed its memory limit. The memory limit is the strictest of `max_memory_usage` and the memory limits of the user and the server. If so, the part switches to the Robin Hood mode in place, without allocating memory. After that, the other parts also switch instead of growing.
+2. If the JOIN is about to spill anyway, it first rebuilds its parts in the Robin Hood mode in half their memory. It does this only if the rebuild avoids the spill and the new buffers fit in memory. A part that is more than 45% full cannot be rebuilt, so it switches in place when it next grows. When the workload scheduler asks the JOIN to [spill reclaimable memory](/concepts/features/configuration/server-config/workload-scheduling#spilling-reclaimable-memory), the JOIN spills without this rebuild.
+
+If this is not enough, the JOIN spills to disk as described in [How spilling works](#how-spilling-works), or fails with `MEMORY_LIMIT_EXCEEDED` at the memory limit.
+
+Two profile events in the `ProfileEvents` column of [`system.query_log`](/reference/system-tables/query_log) report this behavior:
+
+- `JoinRobinHoodSwitchesOnMemoryPressure` counts how many times a part switched to the Robin Hood mode instead of growing. It also counts the parts that got their first size in this mode when the JOIN reserved its hash table in advance.
+- `JoinRobinHoodHalvedBuckets` counts the parts that were rebuilt in half their memory to avoid a spill.
+
+The [`enable_robin_hood_hash_for_joins`](/reference/settings/session-settings/enable#enable_robin_hood_hash_for_joins) setting switches every part to the Robin Hood mode once the part becomes large, regardless of memory pressure. A right table with more than about 8 million keys then takes up to two times less memory for its hash table. Lookups can be slower. This setting is available since versions 26.10.15 and 26.11 and is disabled by default.
+
+When `enable_robin_hood_hash_for_joins` is enabled, `enable_robin_hood_hash_under_memory_pressure` has no effect. Under memory pressure, a JOIN with a smaller right table then spills to disk or fails, as it would without the Robin Hood mode. When both settings are disabled, the parts never use the Robin Hood mode.
 
 ## Related pages {#related-pages}
 

@@ -1,0 +1,191 @@
+---
+title: '为什么合并一直在运行，轻量级更新的补丁分片却仍会保留数天'
+sidebarTitle: '补丁分片未被合并应用'
+slug: /resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges
+description: '轻量级 UPDATE 的补丁分片，只有在其所在分区的所有数据分片都被重写后才会被删除。了解如何找出持有补丁的 分片，以及如何应用这些补丁。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Managing Data', 'Performance and Optimizations']
+keywords: ['lightweight update', 'patch parts', 'APPLY PATCHES', 'merges', 'data_version', 'min_age_to_force_merge_seconds']
+---
+
+由[轻量级 `UPDATE`](/zh/reference/statements/update) 创建的补丁分片，只有在其所在分区中所有早于该更新的数据分片都已通过合并或变更被重写之后，才会被删除。其他 分片 的合并不计在内，即使它们位于同一分区中也是如此。如果分区中存在后台合并不再选中的 分片 (通常是一个较大的旧 分片) ，那么该分区的补丁分片会一直保留，直到你重写该 分片，例如使用 [`ALTER TABLE ... APPLY PATCHES`](/zh/reference/statements/alter/apply-patches)。
+
+## 示例 {#example}
+
+下表将 `max_bytes_to_merge_at_max_space_in_pool` 设得较低，因此第一个数据分片过大，无法再被合并。在实际的表中，扮演同样角色的是大小已接近默认上限的数据分片，或者明显大于同一分区中其他 分片 的数据分片。
+
+```sql
+CREATE TABLE events
+(
+    event_date Date,
+    id UInt64,
+    payload String,
+    status String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_date)
+ORDER BY id
+SETTINGS
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1,
+    max_bytes_to_merge_at_max_space_in_pool = 1000000;
+
+INSERT INTO events
+SELECT
+    toDate('2026-01-01') + number % 30,
+    number,
+    hex(sipHash128(number)),
+    'new'
+FROM numbers(200000);
+
+UPDATE events SET status = 'done' WHERE id = 7;
+```
+
+该更新会在其专属分区中创建一个补丁分片，其名称为 `patch-<hash>-<original partition id>`：
+
+```sql
+SELECT
+    partition_id,
+    name,
+    rows,
+    data_version
+FROM system.parts
+WHERE database = currentDatabase() AND `table` = 'events' AND active
+ORDER BY name;
+```
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0                                          │ 200000 │            1 │
+2. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+向同一分区插入更多行，然后执行一次合并：
+
+```sql
+INSERT INTO events VALUES ('2026-01-30', 1000001, 'a', 'new');
+INSERT INTO events VALUES ('2026-01-31', 1000002, 'b', 'new');
+
+OPTIMIZE TABLE events;
+```
+
+再次对 `system.parts` 执行该查询：
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0                                          │ 200000 │            1 │
+2. │ 202601                                        │ 202601_4_5_1                                          │      2 │            4 │
+3. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+分区 `202601` 中执行了一次合并，但合并的是两个新的 分片。大 分片 `202601_1_1_0` 没有被重写，因此补丁分片仍然存在。在此期间，查询结果依然正确，因为 `SELECT` 会在读取时应用补丁：`SELECT status FROM events WHERE id = 7` 返回 `done`。
+
+## 为什么会出现这种情况 {#why-this-happens}
+
+* 只有当数据分片本身被重写时，补丁才会写入该数据分片：一种途径是包含该分片的合并 (由 [`apply_patches_on_merge`](/zh/reference/settings/merge-tree-settings/other#apply_patches_on_merge) 设置控制，默认已启用) ，另一种途径是变更。
+* 只有当分区中所有活跃数据分片的 `data_version` 都不低于补丁的 `data_version` 时，后台任务才会删除该补丁分片。更新之后插入的 分片 版本已足够新，但所有较旧的 分片 都必须重写，即使更新并未修改其中任何行。
+* 后台合并只在单个分区内进行，大 分片 的合并频率低于小 分片；如果合并后的大小会超过 [`max_bytes_to_merge_at_max_space_in_pool`](/zh/reference/settings/merge-tree-settings/max-bytes#max_bytes_to_merge_at_max_space_in_pool)，则不会选择该分片。因此，一个较大的旧分片可能长时间保持不变，而它旁边较小的 分片 却在持续合并。
+
+所以，即使表上的合并数量一直保持稳定，也不能说明补丁正在被应用。
+
+## 待应用补丁分区片段的开销 {#what-pending-patch-parts-cost}
+
+* `SELECT` 查询必须在读取时应用补丁。只要表中存在补丁分区片段，就不会使用投影；对于存在待应用补丁的 parts，也不会使用跳过索引 (参见[性能注意事项](/zh/reference/statements/update#performance-considerations)) 。
+* 如果表中存在补丁分区片段，则不会对该表使用延迟物化 ([`query_plan_optimize_lazy_materialization`](/zh/reference/settings/session-settings/query-plan#query_plan_optimize_lazy_materialization)) ，这可能导致针对宽表的 `SELECT ... ORDER BY ... LIMIT` 查询开销明显增加。
+* 当表中所有补丁分区片段的未压缩大小达到 [`max_uncompressed_bytes_in_patches`](/zh/reference/settings/merge-tree-settings/max#max_uncompressed_bytes_in_patches) (默认为 30 GiB) 时，后续的轻量级更新将被拒绝，并返回 `TOO_LARGE_LIGHTWEIGHT_UPDATES` 错误。
+
+## 查找包含补丁的 parts {#find-the-parts-that-hold-patches}
+
+按表统计补丁分区片段数量：
+
+```sql
+SELECT
+    database,
+    `table`,
+    count() AS patch_parts,
+    sum(rows) AS rows_in_patches,
+    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed
+FROM system.parts
+WHERE active AND startsWith(partition_id, 'patch-')
+GROUP BY
+    database,
+    `table`
+ORDER BY sum(data_uncompressed_bytes) DESC;
+```
+
+```text
+   ┌─database─┬─table──┬─patch_parts─┬─rows_in_patches─┬─uncompressed─┐
+1. │ default  │ events │           1 │               1 │ 91.00 B      │
+   └──────────┴────────┴─────────────┴─────────────────┴──────────────┘
+```
+
+然后，针对某一张表，列出早于其所在分区最新补丁的数据分区片段。正是这些数据分区片段使补丁分区片段得以保留：
+
+```sql
+WITH patches AS
+    (
+        SELECT
+            replaceRegexpOne(partition_id, '^patch-[0-9a-f]{32}-', '') AS base_partition_id,
+            max(data_version) AS newest_patch_version
+        FROM system.parts
+        WHERE database = currentDatabase() AND `table` = 'events' AND active AND startsWith(partition_id, 'patch-')
+        GROUP BY base_partition_id
+    )
+SELECT
+    partition_id,
+    name,
+    data_version,
+    newest_patch_version,
+    rows,
+    formatReadableSize(bytes_on_disk) AS size
+FROM system.parts AS parts
+INNER JOIN patches ON parts.partition_id = patches.base_partition_id
+WHERE database = currentDatabase() AND `table` = 'events' AND active AND data_version < newest_patch_version
+ORDER BY bytes_on_disk DESC;
+```
+
+```text
+   ┌─partition_id─┬─name─────────┬─data_version─┬─newest_patch_version─┬───rows─┬─size─────┐
+1. │ 202601       │ 202601_1_1_0 │            1 │                    2 │ 200000 │ 6.91 MiB │
+   └──────────────┴──────────────┴──────────────┴──────────────────────┴────────┴──────────┘
+```
+
+## 应用补丁 {#apply-the-patches}
+
+如需立即应用积压的补丁，请对整个表或单个分区执行 `APPLY PATCHES`。该操作属于变更，只会重写受影响的列。它在后台运行，您可以通过 [`system.mutations`](/zh/reference/system-tables/mutations) 跟踪其进度。以下示例使用 `mutations_sync` 等待其完成：
+
+```sql
+ALTER TABLE events APPLY PATCHES IN PARTITION 202601 SETTINGS mutations_sync = 2;
+```
+
+前面示例中对 `system.parts` 的查询现在返回以下结果：
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0_6                                        │ 200000 │            6 │
+2. │ 202601                                        │ 202601_4_5_1_6                                        │      2 │            6 │
+3. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+现在两个数据分片的 `data_version` 均已高于补丁的版本。已应用的补丁分片在短时间内仍会显示为活跃状态，直到被后台清理删除。判断积压情况时，应以数据分片的 `data_version` 为准 (如上面的查询所示) ，而不是看补丁分片的数量。
+
+`OPTIMIZE TABLE events PARTITION 202601 FINAL` 同样会应用补丁，但它会重写该分区中所有 分片 的所有列。
+
+若要在无需手动执行语句的情况下为补丁的存在时长设定上界，可以强制合并旧的 分片：
+
+* [`min_age_to_force_merge_seconds`](/zh/reference/settings/merge-tree-settings/min-age#min_age_to_force_merge_seconds) 会在范围内所有 分片 的存在时长都超过指定值时合并这些 分片。配合 [`min_age_to_force_merge_on_partition_only`](/zh/reference/settings/merge-tree-settings/min-age#min_age_to_force_merge_on_partition_only) 使用时，它仅作用于整个分区，因此持续有数据插入的分区永远不会以这种方式被合并。
+* 从 ClickHouse 26.2 起，这些强制合并默认遵循 `max_bytes_to_merge_at_max_space_in_pool` 的限制 (由 [`enable_max_bytes_limit_for_min_age_to_force_merge`](/zh/reference/settings/merge-tree-settings/enable#enable_max_bytes_limit_for_min_age_to_force_merge) 设置控制) ，因此不会重写已达到大小上限的数据分片。
+* [`min_partition_age_to_force_merge_seconds`](/zh/reference/settings/merge-tree-settings/min#min_partition_age_to_force_merge_seconds) 自 ClickHouse 26.9 起可用，会对不再有数据插入的分区强制执行合并。
+* 仅包含单个数据分片的分区不会被 `min_age_to_force_merge_seconds` 合并。对于此类分区，请使用 `APPLY PATCHES`。
+
+每次强制合并都会完整重写参与合并的 分片，因此在大型表上启用这些设置之前，请先检查相关 分片 的大小。
+
+## 相关页面 {#related-pages}
+
+* [轻量级 `UPDATE`](/zh/reference/statements/update)
+* [`ALTER TABLE ... APPLY PATCHES`](/zh/reference/statements/alter/apply-patches)
+* [数据片段合并](/zh/concepts/core-concepts/merges)

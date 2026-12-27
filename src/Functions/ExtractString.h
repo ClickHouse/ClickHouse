@@ -37,7 +37,7 @@ struct ExtractStringImpl
     {
         size_t length = UTF8::seqLength(*pos);
 
-        if (pos + length > end)
+        if (static_cast<size_t>(end - pos) < length)
             length = end - pos;
 
         pos += length;
