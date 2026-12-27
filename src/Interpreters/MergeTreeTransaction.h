@@ -219,7 +219,7 @@ private:
     std::atomic<CSN> snapshot;
     const std::list<CSN>::iterator snapshot_in_use_it;
 
-    bool finalized TSA_GUARDED_BY(mutex) = false;
+    std::atomic<bool> finalized{false};
 
     /// Indicates if transaction was read-only before `afterFinalize`
     bool is_read_only TSA_GUARDED_BY(mutex) = false;

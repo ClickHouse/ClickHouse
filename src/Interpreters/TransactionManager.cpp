@@ -49,6 +49,7 @@ namespace ErrorCodes
 
 namespace FailPoints
 {
+    extern const char transaction_force_unknown_state_before_commit[];
     extern const char transaction_force_unknown_state_after_commit[];
     extern const char smt_force_txn_rollback_invalidation[];
     extern const char transaction_hold_unknown_state[];
@@ -546,6 +547,13 @@ CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, b
                 txn_log.logPath() + "/csn-",
                 Tx::CSNEntryData{.tid = txn->tid, .replica_id = my_replica_id, .smt = affected_smt_tables}.serialize(),
                 zkutil::CreateMode::PersistentSequential));
+
+            fiu_do_on(FailPoints::transaction_force_unknown_state_before_commit,
+            {
+                /// No CSN entry will be found when the updating thread resolves the lost reply.
+                throw Coordination::Exception::fromMessage(Coordination::Error::ZOPERATIONTIMEOUT,
+                    "Fault injected: forced unknown state before commit");
+            });
 
             /// Commit point
             auto res = current_zookeeper->multi(requests, /* check_session_valid */ true);

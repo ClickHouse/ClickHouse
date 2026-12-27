@@ -119,6 +119,11 @@ MergeTreeTransaction::StateWaitResult MergeTreeTransaction::waitForCommitOutcome
     auto result = waitStateChange(Tx::CommittingCSN);
     if (result == StateWaitResult::Changed && csn.load() == Tx::UnknownCSN)
         result = waitStateChange(Tx::UnknownCSN);
+
+    /// Claiming rollback publishes RolledBackCSN before restoring the source parts. A UNIQUE KEY
+    /// writer releases its partition guard on return, so it must not see a half-restored partition.
+    if (result == StateWaitResult::Changed && csn.load() == Tx::RolledBackCSN)
+        finalized.wait(false);
     return result;
 }
 
@@ -883,7 +888,8 @@ void MergeTreeTransaction::afterFinalize()
     /// Lock release already happened by now; clear so the held `StoragePtr` /
     /// `DataPartPtr` don't outlive the transaction, like the containers above.
     locked_parts.clear();
-    finalized = true;
+    finalized.store(true);
+    finalized.notify_all();
 }
 
 void MergeTreeTransaction::onException()
