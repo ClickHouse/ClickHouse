@@ -252,9 +252,9 @@ bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
 {
     /// A query that allows thawing can skip freezing if repeated keys dominated its staged records in a
     /// prior run (see `adaptiveStagingVerdict`). The hash-table statistics keep separate verdicts for one
-    /// producer and for several because their thaw thresholds differ (see `AggregationEntry`). Queries
-    /// that prune by count also keep their statistics apart from runs without the `LIMIT` (see
-    /// `setAggregationHashTableCacheKeys`).
+    /// producer and for several because their thaw thresholds differ (see `AggregationEntry`). The key
+    /// also accounts for the limit when pruning by `count` and whether the producer can relearn frequent
+    /// keys (see `mixAdaptiveTopKPruningIntoKey` and `AggregatingStep::transformPipelineImpl`).
     const auto & stats_params = params.stats_collecting_params;
     if (!stats_params.isCollectionAndUseEnabled() || !params.adaptiveMayThaw())
         return false;

@@ -70,6 +70,29 @@ FROM
 )
 SETTINGS log_comment = '06426_burst';
 
+-- The top-K heap holds all 3071 groups, so it rejects no keys and the run can cache its thaw verdict.
+-- On a repeat the size hint can skip the heap. Check that the plain query can relearn after either
+-- a run with a heap or a run with a zero freeze threshold.
+SET adaptive_aggregator_freeze_threshold = 2048, adaptive_aggregator_disable_thaw = 0,
+    collect_hash_table_stats_during_aggregation = 1, max_rows_to_group_by = 0;
+
+SELECT count(), sum(c)
+FROM
+(
+    SELECT if(number < 262143, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c
+    FROM numbers(335872) GROUP BY k ORDER BY k LIMIT 4096
+)
+SETTINGS enable_group_by_top_k_optimization = 1, query_plan_max_limit_for_top_k_optimization = 4096,
+    exact_rows_before_limit = 0;
+
+SELECT count(), sum(c)
+FROM (SELECT if(number < 262143, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c FROM numbers(335872) GROUP BY k)
+SETTINGS adaptive_aggregator_freeze_threshold = 0, log_comment = '06426_zero';
+
+SELECT count(), sum(c)
+FROM (SELECT if(number < 262143, number % 2047, 2047 + number % 1024) AS k, sum(number) AS c FROM numbers(335872) GROUP BY k)
+SETTINGS log_comment = '06426_plain';
+
 SYSTEM FLUSH LOGS query_log;
 
 -- Without spilling, a single thread can index several tables only if it relearns. A cached thaw
