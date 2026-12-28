@@ -59,20 +59,14 @@ struct CorrelatedSubtrees
     CorrelatedSubqueries subqueries;
 };
 
-/// The referenced input subplan root shared by the correlated subqueries of one expression. Empty
-/// until the first subquery fills it in, and only ever filled when the in-memory buffer is not used:
-/// the buffer optimization rewrites the referenced step, so a buffered reference needs its own root.
-struct SharedCorrelatedInputRoot
-{
-    QueryPlan::Node * node = nullptr;
-};
-
+/// `shared_input_root` is the root `query_plan` had before the first correlated subquery of the expression was added to it.
+/// A subquery that references its input without the buffer references this root, so it does not repeat the earlier subqueries.
 void buildQueryPlanForCorrelatedSubquery(
     const PlannerContextPtr & planner_context,
     QueryPlan & query_plan,
     const CorrelatedSubquery & correlated_subquery,
     const SelectQueryOptions & select_query_options,
-    SharedCorrelatedInputRoot * shared_input_root = nullptr);
+    QueryPlan::Node * shared_input_root = nullptr);
 
 /// Whether decorrelation in the query planned with `context` always buffers the outer input instead of cloning its plan.
 bool correlatedSubqueryInputIsAlwaysBuffered(const ContextPtr & context);

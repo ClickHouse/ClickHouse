@@ -18,7 +18,7 @@ SELECT
 FROM (EXPLAIN PLAN optimize = 0 SELECT count() FROM (SELECT number AS x FROM numbers(5)) AS t WHERE ((SELECT max(number) FROM numbers(3) WHERE number < t.x + 0) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 1) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 2) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 3) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 4) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 5) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 6) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 7)) >= 0);
 
 -- The same invariant on the projection path, which reaches a different planner caller
--- (`addExpressionStep`) than the WHERE arm above (`addFilterStep`).
+-- (`addExpressionStep`) than the `WHERE` case above (`addFilterStep`).
 SELECT
     countIf(explain LIKE '%CommonSubplan%' AND explain NOT LIKE '%CommonSubplanReference%') AS roots,
     countIf(explain LIKE '%CommonSubplanReference%') AS refs
@@ -46,6 +46,17 @@ SELECT (SELECT count() FROM (EXPLAIN PLAN SELECT count() FROM (SELECT number AS 
 -- Coarse blow-up backstop: the exponential plan holds thousands of lines, the linear one a few hundred.
 SELECT count() < 500 FROM (EXPLAIN PLAN SELECT count() FROM (SELECT number AS x FROM numbers(5)) AS t WHERE ((SELECT max(number) FROM numbers(3) WHERE number < t.x + 0) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 1) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 2) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 3) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 4) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 5) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 6) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 7)) >= 0);
 
+-- A sibling whose correlated column equals an inner column reads that inner column and has no reference to the
+-- input. The siblings after it must not read it again with the input: one input, eight subqueries and four
+-- references are 13 scans, in the `WHERE`, in the projection and in the `HAVING` of a `WITH TOTALS` query.
+SET correlated_subqueries_substitute_equivalent_expressions = 1;
+SELECT countIf(explain LIKE '%ReadFromSystemNumbers%') AS scans
+FROM (EXPLAIN PLAN SELECT count() FROM (SELECT number AS x FROM numbers(5)) AS t WHERE ((SELECT max(number + 0) FROM numbers(3) WHERE number = t.x) + (SELECT max(number + 1) FROM numbers(3) WHERE number = t.x) + (SELECT max(number + 2) FROM numbers(3) WHERE number = t.x) + (SELECT max(number + 3) FROM numbers(3) WHERE number = t.x) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 4) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 5) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 6) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 7)) >= 0);
+SELECT countIf(explain LIKE '%ReadFromSystemNumbers%') AS scans
+FROM (EXPLAIN PLAN SELECT (SELECT max(number + 0) FROM numbers(3) WHERE number = t.x) + (SELECT max(number + 1) FROM numbers(3) WHERE number = t.x) + (SELECT max(number + 2) FROM numbers(3) WHERE number = t.x) + (SELECT max(number + 3) FROM numbers(3) WHERE number = t.x) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 4) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 5) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 6) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 7) AS s FROM (SELECT number AS x FROM numbers(5)) AS t);
+SELECT countIf(explain LIKE '%ReadFromSystemNumbers%') AS scans
+FROM (EXPLAIN PLAN SELECT x FROM (SELECT number AS x FROM numbers(5)) AS t GROUP BY x WITH TOTALS HAVING ((SELECT max(number + 0) FROM numbers(3) WHERE number = t.x) + (SELECT max(number + 1) FROM numbers(3) WHERE number = t.x) + (SELECT max(number + 2) FROM numbers(3) WHERE number = t.x) + (SELECT max(number + 3) FROM numbers(3) WHERE number = t.x) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 4) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 5) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 6) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 7)) >= 0);
+
 SET correlated_subqueries_use_in_memory_buffer = 1;
 -- Buffered: this path is untouched, so it still builds one root per reference (eight of each). The
 -- buffer optimization rewrites the referenced step, which a shared root could not survive.
@@ -61,6 +72,30 @@ SETTINGS correlated_subqueries_use_in_memory_buffer = 0;
 
 SELECT 'buf1', t.x, ((SELECT max(number) FROM numbers(2) WHERE number < t.x + 0) + (SELECT max(number) FROM numbers(3) WHERE number < t.x + 1) + (SELECT max(number) FROM numbers(4) WHERE number < t.x + 2) + (SELECT max(number) FROM numbers(5) WHERE number < t.x + 3)) AS s
 FROM (SELECT number AS x FROM numbers(4)) AS t ORDER BY t.x
+SETTINGS correlated_subqueries_use_in_memory_buffer = 1;
+
+SELECT 'mixed0', t.x, (SELECT max(number + 10) FROM numbers(3) WHERE number = t.x) AS s0, (SELECT max(number + 20) FROM numbers(3) WHERE number = t.x) AS s1, (SELECT max(number) FROM numbers(4) WHERE number < t.x + 2) AS s2, (SELECT max(number) FROM numbers(5) WHERE number < t.x) AS s3
+FROM (SELECT number AS x FROM numbers(4)) AS t ORDER BY t.x
+SETTINGS correlated_subqueries_use_in_memory_buffer = 0;
+
+SELECT 'mixed1', t.x, (SELECT max(number + 10) FROM numbers(3) WHERE number = t.x) AS s0, (SELECT max(number + 20) FROM numbers(3) WHERE number = t.x) AS s1, (SELECT max(number) FROM numbers(4) WHERE number < t.x + 2) AS s2, (SELECT max(number) FROM numbers(5) WHERE number < t.x) AS s3
+FROM (SELECT number AS x FROM numbers(4)) AS t ORDER BY t.x
+SETTINGS correlated_subqueries_use_in_memory_buffer = 1;
+
+SELECT 'exists0', t.x, exists(SELECT 1 FROM numbers(3) WHERE number = t.x) AS e0, exists(SELECT 1 FROM numbers(3) WHERE number > t.x) AS e1, exists(SELECT 1 FROM numbers(4) WHERE number > t.x + 2) AS e2
+FROM (SELECT number AS x FROM numbers(4)) AS t ORDER BY t.x
+SETTINGS correlated_subqueries_use_in_memory_buffer = 0;
+
+SELECT 'exists1', t.x, exists(SELECT 1 FROM numbers(3) WHERE number = t.x) AS e0, exists(SELECT 1 FROM numbers(3) WHERE number > t.x) AS e1, exists(SELECT 1 FROM numbers(4) WHERE number > t.x + 2) AS e2
+FROM (SELECT number AS x FROM numbers(4)) AS t ORDER BY t.x
+SETTINGS correlated_subqueries_use_in_memory_buffer = 1;
+
+SELECT 'having0', x, sum(y) FROM (SELECT number % 5 AS x, number AS y FROM numbers(10)) AS t GROUP BY x WITH TOTALS
+HAVING (SELECT max(number) FROM numbers(4) WHERE number = t.x) >= 1 AND (SELECT max(number) FROM numbers(3) WHERE number < t.x) != 1 ORDER BY x
+SETTINGS correlated_subqueries_use_in_memory_buffer = 0;
+
+SELECT 'having1', x, sum(y) FROM (SELECT number % 5 AS x, number AS y FROM numbers(10)) AS t GROUP BY x WITH TOTALS
+HAVING (SELECT max(number) FROM numbers(4) WHERE number = t.x) >= 1 AND (SELECT max(number) FROM numbers(3) WHERE number < t.x) != 1 ORDER BY x
 SETTINGS correlated_subqueries_use_in_memory_buffer = 1;
 
 -- The cross-scope shape that reaches the shared-root header guard is rejected identically before and
