@@ -231,7 +231,7 @@ struct PositionDeletesByDataFile
 
     /// Returns the entries of `single_data_file` that apply to the data file. The partition is not compared: Iceberg Java
     /// writes NULL for a partition value whose source column was dropped.
-    DB::VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>
+    [[nodiscard]] DB::VectorWithMemoryTracking<ProcessedManifestFileEntryPtr>
     findForDataFile(const std::optional<String> & data_file_identity, Int64 sequence_number) const;
 };
 
