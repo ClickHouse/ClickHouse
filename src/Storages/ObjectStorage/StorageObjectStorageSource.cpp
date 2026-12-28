@@ -157,6 +157,7 @@ namespace ErrorCodes
     extern const int FILE_DOESNT_EXIST;
     extern const int TOO_MANY_ROWS;
     extern const int UNSUPPORTED_METHOD;
+    extern const int THERE_IS_NO_COLUMN;
 }
 
 namespace Setting
@@ -764,13 +765,32 @@ static bool filterCannotPruneAgainst(const Block & current_types, const Block & 
     return false;
 }
 
-/// Converts the columns whose type differs in `output_header`, by the rules of the format readers.
+/// Whether the reader of the format gives a requested column that the file lacks its default instead of throwing.
+static bool allowsMissingColumns(const String & format_name, const FormatSettings & format_settings)
+{
+    const auto format = Poco::toLower(format_name);
+    if (format == "parquet")
+        return format_settings.parquet.allow_missing_columns;
+    if (format == "orc")
+        return format_settings.orc.allow_missing_columns;
+    if (format == "avro")
+        return format_settings.avro.allow_missing_fields;
+    return true;
+}
+
+/// Converts the columns whose type differs in `output_header`, by the rules that the reader of the format has.
 class CastToRequestedTypesTransform final : public ISimpleTransform
 {
 public:
-    CastToRequestedTypesTransform(SharedHeader input_header, SharedHeader output_header, const FormatSettings & format_settings_)
+    CastToRequestedTypesTransform(
+        SharedHeader input_header, SharedHeader output_header, const String & format_name, const FormatSettings & format_settings_)
         : ISimpleTransform(std::move(input_header), std::move(output_header), false)
         , format_settings(format_settings_)
+        , cast_settings{
+              .null_as_default = format_settings.null_as_default,
+              .case_insensitive = Poco::toLower(format_name) == "orc" && format_settings.orc.case_insensitive_column_matching,
+              .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
+              .format_settings = &format_settings}
     {
     }
 
@@ -789,10 +809,7 @@ protected:
             ColumnWithTypeAndName column{columns[i]->convertToFullColumnIfConst(), from.getByPosition(i).type, from.getByPosition(i).name};
             if (column.type->equals(*requested_type))
                 continue;
-            castColumnToRequestedType(
-                column,
-                requested_type,
-                {.null_as_default = format_settings.null_as_default, .format_settings = &format_settings});
+            castColumnToRequestedType(column, requested_type, cast_settings);
             columns[i] = std::move(column.column);
         }
         chunk.setColumns(std::move(columns), num_rows);
@@ -800,6 +817,7 @@ protected:
 
 private:
     const FormatSettings format_settings;
+    const RequestedTypeCastSettings cast_settings;
 };
 
 /// A partition value is extracted from the manifest at the type the lake gives the column, so a read
@@ -3594,6 +3612,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         if (schema_changed)
         {
             const Block & header_after_transform = builder.getHeader();
+            const auto file_format = object_info->getFileFormat().value_or(configuration->format);
+            const auto file_format_settings = format_settings ? *format_settings : getFormatSettings(context_);
             NamesAndTypesList columns_with_synthesized;
             NameSet seen_names;
             bool has_synthesized_columns = false;
@@ -3625,6 +3645,9 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     && (tryGetColumnOrSubcolumnType(header_after_transform, name_in_storage)
                         || tryGetColumnOrSubcolumnType(initial_header, name_in_storage)))
                     continue;
+                if (!emitted && !allowsMissingColumns(file_format, file_format_settings))
+                    throw Exception(
+                        ErrorCodes::THERE_IS_NO_COLUMN, "Column '{}' is not presented in input data.", name_in_storage);
                 columns_with_synthesized.emplace_back(name_in_storage, wanted_column.getTypeInStorage());
                 if (!emitted)
                     has_synthesized_columns = true;
@@ -3657,7 +3680,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     return std::make_shared<CastToRequestedTypesTransform>(
                         header,
                         std::make_shared<const Block>(requested_header),
-                        format_settings ? *format_settings : getFormatSettings(context_));
+                        file_format,
+                        file_format_settings);
                 });
             }
 

@@ -115,6 +115,9 @@ SELECT groupArray(d) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Int64, d Strin
 SELECT arraySort(groupArray((p, arr))) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Int64, arr Array(Int64)') SETTINGS input_format_null_as_default = 1;
 -- The filter column is not returned here, and the NULL is an error all the same.
 SELECT groupArray(d) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Int64, d String') PREWHERE p = 0 SETTINGS input_format_null_as_default = 0, parallel_replicas_for_cluster_engines = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+-- The settings of the reader hold for such a file too: numbers outside the enum are kept, and a column that no schema has is an error.
+SELECT arraySort(groupArray(toInt8(p))) FROM icebergLocal('${ICE}28/', 'Parquet', 'p Enum8(\'five\' = 5)') SETTINGS input_format_null_as_default = 1, check_conversion_from_numbers_to_enum = 0;
+SELECT zzz FROM icebergLocal('${ICE}28/', 'Parquet', 'zzz UInt64') SETTINGS input_format_parquet_allow_missing_columns = 0; -- { serverError THERE_IS_NO_COLUMN }
 SQL
 
 # Withholding manifest pruning is invisible in the values, so the only oracle for keeping it is the

@@ -68,8 +68,15 @@ SELECT count() FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', st
 SELECT any(toTypeName(id)), count() FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id String, name String');
 SELECT '-- iceberg: a retyped sort column is ordered as declared where equality deletes are applied';
 -- The reader returns the Int32 of the file, and '998' as a running threshold of the declared String is not a bound for it.
-SELECT groupArray(id) FROM (SELECT id FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id String, name String') ORDER BY id DESC LIMIT 3) SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_single_string_sort_column = 1, max_threads = 1, parallel_replicas_for_cluster_engines = 0;
-
+SELECT groupArray(id) FROM (SELECT id FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id String, name String') ORDER BY id DESC LIMIT 3) SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_variable_length_types = 0, query_plan_max_limit_for_top_k_optimization = 0, max_threads = 1, parallel_replicas_for_cluster_engines = 0;
+SQL
+# The files of this table do take the running threshold when the declaration keeps the types of the lake, so
+# the query above depends on not using it. Its own query id.
+QID_TOPK="04751-topk-${CLICKHOUSE_DATABASE}"
+${CH} --query_id="${QID_TOPK}" -q "SELECT groupArray(id) FROM (SELECT id FROM icebergS3(s3_conn, filename='${EQDEL}', format='Parquet', structure='id Nullable(Int32), name Nullable(String)') ORDER BY id LIMIT 3) SETTINGS use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization = 0, max_threads = 1, parallel_replicas_for_cluster_engines = 0"
+batch <<SQL
+SYSTEM FLUSH LOGS query_log;
+SELECT max(ProfileEvents['ParquetTopKSkippedRowGroups']) > 0 FROM system.query_log WHERE query_id = '${QID_TOPK}' AND type = 'QueryFinish' AND current_database = currentDatabase();
 SELECT '-- control: a declared DEFAULT is still honored where it always was';
 -- The lake formats whose schema reload is not a user opt-in are the only ones this policy reaches, so
 -- a declared default has to keep working on the others and on plain object storage. Without these two

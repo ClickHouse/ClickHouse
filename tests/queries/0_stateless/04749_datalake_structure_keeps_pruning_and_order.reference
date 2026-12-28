@@ -27,6 +27,7 @@
 ['n']
 ['n']
 [(0,[0,1]),(5,[5]),(7,[7])]
+[5,5,7]
 -- iceberg: a declaration differing only in nullability still prunes manifest entries
 1
 -- iceberg: a declaration differing only in low cardinality still prunes manifest entries

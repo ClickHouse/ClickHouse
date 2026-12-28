@@ -17,5 +17,7 @@
 String	881
 -- iceberg: a retyped sort column is ordered as declared where equality deletes are applied
 ['998','997','996']
+[0,1,2]
+1
 -- control: a declared DEFAULT is still honored where it always was
 2	84
