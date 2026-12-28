@@ -74,6 +74,7 @@ ChunkPartitioner::ChunkPartitioner(
         result_data_types.push_back(transform.getPartitionType(source_is_int));
         is_truncate_of_int.push_back(transform.is_truncate && source_is_int);
         columns_to_apply.push_back(source.column.name);
+        source_is_binary.push_back(source.iceberg_type == Iceberg::f_binary);
         partition_field_names.push_back(field->getValue<String>(Iceberg::f_name));
     }
 }
@@ -164,8 +165,9 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
         auto partition_key = get_partition(partition_num_to_first_row[i]);
         for (size_t transform_ind = 0; transform_ind < partition_key.size(); ++transform_ind)
         {
-            /// String partition values are stored as Avro strings in the manifest, which must be UTF-8.
-            if (partition_key[transform_ind].getType() != Field::Types::String)
+            /// String partition values are stored as Avro strings in the manifest, which must be UTF-8,
+            /// except those of a `binary` source column, which are Avro bytes.
+            if (partition_key[transform_ind].getType() != Field::Types::String || source_is_binary[transform_ind])
                 continue;
             const auto & value = partition_key[transform_ind].safeGet<String>();
             if (!UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size()))

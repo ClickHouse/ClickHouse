@@ -69,6 +69,7 @@ private:
 
     VectorWithMemoryTracking<Iceberg::PartitionTransform> transforms;
     std::vector<String> columns_to_apply;
+    std::vector<bool> source_is_binary;
     std::vector<String> partition_field_names;
     DataTypes result_data_types;
     std::vector<bool> is_truncate_of_int;
