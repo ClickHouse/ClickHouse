@@ -848,7 +848,7 @@ static BSON::Document stringColumnFilter(
     {
         BSON::ArrayBuilder other_types;
         for (const auto * type : {"objectId", "binData", "bool", "int", "long", "double", "decimal", "date", "timestamp",
-            "object", "regex", "dbPointer", "undefined"})
+            "object", "regex", "dbPointer", "undefined", "javascript", "javascriptWithScope", "minKey", "maxKey"})
             other_types.addString(type);
         filters.addDocument(BSON::DocumentBuilder()
             .addDocument(column_name, BSON::DocumentBuilder().addArray("$type", other_types.build()).build()).build());
@@ -1308,7 +1308,8 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
         if (!isString(column_type))
             return make_condition(BSON::DocumentBuilder().addNull(function_name == "isNull" ? "$eq" : "$ne").build());
 
-        /// The reader reads any BSON value into a `String`: `null`, a missing field, `""` and an empty binary as an empty string
+        /// The reader reads any BSON value into a `String`: `null`, a missing field, `""`, an empty binary and an empty JavaScript
+        /// code as an empty string
         /// (or `NULL`), the others as non-empty strings.
         /// A `null` also matches an array with a `null` element and an `undefined`, which the reader takes as non-`NULL`, non-empty
         /// strings, so the filters below keep them, and the `WHERE` decides the documents they match.
@@ -1319,7 +1320,8 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunction(
             return BSON::DocumentBuilder().addArray("$or", BSON::ArrayBuilder()
                 .addDocument(make_condition(BSON::DocumentBuilder()
                     .addArray("$in", BSON::ArrayBuilder().addNull().addString("").build()).build()))
-                .addDocument(make_condition(BSON::DocumentBuilder().addString("$type", "binData").build()))
+                .addDocument(make_condition(BSON::DocumentBuilder()
+                    .addArray("$type", BSON::ArrayBuilder().addString("binData").addString("javascript").build()).build()))
                 .build()).build();
 
         BSON::ArrayBuilder excluded;

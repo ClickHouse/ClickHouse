@@ -1369,6 +1369,44 @@ def test_where_string_reader_symbols(mongo_reader_table, column_type):
             ), (query, source)
 
 
+@pytest.mark.parametrize("column_type", ["String", "Nullable(String)"])
+def test_where_string_reader_javascript_and_keys(mongo_reader_table, column_type):
+    # The reader writes JavaScript code as its text, and scoped JavaScript, `MinKey` and `MaxKey` as JSON.
+    # A MongoDB comparison with a string matches none of them.
+    node, sources, reference, _ = mongo_reader_table(
+        f"id Int32, s {column_type}",
+        [
+            {"id": 1, "s": bson.Code("a")},
+            {"id": 2, "s": bson.Code("b", {"x": 1})},
+            {"id": 3, "s": bson.MinKey()},
+            {"id": 4, "s": bson.MaxKey()},
+            {"id": 5, "s": bson.Code("")},
+            {"id": 6, "s": "a"},
+        ],
+    )
+    for predicate in (
+        "s = 'a'",
+        "s IN ('a', '{\"$minKey\":1}')",
+        "s = '{\"$maxKey\":1}'",
+        "s > '{'",
+        "s BETWEEN 'a' AND 'a'",
+        "empty(s)",
+        "notEmpty(s)",
+        "s = ''",
+    ):
+        query = f"SELECT id FROM {{}} WHERE {predicate} ORDER BY id"
+        expected = node.query(query.format(reference))
+        for source in sources:
+            assert (
+                node.query(
+                    query.format(source),
+                    settings={"mongodb_throw_on_unsupported_query": 1},
+                )
+                == expected
+            ), (query, source)
+    assert node.query(f"SELECT groupArray(id) FROM (SELECT id FROM {reference} WHERE s = 'a' ORDER BY id)") == "[1,6]\n"
+
+
 @pytest.mark.parametrize("with_symbol", [False, True])
 def test_where_string_reader_index(mongo_reader_table, with_symbol):
     node, sources, _, collection = mongo_reader_table(
