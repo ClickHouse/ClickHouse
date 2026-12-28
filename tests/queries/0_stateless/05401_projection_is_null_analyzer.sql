@@ -92,6 +92,9 @@ SETTINGS prefer_optimize_projection = 1;
 DROP TABLE test_05401;
 
 SET cast_keep_nullable = 1;
+-- The projection is analyzed with the server value of `cast_keep_nullable` (0), so `CAST(type, 'UInt8')` is not nullable
+-- and throws on `NULL`. It is computed only if it is not removed as unused after `isNull` over it is folded into a constant.
+SET query_plan_remove_unused_columns = 1;
 
 CREATE TABLE test_05401
 (
