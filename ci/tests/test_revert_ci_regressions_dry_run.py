@@ -20,8 +20,9 @@ from ci.jobs import revert_ci_regressions as job  # noqa: E402
 class _Remote:
     """A remote that has the branch `revert-7` and no pull request from it."""
 
-    def __init__(self, monkeypatch):
+    def __init__(self, monkeypatch, push_succeeds=True):
         self.pushed = []
+        self.push_succeeds = push_succeeds
         monkeypatch.setattr(job.Shell, "get_output", self.get_output)
         monkeypatch.setattr(job.Git, "push", self.push)
         monkeypatch.setattr(job, "pull_requests_from_branch", lambda repo, branch: [])
@@ -35,7 +36,7 @@ class _Remote:
 
     def push(self, repo, refspec, **kwargs):
         self.pushed.append(refspec)
-        return True
+        return self.push_succeeds
 
 
 def test_a_run_deletes_the_orphan_branch_of_a_failed_revert(monkeypatch):
@@ -44,11 +45,21 @@ def test_a_run_deletes_the_orphan_branch_of_a_failed_revert(monkeypatch):
     assert remote.pushed == [":refs/heads/revert-7"]
 
 
+def test_a_run_stands_down_when_the_orphan_branch_cannot_be_deleted(monkeypatch):
+    remote = _Remote(monkeypatch, push_succeeds=False)
+    reason = job.already_handled("a" * 40, 7, "ClickHouse/ClickHouse")
+    assert reason == "a revert branch already exists on the remote: revert-7"
+    assert remote.pushed == [":refs/heads/revert-7"]
+
+
 def test_a_dry_run_leaves_the_orphan_branch_on_the_remote(monkeypatch, capsys):
-    remote = _Remote(monkeypatch)
-    assert job.already_handled("a" * 40, 7, "ClickHouse/ClickHouse", dry_run=True) == ""
-    assert remote.pushed == []
-    assert "revert-7 exists on the remote" in capsys.readouterr().out
+    # Also when the deletion would have failed: a dry run cannot know that.
+    for push_succeeds in (True, False):
+        remote = _Remote(monkeypatch, push_succeeds=push_succeeds)
+        assert job.already_handled("a" * 40, 7, "ClickHouse/ClickHouse", dry_run=True) == ""
+        assert remote.pushed == []
+        output = capsys.readouterr().out
+        assert "revert-7 exists on the remote" in output and "which a run would delete" in output
 
 
 def test_the_dry_run_of_a_revert_pushes_nothing(monkeypatch):
