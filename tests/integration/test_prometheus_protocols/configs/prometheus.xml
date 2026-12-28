@@ -160,6 +160,22 @@
                 </handler>
             </my_rule_16>
 
+            <my_rule_21>
+                <url>/api/v1/features</url>
+                <handler>
+                    <type>query</type>
+                </handler>
+            </my_rule_21>
+
+            <!-- A fixed table which is never created: /api/v1/features must not look it up (see test_format_query_api.py). -->
+            <my_rule_12>
+                <url_prefix>/no_bounds</url_prefix>
+                <handler>
+                    <type>query</type>
+                    <table>default.prometheus_no_bounds</table>
+                </handler>
+            </my_rule_12>
+
             <!-- Table with DateTime timestamps: the time range of the metadata endpoints is converted to whole seconds. -->
             <my_rule_17>
                 <url_prefix>/datetime</url_prefix>
