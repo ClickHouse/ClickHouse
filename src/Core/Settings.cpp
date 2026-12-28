@@ -557,6 +557,12 @@ Timeout for receiving data from the network, in seconds. If no bytes were receiv
     DECLARE(Seconds, send_timeout, DBMS_DEFAULT_SEND_TIMEOUT_SEC, R"(
 Timeout for sending data to the network, in seconds. If a client needs to send some data but is not able to send any bytes in this interval, the exception is thrown. If you set this setting on the client, the 'receive_timeout' for the socket will also be set on the corresponding connection end on the server.
 )", 0) \
+    DECLARE(Milliseconds, sync_request_timeout_ms, DBMS_DEFAULT_SYNC_REQUEST_TIMEOUT_SEC * 1000, R"(
+Timeout in milliseconds for synchronous request-response protocol calls, such as `Ping` and `TablesStatusRequest`, made by the server over its connections to other servers (for example, by the `remote` table function, `Distributed` tables, and parallel replicas).
+
+This setting does not affect `clickhouse-client`. For its own connection, `clickhouse-client` uses the `sync_request_timeout` key of its configuration file, in seconds (fractional values are allowed).
+)", 0, \
+        {"27.1", DBMS_DEFAULT_SYNC_REQUEST_TIMEOUT_SEC * 1000, DBMS_DEFAULT_SYNC_REQUEST_TIMEOUT_SEC * 1000, "New setting to configure the timeout of synchronous protocol requests such as `Ping` and `TablesStatusRequest` on server-side connections."}) \
     DECLARE(Seconds, tcp_keep_alive_timeout, DEFAULT_TCP_KEEP_ALIVE_TIMEOUT /* less than DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC */, R"(
 The time in seconds the connection needs to remain idle before TCP starts sending keepalive probes
 )", 0) \
@@ -4427,6 +4433,8 @@ Possible values:
 Preferred block size in bytes for the spill files of external `ORDER BY`, `DISTINCT` and `LIMIT BY`, and for the blocks that merging these files returns. Smaller blocks reduce memory usage when merging spill files.
 
 The block size is estimated from average row size, and a block keeps at least 128 rows, so blocks with large rows can exceed this target. Set to `0` to size blocks by the row limit only.
+
+For external `ORDER BY` a spilled block is also at most an eighth of the sorted run written to the file.
 )", 0, \
         {"24.5", 0, DEFAULT_BLOCK_SIZE * 256, "Prefer maximum block bytes for external sort, reduce the memory usage during merging."}) \
     DECLARE(UInt64, max_bytes_before_external_sort, 0, R"(
@@ -4434,6 +4442,7 @@ Cloud default value: half the memory amount per replica.
 
 Enables or disables execution of `ORDER BY` clauses in external memory. See [ORDER BY Implementation Details](/reference/statements/select/order-by#implementation-details)
 If memory usage during ORDER BY operation exceeds this threshold in bytes, the 'external sorting' mode (spill data to disk) is activated.
+The threshold is divided between the streams that sort in parallel, but a stream spills only once it holds at least the smaller of the threshold and about 16 MiB.
 
 Possible values:
 

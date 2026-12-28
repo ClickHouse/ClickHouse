@@ -2347,7 +2347,21 @@ ExpressionActionsPtr getCombinedIndicesExpression(
     ContextPtr context,
     const std::function<bool(const String &)> & use_index_expression = {})
 {
-    ASTPtr combined_expr_list = key ? key->expression_list_ast->clone() : make_intrusive<ASTExpressionList>();
+    /// Merges compute the key with the expression of the metadata (`MergeTask`), so an INSERT uses it too when it computes every key column.
+    std::optional<ActionsDAG> key_dag;
+    NameSet key_dag_outputs;
+    if (key && key->expression && !key->column_names.empty())
+    {
+        for (const auto * output : key->expression->getActionsDAG().getOutputs())
+            key_dag_outputs.insert(output->result_name);
+
+        if (std::ranges::all_of(key->column_names, [&](const String & name) { return key_dag_outputs.contains(name); }))
+            key_dag = key->expression->getActionsDAG().clone();
+        else
+            key_dag_outputs.clear();
+    }
+
+    ASTPtr combined_expr_list = key && !key_dag ? key->expression_list_ast->clone() : make_intrusive<ASTExpressionList>();
 
     for (const auto & index : indices)
     {
@@ -2355,8 +2369,21 @@ ExpressionActionsPtr getCombinedIndicesExpression(
         const auto & index_exprs = index->index.expression_list_ast->children;
         chassert(index_exprs.size() == index->index.column_names.size());
         for (size_t i = 0; i < index_exprs.size(); ++i)
-            if (!use_index_expression || use_index_expression(index->index.column_names[i]))
+        {
+            const auto & name = index->index.column_names[i];
+            if ((!use_index_expression || use_index_expression(name)) && !key_dag_outputs.contains(name))
                 combined_expr_list->children.push_back(index_exprs[i]->clone());
+        }
+    }
+
+    if (key_dag)
+    {
+        if (!combined_expr_list->children.empty())
+        {
+            auto syntax_result = TreeRewriter(context).analyze(combined_expr_list, VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, virtuals));
+            key_dag = ActionsDAG::merge(std::move(*key_dag), ExpressionAnalyzer(combined_expr_list, syntax_result, context).getActionsDAG(false));
+        }
+        return std::make_shared<ExpressionActions>(std::move(*key_dag), ExpressionActionsSettings(context));
     }
 
     if (!key && combined_expr_list->children.empty())
@@ -7246,7 +7273,8 @@ Names expressionSourceColumns(const ASTPtr & ast, const ColumnsDescription & col
     analysis_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(ast, analysis_context);
 
-    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns);
+    /// `MATERIALIZED` and `DEFAULT` expressions are evaluated on insert, where `EPHEMERAL` columns are readable.
+    auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, columns.withEphemeralColumnsAsOrdinary());
     auto table_node = std::make_shared<TableNode>(storage, analysis_context);
 
     QueryAnalyzer analyzer(/*only_analyze=*/ true);
@@ -9086,6 +9114,39 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         "You can add expressions that use only the newly added columns",
                         backQuoteIfNeed(command.column_name), backQuoteIfNeed(command.rename_to));
             }
+        }
+    }
+
+    /// The parts of a projection are sorted by its key and hold only the rows of its WHERE,
+    /// so an ALTER must not change the key or the WHERE of a projection it keeps.
+    if (!is_secondary_replay && old_metadata.columns != new_metadata.columns)
+    {
+        const NameSet added_projections = commands.getAddedProjectionNames(old_metadata.projections);
+        for (const auto & projection : old_metadata.projections)
+        {
+            if (added_projections.contains(projection.name) || !new_metadata.projections.has(projection.name))
+                continue;
+
+            const auto old_expressions = projection.getKeyAndWhere(old_metadata, apply_context);
+            const auto new_expressions = projection.getKeyAndWhere(new_metadata, apply_context);
+            const auto is_changed = [](const ASTPtr & old_ast, const ASTPtr & new_ast)
+            {
+                return old_ast->getTreeHash(/*ignore_aliases=*/ true) != new_ast->getTreeHash(/*ignore_aliases=*/ true);
+            };
+
+            if (is_changed(old_expressions.key, new_expressions.key))
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot ALTER table {}: it changes the sorting key of projection {} from {} to {}, "
+                    "while the existing parts of the projection are sorted by the old key. Drop the projection first",
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(projection.name),
+                    old_expressions.key->formatForErrorMessage(), new_expressions.key->formatForErrorMessage());
+
+            if (old_expressions.where && is_changed(old_expressions.where, new_expressions.where))
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "Cannot ALTER table {}: it changes the WHERE of projection {} from {} to {}, "
+                    "while the existing parts of the projection hold only the rows of the old WHERE. Drop the projection first",
+                    getStorageID().getNameForLogs(), backQuoteIfNeed(projection.name),
+                    old_expressions.where->formatForErrorMessage(), new_expressions.where->formatForErrorMessage());
         }
     }
 
@@ -14086,7 +14147,7 @@ namespace
 /// `need_stop` on every element instead of every 8192, so a test with a fixture of a reasonable
 /// size can prove with a timed assertion that the walk itself honors `need_stop` (reaching the
 /// regular polling cadence would require a fixture with many thousands of parts).
-bool isPartsSnapshotSlowdownActive([[maybe_unused]] const StorageID & storage_id)
+bool isPartsSnapshotSlowdownActive(const StorageID & storage_id)
 {
     bool active = false;
     fiu_do_on(FailPoints::slowdown_system_parts_enumeration,

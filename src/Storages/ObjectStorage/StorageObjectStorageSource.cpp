@@ -20,11 +20,14 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageParallelListingIterator.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ParallelListingGlobPredicate.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Web/WebObjectStorage.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/NestedUtils.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Formats/castColumnToRequestedType.h>
+#include <Functions/IFunctionAdaptors.h>
+#include <Functions/tuple.h>
 #include <Functions/indexHint.h>
 #include <IO/Archives/ArchiveUtils.h>
 #include <IO/Archives/createArchiveReader.h>
@@ -683,6 +686,141 @@ static void addRequestedSubcolumns(
     }
 }
 
+/// An identity value to inject into one column.
+struct IdentitySubstitution
+{
+    /// The tuple element path inside the column (empty = the whole column).
+    const Names * path;
+    const Field * value;
+    /// The type of the value in the lake, nullptr if unknown.
+    DataTypePtr lake_type;
+};
+
+using IdentitySubstitutions = std::vector<IdentitySubstitution>;
+
+/// Whether `path` addresses a named tuple element at every level of `type`.
+static bool identityPathIsAddressable(const IDataType & type, const Names & path)
+{
+    const IDataType * current = &type;
+    for (const auto & segment : path)
+    {
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(current);
+        if (!tuple_type || !tuple_type->hasExplicitNames())
+            return false;
+        const auto position = tuple_type->tryGetPositionByName(segment);
+        if (!position)
+            return false;
+        current = tuple_type->getElement(*position).get();
+    }
+    return true;
+}
+
+/// Match identity values to available columns; `find_column_type` returns nullptr for an absent one.
+static std::unordered_map<std::string_view, IdentitySubstitutions> collectIdentitySubstitutions(
+    const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns,
+    const DataTypes & lake_types,
+    const std::function<const DataTypePtr *(const String &)> & find_column_type)
+{
+    std::unordered_map<std::string_view, IdentitySubstitutions> by_column;
+    for (size_t i = 0; i < identity_partition_columns.size(); ++i)
+    {
+        const auto & column = identity_partition_columns[i];
+        for (const auto & [column_name, path] : column.injection_sites)
+        {
+            const DataTypePtr * type = find_column_type(column_name);
+            if (type && identityPathIsAddressable(**type, path))
+                by_column[column_name].push_back({&path, &column.value, i < lake_types.size() ? lake_types[i] : nullptr});
+        }
+    }
+    return by_column;
+}
+
+/// The type that the schema of the lake gives to an identity value, nullptr if the schema does not have the field.
+static DataTypePtr getIdentityPartitionLakeType(const Iceberg::IdentityPartitionColumn & column, const NamesAndTypesList & lake_columns)
+{
+    if (column.injection_sites.empty())
+        return nullptr;
+
+    /// The last site starts at the top-level column.
+    const auto & [column_name, path] = column.injection_sites.back();
+    const auto lake_column = lake_columns.tryGetByName(column_name);
+    if (!lake_column)
+        return nullptr;
+
+    DataTypePtr type = lake_column->type;
+    bool inside_nullable = false;
+    for (const auto & segment : path)
+    {
+        inside_nullable |= type->isNullable();
+        const auto nested_type = removeNullable(type);
+        const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get());
+        const auto position = tuple_type ? tuple_type->tryGetPositionByName(segment) : std::nullopt;
+        if (!position)
+            return nullptr;
+        type = tuple_type->getElement(*position);
+    }
+    return inside_nullable ? makeNullableSafe(type) : type;
+}
+
+/// A value taken as another type without a conversion would be wrong: a `Date` is a day count, which as a `String`
+/// would be that number instead of the date.
+static const ActionsDAG::Node & addIdentityPartitionConstant(
+    ActionsDAG & dag,
+    const String & name,
+    const IdentitySubstitution & substitution,
+    const DataTypePtr & target_type,
+    const std::optional<FormatSettings> & format_settings,
+    const ContextPtr & context)
+{
+    const Field & value = *substitution.value;
+    if (!substitution.lake_type || substitution.lake_type->equals(*target_type))
+        return dag.addColumn(target_type->createColumnConst(0, value), target_type, name);
+
+    /// The same rule as for a NULL that the reader finds in the file. Without the setting, the cast below throws.
+    if (value.isNull() && !canContainNull(*target_type)
+        && (format_settings ? format_settings->null_as_default : getFormatSettings(context).null_as_default))
+        return dag.addColumn(target_type->createColumnConstWithDefaultValue(0), target_type, name);
+
+    const auto & constant = dag.addColumn(substitution.lake_type->createColumnConst(0, value), substitution.lake_type, name);
+    return dag.addCast(constant, target_type, name, context);
+}
+
+/// Rebuild `node` with the element at `path` replaced by the value of `substitution`; `path` must be addressable.
+static const ActionsDAG::Node & addIdentityElementReplacement(
+    ActionsDAG & dag,
+    const ActionsDAG::Node & node,
+    const Names & path,
+    const IdentitySubstitution & substitution,
+    const std::optional<FormatSettings> & format_settings,
+    const ContextPtr & context)
+{
+    if (path.empty())
+        return addIdentityPartitionConstant(dag, node.result_name, substitution, node.result_type, format_settings, context);
+
+    const auto & tuple_type = assert_cast<const DataTypeTuple &>(*node.result_type);
+    const size_t position = tuple_type.getPositionByName(path.front());
+    const Names deeper(path.begin() + 1, path.end());
+    auto tuple_element_builder = FunctionFactory::instance().get("tupleElement", nullptr);
+
+    ActionsDAG::NodeRawConstPtrs elements;
+    elements.reserve(tuple_type.getElements().size());
+    for (size_t i = 0; i != tuple_type.getElements().size(); ++i)
+    {
+        const auto & element_name = tuple_type.getElementNames()[i];
+        auto element_name_type = make_intrusive<DataTypeString>();
+        const auto & element_name_constant
+            = dag.addColumn(element_name_type->createColumnConst(1, element_name), element_name_type, "'" + element_name + "'");
+        const auto & element = dag.addFunction(tuple_element_builder, {&node, &element_name_constant}, {});
+        elements.push_back(
+            i == position ? &addIdentityElementReplacement(dag, element, deeper, substitution, format_settings, context) : &element);
+    }
+
+    /// A directly constructed `FunctionTuple` yields an unnamed tuple, so this cast matches elements by position.
+    FunctionOverloadResolverPtr tuple_builder = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
+    const auto & rebuilt = dag.addFunction(tuple_builder, std::move(elements), {});
+    return dag.addCast(rebuilt, node.result_type, node.result_name, nullptr);
+}
+
 /// The name mapping belongs to the table state the query reads, not to the schema a file was written with.
 static void setNameMappingOfQuery(ColumnMapper & mapper, const FormatFilterInfo & query_filter_info)
 {
@@ -694,16 +832,18 @@ static void setNameMappingOfQuery(ColumnMapper & mapper, const FormatFilterInfo 
 }
 
 static bool readsIdentityPartitionColumn(
-    const ActionsDAG & dag, const std::vector<std::pair<String, Field>> & identity_partition_columns)
+    const ActionsDAG & dag, const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns)
 {
     if (identity_partition_columns.empty())
         return false;
 
-    for (const auto & required : dag.getRequiredColumns())
-        for (const auto & [name, _] : identity_partition_columns)
-            if (name == required.name)
-                return true;
-    return false;
+    const auto required = dag.getRequiredColumns();
+    auto find_required = [&](const String & name) -> const DataTypePtr *
+    {
+        auto it = std::ranges::find_if(required, [&](const auto & column) { return column.name == name; });
+        return it == required.end() ? nullptr : &it->type;
+    };
+    return !collectIdentitySubstitutions(identity_partition_columns, /*lake_types=*/ {}, find_required).empty();
 }
 
 /// True when `header` types a column the row-level or PREWHERE filter reads differently from the type
@@ -830,55 +970,56 @@ private:
     const RequestedTypeCastSettings cast_settings;
 };
 
-/// A partition value is extracted from the manifest at the type the lake gives the column, so a read
-/// planned on a different type has to convert it rather than reinterpret it: a `Date` partition value
-/// is a day count, which taken as a `String` would be that number instead of the date it denotes.
-static const ActionsDAG::Node & addIdentityPartitionConstant(
-    ActionsDAG & dag,
-    const String & name,
-    const Field & value,
-    const DataTypePtr & target_type,
-    const NamesAndTypesList & lake_types,
-    const std::optional<FormatSettings> & format_settings,
-    const ContextPtr & context)
-{
-    auto lake_column = lake_types.tryGetByName(name);
-    if (!lake_column || lake_column->type->equals(*target_type))
-        return dag.addColumn(target_type->createColumnConst(0, value), target_type, name);
-
-    /// The same rule as for a NULL that the reader finds in the file. Without the setting, the cast below throws.
-    if (value.isNull() && !canContainNull(*target_type)
-        && (format_settings ? format_settings->null_as_default : getFormatSettings(context).null_as_default))
-        return dag.addColumn(target_type->createColumnConstWithDefaultValue(0), target_type, name);
-
-    const auto & constant = dag.addColumn(lake_column->type->createColumnConst(0, value), lake_column->type, name);
-    return dag.addCast(constant, target_type, name, context);
-}
-
 static ActionsDAG substituteIdentityPartitionColumns(
     const ActionsDAG & dag,
-    const std::vector<std::pair<String, Field>> & identity_partition_columns,
-    const NamesAndTypesList & lake_types,
+    const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns,
+    const DataTypes & lake_types,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context)
 {
-    std::unordered_map<std::string_view, const Field *> values_by_name;
-    for (const auto & [name, value] : identity_partition_columns)
-        values_by_name.emplace(name, &value);
+    const auto required = dag.getRequiredColumns();
+    auto find_required = [&](const String & name) -> const DataTypePtr *
+    {
+        auto it = std::ranges::find_if(required, [&](const auto & column) { return column.name == name; });
+        return it == required.end() ? nullptr : &it->type;
+    };
 
     ActionsDAG substitution;
-    for (const auto & required : dag.getRequiredColumns())
+    std::unordered_set<String> read_columns;
+    for (const auto & [column_name, sites] : collectIdentitySubstitutions(identity_partition_columns, lake_types, find_required))
     {
-        auto it = values_by_name.find(required.name);
-        if (it == values_by_name.end())
-            continue;
+        const DataTypePtr & type = *find_required(String(column_name));
 
-        const auto & constant
-            = addIdentityPartitionConstant(substitution, required.name, *it->second, required.type, lake_types, format_settings, context);
-        substitution.getOutputs().push_back(&substitution.materializeNode(constant));
+        /// A whole-column site stays a bare constant: the file need not store that column.
+        const bool reads_column = std::ranges::any_of(sites, [](const auto & site) { return !site.path->empty(); });
+        const ActionsDAG::Node * node = reads_column
+            ? &substitution.addInput(String(column_name), type)
+            : &addIdentityPartitionConstant(substitution, String(column_name), sites.front(), type, format_settings, context);
+
+        if (reads_column)
+        {
+            read_columns.emplace(column_name);
+            for (const auto & site : sites)
+                node = &addIdentityElementReplacement(substitution, *node, *site.path, site, format_settings, context);
+        }
+        substitution.getOutputs().push_back(&substitution.materializeNode(*node));
     }
 
-    return ActionsDAG::merge(std::move(substitution), dag.clone());
+    auto result = ActionsDAG::merge(std::move(substitution), dag.clone());
+
+    /// A read column passed through stays the input: the reader does not read a column the filter outputs.
+    for (size_t i = 0; i < dag.getOutputs().size(); ++i)
+    {
+        const auto * output = dag.getOutputs()[i];
+        if (output->type != ActionsDAG::ActionType::INPUT || !read_columns.contains(output->result_name))
+            continue;
+        const auto & inputs = result.getInputs();
+        auto input = std::ranges::find_if(inputs, [&](const auto * node) { return node->result_name == output->result_name; });
+        if (input != inputs.end())
+            result.getOutputs()[i] = *input;
+    }
+    result.removeUnusedActions(false);
+    return result;
 }
 
 /// Returns `filter` rewritten to read the columns `schema_transform` reads (the data file's own), or nullptr
@@ -1004,34 +1145,33 @@ static size_t bytesPerRowOfMaterializedConstants(const ActionsDAG & dag)
 
 static std::optional<ActionsDAG> buildIdentityPartitionColumnsDag(
     const Block & header,
-    const std::vector<std::pair<String, Field>> & identity_partition_columns,
-    const NamesAndTypesList & lake_types,
+    const std::vector<Iceberg::IdentityPartitionColumn> & identity_partition_columns,
+    const DataTypes & lake_types,
     const std::optional<FormatSettings> & format_settings,
     const ContextPtr & context)
 {
-    std::unordered_map<std::string_view, const Field *> values_by_name;
-    for (const auto & [name, value] : identity_partition_columns)
-        if (header.has(name))
-            values_by_name.emplace(name, &value);
+    auto find_in_header = [&](const String & name) -> const DataTypePtr *
+    { return header.has(name) ? &header.getByName(name).type : nullptr; };
 
-    if (values_by_name.empty())
+    const auto by_column = collectIdentitySubstitutions(identity_partition_columns, lake_types, find_in_header);
+    if (by_column.empty())
         return {};
 
     ActionsDAG dag;
     auto & outputs = dag.getOutputs();
     for (const auto & column : header)
     {
-        const auto & input = dag.addInput(column.name, column.type);
-        auto it = values_by_name.find(column.name);
-        if (it == values_by_name.end())
+        const ActionsDAG::Node * node = &dag.addInput(column.name, column.type);
+        auto it = by_column.find(column.name);
+        if (it == by_column.end())
         {
-            outputs.push_back(&input);
+            outputs.push_back(node);
             continue;
         }
 
-        const auto & constant
-            = addIdentityPartitionConstant(dag, column.name, *it->second, column.type, lake_types, format_settings, context);
-        outputs.push_back(&dag.materializeNode(constant));
+        for (const auto & site : it->second)
+            node = &addIdentityElementReplacement(dag, *node, *site.path, site, format_settings, context);
+        outputs.push_back(&dag.materializeNode(*node));
     }
     return dag;
 }
@@ -2492,8 +2632,9 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         {
             const auto & sort_column = format_filter_info->top_k_filter->column_name;
             for (const auto & column : iceberg_info->info.identity_partition_columns)
-                if (column.first == sort_column)
-                    return false;
+                for (const auto & site : column.injection_sites)
+                    if (site.first == sort_column)
+                        return false;
         }
 #endif
         return true;
@@ -2868,11 +3009,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (!initial_header.has(column_name))
                 initial_header.insert({rowLineageColumnType()->createColumn(), rowLineageColumnType(), column_name});
         }
-        std::vector<std::pair<String, Field>> identity_partition_columns;
-        /// The schema those values were extracted under is this file's own, which is the current one
-        /// unless the file predates a schema change; `initial_header` holds it only in the latter case,
-        /// and a declared `structure` replaces it in the former, so it is looked up rather than reused.
-        NamesAndTypesList identity_partition_lake_types;
+        std::vector<Iceberg::IdentityPartitionColumn> identity_partition_columns;
+        /// The types of these values, one for each: a value is read from the manifest at the type of its field in the
+        /// schema of this file, and a declared `structure` can give the column another type.
+        DataTypes identity_partition_lake_types;
         /// The current types of the lake. The output of a schema transform does not tell them: it leaves a column
         /// nullable if the file has it optional, even when the current schema requires it.
         Block current_lake_header;
@@ -2901,19 +3041,18 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 const auto & schema_processor = iceberg_metadata->getPersistentComponents().schema_processor;
                 const auto schema_id = iceberg_info->info.underlying_format_read_schema_id;
                 if (schema_processor->hasClickHouseTableSchemaById(schema_id))
-                    identity_partition_lake_types = *schema_processor->getClickHouseTableSchemaById(schema_id);
-                /// That list holds top-level fields only. A nested field is registered under its
-                /// dotted full name, which is also the name the value carries, so it is resolved by
-                /// field id from the same schema.
-                for (const auto & [name, _] : identity_partition_columns)
                 {
-                    if (identity_partition_lake_types.contains(name))
-                        continue;
-                    const auto source_id = schema_processor->tryGetColumnIDByName(schema_id, name);
-                    if (!source_id)
-                        continue;
-                    if (auto field = schema_processor->tryGetFieldCharacteristics(schema_id, *source_id))
-                        identity_partition_lake_types.push_back(*field);
+                    const auto lake_columns = schema_processor->getClickHouseTableSchemaById(schema_id);
+                    for (const auto & column : identity_partition_columns)
+                    {
+                        auto lake_type = getIdentityPartitionLakeType(column, *lake_columns);
+                        /// An older peer sends a field of a struct under its full name only.
+                        if (!lake_type)
+                            if (const auto source_id = schema_processor->tryGetColumnIDByName(schema_id, column.name))
+                                if (const auto field = schema_processor->tryGetFieldCharacteristics(schema_id, *source_id))
+                                    lake_type = field->type;
+                        identity_partition_lake_types.push_back(std::move(lake_type));
+                    }
                 }
             }
         }
@@ -3088,7 +3227,15 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             else if (std::any_of(
                          identity_partition_columns.begin(),
                          identity_partition_columns.end(),
-                         [&](const auto & column) { return column_mapper->getIcebergInitialDefault(column.first) != nullptr; }))
+                         [&](const auto & column)
+                         {
+                             /// The mapper of the file has no default for the partition source, and it has the defaults of
+                             /// the structs that a non-NULL partition value in them makes present.
+                             return column_mapper->getIcebergInitialDefaultsOfName(column.name) != nullptr
+                                 || (column_mapper->hasIcebergInitialDefaults() && !column.value.isNull()
+                                     && std::ranges::any_of(
+                                         column.injection_sites, [](const auto & site) { return !site.second.empty(); }));
+                         }))
             {
                 if (auto per_file_mapper = configuration->getColumnMapperForObject(object_info))
                 {
