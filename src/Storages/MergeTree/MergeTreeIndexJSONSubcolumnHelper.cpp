@@ -89,7 +89,7 @@ static String extractPathFromSubcolumn(std::string_view subcolumn_name)
 /// subcolumn wins over a dynamic path, which belongs to the shortest `JSON` column.
 static bool isClaimedByAnotherColumn(std::string_view name, std::string_view json_column, const ColumnsDescription & columns)
 {
-    auto options = GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns();
+    auto options = GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withRegularSubcolumns();
 
     if (auto column = columns.tryGetColumn(options, String(name)))
     {

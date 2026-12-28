@@ -124,6 +124,38 @@ ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_sibling_text_kv SELECT tuple(CAST('{"m" : {"nokey" : "json"}}', 'JSON(m Map(String, String))'), map('abc', 'physical'));
 SELECT 'sibling JSON path, text over the map, keyValuePairs', count() FROM t_sibling_text_kv WHERE c.j.m.key_abc = 'physical';
 
+-- An `EPHEMERAL` column cannot be read, so it does not claim the name: the predicate reads the map key or the JSON
+-- path, which is absent, and the index must be applied and must prune. Expecting `1 1`.
+DROP TABLE IF EXISTS t_ephemeral_map_key;
+CREATE TABLE t_ephemeral_map_key
+(
+    m Map(String, String),
+    `m.key_zzz` String EPHEMERAL,
+    INDEX idx mapKeys(m) TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_ephemeral_map_key (m) VALUES ({'abc' : 'y'});
+SELECT 'ephemeral column named as a map key',
+       countIf(trim(explain) ILIKE 'Name: idx'),
+       countIf(trim(explain) ILIKE 'Granules: 0/1')
+FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ephemeral_map_key WHERE m.key_zzz = 'x')
+SETTINGS explain_query_plan_default = 'legacy', enable_parallel_replicas = 0;
+
+DROP TABLE IF EXISTS t_ephemeral_json_path;
+CREATE TABLE t_ephemeral_json_path
+(
+    j JSON,
+    `j.zzz` String EPHEMERAL,
+    INDEX idx JSONAllPaths(j) TYPE bloom_filter GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_ephemeral_json_path (j) VALUES ('{"abc" : "y"}');
+SELECT 'ephemeral column named as a JSON path',
+       countIf(trim(explain) ILIKE 'Name: idx'),
+       countIf(trim(explain) ILIKE 'Granules: 0/1')
+FROM (EXPLAIN indexes = 1 SELECT count() FROM t_ephemeral_json_path WHERE j.zzz = 'x')
+SETTINGS explain_query_plan_default = 'legacy', enable_parallel_replicas = 0;
+
 DROP TABLE t_json_claimant_bloom_filter;
 DROP TABLE t_json_claimant_tokenbf;
 DROP TABLE t_json_claimant_text_keys;
@@ -135,3 +167,5 @@ DROP TABLE t_sibling_tokenbf;
 DROP TABLE t_sibling_text_keys;
 DROP TABLE t_sibling_text_values;
 DROP TABLE t_sibling_text_kv;
+DROP TABLE t_ephemeral_map_key;
+DROP TABLE t_ephemeral_json_path;
