@@ -995,11 +995,15 @@ private:
     /// run with another algorithm than the document states, and find other matches for `NaN`.
     static void keepStatedAlgorithm(JoinStepLogical & join)
     {
-        const bool can_have_runtime_filter = std::ranges::all_of(join.getJoinSettings().join_algorithms, [](JoinAlgorithm algorithm)
+        /// The server takes the first algorithm of the list that can run the join. `direct` needs a table with a key-value
+        /// engine, which a document cannot have there, and `tryAddJoinRuntimeFilter` checks `inequality` on its own.
+        const auto & algorithms = join.getJoinSettings().join_algorithms;
+        const auto first = std::ranges::find_if(algorithms, [](JoinAlgorithm algorithm)
         {
-            return algorithm == JoinAlgorithm::HASH || algorithm == JoinAlgorithm::GRACE_HASH || algorithm == JoinAlgorithm::DIRECT;
+            return algorithm != JoinAlgorithm::DIRECT && algorithm != JoinAlgorithm::INEQUALITY;
         });
-        if (!can_have_runtime_filter)
+        const bool is_hash_join = first == algorithms.end() || *first == JoinAlgorithm::HASH || *first == JoinAlgorithm::GRACE_HASH;
+        if (!is_hash_join)
             join.setRuntimeFilterDeclinedForSmallProbe();
     }
 

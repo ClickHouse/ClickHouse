@@ -169,6 +169,10 @@ size_t trySimplifyNestedFunctions(QueryPlan::Node * node, QueryPlan::Nodes &, co
 /// May split FilterStep and push down only part of it.
 size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 
+/// Moves the filter of `parent_node` below the filter of its child and keeps them as two steps. `tryMergeFilters` makes one
+/// step of them.
+size_t tryPushFilterBelowFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes);
+
 /// Fuse a FilterStep directly above an ArrayJoinStep: element-only conjuncts become the ArrayJoinStep's
 /// element filter, applied before expansion so filtered elements are never expanded or replicated.
 size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);

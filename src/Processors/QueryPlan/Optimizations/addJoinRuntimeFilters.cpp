@@ -3,6 +3,7 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Processors/QueryPlan/Optimizations/JoinRuntimeFilterPlaces.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -89,6 +90,12 @@ bool isAtPlace(const QueryPlan::Node & filter_node, const Place & place)
     return below != place.root && below->step.get() == place.source;
 }
 
+/// The read can use the condition of such a filter for `PREWHERE` only when no other filter is between them.
+bool isFilterOfRead(const QueryPlan::Node & node)
+{
+    return typeid_cast<const FilterStep *>(node.step.get()) && node.children.front()->children.empty();
+}
+
 class FilterMover
 {
 public:
@@ -153,7 +160,7 @@ public:
                 continue;
             auto & node = findNodeOfStep(root, *join.step);
             if (join.stated)
-                checkPlaces(node, join.filter_keys, *join.stated);
+                checkPlaces(node, join.filter_keys, *join.stated, places.only_below_exchanges);
             markRuntimeFiltersCheckingProbedRows(node);
         }
 
@@ -225,7 +232,8 @@ private:
                 const bool can_go_down = !has_come_to_place(*node) && !typeid_cast<const CommonSubplanStep *>(child->step.get());
                 const bool is_changed = (can_merge_filters && tryMergeFilters(node, nodes, extra_settings))
                     || (can_go_down
-                        && (tryMergeExpressions(node, nodes, extra_settings) || tryPushDownFilter(node, nodes, extra_settings)));
+                        && (tryMergeExpressions(node, nodes, extra_settings) || tryPushDownFilter(node, nodes, extra_settings)
+                            || (!isFilterOfRead(*child) && tryPushFilterBelowFilter(node, nodes))));
                 if (!is_changed)
                     break;
                 /// The rows that `child` returned come from `node` now.
@@ -244,17 +252,27 @@ private:
                     place.root = to;
     }
 
-    static void checkPlaces(const QueryPlan::Node & join, const NameSet & filter_keys, const PlacesOfJoin & stated)
+    /// With `only_below_exchanges`, the filter can also work in the task of the join: the server that runs the task puts the
+    /// filters of the task to their places on its own.
+    static void checkPlaces(
+        const QueryPlan::Node & join, const NameSet & filter_keys, const PlacesOfJoin & stated, bool only_below_exchanges)
     {
         VectorWithMemoryTracking<UInt8> has_filter(stated.places.size(), 0);
         const QueryPlan::Node * not_stated = nullptr;
 
-        VectorWithMemoryTracking<const QueryPlan::Node *> nodes_to_visit{join.children.front()};
+        struct NodeToVisit
+        {
+            const QueryPlan::Node * node = nullptr;
+            bool is_in_task_of_join = false;
+        };
+        VectorWithMemoryTracking<NodeToVisit> nodes_to_visit{{.node = join.children.front(), .is_in_task_of_join = only_below_exchanges}};
         while (!nodes_to_visit.empty())
         {
-            const auto * node = nodes_to_visit.back();
+            const auto [node, is_in_task_of_join] = nodes_to_visit.back();
             nodes_to_visit.pop_back();
-            nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
+            const bool are_inputs_in_task = is_in_task_of_join && !dynamic_cast<const LogicalExchangeStep *>(node->step.get());
+            for (const auto * child : node->children)
+                nodes_to_visit.push_back({.node = child, .is_in_task_of_join = are_inputs_in_task});
 
             if (!usesFilter(*node, filter_keys))
                 continue;
@@ -267,7 +285,7 @@ private:
                     is_stated = true;
                 }
             }
-            if (!is_stated)
+            if (!is_stated && !is_in_task_of_join)
                 not_stated = node->children.front();
         }
 

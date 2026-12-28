@@ -1820,6 +1820,32 @@ static bool isColumnSafeOnMoreRows(const QueryPlan::Node * node, const String & 
         || dynamic_cast<const ReadFromPreparedSource *>(source);
 }
 
+size_t tryPushFilterBelowFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes)
+{
+    auto & child = parent_node->children.front()->step;
+    const auto * filter = typeid_cast<const FilterStep *>(parent_node->step.get());
+    const auto * child_filter = typeid_cast<const FilterStep *>(child.get());
+    if (!filter || !child_filter || filter->getExpression().hasStatefulFunctions())
+        return 0;
+
+    /// The value of a function such as `rowNumberInBlock` or `blockSize` depends on the rows that come to the child.
+    const auto & child_actions = child_filter->getExpression();
+    if (child_actions.hasArrayJoin() || child_actions.hasNonDeterministicOrStatefulFunctions())
+        return 0;
+
+    /// A column that the child computes does not exist below it.
+    const auto & input_header = *child->getInputHeaders().front();
+    Names unchanged_columns;
+    for (const auto & column : *child->getOutputHeader())
+    {
+        const auto * output = child_actions.tryFindInOutputs(column.name);
+        const bool is_unchanged = output ? output->type == ActionsDAG::ActionType::INPUT : input_header.has(column.name);
+        if (is_unchanged)
+            unchanged_columns.push_back(column.name);
+    }
+    return tryAddNewFilterStep(parent_node, /*step_changes_the_number_of_rows=*/ true, nodes, unchanged_columns);
+}
+
 size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings & settings)
 {
     if (parent_node->children.size() != 1)

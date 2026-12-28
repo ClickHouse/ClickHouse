@@ -1,0 +1,66 @@
+-- below a `filter` node and an aggregation
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            Expression (Project names)
+              Expression (Projection)
+                Expression (Post Join Actions)
+                  Join (JOIN FillRightFirst)
+                    Expression (Left Pre Join Actions)
+                      Expression
+                        Filter (WHERE)
+                          Expression
+                            Aggregating
+                              Expression
+                                ReadFromMergeTree (default.rf_sales)
+                    Expression (Right Pre Join Actions)
+                      BuildRuntimeFilter (Build runtime join filter on __table2.d)
+                        Expression (Change column names to column identifiers)
+                          Expression
+                            ReadFromMergeTree (default.rf_dates)
+-- the same rows in all cases
+3	104850
+3	104850
+3	104850
+3	104850
+3	104850
+3	104850
+-- all rows are read when the filter stays at the stated place, when the condition below it depends on the rows
+-- that come to it, and when the first algorithm of the list is not a hash join
+06515_block	all rows
+06515_filter	some rows
+06515_list_direct_hash	some rows
+06515_list_hash_merge	some rows
+06515_list_merge_hash	all rows
+06515_place	all rows
+-- the filter also goes to `calendar`, which is in the task of the join: only `sales` is stated
+Expression (Project names)
+  Expression (Projection)
+    Aggregating
+      Expression (Before GROUP BY)
+        Expression (Change column names to column identifiers)
+          Expression
+            GatherExchange (g)
+              Expression (Project names)
+                Expression (Projection)
+                  JoinLogical
+                    Expression
+                      JoinLogical
+                        Expression
+                          ShuffleExchange (x_sales)
+                            Filter
+                              ReadFromMergeTree (default.rf_sales)
+                        Expression
+                          BuildRuntimeFilter (Build runtime join filter on __table2.c_day)
+                            Filter
+                              ReadFromMergeTree (default.rf_calendar)
+                    BuildRuntimeFilter (Build runtime join filter on __table2.d)
+                      Expression (Change column names to column identifiers)
+                        ShuffleExchange (x_dates)
+                          Expression
+                            ReadFromMergeTree (default.rf_dates)
+300	104850
+-- a persisted exchange cannot send the filter
