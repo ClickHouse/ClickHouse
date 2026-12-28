@@ -1694,12 +1694,22 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     /// The identifiers are also used for the time ranges and the samples blocks below.
     ColumnPtr id_column = tags_block.getByName(TimeSeriesColumnNames::ID).column;
 
-    /// The timestamps of both kinds of samples: used to split a bucketed tags block and to build the time ranges block.
+    /// The timestamps of both kinds of samples and of the exemplars: used to split a bucketed tags block and to build the time ranges block.
+    /// The exemplars count too, so a time series with exemplars and no samples still gets a row of the "tags" table (in the bucket of its
+    /// exemplars), which the reads join on; without one it would be invisible although its exemplars are stored.
     TimestampsArrays timestamps_arrays;
-    timestamps_arrays.reserve(2);
+    timestamps_arrays.reserve(3);
     timestamps_arrays.push_back({ts_offsets, ts_timestamps});
     if (histograms)
         timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
+    size_t total_exemplars = 0;
+    if (exemplars_pipeline)
+    {
+        const auto & exemplars_arrays = getExemplarsArrays(block.getByName(TimeSeriesColumnNames::Exemplars));
+        const auto & exemplars_tuples = typeid_cast<const ColumnTuple &>(exemplars_arrays.getData());
+        timestamps_arrays.push_back({exemplars_arrays.getOffsets(), exemplars_tuples.getColumn(0)});
+        total_exemplars = exemplars_arrays.getOffsets().empty() ? 0 : exemplars_arrays.getOffsets().back();
+    }
 
     /// Step 3. Push the tags block without the time series already written to the "tags" table.
     const bool has_bucketed_tags = (tags_bucket_step.value != 0);
@@ -1730,7 +1740,7 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     /// The time ranges are pushed before the samples: a time range without samples is harmless (the samples
     /// are filtered by their timestamps anyway), while samples outside of the stored time range of their
     /// time series would be invisible to queries filtering time series by time.
-    if (time_ranges_pipeline && total_samples)
+    if (time_ranges_pipeline && (total_samples || total_exemplars))
         time_ranges_pipeline->push(makeTimeRangesBlock(filter, *id_column, id_type, timestamps_arrays, timestamp_type, num_time_series));
 
     /// Step 5. Assemble and push the samples blocks.

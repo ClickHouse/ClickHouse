@@ -1,4 +1,6 @@
 -- A time series which has exemplars and no samples is read with empty `samples`, also when `samples` is selected.
+-- A time series with neither samples nor exemplars has no timestamp to place it in a bucket of the "tags" table,
+-- so it is not stored at all (bucketed "tags" tables have a row per bucket with data of the series).
 
 SET allow_experimental_time_series_table = 1;
 SET session_timezone = 'UTC';
