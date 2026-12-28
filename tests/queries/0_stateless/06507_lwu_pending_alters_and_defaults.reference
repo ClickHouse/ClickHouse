@@ -160,13 +160,16 @@ the default that replaces NULL does not depend on the later on-fly mutations
 105
 1	10	110
 2	5	105
-updates of both kinds before and after the change of the type
+updates of both kinds around the change of the type
 1	20	130
 2	5	10
-3	25	125
+3	10	110
 20
 5
-25
+10
+1	20	130
+2	5	10
+3	10	110
 overwritten values of the changed column are not converted
 1	11	20
 2	11	20

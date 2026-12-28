@@ -17828,6 +17828,31 @@ void MergeTreeData::checkAlterDoesntReorderInProgressMutationReads(
     if (unfinished_mutations.empty())
         return;
 
+    /// Any task that rewrites a part, even an older mutation, replaces the NULLs that the new type of a column cannot hold by its `DEFAULT`.
+    /// So the values that the `DEFAULT` reads must be up to date in all parts, otherwise the result depends on the order of the tasks.
+    for (const AlterCommand & command : commands)
+    {
+        const auto & name = command.column_name;
+        if (command.type != AlterCommand::MODIFY_COLUMN || !old_metadata.getColumns().hasPhysical(name) || !new_metadata.getColumns().hasPhysical(name))
+            continue;
+
+        const bool is_type_change_unfinished = std::ranges::any_of(unfinished_mutations, [&](const auto & mutation)
+        {
+            return std::ranges::any_of(mutation.second, [&](const MutationCommand & mutation_command)
+            {
+                return mutation_command.type == MutationCommand::READ_COLUMN && mutation_command.column_name == name;
+            });
+        });
+
+        const auto & column = new_metadata.getColumns().get(name);
+        const bool may_have_nulls_to_replace = !isNullableOrLowCardinalityNullable(column.type)
+            && (is_type_change_unfinished || isNullableOrLowCardinalityNullable(old_metadata.getColumns().get(name).type));
+
+        if (may_have_nulls_to_replace && column.default_desc.expression
+            && !expressionSourceColumns(column.default_desc.expression->clone(), new_metadata.getColumns(), local_context).empty())
+            throwAffectedByUnfinishedMutation(unfinished_mutations.begin()->first, "modify", "column", name);
+    }
+
     NameSet dropped_columns;
     NameSet cleared_columns;
     const AlterCommand * read_set_change = nullptr;
