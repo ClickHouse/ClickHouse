@@ -55,6 +55,13 @@ bool FunctionBitNot::isInjective(const ColumnsWithTypeAndName & sample_columns) 
     return !sample_columns.empty() && !isFloat(removeLowCardinalityAndNullable(sample_columns.front().type));
 }
 
+template <>
+bool FunctionBitNot::isInvolution(const ColumnsWithTypeAndName & sample_columns) const
+{
+    const WhichDataType which(removeLowCardinalityAndNullable(sample_columns[0].type));
+    return which.isInteger() || which.isStringOrFixedString();
+}
+
 template <> struct FunctionUnaryArithmeticMonotonicity<NameBitNot>
 {
     static bool has() { return false; }

@@ -5,14 +5,18 @@
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
+
+#include <algorithm>
 
 namespace DB
 {
 namespace ErrorCodes
 {
+extern const int CANNOT_READ_ALL_DATA;
 extern const int LOGICAL_ERROR;
 }
 
@@ -70,8 +74,20 @@ void SerializationDetached::deserializeBinaryBulk(
     auto & blob = blob_column.getBLOB();
     size_t bytes = 0;
     readVarUInt(bytes, istr);
-    blob.resize(bytes);
-    istr.readStrict(blob.data(), blob.size());
+    /// The size comes from the other server. Allocate at most `DEFAULT_MAX_STRING_SIZE` in advance,
+    /// so a normal BLOB is allocated once; a larger one grows with the bytes that really arrive.
+    blob.clear();
+    blob.reserve(std::min<size_t>(DEFAULT_MAX_STRING_SIZE, bytes));
+    while (blob.size() < bytes)
+    {
+        if (istr.eof())
+            throw Exception(
+                ErrorCodes::CANNOT_READ_ALL_DATA, "Cannot read all data. Bytes read: {}. Bytes expected: {}.", blob.size(), bytes);
+
+        const size_t bytes_to_copy = std::min(bytes - blob.size(), istr.available());
+        blob.insert(istr.position(), istr.position() + bytes_to_copy);
+        istr.position() += bytes_to_copy;
+    }
     /// The number of rows is not encoded in the opaque BLOB, so record it here for size().
     blob_column.setRows(limit);
 }
