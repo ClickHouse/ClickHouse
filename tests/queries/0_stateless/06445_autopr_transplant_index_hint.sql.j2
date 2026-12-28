@@ -35,20 +35,34 @@ SELECT countIf(o.k < bound) = toUInt16(bound) * 100 AND max(toUInt16(o.k)) < toU
 FROM (SELECT left(s, 2) AS p, count() AS c FROM t_autopr_hint_inner GROUP BY p) AS a
 JOIN t_autopr_hint_outer AS o ON a.p = left(o.j, 2)
 WHERE indexHint(o.k < bound)
-SETTINGS log_comment = 'index_hint_{{ i }}';
+SETTINGS log_comment = 'bound_{{ i }}';
+{% endfor %}
+
+-- The hints of the branches of `OR` swap their predicates: the same conditions, in other places. Not swapped, the
+-- query reads every row; swapped, the 600 rows from `0200` to `0799` and at most a granule more on each side.
+{% for i in range(16) -%}
+WITH cityHash64(generateRandomStructure()) % 2 = 1 AS swap
+SELECT if(swap, count() BETWEEN 600 AND 856, count() = 10000)
+FROM (SELECT left(s, 2) AS p, count() AS c FROM t_autopr_hint_inner GROUP BY p) AS a
+JOIN t_autopr_hint_outer AS o ON a.p = left(o.j, 2)
+WHERE (indexHint(if(swap, o.k >= '03', o.k < '05')) AND o.k < '08')
+   OR (indexHint(if(swap, o.k < '05', o.k >= '03')) AND o.k >= '02')
+SETTINGS log_comment = 'swap_{{ i }}';
 {% endfor %}
 
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 
 SYSTEM FLUSH LOGS query_log;
 
--- The plan is adopted when the two analyses chose the same bound.
-SELECT sum(ProfileEvents['AutoParallelReplicasApplied']) > 0
+-- The plan is adopted when the two analyses chose alike.
+SELECT splitByChar('_', log_comment)[1] AS group, sum(ProfileEvents['AutoParallelReplicasApplied']) > 0
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - toIntervalMinute(15)
   AND current_database = currentDatabase() AND type = 'QueryFinish'
-  AND log_comment LIKE 'index\\_hint\\_%'
-  AND query_id = initial_query_id;
+  AND (log_comment LIKE 'bound\\_%' OR log_comment LIKE 'swap\\_%')
+  AND query_id = initial_query_id
+GROUP BY group
+ORDER BY group;
 
 DROP TABLE t_autopr_hint_inner;
 DROP TABLE t_autopr_hint_outer;
