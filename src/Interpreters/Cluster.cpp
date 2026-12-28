@@ -72,10 +72,12 @@ bool isLoopbackHost(const String & host)
     return Poco::Net::IPAddress::tryParse(host, address) && address.isLoopback();
 }
 
+}
+
 /// The secret authenticates the queries between the servers, but it does not encrypt them and does not protect them
 /// from changes on the way. Tell the administrator when other servers of the cluster are reached without TLS.
 /// The message has no addresses: a cluster can be built inside a query, and `send_logs_level` sends the log to its client.
-void warnAboutSecretWithoutTLS(const String & cluster_name, const Cluster & cluster)
+void warnAboutClusterSecretWithoutTLS(const String & cluster_name, const Cluster & cluster)
 {
     if (cluster.getSecret().empty())
         return;
@@ -88,12 +90,11 @@ void warnAboutSecretWithoutTLS(const String & cluster_name, const Cluster & clus
 
     if (insecure_replicas != 0)
         LOG_WARNING(getLogger("Clusters"),
-            "Cluster '{}' has a `<secret>`, but {} of its replicas are not configured with `<secure>1</secure>`. "
-            "The secret authenticates the queries between the servers, but it does not encrypt them and does not protect them "
-            "from changes on the network. Use `<secure>1</secure>` if the network between the servers is not trusted",
+            "Cluster '{}' has a secret, but {} of its replicas are not configured as secure (`<secure>1</secure>` in the "
+            "configuration, `secure = 1` in `CREATE CLUSTER`). The secret authenticates the queries between the servers, but it "
+            "does not encrypt them and does not protect them from changes on the network. Use a secure connection if the "
+            "network between the servers is not trusted",
             cluster_name, insecure_replicas);
-}
-
 }
 
 /// Implementation of Cluster::Address class
@@ -435,7 +436,7 @@ void Clusters::updateClusters(const Poco::Util::AbstractConfiguration & new_conf
             }
 
             new_impl[key] = std::make_shared<Cluster>(new_config, settings, config_prefix, key);
-            warnAboutSecretWithoutTLS(key, *new_impl[key]);
+            warnAboutClusterSecretWithoutTLS(key, *new_impl[key]);
         }
     }
 

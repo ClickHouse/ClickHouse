@@ -447,6 +447,9 @@ private:
 
 using ClusterPtr = std::shared_ptr<Cluster>;
 
+/// Logs a warning if the cluster has a secret, but some of its remote replicas are reached without TLS.
+void warnAboutClusterSecretWithoutTLS(const String & cluster_name, const Cluster & cluster);
+
 
 class Clusters
 {

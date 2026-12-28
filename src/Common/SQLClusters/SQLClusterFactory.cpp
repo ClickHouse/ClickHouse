@@ -865,6 +865,7 @@ void SQLClusterFactory::createFromSQL(const ASTCreateSQLClusterQuery & query)
     /// `CLUSTER_ALREADY_EXISTS` and blocks other servers at `loadIfNot`.
     auto create_statement = resolved_query.formatWithSecretsOneLine();
     auto cluster = materializeCluster(resolved_query, context, create_statement);
+    warnAboutClusterSecretWithoutTLS(query.cluster_name, *cluster);
     /// Track the name before the cluster is persisted and published (see `reloadFromStorage`).
     stored_cluster_names.insert(query.cluster_name);
 
@@ -939,6 +940,7 @@ void SQLClusterFactory::alterFromSQL(const ASTAlterSQLClusterQuery & query)
 
     auto create_statement = create_query.formatWithSecretsOneLine();
     auto cluster = materializeCluster(create_query, context, create_statement);
+    warnAboutClusterSecretWithoutTLS(query.cluster_name, *cluster);
     /// The cluster may have been created on another replica and not yet loaded here by the background reload.
     /// Register it, so that a later reload or `DROP CLUSTER` removes it once it is gone from the metadata storage.
     /// This is done before the cluster is persisted and published (see `reloadFromStorage`).
