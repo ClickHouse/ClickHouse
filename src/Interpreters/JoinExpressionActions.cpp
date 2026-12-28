@@ -101,6 +101,8 @@ const ActionsDAG::Node * tryTrackInputColumn(const ActionsDAG::Node * node)
             if (function_name != "toNullable" && function_name != "_CAST" && function_name != "CAST")
                 return nullptr;
         }
+        else if (node->type != ActionsDAG::ActionType::ALIAS)
+            return nullptr;
 
         const ActionsDAG::Node * non_const_child = nullptr;
         for (const auto * child : node->children)

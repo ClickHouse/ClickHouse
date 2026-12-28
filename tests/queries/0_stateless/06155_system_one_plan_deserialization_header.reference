@@ -72,11 +72,13 @@ Join output with a changed type not optimized executed 0
 Join output of both sides not optimized INCORRECT_DATA
 Join output expression of one side not optimized INCORRECT_DATA
 Join input and its changed type not optimized INCORRECT_DATA
+Join arrayJoin output not optimized INCORRECT_DATA
 Join actions after join of both sides INCORRECT_DATA
 Join actions after join of both sides optimized INCORRECT_DATA
 Join output of both sides not optimized secondary INCORRECT_DATA
 Join output expression of one side not optimized secondary INCORRECT_DATA
 Join input and its changed type not optimized secondary INCORRECT_DATA
+Join arrayJoin output not optimized secondary INCORRECT_DATA
 Join actions after join of both sides secondary INCORRECT_DATA
 Join actions after join of both sides optimized secondary INCORRECT_DATA
 Set from a subquery executed 0

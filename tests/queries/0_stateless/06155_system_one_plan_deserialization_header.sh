@@ -25,7 +25,7 @@ DATABASE = E("CLICKHOUSE_DATABASE", "default")
 CLIENT = "system one plan deserialization header"
 REVISION = 54482   # pinned, so the revision-gated fields of the handshake are fixed
 VERSION = 21       # DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION, pinned so the byte layout is fixed too
-U8, U16, U64, UNNAMED_TUPLE, NULLABLE = b"\x01", b"\x02", b"\x04", b"\x1f", b"\x23"   # BinaryTypeIndex
+U8, U16, U64, ARRAY, UNNAMED_TUPLE, NULLABLE = b"\x01", b"\x02", b"\x04", b"\x1e", b"\x1f", b"\x23"   # BinaryTypeIndex
 
 
 def vu(x):
@@ -196,9 +196,9 @@ for label, nodes, outputs, left, right, sides in (
 
 # The outputs of a `Join` step must be computed from its actions after the join, and a join kind without a condition
 # must have no keys and must not be `ASOF`, also in a plan of a secondary query.
-def run_join(label, query_kind=1, sides=None, outputs=(0, 1), nodes=AB, columns=(("a", U8), ("b", U8)), **kwargs):
+def run_join(label, query_kind=1, sides=None, outputs=(0, 1), nodes=AB, columns=(("a", U8), ("b", U8)), a_type=U8, **kwargs):
     run(f"Join {label}" + (" secondary" if query_kind == 2 else ""), "Join", join(nodes, [0, 1], list(outputs), sides, **kwargs),
-        columns if outputs else [], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", [("b", U8)])],
+        columns if outputs else [], [("ReadNothing", b"", [("a", a_type)]), ("ReadNothing", b"", [("b", U8)])],
         0 if sides is None else 2, query_kind)
 run_join("Comma well-formed", kind=COMMA)
 run_join("Paste well-formed", kind=PASTE, strictness=ALL)   # `PasteJoin` runs only `ALL`
@@ -220,12 +220,15 @@ ONE_SIDE = dict(nodes=AB + [func("equals", U8, 0, 0)], outputs=[2], columns=[("e
 CHANGED_TYPE = dict(nodes=AB + [func("toNullable", NULLABLE + U8, 0)], outputs=[2, 1],
                     columns=[("toNullable(a)", NULLABLE + U8), ("b", U8)], strictness=ALL)
 REPEATED = CHANGED_TYPE | dict(outputs=[2, 0], columns=[("toNullable(a)", NULLABLE + U8), ("a", U8)])
+ARRAY_JOIN = dict(nodes=[inp("a", ARRAY + U8), inp("b", U8), b"\x03" + sb("arrayJoin(a)") + U8 + vu(1) + vu(0) + b"\x00"],
+                  outputs=[2, 1], columns=[("arrayJoin(a)", U8), ("b", U8)], a_type=ARRAY + U8, strictness=ALL)
 run_join("output of both sides", after=[0, 1], optimized=True, **BOTH_SIDES)
 run_join("output with a changed type not optimized", **CHANGED_TYPE)
 for query_kind in (1, 2):
     run_join("output of both sides not optimized", query_kind, after=[0, 1], **BOTH_SIDES)
     run_join("output expression of one side not optimized", query_kind, after=[0, 1], **ONE_SIDE)
     run_join("input and its changed type not optimized", query_kind, **REPEATED)
+    run_join("arrayJoin output not optimized", query_kind, **ARRAY_JOIN)
     run_join("actions after join of both sides", query_kind, after=[2], **BOTH_SIDES)
     run_join("actions after join of both sides optimized", query_kind, after=[2], optimized=True, **BOTH_SIDES)
 
