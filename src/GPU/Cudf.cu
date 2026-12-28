@@ -20,11 +20,76 @@
 namespace DB::GPU
 {
 
+namespace
+{
+
+/// The memory resource of cuDF and thrust: the device's memory pool, of which each allocation is counted to the query of
+/// the thread that makes it, see `QueryDeviceMemory`.
+class QueryCountedMemoryResource
+{
+public:
+    explicit QueryCountedMemoryResource(cudaMemPool_t pool) : upstream(pool) { }
+
+    __host__ void * allocate(cuda::stream_ref stream, size_t bytes, size_t alignment = rmm::CUDA_ALLOCATION_ALIGNMENT)
+    {
+        void * memory = upstream.allocate(stream, bytes, alignment);
+        try
+        {
+            deviceMemoryAllocated(memory, bytes);
+        }
+        catch (...)
+        {
+            upstream.deallocate(stream, memory, bytes, alignment);
+            throw;
+        }
+        return memory;
+    }
+
+    __host__ void deallocate(cuda::stream_ref stream, void * memory, size_t bytes, size_t alignment = rmm::CUDA_ALLOCATION_ALIGNMENT) noexcept
+    {
+        deviceMemoryFreed(memory);
+        upstream.deallocate(stream, memory, bytes, alignment);
+    }
+
+    __host__ void * allocate_sync(size_t bytes, size_t alignment = rmm::CUDA_ALLOCATION_ALIGNMENT)
+    {
+        void * memory = upstream.allocate_sync(bytes, alignment);
+        try
+        {
+            deviceMemoryAllocated(memory, bytes);
+        }
+        catch (...)
+        {
+            upstream.deallocate_sync(memory, bytes, alignment);
+            throw;
+        }
+        return memory;
+    }
+
+    __host__ void deallocate_sync(void * memory, size_t bytes, size_t alignment = rmm::CUDA_ALLOCATION_ALIGNMENT) noexcept
+    {
+        deviceMemoryFreed(memory);
+        upstream.deallocate_sync(memory, bytes, alignment);
+    }
+
+    __host__ bool operator==(const QueryCountedMemoryResource & other) const noexcept { return upstream == other.upstream; }
+    __host__ bool operator!=(const QueryCountedMemoryResource & other) const noexcept { return !(*this == other); }
+
+    friend void get_property(const QueryCountedMemoryResource &, cuda::mr::device_accessible) noexcept { }
+
+private:
+    rmm::mr::cuda_async_view_memory_resource upstream;
+};
+
+static_assert(cuda::mr::resource<QueryCountedMemoryResource>);
+
+}
+
 __host__ void setCudfMemoryPool(cudaMemPool_t pool)
 {
     guarded("making cuDF allocate from the device's memory pool", [&]
     {
-        rmm::mr::set_current_device_resource(rmm::mr::cuda_async_view_memory_resource{pool});
+        rmm::mr::set_current_device_resource(QueryCountedMemoryResource{pool});
     });
 }
 
