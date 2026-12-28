@@ -8938,12 +8938,14 @@ Skipped rows are not read, so this is not only a performance toggle: expressions
 
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
+Available since version 27.1.
+
 Possible values:
 
 - 0 - Disable
 - 1 - Enable
 )", 0, \
-        {"26.12", false, true, "New setting to toggle skipping, before reading, the granules whose values of the first primary key column cannot belong to a group that satisfies a HAVING count() lower bound of a GROUP BY on that column."}) \
+        {"27.1", false, true, "New setting to toggle skipping, before reading, the granules whose values of the first primary key column cannot belong to a group that satisfies a HAVING count() lower bound of a GROUP BY on that column."}) \
     DECLARE(Bool, query_plan_split_filter, true, R"(
 <Note>
 This is an expert-level setting which should only be used for debugging by developers. The setting may change in future in backward-incompatible ways or be removed.

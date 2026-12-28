@@ -12,6 +12,8 @@ SET query_plan_aggregation_having_prefilter = 1;
 -- An aggregation in order or past max_rows_to_group_by gets no HAVING bound.
 SET optimize_aggregation_in_order = 0;
 SET max_rows_to_group_by = 0;
+-- A descending first key column is not pruned; the setting makes every table's key descending.
+SET force_primary_key_reverse_order = 0;
 -- One part per INSERT.
 SET max_insert_threads = 1, max_block_size = 65536, min_insert_block_size_rows = 1000000, max_insert_block_size = 1000000;
 
