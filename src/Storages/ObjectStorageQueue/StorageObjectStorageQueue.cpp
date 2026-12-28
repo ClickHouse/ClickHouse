@@ -191,11 +191,10 @@ namespace
         const String & move_uri,
         const String & move_connection_string,
         const String & move_container,
-        const RemoteHostFilter & filter,
-        bool reject_user_info = true)
+        const RemoteHostFilter & filter)
     {
         if (type == ObjectStorageType::S3)
-            checkObjectStorageQueueS3MoveDestinationHost(move_uri, filter, reject_user_info);
+            checkObjectStorageQueueS3MoveDestinationHost(move_uri, filter);
         else if (type == ObjectStorageType::Azure)
             checkObjectStorageQueueAzureMoveDestinationHost(move_connection_string, move_container, filter);
     }
@@ -205,8 +204,7 @@ namespace
         ObjectStorageType type,
         const RemoteHostFilter & remote_host_filter,
         bool is_attach,
-        bool is_loading_from_existing_metadata,
-        bool is_replayed_definition)
+        bool is_loading_from_existing_metadata)
     {
         if (!is_attach && !queue_settings[ObjectStorageQueueSetting::mode].changed)
         {
@@ -282,8 +280,7 @@ namespace
                 queue_settings[ObjectStorageQueueSetting::after_processing_move_uri].value,
                 queue_settings[ObjectStorageQueueSetting::after_processing_move_connection_string].value,
                 queue_settings[ObjectStorageQueueSetting::after_processing_move_container].value,
-                remote_host_filter,
-                /* reject_user_info */ !is_replayed_definition);
+                remote_host_filter);
         }
 
         if (queue_settings[ObjectStorageQueueSetting::after_processing] == ObjectStorageQueueAction::TAG)
@@ -413,21 +410,20 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
 
     /// A stored definition is not validated again.
     const bool is_attach = !isFreshDefinition(mode);
-    /// A replayed definition (a short `ATTACH`) ignores user information in the S3 move URL: it may come from an older version.
-    validateSettings(
-        *queue_settings_,
-        type,
-        context_->getRemoteHostFilter(),
-        is_attach,
-        isLoadingFromExistingMetadata(mode),
-        configuration->ignore_url_user_info);
+    validateSettings(*queue_settings_, type, context_->getRemoteHostFilter(), is_attach, isLoadingFromExistingMetadata(mode));
+    /// A replayed definition (also a short `ATTACH`) may have user information in the S3 move URL from an older version: it is ignored.
     if (type == ObjectStorageType::S3
         && objectStorageQueueS3MoveDestinationHasUserInfo((*queue_settings_)[ObjectStorageQueueSetting::after_processing_move_uri].value))
+    {
+        if (!configuration->is_replayed_definition)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in `after_processing_move_uri`");
+
         LOG_WARNING(
             log,
             "The S3 move destination of table {} has user information. User information is not supported in an S3 URL, so it is "
             "ignored. Remove it from `after_processing_move_uri`.",
             table_id_.getNameForLogs());
+    }
 
     /// The object storage S3 client is built once here and reused by background threads, so the effective
     /// per-session credential restriction must be captured now from the CREATE query (its
@@ -1936,9 +1932,13 @@ void StorageObjectStorageQueue::checkAlterIsPossible(const AlterCommands & comma
         if (type == ObjectStorageType::Azure && !move_connection_string.empty())
             ObjectStorageQueuePostProcessor::checkAzureMoveDestination(move_connection_string, move_container);
 
+        const String move_uri = get_move_destination_value(&new_settings, "after_processing_move_uri");
+        if (type == ObjectStorageType::S3 && objectStorageQueueS3MoveDestinationHasUserInfo(move_uri))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in `after_processing_move_uri`");
+
         checkMoveDestinationHost(
             type,
-            get_move_destination_value(&new_settings, "after_processing_move_uri"),
+            move_uri,
             move_connection_string,
             move_container,
             local_context->getRemoteHostFilter());

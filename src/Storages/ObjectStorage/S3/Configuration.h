@@ -96,9 +96,6 @@ struct S3StorageParsedArguments : private StorageParsedArguments
     /// and the bucket is validated by the GCS naming rules rather than the S3 ones.
     bool recognize_gcs_virtual_hosted_urls = false;
 
-    /// See `StorageObjectStorageConfiguration::ignore_url_user_info`.
-    bool ignore_url_user_info = false;
-
     /// Key-value arguments that a derived configuration reads itself after `fromAST`, accepted on top of the `s3` ones.
     std::span<const std::string_view> extra_key_value_argument_names;
 

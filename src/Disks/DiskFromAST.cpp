@@ -46,15 +46,15 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
-/// A custom disk loaded from existing metadata may have ignored user information in its S3 endpoint.
-/// New SQL may not use such a disk, because new SQL may not have user information in an S3 URL.
+/// New SQL may not have user information in an S3 URL, so it may not make a custom disk with it in the endpoint,
+/// or use such a disk loaded from existing metadata.
 static void checkNoIgnoredS3UserInfo([[maybe_unused]] ObjectStoragePtr storage)
 {
 #if USE_AWS_S3
     while (auto inner = storage->getUnderlying())
         storage = std::move(inner);
-    if (const auto * s3_storage = dynamic_cast<const S3ObjectStorage *>(storage.get()); s3_storage && s3_storage->getURI().user_info_ignored)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
+    if (const auto * s3_storage = dynamic_cast<const S3ObjectStorage *>(storage.get()); s3_storage)
+        s3_storage->getURI().checkNoUserInfo();
 #endif
 }
 
@@ -307,19 +307,13 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
             checkCustomDiskRemoteHosts(wrapped->second, context);
             checkBackendsSourceAccess(wrapped->second, context);
         }
-        /// A stored definition may have user information in an S3 endpoint from an older version: it is ignored.
         auto result = DiskFactory::instance().create(
-            disk_name,
-            *config,
-            /* config_path */ "",
-            context,
-            disks_map,
-            /* attach */ attach,
-            /* custom_disk */ true,
-            /* skip_types */ {},
-            /* ignore_url_user_info */ stored_definition);
+            disk_name, *config, /* config_path */"", context, disks_map, /* attach */attach, /* custom_disk */true);
         /// Mark that disk can be used without storage policy.
         result->markDiskAsCustom(disk_settings_hash, uses_server_credentials || wraps_server_credentials, std::move(named_collections));
+        /// Before the disk is registered: a rejected disk must not occupy its name.
+        if (check_remote_hosts)
+            checkCustomDiskRemoteHosts(result, context);
         return result;
     });
 
@@ -348,7 +342,7 @@ static std::vector<std::pair<size_t, std::string>> getOrCreateCustomDisk(
             , disk_name);
 
     /// A reused disk was checked against an older `remote_url_allow_hosts` or only warned about on load, so check the
-    /// disks it holds, not those its definition names now. For a disk created just now this repeats the factory check.
+    /// disks it holds, not those its definition names now. For a disk created just now this repeats the check above.
     if (check_remote_hosts)
         checkCustomDiskRemoteHosts(disk, context);
 

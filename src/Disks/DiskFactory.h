@@ -32,8 +32,7 @@ public:
         ContextPtr context,
         const DisksMap & map,
         bool attach,
-        bool custom_disk,
-        bool ignore_url_user_info)>;
+        bool custom_disk)>;
 
     static DiskFactory & instance();
 
@@ -45,8 +44,6 @@ public:
     /// Returns the embedded documentation for a disk type (empty if none was registered).
     [[nodiscard]] Documentation getDocumentation(const String & disk_type) const;
 
-    /// With `ignore_url_user_info`, user information in an S3 endpoint of a custom disk is ignored, not rejected:
-    /// for a stored definition (a short `ATTACH`), which may have it from an older version.
     [[nodiscard]] DiskPtr create(
         const String & name,
         const Poco::Util::AbstractConfiguration & config,
@@ -55,8 +52,7 @@ public:
         const DisksMap & map,
         bool attach = false,
         bool custom_disk = false,
-        const std::unordered_set<String> & skip_types = {},
-        bool ignore_url_user_info = false) const;
+        const std::unordered_set<String> & skip_types = {}) const;
 
     /// Apply a reloaded configuration to a disk that already exists, and report the elements of its
     /// definition that nothing reads. The reload does not go through `create`, so the check is done

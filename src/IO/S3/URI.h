@@ -42,19 +42,22 @@ struct URI
 
     bool is_virtual_hosted_style = false;
 
-    /// The URL had user information, and the constructor ignored it (only with `reject_user_info = false`).
+    /// The URL had user information. S3 URLs do not support it, so the constructor removed it from `uri`, `uri_str` and `endpoint`.
     bool user_info_ignored = false;
 
     URI() = default;
-    /// S3 URLs do not support user information. With `reject_user_info` such a URL throws. Without it, the user
-    /// information is ignored: for definitions stored before this check, so that they still load.
+    /// Ignores user information in the URL (see `user_info_ignored`). Code that takes a URL from a new query must reject it with
+    /// `checkNoUserInfo`. A definition stored by an older version may have it, and must still load.
     explicit URI(
         std::string_view uri_,
         bool allow_archive_path_syntax = false,
         bool keep_presigned_query_parameters = true,
         S3UriStyle uri_style = S3UriStyle::AUTO,
-        bool validate_bucket_name = true,
-        bool reject_user_info = true);
+        bool validate_bucket_name = true);
+
+    /// Throws `BAD_ARGUMENTS` if the URL had user information.
+    void checkNoUserInfo() const;
+
     void addRegionToURI(std::string_view region);
 
     /// Allowed by an <s3_bucket> entry for the endpoint and bucket, or by a <host>/<host_regexp> entry for the host.

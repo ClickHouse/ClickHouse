@@ -89,7 +89,6 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
 
     auto configuration = std::make_shared<Configuration>();
     configuration->is_replayed_definition = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
-    configuration->ignore_url_user_info = configuration->is_replayed_definition;
     /// Parse with the create context so a `SETTINGS s3_allow_server_credentials_in_user_queries = 1` on the
     /// `CREATE` is honored (see `StorageS3Configuration::fromAST`); the processing context stays global below.
     StorageObjectStorageConfiguration::initialize(*configuration, args.engine_args, args.getLocalContext(), false, &args.table_id);

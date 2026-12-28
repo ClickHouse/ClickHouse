@@ -73,9 +73,10 @@ TEST(IOTestS3URI, UserInfoIsRejected)
 
     const auto rejected = [](const std::string & url, S3UriStyle style)
     {
+        const S3::URI uri(url, /* allow_archive_path_syntax */ false, /* keep_presigned_query_parameters */ true, style);
         try
         {
-            const S3::URI uri(url, /* allow_archive_path_syntax */ false, /* keep_presigned_query_parameters */ true, style);
+            uri.checkNoUserInfo();
             FAIL() << "accepted " << url << " with the endpoint " << uri.endpoint;
         }
         catch (const Exception & e)
@@ -104,26 +105,15 @@ TEST(IOTestS3URI, UserInfoIsRejected)
     rejected("s3://usr@@bucket-name/key", S3UriStyle::AUTO);
 }
 
-/// A definition stored before the check may have user information. Without `reject_user_info` it is ignored.
-TEST(IOTestS3URI, UserInfoInStoredDefinition)
+/// The constructor ignores user information: a definition stored by an older version may have it.
+TEST(IOTestS3URI, UserInfoIsIgnored)
 {
     using namespace DB;
-
-    const auto parse = [](const std::string & url)
-    {
-        return S3::URI(
-            url,
-            /* allow_archive_path_syntax */ false,
-            /* keep_presigned_query_parameters */ true,
-            S3UriStyle::AUTO,
-            /* validate_bucket_name */ true,
-            /* reject_user_info */ false);
-    };
 
     /// `uri_str` loses the user information too: a new parse of it gives the same endpoint, bucket and key as `uri`.
     const auto ignored = [&](const std::string & url)
     {
-        const auto uri = parse(url);
+        const S3::URI uri(url);
         EXPECT_TRUE(uri.user_info_ignored) << url;
         EXPECT_EQ(uri.uri.getUserInfo(), "") << url;
         EXPECT_FALSE(std::string_view(uri.uri_str).contains("pw")) << url;
@@ -160,8 +150,9 @@ TEST(IOTestS3URI, UserInfoInStoredDefinition)
     EXPECT_EQ(encoded_query.key, "k.csv?versionId=7");
     EXPECT_EQ(encoded_query.version_id, "");
 
-    const auto clean = parse("http://minio1:9001/root/key");
+    const S3::URI clean("http://minio1:9001/root/key");
     EXPECT_FALSE(clean.user_info_ignored);
+    EXPECT_NO_THROW(clean.checkNoUserInfo());
     EXPECT_EQ(std::string_view(clean.uri_str), "http://minio1:9001/root/key");
 }
 

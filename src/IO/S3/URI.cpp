@@ -103,12 +103,7 @@ bool authorityHasAt(std::string_view url)
 }
 
 URI::URI(
-    std::string_view uri_,
-    bool allow_archive_path_syntax,
-    bool keep_presigned_query_parameters,
-    S3UriStyle uri_style,
-    bool validate_bucket_name,
-    bool reject_user_info)
+    std::string_view uri_, bool allow_archive_path_syntax, bool keep_presigned_query_parameters, S3UriStyle uri_style, bool validate_bucket_name)
 {
     /// Case when AWS Private Link Interface is being used
     /// E.g. (bucket.vpce-07a1cd78f1bd55c5f-j3a3vg6w.s3.us-east-1.vpce.amazonaws.com/bucket-name/key)
@@ -173,9 +168,6 @@ URI::URI(
     has_user_info = has_user_info || !uri.getUserInfo().empty();
     if (has_user_info)
     {
-        /// Do not put the URL into the message, because it contains a secret.
-        if (reject_user_info)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
         uri.setUserInfo("");
         /// A new parse of `uri_str` must give the same endpoint, bucket and key as `uri`.
         uri_str = uri.toString();
@@ -219,6 +211,13 @@ URI::URI(
     if (validate_bucket_name)
         validateBucket(bucket, uri);
     validateKey(key, uri);
+}
+
+void URI::checkNoUserInfo() const
+{
+    /// Do not put the URL into the message, because it contained a secret.
+    if (user_info_ignored)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "User information is not supported in an S3 URL");
 }
 
 std::string URI::applySchemeMapper(const std::string & url)

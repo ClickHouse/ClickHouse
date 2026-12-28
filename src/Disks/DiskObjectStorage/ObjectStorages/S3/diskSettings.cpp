@@ -107,24 +107,10 @@ std::unique_ptr<S3::Client> getClient(
     bool is_replayed_definition)
 
 {
-    return getClient(
-        getClientURI(endpoint, settings.auth_settings[S3AuthSetting::uri_style]),
-        settings,
-        context,
-        for_disk_s3,
-        std::move(opt_disk_name),
-        std::move(refresh_credentials_callback),
-        is_loading_from_existing_metadata,
-        force_anonymous_load_fallback,
-        is_replayed_definition);
-}
-
-S3::URI getClientURI(const std::string & endpoint, S3UriStyle uri_style, bool reject_user_info)
-{
-    S3::URI url(endpoint, false, true, uri_style, /* validate_bucket_name */ true, reject_user_info);
+    auto url = S3::URI(endpoint, false, true, settings.auth_settings[S3AuthSetting::uri_style]);
     if (!url.key.ends_with('/'))
         url.key.push_back('/');
-    return url;
+    return getClient(url, settings, context, for_disk_s3, std::move(opt_disk_name), std::move(refresh_credentials_callback), is_loading_from_existing_metadata, force_anonymous_load_fallback, is_replayed_definition);
 }
 
 std::unique_ptr<S3::Client>

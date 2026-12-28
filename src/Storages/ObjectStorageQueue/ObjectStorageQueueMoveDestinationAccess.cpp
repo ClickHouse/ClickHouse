@@ -98,21 +98,13 @@ AccessRightsElements getAzureQueueMoveDestinationAccess(const SettingsChanges & 
 
 void checkObjectStorageQueueS3MoveDestinationHost(
     const String & move_uri,
-    const RemoteHostFilter & filter,
-    bool reject_user_info)
+    const RemoteHostFilter & filter)
 {
 #if USE_AWS_S3
     if (!move_uri.empty())
-        S3::URI(
-            move_uri,
-            /* allow_archive_path_syntax */ false,
-            /* keep_presigned_query_parameters */ true,
-            S3UriStyle::AUTO,
-            /* validate_bucket_name */ true,
-            reject_user_info)
-            .checkRemoteHostFilter(filter);
+        S3::URI(move_uri).checkRemoteHostFilter(filter);
 #else
-    UNUSED(move_uri, filter, reject_user_info);
+    UNUSED(move_uri, filter);
 #endif
 }
 
@@ -123,14 +115,7 @@ bool objectStorageQueueS3MoveDestinationHasUserInfo(const String & move_uri)
         return false;
     try
     {
-        return S3::URI(
-                   move_uri,
-                   /* allow_archive_path_syntax */ false,
-                   /* keep_presigned_query_parameters */ true,
-                   S3UriStyle::AUTO,
-                   /* validate_bucket_name */ true,
-                   /* reject_user_info */ false)
-            .user_info_ignored;
+        return S3::URI(move_uri).user_info_ignored;
     }
     catch (const Exception &)
     {

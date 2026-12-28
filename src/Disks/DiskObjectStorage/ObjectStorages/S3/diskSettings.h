@@ -15,9 +15,6 @@
 namespace DB
 {
 
-/// The URI that `getClient(endpoint, ...)` uses: its key ends with '/'. See `S3::URI` for `reject_user_info`.
-S3::URI getClientURI(const std::string & endpoint, S3UriStyle uri_style, bool reject_user_info = true);
-
 std::unique_ptr<S3::Client> getClient(
     const std::string & endpoint,
     const S3Settings & settings,

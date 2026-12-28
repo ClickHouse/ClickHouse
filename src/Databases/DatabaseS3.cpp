@@ -78,6 +78,7 @@ bool DatabaseS3::checkUrl(const std::string & url, ContextPtr context_, bool thr
     try
     {
         S3::URI uri(url);
+        uri.checkNoUserInfo();
         uri.checkRemoteHostFilter(context_->getGlobalContext()->getRemoteHostFilter());
     }
     catch (...)

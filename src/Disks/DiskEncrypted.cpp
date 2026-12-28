@@ -453,8 +453,7 @@ void registerDiskEncrypted(DiskFactory & factory, bool global_skip_access_check)
         ContextPtr context,
         const DisksMap & map,
         bool attach,
-        bool custom_disk,
-        bool /* ignore_url_user_info */) -> DiskPtr
+        bool custom_disk) -> DiskPtr
     {
         bool skip_access_check = config.getBool(config_prefix + ".skip_access_check", false) || global_skip_access_check;
 

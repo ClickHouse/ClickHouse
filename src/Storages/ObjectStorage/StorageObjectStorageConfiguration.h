@@ -174,7 +174,7 @@ public:
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
 
-    /// True if the URL had user information and `ignore_url_user_info` made it ignored (only S3 URLs).
+    /// True if the URL had user information, which was ignored (only S3 URLs). `initialize` rejects it in a new definition.
     [[nodiscard]] virtual bool isURLUserInfoIgnored() const { return false; }
     [[nodiscard]] virtual bool isIcebergConfiguration() const { return false; }
     [[nodiscard]] virtual bool isDeltaLakeConfiguration() const { return false; }
@@ -470,10 +470,6 @@ public:
     /// Set by the storage when the table definition is replayed from stored metadata (see `isReplayedTableDefinition`):
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
-
-    /// Set for a definition replayed from stored metadata: an S3 URL with user information is ignored with a warning, not rejected.
-    /// A named collection gives its URL at each load, so this also applies to a URL that `ALTER NAMED COLLECTION` set later.
-    bool ignore_url_user_info = false;
 
     /// Set when the object storage is made for a table: a table engine, or `CREATE TABLE ... AS f(...)`.
     /// Unlike the one of a table function that a query calls, it is used by other sessions and is made again

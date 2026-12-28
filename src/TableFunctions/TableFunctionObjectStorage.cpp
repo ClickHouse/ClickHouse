@@ -474,7 +474,6 @@ public:
         else
             configuration = std::make_shared<StorageS3Configuration>();
 
-        configuration->ignore_url_user_info = arguments_from_stored_definition;
         configuration->arguments_from_stored_definition = arguments_from_stored_definition;
         StorageObjectStorageConfiguration::initialize(*configuration, args, context, /* with_structure */ true);
     }

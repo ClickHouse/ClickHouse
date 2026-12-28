@@ -28,15 +28,15 @@ AccessRightsElements getAzureQueueMoveDestinationAccess(const SettingsChanges & 
 
 /// Throws `UNACCEPTABLE_URL` if `remote_url_allow_hosts` does not allow the destination of a move to another S3 bucket.
 /// The move builds its client directly, so the destination never passes `StorageS3Configuration::check`.
-/// Does nothing when `move_uri` is empty. Without `reject_user_info`, user information in `move_uri` is ignored (see `S3::URI`).
-void checkObjectStorageQueueS3MoveDestinationHost(const String & move_uri, const RemoteHostFilter & filter, bool reject_user_info = true);
+/// Does nothing when `move_uri` is empty.
+void checkObjectStorageQueueS3MoveDestinationHost(const String & move_uri, const RemoteHostFilter & filter);
 
 /// The same for a move to another Azure container (see `StorageAzureConfiguration::check`).
 /// Does nothing when `move_connection_string` is empty.
 void checkObjectStorageQueueAzureMoveDestinationHost(
     const String & move_connection_string, const String & move_container, const RemoteHostFilter & filter);
 
-/// Whether `move_uri` has user information, which a definition stored before S3 URLs rejected it may have. Does not throw.
+/// Whether `move_uri` has user information. It is ignored (see `S3::URI`), so a new definition with it must be rejected. Does not throw.
 bool objectStorageQueueS3MoveDestinationHasUserInfo(const String & move_uri);
 
 }
