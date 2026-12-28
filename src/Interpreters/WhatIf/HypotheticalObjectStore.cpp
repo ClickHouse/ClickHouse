@@ -1,5 +1,6 @@
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Common/Exception.h>
 
