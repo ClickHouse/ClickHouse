@@ -6285,8 +6285,11 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
     /// `attaching_` directories, so it has to run before `renamed_parts` renames them back.
     /// Armed only under `leader_election`; for every other table it records nothing.
     DetachedNamespaceRollback detached_rollback(*this, leader_election_ptr != nullptr, admission_epoch);
-    MutableDataPartsVector loaded_parts
-        = tryLoadPartsToAttach(command, local_context, renamed_parts, admission_epoch, &detached_rollback);
+    /// An attached part gets a data version newer than every mutation, so no pending mutation applies to it.
+    /// That is why a `RENAME COLUMN` made while the part was detached is lost (#123956); fixing it means passing `true` here.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, local_context, renamed_parts, /* check_simple_aggregate_functions */ true,
+        /* pending_metadata_mutations_apply */ false, admission_epoch, &detached_rollback);
 
     if (loaded_parts.empty())
     {
