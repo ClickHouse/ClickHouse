@@ -84,9 +84,11 @@ SELECT count(), uniqExact(bytes) FROM sizes;
 
 -- Two stars with long thin spikes: already a grid whose root is divided takes more than the budget, so the grid is a single cell.
 CREATE TABLE stars (key Array(Array(Array(Tuple(Float64, Float64)))), name String) ENGINE = Memory;
-INSERT INTO stars
+-- ast_fuzzer_runs = 0: the Stress test's fuzzer can change these rows into polygons whose grid takes minutes to build,
+-- and this version cannot stop a dictionary load.
+INSERT INTO stars SETTINGS ast_fuzzer_runs = 0
 SELECT [[arrayMap(k -> (if(k % 2 = 0, 1000., 1.) * cos(2 * pi() * k / 10000), if(k % 2 = 0, 1000., 1.) * sin(2 * pi() * k / 10000)), range(10000))]], 'a';
-INSERT INTO stars
+INSERT INTO stars SETTINGS ast_fuzzer_runs = 0
 SELECT [[arrayMap(k -> (if(k % 2 = 0, 500., 0.5) * cos(2 * pi() * (k + 0.5) / 10000), if(k % 2 = 0, 500., 0.5) * sin(2 * pi() * (k + 0.5) / 10000)), range(10000))]], 'b';
 
 CREATE DICTIONARY stars_cell (key Array(Array(Array(Tuple(Float64, Float64)))), name String) PRIMARY KEY key
