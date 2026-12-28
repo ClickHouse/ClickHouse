@@ -750,9 +750,9 @@ public:
     /// for the conditions of a deserialized plan.
     static bool dependsOnJoinRuntimeFilter(const Node * condition);
 
-    /// Removes the conjuncts that use a join runtime filter from the filter column.
-    /// Returns `false` if there are no other conjuncts, and then the step must not filter anymore.
-    bool removeJoinRuntimeFilterConditions(const std::string & filter_name, bool removes_filter);
+    /// Removes the conjuncts that use a join runtime filter from the filter column, the output `filter_output`.
+    /// Returns whether there are no other conjuncts: the filter column is unchanged then, and the step must not filter anymore.
+    bool removeJoinRuntimeFilterConditions(size_t filter_output, bool removes_filter);
 
     [[nodiscard]] UInt64 getHash() const;
     /// `build_independent` leaves out anything that differs between two builds of the same query -

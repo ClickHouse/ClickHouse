@@ -1584,14 +1584,14 @@ QueryPlan QueryPlan::cloneSubtreeForShipping(Node * subplan_root, const QueryPla
     for (auto & node : result.nodes)
     {
         auto * filter_step = typeid_cast<FilterStep *>(node.step.get());
-        if (!filter_step)
+        if (!filter_step || !filter_step->removeJoinRuntimeFilterConditions())
             continue;
 
-        auto & expression = filter_step->getExpression();
-        if (expression.removeJoinRuntimeFilterConditions(filter_step->getFilterColumnName(), filter_step->removesFilterColumn()))
-            continue;
-
-        auto expression_step = std::make_unique<ExpressionStep>(filter_step->getInputHeaders().front(), std::move(expression));
+        /// There is nothing to filter by, but the step can still compute columns.
+        auto actions = filter_step->takeExpressionWithoutFilter();
+        if (filter_step->removesFilterColumn())
+            actions.dag.removeUnusedActions(false);
+        auto expression_step = std::make_unique<ExpressionStep>(filter_step->getInputHeaders().front(), std::move(actions));
         expression_step->setStepDescription(*filter_step);
         node.step = std::move(expression_step);
     }

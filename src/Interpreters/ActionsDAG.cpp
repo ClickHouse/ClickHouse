@@ -4877,19 +4877,17 @@ bool ActionsDAG::dependsOnJoinRuntimeFilter(const Node * condition)
     return anyReachableNode({condition}, [](const Node * node) { return node->is_runtime_filter_id; });
 }
 
-bool ActionsDAG::removeJoinRuntimeFilterConditions(const std::string & filter_name, bool removes_filter)
+bool ActionsDAG::removeJoinRuntimeFilterConditions(size_t filter_output, bool removes_filter)
 {
-    Node * predicate = const_cast<Node *>(&findInOutputs(filter_name));
+    Node * predicate = const_cast<Node *>(outputs.at(filter_output));
     if (!dependsOnJoinRuntimeFilter(predicate))
-        return true;
+        return false;
 
     /// The filter column can be an alias of the conjunction.
     auto conditions = extractConjunctionAtomsInWrittenOrder(predicate->getWithoutAlias());
     std::erase_if(conditions, dependsOnJoinRuntimeFilter);
 
-    const bool has_other_conditions = !conditions.empty();
-    removeUnusedConjunctions(std::move(conditions), predicate, removes_filter);
-    return has_other_conditions;
+    return removeUnusedConjunctions(std::move(conditions), predicate, removes_filter);
 }
 
 bool ActionsDAG::removeUnusedConjunctions(NodeRawConstPtrs rejected_conjunctions, Node * predicate, bool removes_filter)
