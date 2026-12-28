@@ -838,6 +838,8 @@ bool KeeperContext::isOperationSupported(Coordination::OpNum operation) const
             return feature_flags.isEnabled(KeeperFeatureFlag::TRY_REMOVE);
         case Coordination::OpNum::EnablePipelinedRequests:
             return feature_flags.isEnabled(KeeperFeatureFlag::PIPELINED_REQUESTS);
+        case Coordination::OpNum::Increment:
+            return feature_flags.isEnabled(KeeperFeatureFlag::INCREMENT);
         case Coordination::OpNum::SetWatch:
         case Coordination::OpNum::SetWatch2:
         case Coordination::OpNum::AddWatch:
