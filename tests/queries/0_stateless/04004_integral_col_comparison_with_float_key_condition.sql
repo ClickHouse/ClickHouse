@@ -243,6 +243,8 @@ SELECT count() FROM test_nullable_uint8_second_key WHERE a >= 2 AND b = 2.5 SETT
 SELECT count() FROM test_nullable_uint8_second_key WHERE _part_offset >= 1 AND b != 2.5 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, use_query_condition_cache = 0;
 SELECT count() FROM test_nullable_uint8_second_key WHERE _part_offset >= 1 AND b > -1.0 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, use_query_condition_cache = 0;
 SELECT count() FROM test_nullable_uint8_second_key WHERE _part_offset >= 1 AND b != 2.5 SETTINGS optimize_use_implicit_projections = 0, use_query_condition_cache = 0;
+-- Without exact ranges, the folded comparison keeps the binary search of the index analysis
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT a FROM test_nullable_uint8_second_key WHERE a >= 2 AND b != 2.5 SETTINGS optimize_use_implicit_projections = 0, use_query_condition_cache = 0) WHERE explain ILIKE '%Search Algorithm%';
 
 DROP TABLE IF EXISTS test_int64_2pow53;
 CREATE TABLE test_int64_2pow53 (uid Int64) ENGINE = MergeTree ORDER BY uid SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
