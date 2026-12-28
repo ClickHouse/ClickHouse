@@ -34,6 +34,9 @@
 -- iceberg: the same for a partition value, which this filter takes from the manifest
 a
 a
+-- iceberg: a date clamped to a DateTime64 is the same midnight in a file, in a partition value and after a schema change
+2262-04-11 00:00:00.000000000	['2024-01-02 00:00:00.000000000',NULL,'2262-04-11 00:00:00.000000000']
+2262-04-11 00:00:00.000000000	['2024-01-02 00:00:00.000000000',NULL,'2262-04-11 00:00:00.000000000']
 -- iceberg: a declaration differing only in nullability still prunes manifest entries
 1
 -- iceberg: a declaration differing only in low cardinality still prunes manifest entries
@@ -69,3 +72,9 @@ a
 7	84	('84','unknown-label')
 7
 7
+-- iceberg: a partition value reaches a field of a struct declared Nullable, unless the struct is NULL
+7	('fr','unknown-city',(84,'unknown-label'))	fr	(84,'unknown-label')
+11	\N	\N	\N
+7
+11
+8	('it','rome',(12,'unknown-label'))

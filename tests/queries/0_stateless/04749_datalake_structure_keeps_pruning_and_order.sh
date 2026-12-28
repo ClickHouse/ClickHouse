@@ -140,6 +140,12 @@ INSERT INTO ice30 VALUES ('2200-01-01', 'a');
 SELECT s FROM icebergLocal('${ICE}30/', 'Parquet', 'd Date, s String') PREWHERE d = '2149-06-06' SETTINGS parallel_replicas_for_cluster_engines = 0; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT s FROM icebergLocal('${ICE}30/', 'Parquet', 'd Date, s String') PREWHERE d = '2149-06-06' SETTINGS date_time_overflow_behavior = 'saturate', parallel_replicas_for_cluster_engines = 0;
 SELECT s FROM icebergLocal('${ICE}30/', 'Parquet', 'd Date32, s String') PREWHERE d = '2200-01-01' SETTINGS parallel_replicas_for_cluster_engines = 0;
+SELECT '-- iceberg: a date clamped to a DateTime64 is the same midnight in a file, in a partition value and after a schema change';
+CREATE TABLE ice31 (d Date32, arr Array(Nullable(Date32))) ENGINE = IcebergLocal('${ICE}31/', 'Parquet') PARTITION BY d;
+INSERT INTO ice31 VALUES ('2299-01-01', ['2024-01-02', NULL, '2299-01-01']);
+SELECT d, arr FROM icebergLocal('${ICE}31/', 'Parquet', 'd DateTime64(9, \'UTC\'), arr Array(Nullable(DateTime64(9, \'UTC\')))') PREWHERE d = '2262-04-11 00:00:00' SETTINGS date_time_overflow_behavior = 'saturate', parallel_replicas_for_cluster_engines = 0;
+ALTER TABLE ice31 ADD COLUMN extra Nullable(String);
+SELECT d, arr FROM icebergLocal('${ICE}31/', 'Parquet', 'd DateTime64(9, \'UTC\'), arr Array(Nullable(DateTime64(9, \'UTC\')))') PREWHERE d = '2262-04-11 00:00:00' SETTINGS date_time_overflow_behavior = 'saturate', parallel_replicas_for_cluster_engines = 0;
 SQL
 
 # Withholding manifest pruning is invisible in the values, so the only oracle for keeping it is the
@@ -266,10 +272,18 @@ SQL
 # store. The table location is relative, so the queries run from the directory that has this path.
 MIXED=data/persistent/partition_values_missing_edge_cases/default/mixed
 DECLARED="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Tuple(country Nullable(String), city Nullable(String), geo Tuple(code Nullable(String), label Nullable(String)))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
+ADDRESS="Nullable(Tuple(country Nullable(String), city LowCardinality(Nullable(String)), geo Nullable(Tuple(code Nullable(Int64), label Nullable(String)))))"
+NULLABLE="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address ${ADDRESS}', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
+INNER_NULLABLE="icebergLocal('${MIXED}', 'Parquet', 'id Int64, address Tuple(country Nullable(String), city Nullable(String), geo Nullable(Tuple(code Nullable(Int64), label Nullable(String))))', SETTINGS iceberg_metadata_file_path = 'metadata/final.metadata.json')"
 cd "${CUR_DIR}/data_iceberg/duckdb" && ${CLICKHOUSE_LOCAL} -q "
 SELECT '-- iceberg: a partition value of a struct field is converted to the declared type of the field';
 SELECT id, address.geo.code, address.geo FROM ${DECLARED} WHERE id IN (4, 5, 7) ORDER BY id;
 SELECT id FROM ${DECLARED} WHERE address.geo.code < '9' AND id = 7 SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SELECT id FROM ${DECLARED} WHERE address.geo.code < '9' AND id = 7 SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
+SELECT '-- iceberg: a partition value reaches a field of a struct declared Nullable, unless the struct is NULL';
+SELECT id, address, address.country, address.geo FROM ${NULLABLE} WHERE _file IN ('missing-struct.parquet', 'missing-null-struct.parquet') ORDER BY id;
+SELECT id FROM ${NULLABLE} PREWHERE tupleElement(assumeNotNull(address), 'country') = 'fr' WHERE _file = 'missing-struct.parquet';
+SELECT id FROM ${NULLABLE} PREWHERE toString(tuple(address)) = '(NULL)' WHERE _file = 'missing-null-struct.parquet';
+SELECT id, address FROM ${INNER_NULLABLE} WHERE _file = 'missing-inner-struct.parquet';
 "
-rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28" "${ICE}29" "${ICE}30"
+rm -rf "${PAIMONP}" "${PAIMONP}_renamed" "${NEST}" "${ICE}13" "${ICE}15" "${ICE}22" "${ICE}23" "${ICE}24" "${ICE}27" "${ICE}28" "${ICE}29" "${ICE}30" "${ICE}31"

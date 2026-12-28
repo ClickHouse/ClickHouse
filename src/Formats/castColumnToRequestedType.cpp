@@ -14,10 +14,13 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <Functions/DateTimeTransforms.h>
 #include <Interpreters/castColumn.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/quoteString.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -92,6 +95,18 @@ DataTypePtr getRangeCheckedType(const DataTypePtr & from, const DataTypePtr & to
     return nullptr;
 }
 
+/// Clamps the days of a `Date32` column to those whose midnight the `DateTime64` type `to` can hold.
+ColumnPtr clampDays(const ColumnPtr & column, const DataTypeDateTime64 & to)
+{
+    const auto [min_day, max_day]
+        = getDateTime64DayNumRange(DecimalUtils::scaleMultiplier<DateTime64::NativeType>(to.getScale()), to.getTimeZone());
+    auto clamped = IColumn::mutate(column);
+    auto * nullable = typeid_cast<ColumnNullable *>(clamped.get());
+    for (auto & day : assert_cast<ColumnInt32 &>(nullable ? nullable->getNestedColumn() : *clamped).getData())
+        day = std::clamp(day, min_day, max_day);
+    return clamped;
+}
+
 /// Prepares `from` for the cast to `to`: the value of a NULL row is never converted, the row gets the default of `to`.
 ColumnWithTypeAndName prepareForCast(
     ColumnWithTypeAndName from,
@@ -109,6 +124,12 @@ ColumnWithTypeAndName prepareForCast(
         from = {castColumn(from, type, InternalCastSettings{.throw_on_date_time_overflow = true}), type, from.name};
         if (type->equals(*to))
             return from;
+    }
+    if (settings.clamp_date_to_midnight && isDate32(removeNullable(from.type)))
+    {
+        const auto target_type = removeNullable(removeLowCardinality(to));
+        if (const auto * date_time_64 = typeid_cast<const DataTypeDateTime64 *>(target_type.get()))
+            from.column = clampDays(from.column, *date_time_64);
     }
 
     const bool to_can_be_null = isNullableOrLowCardinalityNullable(to);

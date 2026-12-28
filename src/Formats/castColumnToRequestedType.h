@@ -25,6 +25,8 @@ struct RequestedTypeCastSettings
     bool check_conversion_from_numbers_to_enum = true;
     /// A `Date32` value that a requested `Date`, `DateTime` or `DateTime64` cannot hold throws. Otherwise it is clamped.
     bool check_date_range = false;
+    /// For a `DateTime64` it is clamped to a midnight, as the format readers do it, and not to the last tick.
+    bool clamp_date_to_midnight = false;
     /// The same for a `DateTime64` value that the requested `DateTime64` cannot hold; for a `Date` or `DateTime`, `DateTime64(9)`.
     bool check_timestamp_range = false;
     /// The format settings of the reader, to parse a `String` with, e.g. into a `JSON` column.

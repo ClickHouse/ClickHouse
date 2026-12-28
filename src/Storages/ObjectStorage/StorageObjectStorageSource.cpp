@@ -27,6 +27,7 @@
 #include <Formats/FormatParserSharedResources.h>
 #include <Formats/castColumnToRequestedType.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/if.h>
 #include <Functions/tuple.h>
 #include <Functions/indexHint.h>
 #include <IO/Archives/ArchiveUtils.h>
@@ -698,12 +699,14 @@ struct IdentitySubstitution
 
 using IdentitySubstitutions = std::vector<IdentitySubstitution>;
 
-/// Whether `path` addresses a named tuple element at every level of `type`.
+/// Whether `path` addresses an element of a named tuple, possibly Nullable, at every level of `type`.
 static bool identityPathIsAddressable(const IDataType & type, const Names & path)
 {
     const IDataType * current = &type;
     for (const auto & segment : path)
     {
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(current))
+            current = nullable_type->getNestedType().get();
         const auto * tuple_type = typeid_cast<const DataTypeTuple *>(current);
         if (!tuple_type || !tuple_type->hasExplicitNames())
             return false;
@@ -798,7 +801,9 @@ static const ActionsDAG::Node & addIdentityElementReplacement(
     if (path.empty())
         return addIdentityPartitionConstant(dag, node.result_name, substitution, node.result_type, cast_settings);
 
-    const auto & tuple_type = assert_cast<const DataTypeTuple &>(*node.result_type);
+    const bool is_nullable = node.result_type->isNullable();
+    const auto & tuple = is_nullable ? dag.addFunction(FunctionFactory::instance().get("assumeNotNull", nullptr), {&node}, {}) : node;
+    const auto & tuple_type = assert_cast<const DataTypeTuple &>(*tuple.result_type);
     const size_t position = tuple_type.getPositionByName(path.front());
     const Names deeper(path.begin() + 1, path.end());
     auto tuple_element_builder = FunctionFactory::instance().get("tupleElement", nullptr);
@@ -811,15 +816,27 @@ static const ActionsDAG::Node & addIdentityElementReplacement(
         auto element_name_type = make_intrusive<DataTypeString>();
         const auto & element_name_constant
             = dag.addColumn(element_name_type->createColumnConst(1, element_name), element_name_type, "'" + element_name + "'");
-        const auto & element = dag.addFunction(tuple_element_builder, {&node, &element_name_constant}, {});
+        const auto & element = dag.addFunction(tuple_element_builder, {&tuple, &element_name_constant}, {});
         elements.push_back(
             i == position ? &addIdentityElementReplacement(dag, element, deeper, substitution, cast_settings) : &element);
     }
 
-    /// A directly constructed `FunctionTuple` yields an unnamed tuple, so this cast matches elements by position.
     FunctionOverloadResolverPtr tuple_builder = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
-    const auto & rebuilt = dag.addFunction(tuple_builder, std::move(elements), {});
-    return dag.addCast(rebuilt, node.result_type, node.result_name, nullptr);
+    const auto * result = &dag.addFunction(tuple_builder, std::move(elements), {});
+
+    /// A non-NULL value makes the struct present in every row. With a NULL one the struct itself can be NULL.
+    if (is_nullable && substitution.value->isNull())
+    {
+        const auto & is_null = dag.addFunction(FunctionFactory::instance().get("isNull", nullptr), {&node}, {});
+        result = &dag.addFunction(
+            createInternalFunctionIfOverloadResolver(
+                /*use_variant_as_common_type=*/ false, /*allow_lossy_numeric_supertype=*/ false, /*use_low_cardinality_optimisation=*/ false),
+            {&is_null, &node, result},
+            {});
+    }
+
+    /// A directly constructed `FunctionTuple` yields an unnamed tuple, so this cast matches elements by position.
+    return dag.addCast(*result, node.result_type, node.result_name, nullptr);
 }
 
 /// The name mapping belongs to the table state the query reads, not to the schema a file was written with.
@@ -933,6 +950,7 @@ static RequestedTypeCastSettings getCastSettingsOfReader(
         .case_insensitive = match_names_in_any_case,
         .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
         .check_date_range = check_range,
+        .clamp_date_to_midnight = !check_range,
         .check_timestamp_range = check_range && Poco::toLower(format_name) == "orc",
         .format_settings = &format_settings};
 }
