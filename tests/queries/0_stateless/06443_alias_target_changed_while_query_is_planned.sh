@@ -5,7 +5,7 @@
 
 # A query finds the target of an `Alias` once, when it is analyzed, and reads that table to the end, no matter what
 # happens to the name of the target in the meantime. All results below are the ones of the table before the change.
-# An `INSERT` writes to the table that it was analyzed with in the same way.
+# An `INSERT` writes to the table that it was analyzed with in the same way. An asynchronous one is analyzed again when it is flushed.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -176,7 +176,7 @@ function show_inserted()
 
 echo "INSERT into the alias, the user has no grant on the other table"
 CLICKHOUSE_CLIENT_OF_QUERY="$CLICKHOUSE_CLIENT --user $user" \
-    exchange_during "INSERT INTO a_inserted SELECT 'x' || toString(x) FROM a_gate" inserted other_inserted
+    exchange_during "INSERT INTO a_inserted SETTINGS async_insert = 0 SELECT 'x' || toString(x) FROM a_gate" inserted other_inserted
 show_inserted
 
 echo "INSERT into a Buffer table over the alias, the query reads the alias too"
