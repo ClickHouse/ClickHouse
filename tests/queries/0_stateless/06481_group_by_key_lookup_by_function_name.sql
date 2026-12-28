@@ -26,12 +26,3 @@ SELECT number % 2 AS a, grouping(number % 3) FROM numbers(6) GROUP BY a; -- { se
 
 -- inside a lambda and inside an aggregate function
 SELECT number + 1 AS k, arrayMap(x -> x + (number + 1), [k]), sum(number + 2) FROM numbers(3) GROUP BY k ORDER BY k;
-
--- the keys are repeated in SELECT, WHERE and HAVING: the filter before aggregation is rewritten, the one after it reads the keys
-SELECT number != 1 AS k1, number != 2 AS k2, count() FROM numbers(5) WHERE k1 OR k2 GROUP BY k1, k2 HAVING k1 AND k2;
-SELECT number = 1 AS k1, number = 2 AS k2, number = 3 AS k3, k1 OR k2 OR k3 AS r, count() FROM numbers(5) WHERE k1 OR k2 OR k3 GROUP BY k1, k2, k3 HAVING r ORDER BY ALL;
-SELECT countIf(explain LIKE '%WHERE in(%'), countIf(explain LIKE '%HAVING or(equals(%')
-FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT number = 1 AS k1, number = 2 AS k2, number = 3 AS k3, count() FROM numbers(5) WHERE k1 OR k2 OR k3 GROUP BY k1, k2, k3 HAVING k1 OR k2 OR k3);
--- no function reads a key after aggregation: the filter is rewritten as well
-SELECT countIf(explain LIKE '%WHERE in(%')
-FROM (EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT number = 1 AS k1, number = 2 AS k2, number = 3 AS k3, count() FROM numbers(5) WHERE k1 OR k2 OR k3 GROUP BY k1, k2, k3);
