@@ -87,8 +87,9 @@ $CLICKHOUSE_CLIENT -q "SELECT * FROM urlCluster('test_cluster_two_shards_localho
 $CLICKHOUSE_CLIENT --server_logs_file=/dev/null -q "CREATE TABLE url_wild_put_62352 (x String) ENGINE = URL('http://localhost:1/files/*.csv', CSV, http_method='PUT')" 2>&1 | grep -c "wildcards expanded from HTTP index pages cannot be combined with http_method='PUT'"
 # The url() table function decides per query instead: `PUT` applies to writes only, so a SELECT
 # takes the same GET-expanded index-page path as the default one (both stop at the experimental gate).
-$CLICKHOUSE_CLIENT -q "SELECT * FROM url('http://localhost:1/files/*.csv', 'CSV', 'x String')" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
-$CLICKHOUSE_CLIENT -q "SELECT * FROM url('http://localhost:1/files/*.csv', 'CSV', 'x String', http_method='PUT')" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
+# Index-page expansion is enabled by default since 27.1, so disable it explicitly to test the gate.
+$CLICKHOUSE_CLIENT --allow_url_wildcard_from_index_pages=0 -q "SELECT * FROM url('http://localhost:1/files/*.csv', 'CSV', 'x String')" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
+$CLICKHOUSE_CLIENT --allow_url_wildcard_from_index_pages=0 -q "SELECT * FROM url('http://localhost:1/files/*.csv', 'CSV', 'x String', http_method='PUT')" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
 # Only the combination is rejected: http_method='PUT' stays accepted on a URL without wildcards.
 # TSVRaw: the default TSV output escapes the quotes of SHOW CREATE, so the grep below would never match.
 $CLICKHOUSE_CLIENT -q "
@@ -136,7 +137,7 @@ $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS url_nc_file_62352; DROP NAMED COLLEC
 # The inline argument is rejected by the engine too, here on a full-definition ATTACH.
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE url_attach_full_62352 UUID '${UUID_ATTACH}' (x String) ENGINE = URL('file:///nonexistent_62352.csv', CSV, http_method='POST')" 2>&1 | grep -o -m1 'does not support http_method'
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS url_attach_full_62352"
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE url_attach_wild_62352 UUID '${UUID_WILD}' (x String) ENGINE = URL('http://localhost:1/files/*.csv', CSV)" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
+$CLICKHOUSE_CLIENT --allow_url_wildcard_from_index_pages=0 -q "ATTACH TABLE url_attach_wild_62352 UUID '${UUID_WILD}' (x String) ENGINE = URL('http://localhost:1/files/*.csv', CSV)" 2>&1 | grep -o -m1 'SUPPORT_IS_DISABLED'
 # The delegated engine's TABLE_ENGINE privilege is enforced for full-definition ATTACH too:
 # a user granted URL but not File must not reach the File backend through dispatch.
 acc_user="u_04869_${CLICKHOUSE_DATABASE}"

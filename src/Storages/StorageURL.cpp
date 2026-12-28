@@ -4080,6 +4080,7 @@ void registerStorageURL(StorageFactory & factory)
             .named_collection_argument = true,
             .has_builtin_setting_fn = Settings::hasBuiltin,
             .supports_temporary = true,
+            .is_expression_argument_fn = &isURLHTTPMethodArgument,
         },
         Documentation{
             .description = R"DOCS_MD(

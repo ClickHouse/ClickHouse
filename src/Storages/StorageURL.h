@@ -16,6 +16,10 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Common/parseRemoteDescription.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Poco/URI.h>
 
 #include <string_view>
@@ -35,6 +39,33 @@ class PullingPipelineExecutor;
 
 bool urlPathHasListableGlobs(std::string_view uri);
 void checkURLWildcardFromIndexPagesAllowed(const ContextPtr & context);
+
+/// Whether an argument is the `http_method`/`method` key-value argument of `URL`/`url`.
+/// Its value is evaluated once, when the table is defined, and persisted as a literal in the
+/// stored definition, so an expression there is not a non-deterministic engine/table-function
+/// argument. Mirrors the key detection in `StorageURL::evalArgsAndCollectHeaders`.
+inline bool isURLHTTPMethodArgument(const ASTs & arguments, size_t position)
+{
+    if (position >= arguments.size())
+        return false;
+
+    const auto * function = arguments[position]->as<ASTFunction>();
+    if (!function || function->name != "equals" || !function->arguments)
+        return false;
+
+    const auto * equals_args = function->arguments->as<ASTExpressionList>();
+    if (!equals_args || equals_args->children.size() != 2)
+        return false;
+
+    if (const auto * identifier = equals_args->children[0]->as<ASTIdentifier>())
+        return identifier->name() == "http_method" || identifier->name() == "method";
+
+    if (const auto * literal = equals_args->children[0]->as<ASTLiteral>())
+        return literal->value.getType() == Field::Types::Which::String
+            && (literal->value.safeGet<String>() == "http_method" || literal->value.safeGet<String>() == "method");
+
+    return false;
+}
 
 /// Names of the `url` family surfaces, as they appear in the glob expansion error messages.
 inline constexpr auto TABLE_FUNCTION_URL_CALLER = "Table function 'url'";

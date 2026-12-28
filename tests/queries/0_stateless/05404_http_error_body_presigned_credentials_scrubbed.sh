@@ -103,7 +103,7 @@ os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 server.serve_forever()
 EOF
 HTTP_PID=$!
-trap 'kill $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
+trap 'kill $HTTP_PID 2>/dev/null; wait $HTTP_PID 2>/dev/null; rm -f "$PORT_FILE"' EXIT
 
 for _ in {1..100}; do
     [ -s "$PORT_FILE" ] && break
