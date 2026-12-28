@@ -61,13 +61,16 @@ public:
     /// during the scan to them (see `extractStringValueFilters`).
     /// `top_k_filter_column` is the column of the `__topKFilter` that will be prepended to PREWHERE, empty if none.
     /// `existing_prewhere_actions` is the PREWHERE that the moved conditions are appended to, nullptr if none.
+    /// `columns_that_can_throw` are the columns that can be computed while they are read by an expression that can throw.
+    /// The conditions over them are moved only after the conditions written before them, like the conditions that can throw.
     FilterActionsOptimizeResult optimize(const ActionsDAG & filter_dag,
         const std::string & filter_column_name,
         const ContextPtr & context,
         bool is_final,
         const NameSet & columns_read_before_filter = {},
         const String & top_k_filter_column = {},
-        const ActionsDAG * existing_prewhere_actions = nullptr);
+        const ActionsDAG * existing_prewhere_actions = nullptr,
+        const NameSet & columns_that_can_throw = {});
 
 private:
     struct Condition
@@ -179,6 +182,7 @@ private:
         const std::unordered_set<const ActionsDAG::Node *> * shared_nodes = nullptr;
         bool apply_string_filters_during_scan = false;
         const NameSet * columns_read_before_filter = nullptr;
+        const NameSet * columns_that_can_throw = nullptr;
         String top_k_filter_column;
     };
 
@@ -213,6 +217,8 @@ private:
     /// (see `extractStringValueFilters`). Such a condition is worth moving to PREWHERE even when
     /// it involves all queried columns: the reader then skips copying the non-matching values.
     [[nodiscard]] bool isConditionSuitableForStringValueFilter(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context) const;
+
+    [[nodiscard]] static bool mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context);
 
     [[nodiscard]] bool isSortingKey(const String & column_name) const;
 

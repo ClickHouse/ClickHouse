@@ -302,6 +302,32 @@ static size_t getSizeOfColumns(
     return data_compressed_size ? data_compressed_size : part.getBytesOnDisk();
 }
 
+/// The sizes of `columns` in all `parts`. If none of the parts has them, because all are compact, then in the whole table.
+static IStorage::ColumnSizeByName getColumnSizesInParts(
+    const RangesInDataParts & parts, const Names & columns, const ColumnsDescription & table_columns, const Settings & settings)
+{
+    const bool calculate_subcolumn_sizes = settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading];
+
+    IStorage::ColumnSizeByName sizes;
+    for (const auto & part : parts)
+    {
+        for (const auto & name : columns)
+        {
+            const auto column = part.data_part->tryGetColumnForTable(name, table_columns);
+            if (!column)
+                continue;
+
+            sizes[name].add(
+                column->isSubcolumn() && calculate_subcolumn_sizes ? part.data_part->getSubcolumnSize(name)
+                                                                   : part.data_part->getColumnSize(column->getNameInStorage()));
+        }
+    }
+
+    if (!parts.empty() && std::ranges::all_of(sizes, [](const auto & entry) { return entry.second.data_compressed == 0; }))
+        return parts.front().data_part->storage.getColumnSizes(columns, calculate_subcolumn_sizes);
+    return sizes;
+}
+
 /// Uncompressed size of `columns_to_read` in a part: the memory their deserialized data takes,
 /// which is what the columns cache is charged for, so the columns cache write estimate is made
 /// from it and not from the compressed size. With a well-compressing codec the two differ by a
@@ -483,14 +509,23 @@ PartPrewherePtr MergeTreeReadPoolBase::buildPartPrewhereWithTextIndexPredicates(
     if (!prewhere_info || std::ranges::none_of(prewhere_info->prewhere_actions.getInputs(), is_computed))
         return makePartPrewhere(prewhere_info, column_names, std::move(part_index_read_tasks));
 
-    PartPrewhereRewriter rewriter(*prewhere_info);
-    replaceTextIndexColumnsByPredicates(rewriter, index_read_tasks, columns);
-
-    /// The PREWHERE passes on only its outputs, so it has to return the inputs of the predicates that the query needs as well.
     NameSet query_inputs;
     for (const auto * input : prewhere_info->prewhere_actions.getInputs())
         query_inputs.insert(input->result_name);
 
+    NameSet part_inputs = query_inputs;
+    for (const auto & [_, predicate] : getTextIndexPredicates(index_read_tasks, &columns))
+        for (const auto * input : predicate->getInputs())
+            part_inputs.insert(input->result_name);
+
+    /// The parts with the same `columns` share the PREWHERE, so the order of its conjuncts is chosen for all of them.
+    const auto column_sizes = getColumnSizesInParts(
+        parts_ranges, Names(part_inputs.begin(), part_inputs.end()), storage_snapshot->metadata->getColumns(), getContext()->getSettingsRef());
+
+    PartPrewhereRewriter rewriter(*prewhere_info);
+    replaceTextIndexColumnsByPredicates(rewriter, index_read_tasks, columns, column_sizes);
+
+    /// The PREWHERE passes on only its outputs, so it has to return the inputs of the predicates that the query needs as well.
     auto & actions = rewriter.getActionsDAG();
     for (const auto * input : actions.getInputs())
         if (!query_inputs.contains(input->result_name) && std::ranges::contains(column_names, input->result_name))

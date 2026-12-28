@@ -97,7 +97,7 @@ query_id_starts_with=starts_with_$CLICKHOUSE_DATABASE
 query_id_like=like_$CLICKHOUSE_DATABASE
 query_id_like_column=like_column_$CLICKHOUSE_DATABASE
 query_id_like_invalid=like_invalid_$CLICKHOUSE_DATABASE
-query_id_starts_with_lower=starts_with_lower_$CLICKHOUSE_DATABASE
+query_id_starts_with_initcap=starts_with_initcap_$CLICKHOUSE_DATABASE
 query_id_enum_key=enum_key_$CLICKHOUSE_DATABASE
 
 opts=(
@@ -210,8 +210,8 @@ steps_like_invalid=$(read_steps "$query_id_like_invalid" "
   SELECT count() FROM t_steps_group PREWHERE tags['k0'] = 'none' AND tags['k1'] LIKE '1\\\\' FORMAT Null
 ")
 
-steps_starts_with_lower=$(read_steps "$query_id_starts_with_lower" "
-  SELECT count() FROM t_steps_group PREWHERE tags['k0'] != '' AND startsWith(lower(tags['k1']), '1') FORMAT Null
+steps_starts_with_initcap=$(read_steps "$query_id_starts_with_initcap" "
+  SELECT count() FROM t_steps_group PREWHERE tags['k0'] != '' AND startsWith(initcap(tags['k1']), '1') FORMAT Null
 ")
 
 steps_enum_key=$(read_steps "$query_id_enum_key" "
@@ -285,7 +285,7 @@ ${CLICKHOUSE_CLIENT} -q "
   SELECT 'like grouped steps', '$steps_like' = '1';
   SELECT 'like column pattern split steps', '$steps_like_column' = '2';
   SELECT 'like invalid pattern split steps', '$steps_like_invalid' = '2';
-  SELECT 'startsWith lower split steps', '$steps_starts_with_lower' = '2';
+  SELECT 'startsWith initcap split steps', '$steps_starts_with_initcap' = '2';
   SELECT 'enum key split steps', '$steps_enum_key' = '2';
 
   -- t.val is smaller than t.safe, so cost order puts the condition on it first unless it is kept behind its guard.

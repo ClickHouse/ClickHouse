@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Storages/IStorage.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
@@ -26,9 +27,16 @@ NameOrderedSet getTextIndexColumnsToCompute(
 /// `index_read_tasks` without `columns`.
 IndexReadTasks removeColumnsFromIndexReadTasks(const IndexReadTasks & index_read_tasks, const NameOrderedSet & columns);
 
-/// Computes `columns` by their predicates in the PREWHERE. The conjuncts that use them read table columns now, so they are
-/// moved behind the conjuncts that are before them in `IndexReadTask::conditions_order`. `index_read_tasks` are those of the query.
+/// The columns whose predicates can throw, see `IndexReadTask::Column::predicate_can_throw`.
+NameSet getTextIndexColumnsWithThrowingPredicates(const IndexReadTasks & index_read_tasks);
+
+/// Computes `columns` by their predicates in the PREWHERE. `index_read_tasks` are those of the query.
+/// The conjuncts that use these columns read table columns now, so they are moved behind the next conjuncts that read less.
+/// `column_sizes` are the sizes of the table columns that the rewritten PREWHERE reads.
 void replaceTextIndexColumnsByPredicates(
-    PartPrewhereRewriter & rewriter, const IndexReadTasks & index_read_tasks, const NameOrderedSet & columns);
+    PartPrewhereRewriter & rewriter,
+    const IndexReadTasks & index_read_tasks,
+    const NameOrderedSet & columns,
+    const IStorage::ColumnSizeByName & column_sizes);
 
 }

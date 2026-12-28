@@ -17,6 +17,7 @@ SET short_circuit_function_evaluation = 'enable';
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_preprocessor;
 DROP TABLE IF EXISTS tab_expression;
+DROP TABLE IF EXISTS tab_order;
 
 CREATE TABLE tab (id UInt64, k UInt8, d UInt8, s String)
 ENGINE = MergeTree ORDER BY id
@@ -89,6 +90,31 @@ SELECT count() FROM tab_expression WHERE hasToken(a, 'keep') AND intDiv(1, hasTo
 SELECT count() FROM tab_expression WHERE hasToken(a, 'keep') AND intDiv(1, hasToken(b, '1')) > 0 AND (hasToken(b, '1') OR id % 3 = 1) SETTINGS use_skip_indexes_on_data_read = 1;
 SELECT count() FROM tab_expression WHERE hasToken(a, 'keep') AND intDiv(1, hasToken(b, '1')) > 0 AND (hasToken(b, '1') OR id % 3 = 1) SETTINGS query_plan_direct_read_from_text_index = 0;
 
+-- The query has one order of the conditions for the parts with the indexes, where the predicates are answered by them.
+-- Only a preprocessor that can throw has to run after the conditions written before it.
+CREATE TABLE tab_order
+(
+    id UInt64,
+    k UInt8,
+    s String,
+    num String,
+    INDEX idx_s(s) TYPE text(tokenizer = splitByNonAlpha, preprocessor = lower(s)),
+    INDEX idx_num(num) TYPE text(tokenizer = splitByNonAlpha, preprocessor = toString(toUInt64(num)))
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 64, min_bytes_for_wide_part = 0, add_minmax_index_for_numeric_columns = 0;
+
+INSERT INTO tab_order SELECT number, number % 5, 'Keep', '1' FROM numbers(1000);
+
+SELECT 'order of conditions in the parts with an index';
+SELECT extract(explain, 'Prewhere filter column: and\\((__text_index_idx_[a-z]+|equals)')
+FROM (EXPLAIN actions = 1, pretty = 0, compact = 0 SELECT count() FROM tab_order WHERE k = 1 AND hasToken(s, 'keep')) WHERE explain LIKE '%Prewhere filter column%'
+SETTINGS use_statistics = 0, enable_parallel_replicas = 0;
+SELECT extract(explain, 'Prewhere filter column: and\\((__text_index_idx_[a-z]+|equals)')
+FROM (EXPLAIN actions = 1, pretty = 0, compact = 0 SELECT count() FROM tab_order WHERE k = 1 AND hasToken(num, '1')) WHERE explain LIKE '%Prewhere filter column%'
+SETTINGS use_statistics = 0, enable_parallel_replicas = 0;
+
 DROP TABLE tab;
+DROP TABLE tab_order;
 DROP TABLE tab_preprocessor;
 DROP TABLE tab_expression;

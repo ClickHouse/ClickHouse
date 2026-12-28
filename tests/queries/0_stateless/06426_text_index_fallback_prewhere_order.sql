@@ -2,8 +2,7 @@
 -- no-parallel-replicas: the check at the end reads the counters from the row of each query.
 
 -- When it is known before reading that a text index does not answer a predicate in a part, the predicate is computed from the
--- text column in PREWHERE. It runs at the place where it would be without the direct read from the index, so it reads the text
--- only for the rows that passed cheaper conditions.
+-- text column in PREWHERE. It runs after the conditions on smaller columns, so it reads the text only for the rows that passed them.
 
 SET use_skip_indexes = 1;
 SET use_skip_indexes_on_data_read = 0;
@@ -29,6 +28,7 @@ SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injectio
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_partial;
 DROP TABLE IF EXISTS tab_expressions;
+DROP TABLE IF EXISTS tab_compact;
 
 -- `k = 1` and the word `first` only in the first granule.
 CREATE TABLE tab
@@ -71,6 +71,15 @@ SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', min_bytes_fo
 
 INSERT INTO tab_expressions SELECT id, k, s, if(id % 7 = 0, NULL, s), if(id % 3 = 0, 'x y', 'y x') FROM tab;
 
+CREATE TABLE tab_compact (id UInt64, k UInt8, s String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 100, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = '1G', add_minmax_index_for_numeric_columns = 0;
+
+SYSTEM STOP MERGES tab_compact;
+INSERT INTO tab_compact SELECT id, k, s FROM tab;
+ALTER TABLE tab_compact ADD INDEX idx(s) TYPE text(tokenizer = splitByNonAlpha);
+INSERT INTO tab_compact SELECT id, k, s FROM tab ORDER BY id LIMIT 100;
+
 -- With `use_skip_indexes_on_data_read = 1` the rows of the index reader are counted as well, with the direct read or without it.
 SELECT 'part without the index';
 SELECT count() FROM tab_partial WHERE hasToken(s, 'payload') AND k = 1 SETTINGS log_comment = 'absent';
@@ -103,9 +112,16 @@ SELECT 'pattern and a hint';
 SELECT count() FROM tab_expressions WHERE s LIKE '%token4%' AND t = 'x y' AND k = 1 SETTINGS log_comment = 'hint';
 SELECT count() FROM tab_expressions WHERE s LIKE '%token4%' AND t = 'x y' AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, log_comment = 'hint scan';
 
+-- The sizes of the columns are not known in compact parts, so the conditions on them keep the order of the query.
+SELECT 'compact parts';
+SELECT count() FROM tab_compact WHERE k = 1 AND hasToken(s, 'payload') SETTINGS log_comment = 'compact';
+SELECT count() FROM tab_compact WHERE k = 1 AND hasToken(s, 'payload') SETTINGS query_plan_direct_read_from_text_index = 0, log_comment = 'compact scan';
+
 SELECT 'PREWHERE of the user keeps its order';
 SELECT count() FROM tab PREWHERE s LIKE '%token4%' AND k = 1 SETTINGS log_comment = 'user';
 SELECT count() FROM tab PREWHERE s LIKE '%token4%' AND k = 1 SETTINGS query_plan_direct_read_from_text_index = 0, log_comment = 'user scan';
+SELECT count() FROM tab WHERE s LIKE '%token4%' AND k = 1 SETTINGS allow_reorder_prewhere_conditions = 0, log_comment = 'no reorder';
+SELECT count() FROM tab WHERE s LIKE '%token4%' AND k = 1 SETTINGS allow_reorder_prewhere_conditions = 0, query_plan_direct_read_from_text_index = 0, log_comment = 'no reorder scan';
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -117,9 +133,10 @@ SELECT
     ProfileEvents['RowsReadByMainReader']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
-    AND match(log_comment, '^(absent|absent on data read|like|phrase|wide|nullable|nullable from index|hint|user)( scan)?$')
+    AND match(log_comment, '^(absent|absent on data read|like|phrase|wide|nullable|nullable from index|hint|compact|user|no reorder)( scan)?$')
 ORDER BY log_comment;
 
 DROP TABLE tab;
 DROP TABLE tab_partial;
 DROP TABLE tab_expressions;
+DROP TABLE tab_compact;

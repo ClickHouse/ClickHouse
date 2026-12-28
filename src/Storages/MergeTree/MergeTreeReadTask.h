@@ -89,13 +89,15 @@ struct IndexReadTask
         /// Computes an `Exact` column from the table columns: the only output has the name and the type of the column.
         /// Null for a hint, which is always true where the index cannot be used.
         std::shared_ptr<const ActionsDAG> predicate;
+        /// Whether `predicate` can throw for some rows, e.g. in the preprocessor of the index. Then the conditions written before it
+        /// may guard it, so it must not run before them.
+        bool predicate_can_throw = false;
     };
 
     std::vector<Column> columns;
     MergeTreeIndexWithCondition index;
-    /// The names of the conditions of the filter that reads from the indexes, in the order in which they would run in PREWHERE
-    /// without the direct read. It is the same in all tasks of a read. Empty if the order must not be changed.
-    Names conditions_order;
+    /// Whether the order of the conditions over the columns is chosen by the user, so it must be the same in all parts.
+    bool keep_order_of_conditions = false;
 
     [[nodiscard]] NamesAndTypesList getNamesAndTypesList() const;
 };

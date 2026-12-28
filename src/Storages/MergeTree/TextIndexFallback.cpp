@@ -63,86 +63,104 @@ IndexReadTasks removeColumnsFromIndexReadTasks(const IndexReadTasks & index_read
     return result;
 }
 
-/// Whether a condition over columns filled from the index, which are cheap to read, can run before all other conditions.
-/// The others may guard it if it computes something from these columns, e.g. `intDiv(1, hasToken(s, 'a')) > 0`.
-static bool canRunFirst(const ActionsDAG::Node * condition)
+NameSet getTextIndexColumnsWithThrowingPredicates(const IndexReadTasks & index_read_tasks)
 {
-    condition = condition->getWithoutAlias();
+    NameSet result;
+    for (const auto & [_, index_task] : index_read_tasks)
+        for (const auto & column : index_task.columns)
+            if (column.predicate_can_throw)
+                result.insert(column.name);
+    return result;
+}
+
+/// Whether the conjunct of the query's PREWHERE may run before the conjuncts written in front of it.
+static bool canRunBeforePrecedingConjuncts(
+    const ActionsDAG::Node * conjunct, const NameSet & conjunct_inputs, const NameSet & columns_with_throwing_predicates)
+{
+    /// The reader of the index can compute such a column by its predicate too.
+    if (std::ranges::any_of(conjunct_inputs, [&](const auto & name) { return columns_with_throwing_predicates.contains(name); }))
+        return false;
+
+    conjunct = conjunct->getWithoutAlias();
 
     /// The rewrite casts a column to the type of its predicate, e.g. to `Nullable(UInt8)`. It does not throw, but `CAST` does not tell that.
-    if (condition->type == ActionsDAG::ActionType::FUNCTION && condition->function_base && condition->function_base->getName() == "_CAST"
-        && removeLowCardinalityAndNullable(condition->result_type)->equals(*condition->children.front()->result_type))
-        condition = condition->children.front();
+    if (conjunct->type == ActionsDAG::ActionType::FUNCTION && conjunct->function_base && conjunct->function_base->getName() == "_CAST"
+        && removeLowCardinalityAndNullable(conjunct->result_type)->equals(*conjunct->children.front()->result_type))
+        conjunct = conjunct->children.front();
 
-    return canRunOnOtherRows(condition);
+    return canRunOnOtherRows(conjunct);
+}
+
+static NameSet getInputs(const ActionsDAG::Node * conjunct)
+{
+    NameSet inputs;
+    visitReachableNodes({conjunct}, [&](const ActionsDAG::Node * node)
+    {
+        if (node->type == ActionsDAG::ActionType::INPUT)
+            inputs.insert(node->result_name);
+        return VisitResult::Continue;
+    });
+    return inputs;
 }
 
 void replaceTextIndexColumnsByPredicates(
-    PartPrewhereRewriter & rewriter, const IndexReadTasks & index_read_tasks, const NameOrderedSet & columns)
+    PartPrewhereRewriter & rewriter,
+    const IndexReadTasks & index_read_tasks,
+    const NameOrderedSet & columns,
+    const IStorage::ColumnSizeByName & column_sizes)
 {
-    chassert(!index_read_tasks.empty());
-    auto & conjuncts = rewriter.getConjuncts();
-
-    /// From 1, the lower the earlier.
-    UnorderedMapWithMemoryTracking<String, size_t> condition_ranks;
-    for (const auto & name : index_read_tasks.begin()->second.conditions_order)
-        condition_ranks.emplace(name, condition_ranks.size() + 1);
-
-    NameSet index_columns;
-    for (const auto & [_, index_task] : index_read_tasks)
-        for (const auto & column : index_task.columns)
-            if (!columns.contains(column.name))
-                index_columns.insert(column.name);
-
     struct ConjunctInfo
     {
-        const ActionsDAG::Node * node;
-        bool is_computed;
-        /// Not set if the order of the conjunct must not be changed, then it stays in place and is not overtaken.
-        std::optional<size_t> rank;
+        const ActionsDAG::Node * node = nullptr;
+        bool is_computed = false;
+        bool can_run_before_preceding = false;
+        /// The compressed size of the table columns that the conjunct reads. Columns filled from the index are not among them.
+        size_t bytes_to_read = 0;
     };
 
-    VectorWithMemoryTracking<ConjunctInfo> infos;
-    infos.reserve(conjuncts.size());
-    for (const auto * conjunct : conjuncts)
+    auto & conjuncts = rewriter.getConjuncts();
+    const auto columns_with_throwing_predicates = getTextIndexColumnsWithThrowingPredicates(index_read_tasks);
+
+    VectorWithMemoryTracking<ConjunctInfo> infos(conjuncts.size());
+    for (size_t i = 0; i < conjuncts.size(); ++i)
     {
-        NameSet inputs;
-        visitReachableNodes({conjunct}, [&](const ActionsDAG::Node * node)
-        {
-            if (node->type == ActionsDAG::ActionType::INPUT)
-                inputs.insert(node->result_name);
-            return VisitResult::Continue;
-        });
-
-        ConjunctInfo info{conjunct, std::ranges::any_of(inputs, [&](const auto & name) { return columns.contains(name); }), std::nullopt};
-        /// A conjunct that is still filled from the index is the cheapest one. It can be a hint, which the filter did not have
-        /// before the rewrite.
-        if (!inputs.empty() && std::ranges::all_of(inputs, [&](const auto & name) { return index_columns.contains(name); })
-            && canRunFirst(conjunct))
-            info.rank = 0;
-        else if (auto it = condition_ranks.find(conjunct->result_name); it != condition_ranks.end())
-            info.rank = it->second;
-        infos.push_back(info);
+        const auto inputs = getInputs(conjuncts[i]);
+        infos[i].is_computed = std::ranges::any_of(inputs, [&](const auto & name) { return columns.contains(name); });
+        infos[i].can_run_before_preceding = canRunBeforePrecedingConjuncts(conjuncts[i], inputs, columns_with_throwing_predicates);
     }
-
-    /// Starts from the last conjunct, so that a conjunct is moved over those which are already in place.
-    for (size_t end = infos.size(); end > 0; --end)
-        if (infos[end - 1].is_computed && infos[end - 1].rank)
-            for (size_t next = end; next < infos.size() && infos[next].rank && *infos[next].rank < *infos[next - 1].rank; ++next)
-                std::swap(infos[next - 1], infos[next]);
-
-    for (size_t i = 0; i < infos.size(); ++i)
-        conjuncts[i] = infos[i].node;
 
     for (const auto & [name, predicate] : getTextIndexPredicates(index_read_tasks, &columns))
         rewriter.replaceInput(name, *predicate);
 
-    /// The rewrite of the query keeps the name of a predicate by an alias of the virtual column, which now has the
-    /// predicate itself below. The filters pushed down to the readers are found only in functions, not in aliases of them.
-    for (const auto *& conjunct : conjuncts)
-        if (const auto * node = conjunct->getWithoutAlias();
-            node->result_name == conjunct->result_name && node->result_type->equals(*conjunct->result_type))
-            conjunct = node;
+    for (size_t i = 0; i < conjuncts.size(); ++i)
+    {
+        infos[i].node = conjuncts[i];
+        for (const auto & name : getInputs(conjuncts[i]))
+            if (auto it = column_sizes.find(name); it != column_sizes.end())
+                infos[i].bytes_to_read += it->second.data_compressed;
+    }
+
+    /// The other conjuncts keep their order. The computed ones are only moved back, so no condition that guards them stays behind them.
+    if (std::ranges::none_of(index_read_tasks, [](const auto & task) { return task.second.keep_order_of_conditions; }))
+    {
+        /// Starts from the last conjunct, so that a conjunct is moved over those which are already in place.
+        for (size_t end = infos.size(); end > 0; --end)
+            if (infos[end - 1].is_computed)
+                for (size_t next = end; next < infos.size() && infos[next].can_run_before_preceding
+                     && infos[next].bytes_to_read < infos[next - 1].bytes_to_read; ++next)
+                    std::swap(infos[next - 1], infos[next]);
+    }
+
+    for (size_t i = 0; i < infos.size(); ++i)
+    {
+        conjuncts[i] = infos[i].node;
+
+        /// The rewrite of the query keeps the name of a predicate by an alias of the virtual column, which now has the
+        /// predicate itself below. The filters pushed down to the readers are found only in functions, not in aliases of them.
+        if (const auto * node = conjuncts[i]->getWithoutAlias();
+            node->result_name == conjuncts[i]->result_name && node->result_type->equals(*conjuncts[i]->result_type))
+            conjuncts[i] = node;
+    }
 }
 
 }
