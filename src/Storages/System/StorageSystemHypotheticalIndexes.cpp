@@ -57,24 +57,41 @@ void StorageSystemHypotheticalIndexes::fillData(
             continue;
 
         size_t col = 0;
-        res_columns[col++]->insert(database_name);
-        res_columns[col++]->insert(table_name);
-        res_columns[col++]->insert(entry.index.name);
-        res_columns[col++]->insert(entry.index.type);
+        res_columns[col]->insert(database_name);
+        ++col;
+        res_columns[col]->insert(table_name);
+        ++col;
+        res_columns[col]->insert(entry.index.name);
+        ++col;
+        res_columns[col]->insert(entry.index.type);
+        ++col;
 
         auto * declaration = entry.index.definition_ast ? entry.index.definition_ast->as<ASTIndexDeclaration>() : nullptr;
         auto index_type_ast = declaration ? declaration->getType() : nullptr;
         if (index_type_ast)
-            res_columns[col++]->insert(index_type_ast->formatForLogging());
+        {
+            res_columns[col]->insert(index_type_ast->formatForLogging());
+            ++col;
+        }
         else
-            res_columns[col++]->insertDefault();
+        {
+            res_columns[col]->insertDefault();
+            ++col;
+        }
 
         if (auto expression = entry.index.expression_list_ast)
-            res_columns[col++]->insert(expression->formatForLogging());
+        {
+            res_columns[col]->insert(expression->formatForLogging());
+            ++col;
+        }
         else
-            res_columns[col++]->insertDefault();
+        {
+            res_columns[col]->insertDefault();
+            ++col;
+        }
 
-        res_columns[col++]->insert(entry.index.granularity);
+        res_columns[col]->insert(entry.index.granularity);
+        ++col;
     }
 }
 
