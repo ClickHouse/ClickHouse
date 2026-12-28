@@ -857,22 +857,27 @@ std::optional<RelationStats> estimateDirectRelationStats(
     return std::nullopt;
 }
 
-/// Estimating a condition visits a node once per path to it, so `x + x AS x` repeated by N steps takes 2^N visits.
-/// Such a subexpression becomes a true constant if it prunes nothing at plan time, and an unknown input otherwise.
-/// A wide condition has few paths per node and stays as it is.
-void replaceLargeSubexpressions(ActionsDAG & dag)
+/// Estimating a condition visits a node once per path to it: 2^N times for N steps of `x + x AS x`. A subexpression with too many
+/// paths becomes a true constant if it prunes nothing at plan time, and an unknown input otherwise. A lambda is always unknown:
+/// it has no statistics, and its body, which can use a captured column many times, is not among the nodes of `dag`.
+void replaceCostlySubexpressions(ActionsDAG & dag)
 {
     const size_t max_tree_size = 10000 + 10 * dag.getNodes().size();
     std::unordered_map<const ActionsDAG::Node *, size_t> tree_sizes; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the map type `computeForNodes` takes
     UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> known;
     computeForNodes<size_t>({dag.getOutputs().front()}, tree_sizes, [&](const ActionsDAG::Node * node) -> size_t
     {
+        const auto type = node->result_type;
+        if (WhichDataType(type).isFunction())
+        {
+            dag.replaceWithAlias(node, dag.addInput({}, type));
+            return 1;
+        }
         size_t tree_size = node->type == ActionsDAG::ActionType::ALIAS ? 0 : 1;
         for (const auto * child : node->children)
             tree_size += tree_sizes.at(child);
         if (tree_size <= max_tree_size)
             return tree_size;
-        const auto & type = node->result_type;
         const auto & replacement = prunesNothingAtPlanTime(node, known) ? dag.addColumn(type->createColumnConst(0, 1u), type, "1")
                                                                        : dag.addInput({}, type);
         dag.replaceWithAlias(node, replacement);
@@ -895,7 +900,7 @@ struct ReboundFilter
     {
         auto merged_dag = ActionsDAG::cloneSubDAG({predicate}, /*remove_aliases=*/ false);
         merged_dag.deduplicateSubtrees();
-        replaceLargeSubexpressions(merged_dag);
+        replaceCostlySubexpressions(merged_dag);
         return merged_dag;
     }
 

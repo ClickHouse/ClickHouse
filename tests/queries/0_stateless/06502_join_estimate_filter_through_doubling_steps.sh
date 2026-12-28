@@ -18,7 +18,7 @@ $CLICKHOUSE_CLIENT -q "
 # A query over 12 steps that read `$1`. `$2` is what keeps the steps from being merged.
 function multiplying_steps()
 {
-    local query="SELECT k, b, b AS x0, b AS y0, b < 50000 AS p0, b > 70000 AS q0, materialize(1) AS t0, k = k AS r0 FROM $1"
+    local query="SELECT k, b, b AS x0, b AS y0, b < 50000 AS p0, b > 70000 AS q0, materialize(1) AS t0, k = k AS r0, toString(b) AS s0 FROM $1"
     for i in {1..12}; do
         local j=$((i - 1))
         query="SELECT k, b,
@@ -27,7 +27,8 @@ function multiplying_steps()
             (p$j OR q$j) AND q$j AND p$j AS p$i,
             (q$j AND p$j) OR p$j OR q$j AS q$i,
             t$j AND t$j AND t$j AND t$j AS t$i,
-            r$j AND r$j AND r$j AND r$j AND r$j AND r$j AND r$j AND r$j AS r$i
+            r$j AND r$j AND r$j AND r$j AND r$j AND r$j AND r$j AND r$j AS r$i,
+            arrayStringConcat(arrayMap(v -> concat(v, s$j, s$j, s$j, s$j, s$j, s$j, s$j, s$j), [''])) AS s$i
             FROM ($query) $2"
     done
     echo "$query"
@@ -50,6 +51,9 @@ check_estimate "$steps" "x12 > 42 AND b < 1000" "rows BETWEEN 100 AND 400"
 echo "-- the same for nested AND and OR"
 check_estimate "$steps" "p12" "rows BETWEEN 1 AND 40000"
 check_estimate "$steps" "p12 AND b < 1000" "rows BETWEEN 1 AND 400"
+echo "-- the same for a lambda that uses a captured column many times"
+check_estimate "$steps" "s12 > 'a'" "rows BETWEEN 10000 AND 40000"
+check_estimate "$steps" "s12 > 'a' AND b < 1000" "rows BETWEEN 100 AND 400"
 echo "-- a condition that is always true passes every row"
 check_estimate "$steps" "t12 AND b < 1000" "rows BETWEEN 500 AND 1000"
 check_estimate "$steps" "x12 = y12 AND b < 1000" "rows BETWEEN 500 AND 1000"

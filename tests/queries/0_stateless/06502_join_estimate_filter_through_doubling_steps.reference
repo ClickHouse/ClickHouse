@@ -5,6 +5,9 @@ OK
 -- the same for nested AND and OR
 OK
 OK
+-- the same for a lambda that uses a captured column many times
+OK
+OK
 -- a condition that is always true passes every row
 OK
 OK
