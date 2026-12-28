@@ -658,6 +658,7 @@ private:
         /// with the same name (`RPNBuilderTreeNode::getColumnName`) computes the same value. The DAG names a node otherwise,
         /// e.g. `plus(x, 1_UInt8)`, and the key columns have the names from the AST, so the rest of the analysis uses the name
         /// of the node in the DAG, see `findKeyName`.
+        /// Empty if `key_structure` is set or if there is no filter.
         const std::unordered_map<String, const ActionsDAG::Node *> key_nodes_by_index_name;
         /// Set if the filter matches the key by structure, not by names.
         const std::shared_ptr<KeyStructure> key_structure;

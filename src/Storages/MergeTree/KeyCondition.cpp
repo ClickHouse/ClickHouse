@@ -2199,10 +2199,13 @@ KeyCondition::KeyCondition(
     for (const auto & name : names_depending_on_argument_names)
         key_columns.erase(name);
 
-    auto key_nodes_by_index_name = getKeyNodesByIndexName(key_expr_->getActionsDAG(), key_columns, names_depending_on_argument_names, context);
-
     const bool match_by_structure = context->getSettingsRef()[Setting::analyze_index_match_key_by_structure]
         || usesOtherImplicitTimeZone(key_expr_->getActionsDAG());
+    /// The names are used only to match the filter by names (`findKeyName`). Building them is expensive: the name of each node is
+    /// built again from its children, and a large constant is hashed again for each node above it.
+    auto key_nodes_by_index_name = match_by_structure || !filter_dag.predicate
+        ? std::unordered_map<String, const ActionsDAG::Node *>{}
+        : getKeyNodesByIndexName(key_expr_->getActionsDAG(), key_columns, names_depending_on_argument_names, context);
     /// A filter column matches only a key column with its name when the nodes match by structure.
     /// It is computed before `key_nodes_by_index_name` is moved into `info`.
     auto columns_named_like_key_expressions
