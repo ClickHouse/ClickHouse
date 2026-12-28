@@ -1,0 +1,3 @@
+<clickhouse>
+    <shutdown_wait_backups_and_restores>0</shutdown_wait_backups_and_restores>
+</clickhouse>
