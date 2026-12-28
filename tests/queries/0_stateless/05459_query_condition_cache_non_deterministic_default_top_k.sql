@@ -58,3 +58,5 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05459_top_k_hit')
 GROUP BY log_comment
 ORDER BY log_comment;
+
+DROP TABLE t_now_top_k, t_now_top_k_stored;

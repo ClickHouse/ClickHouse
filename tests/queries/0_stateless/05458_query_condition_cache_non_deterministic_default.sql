@@ -107,3 +107,5 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05458_now_where_hit', '05458_now_prewhere_hit')
 GROUP BY log_comment
 ORDER BY log_comment;
+
+DROP TABLE t_now, t_now_prewhere, t_now_tuple, t_now_nullable, t_now_nullable_prewhere, t_now_nullable_killed, t_now_nullable_dependent;

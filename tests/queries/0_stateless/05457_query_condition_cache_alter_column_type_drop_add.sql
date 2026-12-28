@@ -83,3 +83,5 @@ SELECT 'DROP and ADD, projection', count() FROM t_drop_add_projection WHERE y = 
 SELECT 'DROP and ADD, projection', count() FROM t_drop_add_projection WHERE y = 0
     SETTINGS use_query_condition_cache = 0, optimize_use_projections = 1, optimize_use_implicit_projections = 0, enable_parallel_replicas = 0,
     use_statistics_for_part_pruning = 0, optimize_trivial_count_with_sparsity_filter = 0;
+
+DROP TABLE t_type, t_type_not_on_fly, t_timezone, t_drop_add, t_drop_add_kill, t_drop_add_projection;

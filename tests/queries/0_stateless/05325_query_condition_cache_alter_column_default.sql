@@ -84,3 +84,5 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('05325_where_hit', '05325_prewhere_hit')
 GROUP BY log_comment
 ORDER BY log_comment;
+
+DROP TABLE t_default, t_default_prewhere, t_remove_default, t_materialized, t_expression;
