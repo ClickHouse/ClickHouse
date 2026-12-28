@@ -612,7 +612,7 @@ MySQLHandler::MySQLHandler(
     , read_event(read_event_)
     , write_event(write_event_)
 {
-    server_capabilities = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA | CLIENT_CONNECT_WITH_DB | CLIENT_DEPRECATE_EOF;
+    server_capabilities = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA | CLIENT_CONNECT_WITH_DB | CLIENT_DEPRECATE_EOF | CLIENT_CONNECT_ATTRS;
     if (ssl_enabled)
         server_capabilities |= CLIENT_SSL;
 
@@ -658,7 +658,9 @@ void MySQLHandler::run()
 
         HandshakeResponse handshake_response;
         finishHandshake(handshake_response);
-        client_capabilities = handshake_response.capability_flags;
+        /// Keep only the capabilities negotiated with the client: a client can set flags the server
+        /// did not advertise (e.g. `CLIENT_SESSION_TRACK`), and they must not affect the packet layout.
+        client_capabilities = handshake_response.capability_flags & server_capabilities;
         max_packet_size = handshake_response.max_packet_size ? handshake_response.max_packet_size : MAX_PACKET_LENGTH;
 
         LOG_TRACE(log,
@@ -739,7 +741,7 @@ void MySQLHandler::run()
             return;
         }
 
-        OKPacket ok_packet(0, handshake_response.capability_flags, 0, 0, 0);
+        OKPacket ok_packet(0, client_capabilities, 0, 0, 0);
         packet_endpoint->sendPacket(ok_packet);
 
         while (tcp_server.isOpen())
@@ -860,7 +862,7 @@ void MySQLHandler::finishHandshake(MySQLProtocol::ConnectionPhase::HandshakeResp
     };
     read_bytes(3); /// We can find out whether it is SSLRequest of HandshakeResponse by first 3 bytes.
 
-    size_t payload_size = unalignedLoad<uint32_t>(buf.data()) & 0xFFFFFFu;
+    size_t payload_size = unalignedLoadLittleEndian<uint32_t>(buf.data()) & 0xFFFFFFu;
     LOG_TRACE(log, "payload size: {}", payload_size);
 
     if (payload_size == SSL_REQUEST_PAYLOAD_SIZE)
@@ -1170,7 +1172,7 @@ void MySQLHandler::comStmtPrepare(DB::ReadBuffer & payload)
 void MySQLHandler::comStmtExecute(ReadBuffer & payload)
 {
     uint32_t statement_id = 0;
-    payload.readStrict(reinterpret_cast<char *>(&statement_id), 4);
+    readBinaryLittleEndian(statement_id, payload);
 
     auto statement_opt = getPreparedStatement(statement_id);
     if (statement_opt.has_value())
@@ -1182,7 +1184,7 @@ void MySQLHandler::comStmtExecute(ReadBuffer & payload)
 void MySQLHandler::comStmtClose(ReadBuffer & payload)
 {
     uint32_t statement_id = 0;
-    payload.readStrict(reinterpret_cast<char *>(&statement_id), 4);
+    readBinaryLittleEndian(statement_id, payload);
 
     // https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_stmt_close.html
     // No response packet is sent back to the client.
@@ -1192,7 +1194,7 @@ void MySQLHandler::comStmtClose(ReadBuffer & payload)
 void MySQLHandler::comStmtReset(ReadBuffer & payload)
 {
     uint32_t statement_id = 0;
-    payload.readStrict(reinterpret_cast<char *>(&statement_id), 4);
+    readBinaryLittleEndian(statement_id, payload);
 
     // https://dev.mysql.com/doc/dev/mysql-server/latest/page_protocol_com_stmt_reset.html
     // Resets the data sent with `COM_STMT_SEND_LONG_DATA` and closes the cursor of the statement.
@@ -1327,7 +1329,7 @@ void MySQLHandlerSSL::finishHandshakeSSL(
     char header[PACKET_HEADER_SIZE];
     in->readStrict(header, PACKET_HEADER_SIZE);
 
-    size_t payload_size = unalignedLoad<uint32_t>(header) & 0xFFFFFFu;
+    size_t payload_size = unalignedLoadLittleEndian<uint32_t>(header) & 0xFFFFFFu;
     if (payload_size > MAX_HANDSHAKE_RESPONSE_PAYLOAD_SIZE)
         throw Exception(ErrorCodes::UNKNOWN_PACKET_FROM_CLIENT,
             "Handshake response declares a payload of {} bytes, while it must be at most {} bytes",
