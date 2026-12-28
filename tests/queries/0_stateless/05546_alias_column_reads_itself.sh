@@ -11,7 +11,7 @@ $CLICKHOUSE_CLIENT --send_logs_level=fatal --allow_deprecated_database_ordinary=
 
 # A full-definition ATTACH is validated like CREATE.
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_direct (x UInt8, c0 UInt8 ALIAS c0) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
-$CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_self (x UInt8, c0 Nullable(IPv6) ALIAS c0.null) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
+$CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_self (x UInt8, c0 Nullable(UInt8) ALIAS c0.null) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_mutual (x UInt8, c0 Nullable(UInt8) ALIAS c1.null, c1 Nullable(UInt8) ALIAS c0) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE ${DB}.t_dead (x Int32, a Int32 ALIAS if(0, b, 1), b Int32 ALIAS arraySum(arrayMap(z -> z + a, [2])), c Int32 ALIAS if(0, d, 1), d Int32 ALIAS q + ((x + c) AS q)) ENGINE = Memory; -- { serverError CYCLIC_ALIASES }"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE ${DB}"
@@ -87,7 +87,7 @@ WITH 100 AS x SELECT s FROM t_sub SETTINGS enable_scopes_for_with_statement = 1;
 -- A stored table with a cycle can still be altered, backed up and restored, but no new cyclic column can be made from it.
 ALTER TABLE t_self ADD COLUMN y UInt8 ALIAS x + 1;
 ALTER TABLE t_self ADD COLUMN z Nullable(IPv6) ALIAS c0; -- { serverError CYCLIC_ALIASES }
-CREATE TABLE t_copy AS t_self; -- { serverError CYCLIC_ALIASES }
+CREATE TABLE t_copy AS t_mutual; -- { serverError CYCLIC_ALIASES }
 BACKUP TABLE t_self TO Memory('05546') FORMAT Null;
 RESTORE TABLE t_self AS t_restored FROM Memory('05546') FORMAT Null;
 INSERT INTO t_restored (x) VALUES (1);
