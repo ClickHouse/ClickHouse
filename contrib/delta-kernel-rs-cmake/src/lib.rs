@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use delta_kernel::engine::default::storage::insert_url_handler;
 use delta_kernel::object_store::aws::AmazonS3Builder;
 use delta_kernel::object_store::azure::MicrosoftAzureBuilder;
 use delta_kernel::object_store::client::{HttpClient, HttpConnector};
 use delta_kernel::object_store::gcp::GoogleCloudStorageBuilder;
 use delta_kernel::object_store::path::Path;
 use delta_kernel::object_store::{ClientConfigKey, ClientOptions, Error, ObjectStore, Result};
+use delta_kernel_default_engine::presigned::{set_presigned_url_policy, PresignedUrlPolicy};
+use delta_kernel_default_engine::storage::insert_url_handler;
 use url::Url;
 
 #[derive(Debug, Default)]
@@ -61,7 +62,7 @@ fn build_client(options: &ClientOptions) -> Result<reqwest::Client>
     let mut builder = reqwest::ClientBuilder::new().redirect(reqwest::redirect::Policy::none());
 
     let user_agent = options.get_config_value(&ClientConfigKey::UserAgent);
-    builder = builder.user_agent(user_agent.as_deref().unwrap_or("object_store/0.13.2"));
+    builder = builder.user_agent(user_agent.as_deref().unwrap_or("object_store/0.14.2"));
 
     if let Some(proxy_url) = options.get_config_value(&ClientConfigKey::ProxyUrl)
     {
@@ -69,7 +70,7 @@ fn build_client(options: &ClientOptions) -> Result<reqwest::Client>
         if let Some(certificate) = options.get_config_value(&ClientConfigKey::ProxyCaCertificate)
         {
             let certificate = reqwest::tls::Certificate::from_pem(certificate.as_bytes()).map_err(client_error)?;
-            builder = builder.add_root_certificate(certificate);
+            builder = builder.tls_certs_merge(std::iter::once(certificate));
         }
         if let Some(proxy_excludes) = options.get_config_value(&ClientConfigKey::ProxyExcludes)
         {
@@ -78,6 +79,10 @@ fn build_client(options: &ClientOptions) -> Result<reqwest::Client>
         builder = builder.proxy(proxy);
     }
 
+    if get_bool(options, ClientConfigKey::NoSystemCertificates)?
+    {
+        builder = builder.tls_certs_only(std::iter::empty());
+    }
     if let Some(timeout) = get_duration(options, ClientConfigKey::Timeout)?
     {
         builder = builder.timeout(timeout);
@@ -85,6 +90,10 @@ fn build_client(options: &ClientOptions) -> Result<reqwest::Client>
     if let Some(timeout) = get_duration(options, ClientConfigKey::ConnectTimeout)?
     {
         builder = builder.connect_timeout(timeout);
+    }
+    if let Some(timeout) = get_duration(options, ClientConfigKey::ReadTimeout)?
+    {
+        builder = builder.read_timeout(timeout);
     }
     if let Some(timeout) = get_duration(options, ClientConfigKey::PoolIdleTimeout)?
     {
@@ -169,9 +178,34 @@ fn gcs_store(url: &Url, options: HashMap<String, String>) -> Result<(Box<dyn Obj
     Ok((no_redirect_store!(GoogleCloudStorageBuilder, url, options), Path::from_url_path(url.path())?))
 }
 
-#[no_mangle]
-pub extern "C" fn ch_delta_kernel_disable_redirects() -> bool
+extern "C"
 {
+    /// Defined in `KernelHelper.cpp`: whether `remote_url_allow_hosts` allows the URL.
+    fn ch_delta_kernel_is_url_allowed(url: *const std::ffi::c_char, url_len: usize) -> bool;
+}
+
+fn check_presigned_url(url: &Url) -> delta_kernel::KernelResult<()>
+{
+    if unsafe { ch_delta_kernel_is_url_allowed(url.as_str().as_ptr().cast(), url.as_str().len()) }
+    {
+        return Ok(());
+    }
+    // The URL carries a signature, so only the host goes into the error message.
+    Err(delta_kernel::KernelError::generic(format!(
+        "The host `{}` of a presigned URL is not allowed by `remote_url_allow_hosts`",
+        url.host_str().unwrap_or_default()
+    )))
+}
+
+#[no_mangle]
+pub extern "C" fn ch_delta_kernel_restrict_requests() -> bool
+{
+    let policy = PresignedUrlPolicy { refuse_redirects: true, check_url: Some(Arc::new(check_presigned_url)) };
+    if set_presigned_url_policy(policy).is_err()
+    {
+        return false;
+    }
+
     let handlers: [(&str, fn(&Url, HashMap<String, String>) -> Result<(Box<dyn ObjectStore>, Path)>); 8] = [
         ("s3", s3_store),
         ("s3a", s3_store),

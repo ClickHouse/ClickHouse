@@ -11,6 +11,7 @@
 
 #include <Common/CurrentMetrics.h>
 #include <Common/Logger.h>
+#include <Common/SecretString.h>
 #include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/types.h>
@@ -88,6 +89,10 @@ public:
     /// that holds the position, and holes shorter than `min_bytes_for_seek` do not break a run.
     void setRequestMap(ByteRangeSet ranges);
 
+    /// The logical range [left, right) the caller stays within; forwarded to the cache tiers in physical coordinates so
+    /// they keep the segments of a narrow read within it. Set before any read.
+    void setReadBounds(size_t left, size_t right);
+
     [[nodiscard]] size_t getPosition() const { return position; }
 
     /// Logical file size (physical size minus the encryption headers), saturating to 0.
@@ -96,7 +101,7 @@ public:
 
     [[nodiscard]] String getFileName() const { return log_file_path; }
 
-    using KeyFinderFunc = std::function<String(UInt128 key_fingerprint, const String & path_for_logs)>;
+    using KeyFinderFunc = std::function<SecretString(UInt128 key_fingerprint, const String & path_for_logs)>;
 
     /// Add a decryption layer (callable multiple times for layered encryption); no-op without SSL.
     void addDecryptionLayer(String path, KeyFinderFunc key_finder);

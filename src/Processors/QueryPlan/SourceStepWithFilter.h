@@ -43,7 +43,7 @@ public:
     }
     SourceStepWithFilterBase(SourceStepWithFilterBase &&) = default;
 
-    void addFilter(ActionsDAG filter_dag, std::string column_name)
+    void addFilter(ActionsDAG filter_dag, const std::string & column_name)
     {
         filter_nodes.nodes.push_back(&filter_dag.findInOutputs(column_name));
         filter_dags.push_back(std::move(filter_dag));
@@ -83,6 +83,9 @@ public:
     /// The whole output is consumed only by `min` / `max` (see `FormatFilterInfo::min_max_from_statistics`).
     [[nodiscard]] virtual bool supportsMinMaxFromStatistics() const { return false; }
     virtual void setMinMaxFromStatistics() {}
+
+    /// Whether a filter on `column` lets the source skip data by statistics without dropping rows that pass it.
+    [[nodiscard]] virtual bool canSkipDataByFilterOn(const ColumnWithTypeAndName & /*column*/) const { return false; }
 
     [[nodiscard]] const std::shared_ptr<const ActionsDAG> & getFilterActionsDAG() const { return filter_actions_dag; }
     std::shared_ptr<const ActionsDAG> detachFilterActionsDAG() { return std::move(filter_actions_dag); }
