@@ -1776,7 +1776,7 @@ Contains filters for one particular table, as well as a list of roles and/or use
 .description
 Contains information about all masking policies defined in the system.
 
-Masking policies can only be created and applied in ClickHouse Cloud. In open-source builds the `system.masking_policies` table is always empty, but it is still present so that introspection queries such as `SHOW MASKING POLICIES` work and return an empty result instead of throwing.
+Masking policies can only be created and applied in ClickHouse Cloud. In open-source builds the `system.masking_policies` table is always empty, but it is still present so that introspection queries such as `SHOW MASKING POLICIES` work and return an empty result instead of throwing an exception.
 )DOCS_MD");
     attach<StorageSystemQuotas>(context, system_database, "quotas", R"DOCS_MD(
 .description
@@ -1857,6 +1857,7 @@ If current value drops below the threshold, the entry is removed from the table.
 The table can be configured with these settings:
 
 - [max_table_num_to_warn](/reference/settings/server-settings/settings/max-table#max_table_num_to_warn)
+- [max_replicated_table_num_to_warn](/reference/settings/server-settings/settings/max-replicated#max_replicated_table_num_to_warn)
 - [max_database_num_to_warn](/reference/settings/server-settings/settings/max-database#max_database_num_to_warn)
 - [max_dictionary_num_to_warn](/reference/settings/server-settings/settings/max-dictionary#max_dictionary_num_to_warn)
 - [max_view_num_to_warn](/reference/settings/server-settings/settings/max-view#max_view_num_to_warn)
