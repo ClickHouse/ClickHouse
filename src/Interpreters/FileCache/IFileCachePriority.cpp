@@ -152,10 +152,10 @@ namespace
 
 /// The summary of the file segment of `entry`, or `nullopt` if the key is being removed, or the segment is gone or empty.
 /// Despite its name, `KeyMetadata::tryLock` waits for the key lock and fails only if the key is no longer `ACTIVE`,
-/// so a key held by another query makes the walk wait while it holds the priority read lock.
-/// The key lock is held only to find the file segment, to make sure it is still in the cache,
-/// and, for a `Moving` or `Evicting` entry, to check that it is still the current queue entry of the segment.
-/// Everything else comes from the queue entry, the key metadata, or atomics of the file segment.
+/// so a key held by another query makes the walk wait for it.
+/// The whole summary is read under the key lock, and no reference to the file segment outlives it: eviction
+/// (`FileSegmentMetadata::releasable`) and `FileSegment::complete` (`LockedKey::isLastOwnerOfFileSegment`) count
+/// the owners of the segment under the key lock, so observation must not be one of them once the lock is released.
 std::optional<FileSegmentSummaryInfo>
 tryGetSummaryInfo(const IFileCachePriority::Entry & entry, const IFileCachePriority::ObservedQueue & observed_queue)
 {
@@ -163,38 +163,35 @@ tryGetSummaryInfo(const IFileCachePriority::Entry & entry, const IFileCachePrior
     if (!key_metadata)
         return std::nullopt;
 
-    FileSegmentPtr file_segment;
-    {
-        auto locked_key = key_metadata->tryLock();
-        if (!locked_key)
-            return std::nullopt;
+    auto locked_key = key_metadata->tryLock();
+    if (!locked_key)
+        return std::nullopt;
 
-        auto file_segment_metadata = locked_key->tryGetByOffset(entry.offset);
-        if (!file_segment_metadata)
-            return std::nullopt;
-        file_segment = file_segment_metadata->file_segment;
+    auto file_segment_metadata = locked_key->tryGetByOffset(entry.offset);
+    if (!file_segment_metadata)
+        return std::nullopt;
+    const FileSegment & file_segment = *file_segment_metadata->file_segment;
 
-        /// The segment was evicted and downloaded again, or moved by SLRU since the entry was copied, or the walk copied
-        /// both entries of an SLRU move: the segment is counted only through its current entry.
-        /// Lock order: key > file segment (`getQueueIterator`) > `SLRUIterator::entry_mutex` (`getEntry`).
-        auto queue_iterator = file_segment->getQueueIterator();
-        if (!queue_iterator || queue_iterator->getEntry().get() != &entry)
-            return std::nullopt;
-    }
+    /// The segment was evicted and downloaded again, or moved by SLRU since the entry was copied, or the walk copied
+    /// both entries of an SLRU move: the segment is counted only through its current entry.
+    /// Lock order: key > file segment (`getQueueIterator`) > `SLRUIterator::entry_mutex` (`getEntry`).
+    auto queue_iterator = file_segment.getQueueIterator();
+    if (!queue_iterator || queue_iterator->getEntry().get() != &entry)
+        return std::nullopt;
 
     /// A `PreActive` entry has size 0 until its SLRU move is committed: the size is still on the old entry.
     /// The queue entry is always charged with the disk-accounted size of its segment.
     const size_t size
-        = entry.getState() == IFileCachePriority::Entry::State::PreActive ? file_segment->getDiskAccountedSize() : entry.size.load();
+        = entry.getState() == IFileCachePriority::Entry::State::PreActive ? file_segment.getDiskAccountedSize() : entry.size.load();
     if (size == 0)
         return std::nullopt;
 
     return FileSegmentSummaryInfo{
-        .path = key_metadata->getFileSegmentPath(*file_segment),
+        .path = key_metadata->getFileSegmentPath(file_segment),
         .key = entry.key.toString(),
         .offset = entry.offset,
         .size = size,
-        .state = file_segment->state(),
+        .state = file_segment.state(),
         .split_queue = observed_queue.split_queue,
         .slru_queue = observed_queue.slru_queue,
         .user_id = key_metadata->origin->user_id,
