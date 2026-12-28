@@ -693,7 +693,8 @@ const std::vector<std::pair<String, String>> FuzzConfig::helper_query_settings
        {"max_estimated_execution_time", "0"},
        {"force_optimize_skip_unused_shards", "0"},
        {"format_tsv_null_representation", "'\\\\N'"},
-       {"output_format_tsv_crlf_end_of_line", "0"}};
+       {"output_format_tsv_crlf_end_of_line", "0"},
+       {"output_format_write_utf8_bom", "0"}};
 
 String FuzzConfig::helperQuery(const String & query, const String & format, const String & settings) const
 {

@@ -2567,12 +2567,12 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
             fuzzRefreshStrategy(*create.refresh_strategy, !create.create_or_replace && !create.replace_view);
     }
 
-    /// Only some objects accept the clause, the others give an ordinary exception
+    /// Only some objects accept the clause, the others give an ordinary exception. `clone` doesn't copy it for a database
     if (create.sql_security && fuzz_rand() % 20 == 0)
         create.reset(create.sql_security);
     else if (create.sql_security && fuzz_rand() % 10 == 0)
         fuzzSQLSecurity(create.sql_security->as<ASTSQLSecurity &>());
-    else if (!create.sql_security && fuzz_rand() % 50 == 0)
+    else if (create.table && !create.sql_security && fuzz_rand() % 50 == 0)
     {
         auto sql_security = make_intrusive<ASTSQLSecurity>();
         fuzzSQLSecurity(*sql_security);
