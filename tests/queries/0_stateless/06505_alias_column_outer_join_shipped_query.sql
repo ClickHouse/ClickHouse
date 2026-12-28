@@ -3,7 +3,10 @@
 -- An outer JOIN fills the columns of a row without a match with default values or NULLs, `ALIAS` columns included.
 -- A query that is sent to another server must not compute an `ALIAS` column from the filled values: `plus1` of a row without a match is 0, not 1.
 
+SET enable_parallel_replicas = 0, join_use_nulls = 0, prefer_global_in_and_join = 0;
+
 DROP TABLE IF EXISTS d;
+DROP TABLE IF EXISTS j;
 DROP TABLE IF EXISTS t;
 DROP TABLE IF EXISTS l;
 
@@ -19,11 +22,11 @@ CREATE TABLE t
 ENGINE = MergeTree ORDER BY id;
 -- `plus5` exists only in the `Distributed` table.
 CREATE TABLE d (id UInt64, price Int64, plus5 Int64 ALIAS price + 5) ENGINE = Distributed(test_cluster_two_shards, currentDatabase(), t);
+CREATE TABLE j (id UInt64, price Int64, plus1 Int64 ALIAS price + 1) ENGINE = Join(SEMI, LEFT, id);
 
 INSERT INTO l VALUES (1), (2);
+INSERT INTO j (id, price) VALUES (1, 10);
 INSERT INTO t VALUES (1, 10, 5, [1, 2]), (3, 30, 6, [3]);
-
-SET enable_parallel_replicas = 0, join_use_nulls = 0, prefer_global_in_and_join = 0;
 
 SELECT 'LEFT, RIGHT and FULL JOIN';
 SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g LEFT JOIN t AS y ON g.id = y.id ORDER BY ALL;
@@ -42,6 +45,17 @@ SELECT 'PREWHERE';
 -- `PREWHERE` filters `t` before the JOIN: the row with id 1 is gone, so no row of `l` has a match.
 SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g LEFT JOIN t AS y ON g.id = y.id PREWHERE y.plus1 > 11 ORDER BY ALL;
 SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g GLOBAL LEFT JOIN t AS y ON g.id = y.id PREWHERE y.plus1 > 11 ORDER BY ALL;
+-- Without columns it belongs to the leftmost table: no row of `t` is left, but each row of `l` is returned.
+SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), t) AS y RIGHT JOIN l AS g ON g.id = y.id PREWHERE 0 ORDER BY ALL;
+
+SELECT 'join_algorithm = direct';
+SELECT g.id, y.plus1 FROM l AS g LEFT JOIN t AS y ON g.id = y.id ORDER BY ALL SETTINGS join_algorithm = 'direct';
+SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g LEFT JOIN t AS y ON g.id = y.id ORDER BY ALL SETTINGS join_algorithm = 'direct', serialize_query_plan = 0;
+-- Not supported: a row number depends on which rows are read, and a constant column cannot be filled for a row without a match.
+SELECT g.id, y.n FROM l AS g LEFT JOIN (SELECT id, rowNumberInAllBlocks() AS n FROM t) AS y ON g.id = y.id SETTINGS join_algorithm = 'direct'; -- { serverError NOT_IMPLEMENTED }
+SELECT g.id, y.c FROM l AS g LEFT JOIN (SELECT id, 7 AS c FROM t) AS y ON g.id = y.id SETTINGS join_algorithm = 'direct', join_use_nulls = 1; -- { serverError NOT_IMPLEMENTED }
+-- A SEMI JOIN fills no rows, so the `Join` table stays usable for `direct`.
+SELECT g.id, y.plus1 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g LEFT SEMI JOIN j AS y ON g.id = y.id ORDER BY ALL SETTINGS join_algorithm = 'direct', serialize_query_plan = 0;
 
 SELECT 'two such tables in the subquery of a GLOBAL JOIN';
 SELECT g.id, q.p1, q.p2 FROM remote('127.0.0.{1,2}', currentDatabase(), l) AS g GLOBAL LEFT JOIN
@@ -69,5 +83,6 @@ SELECT g.id, y.plus1, a FROM t AS y ARRAY JOIN y.arr AS a GLOBAL RIGHT JOIN l AS
 SELECT g.id, y.plus1, a FROM t AS y ARRAY JOIN y.arr AS a GLOBAL RIGHT JOIN l AS g ON g.id = y.id ORDER BY ALL SETTINGS parallel_replicas_local_plan = 1;
 
 DROP TABLE d;
+DROP TABLE j;
 DROP TABLE t;
 DROP TABLE l;

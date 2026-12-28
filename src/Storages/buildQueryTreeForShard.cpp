@@ -66,6 +66,7 @@ namespace Setting
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsDistributedProductMode distributed_product_mode;
     extern const SettingsUInt64 interactive_delay;
+    extern const SettingsBool join_use_nulls;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsUInt64 min_external_table_block_size_rows;
@@ -235,24 +236,33 @@ void inlineAliasColumnsImpl(QueryTreeNodePtr & node)
 /// Tables that an outer JOIN fills with default values or NULLs for the rows without a match, with their places in the join tree.
 using PaddedTables = UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr *>;
 
-void collectPaddedTables(QueryTreeNodePtr & join_tree_node, bool is_padded, PaddedTables & padded_tables)
+void collectPaddedTables(QueryTreeNodePtr & join_tree_node, bool is_padded, bool join_use_nulls, PaddedTables & padded_tables)
 {
     if (auto * join_node = join_tree_node->as<JoinNode>())
     {
-        /// The strictness does not matter: with `join_use_nulls` a SEMI JOIN changes the column types too.
+        /// A SEMI JOIN returns only rows with a match, but with `join_use_nulls` it changes the column types too.
         const auto kind = join_node->getKind();
-        collectPaddedTables(join_node->getLeftTableExpressionNode(), is_padded || isRightOrFull(kind), padded_tables);
-        collectPaddedTables(join_node->getRightTableExpressionNode(), is_padded || isLeftOrFull(kind), padded_tables);
+        const bool pads = join_use_nulls || join_node->getStrictness() != JoinStrictness::Semi;
+        collectPaddedTables(join_node->getLeftTableExpressionNode(), is_padded || (pads && isRightOrFull(kind)), join_use_nulls, padded_tables);
+        collectPaddedTables(join_node->getRightTableExpressionNode(), is_padded || (pads && isLeftOrFull(kind)), join_use_nulls, padded_tables);
     }
     else if (auto * cross_join_node = join_tree_node->as<CrossJoinNode>())
     {
         for (auto & table_expression : cross_join_node->getTableExpressions())
-            collectPaddedTables(table_expression, is_padded, padded_tables);
+            collectPaddedTables(table_expression, is_padded, join_use_nulls, padded_tables);
     }
     else if (auto * array_join_node = join_tree_node->as<ArrayJoinNode>())
-        collectPaddedTables(array_join_node->getTableExpressionNode(), is_padded, padded_tables);
+        collectPaddedTables(array_join_node->getTableExpressionNode(), is_padded, join_use_nulls, padded_tables);
     else if (is_padded && (join_tree_node->as<TableNode>() || join_tree_node->as<TableFunctionNode>()))
         padded_tables.emplace(join_tree_node.get(), &join_tree_node);
+}
+
+PaddedTables collectPaddedTables(QueryNode & query_node)
+{
+    PaddedTables padded_tables;
+    const bool join_use_nulls = query_node.getContext()->getSettingsRef()[Setting::join_use_nulls];
+    collectPaddedTables(query_node.getJoinTreeNode(), /*is_padded=*/ false, join_use_nulls, padded_tables);
+    return padded_tables;
 }
 
 /// An `ALIAS` column that has to be computed below the JOIN. A constant body is a constant of the whole query instead.
@@ -267,14 +277,15 @@ bool isAliasColumnOfPaddedTable(const QueryTreeNodePtr & node, const PaddedTable
 /// Returns true if a table was replaced. The new subqueries have no aliases.
 bool computeAliasColumnsBelowOuterJoin(QueryNode & query_node, const QueryTreeNodePtr & query_tree)
 {
-    PaddedTables padded_tables;
-    collectPaddedTables(query_node.getJoinTreeNode(), /*is_padded=*/ false, padded_tables);
+    const auto padded_tables = collectPaddedTables(query_node);
     if (padded_tables.empty())
         return false;
 
-    /// `PREWHERE` is evaluated below the JOIN.
+    /// `PREWHERE` is evaluated below the JOIN. Without columns it belongs to the leftmost table, see `collectTableExpressionData`.
     auto prewhere = std::exchange(query_node.getPrewhere(), nullptr);
-    const auto prewhere_table_expression = getPrewhereTableExpression(prewhere);
+    auto prewhere_table_expression = getPrewhereTableExpression(prewhere);
+    if (prewhere && !prewhere_table_expression)
+        prewhere_table_expression = extractTableExpressions(query_node.getJoinTreeNodeTyped()).front();
 
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodes> source_to_columns;
     traverseQueryTree(
@@ -1688,7 +1699,7 @@ std::optional<ActionsDAG> buildShardCollapseFanOut(
         QueryTreeNodePtr query_tree_for_visit = query_tree;
         PaddedTables padded_tables;
         if (auto * query_node = query_tree->as<QueryNode>())
-            collectPaddedTables(query_node->getJoinTreeNode(), /*is_padded=*/ false, padded_tables);
+            padded_tables = collectPaddedTables(*query_node);
 
         CollectAliasNameTranslationVisitor visitor(*planner_context, padded_tables, identifier_to_inlined_name);
         visitor.visit(query_tree_for_visit);

@@ -35,6 +35,19 @@ PREWHERE
 1	0
 2	0
 2	0
+1	0
+1	0
+2	0
+2	0
+join_algorithm = direct
+1	11
+2	0
+1	11
+1	11
+2	0
+2	0
+1	11
+1	11
 two such tables in the subquery of a GLOBAL JOIN
 1	11	11
 1	11	11
