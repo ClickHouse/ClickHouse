@@ -1481,17 +1481,15 @@ bool ColumnReplicated::hasSameIndexesAs(const ColumnReplicated & other) const
     return indexes.equals(other.indexes);
 }
 
-ColumnPtr ColumnReplicated::materializeIfNotUseful(const ColumnPtr & column, bool with_size_check)
+void ColumnReplicated::materializeIfNotUseful(ColumnPtr & column, bool with_size_check)
 {
     const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get());
     if (!replicated)
-        return column;
+        return;
 
     if (!isUsefulFor(*replicated->nested_column)
         || (with_size_check && !replicated->empty() && !replicated->referencesAtMost(replicated->size() - 1)))
-        return replicated->convertToFullColumnIfReplicated();
-
-    return column;
+        column = replicated->convertToFullColumnIfReplicated();
 }
 
 void ColumnReplicated::finishMerge(MutableColumnPtr & column)

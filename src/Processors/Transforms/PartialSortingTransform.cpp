@@ -243,10 +243,7 @@ void PartialSortingTransform::transform(Chunk & chunk)
 
     /// Materialize sort key columns that are ColumnReplicated to avoid index indirection during comparison and sorting.
     for (const auto & col_desc : description)
-    {
-        auto & column_entry = block.getByName(col_desc.column_name);
-        column_entry.column = ColumnReplicated::materializeIfNotUseful(column_entry.column);
-    }
+        ColumnReplicated::materializeIfNotUseful(block.getByName(col_desc.column_name).column);
 
     /** If we've saved columns from previously blocks we could filter all rows from current block
       * which are unnecessary for sortBlock(...) because they obviously won't be in the top LIMIT rows.
@@ -266,11 +263,7 @@ void PartialSortingTransform::transform(Chunk & chunk)
             return;
 
         if (result_size_hint < rows_num)
-        {
-            auto columns = block.getColumns();
-            ColumnBatch(columns).filter(filter, result_size_hint);
-            block.setColumns(columns);
-        }
+            ColumnBatch(block).filter(filter, result_size_hint);
     }
 
     /// a partial sort of most of a block is slower than a full one, the merge cuts it

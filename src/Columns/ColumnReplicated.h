@@ -85,9 +85,10 @@ public:
     /// fixed-width values is cheap, and constants and indexed columns already avoid repeated copies.
     [[nodiscard]] static bool isUsefulFor(const IColumn & column);
 
-    /// Expand the rows when `isUsefulFor` rejects the type. With `with_size_check`, also
-    /// expand a nonempty column if we cannot establish that two rows share a position.
-    [[nodiscard]] static ColumnPtr materializeIfNotUseful(const ColumnPtr & column, bool with_size_check = true);
+    /// Replaces a replicated column with its full form when `isUsefulFor` rejects the type.
+    /// With `with_size_check`, also expands a nonempty column if we cannot establish that
+    /// two rows share a position. Other columns keep their original representation.
+    static void materializeIfNotUseful(ColumnPtr & column, bool with_size_check = true);
 
     /// Release the insertion cache after the final merge insert. If the indexes are
     /// `[0, 1, ...]` and cover all stored values, the nested column is already the result.

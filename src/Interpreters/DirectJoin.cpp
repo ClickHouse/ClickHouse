@@ -232,11 +232,9 @@ JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
 
     if (!result.offsets.empty())
     {
-        auto columns = block.getColumns();
         ColumnBatch::Replicator replicate(result.offsets, ColumnBatch::Replication::Eager);
-        for (auto & column : columns)
-            column = replicate.apply(column);
-        block.setColumns(columns);
+        for (auto & entry : block)
+            entry.column = replicate.apply(entry.column);
     }
 
     for (size_t i = 0; i < result.columns.size(); ++i)
@@ -256,11 +254,7 @@ JoinResultPtr DirectKeyValueJoin::joinBlock(Block block)
 
     const bool need_filtering = isInner(table_join->kind()) || table_join->strictness() == JoinStrictness::Semi || is_anti;
     if (need_filtering && matched < result.matched.size())
-    {
-        auto columns = block.getColumns();
-        ColumnBatch(columns).filter(result.matched, matched);
-        block.setColumns(columns);
-    }
+        ColumnBatch(block).filter(result.matched, matched);
 
     return IJoinResult::createFromBlock(std::move(block));
 }

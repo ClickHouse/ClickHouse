@@ -370,15 +370,20 @@ void ColumnBatch::optimizeReplicatedColumns(ReplicatedValues policy)
     MapWithMemoryTracking<ColumnReplicated::IndexLayout, VectorWithMemoryTracking<ColumnPtr *>> groups;
     forEach([&](ColumnPtr & column)
     {
-        column = ColumnReplicated::materializeIfNotUseful(column, /*with_size_check=*/false);
         const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get());
         if (!replicated)
             return;
 
+        const auto & values = replicated->getNestedColumn();
+        if (!ColumnReplicated::isUsefulFor(*values))
+        {
+            column = replicated->convertToFullColumnIfReplicated();
+            return;
+        }
+
         /// Chunks with indexes [0, 2, 0, 2] and [0, 1, 0, 1] can share [Paris, London, Rome].
         /// Compacting each separately would turn one dictionary into two. Another owner is
         /// only a hint that sharing is possible, so bound the retained rows and bytes too.
-        const auto & values = replicated->getNestedColumn();
         if (policy == ReplicatedValues::KeepSharedIfSmaller && values->use_count() > 1
             && values->size() <= replicated->size() && values->byteSize() <= replicated->estimateByteSizeOfFull())
             return;

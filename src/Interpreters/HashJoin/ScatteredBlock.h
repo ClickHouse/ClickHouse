@@ -341,12 +341,10 @@ struct ScatteredBlock : private boost::noncopyable
 private:
     void applyIndexes(ColumnPtr indexes, bool lazy)
     {
-        auto columns = block.getColumns();
         if (lazy)
-            ColumnBatch(columns).indexLazily(indexes);
+            ColumnBatch(block).indexLazily(indexes);
         else
-            ColumnBatch(columns).index(*indexes);
-        block.setColumns(columns);
+            ColumnBatch(block).index(*indexes);
         selector = Selector(block.rows());
     }
 

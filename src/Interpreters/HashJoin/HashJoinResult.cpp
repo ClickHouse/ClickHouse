@@ -7,6 +7,8 @@
 #include <Common/memcpySmall.h>
 #include <base/sanitizer_defs.h>
 
+#include <span>
+
 namespace DB
 {
 
@@ -88,18 +90,16 @@ static void appendRightColumns(
     const NamesAndTypes & type_name,
     const HashJoinResult::Properties & properties)
 {
-    size_t existing_columns = block.columns();
+    const size_t left_columns = block.columns();
     const auto & table_join = properties.table_join;
 
     /// Avoid lazy replication that grow the output size on not useful columns (e.g. small types)
     /// because it can be much slower than eager replication.
-    bool is_replication_growing = !offsets.empty() && offsets.back() > offsets.size();
+    const bool is_replication_growing = !offsets.empty() && offsets.back() > offsets.size();
     if (is_replication_growing)
     {
-        auto cols = block.getColumns();
-        for (auto & col : cols)
-            col = ColumnReplicated::materializeIfNotUseful(col, /*with_size_check=*/ false);
-        block.setColumns(cols);
+        for (auto & entry : block)
+            ColumnReplicated::materializeIfNotUseful(entry.column, /*with_size_check=*/false);
     }
 
     std::set<size_t> block_columns_to_erase;
@@ -138,7 +138,7 @@ static void appendRightColumns(
     /// `JoinFeatures::need_filter` is always true for `is_anti_join && left`, so `block.rows()`
     /// here is the number of unmatched rows. No `filter_ptr` handling is needed.
     chassert(!is_left_anti_join || properties.need_filter);
-    std::vector<size_t> right_keys_to_replicate;
+    const size_t first_right_key = block.columns();
 
     /// Add join key columns from right block if needed.
     for (size_t i = 0; i < properties.required_right_keys.columns(); ++i)
@@ -168,9 +168,6 @@ static void appendRightColumns(
             right_col = copyLeftKeyColumnToRight(right_key.type, right_col_name, left_column, filter_ptr);
         }
         block.insert(std::move(right_col));
-
-        if (!offsets.empty())
-            right_keys_to_replicate.push_back(block.columns() - 1);
     }
 
     if (!offsets.empty())
@@ -178,20 +175,19 @@ static void appendRightColumns(
         chassert(!block.empty());
         chassert(offsets.size() == block.rows());
 
-        auto columns_to_replicate = block.getColumns();
         auto mode = ColumnBatch::Replication::Eager;
         if (properties.enable_lazy_columns_indexing && !is_replication_growing)
             mode = ColumnBatch::Replication::ForceLazy;
         else if (properties.enable_lazy_columns_replication || properties.enable_lazy_columns_indexing)
             mode = ColumnBatch::Replication::Lazy;
 
+        /// The right payload already has one row per match. The left columns and the right
+        /// keys copied from them share the same replication offsets.
         ColumnBatch::Replicator replicate(offsets, mode);
-        for (size_t i = 0; i < existing_columns; ++i)
-            columns_to_replicate[i] = replicate.apply(columns_to_replicate[i]);
-        for (size_t pos : right_keys_to_replicate)
-            columns_to_replicate[pos] = replicate.apply(columns_to_replicate[pos]);
-
-        block.setColumns(columns_to_replicate);
+        const std::span<ColumnWithTypeAndName> output(block);
+        for (auto range : {output.first(left_columns), output.subspan(first_right_key)})
+            for (auto & entry : range)
+                entry.column = replicate.apply(entry.column);
     }
 
     block.erase(block_columns_to_erase);
@@ -298,11 +294,7 @@ Block HashJoinResult::generateBlock(
         properties);
 
     if (!properties.enable_lazy_columns_indexing)
-    {
-        auto cols = block.getColumns();
-        ColumnBatch(cols).materializeIfNotUseful();
-        block.setColumns(cols);
-    }
+        ColumnBatch(block).materializeIfNotUseful();
 
     if (is_state_finished)
         state.reset();

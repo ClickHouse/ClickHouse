@@ -3730,7 +3730,10 @@ ColumnPtr FunctionArrayElement<mode>::executeReplicated(
         /// A `NULL` subscript can produce a constant. Reuse its representation for all output rows.
         if (result->isConst())
             return result->cloneResized(input_rows_count);
-        return ColumnReplicated::materializeIfNotUseful(ColumnReplicated::create(result, compact.compact_indexes));
+
+        result = ColumnReplicated::create(result, compact.compact_indexes);
+        ColumnReplicated::materializeIfNotUseful(result);
+        return result;
     }
 
     if (!can_gather)
