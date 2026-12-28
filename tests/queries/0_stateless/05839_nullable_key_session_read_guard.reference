@@ -82,6 +82,10 @@ x	x
 -- equal values are in different partitions and key ranges when the session computes the key differently
 1
 1
+2
+1
+1
+1
 \N	8
 \N
 \N

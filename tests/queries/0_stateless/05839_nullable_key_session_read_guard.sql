@@ -212,10 +212,16 @@ SET to_start_of_interval_preserves_argument_type = 1;
 
 SELECT '-- equal values are in different partitions and key ranges when the session computes the key differently';
 SET max_threads = 4, enable_parallel_replicas = 0, optimize_use_implicit_projections = 0,
+    allow_aggregate_partitions_independently = 1, allow_distinct_partitions_independently = 1,
+    allow_limit_by_partitions_independently = 1, allow_window_partitions_independently = 1,
     force_aggregate_partitions_independently = 1, force_distinct_partitions_independently = 1, force_window_partitions_independently = 1,
     join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0, enable_join_runtime_filters = 0,
     query_plan_join_shard_by_pk_ranges = 1;
 SELECT count() FROM (EXPLAIN actions = 1 SELECT least(a, b) AS k, count() FROM t_least_partition GROUP BY k) WHERE explain LIKE '%Skip merging: 1%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT DISTINCT least(a, b) FROM t_least_partition) WHERE explain LIKE '%Skip stream merging: 1%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT DISTINCT least(a, b) FROM (SELECT a, b FROM t_least_partition LIMIT 1 BY a, b)) WHERE explain LIKE '%Skip stream merging: 1%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT least(a, b) AS k FROM t_least_partition LIMIT 1 BY k) WHERE explain LIKE '%Skip stream merging: 1%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT DISTINCT count() OVER (PARTITION BY least(a, b)) FROM t_least_partition) WHERE explain LIKE '%Skip scatter by partition: 1%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_least_partition AS l JOIN t_least_partition AS r ON ifNull(least(l.a, l.b), 100) = ifNull(least(r.a, r.b), 100)) WHERE explain LIKE '%Sharding: %';
 SET least_greatest_legacy_null_behavior = 1;
 SELECT least(a, b) AS k, count() FROM t_least_partition GROUP BY k;
