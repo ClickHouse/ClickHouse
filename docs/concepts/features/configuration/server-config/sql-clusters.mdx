@@ -1,16 +1,19 @@
 ---
 description: 'Documentation for SQL-managed clusters'
 sidebarTitle: 'SQL-managed clusters'
-slug: /operations/sql-clusters
 title: 'SQL-managed clusters'
 doc_type: 'reference'
 ---
+
+import { VersionBadge } from "/snippets/components/VersionBadge/VersionBadge.jsx";
+
+<VersionBadge minVersion="27.1" />
 
 SQL-managed clusters let you define cluster topologies with SQL instead of editing the server configuration file. They can be used anywhere config-defined clusters are used: [`Distributed`](/reference/engines/table-engines/special/distributed) tables, [`remote`](/reference/functions/table-functions/remote) and [`cluster`](/reference/functions/table-functions/cluster) table functions, `ON CLUSTER` DDL, and other features that reference a cluster name.
 
 SQL-managed clusters share the same namespace as clusters defined in `<remote_servers>`. Both appear in [`system.clusters`](/reference/system-tables/clusters); SQL-managed clusters have `source = 'SQL'`. Cluster names must be unique across both sources: defining the same name twice fails with `CLUSTER_ALREADY_EXISTS`. The names of cluster discovery clusters and of `Replicated` databases (which act as clusters) are reserved in the same way: `CREATE CLUSTER` fails for such a name, and creating, attaching or renaming a `Replicated` database to the name of an existing SQL-managed cluster fails with `CLUSTER_ALREADY_EXISTS` as well.
 
-The name of a SQL-managed cluster must not contain `{`: `CREATE CLUSTER` fails with `BAD_ARGUMENTS` for such a name. [Macros](/reference/settings/server-settings/settings/other#macros) are expanded in the name of a cluster when it is looked up, so `cluster('{cluster}', ...)` finds the SQL-managed cluster whose name is the value of the macro, and a cluster created with a macro in its name could not be found.
+The name of a SQL-managed cluster must not contain `{`: `CREATE CLUSTER` and `ALTER CLUSTER` fail with `BAD_ARGUMENTS` for such a name. [Macros](/reference/settings/server-settings/settings/other#macros) are expanded in the name of a cluster when it is looked up, so `cluster('{cluster}', ...)` finds the SQL-managed cluster whose name is the value of the macro, and a cluster created with a macro in its name could not be found.
 
 ## Syntax overview {#syntax-overview}
 
@@ -47,7 +50,7 @@ Each `SHARD` block describes one shard. A shard can contain:
 - one or more `REPLICA (...)` blocks, or
 - replica connection properties (`host`, `port`, and so on) directly inside the `SHARD` block for a single-replica shard.
 
-Cluster-level properties in the server configuration (`secret`, `allow_distributed_ddl_queries`) apply to the whole cluster. In SQL syntax, `user` and `password` can also be written at the cluster level as default credentials for all shards and replicas.
+Cluster-level properties in the server configuration (`secret`, `allow_distributed_ddl_queries`) apply to the whole cluster. In SQL syntax, `user` and `password` can also be written at the cluster level as default credentials for all shards and replicas. As for a cluster in the server configuration, `CREATE CLUSTER` and `ALTER CLUSTER` log a warning when the cluster has a `secret`, but some of its remote replicas are not configured with `secure = 1`: the secret authenticates the queries between the servers, but does not encrypt them.
 
 Supported replica properties: `host`, `port`, `user`, `password`, `secure`, `compression`, `priority`, `bind_host`, `default_database`.
 

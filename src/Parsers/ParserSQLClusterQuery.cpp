@@ -287,6 +287,8 @@ MapWithMemoryTracking<String, Documentation> ParserCreateSQLClusterQuery::getDoc
     documentation["CREATE CLUSTER"] =
     {
         .description = R"DOCS_MD(
+Introduced in: v27.1.0
+
 Creates a SQL-managed cluster and stores its definition in [SQL cluster metadata storage](/concepts/features/configuration/server-config/sql-clusters#storing-sql-cluster-metadata).
 
 ## Syntax {#syntax}
@@ -414,6 +416,8 @@ MapWithMemoryTracking<String, Documentation> ParserAlterSQLClusterQuery::getDocu
     documentation["ALTER CLUSTER"] =
     {
         .description = R"DOCS_MD(
+Introduced in: v27.1.0
+
 Replaces the definition of an existing SQL-managed cluster.
 
 ## Syntax {#syntax}
