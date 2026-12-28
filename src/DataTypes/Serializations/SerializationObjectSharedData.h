@@ -323,6 +323,8 @@ private:
     SerializationPtr dynamic_serialization;
     size_t buckets;
     SerializationPtr serialization_map;
+    DataTypePtr copy_values_type;
+    SerializationPtr copy_values_serialization;
 };
 
 }

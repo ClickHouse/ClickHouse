@@ -124,6 +124,8 @@ public:
     /// Default data type of all non-typed paths (JSON(DEFAULT PATH TYPE T)). nullptr if not specified.
     const DataTypePtr & getDefaultPathType() const { return default_path_type; }
     bool hasDefaultPathType() const { return default_path_type != nullptr; }
+    static bool hasSameDefaultPathType(const DataTypePtr & lhs, const DataTypePtr & rhs);
+    bool shouldSkipPath(std::string_view path, bool use_partial_match_for_regexps) const;
 
     DataTypePtr getTypeOfNestedObjects() const;
     DataTypePtr getDynamicType() const;
@@ -156,8 +158,6 @@ public:
 
     /// Shared data has type Array(Tuple(String, String)).
     static const DataTypePtr & getTypeOfSharedData();
-    /// Array(Tuple(String, X)) for JSON(DEFAULT PATH TYPE T), Array(Tuple(String, String)) if `default_path_type` is nullptr.
-    static DataTypePtr getTypeOfSharedData(const DataTypePtr & default_path_type);
     /// Value type of shared data derived from `dynamic_type` (`Variant(X)` -> `X`, `Dynamic` -> `String`).
     static DataTypePtr getSharedDataValuesType(const DataTypePtr & dynamic_type);
     /// Shared data type derived from `dynamic_type` (`Variant(X)` -> `Array(Tuple(String, X))`, `Dynamic` -> `Array(Tuple(String, String))`).

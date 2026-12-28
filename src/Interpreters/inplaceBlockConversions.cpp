@@ -1051,10 +1051,7 @@ static bool columnMatchesTypeStructure(const IColumn & column, const IDataType &
         if (!column_object || column_object->getTypedPaths().size() != type_object->getTypedPaths().size())
             return false;
 
-        const auto & col_dpt = column_object->getDefaultPathType();
-        const auto & type_dpt = type_object->getDefaultPathType();
-        if (bool(col_dpt) != bool(type_dpt)
-            || (col_dpt && (!col_dpt->equals(*type_dpt) || col_dpt->getName() != type_dpt->getName())))
+        if (!DataTypeObject::hasSameDefaultPathType(column_object->getDefaultPathType(), type_object->getDefaultPathType()))
             return false;
 
         for (const auto & [path, path_type] : type_object->getTypedPaths())

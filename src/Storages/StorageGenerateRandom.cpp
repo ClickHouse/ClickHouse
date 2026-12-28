@@ -882,10 +882,7 @@ private:
         leaf.path = path;
         leaf.absent_threshold = drawAbsentThreshold();
         /// With `DEFAULT PATH TYPE` every non-typed path holds values of the non-nullable value type.
-        const auto & default_path_type = object_type.getDefaultPathType();
-        const DataTypePtr default_values_type = default_path_type && isNullableOrLowCardinalityNullable(default_path_type)
-            ? removeNullableOrLowCardinalityNullable(default_path_type)
-            : default_path_type;
+        const DataTypePtr default_values_type = DataTypeObject::getDefaultPathValuesType(object_type.getDefaultPathType());
         leaf.types = makeDynamicSchema(
             default_values_type ? DataTypes{default_values_type} : drawLeafTypes(can_nest), object_type.getMaxDynamicTypes());
         leaves.push_back(std::move(leaf));
@@ -1897,7 +1894,7 @@ ColumnPtr fillColumnWithRandomData(const DataTypePtr & type, UInt64 limit, const
             auto object = ColumnObject::create(
                 std::move(typed_path_columns),
                 std::move(no_dynamic_paths),
-                DataTypeObject::getTypeOfSharedData(default_path_type)->createColumn(),
+                DataTypeObject::getTypeOfSharedDataForDynamicType(object_type.getRuntimePathType())->createColumn(),
                 max_dynamic_paths,
                 max_dynamic_paths,
                 max_dynamic_paths,

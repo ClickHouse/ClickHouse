@@ -418,7 +418,9 @@ public:
     void setStatistics(const StatisticsPtr & statistics_) { statistics = statistics_; }
 
     static void serializePathAndValueIntoSharedData(ColumnString * shared_data_paths, ColumnString * shared_data_values, std::string_view path, const ColumnDynamic & column, size_t n);
+    static void serializePathAndValueIntoSharedData(ColumnString * shared_data_paths, IColumn * shared_data_values, std::string_view path, const ColumnVariant & column, size_t n);
     static void deserializeValueFromSharedData(const ColumnString * shared_data_values, size_t n, IColumn & column);
+    static void deserializeValueFromSharedData(const IColumn * shared_data_values, size_t n, ColumnVariant & column);
 
     /// Paths in shared data are sorted in each row. Use this method to find the lower bound for specific path in the row.
     static size_t findPathLowerBoundInSharedData(std::string_view path, const ColumnString & shared_data_paths, size_t start, size_t end);
@@ -517,14 +519,6 @@ public:
     /// and `DEFAULT PATH TYPE` (`std::true_type`, `ColumnVariant`), keeping hot paths devirtualized
     /// and branch-free inside loops without duplicating code.
     template <typename Func>
-    decltype(auto) dispatchDefaultPathType(Func && func)
-    {
-        if (unlikely(default_path_type != nullptr))
-            return func(std::true_type{});
-        return func(std::false_type{});
-    }
-
-    template <typename Func>
     decltype(auto) dispatchDefaultPathType(Func && func) const
     {
         if (unlikely(default_path_type != nullptr))
@@ -613,6 +607,24 @@ private:
             return sorted_dynamic_path_columns;
     }
 
+    template <bool is_default_path_type>
+    auto getSharedDataPathsAndValuesForMode()
+    {
+        if constexpr (is_default_path_type)
+            return getSharedDataPathsAndDefaultTypeValues();
+        else
+            return getSharedDataPathsAndValues();
+    }
+
+    template <bool is_default_path_type>
+    auto getSharedDataPathsAndValuesForMode() const
+    {
+        if constexpr (is_default_path_type)
+            return getSharedDataPathsAndDefaultTypeValues();
+        else
+            return getSharedDataPathsAndValues();
+    }
+
     /// Correspondence between the dynamic paths of a source column and of this column, both with fixed dynamic structure.
     /// Holds positions in `sorted_dynamic_path_columns`, so it depends only on the two dynamic structures.
     struct InsertFromMapping
@@ -628,13 +640,27 @@ private:
         bool operator==(const InsertFromMapping &) const = default;
     };
 
+    template <bool is_default_path_type>
+    void doInsertFromImpl(const ColumnObject & src_object_column, size_t n);
+    template <bool is_default_path_type>
+    void doInsertRangeFromImpl(const ColumnObject & src_object_column, size_t start, size_t length);
     const InsertFromMapping & getInsertFromMapping(const ColumnObject & src_object_column);
     InsertFromMapping buildInsertFromMapping(const ColumnObject & src_object_column) const;
+    template <bool is_default_path_type>
+    InsertFromMapping buildInsertFromMappingImpl(const ColumnObject & src_object_column) const;
     /// Inserts dynamic paths and shared data when both columns have fixed dynamic structure.
     void insertDynamicPathsAndSharedDataFromFixedStructure(const ColumnObject & src_object_column, size_t start, size_t length);
+    template <bool is_default_path_type>
+    void insertDynamicPathsAndSharedDataFromFixedStructureImpl(const ColumnObject & src_object_column, size_t start, size_t length);
 
     void unfixDynamicStructure();
     void rebuildSortedDynamicPathColumns();
+    void setDynamicPathPtr(std::string_view path, IColumn * column);
+    void setDynamicPathPtr(std::string_view path, IColumn * column, size_t sorted_index);
+    void eraseDynamicPathPtr(std::string_view path);
+    void clearDynamicPaths();
+    void rollbackInsertedRow(
+        size_t prev_size, size_t prev_paths_size, size_t prev_values_size, const UnorderedSetWithMemoryTracking<String> & new_dynamic_paths);
 
     /// `src_dynamic_paths_for_shared_data` - sorted source dynamic paths that go to our shared data, indexable, elements are
     /// pairs (path, column). `for_each_dynamic_path_to_fill` - calls its argument for each our dynamic path that may still
@@ -648,17 +674,17 @@ private:
         size_t length);
     void serializePathAndValueIntoArena(Arena & arena, const char *& begin, std::string_view path, std::string_view value, std::string_view & res) const;
     void serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena & arena, const char *& begin, std::string_view & res) const;
+    template <bool is_default_path_type>
+    void serializeDynamicPathsAndSharedDataIntoArenaImpl(size_t n, Arena & arena, const char *& begin, std::string_view & res) const;
     void deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in);
+    template <bool is_default_path_type>
+    void updateHashWithValueImpl(size_t n, size_t start, size_t end, SipHash & hash) const;
 
     MutableColumnPtr createDynamicPathColumn() const;
     MutableColumnPtr createSharedDataColumn() const;
     void checkSharedDataColumn() const;
     void checkDynamicPathColumn(std::string_view path, const IColumn & column) const;
     IColumn * tryToAddNewDynamicPathImpl(std::string_view path);
-    /// Adds the path and the value of row `n` of the dynamic path column `column` to the end of shared data
-    /// if the path is present in this row.
-    template <bool with_default_path_type>
-    void insertDynamicPathIntoSharedData(ColumnString & shared_data_paths, IColumn & shared_data_values, std::string_view path, const IColumn & column, size_t n) const;
 
     /// Rebuild sorted_typed_path_columns from current typed_paths pointers.
     /// Must be called after any operation that can replace typed path column pointers

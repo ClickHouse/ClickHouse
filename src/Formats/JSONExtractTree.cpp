@@ -2467,7 +2467,7 @@ public:
         VectorWithMemoryTracking<std::pair<String, typename JSONParser::Element>> paths_and_values_for_shared_data;
         /// Tracks default-typed paths whose first occurrence in this row was skipped by
         /// `type_json_skip_invalid_typed_paths` and therefore not added to `dynamic_paths`,
-        /// so a later flattened duplicate of the same path in this row is still detected consistently with `max_dynamic_paths = 0`.
+        /// so a later duplicate of the same path in this row is still rejected.
         UnorderedSetWithMemoryTracking<String> seen_skipped_default_paths;
         /// One reused buffer accumulates the current path as the traversal descends and pops as it returns.
         String current_path;

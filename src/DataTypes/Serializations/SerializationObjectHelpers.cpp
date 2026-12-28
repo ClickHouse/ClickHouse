@@ -139,18 +139,9 @@ void unflattenAndInsertPaths(const PathsContainer & flattened_paths, MutableColu
         for (const auto & [path, column] : paths_for_shared_data)
         {
             if (has_default_path_type)
-            {
-                auto [val_col, val_row] = ColumnObject::getDefaultTypeDynamicPathValuePtr(column, i);
-                if (val_col)
-                {
-                    shared_data_paths->insertData(path.data(), path.size());
-                    shared_data_values->insertFrom(*val_col, val_row);
-                }
-            }
+                ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, assert_cast<const ColumnVariant &>(*column), i);
             else
-            {
                 ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, assert_cast<ColumnString *>(shared_data_values), path, assert_cast<const ColumnDynamic &>(*column), i);
-            }
         }
         shared_data_offsets.push_back(shared_data_paths->size());
     }
@@ -320,16 +311,9 @@ void collectSharedDataFromBuckets(const Columns & shared_data_buckets, IColumn &
     auto * shared_data_values_string = typeid_cast<ColumnString *>(shared_data_values);
     std::vector<const ColumnString *> shared_data_paths_buckets(shared_data_buckets.size());
     std::vector<const IColumn *> shared_data_values_buckets(shared_data_buckets.size());
-    std::vector<const ColumnString *> shared_data_values_string_buckets;
-    if (shared_data_values_string)
-        shared_data_values_string_buckets.resize(shared_data_buckets.size());
     std::vector<std::optional<ColumnArray::OffsetsView>> shared_data_offsets_buckets(shared_data_buckets.size());
     for (size_t i = 0; i != shared_data_buckets.size(); ++i)
-    {
         std::tie(shared_data_paths_buckets[i], shared_data_values_buckets[i], shared_data_offsets_buckets[i]) = ColumnObject::getSharedDataPathsDefaultTypeValuesAndOffsets(*shared_data_buckets[i]);
-        if (shared_data_values_string)
-            shared_data_values_string_buckets[i] = assert_cast<const ColumnString *>(shared_data_values_buckets[i]);
-    }
 
     size_t num_rows = shared_data_buckets[0]->size();
     /// Every row is collected from all buckets at once, so a shorter bucket would be indexed out of bounds.
@@ -344,7 +328,7 @@ void collectSharedDataFromBuckets(const Columns & shared_data_buckets, IColumn &
                 num_rows);
     }
 
-    auto collect_loop = [&](auto * dst_values, const auto & src_values_buckets)
+    auto collect_loop = [&](auto * dst_values)
     {
         std::vector<std::tuple<std::string_view, size_t, size_t>> all_paths;
         for (size_t i = 0; i != num_rows; ++i)
@@ -386,7 +370,7 @@ void collectSharedDataFromBuckets(const Columns & shared_data_buckets, IColumn &
             for (const auto [path, bucket, offset] : all_paths)
             {
                 shared_data_paths->insertData(path.data(), path.size());
-                dst_values->insertFrom(*src_values_buckets[bucket], offset);
+                dst_values->insertFrom(*shared_data_values_buckets[bucket], offset);
             }
 
             shared_data_offsets->push_back(shared_data_paths->size());
@@ -394,9 +378,9 @@ void collectSharedDataFromBuckets(const Columns & shared_data_buckets, IColumn &
     };
 
     if (shared_data_values_string)
-        collect_loop(shared_data_values_string, shared_data_values_string_buckets);
+        collect_loop(shared_data_values_string);
     else
-        collect_loop(shared_data_values, shared_data_values_buckets);
+        collect_loop(shared_data_values);
 }
 
 namespace

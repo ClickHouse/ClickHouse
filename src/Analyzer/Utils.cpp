@@ -1790,14 +1790,15 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             for (const auto & [path, path_column] : object_column.getTypedPaths())
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, typed_paths_types.at(path), true, datetime64_as_numbers, date_time_as_numbers);
 
+            const auto & default_values_type = object_column.getDefaultPathValuesType();
             for (const auto & [path, path_column] : object_column.getDynamicPaths())
             {
                 /// With DEFAULT PATH TYPE T runtime paths are `Variant(values_type)`.
-                if (object_column.hasDefaultPathType())
+                if (default_values_type)
                 {
                     auto [val_col, val_row] = ColumnObject::getDefaultTypeDynamicPathValuePtr(path_column, row);
                     if (val_col)
-                        object[path] = getFieldFromColumnForASTLiteralImpl(val_col->getPtr(), val_row, object_column.getDefaultPathValuesType(), true, datetime64_as_numbers, date_time_as_numbers);
+                        object[path] = getFieldFromColumnForASTLiteralImpl(val_col->getPtr(), val_row, default_values_type, true, datetime64_as_numbers, date_time_as_numbers);
                     continue;
                 }
                 object[path] = getFieldFromColumnForASTLiteralImpl(path_column, row, make_intrusive<DataTypeDynamic>(), true, false, false);
@@ -1815,9 +1816,9 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             {
                 String path{shared_paths->getDataAt(i)};
                 /// With DEFAULT PATH TYPE T shared data stores values of `default_path_values_type`.
-                if (object_column.hasDefaultPathType())
+                if (default_values_type)
                 {
-                    object[path] = getFieldFromColumnForASTLiteralImpl(shared_values->getPtr(), i, object_column.getDefaultPathValuesType(), true, datetime64_as_numbers, date_time_as_numbers);
+                    object[path] = getFieldFromColumnForASTLiteralImpl(shared_values->getPtr(), i, default_values_type, true, datetime64_as_numbers, date_time_as_numbers);
                     continue;
                 }
                 auto value_data = assert_cast<const ColumnString *>(shared_values)->getDataAt(i);

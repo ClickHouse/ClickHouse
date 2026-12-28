@@ -5,7 +5,6 @@
 #include <DataTypes/Serializations/SerializationObjectHelpers.h>
 #include <DataTypes/Serializations/SerializationObjectSharedData.h>
 #include <DataTypes/Serializations/SerializationDynamicHelpers.h>
-#include <DataTypes/Serializations/SerializationVariant.h>
 #include <DataTypes/DataTypeNullable.h>
 
 
@@ -985,8 +984,7 @@ void SerializationObject::serializeBinaryBulkWithMultipleStreams(
         settings.path.pop_back();
     }
 
-    const auto * variant_serialization_typed = typeid_cast<const SerializationVariant *>(dynamic_serialization.get());
-    const auto * dynamic_serialization_typed = variant_serialization_typed ? nullptr : assert_cast<const SerializationDynamic *>(dynamic_serialization.get());
+    const auto * dynamic_serialization_typed = default_path_type ? nullptr : assert_cast<const SerializationDynamic *>(dynamic_serialization.get());
     for (const auto & path : object_state->sorted_dynamic_paths)
     {
         settings.path.push_back(Substream::ObjectDynamicPath);
@@ -997,11 +995,14 @@ void SerializationObject::serializeBinaryBulkWithMultipleStreams(
         if (object_state->recalculate_statistics)
         {
             size_t number_of_non_null_values = 0;
-            if (variant_serialization_typed)
+            if (default_path_type)
             {
-                UnorderedMapWithMemoryTracking<String, size_t> variants_statistics;
-                variant_serialization_typed->serializeBinaryBulkWithMultipleStreamsAndUpdateVariantStatistics(
-                    *it->second, offset, limit, settings, object_state->dynamic_path_states[path], variants_statistics, number_of_non_null_values);
+                const auto & variant_column = assert_cast<const ColumnVariant &>(*it->second);
+                const auto & discriminators = variant_column.getLocalDiscriminators();
+                const size_t end = (limit == 0 || offset + limit > discriminators.size()) ? discriminators.size() : offset + limit;
+                for (size_t i = offset; i != end; ++i)
+                    number_of_non_null_values += (discriminators[i] != ColumnVariant::NULL_DISCRIMINATOR);
+                dynamic_serialization->serializeBinaryBulkWithMultipleStreams(*it->second, offset, limit, settings, object_state->dynamic_path_states[path]);
             }
             else
             {
@@ -1510,10 +1511,20 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
     {
         String path;
         String value;
+        size_t value_row = 0;
         bool is_null = false;
     };
     std::vector<SharedDataEntry> paths_and_values_for_shared_data;
+    MutableColumnPtr shared_default_values;
     std::unordered_set<String> seen_null_default_paths;
+    auto check_duplicate_path = [&](const String & path)
+    {
+        if (!settings.json.type_json_skip_duplicated_paths)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert",
+                path);
+    };
     size_t prev_size = column_object.size();
     try
     {
@@ -1531,8 +1542,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                     /// Check if we already had this path.
                     if (typed_column->size() > prev_size)
                     {
-                        if (!settings.json.type_json_skip_duplicated_paths)
-                            throw Exception(ErrorCodes::INCORRECT_DATA, "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", path);
+                        check_duplicate_path(path);
 
                         /// Skip value of this path.
                         auto tmp_column = typed_column->cloneEmpty();
@@ -1554,28 +1564,27 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected null flag value {} during binary deserialization of JSON path '{}'", UInt32(is_null), path);
                     }
 
-                    auto & default_dynamic_ptrs = column_object.getDefaultTypeDynamicPathsPtrs();
-                    if (seen_null_default_paths.contains(path))
+                    auto skip_default_value = [&]()
                     {
-                        if (!settings.json.type_json_skip_duplicated_paths)
-                            throw Exception(ErrorCodes::INCORRECT_DATA, "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", path);
                         if (!is_null)
                         {
                             auto tmp_column = default_path_values_type->createColumn();
                             default_path_values_serialization->deserializeBinary(*tmp_column, istr, settings);
                         }
+                    };
+
+                    auto & default_dynamic_ptrs = column_object.getDefaultTypeDynamicPathsPtrs();
+                    if (seen_null_default_paths.contains(path))
+                    {
+                        check_duplicate_path(path);
+                        skip_default_value();
                     }
                     else if (auto dynamic_it = default_dynamic_ptrs.find(path); dynamic_it != default_dynamic_ptrs.end())
                     {
                         if (dynamic_it->second->size() > prev_size)
                         {
-                            if (!settings.json.type_json_skip_duplicated_paths)
-                                throw Exception(ErrorCodes::INCORRECT_DATA, "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", path);
-                            if (!is_null)
-                            {
-                                auto tmp_column = default_path_values_type->createColumn();
-                                default_path_values_serialization->deserializeBinary(*tmp_column, istr, settings);
-                            }
+                            check_duplicate_path(path);
+                            skip_default_value();
                         }
                         else if (is_null)
                         {
@@ -1591,7 +1600,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                         /// Don't allocate a dynamic path slot for a NULL value; track it so a later
                         /// duplicate of the same path in this row is still detected even if `max_dynamic_paths > 0`.
                         seen_null_default_paths.insert(path);
-                        paths_and_values_for_shared_data.push_back({std::move(path), {}, true});
+                        paths_and_values_for_shared_data.push_back({std::move(path), {}, 0, true});
                     }
                     else if (auto * dynamic_column = column_object.tryToAddNewDefaultTypeDynamicPath(path))
                     {
@@ -1599,10 +1608,11 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                     }
                     else
                     {
-                        String value;
-                        auto tmp_column = default_path_values_type->createColumn();
-                        readParsedValueIntoString(value, istr, [&](ReadBuffer & buf) { default_path_values_serialization->deserializeBinary(*tmp_column, buf, settings); });
-                        paths_and_values_for_shared_data.push_back({std::move(path), std::move(value), false});
+                        if (!shared_default_values)
+                            shared_default_values = default_path_values_type->createColumn();
+                        const size_t value_row = shared_default_values->size();
+                        default_path_values_serialization->deserializeBinary(*shared_default_values, istr, settings);
+                        paths_and_values_for_shared_data.push_back({std::move(path), {}, value_row, false});
                     }
                 }
                 /// Check if we have this path in dynamic paths (ordinary JSON).
@@ -1613,8 +1623,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                     /// Check if we already had this path.
                     if (dynamic_column->size() > prev_size)
                     {
-                        if (!settings.json.type_json_skip_duplicated_paths)
-                            throw Exception(ErrorCodes::INCORRECT_DATA, "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", path);
+                        check_duplicate_path(path);
 
                         /// Skip value of this path.
                         auto tmp_column = dynamic_column->cloneEmpty();
@@ -1637,7 +1646,7 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                     Field field;
                     readParsedValueIntoString(value, istr, [&](ReadBuffer & buf){ dynamic_serialization->deserializeBinary(field, buf, settings); });
                     /// Keep nulls so a later duplicate of this path is skipped too.
-                    paths_and_values_for_shared_data.push_back({std::move(path), std::move(value), field.isNull()});
+                    paths_and_values_for_shared_data.push_back({std::move(path), std::move(value), 0, field.isNull()});
                 }
             }
             else
@@ -1658,26 +1667,19 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
             [](const auto & lhs, const auto & rhs) { return lhs.path < rhs.path; });
         for (size_t i = 0; i != paths_and_values_for_shared_data.size(); ++i)
         {
-            const auto & [path, value, is_null] = paths_and_values_for_shared_data[i];
+            const auto & [path, value, value_row, is_null] = paths_and_values_for_shared_data[i];
             if (i != 0 && path == paths_and_values_for_shared_data[i - 1].path)
             {
-                if (!settings.json.type_json_skip_duplicated_paths)
-                    throw Exception(ErrorCodes::INCORRECT_DATA, "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", path);
+                check_duplicate_path(path);
             }
             /// Don't write nulls into shared data.
             else if (!is_null)
             {
+                shared_data_paths->insertData(path.data(), path.size());
                 if (default_path_type)
-                {
-                    ReadBufferFromString buf(value);
-                    default_path_values_serialization->deserializeBinary(*shared_data_values, buf, settings);
-                    shared_data_paths->insertData(path.data(), path.size());
-                }
+                    shared_data_values->insertFrom(*shared_default_values, value_row);
                 else
-                {
-                    shared_data_paths->insertData(path.data(), path.size());
                     assert_cast<ColumnString &>(*shared_data_values).insertData(value.data(), value.size());
-                }
             }
         }
         shared_data_offsets.push_back(shared_data_paths->size());

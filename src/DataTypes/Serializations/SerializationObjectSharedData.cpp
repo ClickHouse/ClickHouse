@@ -48,6 +48,8 @@ SerializationObjectSharedData::SerializationObjectSharedData(SerializationVersio
     , dynamic_serialization(dynamic_serialization_)
     , buckets(buckets_)
     , serialization_map(DataTypeObject::getTypeOfSharedDataForDynamicType(dynamic_type)->getDefaultSerialization())
+    , copy_values_type(DataTypeObject::getSharedDataValuesType(dynamic_type))
+    , copy_values_serialization(copy_values_type->getDefaultSerialization())
 {
 }
 
@@ -204,8 +206,6 @@ void SerializationObjectSharedData::enumerateStreams(
         addSubstreamAndCallCallback(settings.path, callback, Substream::ObjectSharedDataCopySizes);
         addSubstreamAndCallCallback(settings.path, callback, Substream::ObjectSharedDataCopyPathsIndexes);
 
-        auto copy_values_type = DataTypeObject::getSharedDataValuesType(dynamic_type);
-        auto copy_values_serialization = copy_values_type->getDefaultSerialization();
         settings.path.push_back(Substream::ObjectSharedDataCopyValues);
         const ColumnPtr copy_values_column = data.column
             ? assert_cast<const ColumnTuple &>(assert_cast<const ColumnArray &>(*data.column).getData()).getColumnPtr(1)
@@ -247,7 +247,6 @@ void SerializationObjectSharedData::serializeBinaryBulkStatePrefix(
     else if (serialization_version.value == SerializationVersion::ADVANCED
              || serialization_version.value == SerializationVersion::ADVANCED_CHUNKED)
     {
-        auto copy_values_serialization = DataTypeObject::getSharedDataValuesType(dynamic_type)->getDefaultSerialization();
         const auto & values_column = assert_cast<const ColumnTuple &>(assert_cast<const ColumnArray &>(column).getData()).getColumn(1);
         settings.path.push_back(Substream::ObjectSharedDataCopy);
         settings.path.push_back(Substream::ObjectSharedDataCopyValues);
@@ -729,8 +728,6 @@ void SerializationObjectSharedData::serializeBinaryBulkWithMultipleStreams(
     }
     else if (serialization_version.value == SerializationVersion::ADVANCED)
     {
-        auto copy_values_type = DataTypeObject::getSharedDataValuesType(dynamic_type);
-        auto copy_values_serialization = copy_values_type->getDefaultSerialization();
         size_t end = limit && offset + limit < column.size() ? offset + limit : column.size();
 
         /// In Wide parts an empty range completes a granule and writes no chunk. The Compact reader expects
@@ -792,8 +789,6 @@ void SerializationObjectSharedData::serializeBinaryBulkWithMultipleStreams(
     }
     else if (serialization_version.value == SerializationVersion::ADVANCED_CHUNKED)
     {
-        auto copy_values_type = DataTypeObject::getSharedDataValuesType(dynamic_type);
-        auto copy_values_serialization = copy_values_type->getDefaultSerialization();
         size_t end = limit && offset + limit < column.size() ? offset + limit : column.size();
         size_t total_rows = end - offset;
         size_t target_chunk_rows = settings.object_shared_data_target_chunk_rows;
@@ -1054,7 +1049,6 @@ void SerializationObjectSharedData::serializeBinaryBulkStateSuffix(
     else if (serialization_version.value == SerializationVersion::ADVANCED
              || serialization_version.value == SerializationVersion::ADVANCED_CHUNKED)
     {
-        auto copy_values_serialization = DataTypeObject::getSharedDataValuesType(dynamic_type)->getDefaultSerialization();
         settings.path.push_back(Substream::ObjectSharedDataCopy);
         settings.path.push_back(Substream::ObjectSharedDataCopyValues);
         copy_values_serialization->serializeBinaryBulkStateSuffix(settings, shared_data_state->copy_values_state);
@@ -1105,7 +1099,6 @@ void SerializationObjectSharedData::deserializeBinaryBulkStatePrefix(
             settings.path.pop_back();
         }
 
-        auto copy_values_serialization = DataTypeObject::getSharedDataValuesType(dynamic_type)->getDefaultSerialization();
         settings.path.push_back(Substream::ObjectSharedDataCopy);
         settings.path.push_back(Substream::ObjectSharedDataCopyValues);
         copy_values_serialization->deserializeBinaryBulkStatePrefix(settings, shared_data_state->copy_values_state, cache);
@@ -1851,7 +1844,6 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             size_t nested_limit = offsets.back() - prev_last_offset;
 
             /// Read paths values.
-            auto copy_values_serialization = DataTypeObject::getSharedDataValuesType(dynamic_type)->getDefaultSerialization();
             settings.path.push_back(Substream::ObjectSharedDataCopyValues);
             size_t values_size_before = values_column.size();
             copy_values_serialization->deserializeBinaryBulkWithMultipleStreams(values_column, nested_limit, settings, shared_data_state->copy_values_state, cache);
@@ -1966,7 +1958,6 @@ void SerializationObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
             size_t nested_limit = offsets.back() - prev_last_offset;
 
             /// Read values.
-            auto copy_values_serialization = DataTypeObject::getSharedDataValuesType(dynamic_type)->getDefaultSerialization();
             settings.path.push_back(Substream::ObjectSharedDataCopyValues);
             size_t values_size_before = values_column.size();
             copy_values_serialization->deserializeBinaryBulkWithMultipleStreams(values_column, nested_limit, settings, shared_data_state->copy_values_state, cache);

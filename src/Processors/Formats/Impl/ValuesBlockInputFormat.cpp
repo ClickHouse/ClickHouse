@@ -1166,12 +1166,28 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Try to evaluate single expression if other parsers don't work
     buf->position() = const_cast<char *>((*token_iterator)->begin);
 
+    auto replace_nulls_in_composite = [&](Field & expr_value, DataTypePtr & src_type)
+    {
+        Field original_value = expr_value;
+        const DataTypePtr original_type = src_type;
+        bool merge_failed = false;
+        src_type = replaceNullFieldsInComplexTypesWithDefaultValues(
+            expr_value, header.getByPosition(column_idx).type, src_type, format_settings, merge_failed);
+        if (merge_failed)
+        {
+            /// Some elements may have been converted before the merge failed: start over from the original value.
+            expr_value = std::move(original_value);
+            src_type = original_type;
+            replaceNullFieldsWithDefaultValuesKeepingTypes(expr_value, type);
+        }
+    };
+
     /// For `JSON` (`DataTypeObject`) targets (directly or nested inside containers), stay column-native
     /// via `evaluateConstantExpressionAsColumn` + `convertColumnToTypeOrThrow` so dynamic-path runtime
-    /// types (e.g. `Date32`), `DEFAULT PATH TYPE` validation/coercion, `SKIP` rules, raw `Bool`
-    /// normalization, and `Variant` alternatives holding nested `JSON` are preserved without an untyped
-    /// `Field` round-trip. Keep non-`Object` targets on `evaluateConstantExpression` so `Bool` literal
-    /// `Field` tags (e.g. `true` into `String`) remain untouched.
+    /// types (e.g. `Date32`), `DEFAULT PATH TYPE` validation/coercion, `SKIP` rules, and `Variant`
+    /// alternatives holding nested `JSON` are preserved without an untyped `Field` round-trip. Keep
+    /// non-`Object` targets on `evaluateConstantExpression` so `Bool` literal `Field` tags (e.g. `true`
+    /// into `String`) remain untouched.
     auto has_object = [](const IDataType & t) { return isObject(t); };
     auto insert_object_column_native = [&]() -> bool
     {
@@ -1201,16 +1217,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
                 source_column->get(0, expression_value);
                 if (hasNullThatTypeCannotHold(expression_value, type))
                 {
-                    Field original_value = expression_value;
-                    bool merge_failed = false;
-                    source_type = replaceNullFieldsInComplexTypesWithDefaultValues(
-                        expression_value, header.getByPosition(column_idx).type, source_type, format_settings, merge_failed);
-                    if (merge_failed)
-                    {
-                        expression_value = std::move(original_value);
-                        source_type = value_raw.getType();
-                        replaceNullFieldsWithDefaultValuesKeepingTypes(expression_value, type);
-                    }
+                    replace_nulls_in_composite(expression_value, source_type);
                     source_column = source_type->createColumnConst(1, expression_value)->convertToFullColumnIfConst();
                 }
             }
@@ -1239,19 +1246,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         const bool is_composite = expression_value.getType() == Field::Types::Tuple
             || expression_value.getType() == Field::Types::Array || expression_value.getType() == Field::Types::Map;
         if (is_composite)
-        {
-            Field original_value = expression_value;
-            bool merge_failed = false;
-            source_type = replaceNullFieldsInComplexTypesWithDefaultValues(
-                expression_value, header.getByPosition(column_idx).type, source_type, format_settings, merge_failed);
-            if (merge_failed)
-            {
-                /// Some elements may have been converted before the merge failed: start over from the original value.
-                expression_value = std::move(original_value);
-                source_type = value_raw.second;
-                replaceNullFieldsWithDefaultValuesKeepingTypes(expression_value, type);
-            }
-        }
+            replace_nulls_in_composite(expression_value, source_type);
     }
 
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
@@ -1293,14 +1288,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     if (type.hasDynamicStructure())
     {
         ColumnPtr const_column = source_type->createColumnConst(1, expression_value);
-        auto arg = ColumnWithTypeAndName(const_column, source_type, "");
-        auto target_type = type.getPtr();
-        auto func_cast = createInternalCast(arg, target_type, CastType::nonAccurate, {}, context);
-        ColumnsWithTypeAndName arguments{
-            arg,
-            {DataTypeString().createColumnConst(1, target_type->getName()), make_intrusive<DataTypeString>(), ""},
-        };
-        auto casted_column = func_cast->execute(arguments, target_type, 1, /*dry_run=*/false);
+        auto casted_column = castColumn(ColumnWithTypeAndName(const_column, source_type, ""), type.getPtr());
         column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);
     }
     else

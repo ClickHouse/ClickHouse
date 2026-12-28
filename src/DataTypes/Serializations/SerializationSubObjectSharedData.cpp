@@ -369,20 +369,9 @@ void SerializationSubObjectSharedData::deserializeBinaryBulkWithMultipleStreams(
                 for (const auto & [path, path_column] : all_paths)
                 {
                     if (is_default_path_type)
-                    {
-                        const auto & variant_column = assert_cast<const ColumnVariant &>(*path_column);
-                        if (!variant_column.isNullAt(i))
-                        {
-                            shared_data_paths->insertData(path.data(), path.size());
-                            auto [val_col, val_row] = ColumnObject::getDefaultTypeDynamicPathValue(variant_column, i);
-                            shared_data_values->insertFrom(*val_col, val_row);
-                        }
-                    }
+                        ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, assert_cast<const ColumnVariant &>(*path_column), i);
                     else
-                    {
-                        ColumnObject::serializePathAndValueIntoSharedData(
-                            shared_data_paths, assert_cast<ColumnString *>(shared_data_values), path, assert_cast<const ColumnDynamic &>(*path_column), i);
-                    }
+                        ColumnObject::serializePathAndValueIntoSharedData(shared_data_paths, assert_cast<ColumnString *>(shared_data_values), path, assert_cast<const ColumnDynamic &>(*path_column), i);
                 }
                 shared_data_offsets->push_back(shared_data_paths->size());
             }

@@ -32,6 +32,7 @@
 #include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/quoteString.h>
+#include <Common/re2.h>
 
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>
@@ -82,7 +83,7 @@ String DataTypeObject::getCombinedSubcolumnName(const String & key)
 
 /// `DEFAULT PATH TYPE` cannot be or contain `Nothing`, `Dynamic`, `Variant`, `Object`,
 /// `AggregateFunction`, `SimpleAggregateFunction`, or empty `Tuple()`.
-static bool containsDisallowedDefaultPathType(const IDataType & type)
+static bool isDisallowedDefaultPathTypeNode(const IDataType & type)
 {
     if (type.hasDynamicStructure())
         return true;
@@ -91,22 +92,8 @@ static bool containsDisallowedDefaultPathType(const IDataType & type)
         || type_id == TypeIndex::Object || type_id == TypeIndex::AggregateFunction
         || typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName()) != nullptr)
         return true;
-    if (const auto * nullable = typeid_cast<const DataTypeNullable *>(&type))
-        return containsDisallowedDefaultPathType(*nullable->getNestedType());
-    if (const auto * lc = typeid_cast<const DataTypeLowCardinality *>(&type))
-        return containsDisallowedDefaultPathType(*lc->getDictionaryType());
-    if (const auto * arr = typeid_cast<const DataTypeArray *>(&type))
-        return containsDisallowedDefaultPathType(*arr->getNestedType());
-    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
-        return containsDisallowedDefaultPathType(*map->getKeyType()) || containsDisallowedDefaultPathType(*map->getValueType());
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(&type))
-    {
-        if (tuple->getElements().empty())
-            return true;
-        for (const auto & elem : tuple->getElements())
-            if (containsDisallowedDefaultPathType(*elem))
-                return true;
-    }
+        return tuple->getElements().empty();
     return false;
 }
 
@@ -115,7 +102,7 @@ static void checkDefaultPathType(const DataTypePtr & default_path_type, DataType
     if (!default_path_type)
         return;
 
-    if (containsDisallowedDefaultPathType(*default_path_type))
+    if (anyInTypeTree(*default_path_type, isDisallowedDefaultPathTypeNode))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "DEFAULT PATH TYPE {} is not allowed in {} type: Nothing, Dynamic, Variant, Object, AggregateFunction, SimpleAggregateFunction, empty Tuple() and types containing them are not supported",
             default_path_type->getName(), magic_enum::enum_name(schema_format));
@@ -287,10 +274,32 @@ bool DataTypeObject::equalsIgnoringSharedTypedPaths(const DataTypeObject & rhs) 
 
     return schema_format == rhs.schema_format && paths_to_skip == rhs.paths_to_skip && path_regexps_to_skip == rhs.path_regexps_to_skip
         && max_dynamic_types == rhs.max_dynamic_types && max_dynamic_paths == rhs.max_dynamic_paths
-        && (default_path_type
-                ? (rhs.default_path_type && default_path_type->equals(*rhs.default_path_type)
-                   && default_path_type->getName() == rhs.default_path_type->getName())
-                : !rhs.default_path_type);
+        && hasSameDefaultPathType(default_path_type, rhs.default_path_type);
+}
+
+bool DataTypeObject::hasSameDefaultPathType(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    if (!lhs && !rhs)
+        return true;
+    return lhs && rhs && lhs->equals(*rhs) && lhs->getName() == rhs->getName();
+}
+
+bool DataTypeObject::shouldSkipPath(std::string_view path, bool use_partial_match_for_regexps) const
+{
+    for (const auto & skip_path : paths_to_skip)
+    {
+        if (path == skip_path || (path.size() > skip_path.size() && path.starts_with(skip_path) && path[skip_path.size()] == '.'))
+            return true;
+    }
+    for (const auto & pattern : path_regexps_to_skip)
+    {
+        const bool matched = use_partial_match_for_regexps
+            ? re2::RE2::PartialMatch(path, pattern)
+            : re2::RE2::FullMatch(path, pattern);
+        if (matched)
+            return true;
+    }
+    return false;
 }
 
 SerializationPtr DataTypeObject::doGetSerialization(const SerializationInfoSettings & settings) const
@@ -1299,16 +1308,6 @@ const DataTypePtr & DataTypeObject::getTypeOfSharedData()
     return type;
 }
 
-DataTypePtr DataTypeObject::getTypeOfSharedData(const DataTypePtr & default_path_type)
-{
-    if (!default_path_type)
-        return getTypeOfSharedData();
-
-    /// Array(Tuple(String, values_type))
-    return make_intrusive<DataTypeArray>(
-        make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeString>(), getDefaultPathValuesType(default_path_type)}, Names{"paths", "values"}));
-}
-
 DataTypePtr DataTypeObject::getSharedDataValuesType(const DataTypePtr & dynamic_type)
 {
     if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(dynamic_type.get()))
@@ -1383,9 +1382,7 @@ DataTypePtr DataTypeObject::getDefaultPathValuesType(const DataTypePtr & default
 
 DataTypePtr DataTypeObject::getTypeOfRuntimePaths(const DataTypePtr & default_path_type)
 {
-    if (!default_path_type)
-        return make_intrusive<DataTypeDynamic>();
-
+    chassert(default_path_type);
     return make_intrusive<DataTypeVariant>(DataTypes{getDefaultPathValuesType(default_path_type)});
 }
 
