@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_join_to_in_cte;
 DROP TABLE IF EXISTS t_join_to_in_cte_bf;
 DROP TABLE IF EXISTS t_join_to_in_cte_2;
 DROP TABLE IF EXISTS t_join_to_in_cte_3;
+DROP TABLE IF EXISTS t_join_to_in_cte_4;
 
 CREATE TABLE t_join_to_in_cte (k UInt64) ENGINE = MergeTree ORDER BY k;
 INSERT INTO t_join_to_in_cte SELECT number FROM numbers(10000);
@@ -180,7 +181,31 @@ INNER JOIN (
 ) AS r ON a.k = r.q
 SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0, optimize_move_to_prewhere = 0;
 
+-- The local plan of plan-based parallel replicas builds all sets above the whole fragment, in the same order.
+CREATE TABLE t_join_to_in_cte_4 (n UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_join_to_in_cte_4 SELECT 7 FROM numbers(1000000);
+
+SET optimize_move_to_prewhere = 0, enable_parallel_replicas = 1, parallel_replicas_plan_based = 1, parallel_replicas_local_plan = 1,
+    max_parallel_replicas = 3, cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_min_number_of_rows_per_replica = 0,
+    automatic_parallel_replicas_mode = 0;
+
+-- The outer set is built inside the fragment.
+SELECT count() FROM (
+    SELECT a.k FROM t_join_to_in_cte_3 AS a INNER JOIN t_join_to_in_cte_2 AS r ON a.k = r.k WHERE r.v IN (SELECT n FROM t_join_to_in_cte_4)
+);
+
+-- The outer set is built by the root of the fragment.
+SELECT a.k FROM t_join_to_in_cte_3 AS a INNER JOIN t_join_to_in_cte_2 AS r ON a.k = r.k WHERE r.v IN (SELECT n FROM t_join_to_in_cte_4);
+
+-- The rewrite is kept in the fragment sent to the replicas.
+SELECT countIf(explain ILIKE '%Calculate join left keys%') > 1 FROM (
+    EXPLAIN distributed = 1 SELECT a.k FROM t_join_to_in_cte_3 AS a INNER JOIN t_join_to_in_cte_2 AS r ON a.k = r.k WHERE r.v IN (SELECT n FROM t_join_to_in_cte_4)
+    SETTINGS query_plan_remove_unused_columns = 1
+);
+
 DROP TABLE t_join_to_in_cte;
 DROP TABLE t_join_to_in_cte_bf;
 DROP TABLE t_join_to_in_cte_2;
 DROP TABLE t_join_to_in_cte_3;
+DROP TABLE t_join_to_in_cte_4;

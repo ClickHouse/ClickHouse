@@ -3,6 +3,8 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <memory>
 #include <optional>
+#include <ranges>
+#include <utility>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Core/Joins.h>
@@ -817,17 +819,27 @@ private:
     static void moveCreatingSetsAboveFragment(QueryPlan & fragment)
     {
         PreparedSets::Subqueries sets;
+        /// The sets that read other sets of the fragment, each one after the sets that it reads.
+        PreparedSets::Subqueries dependent_sets;
         SizeLimits limits;
         PreparedSetsCachePtr cache;
         const auto take_sets = [&](DelayedCreatingSetsStep & delayed)
         {
             limits = delayed.getNetworkTransferLimits();
             cache = delayed.getPreparedSetsCache();
-            auto step_sets = delayed.detachSets();
-            std::move(step_sets.begin(), step_sets.end(), std::back_inserter(sets));
+            for (auto & set : delayed.detachSets())
+            {
+                auto & target = set->getInplaceBuildPrerequisites().empty() ? sets : dependent_sets;
+                target.push_back(std::move(set));
+            }
         };
 
-        VectorWithMemoryTracking<QueryPlan::Node *> stack{fragment.getRootNode()};
+        auto * root = fragment.getRootNode();
+        auto * root_delayed = typeid_cast<DelayedCreatingSetsStep *>(root->step.get());
+        if (root_delayed)
+            take_sets(*root_delayed);
+
+        VectorWithMemoryTracking<QueryPlan::Node *> stack{root};
         while (!stack.empty())
         {
             auto * node = stack.back();
@@ -843,8 +855,21 @@ private:
             }
         }
 
+        const auto add_step = [&](PreparedSets::Subqueries step_sets)
+        {
+            auto step = std::make_unique<DelayedCreatingSetsStep>(fragment.getCurrentHeader(), std::move(step_sets), limits, cache);
+            /// The root has no sets anymore, so the lowest of the new steps takes its place.
+            if (std::exchange(root_delayed, nullptr))
+                root->step = std::move(step);
+            else
+                fragment.addStep(std::move(step));
+        };
+
+        /// A step builds its sets in parallel, before the steps below it build theirs, so a set that reads another set needs a step of its own.
+        for (auto & set : dependent_sets | std::views::reverse)
+            add_step({std::move(set)});
         if (!sets.empty())
-            fragment.addStep(std::make_unique<DelayedCreatingSetsStep>(fragment.getCurrentHeader(), std::move(sets), limits, cache));
+            add_step(std::move(sets));
     }
 
     std::pair<QueryPlanPtr, ContextPtr> buildPlanFragment(QueryPlan::Node * split_node)
