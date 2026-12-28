@@ -51,4 +51,11 @@ run_and_report_events "bare b (pushed, whole splits are dropped):" \
 run_and_report_events "NOT b (pushed, whole splits are dropped):" \
     "SELECT count() FROM file('$DATA_FILE', 'Vortex') WHERE NOT b"
 
+# The set converts the column to `Bool`, so it matches every nonzero value, and the element must not be pushed as `k = 1`.
+UINT8_FILE="${WORKING_DIR}/uint8.vortex"
+$CLICKHOUSE_CLIENT -q "INSERT INTO FUNCTION file('$UINT8_FILE', 'Vortex') SELECT toUInt8(number) AS k FROM numbers(4) SETTINGS engine_file_truncate_on_insert = 1"
+
+echo "UInt8 IN a SimpleAggregateFunction(any, Bool) set:"
+$CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(k)) FROM file('$UINT8_FILE', 'Vortex') WHERE k IN (SELECT anySimpleState(true))"
+
 rm -rf "${WORKING_DIR}"

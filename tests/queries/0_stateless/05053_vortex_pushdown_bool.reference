@@ -10,3 +10,5 @@ bare b (pushed, whole splits are dropped):
 NOT b (pushed, whole splits are dropped):
 200000
 1	0	1
+UInt8 IN a SimpleAggregateFunction(any, Bool) set:
+[1,2,3]
