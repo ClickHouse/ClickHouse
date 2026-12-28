@@ -576,10 +576,15 @@ namespace
                     out_pod[i] = DecimalUtils::decimalFromComponents<Out>(static_cast<typename Out::NativeType>(def[i]), 0, out_scale);
                 else if constexpr (is_decimal<Out>)
                 {
-                    /// The result type is a supertype of the input type, so `out_scale >= def_scale`.
-                    /// Throws `DECIMAL_OVERFLOW` if the rescaled value does not fit.
-                    out_pod[i] = DecimalUtils::decimalFromComponents<Out>(
-                        static_cast<typename Out::NativeType>(def[i].value), 0, out_scale - def_scale);
+                    /// `def` is either a default column already cast to the result type or the input column,
+                    /// whose type the result type is a supertype of, so `out_scale >= def_scale`.
+                    /// Rescaling throws `DECIMAL_OVERFLOW` if the value does not fit.
+                    chassert(out_scale >= def_scale);
+                    if (def_scale == out_scale)
+                        out_pod[i] = static_cast<typename Out::NativeType>(def[i]);
+                    else
+                        out_pod[i] = DecimalUtils::decimalFromComponents<Out>(
+                            static_cast<typename Out::NativeType>(def[i].value), 0, out_scale - def_scale);
                 }
                 else
                     out_pod[i] = static_cast<Out>(def[i]); // NOLINT(bugprone-signed-char-misuse,cert-str34-c)

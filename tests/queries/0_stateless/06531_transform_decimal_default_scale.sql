@@ -20,6 +20,8 @@ SELECT x, transform(x, [toDecimal32('9.9', 1)], [toDecimal32('100.1', 1)]) AS t
 FROM values('x Decimal32(1)', ('1.5'), ('9.9'));
 SELECT x, transform(x, [toDecimal32('9.9', 1)], [toDecimal64('100.001', 3)], toDecimal64('7.5', 3)) AS t
 FROM values('x Decimal32(1)', ('1.5'), ('9.9'));
+SELECT x, transform(x, [toDecimal32('9.9', 1)], [toDecimal64('100.001', 3)], materialize(toDecimal64('7.5', 3))) AS t
+FROM values('x Decimal32(1)', ('1.5'), ('9.9'));
 
 -- Rescaling within `Decimal32` with a larger scale difference.
 SELECT x, transform(x, [toDecimal32(9, 0)], [toDecimal32('0.12345678', 8)]) AS t, toTypeName(t)
