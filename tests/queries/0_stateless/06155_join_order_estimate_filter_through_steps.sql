@@ -83,6 +83,18 @@ WITH
         SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
 SELECT toUInt64OrZero(merged) > 90000 AND merged = over_expression;
 
+SELECT '-- expressions that depend on the names of their arguments are not equal, as when merged';
+WITH
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, formatRow('JSONEachRow', a) AS x, formatRow('JSONEachRow', c) AS y FROM (SELECT k, b AS a, b AS c FROM t1)) WHERE x = y) AS s
+        INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 1) WHERE explain LIKE '%⋈%' LIMIT 1) AS merged,
+    (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN
+        SELECT count() FROM (SELECT k FROM (SELECT k, formatRow('JSONEachRow', a) AS x, formatRow('JSONEachRow', c) AS y FROM (SELECT k, b AS a, b AS c FROM t1)) WHERE x = y) AS s
+        INNER JOIN t2 ON s.k = t2.k
+        SETTINGS query_plan_filter_push_down = 0, query_plan_merge_expressions = 0) WHERE explain LIKE '%⋈%' LIMIT 1) AS over_expression
+SELECT toUInt64OrZero(merged) BETWEEN 20000 AND 40000 AND merged = over_expression;
+
 SELECT '-- a filter that reads a constant flag computed below passes every row, as when merged';
 WITH
     (SELECT extract(explain, 's\\[(\\d+)\\]') FROM (EXPLAIN PLAN

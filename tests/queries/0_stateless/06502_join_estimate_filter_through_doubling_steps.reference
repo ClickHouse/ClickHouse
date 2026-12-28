@@ -1,0 +1,12 @@
+-- a condition on a doubled column stays unknown
+OK
+-- the condition next to it is estimated
+OK
+-- the same for nested AND and OR
+OK
+OK
+-- a condition that is always true passes every row
+OK
+OK
+-- filters that pass every row over another join
+OK

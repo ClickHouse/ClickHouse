@@ -8,6 +8,7 @@
 #include <Functions/FunctionsLogical.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ActionsDAGTraversal.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
@@ -241,13 +242,15 @@ UnaryStepStatsKind classifyUnaryStepStats(const IQueryPlanStep & step)
 /// A runtime filter prunes nothing at plan time, so it must not count as a filter when estimating.
 /// True for a `__applyFilter` call, an always-true `x = x` or a true constant, also under `materialize`, an `and` of
 /// such predicates, or an `or` with at least one such operand. Aliases are looked through.
-bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
+/// `known` has the results of the `and` and `or` nodes seen so far, which can be reached by many paths.
+bool prunesNothingAtPlanTime(
+    const ActionsDAG::Node * node, UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> & known)
 {
     if (!node)
         return false;
 
     if (node->type == ActionsDAG::ActionType::ALIAS && !node->children.empty())
-        return prunesNothingAtPlanTime(node->children.front());
+        return prunesNothingAtPlanTime(node->children.front(), known);
 
     auto is_true_constant = [&]
     {
@@ -265,15 +268,27 @@ bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
     if (node->children.empty())
         return false;
 
-    if (function_name == "and")
-        return std::ranges::all_of(node->children, prunesNothingAtPlanTime);
+    if (function_name == "and" || function_name == "or")
+    {
+        if (const auto it = known.find(node); it != known.end())
+            return it->second;
 
-    /// One operand passes every row at plan time, so the whole `or` does. `addNullBypassForAntiJoin`
-    /// builds this form for `LEFT ANTI JOIN`: `__applyFilter(...) OR isNull(key)`.
-    if (function_name == "or")
-        return std::ranges::any_of(node->children, prunesNothingAtPlanTime);
+        auto operand_prunes_nothing = [&](const ActionsDAG::Node * operand) { return prunesNothingAtPlanTime(operand, known); };
+        /// One operand passes every row at plan time, so the whole `or` does. `addNullBypassForAntiJoin`
+        /// builds this form for `LEFT ANTI JOIN`: `__applyFilter(...) OR isNull(key)`.
+        const bool result = function_name == "and" ? std::ranges::all_of(node->children, operand_prunes_nothing)
+                                                   : std::ranges::any_of(node->children, operand_prunes_nothing);
+        known.emplace(node, result);
+        return result;
+    }
 
     return is_true_constant();
+}
+
+bool prunesNothingAtPlanTime(const ActionsDAG::Node * node)
+{
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> known;
+    return prunesNothingAtPlanTime(node, known);
 }
 
 /// The conditions on the rows of a read: the filter above it and the `PREWHERE`, as MergeTree estimates them, and the row policy.
@@ -842,11 +857,34 @@ std::optional<RelationStats> estimateDirectRelationStats(
     return std::nullopt;
 }
 
+/// Estimating a condition visits a node once per path to it, so `x + x AS x` repeated by N steps takes 2^N visits.
+/// Such a subexpression becomes a true constant if it prunes nothing at plan time, and an unknown input otherwise.
+/// A wide condition has few paths per node and stays as it is.
+void replaceLargeSubexpressions(ActionsDAG & dag)
+{
+    const size_t max_tree_size = 10000 + 10 * dag.getNodes().size();
+    std::unordered_map<const ActionsDAG::Node *, size_t> tree_sizes; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- the map type `computeForNodes` takes
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, bool> known;
+    computeForNodes<size_t>({dag.getOutputs().front()}, tree_sizes, [&](const ActionsDAG::Node * node) -> size_t
+    {
+        size_t tree_size = node->type == ActionsDAG::ActionType::ALIAS ? 0 : 1;
+        for (const auto * child : node->children)
+            tree_size += tree_sizes.at(child);
+        if (tree_size <= max_tree_size)
+            return tree_size;
+        const auto & type = node->result_type;
+        const auto & replacement = prunesNothingAtPlanTime(node, known) ? dag.addColumn(type->createColumnConst(0, 1u), type, "1")
+                                                                       : dag.addInput({}, type);
+        dag.replaceWithAlias(node, replacement);
+        return 1;
+    });
+}
+
 /// A filter copied out of the plan and rebound in place below each step. Its column reads are `leaves`, not `dag.getInputs()`.
 struct ReboundFilter
 {
     explicit ReboundFilter(const ActionsDAG::Node & filter)
-        : dag(ActionsDAG::cloneSubDAG({&filter}, /*remove_aliases=*/ true))
+        : dag(ActionsDAG::cloneSubDAG({&filter}, /*remove_aliases=*/ false))
         , leaves(dag.getInputs())
         , predicate(dag.getOutputs().front())
     {
@@ -855,8 +893,9 @@ struct ReboundFilter
     /// The predicate as the merged steps have it: equal expressions copied from different steps are one node.
     [[nodiscard]] ActionsDAG merged() const
     {
-        auto merged_dag = ActionsDAG::cloneSubDAG({predicate}, /*remove_aliases=*/ true);
+        auto merged_dag = ActionsDAG::cloneSubDAG({predicate}, /*remove_aliases=*/ false);
         merged_dag.deduplicateSubtrees();
+        replaceLargeSubexpressions(merged_dag);
         return merged_dag;
     }
 
@@ -879,8 +918,9 @@ void rebindToInputs(
     for (const auto * output : actions.getOutputs())
         outputs.emplace(output->result_name, output);
 
-    ActionsDAG::NodeRawConstPtrs bound_leaves;
-    ActionsDAG::NodeRawConstPtrs sources;
+    ActionsDAG::NodeRawConstPtrs leaves;
+    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> kept_by_name;
+    ActionsDAG::NodeRawConstPtrs computed_leaves;
     ActionsDAG::NodeRawConstPtrs to_copy;
     for (const auto * leaf : filter.leaves)
     {
@@ -891,38 +931,29 @@ void rebindToInputs(
             continue;
         }
         const auto it = outputs.find(leaf->result_name);
-        const bool keeps_column = it == outputs.end() || it->second->type == ActionsDAG::ActionType::INPUT;
-        bound_leaves.push_back(leaf);
-        sources.push_back(keeps_column ? nullptr : it->second);
-        if (!keeps_column)
-            to_copy.push_back(it->second);
+        if (it == outputs.end() || it->second->type == ActionsDAG::ActionType::INPUT)
+        {
+            leaves.push_back(leaf);
+            kept_by_name.emplace(leaf->result_name, leaf);
+            continue;
+        }
+        computed_leaves.push_back(leaf);
+        to_copy.push_back(it->second);
     }
     if (conjunct)
         to_copy.push_back(conjunct);
-    if (to_copy.empty())
-    {
-        filter.leaves = std::move(bound_leaves);
-        return;
-    }
 
+    /// The copied expressions read a column by the leaf that has it already, so equal expressions of different steps
+    /// have the same arguments, and stacked filters do not grow the leaves.
     ActionsDAG::NodeMapping copies;
-    auto copied = ActionsDAG::cloneSubDAG(to_copy, copies, /*remove_aliases=*/ true);
-    ActionsDAG::NodeRawConstPtrs leaves = copied.getInputs();
-    /// A kept leaf reading the column of an earlier leaf becomes its alias, so stacked filters do not grow the leaves.
-    UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *> leaf_by_name;
-    for (const auto * leaf : leaves)
-        leaf_by_name.emplace(leaf->result_name, leaf);
-    for (size_t i = 0; i < bound_leaves.size(); ++i)
-    {
-        const auto * leaf = bound_leaves[i];
-        if (sources[i])
-            filter.dag.replaceWithAlias(leaf, *copies.at(sources[i]));
-        else if (auto [it, inserted] = leaf_by_name.emplace(leaf->result_name, leaf);
-                 !inserted && it->second->result_type->equals(*leaf->result_type))
-            filter.dag.replaceWithAlias(leaf, *it->second);
-        else
-            leaves.push_back(leaf);
-    }
+    for (const auto * input : actions.getInputs())
+        if (const auto it = kept_by_name.find(input->result_name);
+            it != kept_by_name.end() && it->second->result_type->equals(*input->result_type))
+            copies.emplace(input, it->second);
+    auto copied = ActionsDAG::cloneSubDAG(to_copy, copies, /*remove_aliases=*/ false);
+    for (size_t i = 0; i < computed_leaves.size(); ++i)
+        filter.dag.replaceWithAlias(computed_leaves[i], *copies.at(to_copy[i]));
+    leaves.insert(leaves.end(), copied.getInputs().begin(), copied.getInputs().end());
     filter.dag.unite(std::move(copied));
     filter.leaves = std::move(leaves);
     if (conjunct)

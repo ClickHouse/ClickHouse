@@ -12,6 +12,8 @@
 1
 -- a filter that compares equal expressions computed by different steps passes every row, as when merged
 1
+-- expressions that depend on the names of their arguments are not equal, as when merged
+1
 -- a filter that reads a constant flag computed below passes every row, as when merged
 1
 -- the same without statistics: the row count stays known
