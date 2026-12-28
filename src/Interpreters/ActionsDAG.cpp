@@ -506,10 +506,11 @@ void ActionsDAG::Node::updateOwnHash(
     /// tree at hand to tell a genuine qualifier from user text that looks like one, and none is needed:
     /// the type and (for a constant) the value are hashed too, so two nodes whose names normalize
     /// together stay apart on everything else.
-    /// An INPUT's name is normalized only when the header it reads from is known - which is exactly when
-    /// the name can be a planner-composed one. Two inputs whose names then normalize together
-    /// (`__table1.id` and `__table2.id`, one column from each side of a join) are told apart by where
-    /// each sits in that header.
+    /// When the header it reads from is known, an INPUT found in it is identified by where it sits there and
+    /// not by its name, as in `writeCacheKeyColumnName`: a position tells apart two inputs whose names
+    /// normalize together (`__table1.id` and `__table2.id`, one column from each side of a join), and the
+    /// name can spell a folded constant: a condition moved to PREWHERE reaches the step above the read as
+    /// `greater(__table1.ts, 1798384111_DateTime)`. A name the header lacks is normalized.
     ///
     /// With no header the DAG sits at a read, where an INPUT is a physical column and its name is
     /// already the same in every build. Normalizing there would be all cost and no benefit: a column
@@ -517,14 +518,15 @@ void ActionsDAG::Node::updateOwnHash(
     /// PREWHERE predicates would share a statistics entry.
     /// A lambda names a captured constant after its value: hashing that name would make the hash differ between executions.
     const bool name_spells_constant = folded_constants && type == ActionType::INPUT && column;
-    if (!result_name.empty() && (!build_independent || type == ActionType::INPUT) && !name_spells_constant)
+    const bool position_identifies = build_independent && type == ActionType::INPUT && input_header && input_header->has(result_name);
+    if (!result_name.empty() && (!build_independent || type == ActionType::INPUT) && !name_spells_constant && !position_identifies)
     {
         const bool normalize = build_independent && !(type == ActionType::INPUT && !input_header);
         hash_state.update(normalize ? normalizeGeneratedTableQualifiers(result_name) : result_name);
     }
 
     if (build_independent && type == ActionType::INPUT && input_header)
-        hash_state.update(input_header->has(result_name) ? input_header->getPositionByName(result_name) : input_header->columns());
+        hash_state.update(position_identifies ? input_header->getPositionByName(result_name) : input_header->columns());
 
     if (result_type)
         hash_state.update(result_type->getName());

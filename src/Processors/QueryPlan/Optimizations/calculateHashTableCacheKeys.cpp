@@ -91,9 +91,18 @@ UInt64 calculateHashFromStep(
     /// This is the read's own header, before any renaming step, so the names are the table's columns
     /// rather than the branch-local `__tableN.x` form, and the single-replica and parallel-replicas
     /// plan builds agree on them.
+    ///
+    /// A condition that a step above still reads after it moved to PREWHERE is not a column of the table: its name is
+    /// composed by the plan build and spells the constants in it, a folded `now()` too. Hash what it computes instead.
+    const auto prewhere_info = read.getPrewhereInfo();
     for (const auto & column : *read.getOutputHeader())
     {
-        update_with_size(column.name);
+        const auto * prewhere_output = prewhere_info ? prewhere_info->prewhere_actions.tryFindInOutputs(column.name) : nullptr;
+        if (prewhere_output && prewhere_output->type != ActionsDAG::ActionType::INPUT)
+            hash.update(prewhere_info->prewhere_actions.getOutputIdentity(
+                column.name, /*input_header=*/nullptr, for_autopr_plan_matching, folded_constants));
+        else
+            update_with_size(column.name);
         update_with_size(column.type->getName());
     }
     /// `SAMPLE`, `FINAL` and `OFFSET` change how much of the table the read touches while leaving the
@@ -110,8 +119,8 @@ UInt64 calculateHashFromStep(
     /// entry.
     if (const auto & row_level_filter = read.getRowLevelFilter())
         row_level_filter->actions.updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
-    if (const auto & dag = read.getPrewhereInfo())
-        dag->prewhere_actions.updateHash(
+    if (prewhere_info)
+        prewhere_info->prewhere_actions.updateHash(
             hash,
             /*build_independent=*/true,
             /*input_header=*/nullptr,
