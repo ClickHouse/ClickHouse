@@ -1213,7 +1213,7 @@ struct FixedStringNeedleContext
 {
     FixedStringPaddingSemantics semantics;
     std::optional<size_t> indexed_fixed_string_size;
-    ITokenizer::Type tokenizer_type;
+    TokenizerPtr tokenizer;
     bool has_preprocessor;
 };
 
@@ -1263,7 +1263,7 @@ static bool tryNormalizeNeedlePadding(String & needle, bool needle_is_fixed_stri
 
     /// A value with any number of trailing zero bytes matches, so one lookup covers them only if none can end up in a term.
     if (both_stripped
-        && (context.has_preprocessor || !tokensSurviveTrailingNuls(context.tokenizer_type, withoutTrailingZeros(needle))))
+        && (context.has_preprocessor || !tokensSurviveTrailingNuls(*context.tokenizer, withoutTrailingZeros(needle))))
         return false;
 
     needle.resize(stripped_size);
@@ -1469,7 +1469,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         const FixedStringNeedleContext context{
             .semantics = *semantics,
             .indexed_fixed_string_size = indexed_fixed_string_size,
-            .tokenizer_type = tokenizer->getType(),
+            .tokenizer = tokenizer,
             .has_preprocessor = has_preprocessor,
         };
         if (!tryNormalizeNeedlePadding(value_field, value_type, context))
@@ -2803,7 +2803,7 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
     const FixedStringNeedleContext context{
         .semantics = FixedStringPaddingSemantics::BothStripped,
         .indexed_fixed_string_size = indexed_fixed_string_size,
-        .tokenizer_type = tokenizer->getType(),
+        .tokenizer = tokenizer,
         .has_preprocessor = has_preprocessor,
     };
     String normalized;

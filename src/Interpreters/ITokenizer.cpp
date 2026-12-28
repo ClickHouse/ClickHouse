@@ -29,9 +29,9 @@
 namespace DB
 {
 
-bool tokensSurviveTrailingNuls(ITokenizer::Type type, std::string_view value)
+bool tokensSurviveTrailingNuls(const ITokenizer & tokenizer, std::string_view value)
 {
-    switch (type)
+    switch (tokenizer.getType())
     {
         /// `SplitByNonAlphaTokenizer::nextInString` advances one byte at a time and never consults `seqLength`.
         case ITokenizer::Type::SplitByNonAlpha:
@@ -46,9 +46,10 @@ bool tokensSurviveTrailingNuls(ITokenizer::Type type, std::string_view value)
         case ITokenizer::Type::Ngrams:
         case ITokenizer::Type::SparseGrams:
             break;
+        case ITokenizer::Type::SplitByString:
+            return assert_cast<const SplitByStringTokenizer &>(tokenizer).splitsAtZeroByte();
         /// The rest either emit the whole buffer as one token or take their separators from a configured pattern,
         /// which a suffix can complete, and `KeyValuePairs` tokenizes no string at all.
-        case ITokenizer::Type::SplitByString:
         case ITokenizer::Type::SplitByRegexp:
         case ITokenizer::Type::Array:
         case ITokenizer::Type::KeyValuePairs:

@@ -634,7 +634,7 @@ bool normalizeConstantForIndexDomain(
 
     trimRight(value, '\0');
     /// A matching stored value may then carry zero bytes the constant lacks, which can change its last token.
-    return padding == ConstantPadding::Stripped || tokensSurviveTrailingNuls(tokenizer.getType(), value);
+    return padding == ConstantPadding::Stripped || tokensSurviveTrailingNuls(tokenizer, value);
 }
 
 }
