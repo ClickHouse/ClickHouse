@@ -152,7 +152,8 @@ void MergeTreePartsMover::countPartsMovingOffDisks(MergeTreeMovingParts & parts_
 bool MergeTreePartsMover::selectPartsForMove(
     MergeTreeMovingParts & parts_to_move,
     const AllowedMovingPredicate & can_move,
-    const std::lock_guard<std::mutex> & /* moving_parts_lock */)
+    const std::lock_guard<std::mutex> & /* moving_parts_lock */,
+    bool * ttl_only)
 {
     unsigned parts_to_move_by_policy_rules = 0;
     unsigned parts_to_move_by_ttl_rules = 0;
@@ -193,6 +194,9 @@ bool MergeTreePartsMover::selectPartsForMove(
             }
         }
     }
+
+    if (ttl_only)
+        *ttl_only = need_to_move.empty();
 
     time_t time_of_move = time(nullptr);
 
@@ -241,13 +245,6 @@ bool MergeTreePartsMover::selectPartsForMove(
 
             ++parts_to_move_by_ttl_rules;
             parts_to_move_total_size_bytes += static_cast<double>(part->getBytesOnDisk());
-
-            /// Bound TTL-only batches by their total size so that subsequent
-            /// scheduling cycles can distribute large moves across workers.
-            constexpr UInt64 ttl_batch_size_bytes = 32ULL * 1024 * 1024;
-
-            if (need_to_move.empty() && parts_to_move_total_size_bytes >= ttl_batch_size_bytes)
-                break;
         }
         else
         {

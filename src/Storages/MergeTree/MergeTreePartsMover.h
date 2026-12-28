@@ -67,7 +67,8 @@ public:
     bool selectPartsForMove(
         MergeTreeMovingParts & parts_to_move,
         const AllowedMovingPredicate & can_move,
-        const std::lock_guard<std::mutex> & moving_parts_lock);
+        const std::lock_guard<std::mutex> & moving_parts_lock,
+        bool * ttl_only = nullptr);
 
     /// Counts the parts as moving off their disks while their entries live (for `ALTER TABLE ... MOVE`).
     static void countPartsMovingOffDisks(MergeTreeMovingParts & parts_to_move);
