@@ -32,13 +32,16 @@
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DDLTask.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Storages/Statistics/Statistics.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageView.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageDummy.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -233,13 +236,19 @@ DataTypePtr tryCreateAddToEnumType(const ASTPtr & type_ast, bool is_enum16)
 
 /// Apply the trailing `NULL` / `NOT NULL` column modifier, mirroring the logic in
 /// InterpreterCreateQuery so that ALTER ADD/MODIFY COLUMN behaves like CREATE TABLE.
-void applyNullModifier(DataTypePtr & data_type, const std::optional<bool> & null_modifier)
+void applyNullModifier(DataTypePtr & data_type, const ASTColumnDeclaration & ast_col_decl, bool stored_definition)
 {
+    const auto & null_modifier = ast_col_decl.null_modifier;
     if (!null_modifier)
         return;
     if (data_type->isNullable())
         throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
-    if (*null_modifier)
+    if (!*null_modifier)
+        return;
+    /// A stored `T NULL` is read like a stored `Nullable(T)`.
+    if (stored_definition)
+        data_type = getStoredDataType(makeASTDataType("Nullable", ast_col_decl.getType()));
+    else
         data_type = makeNullable(data_type);
 }
 
@@ -257,9 +266,12 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
 
 }
 
-std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast)
+std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast, bool stored_definition)
 {
-    const DataTypeFactory & data_type_factory = DataTypeFactory::instance();
+    const auto get_data_type = [&](const ASTPtr & type_ast)
+    {
+        return stored_definition ? getStoredDataType(type_ast) : DataTypeFactory::instance().get(type_ast);
+    };
 
     if (command_ast->type == ASTAlterCommand::ADD_COLUMN)
     {
@@ -273,8 +285,8 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.column_name = ast_col_decl.name;
         if (ast_col_decl.getType())
         {
-            command.data_type = data_type_factory.get(ast_col_decl.getType());
-            applyNullModifier(command.data_type, ast_col_decl.null_modifier);
+            command.data_type = get_data_type(ast_col_decl.getType());
+            applyNullModifier(command.data_type, ast_col_decl, stored_definition);
             /// A stored column has to spell its state version out in the metadata the same way
             /// `CREATE TABLE` does (see `InterpreterCreateQuery::getColumnType`): an unversioned
             /// name in stored metadata denotes the layout from before the function became versioned.
@@ -343,8 +355,8 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
 
         if (ast_col_decl.getType())
         {
-            command.data_type = data_type_factory.get(ast_col_decl.getType());
-            applyNullModifier(command.data_type, ast_col_decl.null_modifier);
+            command.data_type = get_data_type(ast_col_decl.getType());
+            applyNullModifier(command.data_type, ast_col_decl, stored_definition);
             /// Deliberately NOT pinning the current state version here, unlike ADD COLUMN above.
             /// `DataTypeAggregateFunction::equals` ignores the state version, so a version change is
             /// a metadata-only conversion (`isMetadataOnlyConversion`) and the existing parts keep
@@ -2096,7 +2108,7 @@ void AlterCommands::apply(
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "Cannot ALTER column");
             /// Check if new metadata is convertible from old metadata for projection.
             Block old_projection_block = projection.sample_block;
-            performRequiredConversions(old_projection_block, new_projection.sample_block.getNamesAndTypesList(), context, metadata_copy.getColumns().getDefaults());
+            performRequiredConversions(old_projection_block, new_projection.sample_block.getNamesAndTypesList(), context, metadata_copy.getColumns());
             new_projections.add(std::move(new_projection));
         }
         catch (const Exception & exception)
@@ -2453,6 +2465,24 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet cleared_columns;
     NameSet renamed_columns;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
+    auto check_codec_is_applied = [&](const AlterCommand & command)
+    {
+        if (isSecondaryDDLReplay(context))
+            return;
+        /// An `Alias` forwards the ALTER to the last table of its chain.
+        StoragePtr storage = table;
+        if (const auto * alias = table->as<StorageAlias>())
+        {
+            const auto [target_database, target_table] = alias->getTargetChain().back();
+            storage = DatabaseCatalog::instance().tryGetTable(StorageID(target_database, target_table), context);
+        }
+        if (storage && StorageFactory::instance().refusesColumnCodecs(storage->getName()))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't apply column codecs, so column {} cannot have {}",
+                storage->getName(), backQuote(command.column_name), command.codec->formatForErrorMessage());
+    };
+    /// Not on the replay of a committed `Replicated` database entry, which an older version may have accepted.
+    DataTypeValidationSettings type_name_depth_settings;
+    type_name_depth_settings.validate_type_name_depth = !isSecondaryDDLReplay(context);
     for (size_t i = 0; i < size(); ++i)
     {
         const auto & command = (*this)[i];
@@ -2530,6 +2560,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
             if (command.codec)
             {
+                check_codec_is_applied(command);
                 CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
                     command.codec,
                     command.data_type,
@@ -2542,7 +2573,10 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             /// same ALTER that targets a real flattened child (e.g. RENAME COLUMN `n.b`) sees it.
             for (auto & col : columnsAddedByAlter(all_columns, ColumnDescription(column_name, command.data_type),
                                                   context, command.if_not_exists, share_nested))
+            {
+                validateDataType(col.type, type_name_depth_settings);
                 all_columns.add(std::move(col));
+            }
         }
         else if (command.type == AlterCommand::MODIFY_COLUMN)
         {
@@ -2583,6 +2617,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     && (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized);
                 if (all_columns.hasAlias(column_name) && !becomes_physical)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot specify codec for column type ALIAS");
+                check_codec_is_applied(command);
                 /// The type is optional here, and a codec can resolve differently per type, so
                 /// validate against the type the column will have, as `apply` does.
                 CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
@@ -2627,6 +2662,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             if (command.data_type)
             {
                 validateDataType(command.data_type, DataTypeValidationSettings(context->getSettingsRef()));
+                validateDataType(command.data_type, type_name_depth_settings);
                 validateAggregateFunctionTypes(command.data_type, context->getSettingsRef());
                 checkAllTypesAreAllowedInTable(NamesAndTypesList{{command.column_name, command.data_type}});
 

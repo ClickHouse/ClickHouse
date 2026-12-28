@@ -112,9 +112,9 @@ using ZooKeeperPtr = std::shared_ptr<zkutil::ZooKeeper>;
 /// On-Keeper payloads and their formats live in `TransactionPayloads.h`.
 class TransactionManager final : public SingletonHelper<TransactionManager>
 {
-public:
+    friend class SingletonHelper<TransactionManager>;
 
-    TransactionManager();
+public:
 
     ~TransactionManager();
 
@@ -142,7 +142,12 @@ public:
     /// Releases locks that were acquired by transaction, releases snapshot, removes transaction from the list of active transactions.
     /// Normally it should not throw, but if it does for some reason (global memory limit exceeded, disk failure, etc)
     /// then we should terminate server and reinitialize it to avoid corruption of data structures. That's why it's noexcept.
-    void rollbackTransaction(const MergeTreeTransactionPtr & txn) noexcept;
+    /// `already_claimed` means the caller already won the rollback CAS via `claimRollbackFor`.
+    void rollbackTransaction(const MergeTreeTransactionPtr & txn, bool already_claimed = false) noexcept;
+
+    /// Claims the rollback without performing it. A successful claim obliges the caller to call
+    /// `rollbackTransaction` with `already_claimed`.
+    static bool claimRollbackFor(const MergeTreeTransactionPtr & txn) noexcept { return txn->claimRollback(); }
 
     /// Returns CSN if transaction with specified ID was committed and UnknownCSN if it was not.
     /// Returns NonTransactionalCSN for any non-transactional TID (sentinel or host-stamped)
@@ -263,6 +268,11 @@ public:
     }
 
 private:
+    TransactionManager();
+    /// Establishes this replica's Keeper state. Its two ephemeral node holders are members, released
+    /// after a constructor body's locals and therefore after any component guard `pushRequest` needs.
+    void start();
+
     void loadLogFromZooKeeper() TSA_REQUIRES(mutex);
     void runUpdatingThread();
 
@@ -379,7 +389,10 @@ Derived & SingletonHelper<Derived>::createInstanceOrThrow()
     std::lock_guard lock{instance_mutex};
     if (!instance_holder)
     {
-        instance_holder = std::make_shared<Derived>();
+        /// `start()` commits Keeper state it cannot roll back, so a failed instance is never published.
+        std::shared_ptr<Derived> new_instance{new Derived()};
+        new_instance->start();
+        instance_holder = std::move(new_instance);
         instance_raw_ptr = instance_holder.get();
     }
     return *instance_holder;
