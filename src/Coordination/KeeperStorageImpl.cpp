@@ -2600,14 +2600,6 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
                 {
                     const size_t group_end = std::min(group_begin + prefetch_group_size, end);
 
-                    /// The misses of a single task have no other misses to overlap with.
-                    if (group_end - group_begin == 1)
-                    {
-                        if (tasks[group_begin].thread_safe)
-                            run_task(group_begin);
-                        continue;
-                    }
-
                     size_t count = 0;
                     for (size_t task_idx = group_begin; task_idx < group_end; ++task_idx)
                     {
