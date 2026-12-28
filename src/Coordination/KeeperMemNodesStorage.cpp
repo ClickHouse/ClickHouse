@@ -1,7 +1,7 @@
 #include <Coordination/KeeperMemNodesStorage.h>
 
-#include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperStorage.h>
+#include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperContext.h>
 #include <Coordination/KeeperSnapshotManager.h>
 #include <Coordination/ParallelScatter.h>
@@ -35,11 +35,6 @@ namespace CurrentMetrics
 namespace DB
 {
 
-namespace CoordinationSetting
-{
-    extern const CoordinationSettingsUInt64 read_prefetch_batch_size;
-}
-
 namespace ErrorCodes
 {
     extern const int CORRUPTED_DATA;
@@ -48,6 +43,7 @@ namespace ErrorCodes
 
 namespace CoordinationSetting
 {
+    extern const CoordinationSettingsUInt64 read_prefetch_batch_size;
     extern const CoordinationSettingsUInt64 snapshot_load_threads;
 }
 

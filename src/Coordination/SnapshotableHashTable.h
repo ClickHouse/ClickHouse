@@ -126,7 +126,7 @@ private:
         /// The home cell, or `nullptr` if it is empty.
         [[nodiscard]] const Cell * homeCellIfNotEmpty(size_t hash_value) const
         {
-            const auto * cell = &this->buf[this->grower.place(hash_value)];
+            const auto * cell = homeCellAddress(hash_value);
             return cell->isZero(*this) ? nullptr : cell;
         }
 
@@ -796,10 +796,7 @@ public:
     }
 
 
-    /// Hash of `key`, for `find(key, hash_value)`, `prefetchCell` and `prefetchCellTargets`.
-    size_t hash(std::string_view key) const { return map.hash(key); }
-
-    /// Same as `find(key)`, with the precomputed `hash_value` = `hash(key)`.
+    /// Same as `find(key)`, with the precomputed `hash_value` = `hashKey(key)`.
     const_iterator find(std::string_view key, size_t hash_value) const
     {
         auto map_it = map.find(key, hash_value);
