@@ -455,17 +455,11 @@ public:
         func(lhs.m1, rhs.m1);
     }
 
-    /// The sub-tables are the key classes of the table, in the order in which `forEachCellWithHash` walks
-    /// them: `m0`, then `m1`. The cell index of the merges reads the cells of each class with the code of its
-    /// type of cell (see `SubmapCells`).
-    static constexpr size_t NUM_SUBMAPS = 2;
+    /// The cell types in the order in which `forEachCellWithHash` visits the sub-tables.
+    using CellsByKeyClass = std::tuple<typename T0::cell_type, typename T1::cell_type>;
 
-    template <size_t key_class>
-    using SubmapCell = typename std::tuple_element_t<key_class, std::tuple<T0, T1>>::cell_type;
-
-    /// Calls `func(key_class, cell, hash)` for every cell, sub-table by sub-table: `key_class` is a
-    /// `std::integral_constant`, `cell` is a `SubmapCell<key_class>`, and `hash` is what `hash` computes
-    /// for the cell's key.
+    /// Calls `func(key_class, cell, hash)` for every cell, one sub-table at a time. The key class is a
+    /// compile-time index into `CellsByKeyClass`.
     template <typename Func>
     void ALWAYS_INLINE forEachCellWithHash(Func && func)
     {
@@ -475,15 +469,14 @@ public:
             func(std::integral_constant<size_t, 1>{}, *it, it.getHash());
     }
 
-    /// The key of a cell of the sub-table of `key_class` as the iterations of the table hand it out (see
-    /// `forEachValueWithHash`): the whole key, with an empty string for a cell of `m0`.
+    /// Returns the whole key for `emplaceIteratedKey`. Cells of `m0` omit the empty string.
     template <size_t key_class>
-    static Key ALWAYS_INLINE iteratedKey(const SubmapCell<key_class> & cell)
+    static Key ALWAYS_INLINE iteratedKey(const std::tuple_element_t<key_class, CellsByKeyClass> & cell)
     {
         if constexpr (key_class == 0)
-            return Key::withEmptyString(SubmapCell<0>::getKey(cell.getValue()));
+            return Key::withEmptyString(cell.getKey());
         else
-            return SubmapCell<1>::getKey(cell.getValue());
+            return cell.getKey();
     }
 
     /// Emplaces a key that an iteration of a table of this type handed out, with its hash (see
