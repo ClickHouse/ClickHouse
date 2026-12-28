@@ -1,0 +1,6 @@
+client is silent: views	100	100	100	100
+request is complete: HTTP/1.1 200 OK, views	104	104	104	104
+client is silent: returning	100
+request is complete: HTTP/1.1 200 OK, returning	104
+client is silent: returning_and_views	100	100	100	100
+request is complete: HTTP/1.1 200 OK, returning_and_views	104	104	104	104

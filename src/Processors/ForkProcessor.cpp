@@ -4,8 +4,9 @@
 namespace DB
 {
 
-ForkProcessor::ForkProcessor(const Block & header, size_t num_outputs)
+ForkProcessor::ForkProcessor(const Block & header, size_t num_outputs, bool wait_for_outputs_)
     : IProcessor(InputPorts{header}, OutputPorts(num_outputs, header))
+    , wait_for_outputs(wait_for_outputs_)
 {
 }
 
@@ -59,7 +60,7 @@ ForkProcessor::Status ForkProcessor::prepare()
 
     /// Move data.
 
-    auto data = input.pull();
+    auto data = input.pull(/*set_not_needed=*/ wait_for_outputs);
     size_t num_processed_outputs = 0;
 
     for (auto & output : outputs)
