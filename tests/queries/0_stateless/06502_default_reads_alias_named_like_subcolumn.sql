@@ -14,6 +14,9 @@ DROP TABLE IF EXISTS t_own_alias;
 DROP TABLE IF EXISTS t_bound_by_lambda;
 DROP TABLE IF EXISTS t_bound_by_alias;
 DROP TABLE IF EXISTS t_scopes;
+DROP TABLE IF EXISTS t_omitted;
+DROP TABLE IF EXISTS t_stored;
+DROP TABLE IF EXISTS t_callable;
 DROP TABLE IF EXISTS t_bound_reads;
 DROP TABLE IF EXISTS t_stateful;
 
@@ -172,8 +175,49 @@ SELECT 'old part', 'outside', (SELECT p_outside FROM t_scopes), (SELECT twin_out
 SELECT 'old part', 'own', (SELECT p_own FROM t_scopes), (SELECT twin_own FROM t_scopes), (SELECT p_prefix FROM t_scopes),
     (SELECT arraySum(v -> (tup.p + v AS `tup.p`), [id]) FROM t_scopes);
 SELECT 'old part', 'whole', (SELECT p_whole FROM t_scopes), (SELECT twin_whole FROM t_scopes), (SELECT (`tup.p` + 1 AS `tup.p`) FROM t_scopes);
-INSERT INTO t_scopes (id, public, tup) VALUES (2, 11, tuple(777));
+INSERT INTO t_scopes (id, public, tup) SELECT 2, 11, tuple(777);
 SELECT 'INSERT', p_outside, twin_outside, p_own, twin_own, p_prefix, p_whole, twin_whole FROM t_scopes WHERE id = 2;
+
+-- `public` is supplied in the first row only.
+CREATE TABLE t_omitted
+(
+    id UInt64, public UInt64 DEFAULT 11, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public, twin_p UInt64 ALIAS public,
+    p_outside UInt64 DEFAULT arraySum(v -> (v + 1 AS `tup.p`) + `tup.p`, [id]) + `tup.p`,
+    twin_outside UInt64 DEFAULT arraySum(v -> (v + 1 AS twin_p) + twin_p, [id]) + twin_p
+)
+ENGINE = Memory;
+INSERT INTO t_omitted SETTINGS input_format_defaults_for_omitted_fields = 1 FORMAT JSONEachRow
+{"id": 1, "public": 22, "tup": {"p": 777}}
+{"id": 2, "tup": {"p": 777}}
+
+SELECT 'omitted in a row', id, public, p_outside, twin_outside FROM t_omitted ORDER BY id;
+
+-- The unquoted name does not refer to the alias.
+CREATE TABLE t_stored (id UInt64, `tup.p` UInt64) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_stored;
+INSERT INTO t_stored VALUES (1, 11);
+ALTER TABLE t_stored ADD COLUMN d UInt64 DEFAULT (id AS `tup.p`) + tup.p, ADD COLUMN d_lambda UInt64 DEFAULT arraySum(v -> (v AS `tup.p`) + tup.p, [id]);
+INSERT INTO t_stored (id, `tup.p`) VALUES (2, 11);
+SELECT 'a stored column', id, d, d_lambda, (id AS `tup.p`) + tup.p FROM t_stored ORDER BY id;
+
+SELECT '-- an alias of a lambda binds only the name of a function';
+CREATE TABLE t_callable (id UInt64, public UInt64, tup Tuple(p UInt64), `tup.p` UInt64 ALIAS public)
+ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_callable;
+INSERT INTO t_callable (id, public, tup) VALUES (1, 11, tuple(777));
+ALTER TABLE t_callable
+    ADD COLUMN d_outer UInt64 DEFAULT arraySum((x -> x + 1) AS tup, [id]) + tup.p,
+    ADD COLUMN d_inner UInt64 DEFAULT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + tup.p, [id]),
+    ADD COLUMN d_name UInt64 DEFAULT arraySum((x -> x + 1) AS f, [id]) + arraySum(f AS tup, [id]) + tup.p,
+    ADD COLUMN d_both UInt64 DEFAULT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + (tuple(v)::Tuple(p UInt64) AS tup).p + tup.p, [id]);
+SELECT 'old part', (SELECT d_outer FROM t_callable), (SELECT d_inner FROM t_callable), (SELECT d_name FROM t_callable), (SELECT d_both FROM t_callable);
+INSERT INTO t_callable (id, public, tup) SELECT 2, 11, tuple(777);
+SELECT 'INSERT', d_outer, d_inner, d_name, d_both FROM t_callable WHERE id = 2;
+SELECT 'SELECT',
+    (SELECT arraySum((x -> x + 1) AS tup, [id]) + tup.p FROM t_callable WHERE id = 2),
+    (SELECT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + tup.p, [id]) FROM t_callable WHERE id = 2),
+    (SELECT arraySum((x -> x + 1) AS f, [id]) + arraySum(f AS tup, [id]) + tup.p FROM t_callable WHERE id = 2),
+    (SELECT arraySum(v -> arraySum((x -> x + 1) AS tup, [v]) + (tuple(v)::Tuple(p UInt64) AS tup).p + tup.p, [id]) FROM t_callable WHERE id = 2);
 
 SELECT '-- the inputs of an ALIAS are not read for a name that the expression itself binds';
 CREATE TABLE t_bound_reads (id UInt64, tup Tuple(p UInt64), s String, `tup.p` UInt64 ALIAS length(s), twin_p UInt64 ALIAS length(s))
@@ -224,5 +268,8 @@ DROP TABLE t_own_alias;
 DROP TABLE t_bound_by_lambda;
 DROP TABLE t_bound_by_alias;
 DROP TABLE t_scopes;
+DROP TABLE t_omitted;
+DROP TABLE t_stored;
+DROP TABLE t_callable;
 DROP TABLE t_bound_reads;
 DROP TABLE t_stateful;
