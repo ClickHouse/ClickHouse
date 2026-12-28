@@ -211,6 +211,14 @@ private:
 
     std::unique_ptr<FileLogDirectoryWatcher> directory_watch;
 
+    /// Set by a successful `loadPath`. Used by the constructor and, after it, only by the background task.
+    bool path_loaded = false;
+
+    /// Finds the files of `path` and starts to watch its directory. Can be called again after it has thrown.
+    void loadPath();
+    /// Calls `loadPath` for a table that was loaded while its path was missing. Returns false if it has to be retried.
+    bool tryLoadPath();
+
     void loadFiles();
 
     void loadMetaFiles(bool attach);
@@ -219,6 +227,7 @@ private:
     bool isTrackedByDirectoryEvents(const String & file_name) const;
 
     void threadFunc();
+    void increaseWaitTime();
 
     size_t getPollMaxBatchSize() const;
     size_t getMaxBlockSize() const;
