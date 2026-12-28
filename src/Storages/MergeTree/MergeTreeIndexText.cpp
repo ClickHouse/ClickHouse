@@ -976,6 +976,7 @@ void MergeTreeIndexGranuleText::deserializeBinaryWithMultipleStreams(MergeTreeIn
     TextIndexSerialization::checkPositionIncrementGap(*text_index_header, params);
     auto postings_codec = PostingListCodecFactory::createPostingListCodec(text_index_header->codec_type);
     auto postings_serialization = PostingsSerialization(std::move(postings_codec), text_index_header->version, text_index_header->scoring);
+    postings_codec_type = text_index_header->codec_type;
     serialization_version = text_index_header->version;
     positions_codec = text_index_header->positions_codec;
     scoring = text_index_header->scoring;
@@ -1120,6 +1121,79 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
     cardinalities_cache->update(analyzer->getAllTokenInfos(), analyzer->getMissingTokens(), state.part_info.getRowCount());
 }
 
+namespace
+{
+
+/// An exact dictionary entry can witness that the pattern already covers every mark.
+/// Its absence says nothing about longer tokens containing the same literal.
+std::string_view prioritizePositionLiteral(
+    const MergeTreeIndexConditionText & condition, const DictionarySparseIndex & sparse_index, DictionaryBlockRanges & block_ranges)
+{
+    /// Only reorder an unrestricted scan. Every block must still be visited once if the probe fails.
+    if (sparse_index.size() <= 1 || block_ranges.size() != 1 || block_ranges.front().first != 0
+        || block_ranges.front().second != sparse_index.size())
+        return {};
+
+    const auto & queries = condition.getAllSearchQueries();
+    if (queries.size() != 1)
+        return {};
+
+    const auto & query = *queries.begin()->second;
+    if (query.getFunctionName() != "position" || query.getDirectReadMode() != TextIndexDirectReadMode::None
+        || query.getPatterns().size() != 1 || !query.getTokens().empty())
+        return {};
+
+    const auto preprocessor = condition.getPreprocessor();
+    if (!preprocessor || !preprocessor->isLowerUTF8WordNormalizer())
+        return {};
+
+    const auto & pattern = query.getPatterns().front();
+    if (pattern.getMatchKind() != RegexpMatchKind::Suffix && pattern.getMatchKind() != RegexpMatchKind::Substring)
+        return {};
+
+    const auto literal = pattern.getRequiredSubstring();
+    const size_t after = sparse_index.upperBound(literal);
+    if (after > 1)
+        block_ranges = {{after - 1, after}, {0, after - 1}, {after, sparse_index.size()}};
+    return literal;
+}
+
+/// Bound the extra work to one single-segment posting list. Its first and last rows
+/// alone do not prove coverage: even a large list may be clustered at both ends.
+bool coversAllMarks(const TokenPostingsInfo & info, MergeTreeIndexDeserializationState & state, const MergeTreeIndexGranuleText & granule)
+{
+    const auto & granularity = state.part_info.getIndexGranularity();
+    const size_t marks = granularity.getMarksCountWithoutFinal();
+    /// Limit the probe even on parts written with unusually large posting segments or tiny marks.
+    constexpr size_t max_probe_rows = 1 << 20; /// Default text_index_posting_list_block_size.
+    constexpr size_t max_probe_marks = 4096;
+    /// Embedded lists carry a placeholder offset of zero, not a posting file location.
+    if ((info.header & PostingsSerialization::Flags::EmbeddedPostings) || marks < 2 || marks > max_probe_marks
+        || info.cardinality < marks || info.cardinality > max_probe_rows
+        || info.offsets.size() != 1 || info.ranges.size() != 1
+        || info.ranges.front().begin >= granularity.getMarkStartingRow(1)
+        || info.ranges.front().end < granularity.getMarkStartingRow(marks - 1))
+        return false;
+
+    const auto substream = getSubstream(state.index, MergeTreeIndexSubstream::Type::TextIndexPostings);
+    auto stream = makeTextIndexInputStream(
+        state.part_info, state.index.getFileName(), substream, state.reader_settings,
+        estimatePostingListBufferSize(info), /*use_page_cache_lookahead=*/ false);
+    auto codec = PostingListCodecFactory::createPostingListCodec(granule.getPostingsCodecType());
+    PostingsSerialization serialization(std::move(codec), granule.getSerializationVersion(), granule.getScoringKind());
+    auto postings = MergeTreeIndexGranuleText::readPostingsBlock(*stream, state, info, 0, serialization, granule.getIndexIdForCaches());
+
+    for (size_t mark = 1; mark + 1 < marks; ++mark)
+    {
+        if (!roaring::api::roaring_bitmap_intersect_with_range(
+                &postings->roaring, granularity.getMarkStartingRow(mark), granularity.getMarkStartingRow(mark + 1)))
+            return false;
+    }
+    return true;
+}
+
+}
+
 void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     const DictionarySparseIndex & sparse_index,
     MergeTreeIndexReaderStream & dictionary_stream,
@@ -1146,7 +1220,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
         return;
     }
 
-    const auto block_ranges = blocksMatchingTokenKeyRanges(sparse_index, analyzer->getPatternTokenKeyRanges());
+    auto block_ranges = blocksMatchingTokenKeyRanges(sparse_index, analyzer->getPatternTokenKeyRanges());
     const bool filter_tokens_by_literals = analyzer->canFilterTokensByLiterals();
     const bool intersect_dictionary = analyzer->canIntersectDictionary();
 
@@ -1167,8 +1241,12 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
         return;
     }
 
-    size_t decoded_bytes = 0;
+    /// The automaton cursor can only move forward.
+    std::string_view probe_literal;
+    if (!intersect_dictionary && state.text_index_read_postings && max_postings_to_read)
+        probe_literal = prioritizePositionLiteral(condition_text, sparse_index, block_ranges);
 
+    size_t decoded_bytes = 0;
     using AutomatonResult = TextIndexDictionaryDFA::Cursor::Result;
     String seek_token;
     String next_token;
@@ -1176,6 +1254,31 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
     size_t postings_to_read = 0;
     std::vector<size_t> matched_indices;
+    auto add_matches = [&](const ColumnString & block_tokens, ReadBuffer & buffer)
+    {
+        /// Deserialize only the token infos for matched tokens.
+        auto infos = TextIndexSerialization::deserializeTokenInfos(buffer, block_tokens.size(), matched_indices);
+
+        for (size_t i = 0; i < matched_indices.size(); ++i)
+        {
+            checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
+            String token(block_tokens.getDataAt(matched_indices[i]));
+            postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
+            analyzer->addTokenInfo(token, infos[i]);
+            if (!probe_literal.empty() && token == probe_literal && postings_to_read <= max_postings_to_read
+                && coversAllMarks(*infos[i], state, *this))
+            {
+                /// The remaining tokens can only add candidates. Bypass this part
+                /// without caching an incomplete list or removing the byte check.
+                analyzer->bypassPatternQueries();
+                ProfileEvents::increment(ProfileEvents::TextIndexPatternScanSkippedByCost);
+                return false;
+            }
+        }
+        return true;
+    };
+
     PaddedPODArray<UInt8> candidate_marks;
     for (const auto & [range_begin, range_end] : block_ranges)
     {
@@ -1277,24 +1380,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
                 }
             }
 
-            if (matched_indices.empty())
-            {
-                if (dictionary_exhausted)
-                    return;
-                continue;
-            }
-
-            /// Deserialize only the token infos for matched tokens.
-            auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, num_tokens, matched_indices);
-
-            for (size_t i = 0; i < matched_indices.size(); ++i)
-            {
-                checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
-
-                String token(block_tokens.getDataAt(matched_indices[i]));
-                postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
-                analyzer->addTokenInfo(token, infos[i]);
-            }
+            if (!matched_indices.empty() && !add_matches(block_tokens, *data_buffer))
+                return;
 
             if (postings_to_read > max_postings_to_read)
             {

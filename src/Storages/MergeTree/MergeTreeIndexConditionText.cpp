@@ -1395,7 +1395,7 @@ static bool isSupportedNormalizedNeedle(const String & needle)
         if (length > 1)
         {
             const auto cp = UTF8::convertUTF8ToCodePoint(needle.data() + i, length);
-            if (!cp || !((*cp >= U'А' && *cp <= U'я') || *cp == U'Ё' || *cp == U'ё'))
+            if (!cp || !((*cp >= U'А' && *cp <= U'я') || *cp == U'Ё' || *cp == U'ё' || *cp == U'«' || *cp == U'»'))
                 return false;
         }
         i += length;
@@ -1482,10 +1482,13 @@ bool MergeTreeIndexConditionText::tryNormalizedPosition(const RPNBuilderTreeNode
     if (patterns.front().getMatchKind() != kind || patterns.front().getRequiredSubstring() != partial)
         return false;
 
+    /// A suffix or infix can cover the whole dictionary. Use it only to skip granules:
+    /// reading a hint column can cost more than scanning the original values.
+    const auto read_mode = kind == RegexpMatchKind::Prefix ? getHintOrNoneMode() : TextIndexDirectReadMode::None;
     out.function = RPNElement::FUNCTION_LIKE;
     out.text_search_queries.emplace_back(
         std::make_shared<TextSearchQuery>(
-            "position", TextSearchMode::Any, getHintOrNoneMode(),
+            "position", TextSearchMode::Any, read_mode,
             VectorWithMemoryTracking<String>(), std::move(patterns), VectorWithMemoryTracking<String>(), automaton_budget.get()));
     return true;
 }

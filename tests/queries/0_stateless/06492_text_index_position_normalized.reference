@@ -5,3 +5,10 @@ count	3
 infix	[1,2,4,5,11]
 prefix	[9]
 whole token	[6]
+quoted	[13]
+left	[13,15]
+right	[13,16]
+parts suffix	[4096,12288,20480]
+parts infix	[4096,12288,20480]
+06492_infix	12	131
+06492_suffix	12	131

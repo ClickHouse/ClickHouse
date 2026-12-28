@@ -12414,7 +12414,7 @@ Maximal selectivity of the filter to use the hint built from the inverted text i
     DECLARE(Bool, use_text_index_for_normalized_substring_search, false, R"(
 Use a [normalized text index](/reference/engines/table-engines/mergetree-family/textindexes#functions-example-position) to filter candidates for `position(column, 'needle') > 0` and equivalent comparisons.
 The index must split on a single space after lowercasing with `lowerUTF8` and replacing runs of non-letters and non-numbers with a space.
-The needle can contain ASCII characters and Russian letters. ClickHouse checks the original bytes of every candidate.
+The needle can contain ASCII characters, Russian letters and the quotation marks `«` and `»`. ClickHouse checks the original bytes of every candidate.
 If the needle contains no complete word, scanning the token dictionary can be more expensive than scanning the column.
 )", 0, \
         {"27.1", false, false, "New setting"}) \

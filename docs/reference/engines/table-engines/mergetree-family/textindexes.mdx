@@ -933,7 +933,8 @@ INDEX idx comment TYPE text(
 )
 ```
 
-The needle must be a constant `String` containing only ASCII characters and Russian letters (including `Ё` and `ё`).
+The needle must be a constant `String` containing only ASCII characters, Russian letters (including `Ё` and `ё`) and the quotation marks `«` and `»`.
+The quotation marks delimit a complete word in `position(comment, '«Админ»') > 0`, so ClickHouse can look up `админ` directly.
 ClickHouse looks up posting lists for words bounded by separators on both sides within the needle, such as `disk` in this example.
 If there are no complete words, ClickHouse can scan the dictionary for one partial word of at least `text_index_like_min_pattern_length` Unicode code points when `use_text_index_like_evaluation_by_dictionary_scan = 1`.
 ClickHouse always checks `position` against the original bytes of candidate rows. If no usable word is available, it evaluates the condition without the index.
