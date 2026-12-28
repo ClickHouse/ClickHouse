@@ -975,22 +975,22 @@ void SerializationDynamic::deserializeBinaryIntoString(String & value, ReadBuffe
     MutableColumnPtr column;
     readParsedValueIntoString(value, istr, [&](ReadBuffer & buf)
     {
+        /// A `Field` is enough for a simple type: both decoders read the same bytes, and the value is never serialized again.
         if (const auto * element = tryReadSimpleType(buf))
         {
             type = element->type;
-            serialization = element->serialization;
-        }
-        else
-        {
-            type = decodeDataType(buf, settings.binary.max_binary_type_complexity);
+            Field field;
             if (!isNothing(type))
-                serialization = getDataTypesCache().getSerialization(type->getName(), type);
+                element->serialization->deserializeBinary(field, buf, settings);
+            return;
         }
 
+        type = decodeDataType(buf, settings.binary.max_binary_type_complexity);
         if (isNothing(type))
             return;
 
         DataTypeVariant::checkAllowedInsideVariant(type);
+        serialization = getDataTypesCache().getSerialization(type->getName(), type);
         column = type->createColumn();
         serialization->deserializeBinary(*column, buf, settings);
     });
