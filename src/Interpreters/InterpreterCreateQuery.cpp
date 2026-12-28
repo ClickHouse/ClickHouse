@@ -24,7 +24,6 @@
 #include <Parsers/stripQuerySettings.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/Macros.h>
 #include <Common/PoolId.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
@@ -48,6 +47,8 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDataType.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
@@ -69,6 +70,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StreamingSQLSecurity.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/SubcolumnCodecs.h>
@@ -100,6 +102,7 @@
 
 #include <Access/Common/AccessRightsElement.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/dataTypeToAST.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -194,6 +197,7 @@ namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool enable_block_number_column;
     extern const MergeTreeSettingsBool enable_block_offset_column;
+    extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
 }
 
 namespace ServerSetting
@@ -275,6 +279,21 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
     }
 
     return result;
+}
+
+/// An unknown engine and arguments of an engine that takes none are reported by `DatabaseFactory`.
+void checkDatabaseEngineArgumentsAreDeterministic(const ASTFunction & engine, const ContextPtr & context)
+{
+    const auto * features = DatabaseFactory::instance().tryGetDatabaseEngineFeatures(engine.name);
+    if (features && features->supports_arguments)
+        checkEngineArgumentsAreDeterministic(engine, "database engine", "database", /* is_expression_argument = */ nullptr, context);
+}
+
+/// An unknown table function is reported when the function is parsed.
+void checkTableFunctionArgumentsAreDeterministic(const ASTFunction & function, const ContextPtr & context)
+{
+    if (const auto properties = TableFunctionFactory::instance().tryGetProperties(function.name))
+        checkEngineArgumentsAreDeterministic(function, "table function", "table", properties->is_expression_argument_fn, context);
 }
 
 /// Whether `path` is a directory without data: it holds only directories and a top-level `format_version.txt`,
@@ -436,6 +455,9 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     const bool full_definition = create.attach && !create.attach_short_syntax && !is_metadata_replay;
     auto mode = getLoadingStrictnessLevel(create.attach, force_attach, has_force_restore_data_flag, /*secondary*/ false, full_definition, is_restore_from_backup);
 
+    if (isFreshDefinition(mode))
+        checkDatabaseEngineArgumentsAreDeterministic(*create.storage->engine, getContext());
+
     if (create.storage->engine->name == "MaterializedPostgreSQL"
         && !getContext()->getSettingsRef()[Setting::enable_database_materialized_postgresql] && !internal && isFreshDefinition(mode))
     {
@@ -452,8 +474,21 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     TemporaryLockForUUIDDirectory uuid_lock;
     if (need_lock_uuid)
         uuid_lock = TemporaryLockForUUIDDirectory{create.uuid};
-    else if (create.uuid != UUIDHelpers::Nil && !DatabaseCatalog::instance().hasUUIDMapping(create.uuid))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find UUID mapping for {}, it's a bug", create.uuid);
+    else if (create.uuid != UUIDHelpers::Nil)
+    {
+        /// A detached database keeps its UUID reserved, so its full definition must name the same UUID.
+        if (!create.attach_short_syntax)
+        {
+            auto stored_ast = DatabaseOnDisk::parseQueryFromMetadata(nullptr, getContext(), default_db_disk, pathToGenericString(metadata_file_path));
+            if (stored_ast->as<ASTCreateQuery &>().uuid != create.uuid)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot attach database {} with UUID {}: the detached database with this name has a different UUID. "
+                    "If you want to attach the detached database, use just ATTACH DATABASE {};",
+                    backQuoteIfNeed(database_name), create.uuid, backQuoteIfNeed(database_name));
+        }
+        if (!DatabaseCatalog::instance().hasUUIDMapping(create.uuid))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find UUID mapping for {}, it's a bug", create.uuid);
+    }
 
     DatabasePtr database = DatabaseFactory::instance().get(
         create, pathToGenericString(metadata_path / ""), getContext(), mode, internal, is_metadata_replay, is_restore_from_backup);
@@ -675,7 +710,7 @@ ASTPtr InterpreterCreateQuery::formatProjections(const ProjectionsDescription & 
 }
 
 DataTypePtr InterpreterCreateQuery::getColumnType(
-    const ASTColumnDeclaration & col_decl, const bool make_columns_nullable, const bool pin_current_state_version)
+    const ASTColumnDeclaration & col_decl, const bool make_columns_nullable, const bool pin_current_state_version, const bool stored_definition)
 {
     auto col_type = col_decl.getType();
     if (!col_type)
@@ -684,7 +719,16 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         return make_intrusive<DataTypeUInt8>();
     }
 
-    DataTypePtr column_type = DataTypeFactory::instance().get(col_type);
+    DataTypePtr column_type = stored_definition ? getStoredDataType(col_type) : DataTypeFactory::instance().get(col_type);
+
+    /// A stored `T NULL` is read like a stored `Nullable(T)`, as `applyNullModifier` does for a replayed `ALTER`:
+    /// for `T` = `SimpleAggregateFunction(f, U)` it is `SimpleAggregateFunction(f, Nullable(U))`.
+    bool null_modifier_applied = false;
+    if (stored_definition && col_decl.null_modifier && *col_decl.null_modifier && !column_type->isNullable())
+    {
+        column_type = getStoredDataType(makeASTDataType("Nullable", col_type));
+        null_modifier_applied = true;
+    }
 
     if (pin_current_state_version)
         /// Spell the state version the column is going to be written with out in the type, so that
@@ -704,10 +748,13 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
 
     if (col_decl.null_modifier)
     {
-        if (column_type->isNullable())
-            throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
-        if (*col_decl.null_modifier)
-            column_type = makeNullable(column_type);
+        if (!null_modifier_applied)
+        {
+            if (column_type->isNullable())
+                throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
+            if (*col_decl.null_modifier)
+                column_type = makeNullable(column_type);
+        }
     }
     else if (make_columns_nullable)
     {
@@ -718,7 +765,8 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         && default_expr->as<ASTLiteral>() && default_expr->as<ASTLiteral>()->value.isNull()
         && !canContainNull(*column_type) && !hasNullable(column_type))
     {
-        if (column_type->lowCardinality())
+        /// Rewrapping the dictionary type would drop a custom name of the LowCardinality type.
+        if (column_type->lowCardinality() && !column_type->hasCustomName())
         {
             const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(column_type.get());
             chassert(low_cardinality_type);
@@ -867,7 +915,13 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         }
 
 
-        column_names_and_types.emplace_back(col_decl.name, getColumnType(col_decl, make_columns_nullable, pin_current_state_version));
+        column_names_and_types.emplace_back(
+            col_decl.name,
+            getColumnType(
+                col_decl,
+                make_columns_nullable,
+                pin_current_state_version,
+                /*stored_definition=*/ mode != LoadingStrictnessLevel::CREATE || context_->isRecoveryFromStoredMetadata()));
 
         /// add column to postprocessing if there is a default_expression specified
         getDefaultExpressionInfoInto(col_decl, column_names_and_types.back().type, default_expr_info);
@@ -1472,6 +1526,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 isReplayedTableDefinition(mode, create, getContext())))
             getContext()->checkAccess(*access);
 
+    /// Before the structure is inferred below, because parsing a table function can replace its arguments with their values.
+    if (create.as_table_function && !isReplayedTableDefinition(mode, create, getContext()))
+        checkTableFunctionArgumentsAreDeterministic(create.as_table_function->as<ASTFunction &>(), getContext());
+
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
     if (create.is_time_series_table && (isFreshDefinition(mode) || !expectsExistingState(mode)))
         normalizeTimeSeriesDefinition(create, getContext(), mode, is_restore_from_backup);
@@ -1667,6 +1725,58 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             properties.columns.resetColumnTTLs();
         }
 
+        /// An engine that refuses column codecs gets the columns without the copied codecs. An encrypting one is kept, so it
+        /// is refused rather than the column stored in plaintext.
+        if (create.storage && create.storage->engine && StorageFactory::instance().refusesColumnCodecs(create.storage->engine->name))
+        {
+            /// `Default` in a copied codec stands for a default codec of the table that stores the data, which an `Alias` or
+            /// a materialized view forwards to. A source that does not compress the data itself, e.g. `Merge` or
+            /// `Distributed`, does not tell which codec that is, so it may be an encrypting one, nor whether the data is sparse.
+            StoragePtr source_storage = as_storage;
+            std::unordered_set<const IStorage *> visited_storages;
+            while (source_storage && visited_storages.insert(source_storage.get()).second)
+            {
+                if (const auto alias = castStorage<StorageAlias>(source_storage, DeferredTable::Load))
+                    source_storage = alias->tryGetTargetTable();
+                else if (const auto view = castStorage<StorageMaterializedView>(source_storage, DeferredTable::Load))
+                    source_storage = view->tryGetTargetTable();
+                else
+                    break;
+            }
+            std::vector<CompressionCodecPtr> source_default_codecs{nullptr};
+            bool source_may_be_sparse = false;
+            if (const auto * merge_tree_data = source_storage ? castStorage<MergeTreeData>(source_storage, DeferredTable::Load).get() : nullptr)
+            {
+                const auto source_metadata = merge_tree_data->getInMemoryMetadataPtr(getContext(), false);
+                source_default_codecs = merge_tree_data->getPossibleCompressionCodecsForParts(source_metadata);
+                source_may_be_sparse = (*merge_tree_data->getSettings())[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization] < 1.0f;
+            }
+#if USE_SSL
+            else if (!source_storage || !StorageFactory::instance().appliesColumnCodecs(source_storage->getName()))
+            {
+                source_default_codecs = {CompressionCodecFactory::instance().get("AES_128_GCM_SIV")};
+                source_may_be_sparse = true;
+            }
+#endif
+
+            for (const auto & column : as_storage_metadata->getColumns())
+            {
+                /// A `Quantized` codec also lives in the serialization of the type, see `attachQuantizeSerializationIfNeeded`,
+                /// and an `ALIAS` or `MATERIALIZED` column without a codec inherits it from its expression.
+                const bool has_quantized_serialization = hasQuantizedCodec(*column.type);
+                const bool encrypts = std::ranges::any_of(
+                    source_default_codecs, [&](const CompressionCodecPtr & codec) { return hasEncryptingCodec(column, codec, source_may_be_sparse); });
+                if ((column.codec || !column.subcolumn_codecs.empty() || has_quantized_serialization) && !encrypts)
+                    properties.columns.modify(column.name, [&](ColumnDescription & copied)
+                    {
+                        copied.codec.reset();
+                        copied.subcolumn_codecs.clear();
+                        if (has_quantized_serialization)
+                            copied.type = DataTypeFactory::instance().get(copied.type->getName());
+                    });
+            }
+        }
+
         properties.constraints = as_storage_metadata->getConstraints();
 
         /// The copied constraints become fresh metadata of the new table, so they are validated
@@ -1858,6 +1968,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     }
     else if (create.is_dictionary)
     {
+        /// The dictionary reads its attribute types with `getStoredDataType`, so reject the legacy spellings here, like `getColumnType`.
+        /// The recovery of a `Replicated` database replays stored definitions as `CREATE` queries, keep them loading.
+        if (mode == LoadingStrictnessLevel::CREATE && !getContext()->isRecoveryFromStoredMetadata() && create.dictionary_attributes_list)
+            for (const auto & attribute : create.dictionary_attributes_list->children)
+                (void)DataTypeFactory::instance().get(attribute->as<ASTDictionaryAttributeDeclaration &>().type);
+
         if (!create.dictionary || !create.dictionary->source)
             return {};
 
@@ -1868,6 +1984,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         return {};
     }
+    else if (create.isView())
+        throw Exception(
+            ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", create.is_materialized_view ? "MaterializedView" : "View");
     else if (!create.storage || !create.storage->engine)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected application state. CREATE query is missing either its storage or engine.");
     /// We can have queries like "CREATE TABLE <table> ENGINE=<engine>" if <engine>
@@ -1989,6 +2108,8 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     if (isFreshDefinition(mode) && !create.isView())
     {
         DataTypeValidationSettings validation_settings(settings);
+        /// A replay can arrive as a plain `CREATE` (see `isReplayedTableDefinition`) and may come from an older version.
+        validation_settings.validate_type_name_depth = !isReplayedTableDefinition(mode, create, getContext());
         /// `ATTACH` and a DDL worker pin version 0 on unversioned state type names.
         if (create.attach || getContext()->isDDLOrOnClusterInternal())
             validation_settings.allow_suspicious_aggregate_function_version_0 = true;
@@ -2002,6 +2123,7 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
         DataTypeValidationSettings version_0_settings;
         version_0_settings.allow_suspicious_aggregate_function_version_0 = validation_settings.allow_suspicious_aggregate_function_version_0;
         version_0_settings.validate_nested_types = validation_settings.validate_nested_types;
+        version_0_settings.validate_type_name_depth = validation_settings.validate_type_name_depth;
         for (const auto & name_and_type_pair : properties.columns.getAliases())
             validateDataType(name_and_type_pair.type, version_0_settings);
         for (const auto & name_and_type_pair : properties.columns.getEphemeral())
@@ -2862,6 +2984,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "CREATE CLONE AS is not supported with ON CLUSTER. Consider using separate CREATE and INSERT queries.");
 
+    /// A `Replicated` database runs the query without the user, so an error there would show the value of a private macro.
+    if (!create.cluster.empty())
+    {
+        String cluster_name = create.cluster;
+        getClusterExpandingMacros(cluster_name, getContext());
+    }
+
     String current_database = getContext()->getCurrentDatabase();
     auto database_name = create.database ? create.getDatabase() : current_database;
 
@@ -2872,7 +3001,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (isFreshDefinition(mode))
         checkXGBoostLayoutIsAllowed(create, getContext());
 
-    if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
+    if (!isStubAttach(create) && !create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
         create.set(create.sql_security, make_intrusive<ASTSQLSecurity>());
 
     /// The initiator of an `ON CLUSTER` query does it too, before the query is sent to the hosts: they run it
@@ -2977,6 +3106,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         auto query = database->getCreateTableQuery(create.getTable(), getContext());
         FunctionNameNormalizer::visit(query.get());
         auto create_query = query->as<ASTCreateQuery &>();
+
+        if (create.isView() && !create_query.isView())
+            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                "Cannot ATTACH VIEW {}.{}, it is not a View",
+                backQuoteIfNeed(database_name), backQuoteIfNeed(create.getTable()));
 
         /// Set replicated or not replicated MergeTree engine in metadata and query
         if (create.attach_as_replicated.has_value())
@@ -3151,6 +3285,9 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.
+    /// Before `checkDictionaryEngineAccess`, which replaces the argument of `Dictionary` with its value.
+    if (!isReplayedTableDefinition(mode, create, getContext()))
+        StorageFactory::instance().checkEngineArgumentsAreDeterministic(create, getContext());
     if (isFreshDefinition(mode))
     {
         checkEngineSettingsAccess(create);
@@ -3492,8 +3629,14 @@ void checkForUnsupportedColumns(
 
     if (!isReplayedTableDefinition(mode, create, context))
     {
+        DataTypeValidationSettings type_name_depth_settings;
+        type_name_depth_settings.validate_type_name_depth = true;
         for (const auto & column : metadata_snapshot->getColumns().getAll())
         {
+            /// Not for an alias, which stores no columns, nor for a data lake: its columns describe existing data,
+            /// which dropping the refused storage can delete.
+            if (!create.isView() && !storage.isDataLake() && storage.getName() != "Alias")
+                validateDataType(column.type, type_name_depth_settings);
             if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
                     storage.getName(), backQuote(column.name));
@@ -3752,11 +3895,25 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         auto table_function_context = getAttachContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
             table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+        table_function->setReplaysNewDefinition(isReplayedNewTableDefinition(create, getContext()));
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is
         /// checked here.
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
+
+        if (const String engine = table_function->getEngineNameForAccessCheck(); !engine.empty())
+        {
+            const auto & storage_factory = StorageFactory::instance();
+            storage_factory.checkColumnCodecsAreApplied(engine, properties.columns, mode, create, getContext());
+            /// The structure given to the function is checked too, also when an explicit column list takes its place.
+            /// A static structure is parsed from the arguments, without reading the source.
+            if (table_function->hasStaticStructure() && storage_factory.refusesColumnCodecs(engine)
+                && !isReplayedTableDefinition(mode, create, getContext()))
+                storage_factory.checkColumnCodecsAreApplied(
+                    engine, table_function->getActualTableStructure(getContext(), /*is_insert_query=*/ true), mode, create,
+                    getContext());
+        }
 
         /// Classify the table function before executing it: with a static structure it returns the final storage
         /// directly, which may not have enough information to decide (e.g. `url` with a relative URL resolved
@@ -3956,6 +4113,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         txn->setIsCreateOrReplaceQuery();
     ContextMutablePtr create_context = Context::createCopy(current_context);
     create_context->setQueryContext(std::const_pointer_cast<Context>(current_context));
+    /// `createCopy` does not copy the parent table.
     if (auto parent_table = current_context->getParentTable())
         create_context->setParentTable(*parent_table);
 
@@ -4656,12 +4814,13 @@ namespace
 /// (`parallel_distributed_insert_select = 2`, `enable_shared_storage_snapshot_in_query = true`). It also
 /// detaches a `SETTINGS` clause that ends up empty, so the population query never formats to a bare
 /// `SETTINGS` keyword, which would throw on re-parse.
-constexpr std::array<std::string_view, 4> settings_incompatible_with_pinned_snapshot
+constexpr std::array<std::string_view, 5> settings_incompatible_with_pinned_snapshot
 {
     "allow_experimental_parallel_reading_from_replicas",
     "enable_parallel_replicas",
     "parallel_distributed_insert_select",
     "enable_shared_storage_snapshot_in_query",
+    "make_distributed_plan",
 };
 
 }
@@ -4775,9 +4934,11 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomicallyImp
     /// snapshot of the source - which breaks the exactly-once cut, because rows inserted concurrently with
     /// the population are then read remotely and also delivered to the view live - and they would re-send
     /// `INSERT INTO` the just-created view on other replicas. Force the local pinned-snapshot path by
-    /// disabling `parallel_distributed_insert_select` and parallel-replica reading for this insert.
+    /// disabling `parallel_distributed_insert_select`, parallel-replica reading and the distributed plan (whose
+    /// tasks run as separate queries without the pin) for this insert.
     populate_context->setSetting("parallel_distributed_insert_select", Field{0});
     populate_context->setSetting("enable_parallel_replicas", Field{0});
+    populate_context->setSetting("make_distributed_plan", false);
     /// The population runs the stored definition of the view.
     populate_context->setAllowCompoundTableIdentifierQualification(false);
 
@@ -4892,7 +5053,8 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
 
     /// The initiator normalizes the query with its own default database, which differs between the replicas
     /// of a cross-replication cluster.
-    if (create.table && local_context->getCluster(local_context->getMacros()->expand(cluster_name))->maybeCrossReplication())
+    String expanded_cluster_name = cluster_name;
+    if (create.table && getClusterExpandingMacros(expanded_cluster_name, local_context)->maybeCrossReplication())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "CREATE of a table, view or dictionary ON CLUSTER is not supported for a cross-replication cluster. "
                         "Run the CREATE query on each host instead");
@@ -4963,6 +5125,9 @@ BlockIO InterpreterCreateQuery::execute()
                 && create.storage->engine->name == "Backup" && create.storage->engine->arguments)
                 DatabaseBackup::pinBackupChain(*create.storage, DatabaseBackup::parseAndAuthorizeLocator(*create.storage, getContext()));
 
+            if (create.storage && create.storage->engine)
+                checkDatabaseEngineArgumentsAreDeterministic(*create.storage->engine, getContext());
+
             return executeQueryOnCluster(create);
         }
     }
@@ -4994,6 +5159,11 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     else if (create.is_dictionary)
     {
         required_access.emplace_back(AccessType::CREATE_DICTIONARY, create.getDatabase(), create.getTable());
+    }
+    else if (create.isView() && create.attach && !create.select && !create.isTemporary())
+    {
+        /// The short form attaches the stored definition of any kind, so it needs what `ATTACH TABLE` needs.
+        required_access.emplace_back(AccessType::CREATE_TABLE, create.getDatabase(), create.getTable());
     }
     else if (create.isView())
     {
@@ -5365,6 +5535,28 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
             "ReplicatedMergeTree. Turn it off with `ALTER TABLE ... MODIFY SETTING table_readonly = 0` first.",
             backQuoteIfNeed(create.getTable()));
 
+    /// The same for `leader_election`: `StorageReplicatedMergeTree` refuses to attach with it, so
+    /// converting would leave a persisted definition that cannot be attached any more. A table whose
+    /// own effective value enables it is refused as well, see `DatabaseOrdinary::hasLeaderElectionAsNotReplicated`.
+    if (to_replicated
+        && (DatabaseOrdinary::hasLeaderElectionAsReplicated(create, getContext())
+            || DatabaseOrdinary::hasLeaderElectionAsNotReplicated(create, getContext())))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot attach table {} as replicated: it has or would have `leader_election = 1` (from its definition or the "
+            "server's `merge_tree` / `replicated_merge_tree` defaults), which is not supported for ReplicatedMergeTree.",
+            backQuoteIfNeed(create.getTable()));
+
+    /// The other direction: the converted table would take `leader_election` from the server's `merge_tree`
+    /// defaults, which a table is not allowed to do (see `MergeTreeSettingsImpl::loadFromQuery`), so the
+    /// rewritten definition could not be attached.
+    if (!to_replicated && DatabaseOrdinary::hasLeaderElectionAsNotReplicated(create, getContext()))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot attach table {} as not replicated: it would have `leader_election = 1` from the server's `merge_tree` "
+            "defaults, which a table has to state in its own definition.",
+            backQuoteIfNeed(create.getTable()));
+
     const bool ordinary_database = database->getEngineName() == "Ordinary";
     const bool temporary_uuid = to_replicated && ordinary_database;
     if (temporary_uuid)
@@ -5376,7 +5568,13 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
     /// metadata rewrite can be rolled back. The other direction takes no Keeper path at all.
     std::optional<TableZnodeInfo> znode_info;
     if (to_replicated)
+    {
         znode_info = DatabaseOrdinary::checkReplicaPathIsSafe(create, getContext(), /*stores_path_literally=*/ordinary_database);
+        if (getContext()->hasZooKeeper() || getContext()->hasAuxiliaryZooKeeper(znode_info->zookeeper_name))
+            StorageReplicatedMergeTree::throwIfReplicaIsActive(
+                getContext()->getDefaultOrAuxiliaryZooKeeper(znode_info->zookeeper_name),
+                znode_info->path + "/replicas/" + znode_info->replica_name);
+    }
 
     /// Ensure the old detached table instance is destroyed before we remove
     /// transaction metadata files. Otherwise the old table's parts still hold

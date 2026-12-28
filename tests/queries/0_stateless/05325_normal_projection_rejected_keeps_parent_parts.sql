@@ -1,5 +1,5 @@
--- A normal projection rejected after the table read was narrowed to the parts the projection does not cover
--- must leave the table read with all its parts.
+-- A normal projection present in only some parts: the projection read and the table read narrowed to the parts the
+-- projection does not cover must return every row together.
 -- `ORDER BY a` makes the table read `a`, which a plain `count()` of the subquery does not read.
 
 DROP TABLE IF EXISTS t_commit_order;
