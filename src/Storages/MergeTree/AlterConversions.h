@@ -96,7 +96,7 @@ public:
     [[nodiscard]] PatchPartsForReader getPatchesForColumns(const NamesAndTypesList & read_columns, bool apply_deleted_mask) const;
 
     /// Hash of the on-fly mutation commands and patch parts this object was built from; 0 if there are none.
-    UInt64 getReadOverlayHash() const { return read_overlay_hash; }
+    [[nodiscard]] UInt64 getReadOverlayHash() const { return read_overlay_hash; }
 
 private:
     void addMutationCommand(const MutationCommand & command, const ContextPtr & context);

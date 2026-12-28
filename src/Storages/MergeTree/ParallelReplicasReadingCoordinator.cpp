@@ -39,7 +39,8 @@ size_t roundDownToMultiple(size_t num, size_t multiple)
 }
 
 /// A replica returns a part with its own patch parts and on-the-fly mutations applied, so it may read a snapshot part
-/// only if its overlay is known to equal the snapshot replica's (replicas older than protocol 10 do not send it).
+/// only if its overlay is known to equal the snapshot replica's
+/// (replicas older than `DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_READ_OVERLAY` do not send it).
 bool canReadWithSnapshotOverlay(bool snapshot_known, UInt64 snapshot_hash, bool announced_known, UInt64 announced_hash)
 {
     return snapshot_known && announced_known && snapshot_hash == announced_hash;
@@ -459,8 +460,9 @@ void DefaultCoordinator::initializeReadingState(InitialAllRangesAnnouncement ann
             if (!canReadWithSnapshotOverlay(
                     snapshot_read_overlay_known, snapshot_hash, announced_read_overlay_known, part.read_overlay_hash))
             {
-                if (skipped_parts++ == 0)
+                if (skipped_parts == 0)
                     skipped_part_example = part.getPartOrProjectionName();
+                ++skipped_parts;
                 continue;
             }
         }
@@ -1112,8 +1114,12 @@ void InOrderCoordinator::doHandleInitialAllRangesAnnouncement(InitialAllRangesAn
             if (canReadWithSnapshotOverlay(
                     snapshot_read_overlay_known, the_same_it->description.read_overlay_hash, announced_read_overlay_known, part.read_overlay_hash))
                 the_same_it->replicas.insert(announcement.replica_num);
-            else if (skipped_parts++ == 0)
-                skipped_part_example = part.getPartOrProjectionName();
+            else
+            {
+                if (skipped_parts == 0)
+                    skipped_part_example = part.getPartOrProjectionName();
+                ++skipped_parts;
+            }
             continue;
         }
 

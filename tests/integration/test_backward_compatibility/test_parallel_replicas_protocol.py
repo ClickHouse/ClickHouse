@@ -61,7 +61,7 @@ split_topology_nodes = [
 ]
 
 # Protocol 8 (26.7, 26.8) followers announce `#split_i` streams, so unlike 26.5 they reach the in-order coordinator.
-# Exact version: a later 26.8 may speak protocol 9.
+# Exact version, so that the followers keep speaking protocol 8.
 pv8_nodes = [
     cluster.add_instance(
         f"pv8_node{num}",
@@ -278,7 +278,9 @@ def test_split_topology_rolling_upgrade(start_cluster):
         node.query("drop table ts sync")
 
 
-PRE_V9_SETTINGS = {
+OLD_FOLLOWERS_SETTINGS = {
+    # Followers that cannot read the query plan of the initiator are disconnected before they announce their parts.
+    "parallel_replicas_plan_based": 0,
     "cluster_for_parallel_replicas": "parallel_replicas",
     "max_parallel_replicas": 3,
     "allow_experimental_parallel_reading_from_replicas": 1,
@@ -288,21 +290,21 @@ PRE_V9_SETTINGS = {
     "merge_tree_min_bytes_for_concurrent_read": 0,
     "max_threads": 1,
 }
-PRE_V9_DEFAULT_QUERY = (
+OLD_FOLLOWERS_DEFAULT_QUERY = (
     "select count(), sum(a) from tsr where not ignore(sleepEachRow(0.00002))",
     {},
 )
-PRE_V9_IN_ORDER_QUERY = (
+OLD_FOLLOWERS_IN_ORDER_QUERY = (
     "select count(), sum(a) from "
     "(select a from tsr where not ignore(sleepEachRow(0.00002)) order by a limit 1000000)",
     {"optimize_read_in_order": 1},
 )
 
 
-def check_pre_v9_followers_do_not_read(topology_nodes, queries):
-    # Followers older than parallel-replicas protocol 9 do not announce their patch parts and on-the-fly
-    # mutations, so a new initiator must not let them read parts of its snapshot.
-    zk_path = f"/test_backward_compatability/test_parallel_replicas_protocol/pre_v9/tsr_{uuid.uuid4().hex}"
+def check_old_followers_do_not_read(topology_nodes, queries):
+    # Followers older than `DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_READ_OVERLAY` do not announce their patch parts and
+    # on-the-fly mutations, so a new initiator must not let them read parts of its snapshot.
+    zk_path = f"/test_backward_compatability/test_parallel_replicas_protocol/old_followers/tsr_{uuid.uuid4().hex}"
     for num, node in enumerate(topology_nodes):
         node.query("drop table if exists tsr sync")
         node.query(
@@ -318,10 +320,10 @@ def check_pre_v9_followers_do_not_read(topology_nodes, queries):
         node.query("system sync replica tsr")
 
     for query, query_settings in queries:
-        query_id = "pre_v9_followers_" + uuid.uuid4().hex
+        query_id = "old_followers_" + uuid.uuid4().hex
         assert (
             topology_nodes[2].query(
-                query, settings={**PRE_V9_SETTINGS, **query_settings}, query_id=query_id
+                query, settings={**OLD_FOLLOWERS_SETTINGS, **query_settings}, query_id=query_id
             )
             == "262144\t34359607296\n"
         )
@@ -339,10 +341,10 @@ def check_pre_v9_followers_do_not_read(topology_nodes, queries):
         node.query("drop table tsr sync")
 
 
-def test_pre_v9_followers_do_not_read(start_cluster):
+def test_protocol_7_followers_do_not_read(start_cluster):
     # Not in order: 26.5 followers announce the bare table stream, which a new initiator drops for in-order reads.
-    check_pre_v9_followers_do_not_read(split_topology_nodes, [PRE_V9_DEFAULT_QUERY])
+    check_old_followers_do_not_read(split_topology_nodes, [OLD_FOLLOWERS_DEFAULT_QUERY])
 
 
-def test_pre_v9_protocol_8_followers_do_not_read(start_cluster):
-    check_pre_v9_followers_do_not_read(pv8_nodes, [PRE_V9_DEFAULT_QUERY, PRE_V9_IN_ORDER_QUERY])
+def test_protocol_8_followers_do_not_read(start_cluster):
+    check_old_followers_do_not_read(pv8_nodes, [OLD_FOLLOWERS_DEFAULT_QUERY, OLD_FOLLOWERS_IN_ORDER_QUERY])
