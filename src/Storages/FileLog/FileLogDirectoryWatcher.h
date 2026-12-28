@@ -4,6 +4,7 @@
 
 #include <Common/Logger_fwd.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -53,6 +54,9 @@ public:
 
     [[nodiscard]] const std::string & getPath() const;
 
+    /// The kernel has dropped the watch, e.g. because the directory was deleted: no event comes anymore.
+    [[nodiscard]] bool isWatchRemoved() const { return watch_removed; }
+
 private:
     friend class DirectoryWatcherBase;
     void onItemAdded(const DirectoryWatcherBase::DirectoryEvent & ev);
@@ -93,6 +97,8 @@ private:
     std::mutex mutex;
 
     Error error;
+
+    std::atomic<bool> watch_removed = false;
 
     std::unique_ptr<DirectoryWatcherBase> dw;
 };

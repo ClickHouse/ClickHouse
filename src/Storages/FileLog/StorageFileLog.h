@@ -16,6 +16,9 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <utility>
+
+#include <sys/types.h>
 
 namespace re2
 {
@@ -211,7 +214,23 @@ private:
 
     std::unique_ptr<FileLogDirectoryWatcher> directory_watch;
 
+    using DirectoryIdentity = std::pair<dev_t, ino_t>;
+
+    /// The directory whose files are in `file_infos`, empty if its load failed. After the constructor only the background
+    /// task writes it and `directory_watch`, under `file_infos_mutex`, so the task reads them without the mutex.
+    std::optional<DirectoryIdentity> listed_directory;
+
+    void loadPath();
+
     void loadFiles();
+
+    /// Empty if there is no directory.
+    static std::optional<DirectoryIdentity> getDirectoryIdentity(const String & directory);
+
+    /// `path` leads to another directory than the one that was listed and is watched.
+    bool isDirectoryReplaced() const;
+
+    void reloadReplacedDirectory();
 
     void loadMetaFiles(bool attach);
 

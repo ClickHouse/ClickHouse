@@ -39,6 +39,7 @@
 #include <Common/parseGlobs.h>
 #include <Common/re2.h>
 #include <base/errnoToString.h>
+#include <base/scope_guard.h>
 
 #include <sys/stat.h>
 
@@ -80,6 +81,7 @@ namespace ErrorCodes
     extern const int CANNOT_SELECT;
     extern const int QUERY_NOT_ALLOWED;
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int IO_SETUP_ERROR;
 }
 
 namespace
@@ -241,18 +243,7 @@ StorageFileLog::StorageFileLog(
         }
 
         loadMetaFiles(expectsExistingState(mode));
-        loadFiles();
-
-        chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
-        chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
-
-        if (path_is_directory)
-        {
-            std::unordered_map<UInt64, String> read_files;
-            for (const auto & [inode, meta] : file_infos.meta_by_inode)
-                read_files.emplace(inode, meta.file_name);
-            directory_watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, std::move(read_files), getContext());
-        }
+        loadPath();
 
         auto thread = getContext()->getSchedulePool()->createTask(getStorageID(), log->name(), [this] { threadFunc(); });
         task = std::make_shared<TaskContext>(std::move(thread));
@@ -303,6 +294,70 @@ void StorageFileLog::loadMetaFiles(bool attach)
     }
 }
 
+void StorageFileLog::loadPath()
+{
+    loadFiles();
+
+    chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
+    chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
+
+    if (path_is_directory)
+    {
+        std::unordered_map<UInt64, String> read_files;
+        for (const auto & [inode, meta] : file_infos.meta_by_inode)
+            read_files.emplace(inode, meta.file_name);
+        directory_watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, std::move(read_files), getContext());
+    }
+}
+
+std::optional<StorageFileLog::DirectoryIdentity> StorageFileLog::getDirectoryIdentity(const String & directory)
+{
+    struct stat directory_stat{};
+    if (stat(directory.c_str(), &directory_stat) != 0 || !S_ISDIR(directory_stat.st_mode))
+        return std::nullopt;
+    return DirectoryIdentity{directory_stat.st_dev, directory_stat.st_ino};
+}
+
+bool StorageFileLog::isDirectoryReplaced() const
+{
+#if defined(OS_LINUX)
+    /// The new directory can have the inode of the deleted one, and a renamed directory is still watched.
+    const auto current_directory = getDirectoryIdentity(directory_watch->getPath());
+    return current_directory && (directory_watch->isWatchRemoved() || current_directory != listed_directory);
+#else
+    /// The watcher lists the directory by its path.
+    return false;
+#endif
+}
+
+void StorageFileLog::reloadReplacedDirectory()
+{
+    std::lock_guard lock(file_infos_mutex);
+    if (running_streams || !directory_watch || !isDirectoryReplaced())
+        return;
+
+    LOG_INFO(log, "Directory {} was replaced, loading its files again", directory_watch->getPath());
+
+    listed_directory = {};
+
+    /// The files of the new directory are new, also those with the inode of an old one: offsets are stored by inode.
+    for (const auto & [inode, meta] : file_infos.meta_by_inode)
+        disk->removeFileIfExists(getFullMetaPath(meta.file_name));
+
+    file_infos = {};
+    scope_guard forget_partial_load([&]
+    {
+        file_infos = {};
+        listed_directory = {};
+    });
+
+    loadPath();
+    if (auto error = directory_watch->getErrorAndReset(); error.has_error || isDirectoryReplaced())
+        throw Exception(ErrorCodes::IO_SETUP_ERROR, "Cannot watch directory {}, will retry. {}", directory_watch->getPath(), error.error_msg);
+
+    forget_partial_load.release();
+}
+
 void StorageFileLog::loadFiles()
 {
     auto absolute_path = std::filesystem::absolute(path);
@@ -321,6 +376,7 @@ void StorageFileLog::loadFiles()
     }
     else
     {
+        path_is_directory = true;
         if (std::filesystem::is_directory(absolute_path))
         {
             root_data_path = absolute_path;
@@ -342,6 +398,9 @@ void StorageFileLog::loadFiles()
             file_name_matcher = std::move(matcher);
             root_data_path = directory;
         }
+
+        /// Before the listing, so that a directory replaced during the load is noticed.
+        listed_directory = getDirectoryIdentity(root_data_path);
 
         /// Just consider file with depth 1
         for (const auto & dir_entry : std::filesystem::directory_iterator{root_data_path})
@@ -857,6 +916,8 @@ void StorageFileLog::threadFunc()
                     break;
                 }
 
+                reloadReplacedDirectory();
+
                 LOG_DEBUG(log, "Started streaming to {} attached views", dependencies_count);
 
                 if (streamToViews())
@@ -881,6 +942,8 @@ void StorageFileLog::threadFunc()
                 }
             }
         }
+        else
+            reloadReplacedDirectory();
     }
     catch (...)
     {
@@ -892,14 +955,26 @@ void StorageFileLog::threadFunc()
     {
         if (path_is_directory)
         {
+            /// Bounded: `0` would be a busy loop, and a huge value would overflow the deadline of the wait.
+            const auto path_check_interval = std::clamp<UInt64>(
+                (*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_max].totalMilliseconds(), 100, 3600 * 1000);
+
             if (!getTableDependentCount() || reschedule || has_files_to_reopen)
                 task->holder->scheduleAfter(milliseconds_to_wait);
+            else if (!listed_directory)
+                /// The load of a new directory failed. Events of the old one must not repeat it at once.
+                task->holder->scheduleAfter(path_check_interval);
             else
             {
-                std::unique_lock<std::mutex> lock(mutex);
-                /// Waiting for watch directory thread to wake up
-                cv.wait(lock, [this] { return has_new_events; });
-                has_new_events = false;
+                /// No event tells that `path` leads to another directory now, so it is also checked from time to time.
+                bool woken_up = false;
+                do
+                {
+                    std::unique_lock<std::mutex> lock(mutex);
+                    /// Waiting for watch directory thread to wake up
+                    woken_up = cv.wait_for(lock, std::chrono::milliseconds(path_check_interval), [this] { return has_new_events; });
+                    has_new_events = false;
+                } while (!woken_up && !isDirectoryReplaced());
 
                 if (task->stream_cancelled)
                     return;
@@ -1167,6 +1242,8 @@ Optional parameters:
 The delivered records are tracked automatically, so each record in a log file is only counted once. A file that is shorter than the offset recorded for it when it is next read, as after `logrotate` with `copytruncate`, is read again from the beginning. A truncation is not detected if the file grows back to at least that offset before it is next read. A file with several names in the directory (hard links) is read under one of them.
 
 A file that cannot be opened (a symlink whose target was removed, a file not readable by the server, or the file of a single-file table that was removed) is skipped with an error in the server log and retried until it can be opened while the table is loaded; a file that was missing is then read from its start. A symlink is read only if its target exists when the table finds it.
+
+Since version 27.1, a table that reads a directory notices when the directory is deleted and created again, or replaced by another one. It starts to read the new directory within `poll_directory_watch_events_backoff_max`, and reads all its files from the start.
 
 `SELECT` is not particularly useful for reading records (except for debugging), because each record can be read only once. It is more practical to create real-time threads using [materialized views](/reference/statements/create/view). To do this:
 
