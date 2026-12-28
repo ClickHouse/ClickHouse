@@ -286,8 +286,9 @@ bool keepsResultOverNoRows(
     if (lower_aggregate_function_name == "avg")
         return true;
 
+    /// A floating-point `-0. - x` is a negative zero for `x = 0`.
     if (arithmetic_function_name == "plus" || arithmetic_function_name == "minus")
-        return false;
+        return isInteger(aggregate_function_result_type) && constant == zeroField(constant);
 
     /// A negative constant turns a floating-point zero into a negative zero.
     return isInteger(aggregate_function_result_type) || zeroField(constant) < constant;

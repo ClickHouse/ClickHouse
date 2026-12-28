@@ -13,6 +13,8 @@ CREATE DICTIONARY d_empty (id UInt64, name String) PRIMARY KEY id SOURCE(NULL())
 
 SELECT 'integer plus and minus', min(i32 + 1), max(i32 - 1), min(1 - i32), max(1 + lc) FROM t_empty SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 SELECT 'integer plus and minus', min(i32 + 1), max(i32 - 1), min(1 - i32), max(1 + lc) FROM t_empty SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
+SELECT 'zero constant', min(i32 + 0), max(i32 - 0), min(0 - i32), max(0 + lc), min((i32 + 1) + 0), min(-0. - f64) FROM t_empty SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
+SELECT 'zero constant', min(i32 + 0), max(i32 - 0), min(0 - i32), max(0 + lc), min((i32 + 1) + 0), min(-0. - f64) FROM t_empty SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 SELECT 'float plus and minus', min(f64 + 1), max(f64 - 1.5), min(1 - f64), avg(f64 + 1) FROM t_empty SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
 SELECT 'float plus and minus', min(f64 + 1), max(f64 - 1.5), min(1 - f64), avg(f64 + 1) FROM t_empty SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 0;
 SELECT 'negative zero', min(f64 * -3), max(-1.5 * f64), sum(f64 * -3), min(f64 / -3), min(i32 / -3), avg(f64 * -3) FROM t_empty SETTINGS optimize_arithmetic_operations_in_aggregate_functions = 1;
@@ -67,6 +69,8 @@ SELECT 'plans';
 SET optimize_arithmetic_operations_in_aggregate_functions = 1;
 -- The result over no rows does not change.
 SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 * 3) FROM t_empty) WHERE explain LIKE '%Aggregates: %';
+SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 0), max(i32 - 0), min(0 - i32) FROM t_empty) WHERE explain LIKE '%Aggregates: %';
+SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(i32 + 0) FROM t_empty GROUP BY k WITH TOTALS) WHERE explain LIKE '%Aggregates: %';
 SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT avg(f64 + 1) FROM t_empty) WHERE explain LIKE '%Aggregates: %';
 SELECT 'moved', extract(explain, 'Aggregates: .*') FROM (EXPLAIN actions = 1 SELECT min(n + 1) FROM t_empty) WHERE explain LIKE '%Aggregates: %';
 -- No state without rows returns a row.
