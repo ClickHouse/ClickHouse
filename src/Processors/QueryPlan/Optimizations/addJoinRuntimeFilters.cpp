@@ -119,11 +119,9 @@ bool hasPlaceInSubtree(const QueryPlan::Node & root, const PlacesOfJoin & stated
 void removeFilter(QueryPlan::Node & node)
 {
     auto & filter = typeid_cast<FilterStep &>(*node.step);
-    auto & dag = filter.getExpression();
-    if (filter.removesFilterColumn())
-        std::erase(dag.getOutputs(), &dag.findInOutputs(filter.getFilterColumnName()));
-    dag.removeUnusedActions(/*allow_remove_inputs=*/ false, /*allow_constant_folding=*/ false);
-    node.step = std::make_unique<ExpressionStep>(filter.getInputHeaders().front(), std::move(dag));
+    auto actions = filter.takeExpressionWithoutFilter();
+    actions.dag.removeUnusedActions(/*allow_remove_inputs=*/ false, /*allow_constant_folding=*/ false);
+    node.step = std::make_unique<ExpressionStep>(filter.getInputHeaders().front(), std::move(actions));
 }
 
 class FilterMover
