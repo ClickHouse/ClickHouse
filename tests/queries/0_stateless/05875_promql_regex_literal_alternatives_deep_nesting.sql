@@ -12,6 +12,6 @@ CREATE TABLE rx_deep ENGINE = TimeSeries SETTINGS recent_samples_ttl_seconds = 0
 INSERT INTO rx_deep (metric_name, tags, samples) VALUES ('a_total', {'job':'api'}, [(1000, 1.)]);
 
 -- No series has this metric name, so the very deep regex is parsed but never run on rows.
-SELECT count() FROM timeSeriesSelector(rx_deep, concat('{__name__="no_such_metric", job=~"', repeat('(', 50000), 'api', repeat(')', 50000), '"}'), 0, 2000, 'timestamp_and_value');
+SELECT count() FROM timeSeriesSelector(rx_deep, concat('{__name__="no_such_metric", job=~"', repeat('(', 50000), 'api', repeat(')', 50000), '"}'), min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value');
 
 DROP TABLE rx_deep;

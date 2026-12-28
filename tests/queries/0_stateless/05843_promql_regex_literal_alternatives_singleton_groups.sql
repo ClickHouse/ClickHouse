@@ -28,17 +28,17 @@ SELECT groupArray(value) FROM (SELECT value FROM prometheusQuery(rx_single, 'a_t
 
 -- The primary key checks run without parallel replicas: they are about the plan of this server, not of a remote replica.
 SELECT '-- a metric name regex with such groups reads the tags table by its primary key';
-SELECT count() FROM timeSeriesSelector(rx_single, '{__name__=~"(a|b)(_)(total)()"}', 0, 2000, 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
-SELECT count() FROM timeSeriesSelector(rx_single, '{__name__=~"(c)(?:_total)"}', 0, 2000, 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
+SELECT count() FROM timeSeriesSelector(rx_single, '{__name__=~"(a|b)(_)(total)()"}', min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
+SELECT count() FROM timeSeriesSelector(rx_single, '{__name__=~"(c)(?:_total)"}', min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
 
 SELECT '-- many groups with a single string after a long list of long strings';
-SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b)_total', repeat('()', 2000), '"}'), 0, 2000, 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
-SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b|', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(98)), '|'), ')_tot', repeat('(?:)', 1000), '(a)(l)"}'), 0, 2000, 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
-SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(100)), '|'), ')', repeat('y', 2000), repeat('(?:b)', 1000), '"}'), 0, 2000, 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
+SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b)_total', repeat('()', 2000), '"}'), min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
+SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b|', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(98)), '|'), ')_tot', repeat('(?:)', 1000), '(a)(l)"}'), min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
+SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(100)), '|'), ')', repeat('y', 2000), repeat('(?:b)', 1000), '"}'), min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
 
 SELECT '-- a single string after more than 100 strings keeps the regex';
-SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b|', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(150)), '|'), ')(_total)"}'), 0, 2000, 'timestamp_and_value');
+SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b|', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(150)), '|'), ')(_total)"}'), min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value');
 -- More than 100 alternatives keeps the regex (no expansion into an IN list); the ids come from a tags table subquery, so the samples read still uses its primary key.
-SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b|', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(150)), '|'), ')(_total)"}'), 0, 2000, 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
+SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b|', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(150)), '|'), ')(_total)"}'), min_time = 0, max_time = 2000, return_columns = 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
 
 DROP TABLE rx_single;
