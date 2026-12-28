@@ -1328,7 +1328,6 @@ bool PrometheusQueryParsingUtil::tryParseQuery(std::string_view input, UInt32 ti
 
     CodePointByteOffsets code_point_byte_offsets = computeCodePointByteOffsets(input);
     PrometheusQueryTreeBuilder builder{input, time_scale, code_point_byte_offsets, error_listener};
-    PrometheusQueryTreeBuilder builder{input, time_scale, error_listener};
     VectorWithMemoryTracking<std::unique_ptr<Node>> parsed_nodes;
     Node * parsed_root = nullptr;
     if (expression && !error_listener.hasError())
