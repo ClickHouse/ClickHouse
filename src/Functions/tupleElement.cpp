@@ -59,10 +59,8 @@ public:
     /// it is naturally correct for any element type without the framework's LowCardinality unwrapping.
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
-    /// A NULL row of a `Variant` gives NULL, or the default of an element type that cannot be NULL, as an outer NULL of `Nullable(Tuple)` does.
     [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
-    /// A constant index on a `Variant` is applied to each alternative, while a name is one of its alternatives and is handled here.
-    /// The index and the default value are passed through as they are, also when they are `Dynamic` or `Variant`.
+    /// A constant index on a `Variant` is applied to each alternative, but a name selects the alternative of that type.
     [[nodiscard]] bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & arguments, size_t argument_index) const override
     {
         if (argument_index != 0)
