@@ -194,8 +194,7 @@ void MergeSortingTransform::consume(Chunk chunk)
 
 bool MergeSortingTransform::isSpillDue() const
 {
-    /// On the full-threshold window: held less, the spill would come later, under a block costly to sort.
-    const size_t held_without_lowering = full_threshold_kept_bytes + full_threshold_new_bytes;
+    const size_t held_without_lowering = heldWithoutLowering();
     if (min_bytes_in_block_before_external_sort)
         return held_without_lowering > min_bytes_in_block_before_external_sort
             && ((max_bytes_in_block_before_external_sort && held_without_lowering > max_bytes_in_block_before_external_sort)
@@ -256,8 +255,9 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
     size_t reserve_size = getTemporaryFileReserveSize(sum_bytes_in_blocks, min_free_disk_space);
     SharedHeader shared_header_without_constants = std::make_shared<const Block>(header_without_constants);
     TemporaryBlockStreamHolder tmp_stream(shared_header_without_constants, tmp_data, reserve_size);
+    /// By what the spill takes too: without the lowering the run goes in the blocks of the base.
     const size_t spill_block_bytes = max_block_bytes
-        ? std::min(max_block_bytes, std::max<size_t>(1, sum_bytes_in_blocks / MIN_BLOCKS_IN_SPILLED_RUN)) : 0;
+        ? std::min(max_block_bytes, std::max<size_t>(1, heldWithoutLowering() / MIN_BLOCKS_IN_SPILLED_RUN)) : 0;
     merge_sorter = std::make_unique<MergeSorter>(
         shared_header_without_constants, std::move(chunks), description, max_merged_block_size, limit,
         merge_mode, spill_block_bytes);

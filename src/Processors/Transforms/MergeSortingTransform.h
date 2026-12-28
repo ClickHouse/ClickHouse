@@ -115,6 +115,10 @@ private:
 
     bool isSpillDue() const;
 
+    /// What the sort holds as the spill judges it: the bytes kept by the last full-threshold re-merge and those of the
+    /// chunks since, the same as without the lowering. Held less, the spill would come later, under a block costly to sort.
+    [[nodiscard]] size_t heldWithoutLowering() const { return full_threshold_kept_bytes + full_threshold_new_bytes; }
+
     /// Prepare the same sorted run for pipeline-driven or synchronous spilling.
     std::shared_ptr<BufferingToFileSink> prepareSpill();
 
