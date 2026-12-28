@@ -78,3 +78,5 @@ SELECT a FROM t12;
 CREATE TABLE t13 (p UInt8, `a.x` Tuple(y UInt64) EPHEMERAL, a Tuple(x Tuple(y UInt64)) ALIAS tuple(tuple(a.x.y)), m String MATERIALIZED toString(a)) ENGINE = Memory;
 INSERT INTO t13 (p, `a.x`) VALUES (1, tuple(8));
 SELECT m FROM t13;
+
+DROP TABLE dst, t0, t3, t3_type, t4, t4_copy, t5, t6, t7, t8, t9, t10, t11, t12, t13;
