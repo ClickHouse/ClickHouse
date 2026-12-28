@@ -26,6 +26,10 @@ public:
     /// Prefix used for dynamic subcolumn names that represent a single map key, e.g. `m.key_foo`.
     static constexpr std::string_view KEY_SUBCOLUMN_PREFIX = "key_";
 
+    /// Serializes a constant lookup key (`arrayElement(map, key)`) into the `key_<serialized_key>` subcolumn
+    /// name when the conversion is valid and lossless, or returns `std::nullopt` otherwise.
+    std::optional<String> tryGetKeySubcolumnName(const Field & key_value, const IDataType * key_value_type = nullptr) const;
+
     explicit DataTypeMap(const DataTypePtr & nested_);
     explicit DataTypeMap(const DataTypes & elems);
     DataTypeMap(const DataTypePtr & key_type_, const DataTypePtr & value_type_);
