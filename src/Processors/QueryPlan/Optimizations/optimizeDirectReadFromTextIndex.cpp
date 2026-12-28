@@ -679,8 +679,12 @@ private:
                 continue;
 
             for (const auto * child : node->children)
-                if (++num_qualified_uses[child] == num_uses[child] && result.insert(child).second)
+            {
+                auto & num_qualified = num_qualified_uses[child];
+                ++num_qualified;
+                if (num_qualified == num_uses[child] && result.insert(child).second)
                     stack.push_back(child);
+            }
         }
 
         return result;
