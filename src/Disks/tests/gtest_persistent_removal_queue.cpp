@@ -3,11 +3,14 @@
 #include <Disks/DiskLocal.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/PersistentRemovalQueue.h>
 #include <IO/WriteBufferFromFileBase.h>
+#include <IO/WriteBufferFromFileDecorator.h>
 #include <Common/Exception.h>
 #include <Common/getRandomASCIIString.h>
 
+#include <barrier>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -15,10 +18,32 @@ namespace fs = std::filesystem;
 namespace DB::ErrorCodes
 {
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
+    extern const int CANNOT_FSYNC;
 }
 
 namespace
 {
+
+class CountingWriteBuffer : public DB::WriteBufferFromFileDecorator
+{
+public:
+    CountingWriteBuffer(std::unique_ptr<DB::WriteBuffer> impl_, size_t & syncs_, bool fail_)
+        : WriteBufferFromFileDecorator(std::move(impl_)), syncs(syncs_), fail(fail_)
+    {
+    }
+
+    void sync() override
+    {
+        ++syncs;
+        if (fail)
+            throw DB::Exception(DB::ErrorCodes::CANNOT_FSYNC, "Injected sync failure");
+        WriteBufferFromFileDecorator::sync();
+    }
+
+private:
+    size_t & syncs;
+    const bool fail;
+};
 
 class FailingDisk : public DB::DiskLocal
 {
@@ -26,6 +51,8 @@ public:
     using DiskLocal::DiskLocal;
 
     bool fail_next_write = false;
+    bool fail_next_sync = false;
+    size_t syncs = 0;
 
     std::unique_ptr<DB::WriteBufferFromFileBase> writeFile(
         const String & path, size_t buf_size, DB::WriteMode mode, const DB::WriteSettings & settings) override
@@ -33,7 +60,7 @@ public:
         auto buf = DiskLocal::writeFile(path, buf_size, mode, settings);
         if (std::exchange(fail_next_write, false))
             throw DB::Exception(DB::ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, "Injected write failure");
-        return buf;
+        return std::make_unique<CountingWriteBuffer>(std::move(buf), syncs, std::exchange(fail_next_sync, false));
     }
 };
 
@@ -87,6 +114,7 @@ TEST_F(PersistentRemovalQueueTest, RestoredAfterRestart)
     {
         auto queue = open();
         queue->submitForRemoval(blobs({"key1", "key2", "key3"}));
+        EXPECT_EQ(disk->syncs, 1);
         EXPECT_EQ(queue->markAsRemoved(blobs({"key1"})), 1);
     }
 
@@ -150,4 +178,34 @@ TEST_F(PersistentRemovalQueueTest, LogIsRepairedAfterFailedAppend)
 
     auto queue = open();
     EXPECT_EQ(keys(*queue), (Keys{"key1", "key2"}));
+}
+
+TEST_F(PersistentRemovalQueueTest, ConcurrentRequestsPreserveLogOrder)
+{
+    auto queue = open();
+    std::barrier<> start(2);
+    auto first = std::async(std::launch::async, [&]
+    {
+        start.arrive_and_wait();
+        queue->submitForRemoval(blobs({"a", "b"}));
+    });
+    start.arrive_and_wait();
+    queue->submitForRemoval(blobs({"b", "c"}));
+    first.get();
+
+    const auto queued = keys(*queue);
+    EXPECT_TRUE((queued == Keys{"a", "b", "c"} || queued == Keys{"b", "c", "a"}));
+    EXPECT_EQ(keys(*open()), queued);
+}
+
+TEST_F(PersistentRemovalQueueTest, FailedSyncIsRepairedBeforeNextAppend)
+{
+    auto queue = open();
+    disk->fail_next_sync = true;
+    queue->submitForRemoval(blobs({"a"}));
+    EXPECT_EQ(keys(*queue), (Keys{"a"}));
+
+    fs::resize_file(logPath(), 0);
+    queue->submitForRemoval(blobs({"b"}));
+    EXPECT_EQ(keys(*open()), (Keys{"a", "b"}));
 }

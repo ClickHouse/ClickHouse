@@ -7,12 +7,23 @@
 #include <Core/Defines.h>
 
 #include <Common/Exception.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
+#include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 
+#include <exception>
 #include <expected>
 #include <filesystem>
+#include <future>
+#include <utility>
 
 namespace fs = std::filesystem;
+
+namespace ProfileEvents
+{
+    extern const Event PersistentRemovalQueueWaitMicroseconds;
+}
 
 namespace DB
 {
@@ -63,24 +74,6 @@ Entry readEntry(ReadBuffer & buf)
     readStringBinary(entry.object.local_path, buf);
     readBinaryLittleEndian(entry.object.bytes_size, buf);
     return entry;
-}
-
-void appendEntries(IDisk & disk, const std::string & log_path, EntryType entry_type, const StoredObjects & blobs)
-{
-    bool file_exists = disk.existsFile(log_path);
-    auto buf = disk.writeFile(log_path, /* buf_size */ DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append, /* settings */ {});
-
-    if (!file_exists)
-    {
-        UInt32 version = CURRENT_VERSION;
-        writeBinaryLittleEndian(version, *buf);
-    }
-
-    for (const auto & blob : blobs)
-        writeEntry(*buf, entry_type, blob);
-
-    buf->finalize();
-    buf->sync();
 }
 
 void rewriteLog(IDisk & disk, const std::string & log_path, const StoredObjects & pending)
@@ -152,14 +145,46 @@ std::expected<void, std::string> readLog(IDisk & disk, const std::string & log_p
 
 }
 
+class PersistentRemovalQueue::PendingBatch
+{
+    struct RemovalRequest
+    {
+        const StoredObjects & blobs;
+        std::promise<void> done;
+    };
+
+    using Batch = InlinedVectorWithMemoryTracking<RemovalRequest, 1>;
+
+public:
+    [[nodiscard]] std::pair<bool, std::future<void>> add(const StoredObjects & blobs)
+    {
+        std::lock_guard guard(mutex);
+        auto & request = requests.emplace_back(blobs);
+        return {requests.size() == 1, request.done.get_future()};
+    }
+
+    [[nodiscard]] Batch take()
+    {
+        std::lock_guard guard(mutex);
+        return std::exchange(requests, {});
+    }
+
+private:
+    std::mutex mutex;
+    Batch requests TSA_GUARDED_BY(mutex);
+};
+
 PersistentRemovalQueue::PersistentRemovalQueue(DiskPtr disk_, const std::string & directory_, size_t compaction_threshold_)
     : disk(std::move(disk_))
     , directory(directory_)
     , log_path((fs::path(directory_) / "blobs_to_remove.log").string())
     , compaction_threshold(compaction_threshold_)
     , log(getLogger("PersistentRemovalQueue"))
+    , pending(std::make_unique<PendingBatch>())
 {
 }
+
+PersistentRemovalQueue::~PersistentRemovalQueue() = default;
 
 void PersistentRemovalQueue::load()
 {
@@ -181,10 +206,34 @@ void PersistentRemovalQueue::submitForRemoval(const StoredObjects & blobs)
     if (blobs.empty())
         return;
 
-    std::lock_guard guard(mutex);
+    Stopwatch watch;
+    auto [first, done] = pending->add(blobs);
+    if (first)
+    {
+        std::lock_guard guard(mutex);
+        ProfileEvents::increment(ProfileEvents::PersistentRemovalQueueWaitMicroseconds, watch.elapsedMicroseconds());
+        flushBatch();
+    }
+    else
+    {
+        done.wait();
+        ProfileEvents::increment(ProfileEvents::PersistentRemovalQueueWaitMicroseconds, watch.elapsedMicroseconds());
+    }
+
+    done.get();
+}
+
+void PersistentRemovalQueue::flushBatch()
+{
+    auto batch = pending->take();
     try
     {
-        appendToLog(/*removed=*/false, blobs);
+        appendToLog([&](WriteBuffer & buf)
+        {
+            for (const auto & request : batch)
+                for (const auto & blob : request.blobs)
+                    writeEntry(buf, EntryType::ADD, blob);
+        });
     }
     catch (...)
     {
@@ -193,7 +242,18 @@ void PersistentRemovalQueue::submitForRemoval(const StoredObjects & blobs)
             getCurrentExceptionMessage(false));
     }
 
-    queue.submitForRemoval(blobs);
+    for (auto & request : batch)
+    {
+        try
+        {
+            queue.submitForRemoval(request.blobs);
+            request.done.set_value();
+        }
+        catch (...)
+        {
+            request.done.set_exception(std::current_exception());
+        }
+    }
 }
 
 int64_t PersistentRemovalQueue::markAsRemoved(const StoredObjects & blobs)
@@ -202,7 +262,11 @@ int64_t PersistentRemovalQueue::markAsRemoved(const StoredObjects & blobs)
         return 0;
 
     std::lock_guard guard(mutex);
-    appendToLog(/*removed=*/true, blobs);
+    appendToLog([&](WriteBuffer & buf)
+    {
+        for (const auto & blob : blobs)
+            writeEntry(buf, EntryType::REMOVED, blob);
+    });
     auto removed_count = queue.markAsRemoved(blobs);
 
     stale_entries += blobs.size();
@@ -212,7 +276,7 @@ int64_t PersistentRemovalQueue::markAsRemoved(const StoredObjects & blobs)
     return removed_count;
 }
 
-void PersistentRemovalQueue::appendToLog(bool removed, const StoredObjects & blobs)
+void PersistentRemovalQueue::appendToLog(const auto & write_entries)
 {
     if (log_needs_repair)
     {
@@ -222,7 +286,18 @@ void PersistentRemovalQueue::appendToLog(bool removed, const StoredObjects & blo
 
     try
     {
-        appendEntries(*disk, log_path, removed ? EntryType::REMOVED : EntryType::ADD, blobs);
+        const bool file_exists = disk->existsFile(log_path);
+        auto buf = disk->writeFile(log_path, /* buf_size */ DBMS_DEFAULT_BUFFER_SIZE, WriteMode::Append, /* settings */ {});
+
+        if (!file_exists)
+        {
+            UInt32 version = CURRENT_VERSION;
+            writeBinaryLittleEndian(version, *buf);
+        }
+
+        write_entries(*buf);
+        buf->finalize();
+        buf->sync();
     }
     catch (...)
     {
