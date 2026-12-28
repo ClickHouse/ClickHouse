@@ -204,7 +204,7 @@ public:
     }
 
     [[nodiscard]] std::optional<size_t> findRightmostMarkLessThanValueInRange(
-        size_t part_index, Values value, size_t range_begin, size_t range_end, bool in_reverse_order) const
+        size_t part_index, const Values & value, size_t range_begin, size_t range_end, bool in_reverse_order) const
     {
         size_t left = range_begin;
         size_t right = range_end;
@@ -226,13 +226,13 @@ public:
     }
 
     [[nodiscard]] std::optional<size_t>
-    findRightmostMarkLessThanValueInRange(size_t part_index, Values value, MarkRange mark_range, bool in_reverse_order) const
+    findRightmostMarkLessThanValueInRange(size_t part_index, const Values & value, MarkRange mark_range, bool in_reverse_order) const
     {
         return findRightmostMarkLessThanValueInRange(part_index, value, mark_range.begin, mark_range.end, in_reverse_order);
     }
 
     [[nodiscard]] std::optional<size_t> findLeftmostMarkGreaterThanValueInRange(
-        size_t part_index, Values value, size_t range_begin, size_t range_end, bool in_reverse_order) const
+        size_t part_index, const Values & value, size_t range_begin, size_t range_end, bool in_reverse_order) const
     {
         size_t left = range_begin;
         size_t right = range_end;
@@ -254,7 +254,7 @@ public:
     }
 
     [[nodiscard]] std::optional<size_t>
-    findLeftmostMarkGreaterThanValueInRange(size_t part_index, Values value, MarkRange mark_range, bool in_reverse_order) const
+    findLeftmostMarkGreaterThanValueInRange(size_t part_index, const Values & value, MarkRange mark_range, bool in_reverse_order) const
     {
         return findLeftmostMarkGreaterThanValueInRange(part_index, value, mark_range.begin, mark_range.end, in_reverse_order);
     }
@@ -1134,9 +1134,11 @@ static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataPart
             if (compareValues(intervals[i].upper, last.upper, false) > 0)
                 last.upper = std::move(intervals[i].upper);
         }
-        else if (++merged_size != i)
+        else
         {
-            intervals[merged_size] = std::move(intervals[i]);
+            ++merged_size;
+            if (merged_size != i)
+                intervals[merged_size] = std::move(intervals[i]);
         }
     }
     intervals.resize(merged_size + 1);

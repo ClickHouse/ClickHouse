@@ -463,47 +463,57 @@ std::unordered_set<std::string> PrometheusMetricsWriter::getReservedLabelNames(
 }
 
 
-void KeeperPrometheusMetricsWriter::writeEvents([[maybe_unused]] WriteBuffer & wb) const
+void KeeperPrometheusMetricsWriter::writeEvents(WriteBuffer & wb) const
 {
 #if USE_NURAFT
     for (auto event : ProfileEvents::keeper_profile_events)
         writeEvent(wb, event, constant_labels_suffix);
+#else
+    UNUSED(wb);
 #endif
 }
 
-void KeeperPrometheusMetricsWriter::writeMetrics([[maybe_unused]] WriteBuffer & wb) const
+void KeeperPrometheusMetricsWriter::writeMetrics(WriteBuffer & wb) const
 {
 #if USE_NURAFT
     for (auto metric : CurrentMetrics::keeper_metrics)
         writeMetric(wb, metric, constant_labels_suffix);
+#else
+    UNUSED(wb);
 #endif
 }
 
-void KeeperPrometheusMetricsWriter::writeAsynchronousMetrics([[maybe_unused]] WriteBuffer & wb,
-                                                             [[maybe_unused]] const AsynchronousMetrics & async_metrics) const
+void KeeperPrometheusMetricsWriter::writeAsynchronousMetrics(WriteBuffer & wb,
+                                                             const AsynchronousMetrics & async_metrics) const
 {
 #if USE_NURAFT
     writeAsyncMetrics(wb, async_metrics.getValues(), constant_labels, constant_labels_suffix);
+#else
+    UNUSED(wb, async_metrics);
 #endif
 }
 
-void KeeperPrometheusMetricsWriter::writeHistogramMetrics([[maybe_unused]] WriteBuffer & wb) const
+void KeeperPrometheusMetricsWriter::writeHistogramMetrics(WriteBuffer & wb) const
 {
 #if USE_NURAFT
     for (const auto * histogram : HistogramMetrics::getKeeperHistograms())
     {
         writeHistogramMetric(wb, *histogram, constant_labels);
     }
+#else
+    UNUSED(wb);
 #endif
 }
 
-void KeeperPrometheusMetricsWriter::writeDimensionalMetrics([[maybe_unused]] WriteBuffer & wb) const
+void KeeperPrometheusMetricsWriter::writeDimensionalMetrics(WriteBuffer & wb) const
 {
 #if USE_NURAFT
     for (const auto * metric : DimensionalMetrics::keeper_dimensional_metrics)
     {
         writeDimensionalMetric(wb, *metric, constant_labels);
     }
+#else
+    UNUSED(wb);
 #endif
 }
 

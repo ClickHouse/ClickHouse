@@ -1,12 +1,6 @@
 -- The `SHUFFLE` clause returns the rows in a random order. The tests check that the set of rows is preserved
 -- (the order is random, so the results are checked in an order-independent way).
 
--- The clause is experimental.
-SET allow_experimental_shuffle_query = 0;
-SELECT number FROM numbers(10) SHUFFLE; -- { serverError SUPPORT_IS_DISABLED }
-
-SET allow_experimental_shuffle_query = 1;
-
 SELECT 'Syntax';
 SELECT formatQuerySingleLine('SELECT number FROM numbers(10) SHUFFLE LIMIT 3');
 SELECT formatQuerySingleLine('SELECT number FROM numbers(10) AS shuffle SHUFFLE');
