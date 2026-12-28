@@ -648,6 +648,9 @@ bool IcebergMetadata::optimize(
 #else
     if (settings[Setting::allow_experimental_iceberg_compaction])
     {
+        if (catalog && !catalog->supportsMetadataUpdates())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Catalog does not support OPTIMIZE of Iceberg tables");
+
         compactIcebergTable(
             persistent_components,
             object_storage,

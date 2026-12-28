@@ -1,11 +1,8 @@
 #include <algorithm>
 #include <limits>
-#include <map>
 #include <optional>
-#include <set>
 #include <string>
 #include <tuple>
-#include <unordered_map>
 #include <unordered_set>
 #include <Columns/IColumn.h>
 #include <Core/ColumnsWithTypeAndName.h>
@@ -48,6 +45,11 @@
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorDump.h>
 #include <Common/Logger.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #if USE_AVRO && !CLICKHOUSE_CLOUD
 
@@ -160,13 +162,13 @@ struct ManifestFilesGroup
     Int32 partition_spec_id = 0;
     Int32 schema_id = 0;
     Iceberg::FileContentType content_type = Iceberg::FileContentType::DATA;
-    std::vector<Iceberg::ManifestEntry> entries;
+    VectorWithMemoryTracking<Iceberg::ManifestEntry> entries;
     /// Paths already added, so a single manifest does not list the same file twice.
-    std::unordered_set<IcebergPathFromMetadata> seen_file_paths;
+    UnorderedSetWithMemoryTracking<IcebergPathFromMetadata> seen_file_paths;
 };
 
 /// Keyed by spec-id, schema-id and partition value; FieldVisitorDump's type tag prevents UInt64/Int64 collisions.
-using ManifestFilesGroups = std::unordered_map<String, ManifestFilesGroup>;
+using ManifestFilesGroups = UnorderedMapWithMemoryTracking<String, ManifestFilesGroup>;
 
 ManifestFilesGroup & getManifestFilesGroup(ManifestFilesGroups & groups, Int32 partition_spec_id, Int32 schema_id, const Row & partition_values)
 {
@@ -248,7 +250,7 @@ ManifestListEntry writeManifestFilesGroup(
 /// A manifest rewrite cannot round-trip per-file `key_metadata` (data-file encryption keys), so reject rather than silently
 /// dropping it and making an encrypted table unreadable.
 void checkManifestsHaveNoKeyMetadata(
-    const std::vector<IcebergPathFromMetadata> & manifest_paths,
+    const VectorWithMemoryTracking<IcebergPathFromMetadata> & manifest_paths,
     const IcebergPathResolver & path_resolver,
     ObjectStoragePtr object_storage,
     ContextPtr context,
@@ -949,8 +951,8 @@ void compactIcebergTable(
     auto & schema_processor = *persistent_table_components.schema_processor;
 
     /// Rewritten files are reused by later attempts; keyed by the source path, its applied deletes and the target schema.
-    using RewriteKey = std::tuple<String, std::vector<String>, Int32>;
-    std::map<RewriteKey, RewrittenDataFile> rewritten_files;
+    using RewriteKey = std::tuple<String, VectorWithMemoryTracking<String>, Int32>;
+    MapWithMemoryTracking<RewriteKey, RewrittenDataFile> rewritten_files;
     /// The manifests and the manifest list of the current attempt.
     std::vector<IcebergPathFromMetadata> attempt_files;
     /// The statistics file of the current attempt, a storage path.
@@ -973,7 +975,7 @@ void compactIcebergTable(
         statistics_file_path.reset();
     };
 
-    auto remove_rewritten_files = [&](const std::set<RewriteKey> & keep_keys)
+    auto remove_rewritten_files = [&](const SetWithMemoryTracking<RewriteKey> & keep_keys)
     {
         for (auto it = rewritten_files.begin(); it != rewritten_files.end();)
         {
@@ -1052,10 +1054,10 @@ void compactIcebergTable(
 
             /// Totals are recomputed from the live entries: the stored ones may be inexact.
             SnapshotSummaryTotals totals;
-            std::vector<std::pair<ManifestFileCacheKey, std::vector<ProcessedManifestFileEntryPtr>>> data_manifests;
+            VectorWithMemoryTracking<std::pair<ManifestFileCacheKey, std::vector<ProcessedManifestFileEntryPtr>>> data_manifests;
             std::vector<ProcessedManifestFileEntryPtr> position_deletes;
-            std::unordered_set<String> seen_position_deletes;
-            std::vector<std::pair<ManifestFileCacheKey, ProcessedManifestFileEntryPtr>> position_delete_entries;
+            UnorderedSetWithMemoryTracking<String> seen_position_deletes;
+            VectorWithMemoryTracking<std::pair<ManifestFileCacheKey, ProcessedManifestFileEntryPtr>> position_delete_entries;
             for (const auto & manifest_file : current_manifest_list)
             {
                 auto files_handle = getManifestFileEntriesHandle(
@@ -1110,7 +1112,7 @@ void compactIcebergTable(
 
             /// "Source" = a live data file at least one position delete applies to, by the rule SELECT applies them with.
             std::sort(position_deletes.begin(), position_deletes.end());
-            std::vector<std::pair<PositionDeleteMatchKey, PositionDeleteMatchKey>> position_delete_bound_keys;
+            VectorWithMemoryTracking<std::pair<PositionDeleteMatchKey, PositionDeleteMatchKey>> position_delete_bound_keys;
             position_delete_bound_keys.reserve(position_deletes.size());
             for (const auto & position_delete : position_deletes)
             {
@@ -1120,9 +1122,9 @@ void compactIcebergTable(
                     lower ? path_resolver.positionDeleteMatchKey(*lower) : PositionDeleteMatchKey{},
                     upper ? path_resolver.positionDeleteMatchKey(*upper) : PositionDeleteMatchKey{});
             }
-            std::unordered_map<String, IcebergDataObjectInfoPtr> sources;
-            std::unordered_map<String, RewriteKey> source_reuse_keys;
-            std::unordered_set<String> changed_partitions;
+            UnorderedMapWithMemoryTracking<String, IcebergDataObjectInfoPtr> sources;
+            UnorderedMapWithMemoryTracking<String, RewriteKey> source_reuse_keys;
+            UnorderedSetWithMemoryTracking<String> changed_partitions;
             for (const auto & [manifest_file, data_files] : data_manifests)
             {
                 for (const auto & data_file : data_files)
@@ -1132,7 +1134,7 @@ void compactIcebergTable(
                         continue;
 
                     IcebergDataObjectInfoPtr source;
-                    std::vector<String> applied_deletes;
+                    VectorWithMemoryTracking<String> applied_deletes;
                     const auto data_file_key = path_resolver.positionDeleteMatchKey(data_file_path);
                     for (const auto & position_delete : defineDeletesSpan(data_file, position_deletes, /* is_equality_delete */ false, log))
                     {
@@ -1184,14 +1186,14 @@ void compactIcebergTable(
                 }
             }
 
-            std::vector<IcebergPathFromMetadata> affected_manifest_paths;
+            VectorWithMemoryTracking<IcebergPathFromMetadata> affected_manifest_paths;
             for (const auto & [manifest_file, data_files] : data_manifests)
                 if (std::any_of(data_files.begin(), data_files.end(),
                         [&](const auto & data_file) { return sources.contains(data_file->parsed_entry->file_path_key.serialize()); }))
                     affected_manifest_paths.push_back(manifest_file.manifest_file_path);
             checkManifestsHaveNoKeyMetadata(affected_manifest_paths, path_resolver, object_storage, context, log);
 
-            std::set<RewriteKey> planned_reuse_keys;
+            SetWithMemoryTracking<RewriteKey> planned_reuse_keys;
             for (const auto & [_, reuse_key] : source_reuse_keys)
                 planned_reuse_keys.insert(reuse_key);
             remove_rewritten_files(planned_reuse_keys);
