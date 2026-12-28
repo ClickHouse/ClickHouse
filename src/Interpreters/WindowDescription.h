@@ -10,6 +10,7 @@
 #include <Common/IntervalKind.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/IAST_fwd.h>
+#include <Parsers/WindowFrameType.h>
 
 #include <memory>
 
@@ -35,8 +36,8 @@ public:
 
 struct WindowFrame
 {
-    enum class FrameType : uint8_t { ROWS, GROUPS, RANGE };
-    enum class BoundaryType : uint8_t { Unbounded, Current, Offset };
+    using FrameType = WindowFrameType;
+    using BoundaryType = WindowFrameBoundaryType;
 
     // This flag signifies that the frame properties were not set explicitly by
     // user, but the fields of this structure still have to contain proper values

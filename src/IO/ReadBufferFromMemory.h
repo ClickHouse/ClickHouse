@@ -27,9 +27,15 @@ public:
     template <typename CharT>
     requires (sizeof(CharT) == 1)
     ReadBufferFromMemory(const CharT * buf, size_t size)
-        : SeekableReadBuffer(const_cast<char *>(reinterpret_cast<const char *>(buf)), size, 0) {}
+        : SeekableReadBuffer(const_cast<char *>(reinterpret_cast<const char *>(buf)), size, 0)
+    {
+        never_refills = true;
+    }
     explicit ReadBufferFromMemory(std::string_view str)
-        : SeekableReadBuffer(const_cast<char *>(str.data()), str.size(), 0) {}
+        : SeekableReadBuffer(const_cast<char *>(str.data()), str.size(), 0)
+    {
+        never_refills = true;
+    }
 
     [[nodiscard]] bool isMemoryBuffer() const override { return true; }
 
@@ -51,6 +57,9 @@ public:
 
 private:
     friend class ReadBufferFromMemoryHelper<ReadBufferFromMemory>;
+
+    /// `final`: `never_refills` makes `refill` skip `nextImpl`, so a subclass must not override it.
+    bool nextImpl() final { return false; }
 };
 
 class ReadBufferFromMemoryFileBase : public ReadBufferFromFileBase, private ReadBufferFromMemoryHelper<ReadBufferFromMemoryFileBase>
