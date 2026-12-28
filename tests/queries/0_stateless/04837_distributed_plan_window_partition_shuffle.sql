@@ -61,9 +61,11 @@ SELECT sum(cityHash64(a, v, s, roll, rn)) FROM
 ) SETTINGS make_distributed_plan = 0;
 
 -- The per-bucket partitioned sort fans out: a bucket task runs the window on several lanes.
--- The local tasks of a stage share `max_threads`, so the 8 bucket tasks get 4 threads each out of 32.
+-- The eight bucket tasks share `max_threads`. Keep the thread budget independent of free memory
+-- so each task gets four threads even on a small server.
 SELECT a, v, sum(v) OVER (PARTITION BY a ORDER BY v) AS s FROM t_window_shuffle ORDER BY a, v FORMAT Null
-SETTINGS distributed_plan_fallback_to_local_execution = 0, log_processors_profiles = 1, log_comment = '04837_window_lanes', max_threads = 32;
+SETTINGS distributed_plan_fallback_to_local_execution = 0, log_processors_profiles = 1, log_comment = '04837_window_lanes',
+    max_threads = 32, max_threads_min_free_memory_per_thread = 0;
 SET make_distributed_plan = 0;
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
 SELECT 'window runs on several lanes in a bucket:', max(windows) > 1
