@@ -17,4 +17,5 @@
     <query><![CDATA[SELECT count() FROM test.hits WHERE match(Referer, '^https?://(?:[^/]+\\.)?(?:google|yandex)\\.[a-z]+/.*[?&]q=')]]></query>
     <query>SELECT count() FROM test.hits WHERE match(Title, '[а-яА-Я]+ \\d+')</query>
     <query>SELECT count() FROM test.hits WHERE match(Title, '(?i)погода|новости')</query>
+    <query>SELECT count() FROM test.hits WHERE match(URL, 'chelyabinsk.74.ru|doctor.74.ru|transport.74.ru|m.74.ru|//74.ru/|chel.74.ru|afisha.74.ru|diplom.74.ru|chelfin.ru|//chel.ru|chelyabinsk.ru|cheldoctor.ru|//mychel.ru|cheldiplom.ru|74.ru/video|market|poll|mail|conference|consult|contest|tags|feedback|pages|text') SETTINGS max_threads = 4</query>
 </test>
