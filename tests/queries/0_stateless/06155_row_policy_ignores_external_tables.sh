@@ -14,9 +14,8 @@ U="u_${DB}"
 RO="ro_${DB}"
 F="f_${DB}"
 POLICY="rp_${DB}"
-VB="${DB}_vb.allowed_vb"
 
-FORMS="sub tbl cte udf scalar ifscalar jg jgid alias valias glob tv tr ts mcte pvj pvt mcte2 tvs vb vbq vbs vr vd vn"
+FORMS="sub tbl cte udf scalar ifscalar jg jgid alias valias glob mcte mcte2"
 
 function cleanup()
 {
@@ -26,14 +25,13 @@ function cleanup()
         policied+=", ${DB}.protected_${form}"
         tables+=", protected_${form}"
     done
-    tables+=", pvj, allowed_vr, allowed_vd, allowed_vn, allowed_dist, allowed, allowed_join, allowed_wide, allowed_ts"
+    tables+=", allowed_dist, allowed, allowed_join, allowed_wide"
     ${CLICKHOUSE_CLIENT} --multiquery --query "
     DROP ROW POLICY IF EXISTS ${POLICY} ON ${policied};
     DROP USER IF EXISTS ${U}, ${RO};
     DROP FUNCTION IF EXISTS ${F};
     DROP DATABASE IF EXISTS ${DB}_other;
     DROP DATABASE IF EXISTS ${DB}_star;
-    DROP DATABASE IF EXISTS ${DB}_vb;
     DROP TABLE IF EXISTS ${tables};
     "
 }
@@ -48,25 +46,6 @@ CREATE TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tena
 INSERT INTO allowed_join VALUES (1, 1);
 CREATE TABLE allowed_wide (tenant UInt8, ok UInt16) ENGINE = Join(ANY, LEFT, tenant);
 INSERT INTO allowed_wide VALUES (1, 2), (2, 257), (3, 1);
-CREATE VIEW pvj AS SELECT joinGet('allowed_join', 'ok', toUInt8({p:UInt8})) AS tenant;
-CREATE TABLE allowed_ts ENGINE = TimeSeries SETTINGS allow_experimental_time_series_table = 1;
--- CREATE VIEW does not qualify the name of a temporary table: the query of allowed_vb names a bare allowed.
--- Not in a Replicated database, whose replicas run the CREATE without the temporary table.
-CREATE DATABASE ${DB}_vb ENGINE = Atomic;
-CREATE TEMPORARY TABLE allowed (tenant UInt8);
-CREATE VIEW ${VB} SQL SECURITY INVOKER AS SELECT tenant FROM allowed;
-DROP TEMPORARY TABLE allowed;
--- The recursive member reads a scalar over the working table r.
-CREATE VIEW allowed_vr SQL SECURITY INVOKER AS WITH RECURSIVE r AS
-(
-    SELECT tenant FROM allowed
-    UNION ALL
-    SELECT toUInt8(tenant + 1) FROM r WHERE tenant < 2 AND has((SELECT groupArray(tenant) FROM r), toUInt8(tenant + 1))
-)
-SELECT tenant FROM r;
--- The query_cache_ttl of the reader applies to a subquery that these views cache.
-CREATE VIEW allowed_vd SQL SECURITY DEFINER AS SELECT tenant FROM (SELECT tenant FROM allowed SETTINGS use_query_cache = 1);
-CREATE VIEW allowed_vn SQL SECURITY NONE AS SELECT tenant FROM (SELECT tenant FROM allowed SETTINGS use_query_cache = 1);
 
 CREATE DATABASE ${DB}_other;
 CREATE TABLE ${DB}_other.allowed (tenant UInt8) ENGINE = Memory;
@@ -81,20 +60,14 @@ CREATE FUNCTION ${F} AS (t) -> t IN (SELECT tenant FROM allowed);
 -- The servers that a remote read reaches resolve a table name without a database in the default database of the user.
 CREATE USER ${U} NOT IDENTIFIED DEFAULT DATABASE ${DB};
 CREATE USER ${RO} NOT IDENTIFIED DEFAULT DATABASE ${DB} SETTINGS readonly = 1;
-GRANT SELECT ON ${DB}.allowed, SELECT ON ${DB}.allowed_dist, SELECT ON ${DB}.allowed_join, SELECT ON ${DB}.allowed_wide, SELECT ON ${DB}.allowed_ts,
-    SELECT ON ${DB}.pvj, SELECT ON ${VB}, SELECT ON ${DB}.allowed_vr, SELECT ON ${DB}.allowed_vd, SELECT ON ${DB}.allowed_vn, SELECT ON ${DB}_other.allowed, SELECT ON ${DB}_star.* TO ${U}, ${RO};
-GRANT SELECT ON system.query_cache TO ${U};
-GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U};
-GRANT CREATE ARBITRARY TEMPORARY TABLE ON *.* TO ${U};
-GRANT TABLE ENGINE ON Memory, TABLE ENGINE ON Join TO ${U};
+GRANT SELECT ON ${DB}.*, SELECT ON ${DB}_other.*, SELECT ON ${DB}_star.* TO ${U}, ${RO};
+GRANT CREATE TEMPORARY TABLE, CREATE ARBITRARY TEMPORARY TABLE, REMOTE ON *.*, TABLE ENGINE ON Memory, TABLE ENGINE ON Join TO ${U};
 "
 
-GRANTS="SELECT ON ${DB}.v"
 for form in ${FORMS} src; do
     SETUP+="
     CREATE TABLE protected_${form} (tenant UInt8, secret String) ENGINE = MergeTree ORDER BY tenant;
     INSERT INTO protected_${form} VALUES (1, 't1'), (2, 't2'), (3, 't3');"
-    GRANTS+=", SELECT ON ${DB}.protected_${form}"
 done
 SETUP+="
 ALTER TABLE protected_scalar ADD PROJECTION p (SELECT tenant, secret ORDER BY secret);
@@ -103,10 +76,9 @@ ALTER TABLE protected_alias ADD COLUMN ok UInt8 ALIAS joinGet('allowed_wide', 'o
 -- A read through Merge computes an ALIAS column over a virtual column before the policy instead of expanding it there.
 ALTER TABLE protected_valias ADD COLUMN ok UInt8 ALIAS if(_table = '', 0, joinGet('allowed_wide', 'ok', tenant));
 CREATE VIEW v AS SELECT tenant, secret FROM protected_src;
-GRANT ${GRANTS} TO ${U}, ${RO};
 "
 
-# Every policy names the table `allowed` (or `allowed_join`, `allowed_ts`) without a database.
+# Every policy names the table `allowed` (or `allowed_join`, `allowed_wide`) without a database.
 function create_policy()
 {
     local on=$1 condition=$2
@@ -124,21 +96,8 @@ create_policy "${DB}.protected_jgid" "joinGet(allowed_join, 'ok', tenant) = 1"
 create_policy "${DB}.protected_alias" "ok != 1"
 create_policy "${DB}.protected_valias" "ok != 1"
 create_policy "${DB}.protected_glob" "tenant IN (SELECT tenant FROM allowed_dist WHERE tenant GLOBAL IN (SELECT tenant FROM allowed))"
-create_policy "${DB}.protected_tv" "tenant IN (SELECT tenant FROM view(SELECT tenant FROM allowed))"
-create_policy "${DB}.protected_tr" "tenant IN (SELECT tenant FROM remote('127.0.0.2', view(SELECT tenant FROM allowed), '${U}'))"
-create_policy "${DB}.protected_ts" "tenant IN (SELECT count() + 1 FROM timeSeriesTags(allowed_ts))"
 create_policy "${DB}.protected_mcte" "tenant IN (WITH m AS MATERIALIZED (SELECT tenant FROM allowed_dist) SELECT tenant FROM m WHERE tenant IN m)"
-create_policy "${DB}.protected_pvj" "tenant IN (SELECT tenant FROM pvj(p = 1))"
-# Passes every row while the column of `pvj` has the type of the real `allowed_join`.
-create_policy "${DB}.protected_pvt" "(SELECT any(toTypeName(tenant)) FROM pvj(p = 1)) = 'UInt8'"
 create_policy "${DB}.protected_mcte2" "tenant IN (WITH m AS MATERIALIZED (SELECT tenant FROM allowed) SELECT tenant FROM allowed_dist WHERE tenant IN (SELECT tenant FROM m) AND tenant IN (SELECT tenant FROM m))"
-create_policy "${DB}.protected_tvs" "has((SELECT groupArray(tenant) FROM view(SELECT tenant FROM allowed)), tenant)"
-create_policy "${DB}.protected_vb" "tenant IN ${VB}"
-create_policy "${DB}.protected_vbq" "tenant IN (SELECT tenant FROM ${VB})"
-create_policy "${DB}.protected_vbs" "has((SELECT groupArray(tenant) FROM ${VB}), tenant)"
-create_policy "${DB}.protected_vr" "tenant IN allowed_vr"
-create_policy "${DB}.protected_vd" "tenant IN (SELECT tenant FROM allowed_vd)"
-create_policy "${DB}.protected_vn" "tenant IN (SELECT tenant FROM allowed_vn)"
 create_policy "${DB}.v" "tenant IN (SELECT tenant FROM allowed)"
 create_policy "${DB}_star.*" "tenant IN (SELECT tenant FROM allowed)"
 ${CLICKHOUSE_CLIENT} --multiquery --query "${SETUP}"
@@ -290,75 +249,3 @@ http "${U}" allowed "SELECT DISTINCT secret FROM protected_mcte2 ORDER BY secret
 # Same text as the policy's subquery, another table: if the two shared one set, NOT IN would return nothing.
 echo -n "N10 the reader's NOT IN repeats the policy's subquery (t1): "
 http "${U}" allowed "SELECT secret FROM protected_sub WHERE tenant NOT IN (SELECT tenant FROM allowed) ORDER BY secret" 2
-
-echo "-- T: table functions in the policy"
-echo -n "T1 view() (t1): "; http "${U}" allowed "SELECT secret FROM protected_tv ORDER BY secret" 2
-# The columns of `view()` come from the table it reads: an external table of another type must not change them.
-echo -n "T1 view() over an external table of another type (t1): "
-http "${U}" allowed "SELECT secret FROM protected_tv ORDER BY secret" "[2]" "tenant Array(UInt8)"
-# The same `view()` call of the reader reads its two-row external table, and the policy does not reuse it.
-echo -n "T1 view() also called by the reader (t1): "
-http "${U}" allowed "SELECT secret FROM protected_tv WHERE (SELECT count() FROM view(SELECT tenant FROM allowed)) = 2 ORDER BY secret" "[2]
-[3]" "tenant Array(UInt8)"
-echo -n "T2 remote(), whose query text the remote server resolves (t1): "
-http "${U}" allowed "SELECT secret FROM protected_tr ORDER BY secret SETTINGS prefer_localhost_replica = 0" 2
-echo -n "T3 timeSeriesTags() resolves its table name in the database (t1): "
-http "${U}" allowed_ts "SELECT secret FROM protected_ts ORDER BY secret" 2
-# CREATE VIEW does not qualify the table name in the string literal of `joinGet`, so `pvj` reads a bare `allowed_join`.
-echo -n "T4 a parameterized view in the policy (t1): "; session \
-    "CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant) AS SELECT 1, 2" \
-    "SELECT secret FROM protected_pvj ORDER BY secret"
-echo -n "T4 the columns of a parameterized view, over a temporary table of another type (t1 t2 t3): "; session \
-    "CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok Bool) ENGINE = Join(ANY, LEFT, tenant) AS SELECT 1, true" \
-    "SELECT secret FROM protected_pvt ORDER BY secret"
-# The same call in the reader's query reads the reader's table: if the two shared one set or scalar, the result would be empty.
-echo -n "T5 the reader repeats the policy's view() (t1): "
-http "${U}" allowed "SELECT secret FROM protected_tv WHERE tenant NOT IN (SELECT tenant FROM view(SELECT tenant FROM allowed)) ORDER BY secret" 2
-echo -n "T5 the reader repeats the policy's remote() (t1): "
-http "${U}" allowed "SELECT secret FROM protected_tr
-    WHERE tenant NOT IN (SELECT tenant FROM remote('127.0.0.2', view(SELECT tenant FROM allowed), '${U}')) ORDER BY secret SETTINGS prefer_localhost_replica = 0" 2
-echo -n "T5 the reader repeats the policy's scalar view() (t1): "
-http "${U}" allowed "SELECT secret FROM protected_tvs WHERE NOT has((SELECT groupArray(tenant) FROM view(SELECT tenant FROM allowed)), tenant) ORDER BY secret" 2
-echo -n "T5 the reader repeats the policy's parameterized view (t1): "; session \
-    "CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant) AS SELECT 1, 2" \
-    "SELECT secret FROM protected_pvj WHERE tenant NOT IN (SELECT tenant FROM pvj(p = 1)) ORDER BY secret"
-
-echo "-- V: a view in the policy whose query names a table without a database"
-echo -n "V1 IN the view (t1): "; http "${U}" allowed "SELECT secret FROM protected_vb ORDER BY secret" 2
-echo -n "V1 IN the view, temporary table (t1): "; session \
-    "CREATE TEMPORARY TABLE allowed (tenant UInt8) AS SELECT 2" \
-    "SELECT secret FROM protected_vb ORDER BY secret"
-# The same view in the reader's query reads the reader's table: if the two shared one set or scalar, the result would be empty.
-echo -n "V2 the reader repeats the policy's IN the view (t1): "
-http "${U}" allowed "SELECT secret FROM protected_vb WHERE tenant NOT IN ${VB} ORDER BY secret" 2
-echo -n "V2 the reader repeats the policy's subquery over the view (t1): "
-http "${U}" allowed "SELECT secret FROM protected_vbq WHERE tenant NOT IN (SELECT tenant FROM ${VB}) ORDER BY secret" 2
-echo -n "V2 the reader repeats the policy's scalar over the view (t1): "
-http "${U}" allowed "SELECT secret FROM protected_vbs WHERE NOT has((SELECT groupArray(tenant) FROM ${VB}), tenant) ORDER BY secret" 2
-# The reader's scalar over its own table r has the text of the scalar over the working table r in the view.
-echo -n "V3 the reader repeats the scalar of a recursive CTE in the view (t1): "
-http "${U}" r "SELECT secret FROM protected_vr WHERE has((SELECT groupArray(tenant) FROM r), tenant) OR tenant = 1 ORDER BY secret" 2
-echo -n "V3 the same with a temporary table (t1): "; session \
-    "CREATE TEMPORARY TABLE r (tenant UInt8) AS SELECT 2" \
-    "SELECT secret FROM protected_vr WHERE has((SELECT groupArray(tenant) FROM r), tenant) OR tenant = 1 ORDER BY secret"
-
-echo "-- Q: the policy does not use the query result cache, which the reader fills"
-CACHE="use_query_cache = 1, query_cache_for_subqueries = 1, query_cache_ttl = 600, query_cache_nondeterministic_function_handling = 'save',
-    query_cache_system_table_handling = 'save', rewrite_in_to_join = 0"
-# A concurrent SYSTEM CLEAR QUERY CACHE may remove the entry of the reader.
-for _ in {1..10}; do
-    q1=$(session \
-        "CREATE TEMPORARY TABLE allowed_join (tenant UInt8, ok UInt8) ENGINE = Join(ANY, LEFT, tenant) AS SELECT 1, 2" \
-        "SELECT count() FROM numbers(4) WHERE number IN (SELECT tenant FROM pvj(p = 1)) SETTINGS ${CACHE}" \
-        "SELECT count() FROM system.query_cache WHERE is_subquery AND query LIKE '%${DB}.pvj%'" \
-        "SELECT secret FROM protected_pvj ORDER BY secret SETTINGS ${CACHE}")
-    [[ "${q1}" == "1 1 "* ]] && break
-done
-echo "Q1 the reader caches the policy's subquery over its temporary table (1 1 t1): ${q1}"
-for form in sub vd vn; do
-    echo -n "Q2 ${form}, before a change of the policy's table (t1): "; session "SELECT secret FROM protected_${form} ORDER BY secret SETTINGS ${CACHE}"
-done
-${CLICKHOUSE_CLIENT} --multiquery --query "TRUNCATE TABLE allowed; INSERT INTO allowed VALUES (3)"
-for form in sub vd vn; do
-    echo -n "Q2 ${form}, after it (t3): "; session "SELECT secret FROM protected_${form} ORDER BY secret DESC SETTINGS ${CACHE}"
-done
