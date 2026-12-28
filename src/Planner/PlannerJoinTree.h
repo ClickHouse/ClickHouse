@@ -19,7 +19,6 @@ struct JoinTreeQueryPlan
     QueryProcessingStage::Enum stage{}; // stage till query plan has been built
     std::set<std::string> used_row_policies{};
     UsefulSets useful_sets{};
-    /// `additional_table_filters` applies to the table.
     bool has_additional_filter = false;
     std::unordered_map<const QueryNode *, const QueryPlan::Node *> query_node_to_plan_step_mapping{};
     /// Constant columns the storage returned (ALIAS columns excluded). The expression chain keeps

@@ -38,7 +38,6 @@ struct PreparedJoinStorage
     std::shared_ptr<StorageJoin> storage_join;
     std::shared_ptr<const IKeyValueEntity> storage_key_value;
 
-    /// `additional_table_filters` applies to the table, and a lookup cannot apply it.
     bool has_additional_filter = false;
 
     operator bool() const { return storage_join || storage_key_value; } /// NOLINT

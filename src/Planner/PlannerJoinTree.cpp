@@ -3944,8 +3944,7 @@ JoinTreeQueryPlan buildQueryPlanForJoinNode(
             "Cannot join table {} with the Join engine because a row policy is applied on it",
             prepared_join.storage_join->getStorageID().getNameForLogs());
 
-    /// Joined as a stream, a storage that cannot be read in full would lose rows that a lookup finds.
-    /// It stays a lookup, and `tryDirectJoin` refuses the filter.
+    /// A storage that cannot be read in full stays a lookup, and `tryDirectJoin` refuses the filter.
     bool is_lookup_only = prepared_join.storage_key_value && !prepared_join.storage_key_value->supportsFullRead();
     prepared_join.has_additional_filter = right_join_tree_query_plan.has_additional_filter;
 
