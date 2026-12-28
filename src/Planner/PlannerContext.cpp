@@ -1,4 +1,5 @@
 #include <Planner/PlannerContext.h>
+#include <Planner/PlannerUncorrelatedSubqueries.h>
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
@@ -231,6 +232,20 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
     return table_expression_data->getColumnIdentifierOrNull(column_name);
 }
 
+/// The same subquery may supply both a decimal set and its floating-point projection.
+/// Distinguish them in both the prepared set cache and the action name.
+SubquerySetKey getSubquerySetKey(const DataTypePtr & probe_type, const QueryTreeNodePtr & subquery, bool compare_aliases)
+{
+    auto hash = subquery->getTreeHash({.compare_aliases = compare_aliases, .ignore_cte = true});
+    const bool cast_to_float64 = needsFloat64Set(probe_type, subquery);
+    if (cast_to_float64)
+    {
+        constexpr std::string_view type = "Float64";
+        hash = CityHash_v1_0_2::CityHash128WithSeed(type.data(), type.size(), hash);
+    }
+    return {hash, cast_to_float64};
+}
+
 PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node) const
 {
     /// An initiator holds an Array-typed scalar subquery as a `__getScalar` reference, every other server its value.
@@ -240,8 +255,8 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
             ConstantValue::wrapToColumnConst(scalar_column), set_source_node->getResultType());
 
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
-    const auto set_source_hash = (set_source_value_node ? set_source_value_node : set_source_node)
-                                     ->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
+    const auto set_source_hash = getSubquerySetKey(
+        left_operand_type, set_source_value_node ? set_source_value_node : set_source_node, /*compare_aliases=*/ false).hash;
 
     const auto set_source_node_type = set_source_node->getNodeType();
     const bool left_operand_is_cast_to_set_source_type = set_source_node_type == QueryTreeNodeType::QUERY
