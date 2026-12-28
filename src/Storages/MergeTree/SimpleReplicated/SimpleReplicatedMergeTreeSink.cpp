@@ -299,6 +299,7 @@ void SimpleReplicatedMergeTreeSink::finishDelayedChunk()
             StorageSimpleReplicatedMergeTree::NewPart new_part;
             new_part.part = part;
             new_part.block_ids = getDeduplicationBlockIds(hashes);
+            new_part.temporary_directory_lock = &partition.temp_part->temporary_directory_lock;
             new_parts.push_back(std::move(new_part));
             deduplication_hashes.push_back(std::move(hashes));
         }

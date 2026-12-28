@@ -114,6 +114,13 @@ String SimpleReplicatedPartEntry::toString(bool with_replicas) const
     for (const auto & replicas_of_source_part : source_part_replicas)
         writeStrings(out, replicas_of_source_part);
 
+    /// It is written only when it is needed: most entries do not have it.
+    if (!source_part_digests.empty())
+    {
+        out << "source part digests: ";
+        writeStrings(out, source_part_digests);
+    }
+
     return out.str();
 }
 
@@ -202,6 +209,12 @@ SimpleReplicatedPartEntry SimpleReplicatedPartEntry::parse(const String & str)
     res.source_part_replicas.reserve(num_source_part_replicas);
     for (size_t i = 0; i < num_source_part_replicas; ++i)
         res.source_part_replicas.push_back(readStrings(in));
+
+    if (!in.eof())
+    {
+        in >> "source part digests: ";
+        res.source_part_digests = readStrings(in);
+    }
 
     assertEOF(in);
     return res;

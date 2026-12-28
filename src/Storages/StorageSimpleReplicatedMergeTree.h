@@ -28,6 +28,7 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/Throttler.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
@@ -468,6 +469,10 @@ protected:
         /// under the name of that part, see `ensureDuplicatesAreNotLost`. It is a duplicate as a whole, and it is not a new part anymore:
         /// it must not be committed again.
         bool is_stored_as_existing_part = false;
+        /// The lock of the temporary directory of a part of an `INSERT`, see `MergeTreeTemporaryPart`. If the query fails when
+        /// the replica is registered for the part (or can be registered), the part is not removed with the query:
+        /// the storage keeps it along with the lock, see `interrupted_inserted_parts`.
+        scope_guard * temporary_directory_lock = nullptr;
     };
 
     /// The entry of a part of the common set as it is in Keeper.
@@ -550,6 +555,10 @@ protected:
     /// The version of the `replicas/{replica}/last_commit` node, which is written only by this replica. Protected by `commit_mutex`.
     std::optional<Int32> cached_last_commit_version;
 
+    /// Locked while the parts of the failed `INSERT` queries are being moved to their places, see `interrupted_inserted_parts`.
+    /// It is locked before `commit_mutex` and `state_mutex`.
+    std::mutex interrupted_inserted_parts_restore_mutex;
+
     /// Protects everything below up to the end of the section.
     /// It can be locked before the lock of the data parts, but not after it.
     mutable std::mutex state_mutex;
@@ -579,6 +588,27 @@ protected:
     /// The parts of `parts_being_committed` that are not moved to their places on the disks yet. The other replicas know
     /// about such a part already, and a request of another replica for it waits, see `waitForPartBeingAdded`.
     SetWithMemoryTracking<String> parts_being_moved_to_their_places;
+    /// The parts of the `INSERT` queries that have failed after the transaction that registers the replica for the parts
+    /// (or when the result of the transaction has remained unknown) and before the parts were moved to their places.
+    /// The data of such a part is not removed with the query, see `restoreInsertedPartsOnStart`.
+    struct InterruptedInsertedPart
+    {
+        /// It is declared before the part: the directory is held as a directory that is in use until the part is destroyed.
+        scope_guard directory_holder;
+        MutableDataPartPtr part;
+        /// The name of the temporary directory of the part.
+        String directory;
+        /// The hash of the columns and the checksums of the part, as in the entry of the part in Keeper.
+        String header;
+        /// The result of the transaction of the query is not known: it can be committed, and it can even be committed later.
+        bool is_result_unknown = false;
+        /// The block number that the transaction has allocated for the part, if the result of the transaction is known.
+        std::optional<Int64> block_number;
+        /// The number of the parts of the transaction: its block numbers are consecutive.
+        size_t num_parts_of_transaction = 0;
+    };
+    using InterruptedInsertedParts = VectorWithMemoryTracking<InterruptedInsertedPart>;
+    InterruptedInsertedParts interrupted_inserted_parts;
     /// The parts that are being fetched right now. A part can be needed by two tasks at once:
     /// as a part of the common set and as a source part of a merge that was assigned in the meantime.
     std::set<String> currently_fetching_parts;
@@ -741,6 +771,46 @@ protected:
     void reportDelayStartTime(const zkutil::ZooKeeperPtr & zookeeper);
     /// Check the local parts after the start of the table.
     void checkPartsOnStart(const zkutil::ZooKeeperPtr & zookeeper);
+
+    /// The transaction of an `INSERT` registers the replica for its parts, and the parts are moved from the temporary directories
+    /// of the query to their places after the transaction, because their names have the block numbers that the transaction allocates.
+    /// In between, the replica is registered for the parts whose data is in the temporary directories, and the other replicas
+    /// and the queries rely on the registration: an `INSERT` with a quorum counts it, an `INSERT` of the same data is skipped
+    /// as a duplicate of a part that is not lost, and in `DistributedMergeTree` a merge can be assigned to the part.
+    /// So the data of a part that the replica is registered for (or can be registered for) is never removed by the replica,
+    /// and it is moved to its place as soon as the replica can do it:
+    /// - if the server is stopped in between, the directories stay on the disks. When the replica starts, before it accepts queries,
+    ///   it finds the directory of every such part by the checksums that the entry of the part has, and moves it to its place.
+    /// - if the query fails in between, or the result of its transaction remains unknown, the parts are kept
+    ///   in `interrupted_inserted_parts` instead of being removed with the query, and they are moved to their places in background.
+    ///   Such a part is removed only when it is known that the replica is not registered for it.
+    void restoreInsertedPartsOnStart(const zkutil::ZooKeeperPtr & zookeeper);
+    void restoreInterruptedInsertedParts(const zkutil::ZooKeeperPtr & zookeeper);
+
+    /// Keeps the parts of a failed `INSERT` that are still temporary parts, see `interrupted_inserted_parts`.
+    /// `first_block_number` is the first block number of the transaction of the query if it is committed,
+    /// and nothing if its result is unknown.
+    void keepInterruptedInsertedParts(std::vector<NewPart> & parts, const std::vector<String> & headers, std::optional<Int64> first_block_number);
+
+    /// Finds the parts of the common set that this replica is registered for and does not have among the parts
+    /// that are kept in the temporary directories (they are grouped by the partition), and moves them to their places.
+    /// The parts that are found are removed from `candidates`. Returns false if not all parts of the common set were looked at,
+    /// so it is not known whether the replica is registered for the remaining parts.
+    using InterruptedInsertedPartsByPartition = MapWithMemoryTracking<String, InterruptedInsertedParts>;
+    bool restoreInsertedParts(const zkutil::ZooKeeperPtr & zookeeper, InterruptedInsertedPartsByPartition & candidates, size_t & num_restored);
+
+    /// Moves a part from the temporary directory of an `INSERT` to the place of the part `part_name`.
+    /// Returns false if the part is not needed anymore (for example, its range of blocks was removed in the meantime).
+    bool restoreInsertedPart(InterruptedInsertedPart & candidate, const MergeTreePartInfo & info, const String & part_name);
+
+    /// If the part `part_name` is among the parts that are kept after the failed `INSERT` queries (it is found by the checksums),
+    /// moves it to its place. It is called when the replica finds out that it is registered for a part that it does not have,
+    /// before the part is considered lost. Returns true if the replica has the part after that.
+    bool tryRestoreInterruptedInsertedPart(const MergeTreePartInfo & info, const String & part_name, const String & header);
+
+    /// What is compared when the part in a temporary directory is looked for: the hash of the columns and of the uncompressed data.
+    /// See `arePartHeadersEqual`.
+    [[nodiscard]] static String getPartHeaderDigest(const String & header);
 
     /// --- The points where `DistributedMergeTree` differs: a replica of it has only some of the parts of the common set. ---
 
@@ -920,11 +990,15 @@ protected:
     ///
     /// Returns ZOK if the transaction is committed, or the error of the request that is not about the allocation of the block number
     /// (the index of the failed request among the ones added by `make_requests` is returned in `failed_request_index`).
+    ///
+    /// If the function throws when the transaction is sent and its result is not found out, `is_result_unknown` is set:
+    /// the transaction can be committed, and it can even be committed later.
     Coordination::Error commitWithBlockNumbers(
         size_t count,
         const std::function<void(size_t index, const String & placeholder, Coordination::Requests & requests)> & make_requests,
         Int64 & first_block_number,
-        size_t & failed_request_index);
+        size_t & failed_request_index,
+        bool * is_result_unknown = nullptr);
 
     /// A name with `placeholder` instead of the block number that is allocated by the transaction, see `commitWithBlockNumbers`.
     /// `name_with_zero` and `name_with_one` are the same name with 0 and with 1 as that block number,

@@ -133,6 +133,17 @@ struct SimpleReplicatedPartEntry
     /// of a source part in the form of the parts it was made of is not listed, such a replica cannot be asked for the part.
     std::vector<Strings> source_part_replicas;
 
+    /// What identifies the data of the source parts that only the replicas that have inserted them were registered for
+    /// when the entry was created (a hash of the columns and of the checksums of a part, see
+    /// `StorageSimpleReplicatedMergeTree::getPartHeaderDigest`), in the order of `source_parts`; empty for the other source parts,
+    /// and the list is empty if there are no such source parts. It is filled only in `DistributedMergeTree`, where a merge
+    /// is assigned by a replica that does not have the source parts. The replica that has inserted such a part registers itself
+    /// for the part before the part is moved to its place from the temporary directory of the query, and if the replica was stopped
+    /// in between, it finds the directory by this value after the entry of the part itself is replaced by this entry,
+    /// see `StorageSimpleReplicatedMergeTree::restoreInsertedPartsOnStart`. The list is cleared when the result is produced:
+    /// the source parts were read at their places then.
+    Strings source_part_digests;
+
     /// Without `with_replicas` the names of the replicas that have the part are not written, see `replicas`.
     [[nodiscard]] String toString(bool with_replicas = true) const;
     static SimpleReplicatedPartEntry parse(const String & str);
