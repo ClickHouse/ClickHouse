@@ -35,6 +35,9 @@ struct StreamDisjointnessProperty
     /// the profitability of reusing the streams for a window. Hash partitioning has no associated reading
     /// and chooses its stream count independently of the table partitions.
     const ReadFromMergeTree * reading = nullptr;
+
+    /// The nodes of `partition_key_actions` that the query computes differently from the table.
+    NameSet session_dependent{};
 };
 
 static StreamDisjointnessProperty makeHashPartitionedProperty(const Block & header, const Names & keys)
@@ -52,7 +55,8 @@ static bool partitionDeterminedByKeys(const StreamDisjointnessProperty & propert
         return false;
 
     return isPartitionKeyFunctionOfKeys(
-        property.partition_key_actions, property.partition_key_actions.getOutputs(), property.column_actions, keys);
+        property.partition_key_actions, property.partition_key_actions.getOutputs(), property.column_actions, keys,
+        property.session_dependent);
 }
 
 /// A preliminary `DISTINCT` in input order emits only the first row of every run of equal keys. On sorted
@@ -119,6 +123,7 @@ static std::optional<StreamDisjointnessProperty> applyStreamDisjointness(
                 partition_key.expression->getActionsDAG().findInOutputs(partition_key.column_names), /*remove_aliases=*/false),
             ActionsDAG(reading->getOutputHeader()->getColumnsWithTypeAndName()),
             reading,
+            getKeySubexpressionsWithSessionDependentValues(*partition_key.expression, reading->getContext()),
         };
     }
 

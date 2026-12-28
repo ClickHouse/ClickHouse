@@ -74,6 +74,19 @@ x	x
 -- to_start_of_interval_preserves_argument_type = 0: the same type, but the start of the day before the epoch is not clamped
 1
 1
+1
 0
 18000	18000
+1
+1
+-- equal values are in different partitions and key ranges when the session computes the key differently
+1
+1
+\N	8
+\N
+\N
+\N
+8
+64
+-- the columns of the key still determine the partition
 1

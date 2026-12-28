@@ -20,6 +20,8 @@ DROP TABLE IF EXISTS t_json_dynamic;
 DROP TABLE IF EXISTS t_json_variant;
 DROP TABLE IF EXISTS t_count_dynamic;
 DROP TABLE IF EXISTS t_interval_key;
+DROP TABLE IF EXISTS t_interval_partition;
+DROP TABLE IF EXISTS t_least_partition;
 
 CREATE TABLE t_null_plain (x Nullable(UInt32), v UInt32) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_null_plain VALUES (5, 1);
@@ -79,6 +81,14 @@ INSERT INTO t_count_dynamic VALUES ([1, 0, 1]::Array(UInt8), 1);
 
 CREATE TABLE t_interval_key (ts DateTime('America/New_York'), v UInt32) ENGINE = MergeTree ORDER BY toStartOfInterval(ts, INTERVAL 1 DAY);
 INSERT INTO t_interval_key VALUES (0, 1);
+
+CREATE TABLE t_interval_partition (ts DateTime('America/New_York'), v UInt32) ENGINE = MergeTree
+PARTITION BY toStartOfInterval(ts, INTERVAL 1 DAY) ORDER BY v SETTINGS index_granularity = 1;
+INSERT INTO t_interval_partition VALUES (0, 1);
+
+CREATE TABLE t_least_partition (a Nullable(UInt32), b Nullable(UInt32)) ENGINE = MergeTree
+PARTITION BY least(a, b) ORDER BY ifNull(least(a, b), 100) SETTINGS allow_nullable_key = 1, index_granularity = 1;
+INSERT INTO t_least_partition SELECT number, NULL FROM numbers(8);
 
 SELECT '-- baseline session: the key and the skip indexes are used';
 SELECT v FROM t_null_pk WHERE toUInt32OrDefault(x) = 5 SETTINGS force_primary_key = 1;
@@ -189,12 +199,34 @@ SET array_count_legacy_uint32_result = 0;
 SELECT '-- to_start_of_interval_preserves_argument_type = 0: the same type, but the start of the day before the epoch is not clamped';
 SELECT count() FROM (EXPLAIN SELECT min(toStartOfInterval(ts, INTERVAL 1 DAY)), max(toStartOfInterval(ts, INTERVAL 1 DAY)) FROM t_interval_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
 SELECT v FROM t_interval_key WHERE toStartOfInterval(ts, INTERVAL 1 DAY) = toDateTime(0, 'America/New_York') SETTINGS force_primary_key = 1, analyze_index_match_key_by_structure = 1;
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT v FROM t_interval_partition WHERE toStartOfInterval(ts, INTERVAL 1 DAY) = toDateTime(18000, 'America/New_York') AND v = 1
+    SETTINGS use_constant_folding_in_index_analysis = 1, use_partition_pruning = 0, enable_parallel_replicas = 0) WHERE explain LIKE '%Granules: 0/1%';
 SET to_start_of_interval_preserves_argument_type = 0;
 SELECT count() FROM (EXPLAIN SELECT min(toStartOfInterval(ts, INTERVAL 1 DAY)), max(toStartOfInterval(ts, INTERVAL 1 DAY)) FROM t_interval_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
 SELECT toUInt32(min(toStartOfInterval(ts, INTERVAL 1 DAY))), toUInt32(max(toStartOfInterval(ts, INTERVAL 1 DAY))) FROM t_interval_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
 SELECT v FROM t_interval_key WHERE toStartOfInterval(ts, INTERVAL 1 DAY) = toDateTime(18000, 'America/New_York') SETTINGS use_query_condition_cache = 0, analyze_index_match_key_by_structure = 1;
 SELECT v FROM t_interval_key WHERE toStartOfInterval(ts, INTERVAL 1 DAY) = toDateTime(18000, 'America/New_York') SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+SELECT v FROM t_interval_partition WHERE toStartOfInterval(ts, INTERVAL 1 DAY) = toDateTime(18000, 'America/New_York') AND v = 1
+SETTINGS use_constant_folding_in_index_analysis = 1, use_query_condition_cache = 0;
 SET to_start_of_interval_preserves_argument_type = 1;
+
+SELECT '-- equal values are in different partitions and key ranges when the session computes the key differently';
+SET max_threads = 4, enable_parallel_replicas = 0, optimize_use_implicit_projections = 0,
+    force_aggregate_partitions_independently = 1, force_distinct_partitions_independently = 1, force_window_partitions_independently = 1,
+    join_algorithm = 'hash', max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0, enable_join_runtime_filters = 0,
+    query_plan_join_shard_by_pk_ranges = 1;
+SELECT count() FROM (EXPLAIN actions = 1 SELECT least(a, b) AS k, count() FROM t_least_partition GROUP BY k) WHERE explain LIKE '%Skip merging: 1%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_least_partition AS l JOIN t_least_partition AS r ON ifNull(least(l.a, l.b), 100) = ifNull(least(r.a, r.b), 100)) WHERE explain LIKE '%Sharding: %';
+SET least_greatest_legacy_null_behavior = 1;
+SELECT least(a, b) AS k, count() FROM t_least_partition GROUP BY k;
+SELECT DISTINCT least(a, b) FROM t_least_partition;
+SELECT DISTINCT least(a, b) FROM (SELECT a, b FROM t_least_partition LIMIT 1 BY a, b);
+SELECT least(a, b) AS k FROM t_least_partition LIMIT 1 BY k;
+SELECT DISTINCT count() OVER (PARTITION BY least(a, b)) FROM t_least_partition;
+SELECT count() FROM t_least_partition AS l JOIN t_least_partition AS r ON ifNull(least(l.a, l.b), 100) = ifNull(least(r.a, r.b), 100);
+SELECT '-- the columns of the key still determine the partition';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT count() FROM t_least_partition GROUP BY a, b) WHERE explain LIKE '%Skip merging: 1%';
+SET least_greatest_legacy_null_behavior = 0;
 
 DROP TABLE t_null_plain;
 DROP TABLE t_null_pk;
@@ -211,3 +243,5 @@ DROP TABLE t_json_dynamic;
 DROP TABLE t_json_variant;
 DROP TABLE t_count_dynamic;
 DROP TABLE t_interval_key;
+DROP TABLE t_interval_partition;
+DROP TABLE t_least_partition;
