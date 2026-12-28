@@ -79,7 +79,7 @@ StorageFileCluster::StorageFileCluster(
     {
         if (format_name == "auto")
             format_name = StorageFile::getTableStructureAndFormatFromFile(
-                paths, compression_method, std::nullopt, context, archive_info, user_files_volume).second;
+                paths, compression_method, std::nullopt, context, archive_info, user_files_volume, /*structure_is_required=*/false).second;
         storage_metadata.setColumns(columns_);
     }
 

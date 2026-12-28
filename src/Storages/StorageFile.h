@@ -213,7 +213,8 @@ public:
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const std::optional<ArchiveInfo> & archive_info = std::nullopt,
-        VolumePtr user_files_volume = {});
+        VolumePtr user_files_volume = {},
+        bool structure_is_required = true);
 
     static SchemaCache & getSchemaCache(const ContextPtr & context);
 
@@ -255,7 +256,8 @@ private:
         const std::optional<FormatSettings> & format_settings,
         const ContextPtr & context,
         const std::optional<ArchiveInfo> & archive_info = std::nullopt,
-        VolumePtr user_files_volume = {});
+        VolumePtr user_files_volume = {},
+        bool structure_is_required = true);
 
     void setStorageMetadata(const CommonArguments & args);
 
@@ -429,9 +431,6 @@ private:
         String file_cache_version;
         VectorWithMemoryTracking<FileBucketInfoPtr> buckets;
         std::atomic<size_t> next_bucket = 0;
-
-        /// The rows of all buckets, if known.
-        std::optional<size_t> getNumRows() const;
 
         /// Every source reads only the row groups of the buckets it takes, so the query condition cache entry
         /// for the file can be written only after all buckets are read.
