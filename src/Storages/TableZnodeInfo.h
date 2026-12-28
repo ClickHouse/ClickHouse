@@ -49,6 +49,9 @@ struct TableZnodeInfo
     /// table to it is allowed in spite of `renaming_restrictions` (see `ASTCreateQuery::published_table_name`).
     String published_table_name;
 
+    /// Whether the implicit {database} macro was expanded in the path or in the replica name.
+    bool depends_on_database_name = false;
+
     /// Information to save in table metadata and send to replicas (if ON CLUSTER or DatabaseReplicated).
     /// Has some macros expanded (e.g. {table}), others left unexpanded (e.g. {replica}).
     String full_path_for_metadata;
