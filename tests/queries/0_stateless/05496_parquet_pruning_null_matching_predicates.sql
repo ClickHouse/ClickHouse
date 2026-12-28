@@ -18,7 +18,7 @@ INSERT INTO FUNCTION file(currentDatabase() || '_mixed.parquet', Parquet)
         output_format_parquet_batch_size = 1000, output_format_parquet_max_dictionary_size = 0;
 -- Row group 0 is all NULL; row group 1 holds 10000..19999.
 INSERT INTO FUNCTION file(currentDatabase() || '_all_null.parquet', Parquet)
-    SELECT if(number < 10000, NULL, number)::Nullable(Int64) AS id FROM numbers(20000)
+    SELECT 1::UInt8 AS k, if(number < 10000, NULL, number)::Nullable(Int64) AS id FROM numbers(20000)
     SETTINGS output_format_parquet_row_group_size = 10000, output_format_parquet_row_group_size_bytes = 1000000000, max_block_size = 1000,
         output_format_parquet_write_page_index = 1, output_format_parquet_data_page_size = 1,
         output_format_parquet_batch_size = 1000, output_format_parquet_max_dictionary_size = 0;
@@ -34,6 +34,8 @@ SELECT count() FROM file(currentDatabase() || '_mixed.parquet', Parquet, 'id Nul
 SELECT count() FROM file(currentDatabase() || '_mixed.parquet', Parquet, 'id Nullable(Int64)') WHERE ifNull(id, toInt64(42)) = 42 SETTINGS allow_key_condition_coalesce_rewrite = 0;
 SELECT count() FROM file(currentDatabase() || '_all_null.parquet', Parquet, 'id Nullable(Int64)') WHERE intDiv(id, 10) IN (NULL, 5) SETTINGS transform_null_in = 1, log_comment = '05496_prune_null_set';
 SELECT count() FROM file(currentDatabase() || '_all_null.parquet', Parquet, 'id Nullable(Int64)') WHERE id IN (NULL, 5) SETTINGS transform_null_in = 1;
+-- The set is sorted by k first, so the NULL is not in its last row.
+SELECT count() FROM file(currentDatabase() || '_all_null.parquet', Parquet, 'k UInt8, id Nullable(Int64)') WHERE (k, id) IN ((1, NULL), (2, 5)) SETTINGS transform_null_in = 1, log_comment = '05496_prune_tuple_null_set';
 SELECT count() FROM file(currentDatabase() || '_all_null.parquet', Parquet, 'id Nullable(Int64)') WHERE ifNull(id, toInt64(42)) IN (42, 43) SETTINGS log_comment = '05496_prune_ifnull';
 
 SELECT '-- pages';

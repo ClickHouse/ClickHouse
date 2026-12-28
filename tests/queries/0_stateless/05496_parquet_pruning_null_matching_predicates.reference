@@ -9,6 +9,7 @@
 10000
 10000
 10000
+10000
 -- pages
 200
 200
@@ -31,5 +32,6 @@
 05496_prune_check	2	0
 05496_prune_ifnull	1	0
 05496_prune_null_set	1	0
+05496_prune_tuple_null_set	1	0
 05496_mt_ifnull	1
 05496_mt_null_set	1

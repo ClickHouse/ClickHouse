@@ -1229,7 +1229,11 @@ MergeTreeSetIndex::MergeTreeSetIndex(
     for (size_t i = 0; i < tuple_size; ++i)
     {
         const IColumn & column = *ordered_set[i];
-        for (size_t row = 0; row < column.size() && !set_column_has_null[i]; ++row)
+        if (column.empty() || !canContainNull(column))
+            continue;
+
+        /// The first column is sorted with NULLs last, the others only within equal values of the previous ones.
+        for (size_t row = i == 0 ? column.size() - 1 : 0; row < column.size() && !set_column_has_null[i]; ++row)
             set_column_has_null[i] = column.isNullAt(row);
     }
 
