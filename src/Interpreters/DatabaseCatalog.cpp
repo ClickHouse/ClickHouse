@@ -1026,36 +1026,23 @@ static void renameDatabasesInGraph(TablesDependencyGraph & graph, const Database
 
 void DatabaseCatalog::updateDatabaseName(const String & old_name, const String & new_name, const Strings & tables_in_database)
 {
-    renameDatabases({{old_name, new_name, tables_in_database}});
+    renameDatabases({{old_name, new_name, tables_in_database}}, /* keep_source_view_dependencies= */ false);
 }
 
-void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames)
+void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames, bool keep_source_view_dependencies)
 {
     chassert(!renames.empty());
 
-    /// The new database name of every renamed table by its old name, and the names these tables take.
+    /// The new database name of every renamed table by its old name.
     std::unordered_map<QualifiedTableName, String> new_database_names;
-    TableNamesSet new_names;
     for (const auto & rename : renames)
-    {
         for (const auto & table_name : rename.tables)
-        {
             new_database_names.emplace(QualifiedTableName{rename.old_name, table_name}, rename.new_name);
-            new_names.emplace(QualifiedTableName{rename.new_name, table_name});
-        }
-    }
 
     auto renamed = [&](const StorageID & table_id)
     {
         auto it = new_database_names.find(table_id.getQualifiedName());
         return it == new_database_names.end() ? table_id : StorageID{it->second, table_id.table_name};
-    };
-
-    /// The source of a materialized view keeps its name if another renamed table takes that name,
-    /// as in `EXCHANGE TABLES`. Otherwise it is renamed with its table, as in `RENAME TABLE`.
-    auto renamed_source = [&](const StorageID & table_id)
-    {
-        return new_names.contains(table_id.getQualifiedName()) ? table_id : renamed(table_id);
     };
 
     std::lock_guard lock{databases_mutex};
@@ -1102,8 +1089,9 @@ void DatabaseCatalog::renameDatabases(const DatabaseRenames & renames)
 
     for (const auto & [source, view] : view_edges)
         view_dependencies.removeDependency(source, view, /* remove_isolated_tables= */ true);
+    /// The definition of a materialized view is not rewritten, so its source keeps the name it has in the definition.
     for (const auto & [source, view] : view_edges)
-        addViewDependencyUnlocked(renamed_source(source), renamed(view));
+        addViewDependencyUnlocked(keep_source_view_dependencies ? source : renamed(source), renamed(view));
 }
 
 void DatabaseCatalog::updateMetadataFile(const String & database_name, const ASTPtr & create_query)

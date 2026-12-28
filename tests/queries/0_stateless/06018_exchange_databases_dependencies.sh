@@ -4,8 +4,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Dependencies across `EXCHANGE DATABASES`. A table name that both databases have behaves as in `EXCHANGE TABLES`:
-# whatever refers to the name keeps referring to the name. A table name that only one database has behaves as in `RENAME DATABASE`.
+# Dependencies across `EXCHANGE DATABASES`. Whatever refers to a table name keeps referring to the name, as in `EXCHANGE TABLES`,
+# also if only one of the databases has a table with this name.
 
 A="${CLICKHOUSE_DATABASE}_a"
 B="${CLICKHOUSE_DATABASE}_b"
@@ -80,6 +80,13 @@ ${CLICKHOUSE_CLIENT} -q "
     INSERT INTO ${A}.common VALUES ('to a.common');
     INSERT INTO ${B}.common VALUES ('to b.common');
     INSERT INTO ${C}.src VALUES ('to c.src');
+
+    -- The view over the name that only one database had stays on the name. A new table with this name feeds it.
+    INSERT INTO ${B}.only_a VALUES ('to b.only_a');
+    CREATE TABLE ${A}.only_a (s String) ENGINE = MergeTree ORDER BY s;
+    INSERT INTO ${A}.only_a VALUES ('to a.only_a');
+    DROP TABLE ${A}.only_a;
+
     SELECT 'c.dst', source, s FROM ${C}.dst ORDER BY ALL;
     SELECT 'c.src', arrayMap(x -> replaceAll(x, '${CLICKHOUSE_DATABASE}', 'db'), dependencies_database), dependencies_table
     FROM system.tables WHERE database = '${C}' AND name = 'src';

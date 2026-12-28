@@ -938,7 +938,7 @@ void DatabaseAtomic::exchangeDatabase(ContextPtr query_context, IDatabase & othe
         /// `renameDatabases` repeats the cycle check. If it refuses, the catalog is untouched. Put the metadata files back.
         try
         {
-            DatabaseCatalog::instance().renameDatabases(renames);
+            DatabaseCatalog::instance().renameDatabases(renames, /* keep_source_view_dependencies= */ true);
         }
         catch (...)
         {
