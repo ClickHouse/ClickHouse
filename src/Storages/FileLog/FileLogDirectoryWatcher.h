@@ -17,7 +17,7 @@ namespace DB
 class Exception;
 class StorageFileLog;
 
-class FileLogDirectoryWatcher
+class FileLogDirectoryWatcher : WithContext
 {
 public:
     struct EventInfo
@@ -41,11 +41,15 @@ public:
         std::string error_msg = {};
     };
 
-    /// `read_files_` maps the inodes of the files the table reads when the watcher is created to the names it reads them
-    /// under, including the names that the globs of the path exclude.
-    FileLogDirectoryWatcher(
-        const std::string & path_, StorageFileLog & storage_, std::unordered_map<uint64_t, std::string> read_files_, ContextPtr context_);
+    /// Created before the table lists the directory.
+    FileLogDirectoryWatcher(const std::string & path_, StorageFileLog & storage_, ContextPtr context_);
     ~FileLogDirectoryWatcher() = default;
+
+    /// Called once, after the table has listed the directory. The changes made since the watcher was created are reported
+    /// after it returns (Linux: they are in `getEventsAndReset` already; macOS: by the first scan).
+    /// `read_files_` maps the inodes of the files the table reads to the names it reads them under, including the names
+    /// that the globs of the path exclude.
+    void onDirectoryListed(std::unordered_map<uint64_t, std::string> read_files_);
 
     Events getEventsAndReset();
 
@@ -69,7 +73,7 @@ private:
     StorageFileLog & storage;
 
     /// Used only by the watcher thread on macOS, which watches only the files the table may read.
-    const std::unordered_map<uint64_t, std::string> read_files;
+    std::unordered_map<uint64_t, std::string> read_files;
 
     /// Note, in order to avoid data race found by fuzzer, put events before dw,
     /// such that when this class destruction, dw will be destructed before events.

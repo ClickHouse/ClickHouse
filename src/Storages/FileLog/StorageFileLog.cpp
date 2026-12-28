@@ -246,19 +246,17 @@ StorageFileLog::StorageFileLog(
         chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
         chassert(file_infos.file_names.size() == file_infos.context_by_name.size());
 
-        if (path_is_directory)
-        {
-            std::unordered_map<UInt64, String> read_files;
-            for (const auto & [inode, meta] : file_infos.meta_by_inode)
-                read_files.emplace(inode, meta.file_name);
-            directory_watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, std::move(read_files), getContext());
-        }
+        /// What changed in the directory while it was listed, before anything is read: an added file is read from its start.
+        if (directory_watch)
+            updateFileInfos();
 
         auto thread = getContext()->getSchedulePool()->createTask(getStorageID(), log->name(), [this] { threadFunc(); });
         task = std::make_shared<TaskContext>(std::move(thread));
     }
     catch (...)
     {
+        directory_watch.reset();
+
         if (!isLoadingFromExistingMetadata(mode))
         {
             if (created_metadata_directory)
@@ -308,7 +306,9 @@ void StorageFileLog::loadFiles()
     auto absolute_path = std::filesystem::absolute(path);
     absolute_path = absolute_path.lexically_normal(); /// Normalize path.
 
-    std::vector<String> matching_files;
+    std::unique_ptr<FileLogDirectoryWatcher> watch;
+    /// Files to read, with their inodes.
+    std::vector<std::pair<String, UInt64>> found_files;
     /// Files that the glob excludes but whose inode has a stored meta, with that inode.
     std::vector<std::pair<String, UInt64>> rotated_files;
 
@@ -317,7 +317,7 @@ void StorageFileLog::loadFiles()
         path_is_directory = false;
         root_data_path = absolute_path.parent_path();
 
-        matching_files.push_back(absolute_path.filename());
+        found_files.emplace_back(absolute_path.filename(), getInode(absolute_path));
     }
     else
     {
@@ -343,26 +343,40 @@ void StorageFileLog::loadFiles()
             root_data_path = directory;
         }
 
-        /// Just consider file with depth 1
-        for (const auto & dir_entry : std::filesystem::directory_iterator{root_data_path})
-        {
-            if (!dir_entry.is_regular_file())
-                continue;
-            String file_name = dir_entry.path().filename();
-            struct stat file_stat{};
-            if (fileNameMatches(file_name))
-                matching_files.push_back(std::move(file_name));
-            else if (stat(dir_entry.path().c_str(), &file_stat) == 0 && file_infos.meta_by_inode.contains(file_stat.st_ino))
-                rotated_files.emplace_back(std::move(file_name), file_stat.st_ino);
-        }
-    }
+        /// Before the listing, so that no change of the directory is missed.
+        watch = std::make_unique<FileLogDirectoryWatcher>(root_data_path, *this, getContext());
 
-    /// Get files inode
-    std::vector<std::pair<String, UInt64>> found_files;
-    for (auto & file : matching_files)
-    {
-        auto inode = getInode(getFullDataPath(file));
-        found_files.emplace_back(std::move(file), inode);
+        std::unordered_set<UInt64> listed_inodes;
+        auto list_directory = [&]
+        {
+            found_files.clear();
+            rotated_files.clear();
+            listed_inodes.clear();
+            /// Just consider file with depth 1
+            for (const auto & dir_entry : std::filesystem::directory_iterator{root_data_path})
+            {
+                if (!dir_entry.is_regular_file())
+                    continue;
+                String file_name = dir_entry.path().filename();
+                struct stat file_stat{};
+                if (fileNameMatches(file_name))
+                {
+                    const auto inode = getInode(dir_entry.path());
+                    found_files.emplace_back(std::move(file_name), inode);
+                    listed_inodes.insert(inode);
+                }
+                else if (stat(dir_entry.path().c_str(), &file_stat) == 0 && file_infos.meta_by_inode.contains(file_stat.st_ino))
+                {
+                    rotated_files.emplace_back(std::move(file_name), file_stat.st_ino);
+                    listed_inodes.insert(file_stat.st_ino);
+                }
+            }
+        };
+
+        list_directory();
+        /// A file renamed during the listing can be missed under both names: look again before its offset is dropped below.
+        if (std::ranges::any_of(file_infos.meta_by_inode, [&](const auto & meta) { return !listed_inodes.contains(meta.first); }))
+            list_directory();
     }
 
     /// A file with several names (hard links) is read under one of them: the name it was read under, if that name
@@ -440,6 +454,15 @@ void StorageFileLog::loadFiles()
                 disk->removeFileIfExists(getFullMetaPath(meta.file_name));
         }
         file_infos.meta_by_inode.swap(valid_metas);
+    }
+
+    if (watch)
+    {
+        std::unordered_map<UInt64, String> read_files;
+        for (const auto & [inode, meta] : file_infos.meta_by_inode)
+            read_files.emplace(inode, meta.file_name);
+        watch->onDirectoryListed(std::move(read_files));
+        directory_watch = std::move(watch);
     }
 }
 
@@ -1448,7 +1471,8 @@ bool StorageFileLog::updateFileInfos()
                         /// std::filesystem would resolve them against the process CWD and silently skip
                         /// the rename, leaving a stale meta file that collides when the name is reused
                         /// (e.g. a logrotate rename chain processed in one batch).
-                        if (disk->existsFile(getFullMetaPath(old_name)))
+                        /// The names are equal if the file was listed after the rename.
+                        if (old_name != file_name && disk->existsFile(getFullMetaPath(old_name)))
                             disk->replaceFile(getFullMetaPath(old_name), getFullMetaPath(file_name));
                     }
                     /// The rename source was not tracked, e.g. it was created and renamed within one batch

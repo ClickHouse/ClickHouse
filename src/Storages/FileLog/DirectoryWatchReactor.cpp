@@ -53,17 +53,24 @@ void DirectoryWatchReactor::stop()
 
 void DirectoryWatchReactor::add(DirectoryWatcherBase & watcher)
 {
-    submit(Command{&watcher, /* is_add = */ true, {}});
+    submit(Command{&watcher, Command::Type::Add, {}});
 }
 
 void DirectoryWatchReactor::remove(DirectoryWatcherBase & watcher)
 {
-    submit(Command{&watcher, /* is_add = */ false, {}});
+    submit(Command{&watcher, Command::Type::Remove, {}});
 }
 
-void DirectoryWatchReactor::submit(Command command)
+#if defined(OS_LINUX)
+bool DirectoryWatchReactor::flush(DirectoryWatcherBase & watcher)
 {
-    std::future<void> result = command.done.get_future();
+    return submit(Command{&watcher, Command::Type::Flush, {}});
+}
+#endif
+
+bool DirectoryWatchReactor::submit(Command command)
+{
+    std::future<bool> result = command.done.get_future();
     {
         std::lock_guard lock(mutex);
         if (stopped)
@@ -74,7 +81,7 @@ void DirectoryWatchReactor::submit(Command command)
     wakeUp();
 
     /// Rethrows the failure of the command, if any.
-    result.get();
+    return result.get();
 }
 
 void DirectoryWatchReactor::wakeUp()
@@ -135,11 +142,22 @@ void DirectoryWatchReactor::processCommands()
     {
         try
         {
-            if (command.is_add)
-                addWatcher(*command.watcher);
-            else
-                removeWatcher(*command.watcher);
-            command.done.set_value();
+            bool result = true;
+            switch (command.type)
+            {
+                case Command::Type::Add:
+                    addWatcher(*command.watcher);
+                    break;
+                case Command::Type::Remove:
+                    removeWatcher(*command.watcher);
+                    break;
+#if defined(OS_LINUX)
+                case Command::Type::Flush:
+                    result = flushWatcher(*command.watcher);
+                    break;
+#endif
+            }
+            command.done.set_value(result);
         }
         catch (...)
         {
@@ -359,6 +377,20 @@ void DirectoryWatchReactor::detachWatcher(WatcherRegistration & registration)
     /// `EINVAL` means that the kernel has dropped the watch already, and its `IN_IGNORED` is still in the queue.
     if (inotify_rm_watch(registration.inotify_fd, registration.wd) == -1 && errno != EINVAL)
         throw ErrnoException(ErrorCodes::IO_SETUP_ERROR, "Cannot stop watching directory {}", registration.watcher->path);
+}
+
+bool DirectoryWatchReactor::flushWatcher(DirectoryWatcherBase & watcher)
+{
+    auto it = registrations.find(&watcher);
+    if (it == registrations.end())
+        return true;
+
+    dispatchQueuedEvents(it->second->inotify_fd);
+    flushExpiredPairings(std::chrono::steady_clock::now());
+
+    /// Both drop a watcher whose callback fails.
+    it = registrations.find(&watcher);
+    return it == registrations.end() || !waiting_for_pairing.contains(it->second.get());
 }
 
 void DirectoryWatchReactor::dispatchEvents(int inotify_fd)

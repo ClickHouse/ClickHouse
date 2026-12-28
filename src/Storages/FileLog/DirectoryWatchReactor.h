@@ -72,20 +72,37 @@ public:
     /// callback.
     void remove(DirectoryWatcherBase & watcher);
 
+#if defined(OS_LINUX)
+    /// Hands the events queued before the call to the watchers. Returns false if `watcher` holds them back, because the
+    /// second half of a rename has not come yet.
+    bool flush(DirectoryWatcherBase & watcher);
+#endif
+
 private:
     static constexpr size_t max_events_per_wait = 64;
 
     struct Command
     {
+        enum class Type
+        {
+            Add,
+            Remove,
+#if defined(OS_LINUX)
+            Flush,
+#endif
+        };
+
         DirectoryWatcherBase * watcher;
-        bool is_add;
-        std::promise<void> done;
+        Type type;
+        /// The result of `flush`, true for the other commands.
+        std::promise<bool> done;
     };
 
     /// The registration of a watcher, the user data of its descriptors. Defined below, as it differs per platform.
     struct WatcherRegistration;
 
-    void submit(Command command);
+    /// Waits until the reactor thread has run the command, and returns its result or throws what it failed with.
+    bool submit(Command command);
     void wakeUp();
     /// Makes the reactor thread leave `runLoop` and joins it.
     void stop();
@@ -136,6 +153,7 @@ private:
     void closeInotifyDescriptors();
     void attachWatcher(DirectoryWatcherBase & watcher, std::unique_ptr<WatcherRegistration> registration);
     void detachWatcher(WatcherRegistration & registration);
+    bool flushWatcher(DirectoryWatcherBase & watcher);
     /// Reads the events of `inotify_fd` and hands them to the watchers.
     void dispatchEvents(int inotify_fd);
     /// Reads exactly the events that are in the queue of `inotify_fd` right now and hands them to the watchers, so

@@ -13,6 +13,7 @@
 #include <Common/logger_useful.h>
 
 #if defined(OS_LINUX)
+#include <base/sleep.h>
 #include <algorithm>
 #include <deque>
 #include <sys/inotify.h>
@@ -75,7 +76,12 @@ DirectoryWatcherBase::DirectoryWatcherBase(
         const auto & settings = owner.storage.getFileLogSettings();
         watch_state = std::make_unique<DarwinDirectoryWatchState>(
             (*settings)[FileLogSetting::poll_directory_watch_events_backoff_init].totalMilliseconds());
-        watch_state->followed_files = owner.read_files;
+        /// The first scan reports what has changed since the table listed these files. Their contents then are not
+        /// known, so it reports each of them as modified, and the table looks for new rows after the saved offset.
+        DarwinDirectoryWatchState::Listing read_files;
+        for (const auto & [inode, name] : owner.read_files)
+            read_files.emplace(name, DarwinDirectoryWatchState::FileState{.inode = inode, .mtime_ns = -1, .size = -1});
+        watch_state->setSnapshot(std::move(read_files));
 
         watch_state->dir_fd = ::open(path.c_str(), O_EVTONLY | O_CLOEXEC);
         if (watch_state->dir_fd == -1)
@@ -191,6 +197,17 @@ void DirectoryWatcherBase::onPairingTimeout()
 {
     unpaired_moves.clear();
     commitEvents();
+}
+
+void DirectoryWatcherBase::flushEvents()
+{
+    if (!registered || reactor->flush(*this))
+        return;
+
+    /// The second half of a rename is queued right after the first one, unless the file left the directory. Until it
+    /// comes, or the reactor gives up waiting for it, the events are held back.
+    sleepForMilliseconds(pairing_timeout.count());
+    reactor->flush(*this);
 }
 
 void DirectoryWatcherBase::onWatchRemoved()
@@ -480,34 +497,7 @@ void DirectoryWatcherBase::onTimer()
 {
     const auto now = std::chrono::steady_clock::now();
 
-    /// Pre-existing files are loaded by `StorageFileLog::loadFiles`, so like inotify the first snapshot emits no events.
-    /// A transient failure is retried: an empty baseline would re-emit every pre-existing file as ADDED.
     DarwinDirectoryWatchState::Listing current_files_inodes;
-    if (!watch_state->has_snapshot)
-    {
-        try
-        {
-            if (scanFilesAndUpdateWatches(current_files_inodes))
-            {
-                watch_state->next_scan = now;
-                return;
-            }
-            /// The baseline emits no events of the listing, but the files it watches may have been modified since.
-            if (emitDeferredModifications(current_files_inodes))
-                has_uncommitted_events = true;
-            watch_state->structural_change_pending = false;
-            watch_state->reported_modifications.clear();
-            watch_state->setSnapshot(std::move(current_files_inodes));
-            watch_state->unlinked_inodes.clear();
-        }
-        catch (const std::exception & e)
-        {
-            LOG_WARNING(getLogger("FileLogDirectoryWatcher"), "Failed to take the first snapshot of watched directory {}, will retry: {}", path, e.what());
-        }
-        watch_state->next_scan = now + std::chrono::milliseconds(watch_state->milliseconds_to_wait);
-        return;
-    }
-
     const auto & settings = owner.storage.getFileLogSettings();
     auto & snapshot = watch_state->snapshot;
     auto & deleted_files = watch_state->deleted_files;
