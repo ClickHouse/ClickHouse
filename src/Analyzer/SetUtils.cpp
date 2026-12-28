@@ -1,6 +1,7 @@
 #include <Analyzer/SetUtils.h>
 
 #include <Core/Block.h>
+#include <Core/ConstantValue.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
@@ -13,11 +14,13 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Utils.h>
 #include <Formats/FormatSettings.h>
 
 #include <Interpreters/Set.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertColumnToType.h>
+#include <Interpreters/getDateTime64CastLossMap.h>
 
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
@@ -103,8 +106,8 @@ using SetMembers = std::vector<SetMember>;
 /// `member` column of type `from_type` into `to_type` with `strict=true` (so values not exactly
 /// representable in `to_type` are excluded from the set - e.g. `33.33 :: Decimal(9,2)` for a
 /// `Decimal(9,1)` column). Returns:
-///   - `std::nullopt` to SKIP the member: not representable (`convertColumnToTypeOrNull` returned {}),
-///     or an unknown enum literal when `forbid_unknown_enum_values` is false;
+///   - `std::nullopt` to SKIP the member: not representable (`convertColumnToTypeOrNull` returned {}, or a
+///     number other than 0 and 1 for a `Bool`), or an unknown enum literal when `forbid_unknown_enum_values` is false;
 ///   - otherwise a size-1 column of `to_type` (which may hold NULL for a genuine NULL member).
 std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
     const IColumn & member, const DataTypePtr & from_type, const DataTypePtr & to_type, bool forbid_unknown_enum_values)
@@ -114,6 +117,15 @@ std::optional<ColumnPtr> convertColumnToTypeCheckEnum(
         ColumnPtr result = convertColumnToTypeOrNull(member, from_type, to_type, {}, /*strict=*/true);
         if (!result)
             return std::nullopt;
+
+        /// The conversion keeps a `UInt8` such as 2 as the byte of a `Bool`, which the set would take for `true`.
+        if (hasBoolThroughTuples(to_type))
+        {
+            const auto value = resolveActiveAlternative(ConstantValue{ConstantValue::wrapToColumnConst(member.getPtr()), from_type});
+            const auto loss_map = getDateTime64CastLossMap({value.getColumn(), value.getType(), ""}, to_type);
+            if (loss_map && loss_map->getBool(0))
+                return std::nullopt;
+        }
         return result;
     }
     catch (const Exception & e)

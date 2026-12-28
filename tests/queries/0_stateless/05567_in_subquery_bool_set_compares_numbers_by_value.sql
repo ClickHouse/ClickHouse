@@ -82,3 +82,36 @@ DROP TABLE t_saf_bool_byte;
 DROP TABLE t_bool_join_left;
 DROP TABLE t_bool_join_right;
 DROP TABLE t_bool_join_canonical;
+
+-- The elements of a tuple follow the same rules as separate keys.
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE (number, 1) IN (SELECT (true, 1));
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE (number, 1) NOT IN (SELECT (true, 1));
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE (toNullable(number), 1) IN (SELECT (true, 1));
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE ((number, 1), 2) IN (SELECT ((true, 1), 2));
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE ((number, 1), 2) IN (SELECT (true, 1), 2);
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE (number, 1) IN (SELECT (anySimpleState(true), 1));
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE (number, 1) IN (SELECT (true, 1)) SETTINGS transform_null_in = 1;
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE (number, 1) IN (SELECT (true, 1)) SETTINGS rewrite_in_to_join = 1;
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE [number] IN (SELECT [true]);
+
+-- Every nonzero byte of a stored `Bool` is `true`, as a key, in a tuple, and in the set.
+DROP TABLE IF EXISTS t_bool_bytes;
+CREATE TABLE t_bool_bytes (b Bool) ENGINE = Memory;
+INSERT INTO t_bool_bytes SELECT reinterpret(toUInt8(number), 'Bool') FROM numbers(4);
+SELECT arraySort(groupArray(toUInt8(b))) FROM t_bool_bytes WHERE (b, 1) IN (SELECT true, 1);
+SELECT arraySort(groupArray(toUInt8(b))) FROM t_bool_bytes WHERE (b, 1) IN (SELECT (true, 1));
+SELECT arraySort(groupArray(toUInt8(b))) FROM t_bool_bytes WHERE (b, 1) NOT IN (SELECT (true, 1));
+SELECT arraySort(groupArray(toUInt8(b))) FROM t_bool_bytes WHERE b IN (SELECT b FROM t_bool_bytes WHERE toUInt8(b) = 2);
+SELECT arraySort(groupArray(toUInt8(b))) FROM t_bool_bytes WHERE (b, 1) IN (SELECT (b, 1) FROM t_bool_bytes WHERE toUInt8(b) = 2);
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE number IN (SELECT b FROM t_bool_bytes WHERE toUInt8(b) = 2);
+
+-- A literal number other than 0 and 1 is not a `Bool`.
+SELECT true IN (2), true NOT IN (2), true IN (2, 1), (true, 1) IN ((2, 1)), ((true, 1), 2) IN (((2, 1), 2)), true IN (NULL, 2);
+
+-- A JOIN compares the bytes of a `Bool` in a tuple too, also through its runtime filter.
+SELECT count() FROM (SELECT (b, 1) AS t FROM t_bool_bytes) AS l INNER JOIN (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) >= 2) AS r ON l.t = r.t
+SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
+SELECT count() FROM (SELECT (b, 1) AS t FROM t_bool_bytes) AS l INNER JOIN (SELECT (b, 1) AS t FROM t_bool_bytes WHERE toUInt8(b) >= 2) AS r ON l.t = r.t
+SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 0;
+
+DROP TABLE t_bool_bytes;

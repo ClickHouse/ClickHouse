@@ -95,6 +95,12 @@ std::vector<Field> cartesianProduct(const std::vector<FieldVector> & column_valu
     }
 }
 
+/// `true` in the set matches every nonzero byte that a `Bool` key can store (see `normalizeBool` in `Set.cpp`), but the lookup finds only one key.
+bool inMatchesSeveralBoolKeys(const Set & set, const DataTypePtr & set_type, const DataTypePtr & key_type)
+{
+    return !set.transformNullIn() && hasBoolThroughTuples(set_type) && hasBoolThroughTuples(key_type);
+}
+
 /// Single-column version of traverseDAGFilter (legacy)
 bool traverseDAGFilterSingleColumn(
     const std::string & primary_key,
@@ -210,6 +216,9 @@ bool traverseDAGFilterSingleColumn(
         const auto set_column_ptr = set->getSetElements()[0];
         const auto set_data_type_ptr = set->getElementsTypes()[0];
         const ColumnWithTypeAndName set_column = {set_column_ptr, set_data_type_ptr, ""};
+
+        if (inMatchesSeveralBoolKeys(*set, set_data_type_ptr, primary_key_type))
+            return false;
 
         /// `IN` compares the key with the set elements in their own type (see `Set::execute`).
         if (floatValuesMissKeyValues(set_column_ptr, set_data_type_ptr, primary_key_type, removeLowCardinalityAndNullable(set_data_type_ptr)))
@@ -444,6 +453,9 @@ bool traverseDAGFilter(
             {
                 ColumnPtr elements = set_elements[col];
                 DataTypePtr elements_type = set_element_types[col];
+                if (inMatchesSeveralBoolKeys(*set, elements_type, primary_key_types[col]))
+                    return false;
+
                 /// The keys below are converted from a `Field`, which holds a `Float32` as `Float64`.
                 if (WhichDataType(removeLowCardinalityAndNullable(elements_type)).isFloat32())
                 {

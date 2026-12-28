@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/NullableUtils.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnMap.h>
@@ -93,6 +94,23 @@ static ColumnPtr getDateTime64ToScalarLossMap(
     return {};
 }
 
+/// Marks the numbers other than zero and one, which a cast to `Bool` turns into `true`.
+static ColumnPtr getNumberToBoolLossMap(const ColumnWithTypeAndName & source)
+{
+    ColumnPtr result;
+    callOnBasicType<void, true, true, false, false>(source.type->getTypeId(), [&](const auto & types)
+    {
+        using NumberType = typename std::decay_t<decltype(types)>::RightType;
+        const auto & values = assert_cast<const ColumnVector<NumberType> &>(*source.column).getData();
+        auto loss_map = ColumnUInt8::create(values.size());
+        for (size_t row = 0; row < values.size(); ++row)
+            loss_map->getData()[row] = values[row] != NumberType(0) && values[row] != NumberType(1);
+        result = std::move(loss_map);
+        return true;
+    });
+    return result;
+}
+
 /// Marks the values of a `Decimal` or `Time64` column that a cast to the non-composite type `to_type` changes: a `Bool` holds only
 /// zero and one, an integer or a smaller scale drops the low digits; a float and any other type need no check.
 template <typename DecimalType>
@@ -127,7 +145,9 @@ static ColumnPtr getDecimalToScalarLossMap(const ColumnDecimal<DecimalType> & co
 ColumnPtr getDateTime64CastLossMap(
     const ColumnWithTypeAndName & source, const DataTypePtr & target_type, InternalCastFunctionCache * cache)
 {
-    if (source.type->equals(*target_type))
+    /// `equals` does not tell a `Bool` from a `UInt8`.
+    const auto is_bool = [](const IDataType & type) { return isBool(type.getPtr()) || isSimpleAggregateFunctionOfBool(type); };
+    if (source.type->equals(*target_type) && !anyInTypeTree(*target_type, is_bool))
         return {};
 
     const auto from_type = removeLowCardinality(source.type);
@@ -265,6 +285,9 @@ ColumnPtr getDateTime64CastLossMap(
             return result;
         }
     }
+
+    if (is_bool(*to_type) && (isInteger(from_type) || isFloat(from_type)))
+        return is_bool(*from_type) ? ColumnPtr{} : getNumberToBoolLossMap({column, from_type, source.name});
 
     /// A date does not hold the time of day of a `DateTime`, and a time does not hold its date.
     if (isDateTime(from_type))
