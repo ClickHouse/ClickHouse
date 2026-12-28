@@ -27,6 +27,7 @@ DROP TABLE IF EXISTS pt;
 DROP TABLE IF EXISTS mm;
 DROP TABLE IF EXISTS cq;
 DROP TABLE IF EXISTS cqn;
+DROP TABLE IF EXISTS fi;
 
 CREATE TABLE t (k Int64, v Int64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t SELECT number, number * 2 FROM numbers(1000);
@@ -89,6 +90,9 @@ INSERT INTO cq SELECT number % 2, number FROM numbers(10);
 
 CREATE TABLE cqn (p UInt8, k UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY k;
 INSERT INTO cqn SELECT number % 2, number FROM numbers(10);
+
+CREATE TABLE fi (p UInt8, k UInt64, INDEX skip_idx k TYPE minmax GRANULARITY 1) ENGINE = MergeTree PARTITION BY p ORDER BY k;
+INSERT INTO fi SELECT number % 2, number FROM numbers(10);
 
 SELECT '-- 23 additional_table_filters is resolved per table expression in the planner, after this pass has run';
 SELECT '23', a, b FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0, additional_table_filters = {'t': 'k < 400'};
@@ -234,6 +238,25 @@ SELECT '38e fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TR
 SELECT '-- 39 a branch with SHUFFLE is refused, like one with ORDER BY';
 SELECT '39 fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM t WHERE v > 10 AND k = 300 SHUFFLE) AS x, (SELECT count() AS b FROM t WHERE v > 10 AND k = 500 SHUFFLE) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, allow_experimental_shuffle_query = 1);
 
+SELECT '-- 40 a forced index fails a read that does not use it: a constant-true branch is counted without a read, and the fused filter is then of no use to the index of the other branch';
+SELECT '40a', a, b FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE k = 5) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0, optimize_trivial_count_query = 1, force_primary_key = 1;
+SELECT '40a', a, b FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE k = 5) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1, force_primary_key = 1;
+SELECT '40a fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE k = 5) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1, force_primary_key = 1);
+SELECT '40b', a, b FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE p = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0, optimize_trivial_count_query = 1, force_index_by_date = 1;
+SELECT '40b', a, b FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE p = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1, force_index_by_date = 1;
+SELECT '40b fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE p = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1, force_index_by_date = 1);
+SELECT '40c', a, b FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE k = 5) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0, optimize_trivial_count_query = 1, force_data_skipping_indexes = 'skip_idx';
+SELECT '40c', a, b FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE k = 5) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1, force_data_skipping_indexes = 'skip_idx';
+SELECT '40c fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE k = 5) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1, force_data_skipping_indexes = 'skip_idx');
+-- The reader checks this setting whenever it is set at all, and an empty value is then an error of its own.
+SELECT '40d', a, b FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE 2) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 0, optimize_trivial_count_query = 1, force_data_skipping_indexes = '';
+SELECT '40d', a, b FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE 2) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1, force_data_skipping_indexes = '';
+SELECT '40d fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE 2) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1, force_data_skipping_indexes = '');
+-- Nothing forced: the same shapes fuse.
+SELECT '40e fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE k = 5) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1);
+SELECT '40f fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE p = 1) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1);
+SELECT '40g fused', countIf(explain LIKE '%countIf%') > 0 FROM (EXPLAIN QUERY TREE SELECT * FROM (SELECT count() AS a FROM fi WHERE 1) AS x, (SELECT count() AS b FROM fi WHERE 2) AS y SETTINGS optimize_fuse_sibling_aggregate_subqueries = 1, optimize_trivial_count_query = 1);
+
 DROP TABLE t;
 DROP TABLE f1;
 DROP TABLE f2;
@@ -250,3 +273,4 @@ DROP TABLE pt;
 DROP TABLE mm;
 DROP TABLE cq;
 DROP TABLE cqn;
+DROP TABLE fi;

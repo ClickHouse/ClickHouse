@@ -8386,6 +8386,11 @@ The rewrite is also skipped for the whole query when any of `max_rows_to_read`, 
 value, whatever that value is: each of them is checked against the fused read or join instead of the
 per-branch ones, and a query tree cannot tell how either compares to the bound.
 
+It is also skipped for the whole query when an index or a projection is forced: `force_primary_key`,
+`force_index_by_date`, `force_data_skipping_indexes`, `force_optimize_projection` or
+`force_optimize_projection_name`. The fused read may not use the index or the projection that each
+branch uses, and the query would then fail.
+
 A single table is skipped the same way when a limit on how far one read may span is in force for it:
 an effective positive `max_partitions_to_read` (the query setting when it is set, the table's own
 otherwise), or a table that sets both `max_concurrent_queries` and

@@ -94,3 +94,19 @@
 38e fused	1
 -- 39 a branch with SHUFFLE is refused, like one with ORDER BY
 39 fused	0
+-- 40 a forced index fails a read that does not use it: a constant-true branch is counted without a read, and the fused filter is then of no use to the index of the other branch
+40a	10	1
+40a	10	1
+40a fused	0
+40b	10	5
+40b	10	5
+40b fused	0
+40c	10	1
+40c	10	1
+40c fused	0
+40d	10	10
+40d	10	10
+40d fused	0
+40e fused	1
+40f fused	1
+40g fused	1

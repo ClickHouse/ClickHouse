@@ -40,8 +40,11 @@ namespace Setting
     extern const SettingsMap additional_table_filters;
     extern const SettingsUInt64 cross_to_inner_join_rewrite;
     extern const SettingsBool empty_result_for_aggregation_by_empty_set;
+    extern const SettingsString force_data_skipping_indexes;
+    extern const SettingsBool force_index_by_date;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsString force_optimize_projection_name;
+    extern const SettingsBool force_primary_key;
     extern const SettingsUInt64 max_bytes_in_join;
     extern const SettingsUInt64 max_bytes_to_read;
     extern const SettingsUInt64 max_bytes_to_read_leaf;
@@ -582,9 +585,10 @@ public:
             if (getSettings()[*limit])
                 return;
 
-        /// The -If rewrite makes the read ineligible for the implicit minmax_count projection, and a
-        /// forced projection turns a lost access path into an error.
-        if (getSettings()[Setting::force_optimize_projection]
+        /// A forced index or projection turns a lost access path into an error. The -If rewrite makes the read
+        /// ineligible for the implicit minmax_count projection, and the fused filter may use no index.
+        if (getSettings()[Setting::force_primary_key] || getSettings()[Setting::force_index_by_date]
+            || getSettings()[Setting::force_data_skipping_indexes].changed || getSettings()[Setting::force_optimize_projection]
             || !getSettings()[Setting::force_optimize_projection_name].value.empty())
             return;
 
